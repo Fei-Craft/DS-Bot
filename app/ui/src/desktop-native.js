@@ -36,25 +36,45 @@ export function installShortInputSpellcheck(doc = globalThis.document) {
  * Disposing only detaches the bootstrap listeners so active keyboard modality
  * is handed off seamlessly.
  */
+const MODIFIER_KEY_RE = /^(?:Shift|Control|Alt|Meta|AltGraph|CapsLock|NumLock|ScrollLock|Dead|Process|Unidentified)$/
+const NON_TEXT_INPUT_RE = /^(?:button|checkbox|color|file|image|radio|range|reset|submit)$/i
+const COMBO_NAV_RE = /^(?:ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/
+const EDIT_SHORTCUT_RE = /^(?:a|c|v|x|z|y|enter)$/i
+const MAC_CTRL_EDIT_RE = /^[abdefhknoptuvwy]$/i
+const EDIT_INLINE_RE = /^(?:Backspace|Delete|ArrowLeft|ArrowRight)$/
+const EDIT_NAV_RE = /^(?:ArrowUp|ArrowDown|Home|End)$/
+
 export function primeFocusModality(doc = globalThis.document) {
   const root = doc?.documentElement
   const target = typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : doc
   if (!root || typeof target?.addEventListener !== 'function') return () => {}
+  const nav = doc?.defaultView?.navigator ?? (typeof navigator === 'undefined' ? null : navigator)
+  const mac = /mac|iphone|ipad|ipod/i.test(nav?.userAgentData?.platform ?? nav?.platform ?? nav?.userAgent ?? '')
   const onKeyDown = (event) => {
     const key = event?.key
-    if (!key) return
+    if (!key || MODIFIER_KEY_RE.test(key)) return
     if (key === 'Tab' || key === 'F6') { root.setAttribute('data-bt-kbd', ''); return }
-    if (key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta' || key === 'AltGraph') return
     const el = typeof event.composedPath === 'function' ? (event.composedPath()[0] ?? event.target) : event.target
     const tag = String(el?.tagName || '').toUpperCase()
     const editable = tag === 'TEXTAREA' || Boolean(el?.isContentEditable)
-      || (tag === 'INPUT' && !/^(?:button|checkbox|color|file|image|radio|range|reset|submit)$/i.test(String(el?.type || 'text')))
+      || (tag === 'INPUT' && !NON_TEXT_INPUT_RE.test(String(el?.type || 'text')))
     const isCombo = String(el?.getAttribute?.('role') ?? el?.role ?? '').toLowerCase() === 'combobox'
-    if (
-      (el && !editable)
-      || ((event.metaKey || event.ctrlKey) && (!editable || !/^(?:a|c|v|x|z|y|enter)$/i.test(key)))
-      || (isCombo && /^(?:ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/.test(key))
-    ) {
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      if (editable) {
+        const isAltCharInput = !event.metaKey && [...key].length === 1 && (
+          Boolean(event.getModifierState?.('AltGraph'))
+          || (event.altKey && ((mac && !event.ctrlKey) || (!mac && event.ctrlKey)))
+        )
+        if (isAltCharInput) return
+        if (mac && event.ctrlKey && !event.metaKey && !event.altKey && MAC_CTRL_EDIT_RE.test(key)) return
+        if (!event.altKey && EDIT_SHORTCUT_RE.test(key)) return
+        if (EDIT_INLINE_RE.test(key)) return
+        if (!isCombo && EDIT_NAV_RE.test(key)) return
+      }
+      root.setAttribute('data-bt-kbd', '')
+      return
+    }
+    if ((el && !editable) || (isCombo && COMBO_NAV_RE.test(key))) {
       root.setAttribute('data-bt-kbd', '')
     }
   }

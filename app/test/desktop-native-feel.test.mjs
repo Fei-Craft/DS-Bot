@@ -199,3 +199,81 @@ test('primeFocusModality captures cold-start Tab/F6 and hands off without cleari
   assert.equal(listeners.get('keydown')?.size ?? 0, 0)
   assert.equal(listeners.get('pointerdown')?.size ?? 0, 0)
 })
+
+test('primeFocusModality aligns editable shortcut exemptions with focus-modality.js', () => {
+  const makeDoc = (platform) => {
+    const attrs = new Map()
+    const listeners = new Map()
+    const view = {
+      navigator: { platform },
+      addEventListener(type, fn, capture) {
+        assert.equal(capture, true)
+        const set = listeners.get(type) ?? new Set()
+        set.add(fn)
+        listeners.set(type, set)
+      },
+      removeEventListener(type, fn, capture) {
+        assert.equal(capture, true)
+        listeners.get(type)?.delete(fn)
+      },
+    }
+    const doc = {
+      defaultView: view,
+      documentElement: {
+        setAttribute(name, value) { attrs.set(name, String(value)) },
+        removeAttribute(name) { attrs.delete(name) },
+        hasAttribute(name) { return attrs.has(name) },
+      },
+    }
+    const dispatch = (type, ev) => {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn(ev)
+    }
+    return { doc, dispatch }
+  }
+
+  const textarea = { tagName: 'TEXTAREA' }
+
+  // macOS: IME Process/Dead, Cocoa Ctrl edit keys, Option printable, and word/line edit stay in pointer modality.
+  {
+    const { doc, dispatch } = makeDoc('MacIntel')
+    const stop = primeFocusModality(doc)
+    for (const ev of [
+      { key: 'Process', target: textarea },
+      { key: 'Dead', target: textarea },
+      { key: 'e', ctrlKey: true, target: textarea },
+      { key: 'k', ctrlKey: true, target: textarea },
+      { key: 'Backspace', metaKey: true, target: textarea },
+      { key: 'ArrowLeft', altKey: true, target: textarea },
+      { key: 'ArrowUp', metaKey: true, target: textarea },
+      { key: 'é', altKey: true, target: textarea },
+    ]) {
+      dispatch('keydown', ev)
+      assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false, `macOS expected no kbd for ${JSON.stringify(ev)}`)
+    }
+    // Cmd+K still engages keyboard modality.
+    dispatch('keydown', { key: 'k', metaKey: true, target: textarea })
+    assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+    stop()
+  }
+
+  // Windows/Linux: AltGr printable and Ctrl word-edit stay in pointer modality, while Ctrl+K and Alt+D engage kbd.
+  {
+    const { doc, dispatch } = makeDoc('Win32')
+    const stop = primeFocusModality(doc)
+    for (const ev of [
+      { key: '@', ctrlKey: true, altKey: true, target: textarea },
+      { key: '@', altKey: true, getModifierState: m => m === 'AltGraph', target: textarea },
+      { key: 'Backspace', ctrlKey: true, target: textarea },
+      { key: 'ArrowLeft', ctrlKey: true, target: textarea },
+    ]) {
+      dispatch('keydown', ev)
+      assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false, `Win32 expected no kbd for ${JSON.stringify(ev)}`)
+    }
+    dispatch('keydown', { key: 'd', altKey: true, target: textarea })
+    assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+    dispatch('pointerdown', {})
+    dispatch('keydown', { key: 'k', ctrlKey: true, target: textarea })
+    assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+    stop()
+  }
+})

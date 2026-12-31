@@ -384,4 +384,40 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
     findUnreplacedFocusOutlines('.bt-foo-input:focus-visible{outline:2px solid transparent}:where(html[data-bt-kbd]) .bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}'),
     [],
   )
+  // :is() / :where() reset selectors must expand every branch and require replacements for all interactive branches.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(':is(.bt-foo-input, .bt-card){outline:none}'),
+    [':is(.bt-foo-input,.bt-card)'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.panel :is(.bt-a-input, .bt-b-input){outline:none}.bt-a-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    ['.panel :is(.bt-a-input,.bt-b-input)'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.panel :is(.bt-a-input, .bt-b-input){outline:none}.bt-a-input:focus-visible,.bt-b-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    [],
+  )
+  // JS CSS extraction must not substitute non-top-level or lexically shadowed const strings.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(`
+      function unrelated() { const cls = '.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}' }
+      const CSS = \`.bt-foo-input{outline:none}\${cls}\`
+    `, { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(`
+      const extra = '.bt-foo-input:focus-visible{outline:2px solid var(--bt-accent)}'
+      function render(extra) { return \`.bt-foo-input{outline:none}\${extra}\` }
+    `, { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  // JSX fallback scanner must skip strings, comments, regexes, and nested templates with braces inside ${...}.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines(`
+      const el = <div>hi</div>
+      const CSS = \`\${obj['}'] + /* } */ (/\}/g.test(x) ? \`}\` : '')}.bt-foo-input{outline:none}\`
+    `, { isJs: true }),
+    ['.bt-foo-input'],
+  )
 })

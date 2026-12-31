@@ -223,6 +223,113 @@ const STRING_PREFIX_KEYWORDS = new Set([
   ...REGEX_PREFIX_KEYWORDS, 'from', 'import', 'export',
 ])
 
+function skipTemplateInterpolation(source, start) {
+  let i = start
+  let depth = 1
+  let canStartRegex = true
+  while (i < source.length && depth > 0) {
+    const ch = source[i]
+    if (/\s/.test(ch)) { i += 1; continue }
+    if (ch === '=' && source[i + 1] === '>') { i += 2; canStartRegex = true; continue }
+    if (ch === '/' && source[i + 1] === '/') {
+      while (i < source.length && source[i] !== '\n') i += 1
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1
+      i += 2
+      continue
+    }
+    if (ch === '/' && canStartRegex) {
+      i += 1
+      let inClass = false
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue }
+        if (source[i] === '[') { inClass = true; i += 1; continue }
+        if (source[i] === ']' && inClass) { inClass = false; i += 1; continue }
+        if (source[i] === '/' && !inClass) { i += 1; break }
+        if (source[i] === '\n') break
+        i += 1
+      }
+      while (i < source.length && /[a-z]/i.test(source[i])) i += 1
+      canStartRegex = false
+      continue
+    }
+    if (ch === '\'' || ch === '"') {
+      const q = ch
+      i += 1
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue }
+        if (source[i] === q) { i += 1; break }
+        if (source[i] === '\n' || source[i] === '\r') break
+        i += 1
+      }
+      canStartRegex = false
+      continue
+    }
+    if (ch === '`') {
+      i += 1
+      while (i < source.length) {
+        if (source[i] === '\\' && i + 1 < source.length) { i += 2; continue }
+        if (source[i] === '$' && source[i + 1] === '{') {
+          i = skipTemplateInterpolation(source, i + 2)
+          continue
+        }
+        if (source[i] === '`') { i += 1; break }
+        i += 1
+      }
+      canStartRegex = false
+      continue
+    }
+    if (ch === '{') { depth += 1; canStartRegex = true; i += 1; continue }
+    if (ch === '}') { depth -= 1; canStartRegex = false; i += 1; continue }
+    if (/[a-zA-Z_$]/.test(ch)) {
+      const wordStart = i
+      i += 1
+      while (i < source.length && /[\w$]/.test(source[i])) i += 1
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(source.slice(wordStart, i))
+      continue
+    }
+    if (/[0-9]/.test(ch)) {
+      i += 1
+      while (i < source.length && /[\w.]/.test(source[i])) i += 1
+      canStartRegex = false
+      continue
+    }
+    canStartRegex = '([{,;:=!&|?~+-*%^'.includes(ch)
+    i += 1
+  }
+  return i
+}
+
+function collectPatternNames(pattern, out) {
+  if (!pattern || typeof pattern !== 'object') return
+  if (pattern.type === 'Identifier') { out.add(pattern.name); return }
+  if (pattern.type === 'AssignmentPattern') { collectPatternNames(pattern.left, out); return }
+  if (pattern.type === 'RestElement') { collectPatternNames(pattern.argument, out); return }
+  if (pattern.type === 'ArrayPattern') {
+    for (const el of pattern.elements) collectPatternNames(el, out)
+    return
+  }
+  if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties) {
+      collectPatternNames(prop.type === 'RestElement' ? prop.argument : prop.value, out)
+    }
+  }
+}
+
+function collectBlockBindings(stmts, out) {
+  for (const stmt of stmts ?? []) {
+    if (!stmt || typeof stmt !== 'object') continue
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations) collectPatternNames(decl.id, out)
+    } else if ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id?.type === 'Identifier') {
+      out.add(stmt.id.name)
+    }
+  }
+}
+
 function extractCssFromJsFallback(source) {
   const chunks = []
   let i = 0
@@ -303,13 +410,7 @@ function extractCssFromJsFallback(source) {
           continue
         }
         if (source[i] === '$' && source[i + 1] === '{') {
-          i += 2
-          let depth = 1
-          while (i < source.length && depth > 0) {
-            if (source[i] === '{') depth += 1
-            else if (source[i] === '}') depth -= 1
-            i += 1
-          }
+          i = skipTemplateInterpolation(source, i + 2)
           continue
         }
         if (source[i] === '`') { i += 1; break }
@@ -354,10 +455,12 @@ function extractCssFromJs(source) {
   } catch {
     return extractCssFromJsFallback(source)
   }
+  // Only substitute module-top-level `const` strings, and respect lexical shadowing in inner scopes.
   const constStrings = new Map()
-  walkAst(ast, (node) => {
-    if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return
-    for (const decl of node.declarations) {
+  for (const stmt of ast.body ?? []) {
+    const declNode = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+    if (declNode?.type !== 'VariableDeclaration' || declNode.kind !== 'const') continue
+    for (const decl of declNode.declarations) {
       if (decl.id?.type !== 'Identifier' || !decl.init) continue
       let val = null
       if (decl.init.type === 'Literal' && typeof decl.init.value === 'string') {
@@ -365,28 +468,60 @@ function extractCssFromJs(source) {
       } else if (decl.init.type === 'TemplateLiteral' && decl.init.expressions.length === 0) {
         val = decl.init.quasis[0]?.value.cooked ?? decl.init.quasis[0]?.value.raw ?? ''
       }
-      if (val !== null) {
-        constStrings.set(decl.id.name, constStrings.has(decl.id.name) ? null : val)
-      }
+      if (val !== null) constStrings.set(decl.id.name, val)
     }
-  })
+  }
   const chunks = []
-  walkAst(ast, (node) => {
-    if (node.type !== 'TemplateLiteral') return
-    let buf = ''
-    for (let i = 0; i < node.quasis.length; i += 1) {
-      buf += node.quasis[i].value.cooked ?? node.quasis[i].value.raw
-      if (i < node.expressions.length) {
-        const expr = node.expressions[i]
-        if (expr.type === 'Identifier' && typeof constStrings.get(expr.name) === 'string') {
-          buf += constStrings.get(expr.name)
-        } else if (expr.type === 'Literal' && typeof expr.value === 'string') {
-          buf += expr.value
+  const visit = (node, shadowed) => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'TemplateLiteral') {
+      let buf = ''
+      for (let i = 0; i < node.quasis.length; i += 1) {
+        buf += node.quasis[i].value.cooked ?? node.quasis[i].value.raw
+        if (i < node.expressions.length) {
+          const expr = node.expressions[i]
+          if (expr.type === 'Identifier' && constStrings.has(expr.name) && !shadowed.has(expr.name)) {
+            buf += constStrings.get(expr.name)
+          } else if (expr.type === 'Literal' && typeof expr.value === 'string') {
+            buf += expr.value
+          }
+          visit(expr, shadowed)
         }
       }
+      if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
+      return
     }
-    if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
-  })
+    let childShadowed = shadowed
+    if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+      childShadowed = new Set(shadowed)
+      if (node.type === 'FunctionExpression' && node.id?.type === 'Identifier') childShadowed.add(node.id.name)
+      for (const param of node.params ?? []) collectPatternNames(param, childShadowed)
+    } else if (node.type === 'BlockStatement') {
+      childShadowed = new Set(shadowed)
+      collectBlockBindings(node.body, childShadowed)
+    } else if (node.type === 'SwitchStatement') {
+      childShadowed = new Set(shadowed)
+      for (const c of node.cases ?? []) collectBlockBindings(c.consequent, childShadowed)
+    } else if (node.type === 'ForStatement' && node.init?.type === 'VariableDeclaration') {
+      childShadowed = new Set(shadowed)
+      for (const decl of node.init.declarations) collectPatternNames(decl.id, childShadowed)
+    } else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left?.type === 'VariableDeclaration') {
+      childShadowed = new Set(shadowed)
+      for (const decl of node.left.declarations) collectPatternNames(decl.id, childShadowed)
+    } else if (node.type === 'CatchClause' && node.param) {
+      childShadowed = new Set(shadowed)
+      collectPatternNames(node.param, childShadowed)
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'start' || key === 'end' || key === 'loc' || key === 'type') continue
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item, childShadowed)
+      } else if (value && typeof value === 'object' && typeof value.type === 'string') {
+        visit(value, childShadowed)
+      }
+    }
+  }
+  visit(ast, new Set())
   return chunks
 }
 
@@ -847,7 +982,7 @@ function compoundCovers(focusCompound, resetCompound) {
   return fClasses.every(c => rClasses.includes(c))
 }
 
-function expandSelectorBranches(sel, limit = 2) {
+function expandSelectorBranches(sel, limit = 4) {
   if (limit <= 0) return [sel]
   const m = sel.match(/:(?:is|where)\(/i)
   if (!m) return [sel]
@@ -893,6 +1028,10 @@ function prefixCovers(fPre, rPre) {
 
 function selectorCovers(focusBase, resetBase) {
   if (focusBase === resetBase) return true
+  const rBranches = expandSelectorBranches(resetBase)
+  if (rBranches.length > 1 || rBranches[0] !== resetBase) {
+    return rBranches.every(b => selectorCovers(focusBase, b))
+  }
   const fBranches = expandSelectorBranches(focusBase)
   if (fBranches.length > 1 || fBranches[0] !== focusBase) {
     return fBranches.some(b => selectorCovers(b, resetBase))
@@ -1034,8 +1173,12 @@ function compoundClasses(compound) {
         j += 1
       }
       const inner = cleaned.slice(open + 1, j - 1)
-      for (const branch of splitTopLevel(inner, ',')) {
-        classes.push(...compoundClasses(subjectCompound(branch)))
+      const branchClassSets = splitTopLevel(inner, ',').map(branch => compoundClasses(subjectCompound(branch)))
+      if (branchClassSets.length > 0) {
+        const [first, ...others] = branchClassSets
+        for (const cls of first) {
+          if (others.every(set => set.includes(cls))) classes.push(cls)
+        }
       }
       i = j
       continue
@@ -1138,10 +1281,10 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
     return { border, outline }
   }
 
-  const hasReplacementFor = (rule, sel) => {
-    const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
+  const hasReplacementFor = (rule, origSel, branchSel) => {
+    const clean = stripModalityPrefix(unwrapPseudo(branchSel), allowModality)
     const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
-    const resetSpec = selectorSpecificity(sel)
+    const resetSpec = selectorSpecificity(origSel)
     const baseState = baseStateFor(base)
     const segments = splitCombinators(base)
     const subject = segments.at(-1)?.compound ?? ''
@@ -1176,7 +1319,7 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
         if (!FOCUS_PSEUDO_RE.test(fs)) continue
         if (!allowModality && /\[data-bt-kbd\b/i.test(fs) && !OPT_IN_MODALITY_PREFIX_RE.test(fs.trim())) continue
         // A narrower or disjoint restricted scope cannot satisfy this reset rule.
-        if (!scopeCovers(fr.atScopes, fs, rule.atScopes, sel)) continue
+        if (!scopeCovers(fr.atScopes, fs, rule.atScopes, branchSel)) continue
         const fClean = stripModalityPrefix(unwrapPseudo(fs), allowModality)
         const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
         const directMatch = /:(?:focus-visible|focus)(?!-within)\b/.test(fs) && selectorCovers(fBase, base)
@@ -1213,14 +1356,22 @@ export function findUnreplacedFocusOutlines(text, { isJs = false, allowModality 
     const isInvisibleFocusOutline = outlineInfo.color === 'invisible'
     if (!outlineInfo.reset && !isInvisibleFocusOutline) continue
     for (const sel of rule.selectors) {
-      if (!isInteractiveSelector(sel, allowModality)) continue
-      const isFocusSel = /:(?:focus-visible|focus)(?!-within)\b/.test(sel)
-      if (!outlineInfo.reset && !isFocusSel) continue
-      const clean = stripModalityPrefix(unwrapPseudo(sel), allowModality)
-      const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
-      const baseState = baseStateFor(base)
-      if (isFocusSel && hasVisibleFocusStyle(rule.decls, baseState.border, baseState.outline)) continue
-      if (!hasReplacementFor(rule, sel)) out.push(squeeze(sel))
+      const branches = expandSelectorBranches(stripModalityPrefix(sel, allowModality))
+      let unreplaced = false
+      for (const rawBranch of branches) {
+        const branch = stripModalityPrefix(unwrapPseudo(rawBranch), allowModality)
+        if (!isInteractiveSelector(branch, allowModality)) continue
+        const isFocusSel = /:(?:focus-visible|focus)(?!-within)\b/.test(branch)
+        if (!outlineInfo.reset && !isFocusSel) continue
+        const base = branch.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
+        const baseState = baseStateFor(base)
+        if (isFocusSel && hasVisibleFocusStyle(rule.decls, baseState.border, baseState.outline)) continue
+        if (!hasReplacementFor(rule, sel, branch)) {
+          unreplaced = true
+          break
+        }
+      }
+      if (unreplaced) out.push(squeeze(sel))
     }
   }
   return out
