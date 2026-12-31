@@ -553,7 +553,9 @@ function pageRowTop(key, anchor) {
 // while the old process steps and their neighbours are still mounted.
 class ClassicPageSnapshot extends Component {
   getSnapshotBeforeUpdate() { return this.props.page?.capture() ?? null }
-  componentDidUpdate(_prev, _state, snapshot) {
+  componentDidMount() { this.bindPage() }
+  componentDidUpdate(_prev, _state, snapshot) { this.bindPage(snapshot) }
+  bindPage(snapshot) {
     if (!this.props.page && this.props.canRestorePage) return
     this.cancel()
     this.props.page?.setSnapshot(snapshot, (node, callback) => {
@@ -626,6 +628,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
       const rowViewportTop = index >= 0 ? pageRowTop(anchorRows[index].key, anchor) : 0
       const useSuccessor = index < 0 && anchor?.rowKey
       let precedingBottom
+      const intervening = []
       if (useSuccessor) {
         // A thinking-only row can disappear. Keep its successor in the window
         // so the pre-commit snapshot can restore its exact screen position.
@@ -637,6 +640,7 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
           if (index >= 0 && isVisible(anchorRows[index])) break
           // Another removed row separates the successor from the measured edge.
           if (index < 0) precedingBottom = undefined
+          else intervening.push(anchorRows[index].key)
           index = -1
         }
       }
@@ -650,7 +654,8 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
         position: index >= 0 ? { index, rowViewportTop } : null,
         capture: () => this.capturePageAnchor(scrollerRef?.current, null, previous.rows, captureViewportAnchor, anchorRows),
         setSnapshot(value, requestFrame) {
-          snapshot = value
+          // On first mount there is no pre-commit DOM snapshot. Keep the fallback anchor.
+          if (value !== undefined) snapshot = value
           schedule = requestFrame
         },
         // A hidden seat has no pre-commit geometry. Keep the last visible
@@ -660,11 +665,17 @@ export function prepareClassicTranscript(committed, liveTurn, isVisible) {
             if (!node.clientHeight || !node.clientWidth) return
             observer.disconnect()
             let top = rowViewportTop
+            let key = anchorRows[index].key
             if (Number.isFinite(precedingBottom)) {
               const nextTop = precedingBottom + (Number.parseFloat(getComputedStyle(flow).rowGap) || 0)
-              if (nextTop < node.clientHeight) top = nextTop
+              if (nextTop < node.clientHeight) {
+                top = nextTop
+                // A part divider or turn card can occupy the gap even though it
+                // isn't a message. Anchor the first one that actually has a box.
+                key = intervening.find(k => findClassicRow(flow, k)?.getBoundingClientRect().height > 0) ?? key
+              }
             }
-            const restored = this.pageAnchor(anchorRows[index].key, { ...anchor, rowViewportTop: top })
+            const restored = this.pageAnchor(key, { ...anchor, rowViewportTop: top })
               .restore(node, flow, applyScrollDrift, schedule)
             finish(restored)
           })
@@ -771,7 +782,7 @@ function renderClassicGrouped(rows, clocks, props, renderRows, overrides, wrapMo
       key: row.key,
       className: 'dsb-vrow',
       'data-bt-vrow': wrapMode === 'committed' ? row.key : undefined,
-      'data-bt-row-key': grouped && wrapMode === 'classic' ? row.key : undefined,
+      'data-bt-row-key': grouped && wrapMode !== 'committed' ? row.key : undefined,
       'data-bt-row-session': props.sessionId,
       'data-bt-classic-row': wrapMode !== 'committed' ? row.key : undefined,
       'data-vkind': row.kind === 'user' ? 'u' : (row.kind === 'part-start' ? 'earlier' : undefined),
