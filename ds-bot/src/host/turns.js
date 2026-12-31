@@ -2554,7 +2554,6 @@ export function install(rt) {
   function takeOverNotice(id, entry) {
     if (!entry.backgroundNotice) return
     entry.backgroundNotice = false
-    entry.backgroundWorkId = undefined
     if (entry.info?.handoffNotice) {
       rt.noteOrphanedHandoffExchange?.(id, entry.info)
       entry.info = undefined
@@ -4687,7 +4686,6 @@ export function install(rt) {
     entry.retrying = false
     entry.answers = false
     entry.backgroundNotice = false
-    entry.backgroundWorkId = undefined
     entry.opened = false
     entry.userInput = entry.pendingUserInput === true
     entry.pendingUserInput = false
@@ -4860,7 +4858,7 @@ export function install(rt) {
         setActivity(id, undefined)
       } else {
         entry.answers = true
-        if (!opened) { entry.backgroundNotice = false; entry.backgroundWorkId = undefined }
+        if (!opened) entry.backgroundNotice = false
         else if (isHumanUserInput) takeOverNotice(id, entry)
         if (!opened && isBareHandoff(entry.info)) {
           rt.noteOrphanedHandoffExchange?.(id, entry.info)
@@ -4874,12 +4872,12 @@ export function install(rt) {
     } else if (entry.turn !== undefined && !entry.suppressedSubagent && !entry.suppressedToolJobs
       && groupOwner && backgroundNotice(source)) {
       // A notice wakes the turn in either order, without adopting the handoff's work.
-      entry.backgroundNotice = !entry.answers || entry.backgroundNotice
+      // A standalone notice that continues the member's active room work is an
+      // ordinary work reply, not a handoff notice: it settles the work and its files.
+      const continuesWork = entry.info === undefined && noticeWorkIdFor(id, source, event) !== undefined
+      entry.backgroundNotice = (!entry.answers || entry.backgroundNotice) && !continuesWork
       entry.opened = true
       entry.answers = true
-      if (entry.info === undefined && entry.backgroundWorkId === undefined) {
-        entry.backgroundWorkId = noticeWorkIdFor(id, source, event)
-      }
       if (isBareHandoff(entry.info)) {
         unmarkExchangeTurn(id, entry.turn)
         entry.info = { ...entry.info, handoffNotice: true }
@@ -5426,7 +5424,7 @@ export function install(rt) {
       }
     }
     // Even a standalone notice must not claim a member's active work or files.
-    const info = entry.info ?? (entry.backgroundNotice && entry.backgroundWorkId === undefined ? { handoffNotice: true } : undefined)
+    const info = entry.info ?? (entry.backgroundNotice ? { handoffNotice: true } : undefined)
     const given = rt.givenBy?.(id)
     const byItself = given?.duty === true
     if (byItself) rt.initiativeSpent?.(id, entry.tokens ?? 0)
@@ -5467,7 +5465,6 @@ export function install(rt) {
     }
     entry.turn = undefined
     entry.info = undefined
-    entry.backgroundWorkId = undefined
     entry.dispatchedWorkId = undefined
     entry.dispatchedAdopted = undefined
     entry.texts = []
