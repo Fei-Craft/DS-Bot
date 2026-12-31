@@ -1408,6 +1408,28 @@ test('findChunkUrl and createChunkLoader fail closed when location.href is missi
     await assert.rejects(() => loaderWithBase(0), /custom-chunk-good\.js/)
     assert.deepEqual(await loaderWithBase(1), { via: 'importUrl', url: `${goodUrl}?retry=1` })
     assert.deepEqual(importedUrls, [`${goodUrl}?retry=1`])
+
+    // Environments without globalThis.URL (e.g. minimal Node vm contexts) fail closed without ReferenceError.
+    const prevUrl = globalThis.URL
+    try {
+      delete globalThis.URL
+      assert.equal(findChunkUrl(goodErr, 'custom-chunk'), null)
+      assert.equal(findChunkUrl(goodErr, 'custom-chunk', { trustedBase: 'http://127.0.0.1:4123/' }), null)
+      let noUrlCount = 0
+      const loaderNoUrl = createChunkLoader(
+        () => {
+          noUrlCount += 1
+          if (noUrlCount === 1) return Promise.reject(new Error('ChunkBoom'))
+          return Promise.resolve({ ok: 'recovered-without-url' })
+        },
+        'custom-chunk',
+      )
+      await assert.rejects(() => loaderNoUrl(0), /ChunkBoom/)
+      assert.deepEqual(await loaderNoUrl(1), { ok: 'recovered-without-url' })
+      assert.equal(noUrlCount, 2)
+    } finally {
+      globalThis.URL = prevUrl
+    }
   } finally {
     if (prevLocation === undefined) delete globalThis.location
     else globalThis.location = prevLocation

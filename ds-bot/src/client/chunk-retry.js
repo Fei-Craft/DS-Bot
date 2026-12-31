@@ -32,10 +32,12 @@ const ALLOWED_CHUNK_PROTOCOLS = new Set(['http:', 'https:', 'dsh-app:', 'file:']
 const ALLOWED_RESOURCE_INITIATORS = new Set(['script', 'link', ''])
 
 function parseBaseUrl(raw) {
-  if (raw instanceof URL) return raw
+  const UrlCtor = globalThis.URL
+  if (typeof UrlCtor !== 'function') return null
+  if (raw instanceof UrlCtor) return raw
   if (typeof raw !== 'string' || !raw) return null
   try {
-    return new URL(raw)
+    return new UrlCtor(raw)
   } catch {
     return null
   }
@@ -49,9 +51,11 @@ function getExpectedBaseUrl(trustedBase = undefined) {
 }
 
 function isTrustedChunkUrl(candidate, expectedBase) {
+  const UrlCtor = globalThis.URL
+  if (typeof UrlCtor !== 'function') return false
   let parsed
   try {
-    parsed = new URL(candidate)
+    parsed = new UrlCtor(candidate)
   } catch {
     return false
   }
