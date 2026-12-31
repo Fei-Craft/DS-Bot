@@ -47,6 +47,7 @@
     "src/host/",
     "src/shared/",
     "!src/shared/locales/*.js",
+    "src/shared/locales/zh.js",
     "src/shared/locales/zh-tw-runtime.js",
     "src/shared/locales/zh-tw.js",
     "src/deep-view/",

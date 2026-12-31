@@ -1404,15 +1404,20 @@ test('every SettingsTour step copy string translates across all 7 non-English lo
   }
 })
 
-test('ds-bot/package.json files excludes raw non-runtime locale catalogs while keeping zh-tw generated files', () => {
+test('ds-bot/package.json files excludes raw non-runtime locale catalogs while keeping zh-tw and its zh dependency', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const files = pkg.files ?? []
   const sharedIdx = files.indexOf('src/shared/')
   const excludeIdx = files.indexOf('!src/shared/locales/*.js')
+  const zhIdx = files.indexOf('src/shared/locales/zh.js')
   const zhTwRuntimeIdx = files.indexOf('src/shared/locales/zh-tw-runtime.js')
   const zhTwIdx = files.indexOf('src/shared/locales/zh-tw.js')
   assert.ok(sharedIdx >= 0, 'expected src/shared/ in package.json files')
   assert.ok(excludeIdx > sharedIdx, 'expected !src/shared/locales/*.js after src/shared/ in package.json files')
+  assert.ok(zhIdx > excludeIdx, 'expected src/shared/locales/zh.js re-included after exclusion (imported by zh-tw.js)')
   assert.ok(zhTwRuntimeIdx > excludeIdx, 'expected src/shared/locales/zh-tw-runtime.js re-included after exclusion for alpha-release')
   assert.ok(zhTwIdx > excludeIdx, 'expected src/shared/locales/zh-tw.js re-included after exclusion for alpha-release')
+  for (const loc of ['ja', 'ko', 'es', 'fr', 'de']) {
+    assert.equal(files.includes(`src/shared/locales/${loc}.js`), false, `expected src/shared/locales/${loc}.js to remain excluded from npm pack`)
+  }
 })
