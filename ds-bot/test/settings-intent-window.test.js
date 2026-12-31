@@ -2973,5 +2973,40 @@ test('SettingsIntent useLayoutEffect reads live refs so a stale saving=false ren
   assert.equal(currentFeedback, true)
 })
 
+test('ComputerPage provider Retry passes { lock: false } so Settings can still close while ensureProvider runs', async () => {
+  let resolveRetry
+  let retryCalls = 0
+  let currentSaving = false
+  const ui = await open({
+    page: 'computer',
+    roster: makeRoster({
+      computer: {
+        enabled: true,
+        provider: { state: 'error', message: 'Provider failed' },
+      },
+    }),
+    more: {
+      computerProviderRetry: () => {
+        retryCalls += 1
+        return new Promise((resolve) => { resolveRetry = resolve })
+      },
+      setSettingsSaving(saving) { currentSaving = Boolean(saving) },
+      isSettingsSaving: () => currentSaving,
+    },
+  })
+
+  const retryButton = [...window.document.querySelectorAll('button')].find(btn => btn.textContent === 'Retry')
+  assert.ok(retryButton, 'Retry button renders for error provider state')
+  await act(async () => { retryButton.click() })
+  assert.equal(retryCalls, 1)
+  assert.equal(currentSaving, false, 'provider Retry must not acquire settingsSaving lock')
+  assert.equal(ui.$('.bt-settings-close').disabled, false, 'close button stays enabled during provider Retry')
+
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1, 'Settings can close while provider Retry is in flight')
+
+  await act(async () => { resolveRetry?.() })
+})
+
 
 

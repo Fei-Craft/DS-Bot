@@ -379,7 +379,7 @@ export function createClassicAdapter({
   const startPresetCreator = async () => {
     const actions = getActions()
     const snap = roster.getSnapshot()
-    if (snap.readOnly) return undefined
+    if (snap.readOnly || ui.getSnapshot().settingsSaving) return undefined
     const prevShown = shown.getSnapshot()
     if (prevShown && !isAgentSession(prevShown)) lastTeamSession = prevShown
     if (surface.getSnapshot().mode !== 'agent') {

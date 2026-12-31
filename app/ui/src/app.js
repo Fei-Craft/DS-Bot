@@ -443,8 +443,14 @@ export function App({ initialTeam } = {}) {
     surfaceMode,
     localeVersion,
     onRestoredSession: () => actions.refreshClassicSessions?.(),
-    onOpenClassicSession: actions.openAgentSession,
-    onStartPresetCreator: () => actions.startPresetCreator?.(),
+    onOpenClassicSession: (sessionId) => {
+      if (actions.isSettingsSaving?.()) return
+      actions.openAgentSession?.(sessionId)
+    },
+    onStartPresetCreator: () => {
+      if (actions.isSettingsSaving?.()) return undefined
+      return actions.startPresetCreator?.()
+    },
   }), [readOnly, surfaceMode, localeVersion, actions])
   const isNarrow = useNarrowViewport()
   const [drawerOpen, setDrawerOpen] = useState(false)

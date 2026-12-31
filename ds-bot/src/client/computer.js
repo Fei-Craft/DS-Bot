@@ -93,7 +93,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
     computer.enabled ? h(Section, { key: 'provider', title: t('Computer provider') },
       h(Row, { label: t(providerTitle(provider)), hint: provider.message },
         ['error', 'missing', 'occupied'].includes(provider.state) && actions.computerProviderRetry
-          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(actions.computerProviderRetry()) } }, t('Retry')) : null),
+          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(actions.computerProviderRetry(), { lock: false }) } }, t('Retry')) : null),
       provider.state === 'missing' && provider.install?.command ? h(InstallRow, { install: provider.install, Row }) : null,
       computer.macos === true && provider.state === 'ready' ? [permRow('accessibility', 'Accessibility'), permRow('screenRecording', 'Screen Recording')] : null) : null,
     h(Section, { key: 'bots', tour: 'comp-bots' },

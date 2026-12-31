@@ -884,3 +884,31 @@ test('behavior lock: desktop setSurface is blocked while settingsSaving is true 
   }
 })
 
+test('behavior lock: desktop startPresetCreator is blocked while settingsSaving is true', async () => {
+  const calls = []
+  const callHandler = async (endpoint, body) => {
+    calls.push([endpoint, body])
+    if (endpoint === 'state') return makeRealHostState({ revision: 1 })
+    return {}
+  }
+  const d = await bootDesktop({ callHandler })
+  const stop = d.team.start()
+  try {
+    await tick()
+    await tick()
+
+    assert.equal(d.team.snapshots.surface().mode, 'bot')
+    d.team.actions.openSettings('presets')
+    d.team.actions.setSettingsSaving(true)
+
+    const beforeCalls = calls.length
+    const result = await d.team.actions.startPresetCreator()
+    assert.equal(result, undefined)
+    assert.equal(d.team.snapshots.surface().mode, 'bot')
+    assert.equal(d.team.snapshots.ui().settings?.page, 'presets')
+    assert.equal(calls.length, beforeCalls, 'startPresetCreator must not dispatch RPCs while saving')
+  } finally {
+    stop()
+  }
+})
+

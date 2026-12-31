@@ -59353,7 +59353,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
         Row4,
         { label: t(providerTitle(provider)), hint: provider.message },
         ["error", "missing", "occupied"].includes(provider.state) && actions.computerProviderRetry ? (0, import_react32.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => {
-          if (!readOnly) void run2(actions.computerProviderRetry());
+          if (!readOnly) void run2(actions.computerProviderRetry(), { lock: false });
         } }, t("Retry")) : null
       ),
       provider.state === "missing" && provider.install?.command ? (0, import_react32.createElement)(InstallRow, { install: provider.install, Row: Row4 }) : null,
