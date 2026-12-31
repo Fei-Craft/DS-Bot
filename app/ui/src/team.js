@@ -5,7 +5,6 @@
 import { useRef, useSyncExternalStore } from 'react'
 import { watchAgentTerminals } from '../../../ds-bot/src/client/agent-terminals.js'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
 import { frameLayout } from '../../../ds-bot/src/client/frame-layout.js'
@@ -1388,20 +1387,33 @@ export function createTeam({ onPluginsChange } = {}) {
       }
     })
     const stopFeed = feed.start()
-    const stopApprovalNotices = noticeApprovals({
-      work,
-      roster,
-      shownSession: () => shown.getSnapshot(),
-      chatCovered: () => {
-        const snap = ui.getSnapshot()
-        return Boolean(snap.settings || snap.memory || isCovered(snap))
-      },
-      openSession: (id) => {
-        actions.closeSettings()
-        actions.closeMemory()
-        actions.openSession(id)
-      },
-    })
+    let stoppedApprovalNotices = false
+    let stopApprovalNoticesFn = null
+    if (typeof window === 'undefined' || typeof window.dsBotApp?.notify !== 'function') {
+      const since = Date.now()
+      void import('../../../ds-bot/src/client/approval-notices.js').then(({ noticeApprovals }) => {
+        if (stoppedApprovalNotices) return
+        stopApprovalNoticesFn = noticeApprovals({
+          work,
+          roster,
+          shownSession: () => shown.getSnapshot(),
+          chatCovered: () => {
+            const snap = ui.getSnapshot()
+            return Boolean(snap.settings || snap.memory || isCovered(snap))
+          },
+          openSession: (id) => {
+            actions.closeSettings()
+            actions.closeMemory()
+            actions.openSession(id)
+          },
+          since,
+        })
+      }).catch(() => {})
+    }
+    const stopApprovalNotices = () => {
+      stoppedApprovalNotices = true
+      stopApprovalNoticesFn?.()
+    }
     const stopBrowsers = browserCtrl.start()
     const blockingQuestionKey = (entry) => {
       const token = entry?.callId !== undefined && entry?.callId !== null && entry?.callId !== ''

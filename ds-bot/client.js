@@ -46275,11 +46275,14 @@ function needsIdleSample(computer, settings) {
   return Object.values(computer?.bots ?? {}).some((entry) => entry?.waitingFor === "user-idle") || Object.values(settings?.bots ?? {}).some((bot) => bot?.level === "foreground" || bot?.level === "full");
 }
 
-// src/client/queue-copy.js
+// src/client/copy.js
 init_i18n();
-var queueSendNowLabel = (running, canSendIdle) => running || !canSendIdle ? t("Send now") : t("Send queued message");
-var queueSendNowTitle = (running, canSendIdle) => running ? t("Send now (interrupts the current turn)") : canSendIdle ? void 0 : t("Only while a turn is running");
-var queueSendNowError = (running) => running ? t("Couldn’t send the queued message right now. Try again.") : t("Couldn’t send the queued message. Try again.");
+var composerSendQueuedPlaceholder = ({ running, enterToSend = true, shortcut = "Ctrl+Enter" }) => {
+  if (running) {
+    return enterToSend ? t("Press Enter to send queued messages now") : t("Press {shortcut} to send queued messages now", { shortcut });
+  }
+  return enterToSend ? t("Press Enter to send queued messages") : t("Press {shortcut} to send queued messages", { shortcut });
+};
 var queueSendNowBatchError = () => t("Couldn’t send the queued messages right now. Try again.");
 
 // src/client/send-request.js
@@ -49915,33 +49918,7 @@ function scaleCss(css) {
   return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
 }
 
-// src/client/style-install.js
-var PLUGIN_ID = "ds-bot";
-var lastSheet = null;
-var tailSheets = /* @__PURE__ */ new Set();
-function syncTailOrder() {
-  for (const sheet of tailSheets) {
-    if (sheet.isConnected && sheet.parentNode === document.head) document.head.appendChild(sheet);
-  }
-  if (lastSheet?.isConnected && lastSheet.parentNode === document.head) document.head.appendChild(lastSheet);
-}
-function installStyles(text, tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  style.textContent = scaleCss(text);
-  document.head.appendChild(style);
-  syncTailOrder();
-  return style;
-}
-function installLastStyles(tag) {
-  const style = document.createElement("style");
-  style.dataset.dshBot = tag;
-  style.dataset.plugin = PLUGIN_ID;
-  document.head.appendChild(style);
-  lastSheet = style;
-  return style;
-}
+// src/client/style-compile.js
 var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
 var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
 function sheetClassNames(sheet) {
@@ -50066,6 +50043,34 @@ function installCompiledStyles(source, tag) {
     syncHeadWatchers();
     style.remove();
   };
+}
+
+// src/client/style-install.js
+var PLUGIN_ID = "ds-bot";
+var lastSheet = null;
+var tailSheets = /* @__PURE__ */ new Set();
+function syncTailOrder() {
+  for (const sheet of tailSheets) {
+    if (sheet.isConnected && sheet.parentNode === document.head) document.head.appendChild(sheet);
+  }
+  if (lastSheet?.isConnected && lastSheet.parentNode === document.head) document.head.appendChild(lastSheet);
+}
+function installStyles(text, tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  style.textContent = scaleCss(text);
+  document.head.appendChild(style);
+  syncTailOrder();
+  return style;
+}
+function installLastStyles(tag) {
+  const style = document.createElement("style");
+  style.dataset.dshBot = tag;
+  style.dataset.plugin = PLUGIN_ID;
+  document.head.appendChild(style);
+  lastSheet = style;
+  return style;
 }
 
 // src/client/managed-style.js
@@ -116252,6 +116257,134 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   ];
 }
 
+// src/client/shortcuts-format.js
+var SHORTCUT_GROUPS = [
+  { id: "navigation", label: "Navigation" },
+  { id: "panels", label: "Panels" },
+  { id: "conversation", label: "Conversation" },
+  { id: "application", label: "Application" },
+  { id: "chats", label: "Quick switch" }
+];
+var CODE_LABELS = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Space: "Space",
+  Enter: "Enter",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Escape: "Esc",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Home: "Home",
+  End: "End",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  MouseBack: "Mouse Back",
+  MouseForward: "Mouse Forward"
+};
+var MODIFIER_CODES = /* @__PURE__ */ new Set([
+  "ShiftLeft",
+  "ShiftRight",
+  "ControlLeft",
+  "ControlRight",
+  "AltLeft",
+  "AltRight",
+  "MetaLeft",
+  "MetaRight",
+  "OSLeft",
+  "OSRight",
+  "CapsLock"
+]);
+function bindingToDshModifiers(binding) {
+  if (!binding) return [];
+  const mods = [];
+  if (binding.mod) mods.push("primary");
+  if (binding.ctrl) mods.push("control");
+  if (binding.alt) mods.push("alt");
+  if (binding.shift) mods.push("shift");
+  return mods;
+}
+function pluginShortcutDefaults(def) {
+  const code = def?.defaultBinding?.code;
+  if (!code || isMouseBindingCode(code)) return {};
+  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
+  const webModifiers = def?.plugin?.webModifiers;
+  return {
+    "desktop:macos": { code, modifiers: desktopModifiers },
+    "desktop:windows": { code, modifiers: desktopModifiers },
+    "desktop:linux": { code, modifiers: desktopModifiers },
+    ...webModifiers ? {
+      "web:macos": { code, modifiers: webModifiers },
+      "web:windows": { code, modifiers: webModifiers }
+    } : {}
+  };
+}
+function codeLabel(code) {
+  if (!code) return "";
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
+  return CODE_LABELS[code] ?? code;
+}
+function formatBindingCaps(binding, mac = isMacPlatform()) {
+  if (!binding || !binding.code) return [];
+  const mods = resolveModifiers(binding, mac);
+  const caps = [];
+  if (mac) {
+    if (mods.ctrl) caps.push("⌃");
+    if (mods.alt) caps.push("⌥");
+    if (mods.shift) caps.push("⇧");
+    if (mods.meta) caps.push("⌘");
+  } else {
+    if (mods.ctrl) caps.push("Ctrl");
+    if (mods.alt) caps.push("Alt");
+    if (mods.shift) caps.push("Shift");
+    if (mods.meta) caps.push("Meta");
+  }
+  caps.push(codeLabel(binding.code));
+  return caps;
+}
+function formatBindingAria(binding, mac = isMacPlatform()) {
+  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
+  const mods = resolveModifiers(binding, mac);
+  const parts = [];
+  if (mods.ctrl) parts.push("Control");
+  if (mods.alt) parts.push("Alt");
+  if (mods.shift) parts.push("Shift");
+  if (mods.meta) parts.push("Meta");
+  parts.push(codeLabel(binding.code));
+  return parts.join("+");
+}
+function eventToBinding(event, mac = isMacPlatform()) {
+  if (!event || isImeComposing(event) || isAltGraph(event)) return null;
+  const code = codeOfEvent(event);
+  if (!code || MODIFIER_CODES.has(code)) return null;
+  const metaKey = Boolean(event.metaKey ?? event.meta);
+  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
+  const altKey = Boolean(event.altKey ?? event.alt);
+  const shiftKey = Boolean(event.shiftKey ?? event.shift);
+  if (!mac && metaKey) return null;
+  return {
+    code,
+    mod: mac ? metaKey : ctrlKey,
+    ctrl: mac ? ctrlKey : false,
+    alt: altKey,
+    shift: shiftKey
+  };
+}
+
 // src/client/shortcuts-model.js
 init_brand();
 init_text();
@@ -116265,13 +116398,6 @@ var MOUSE_FORWARD_CODE = "MouseForward";
 var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
 var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
 var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
-var SHORTCUT_GROUPS = [
-  { id: "navigation", label: "Navigation" },
-  { id: "panels", label: "Panels" },
-  { id: "conversation", label: "Conversation" },
-  { id: "application", label: "Application" },
-  { id: "chats", label: "Quick switch" }
-];
 var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
   code,
   mod: Boolean(mod),
@@ -116364,31 +116490,7 @@ var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]
 function shortcutsForHost(host = "desktop") {
   return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
 }
-function bindingToDshModifiers(binding) {
-  if (!binding) return [];
-  const mods = [];
-  if (binding.mod) mods.push("primary");
-  if (binding.ctrl) mods.push("control");
-  if (binding.alt) mods.push("alt");
-  if (binding.shift) mods.push("shift");
-  return mods;
-}
-function pluginShortcutDefaults(def) {
-  const code = def?.defaultBinding?.code;
-  if (!code || isMouseBindingCode(code)) return {};
-  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
-  const webModifiers = def?.plugin?.webModifiers;
-  return {
-    "desktop:macos": { code, modifiers: desktopModifiers },
-    "desktop:windows": { code, modifiers: desktopModifiers },
-    "desktop:linux": { code, modifiers: desktopModifiers },
-    ...webModifiers ? {
-      "web:macos": { code, modifiers: webModifiers },
-      "web:windows": { code, modifiers: webModifiers }
-    } : {}
-  };
-}
-var MODIFIER_CODES = /* @__PURE__ */ new Set([
+var MODIFIER_CODES2 = /* @__PURE__ */ new Set([
   "ShiftLeft",
   "ShiftRight",
   "ControlLeft",
@@ -116417,35 +116519,35 @@ var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
 ]);
 var RESERVED_MAC_MOD_CODES = /* @__PURE__ */ new Set(["KeyM", "KeyR", "Minus", "Equal"]);
 var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
-var CODE_LABELS = {
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-  Space: "Space",
-  Enter: "Enter",
-  Tab: "Tab",
-  Backspace: "Backspace",
-  Delete: "Delete",
-  Escape: "Esc",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  Home: "Home",
-  End: "End",
-  PageUp: "PgUp",
-  PageDown: "PgDn",
-  MouseBack: "Mouse Back",
-  MouseForward: "Mouse Forward"
-};
+var NAMED_KEY_CODES = /* @__PURE__ */ new Set([
+  "Backquote",
+  "Minus",
+  "Equal",
+  "BracketLeft",
+  "BracketRight",
+  "Backslash",
+  "Semicolon",
+  "Quote",
+  "Comma",
+  "Period",
+  "Slash",
+  "Space",
+  "Enter",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "MouseBack",
+  "MouseForward"
+]);
 var KEY_TO_CODE = {
   "`": "Backquote",
   "~": "Backquote",
@@ -116481,7 +116583,7 @@ function codeOfEvent(event) {
     if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
   }
   if (FUNCTION_CODE.test(key)) return key;
-  if (key in CODE_LABELS) return key;
+  if (NAMED_KEY_CODES.has(key)) return key;
   return "";
 }
 function resolveModifiers(binding, mac = isMacPlatform()) {
@@ -116498,7 +116600,7 @@ function resolveModifiers(binding, mac = isMacPlatform()) {
 function normalizeBinding(raw) {
   if (raw === null) return null;
   if (!raw || typeof raw !== "object" || typeof raw.code !== "string" || raw.code === "") return void 0;
-  if (MODIFIER_CODES.has(raw.code)) return void 0;
+  if (MODIFIER_CODES2.has(raw.code)) return void 0;
   return {
     code: raw.code,
     mod: Boolean(raw.mod),
@@ -116522,42 +116624,6 @@ function bindingsEqual(a, b2, mac = isMacPlatform()) {
   if (a === b2) return true;
   if (!a || !b2) return false;
   return bindingKey(a, mac) === bindingKey(b2, mac);
-}
-function codeLabel(code) {
-  if (!code) return "";
-  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
-  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
-  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
-  return CODE_LABELS[code] ?? code;
-}
-function formatBindingCaps(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code) return [];
-  const mods = resolveModifiers(binding, mac);
-  const caps = [];
-  if (mac) {
-    if (mods.ctrl) caps.push("⌃");
-    if (mods.alt) caps.push("⌥");
-    if (mods.shift) caps.push("⇧");
-    if (mods.meta) caps.push("⌘");
-  } else {
-    if (mods.ctrl) caps.push("Ctrl");
-    if (mods.alt) caps.push("Alt");
-    if (mods.shift) caps.push("Shift");
-    if (mods.meta) caps.push("Meta");
-  }
-  caps.push(codeLabel(binding.code));
-  return caps;
-}
-function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
-  const mods = resolveModifiers(binding, mac);
-  const parts = [];
-  if (mods.ctrl) parts.push("Control");
-  if (mods.alt) parts.push("Alt");
-  if (mods.shift) parts.push("Shift");
-  if (mods.meta) parts.push("Meta");
-  parts.push(codeLabel(binding.code));
-  return parts.join("+");
 }
 function isCommandAvailable(def, {
   hasSurface = true,
@@ -116592,23 +116658,6 @@ function isReservedZoomKeyEvent(event, mac = isMacPlatform()) {
   if (event.key === "0" && (!shiftKey || event.code === "Digit0")) return true;
   return false;
 }
-function eventToBinding(event, mac = isMacPlatform()) {
-  if (!event || isImeComposing(event) || isAltGraph(event)) return null;
-  const code = codeOfEvent(event);
-  if (!code || MODIFIER_CODES.has(code)) return null;
-  const metaKey = Boolean(event.metaKey ?? event.meta);
-  const ctrlKey = Boolean(event.ctrlKey ?? event.control);
-  const altKey = Boolean(event.altKey ?? event.alt);
-  const shiftKey = Boolean(event.shiftKey ?? event.shift);
-  if (!mac && metaKey) return null;
-  return {
-    code,
-    mod: mac ? metaKey : ctrlKey,
-    ctrl: mac ? ctrlKey : false,
-    alt: altKey,
-    shift: shiftKey
-  };
-}
 function mouseButtonCodeOfEvent(event) {
   if (!event) return "";
   if (typeof event.code === "string" && isMouseBindingCode(event.code)) return event.code;
@@ -116635,7 +116684,7 @@ function mouseEventToBinding(event, mac = isMacPlatform()) {
   };
 }
 function validateBinding(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || MODIFIER_CODES.has(binding.code)) {
+  if (!binding || !binding.code || MODIFIER_CODES2.has(binding.code)) {
     return { ok: false, reason: "modifier-only" };
   }
   const mods = resolveModifiers(binding, mac);
@@ -116880,7 +116929,7 @@ function matchShortcutEvent(event, {
   if (isReservedZoomKeyEvent(event, mac)) return null;
   if (!ignoreRecording && isShortcutRecording()) return null;
   const code = codeOfEvent(event);
-  if (!code || MODIFIER_CODES.has(code)) return null;
+  if (!code || MODIFIER_CODES2.has(code)) return null;
   const metaKey = Boolean(event.metaKey ?? event.meta);
   const ctrlKey = Boolean(event.ctrlKey ?? event.control);
   const altKey = Boolean(event.altKey ?? event.alt);
@@ -137211,15 +137260,6 @@ function watchAgentTerminals(slots, sessionId, onError) {
   };
 }
 
-// src/client/copy.js
-init_i18n();
-var composerSendQueuedPlaceholder = ({ running, enterToSend = true, shortcut = "Ctrl+Enter" }) => {
-  if (running) {
-    return enterToSend ? t("Press Enter to send queued messages now") : t("Press {shortcut} to send queued messages now", { shortcut });
-  }
-  return enterToSend ? t("Press Enter to send queued messages") : t("Press {shortcut} to send queued messages", { shortcut });
-};
-
 // src/client/enter-steer.js
 var emptyPlainDraft = (input) => input !== void 0 && input.phase === "plain" && input.draft.trim() === "" && input.attachmentIds.length === 0;
 var steerable = (input) => emptyPlainDraft(input) && input.queue.some((message) => message.source?.kind === "user");
@@ -150173,6 +150213,12 @@ function installBotMentionRule(userText, roster) {
     off?.();
   };
 }
+
+// src/client/queue-copy.js
+init_i18n();
+var queueSendNowLabel = (running, canSendIdle) => running || !canSendIdle ? t("Send now") : t("Send queued message");
+var queueSendNowTitle = (running, canSendIdle) => running ? t("Send now (interrupts the current turn)") : canSendIdle ? void 0 : t("Only while a turn is running");
+var queueSendNowError = (running) => running ? t("Couldn’t send the queued message right now. Try again.") : t("Couldn’t send the queued message. Try again.");
 
 // src/client/queue-dock.js
 var import_react173 = require("react");

@@ -17,3 +17,5 @@ export const composerSendQueuedPlaceholder = ({ running, enterToSend = true, sho
     ? t('Press Enter to send queued messages')
     : t('Press {shortcut} to send queued messages', { shortcut })
 }
+
+export const queueSendNowBatchError = () => t('Couldn’t send the queued messages right now. Try again.')
