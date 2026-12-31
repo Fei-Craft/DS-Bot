@@ -797,12 +797,21 @@ export async function main(argv) {
           ? 'merge'
           : (rawMode || 'merge')
         const passphrase = typeof flags.passphrase === 'string' ? flags.passphrase : (process.env.DS_BOT_BACKUP_PASSPHRASE ?? '')
+        let vaultPassphrase = ''
+        {
+          const { passphraseFromEnv } = await import('../src/host/secrets-crypto.js')
+          const envPass = passphraseFromEnv(process.env)
+          if (envPass && typeof envPass.passphrase === 'string' && envPass.passphrase.trim() !== '') {
+            vaultPassphrase = envPass.passphrase
+          }
+        }
         const restored = await restoreBackupArchive({
           archivePath: resolve(expandHomePath(archivePath)),
           home,
           dshHome,
           mode,
           passphrase,
+          vaultPassphrase,
         })
         if (asJson) console.log(JSON.stringify(restored, null, 2))
         else {

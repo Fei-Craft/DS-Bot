@@ -233,7 +233,7 @@ export function needsLocalZip64Header(uncompSize, method) {
  * Stream a ZIP archive directly to `outputPath` on disk without buffering all entry data in RAM.
  * Each entry supports `{ name, data?: Buffer|Uint8Array|string, filePath?: string, mtime?: Date, compress?: boolean }`.
  */
-export async function createZipFile(outputPath, entries, { strictWindows = process.platform === 'win32', mode } = {}) {
+export async function createZipFile(outputPath, entries, { strictWindows = process.platform === 'win32', mode, forceLocalZip64 = false } = {}) {
   if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
   const out = createWriteStream(outputPath, mode !== undefined ? { mode } : undefined)
   let outError = null
@@ -262,9 +262,18 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
         const uncompSize = st.size
         const wantCompress = entry.compress !== false && uncompSize > 32
         const method = wantCompress ? METHOD_DEFLATE : METHOD_STORE
-        const useLocalZip64 = needsLocalZip64Header(uncompSize, method)
+        const useLocalZip64 = forceLocalZip64 || needsLocalZip64Header(uncompSize, method)
         const versionNeeded = useLocalZip64 ? 45 : 20
         const flags = UTF8_FLAG | DATA_DESCRIPTOR_FLAG
+
+        let localExtra = Buffer.alloc(0)
+        if (useLocalZip64) {
+          localExtra = Buffer.alloc(20)
+          localExtra.writeUInt16LE(ZIP64_EXTRA_ID, 0)
+          localExtra.writeUInt16LE(16, 2)
+          localExtra.writeBigUInt64LE(0n, 4) // uncompressed size (in Zip64 data descriptor)
+          localExtra.writeBigUInt64LE(0n, 12) // compressed size (in Zip64 data descriptor)
+        }
 
         const localHeader = Buffer.alloc(30)
         localHeader.writeUInt32LE(LOCAL_FILE_HEADER_SIG, 0)
@@ -277,12 +286,15 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
         localHeader.writeUInt32LE(0, 18) // compSize in data descriptor
         localHeader.writeUInt32LE(0, 22) // uncompSize in data descriptor
         localHeader.writeUInt16LE(nameBuf.length, 26)
-        localHeader.writeUInt16LE(0, 28)
+        localHeader.writeUInt16LE(localExtra.length, 28)
 
         const localOffset = offset
         await writeBufferChunk(out, localHeader)
         await writeBufferChunk(out, nameBuf)
-        offset += localHeader.length + nameBuf.length
+        if (localExtra.length > 0) {
+          await writeBufferChunk(out, localExtra)
+        }
+        offset += localHeader.length + nameBuf.length + localExtra.length
 
         let checksum = 0
         let actualUncomp = 0

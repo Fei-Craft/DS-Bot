@@ -162,6 +162,7 @@ export function createBackupScheduler({
   deleteSecret = async () => {},
   isSecretsLocked = () => false,
   readDecryptedSecrets = null,
+  encryptVaultSecrets = null,
   isReadOnly = () => false,
   assertWriteLease = null,
   ownLockToken = () => null,
@@ -885,6 +886,8 @@ export function createBackupScheduler({
         dshHome,
         mode,
         passphrase,
+        readDecryptedSecrets,
+        encryptVaultSecrets,
         liveHost,
         ownLockToken: ownLockToken(),
         ensureWorkspace,
@@ -974,6 +977,7 @@ export function install(rt) {
     },
     isSecretsLocked: () => rt.secretStoreStatus?.()?.locked === true,
     readDecryptedSecrets: () => rt.exportDecryptedSecrets?.() ?? null,
+    encryptVaultSecrets: payload => rt.encryptSecretsWithVault?.(payload) ?? null,
     isReadOnly: () => rt.readOnly?.() !== undefined
       || (typeof rt.teamWriteLease === 'function' && rt.teamWriteLease() === undefined),
     assertWriteLease: (context) => {

@@ -679,9 +679,12 @@ export function createS3Target({
         const xml = await res.text()
         const parsed = parseS3ListXml(xml, cleanPrefix)
         all.push(...parsed.items)
-        if (!parsed.isTruncated || !parsed.nextContinuationToken) {
+        if (!parsed.isTruncated) {
           truncated = false
           break
+        }
+        if (!parsed.nextContinuationToken) {
+          throw new Error('S3 list returned IsTruncated=true without NextContinuationToken; refusing to return an incomplete backup listing')
         }
         truncated = true
         token = parsed.nextContinuationToken

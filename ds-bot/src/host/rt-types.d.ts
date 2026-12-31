@@ -612,6 +612,8 @@ export interface HostRuntime {
   emitWorkSettled: any
   /** @owner src/host/providers.js */
   enableAdaptiveCompat: any
+  /** @owner src/host/secrets.js */
+  encryptSecretsWithVault: any
   /** @owner src/host/room-reports.js */
   endWithdrawingRelay: any
   /** @owner src/host/engine-settings.js */

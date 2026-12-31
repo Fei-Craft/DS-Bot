@@ -956,6 +956,8 @@ function collectEntitySessionIds(bots, rooms, botIds, roomIds) {
   for (const botId of botIds) {
     const bot = bots?.[botId]
     if (!bot || typeof bot !== 'object') continue
+    addSid(botId)
+    addSid(bot.id)
     addSid(bot.sessionId)
     addSegments(bot.segments)
     for (const task of normalizeTaskList(bot.tasks)) {
@@ -967,6 +969,8 @@ function collectEntitySessionIds(bots, rooms, botIds, roomIds) {
   for (const roomId of roomIds) {
     const room = rooms?.[roomId]
     if (!room || typeof room !== 'object') continue
+    addSid(roomId)
+    addSid(room.id)
     addSid(room.sessionId)
     addSegments(room.parts)
     if (room.sessions && typeof room.sessions === 'object' && !Array.isArray(room.sessions)) {
@@ -1459,6 +1463,9 @@ export async function restoreBackupArchive({
   dshHome = dirname(resolve(home)),
   mode = 'merge',
   passphrase = '',
+  vaultPassphrase = '',
+  readDecryptedSecrets = null,
+  encryptVaultSecrets = null,
   liveHost = false,
   ownLockToken = null,
   ensureWorkspace = null,
@@ -1495,6 +1502,9 @@ export async function restoreBackupArchive({
       dshHome,
       mode,
       passphrase,
+      vaultPassphrase,
+      readDecryptedSecrets,
+      encryptVaultSecrets,
       liveHost,
       ownLockToken,
       ensureWorkspace,
@@ -1558,6 +1568,9 @@ async function restoreBackupArchiveUnlocked({
   dshHome = dirname(resolve(home)),
   mode = 'merge',
   passphrase = '',
+  vaultPassphrase = '',
+  readDecryptedSecrets = null,
+  encryptVaultSecrets = null,
   liveHost = false,
   ownLockToken = null,
   ensureWorkspace = null,
@@ -1826,6 +1839,7 @@ async function restoreBackupArchiveUnlocked({
     // merge, disk commit, and post-commit secrets reload through `secrets.js`'s mutate/write
     // queue so concurrent secret writes cannot race with or overwrite the restored file.
     const mergeOverwriteFiles = new Set(['state.json'])
+    let reloadSecretsPassphrase = passphrase
     const runSecretsAndCommit = async () => {
       if (restoredSecretsBuf) {
         if (manifest.includesSecrets !== true) {
@@ -1866,14 +1880,63 @@ async function restoreBackupArchiveUnlocked({
           }
           const existingEncrypted = isEncryptedSecretsFile(existingSecretsParsed)
           let existingSecretsPayload
+          let encryptMergedSecrets = null
           if (existingEncrypted) {
-            if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
-              throw new Error('Cannot merge archive secrets into encrypted local secrets.json without the matching vault passphrase.')
-            }
-            try {
-              existingSecretsPayload = decryptSecrets(existingSecretsParsed, passphrase)
-            } catch {
-              throw new Error('Cannot merge archive secrets into encrypted local secrets.json because the archive passphrase did not unlock the local vault. Use a matching passphrase or unlock/re-key the local vault first.')
+            if (typeof vaultPassphrase === 'string' && vaultPassphrase.trim().length > 0) {
+              try {
+                existingSecretsPayload = decryptSecrets(existingSecretsParsed, vaultPassphrase)
+              } catch (err) {
+                throw Object.assign(
+                  new Error('Cannot merge archive secrets into encrypted local secrets.json because the provided vault passphrase did not unlock the local vault.'),
+                  { code: 'bot/secrets-locked', cause: err },
+                )
+              }
+              encryptMergedSecrets = payload => encryptSecrets(payload, vaultPassphrase)
+              reloadSecretsPassphrase = vaultPassphrase
+            } else if (typeof readDecryptedSecrets === 'function' && typeof encryptVaultSecrets === 'function') {
+              const supplied = await readDecryptedSecrets()
+              if (isPlainObject(supplied) && Array.isArray(supplied.secrets)) {
+                existingSecretsPayload = supplied
+                encryptMergedSecrets = async (payload) => {
+                  const encrypted = await encryptVaultSecrets(payload)
+                  if (!isEncryptedSecretsFile(encrypted)) {
+                    throw Object.assign(
+                      new Error('Cannot re-encrypt merged secrets.json while the local secrets vault is locked. Unlock Secrets first and retry.'),
+                      { code: 'bot/secrets-locked' },
+                    )
+                  }
+                  return encrypted
+                }
+                reloadSecretsPassphrase = ''
+              } else if (typeof passphrase === 'string' && passphrase.trim().length > 0) {
+                try {
+                  existingSecretsPayload = decryptSecrets(existingSecretsParsed, passphrase)
+                } catch (err) {
+                  throw Object.assign(
+                    new Error('Cannot merge archive secrets into encrypted local secrets.json while the local secrets vault is locked and the archive passphrase does not unlock it. Unlock Secrets first or provide the matching vault passphrase.'),
+                    { code: 'bot/secrets-locked', cause: err },
+                  )
+                }
+                encryptMergedSecrets = payload => encryptSecrets(payload, passphrase)
+              } else {
+                throw Object.assign(
+                  new Error('Cannot merge archive secrets into encrypted local secrets.json while the local secrets vault is locked. Unlock Secrets first or provide the matching vault passphrase.'),
+                  { code: 'bot/secrets-locked' },
+                )
+              }
+            } else {
+              if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
+                throw new Error('Cannot merge archive secrets into encrypted local secrets.json without the matching vault passphrase.')
+              }
+              try {
+                existingSecretsPayload = decryptSecrets(existingSecretsParsed, passphrase)
+              } catch (err) {
+                throw Object.assign(
+                  new Error('Cannot merge archive secrets into encrypted local secrets.json because the archive passphrase did not unlock the local vault. Provide the local vault passphrase (e.g. via DS_BOT_SECRETS_PASSPHRASE) or unlock the local vault first.'),
+                  { code: 'bot/secrets-locked', cause: err },
+                )
+              }
+              encryptMergedSecrets = payload => encryptSecrets(payload, passphrase)
             }
           } else {
             if (!isPlainObject(existingSecretsParsed) || !Array.isArray(existingSecretsParsed.secrets)) {
@@ -1884,7 +1947,7 @@ async function restoreBackupArchiveUnlocked({
 
           const { payload: mergedSecrets } = mergeSecretsPayloads(existingSecretsPayload, archiveSecretsPayload)
           const serializedSecrets = existingEncrypted
-            ? encryptSecrets(mergedSecrets, passphrase)
+            ? await encryptMergedSecrets(mergedSecrets)
             : mergedSecrets
           if (archiveEncrypted && !existingEncrypted) {
             report.warnings.push('Encrypted secrets.json from the backup archive was merged into an unencrypted local secrets.json vault and written as plaintext. Enable secrets encryption if you want secrets encrypted at rest.')
@@ -2271,7 +2334,7 @@ async function restoreBackupArchiveUnlocked({
       await runSecretsAndCommit()
       if (typeof reloadHost === 'function') {
         try {
-          await reloadHost({ secretsRestored: report.secretsRestored, passphrase })
+          await reloadHost({ secretsRestored: report.secretsRestored, passphrase: reloadSecretsPassphrase })
         } catch (err) {
           report.warnings.push(`Restore committed on disk, but host reload failed: ${err?.message ?? err}`)
         }
@@ -2312,16 +2375,32 @@ async function restoreBackupArchiveUnlocked({
         const rebindWorkspaceOnDisk = async () => {
           const liveStatePath = join(resolvedHome, 'state.json')
           if (!existsSync(liveStatePath)) return
+          let tmp = ''
           try {
+            if (typeof beforeSwapHook === 'function') await beforeSwapHook()
             const liveState = JSON.parse(await readFile(liveStatePath, 'utf8'))
             if (liveState && liveState.workspaceId !== boundWorkspaceId && !liveState.workspaceId) {
               liveState.workspaceId = boundWorkspaceId
-              const tmp = `${liveStatePath}.ws-${process.pid}-${Date.now()}.tmp`
+              tmp = `${liveStatePath}.ws-${process.pid}-${Date.now()}.tmp`
               await writeFileFlushed(tmp, `${JSON.stringify(liveState, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-              await replaceFile(tmp, liveStatePath)
+              if (typeof beforeSwapHook === 'function') await beforeSwapHook()
+              await replaceFile(tmp, liveStatePath, typeof beforeSwapHook === 'function'
+                ? () => {
+                    const maybePromise = beforeSwapHook()
+                    if (maybePromise && typeof maybePromise.then === 'function') {
+                      maybePromise.catch(() => {})
+                    }
+                  }
+                : undefined)
+              tmp = ''
               if (typeof reloadHost === 'function') await reloadHost({ secretsRestored: false })
             }
-          } catch { /* ignore */ }
+          } catch (err) {
+            if (tmp) {
+              await rm(tmp, { force: true }).catch(() => {})
+            }
+            report.warnings.push(`Restore committed on disk, but persisting rebound workspaceId failed: ${err?.message ?? err}`)
+          }
         }
         if (typeof withStateLock === 'function') {
           await withStateLock(rebindWorkspaceOnDisk)
@@ -2457,7 +2536,12 @@ function buildMergeSkipFilter(incomingState, finalState, {
   for (const sid of skippedSessions) {
     if (keptSessions.has(sid)) continue
     excludedSessionIds.add(sid)
+    try {
+      const encodedSid = encodeDshSegment(sid)
+      if (encodedSid) excludedSessionIds.add(encodedSid)
+    } catch { /* ignore empty */ }
     excludedFiles.add(`segment-notes/${segmentNoteFile(sid).toLowerCase()}`)
+    excludedFiles.add(`segment-notes/${segmentNoteFile(`${sid}~rest`).toLowerCase()}`)
     excludedFiles.add(`resolved-views/${resolvedViewsFile(sid).toLowerCase()}`)
     const logDir = sanitizeLogSegment(sid, 'session')
     if (logDir && logDir !== 'session') {

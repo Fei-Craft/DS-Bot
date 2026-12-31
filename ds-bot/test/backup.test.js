@@ -11,12 +11,13 @@ import { createZipBuffer, createZipFile, needsLocalZip64Header, normalizeZipPath
 import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
 import { redactor } from '../src/host/secrets-redact.js'
 import { createRuntime } from '../index.js'
-import { install as installStore } from '../src/host/store.js'
+import { install as installStore, segmentNoteFile } from '../src/host/store.js'
 import { install as installSecrets } from '../src/host/secrets.js'
 import { fakeContext } from './fake-ctx.js'
 import { STORAGE_MANIFEST } from '../src/host/storage-manifest.js'
 import {
   createBackupArchive,
+  encodeDshSegment,
   restoreBackupArchive,
   checkBackupDeferral,
   formatBackupFilename,
@@ -5711,6 +5712,342 @@ test('backup-scheduler re-asserts write lease after awaits and inside replaceFil
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('merge restore preserves state maps and isolates skipped files for first-part Bots and Rooms without explicit sessionId', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-first-part-sid-'))
+  try {
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    mkdirSync(join(srcHome, 'resolved-views'), { recursive: true })
+    mkdirSync(join(srcHome, 'segment-notes'), { recursive: true })
+    mkdirSync(join(srcHome, 'script-logs', 'bot-collide'), { recursive: true })
+    mkdirSync(join(srcHome, 'script-logs', 'bot-new'), { recursive: true })
+    mkdirSync(join(srcDsh, 'sessions', '_no-cwd', 'bot-collide'), { recursive: true })
+    mkdirSync(join(srcDsh, 'sessions', '_no-cwd', 'bot-new'), { recursive: true })
+
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-collide': { id: 'bot-collide', name: 'Archive Collide' },
+        'bot-new': { id: 'bot-new', name: 'Archive New' },
+      },
+      rooms: {
+        'room-new': { id: 'room-new', name: 'Archive Room', members: ['bot-new'] },
+      },
+      exchangeTurns: {
+        'bot-new': { hidden: ['turn-1'] },
+        'room-new': { hidden: ['room-turn-1'] },
+        'bot-collide': { hidden: ['collide-turn'] },
+      },
+      contextParts: {
+        'bot-new': [{ id: 'cp-1' }],
+        'room-new': [{ id: 'cp-room-1' }],
+      },
+      closedCards: {
+        'bot-new': { 'card-1': true },
+        'room-new': { 'rcard-1': true },
+      },
+      closedCardSeqs: {
+        'bot-new': 7,
+        'room-new': 3,
+      },
+    }))
+    writeFileSync(join(srcHome, 'resolved-views', 'bot-collide.json'), '{"leaked":true}')
+    writeFileSync(join(srcHome, 'resolved-views', 'bot-new.json'), '{"added":true}')
+    writeFileSync(join(srcHome, 'segment-notes', 'bot-collide.md'), 'leaked note')
+    writeFileSync(join(srcHome, 'segment-notes', 'bot-new.md'), 'added note')
+    writeFileSync(join(srcHome, 'script-logs', 'bot-collide', 'run.log'), 'leaked log')
+    writeFileSync(join(srcHome, 'script-logs', 'bot-new', 'run.log'), 'added log')
+    writeFileSync(join(srcDsh, 'sessions', '_no-cwd', 'bot-collide', 'session.v4.jsonl'), '{"type":"session","version":4,"id":"bot-collide"}\n')
+    writeFileSync(join(srcDsh, 'sessions', '_no-cwd', 'bot-new', 'session.v4.jsonl'), '{"type":"session","version":4,"id":"bot-new"}\n')
+
+    const archive = await createBackupArchive({ home: srcHome, dshHome: srcDsh })
+
+    const dstDsh = join(root, 'dst-dsh')
+    const dstHome = join(dstDsh, 'bot')
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-collide': { id: 'bot-collide', name: 'Local Collide' },
+      },
+      rooms: {},
+    }))
+
+    const res = await restoreBackupArchive({ archiveBuffer: archive.buffer, home: dstHome, dshHome: dstDsh, mode: 'merge' })
+    assert.deepEqual(res.report.addedBots, ['bot-new'])
+    assert.deepEqual(res.report.skippedBots, ['bot-collide'])
+    assert.deepEqual(res.report.addedRooms, ['room-new'])
+
+    const mergedState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.deepEqual(mergedState.exchangeTurns['bot-new'], { hidden: ['turn-1'] })
+    assert.deepEqual(mergedState.exchangeTurns['room-new'], { hidden: ['room-turn-1'] })
+    assert.equal(mergedState.exchangeTurns['bot-collide'], undefined)
+    assert.deepEqual(mergedState.contextParts['bot-new'], [{ id: 'cp-1' }])
+    assert.deepEqual(mergedState.contextParts['room-new'], [{ id: 'cp-room-1' }])
+    assert.deepEqual(mergedState.closedCards['bot-new'], { 'card-1': true })
+    assert.deepEqual(mergedState.closedCards['room-new'], { 'rcard-1': true })
+    assert.equal(mergedState.closedCardSeqs['bot-new'], 7)
+    assert.equal(mergedState.closedCardSeqs['room-new'], 3)
+
+    // Added first-part Bot files must be copied:
+    assert.equal(existsSync(join(dstHome, 'resolved-views', 'bot-new.json')), true)
+    assert.equal(existsSync(join(dstHome, 'segment-notes', 'bot-new.md')), true)
+    assert.equal(existsSync(join(dstHome, 'script-logs', 'bot-new', 'run.log')), true)
+    assert.equal(existsSync(join(dstDsh, 'sessions', '_no-cwd', 'bot-new', 'session.v4.jsonl')), true)
+
+    // Colliding skipped first-part Bot files must NOT leak into local workspace:
+    assert.equal(existsSync(join(dstHome, 'resolved-views', 'bot-collide.json')), false)
+    assert.equal(existsSync(join(dstHome, 'segment-notes', 'bot-collide.md')), false)
+    assert.equal(existsSync(join(dstHome, 'script-logs', 'bot-collide', 'run.log')), false)
+    assert.equal(existsSync(join(dstDsh, 'sessions', '_no-cwd', 'bot-collide', 'session.v4.jsonl')), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('merge restore skip filter excludes encodeDshSegment session dirs and ~rest handover notes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-encoded-sid-skip-'))
+  try {
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    const encodedSid = 'bot:colliding~seg'
+    const encodedDir = encodeDshSegment(encodedSid)
+    assert.notEqual(encodedDir, encodedSid)
+    mkdirSync(join(srcHome, 'segment-notes'), { recursive: true })
+    mkdirSync(join(srcDsh, 'sessions', '_no-cwd', encodedDir), { recursive: true })
+
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-x': { id: 'bot-x', name: 'Archive X', sessionId: encodedSid },
+      },
+      rooms: {},
+    }))
+    const baseNoteFile = segmentNoteFile(encodedSid)
+    const restNoteFile = segmentNoteFile(`${encodedSid}~rest`)
+    writeFileSync(join(srcHome, 'segment-notes', baseNoteFile), 'leaked segment note')
+    writeFileSync(join(srcHome, 'segment-notes', restNoteFile), 'leaked rest handover note')
+    writeFileSync(
+      join(srcDsh, 'sessions', '_no-cwd', encodedDir, 'session.v4.jsonl'),
+      `${JSON.stringify({ type: 'session', version: 4, id: encodedSid })}\n`,
+    )
+
+    const archive = await createBackupArchive({ home: srcHome, dshHome: srcDsh })
+
+    const dstDsh = join(root, 'dst-dsh')
+    const dstHome = join(dstDsh, 'bot')
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: {
+        'bot-x': { id: 'bot-x', name: 'Local X', sessionId: 'local-session-x' },
+      },
+      rooms: {},
+    }))
+
+    const res = await restoreBackupArchive({ archiveBuffer: archive.buffer, home: dstHome, dshHome: dstDsh, mode: 'merge' })
+    assert.deepEqual(res.report.skippedBots, ['bot-x'])
+    assert.equal(existsSync(join(dstDsh, 'sessions', '_no-cwd', encodedDir)), false, 'encoded session dir for skipped Bot must not leak')
+    assert.equal(existsSync(join(dstHome, 'segment-notes', baseNoteFile)), false)
+    assert.equal(existsSync(join(dstHome, 'segment-notes', restNoteFile)), false, '~rest handover note for skipped Bot must not leak')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('merge restore merges encrypted archive secrets into encrypted local vault with distinct passphrase via vault callbacks or vaultPassphrase', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-merge-distinct-pass-'))
+  try {
+    const vaultPass = 'local-vault-passphrase-1'
+    const archivePass = 'separate-archive-passphrase-2'
+
+    // Source archive with encrypted secrets under archivePass:
+    const srcHome = join(root, 'src-bot')
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-arch': { id: 'bot-arch', name: 'Archive Bot' } },
+      rooms: {},
+    }))
+    writeFileSync(join(srcHome, 'secrets.json'), JSON.stringify({
+      version: 1,
+      secrets: [{ name: 'ARCHIVE_TOKEN', value: 'arch-val-123', scope: [] }],
+    }))
+    const archive = await createBackupArchive({
+      home: srcHome,
+      dshHome: root,
+      includeSessions: false,
+      includeSecrets: true,
+      passphrase: archivePass,
+    })
+
+    // 1. Live unlocked vault callbacks (readDecryptedSecrets + encryptVaultSecrets):
+    const dstLive = join(root, 'dst-live')
+    mkdirSync(dstLive, { recursive: true })
+    writeFileSync(join(dstLive, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-local': { id: 'bot-local', name: 'Local Bot' } },
+      rooms: {},
+    }))
+    const localPayload = {
+      version: 1,
+      secrets: [{ name: 'LOCAL_TOKEN', value: 'local-val-999', scope: [] }],
+    }
+    writeFileSync(join(dstLive, 'secrets.json'), JSON.stringify(encryptSecrets(localPayload, vaultPass), null, 2))
+
+    let reloadCalledWith = null
+    const liveRes = await restoreBackupArchive({
+      archiveBuffer: archive.buffer,
+      home: dstLive,
+      dshHome: root,
+      mode: 'merge',
+      passphrase: archivePass,
+      readDecryptedSecrets: () => structuredClone(localPayload),
+      encryptVaultSecrets: payload => encryptSecrets(payload, vaultPass),
+      reloadHost: (opts) => { reloadCalledWith = opts },
+    })
+    assert.equal(liveRes.report.secretsRestored, true)
+    assert.equal(reloadCalledWith?.secretsRestored, true)
+    const liveMergedDisk = JSON.parse(readFileSync(join(dstLive, 'secrets.json'), 'utf8'))
+    assert.equal(isEncryptedSecretsFile(liveMergedDisk), true)
+    const liveDecrypted = decryptSecrets(liveMergedDisk, vaultPass)
+    assert.deepEqual(liveDecrypted.secrets.map(s => s.name).sort(), ['ARCHIVE_TOKEN', 'LOCAL_TOKEN'])
+
+    // 2. Programmatic / CLI vaultPassphrase:
+    const dstCli = join(root, 'dst-cli')
+    mkdirSync(dstCli, { recursive: true })
+    writeFileSync(join(dstCli, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-local': { id: 'bot-local', name: 'Local Bot' } },
+      rooms: {},
+    }))
+    writeFileSync(join(dstCli, 'secrets.json'), JSON.stringify(encryptSecrets(localPayload, vaultPass), null, 2))
+
+    const cliRes = await restoreBackupArchive({
+      archiveBuffer: archive.buffer,
+      home: dstCli,
+      dshHome: root,
+      mode: 'merge',
+      passphrase: archivePass,
+      vaultPassphrase: vaultPass,
+    })
+    assert.equal(cliRes.report.secretsRestored, true)
+    const cliMergedDisk = JSON.parse(readFileSync(join(dstCli, 'secrets.json'), 'utf8'))
+    assert.equal(isEncryptedSecretsFile(cliMergedDisk), true)
+    const cliDecrypted = decryptSecrets(cliMergedDisk, vaultPass)
+    assert.deepEqual(cliDecrypted.secrets.map(s => s.name).sort(), ['ARCHIVE_TOKEN', 'LOCAL_TOKEN'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('createZipFile streaming Zip64 local header includes 20-byte Zip64 extra field before 24-byte data descriptor', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-zip64-local-extra-'))
+  try {
+    const srcFile = join(root, 'payload.txt')
+    const zipPath = join(root, 'out.zip')
+    const content = 'streaming zip64 local header verification payload '.repeat(20)
+    writeFileSync(srcFile, content, 'utf8')
+
+    await createZipFile(zipPath, [{ name: 'payload.txt', filePath: srcFile }], { forceLocalZip64: true })
+
+    const raw = readFileSync(zipPath)
+    // Local file header signature + versionNeeded=45 + flags with DATA_DESCRIPTOR_FLAG + extraLen=20:
+    assert.equal(raw.readUInt32LE(0), 0x04034b50)
+    assert.equal(raw.readUInt16LE(4), 45)
+    assert.equal((raw.readUInt16LE(6) & 0x0008) !== 0, true)
+    const nameLen = raw.readUInt16LE(26)
+    const extraLen = raw.readUInt16LE(28)
+    assert.equal(extraLen, 20)
+
+    const extraOffset = 30 + nameLen
+    assert.equal(raw.readUInt16LE(extraOffset), 0x0001)
+    assert.equal(raw.readUInt16LE(extraOffset + 2), 16)
+    assert.equal(raw.readBigUInt64LE(extraOffset + 4), 0n)
+    assert.equal(raw.readBigUInt64LE(extraOffset + 12), 0n)
+
+    // Verify readZipFile roundtrip extracts exact content:
+    const extracted = new Map()
+    await readZipFile(zipPath, async ({ name, chunks }) => {
+      const bufs = []
+      for await (const c of chunks) bufs.push(c)
+      extracted.set(name, Buffer.concat(bufs).toString('utf8'))
+    })
+    assert.equal(extracted.size, 1)
+    assert.equal(extracted.get('payload.txt'), content)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('rebindWorkspaceOnDisk checks write lease, cleans up temp files, and records warning on failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-rebind-lease-'))
+  try {
+    const srcHome = join(root, 'src-bot')
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-1': { id: 'bot-1', name: 'One' } },
+      rooms: {},
+    }))
+    const archive = await createBackupArchive({ home: srcHome, dshHome: root, includeSessions: false })
+
+    const dstHome = join(root, 'dst-bot')
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({ version: 1, bots: {}, rooms: {} }))
+
+    let leaseHeld = true
+    const res = await restoreBackupArchive({
+      archiveBuffer: archive.buffer,
+      home: dstHome,
+      dshHome: root,
+      mode: 'merge',
+      beforeSwapHook: () => {
+        if (!leaseHeld) {
+          throw Object.assign(new Error('Write lease lost before rebind'), { code: 'ELOCKLOST' })
+        }
+      },
+      ensureWorkspace: async () => {
+        // Commit succeeded; simulate write lease loss before rebindWorkspaceOnDisk writes state.json:
+        leaseHeld = false
+        return 'ws-rebound-new'
+      },
+    })
+
+    assert.equal(res.committed, true)
+    assert.ok(res.warnings?.some(w => w.includes('Write lease lost before rebind')), 'expected rebind warning when lease is lost')
+    const diskState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.equal(diskState.workspaceId, undefined, 'state.json must not be overwritten after lease loss')
+    const leftovers = readdirSync(dstHome).filter(f => f.includes('.ws-') && f.endsWith('.tmp'))
+    assert.deepEqual(leftovers, [], 'no orphaned .ws-*.tmp file may remain')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('createS3Target.list fails closed when IsTruncated=true lacks NextContinuationToken', async () => {
+  const target = createS3Target({
+    endpoint: 'https://s3.example.test',
+    bucket: 'backups',
+    region: 'us-east-1',
+    prefix: 'ds-bot/',
+    accessKeyId: 'AKIA_TEST',
+    secretAccessKey: 'SECRET_TEST',
+    fetchImpl: async () => new Response(
+      '<?xml version="1.0" encoding="UTF-8"?>'
+      + '<ListBucketResult>'
+      + '<IsTruncated>true</IsTruncated>'
+      + '<Contents><Key>ds-bot/ds-bot-backup-2026-01-01T00-00-00Z.zip</Key><Size>123</Size><LastModified>2026-01-01T00:00:00.000Z</LastModified></Contents>'
+      + '</ListBucketResult>',
+      { status: 200, headers: { 'content-type': 'application/xml' } },
+    ),
+  })
+  await assert.rejects(
+    () => target.list(),
+    /IsTruncated=true without NextContinuationToken/i,
+  )
 })
 
 
