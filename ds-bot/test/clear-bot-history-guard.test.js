@@ -956,3 +956,39 @@ test('an archive for a Bot flipped private during the move still registers its a
   const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   assert.equal(disk.bots.b1.archivePath, movedPath)
 })
+
+test('a late private archive registration is saved with a required save and reported when it fails', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_LATE_PRIVATE_SAVE Keep me')
+  assert.notEqual(rt.state.bots.b1.private, true)
+  const movedPath = join(home, 'memory', 'archive', 'b1-late')
+  const origArchive = rt.archiveBotMemory
+  rt.archiveBotMemory = async () => {
+    mkdirSync(join(home, 'memory', 'bots', 'b1'), { recursive: true })
+    writeFileSync(join(home, 'memory', 'bots', 'b1', 'MEMORY.md'), '# Memory\n')
+    mkdirSync(movedPath, { recursive: true })
+    rt.state.bots.b1.private = true
+    return movedPath
+  }
+  const origSave = rt.save
+  let failedRegistrationSave = false
+  rt.save = (opts) => {
+    if (opts?.required === true && opts.stage === undefined && !failedRegistrationSave) {
+      failedRegistrationSave = true
+      return Promise.reject(new Error('lock lost'))
+    }
+    return origSave(opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  rt.save = origSave
+  rt.archiveBotMemory = origArchive
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(failedRegistrationSave, true, 'the required registration save ran for the late private archive')
+  assert.equal(reply.value.memoryArchived, true)
+  assert.equal(reply.value.memoryCleared, false, 'the unsaved late registration is not reported as cleared')
+  assert.equal(reply.value.memoryClearFailure, 'registration')
+  assert.equal(rt.state.bots.b1.archiving, true, 'the unregistered archive stays closed')
+  assert.ok(warnings.some(line => line.includes('cleared memory registration of') && line.includes('not saved: lock lost')), warnings.join('\n'))
+})

@@ -12517,6 +12517,7 @@ export function install(rt) {
       let memoryCleared = false
       let memoryClearFailure
       let moved = false
+      let registeredLatePrivate = false
       if (clearMemory === true) {
         // A private Bot's memory must never sit unregistered in the shared archive: hold
         // the archive root closed while the move runs, then pin the path on the Bot so the
@@ -12567,6 +12568,7 @@ export function install(rt) {
             // A Bot flipped private while the archive ran must still register the moved
             // folder so the privacy guard keeps treating it as its region.
             const nowPrivate = archivePrivate || archiveOwner()?.private === true || rt.isPrivate?.(bot.id) === true
+            registeredLatePrivate = moved && nowPrivate && !archivePrivate
             if (moved && nowPrivate) {
               const owner = archiveOwner()
               if (owner === undefined) {
@@ -12581,7 +12583,7 @@ export function install(rt) {
           } catch (error) {
             rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
           } finally {
-            if (archivePrivate) {
+            if (archivePrivate || registeredLatePrivate) {
               const owner = archiveOwner()
               if (owner !== undefined) delete owner.archiving
               else delete bot.archiving

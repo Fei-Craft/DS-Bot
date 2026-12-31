@@ -368,8 +368,8 @@ test('a chat answering one question refuses a second, and recent skips it', asyn
 
 test('recent reuses the most recently updated quiet chat', async (t) => {
   const chats = [
-    { id: 'older', botId: 'b1', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'old', answer: 'a', status: 'done', createdAt: 1, finishedAt: 2 }] },
-    { id: 'newer', botId: 'b1', createdAt: 2, updatedAt: 5, entries: [{ id: 'e2', question: 'new', answer: 'b', status: 'done', createdAt: 4, finishedAt: 5 }] },
+    { id: 'older', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'old', answer: 'a', status: 'done', createdAt: 1, finishedAt: 2 }] },
+    { id: 'newer', botId: 'b1', sessionId: 's-now', createdAt: 2, updatedAt: 5, entries: [{ id: 'e2', question: 'new', answer: 'b', status: 'done', createdAt: 4, finishedAt: 5 }] },
   ]
   const env = await setup({ side: { b1: chats }, gate: true })
   t.after(() => env.stop())
@@ -931,4 +931,83 @@ test('a scoped side-chat clear reads the disk file even while the Bot clear guar
   }
   assert.equal(existsSync(join(home, 'side', 'b2.json')), false, 'the on-disk side chats are removed despite the clearing guard')
   assert.equal(chatsOf(rt, 'b2').length, 0)
+})
+
+test('sideAsk skips restored retired chats for recent and rejects them by chatId', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 10, entries: [{ id: 'e-old', question: 'Old?', answer: 'Yes', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  rt.state.bots.b1.retiredChatSessions = ['s-old']
+  const explicit = await rt.sideAsk({ sessionId: 's-now', chatId: 'old', text: 'explicit on retired' }).then(() => null, error => error)
+  assert.ok(explicit, 'an explicit retired chatId is refused')
+  assert.match(explicit.message, /no longer here/)
+  const stale = chatsFile(home).find(chat => chat.id === 'old')
+  assert.equal(stale.entries.length, 1, 'the retired chat takes no new entry')
+
+  const asked = await rt.sideAsk({ sessionId: 's-now', recent: true, text: 'fresh question' })
+  assert.notEqual(asked.chatId, 'old', 'recent does not reuse the retired restored chat')
+  await rt.sideJoin(asked.entryId)
+  const file = chatsFile(home)
+  const old = file.find(chat => chat.id === 'old')
+  assert.equal(old.entries.length, 1, 'the retired chat is untouched')
+  const fresh = file.find(chat => chat.id === asked.chatId)
+  assert.equal(fresh.sessionId, 's-now', 'the new chat is bound to the current Session')
+  assert.equal(fresh.entries.length, 1)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), [asked.chatId], 'only the live chat is visible')
+})
+
+test('sideNew refuses a Session that stops being current while the side-chat file is read', async (t) => {
+  const h = await setup({ side: { b2: [] } })
+  t.after(h.stop)
+  const { rt, home } = h
+  rt.state.bots.b2 = { id: 'b2', sessionId: 's-b2old', name: 'Second', capabilities: [], color: 'deepseek', createdAt: 2 }
+  rt.chatOwners.set('s-b2old', 'b2')
+  const origClearing = rt.isClearingBot
+  let calls = 0
+  rt.isClearingBot = (botId) => {
+    if (botId === 'b2') {
+      calls += 1
+      if (calls === 2) {
+        rt.state.bots.b2.sessionId = 's-b2fresh'
+        rt.chatOwners.set('s-b2fresh', 'b2')
+      }
+    }
+    return origClearing?.(botId) === true
+  }
+  try {
+    const error = await rt.sideNew({ sessionId: 's-b2old' }).then(() => null, failure => failure)
+    assert.equal(error?.code, 'bot/stale', `the orphan side chat is refused as stale: ${error?.code} ${error?.message}`)
+  } finally {
+    rt.isClearingBot = origClearing
+  }
+  assert.deepEqual(chatsFile(home, 'b2'), [], 'no orphan chat is written to disk')
+})
+
+test('sideNew refuses a Session that stops being current while its chat is persisted', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt, home } = h
+  const origSave = rt.save
+  let raced = false
+  rt.save = async (...args) => {
+    const out = await origSave(...args)
+    if (!raced) {
+      raced = true
+      rt.state.bots.b1.sessionId = 's-next'
+      rt.chatOwners.set('s-next', 'b1')
+    }
+    return out
+  }
+  try {
+    const error = await rt.sideNew({ sessionId: 's-now' }).then(() => null, failure => failure)
+    assert.equal(raced, true)
+    assert.equal(error?.code, 'bot/stale', 'the chat bound to the old Session is refused')
+  } finally {
+    rt.save = origSave
+  }
+  assert.deepEqual(chatsFile(home), [], 'the orphan chat is removed from disk')
 })

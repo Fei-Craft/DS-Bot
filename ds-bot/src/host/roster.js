@@ -1244,6 +1244,9 @@ export function install(rt) {
       if (browserGrants === null) delete bot.browserGrants
       else bot.browserGrants = browserGrants
     }
+    if (flag !== undefined && rt.isClearingBot?.(id) === true) {
+      throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+    }
     if (flag === true) bot.private = true
     else if (flag === false) delete bot.private
     if (presetId !== undefined) {

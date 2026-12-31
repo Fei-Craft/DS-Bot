@@ -179,13 +179,14 @@ export function install(rt) {
     for (const botId of Object.keys(state.bots)) {
       // A cleared chat's side chats fail to delete may be restored in memory for a retry;
       // keep them out of the panel while their Session is retired.
-      const retired = new Set(Array.isArray(state.bots[botId]?.retiredChatSessions) ? state.bots[botId].retiredChatSessions : [])
+      const retired = retiredSessionsOf(botId)
       const list = (chats.get(botId) ?? []).filter(chat => !(typeof chat?.sessionId === 'string' && retired.has(chat.sessionId)))
       if (list.length > 0) view[botId] = [...list].sort((a, b) => (a?.createdAt ?? 0) - (b?.createdAt ?? 0))
     }
     return view
   }
 
+  const retiredSessionsOf = botId => new Set(Array.isArray(state.bots?.[botId]?.retiredChatSessions) ? state.bots[botId].retiredChatSessions : [])
   const abandoned = botId => disposing || dropped.has(botId) || rt.botOf(botId) === undefined
   const stopError = (botId) => new Error(disposing && !dropped.has(botId) && rt.botOf(botId) !== undefined ? 'DS Bot is stopping.' : 'Unknown Bot')
 
@@ -289,13 +290,14 @@ export function install(rt) {
     if (rt.isClearingBot?.(botId) === true || !Array.isArray(list) || chats.get(botId) !== list) {
       throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     }
+    // The read can await while a clear retires this Session: bind the new chat only to
+    // the Session that is still current (matching sideAsk).
+    assertSideList(botId, list, sessionId)
     const chat = newChat(botId, sessionId)
     list.push(chat)
     try {
       await persist(botId)
-      if (rt.isClearingBot?.(botId) === true || chats.get(botId) !== list) {
-        throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
-      }
+      assertSideList(botId, list, sessionId)
     } catch (error) {
       const index = list.indexOf(chat)
       if (index !== -1) list.splice(index, 1)
@@ -312,15 +314,21 @@ export function install(rt) {
     if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     const list = await readBot(botId)
     assertSideList(botId, list, sessionId)
+    const retired = retiredSessionsOf(botId)
     let chat
     if (typeof chatId === 'string' && chatId !== '') {
       chat = list.find(item => item.id === chatId)
       if (chat === undefined) throw new Error(CHAT_ERROR)
+      // A chat restored from a failed clear while its Session is retired must not take
+      // new entries: the retry will remove it again.
+      if (typeof chat.sessionId === 'string' && chat.sessionId !== '' && retired.has(chat.sessionId)) throw new Error(CHAT_ERROR)
       if (answering(chat)) throw new Error(BUSY_ERROR)
     } else if (recent === true) {
-      // `/side` reuses the freshest chat whose last entry is not still answering.
+      // `/side` reuses the freshest chat bound to a live Session whose last entry is
+      // not still answering; restored retired (or legacy unbound) chats are skipped.
       chat = [...list]
-        .filter(item => item.entries?.at(-1)?.status !== 'answering')
+        .filter(item => typeof item?.sessionId === 'string' && item.sessionId !== '' && !retired.has(item.sessionId)
+          && item.entries?.at(-1)?.status !== 'answering')
         .sort((a, b) => (b?.updatedAt ?? 0) - (a?.updatedAt ?? 0))[0]
     }
     const id = randomUUID()
