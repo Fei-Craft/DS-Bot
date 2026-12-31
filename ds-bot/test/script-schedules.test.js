@@ -1779,6 +1779,114 @@ test('a transient schedules cleanup failure is retried by the next save instead 
   }
 })
 
+test('a failed after-delete hook is retried on a short backoff without waiting for another save', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+  const storePath = join(home, SCRIPT_SCHEDULES_FILE)
+  const validStore = readFileSync(storePath, 'utf8')
+  const retried = Promise.withResolvers()
+  let cleanupRuns = 0
+  const offHook = rt.onBotDelete((id) => {
+    if (id !== 'w1') return
+    cleanupRuns += 1
+    if (cleanupRuns >= 2) retried.resolve()
+  }, { after: true })
+  try {
+    writeFileSync(storePath, 'not json')
+    await rt.deleteBot('w1')
+    assert.equal(rt.botOf('w1'), undefined, 'the delete itself commits and reports success')
+    assert.equal(cleanupRuns, 1, 'the first cleanup failed and is parked for a retry')
+    writeFileSync(storePath, validStore)
+
+    const retriedRan = await Promise.race([
+      retried.promise.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 3000)),
+    ])
+    assert.equal(retriedRan, true, 'the parked cleanup must be retried without another save')
+    const store = JSON.parse(readFileSync(storePath, 'utf8'))
+    assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 0, 'the backoff retry must remove the deleted Bot\'s tasks')
+  } finally {
+    offHook()
+  }
+})
+
+test('after-delete hook retries are bounded and the exhausted state is warned once', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+  const storePath = join(home, SCRIPT_SCHEDULES_FILE)
+  rt.afterDeleteRetryDelaysMs = [20, 20]
+  let cleanupRuns = 0
+  const offHook = rt.onBotDelete((id) => {
+    if (id === 'w1') cleanupRuns += 1
+  }, { after: true })
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    writeFileSync(storePath, 'not json')
+    await rt.deleteBot('w1')
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(cleanupRuns, 3, 'one initial run plus two bounded retries')
+    assert.equal(warnings.filter(line => line.includes('after-delete hooks')).length, 1, 'exhaustion is warned once')
+  } finally {
+    offHook()
+    rt.warn = origWarn
+  }
+})
+
+test('a pending after-delete retry timer is cleared on host disposal', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call, ctx } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+  const storePath = join(home, SCRIPT_SCHEDULES_FILE)
+  const validStore = readFileSync(storePath, 'utf8')
+  rt.afterDeleteRetryDelaysMs = [30]
+  let cleanupRuns = 0
+  const offHook = rt.onBotDelete((id) => {
+    if (id === 'w1') cleanupRuns += 1
+  }, { after: true })
+  try {
+    writeFileSync(storePath, 'not json')
+    await rt.deleteBot('w1')
+    assert.equal(cleanupRuns, 1)
+    await ctx.dispose()
+    writeFileSync(storePath, validStore)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(cleanupRuns, 1, 'the queued retry must not run after disposal')
+  } finally {
+    offHook()
+  }
+})
+
 test('the deleted Bot\'s schedule cleanup runs inside the write chain behind a queued createTask', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
   const team = { ...TEAM, rooms: {} }

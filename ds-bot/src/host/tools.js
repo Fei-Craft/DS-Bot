@@ -1838,12 +1838,15 @@ export function install(rt) {
       try {
         outcome = await approval({
           agent: exec.agent,
-          toolName: exec.name,
+          // Fixed identity instead of exec.name: an adapter that omits or aliases the
+          // tool name must not let the delete fall out of mandatory human approval.
+          toolName: 'delete_bot',
+          localHumanOnly: true,
           ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
           reason,
           displayReason: { en: reason, zh: `从团队删除机器人 ${target.name} 吗？它的在途工作会被停止，记忆与历史会归档。` },
           ...(exec.signal ? { signal: exec.signal } : {}),
-        }, { kind: 'team', bot: target.name, arguments: exec.arguments })
+        }, { kind: 'team', tool: 'delete_bot', bot: target.name, arguments: exec.arguments })
       } catch {
         return fail('The approval service was unavailable, so nothing was deleted.')
       }

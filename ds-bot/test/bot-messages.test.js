@@ -15,6 +15,7 @@ import { install as installTurns } from '../src/host/turns.js'
 import { install as installParts } from '../src/host/parts.js'
 import { HANDOFF_ACK, SOURCE_KIND } from '../src/host/constants.js'
 import { estimateTokens } from '../src/host/text.js'
+import { isMandatoryApproval } from '../src/host/approval-review.js'
 
 let rt
 
@@ -752,6 +753,25 @@ test('delete_bot asks the user first and refuses a private Bot', async (t) => {
   rt.state.bots.b.private = true
   assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Writer is a private Bot, and other Bots cannot delete it\.$/)
   assert.equal(rt.findBot('Writer') !== undefined, true)
+})
+
+test('delete_bot approval is always mandatory local-human-only even when exec.name is missing or aliased', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  let captured
+  rt.requestActionApproval = async (request, evidence) => {
+    captured = { request, evidence }
+    return 'rejected'
+  }
+  // The harness executes the tool directly with no exec.name, like a non-standard
+  // adapter; the approval must still identify the deletion as delete_bot.
+  await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.equal(captured.request.toolName, 'delete_bot')
+  assert.equal(captured.request.localHumanOnly, true)
+  assert.equal(captured.evidence.tool, 'delete_bot')
+  assert.equal(captured.evidence.kind, 'team')
+  assert.equal(captured.evidence.bot, 'Writer')
+  assert.equal(isMandatoryApproval(captured.request, captured.evidence), true, 'the delete must never reach automatic review')
 })
 
 test('a rejected approval names the Bot as the card showed it, even if it was renamed meanwhile', async (t) => {

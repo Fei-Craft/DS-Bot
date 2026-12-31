@@ -591,6 +591,43 @@ export function install(rt) {
   // save that serialized the Bot before the deletion must not let the hooks run ahead
   // of the save that actually removes the Bot from disk.
   let lastSavedBotIds
+  let warnedMissingSavedBotIds = false
+  // A hook that fails after its save had already persisted the deletion is parked
+  // again; waiting only for an unrelated future save can lose the cleanup when the
+  // host exits first. A bounded backoff retries it against the same saved snapshot,
+  // unref'd so it never holds the process open and cleared on disposal.
+  const afterDeleteRetryDelaysMs = [250, 1000, 5000]
+  let afterDeleteRetryTimer
+  let afterDeleteRetryAttempts = 0
+  let afterDeleteRetryWarned = false
+  let disposedAfterDelete = false
+  const clearAfterDeleteRetry = () => {
+    if (afterDeleteRetryTimer === undefined) return
+    clearTimeout(afterDeleteRetryTimer)
+    afterDeleteRetryTimer = undefined
+  }
+  const scheduleAfterDeleteRetry = () => {
+    if (disposedAfterDelete || afterDeleteRetryTimer !== undefined) return
+    const configured = rt.afterDeleteRetryDelaysMs
+    const delays = Array.isArray(configured) && configured.every(ms => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0)
+      ? configured
+      : afterDeleteRetryDelaysMs
+    const delay = delays[afterDeleteRetryAttempts]
+    if (delay === undefined) {
+      if (!afterDeleteRetryWarned) {
+        afterDeleteRetryWarned = true
+        rt.warn?.('ds-bot: after-delete hooks are still pending after %d retries; they will run on the next save', delays.length)
+      }
+      return
+    }
+    afterDeleteRetryAttempts += 1
+    afterDeleteRetryTimer = setTimeout(() => {
+      afterDeleteRetryTimer = undefined
+      if (disposedAfterDelete) return
+      void flushPendingAfterDelete().catch(error => rt.warn?.('ds-bot: after-delete retry failed: %s', error?.message ?? error))
+    }, delay)
+    afterDeleteRetryTimer.unref?.()
+  }
   // The flush starts once the triggering save has settled, not inside its write job,
   // so the hooks' lease capture reads the post-save state the same way deleteBot's
   // awaited call does and a lease lost with the save is not renewed mid-job.
@@ -599,6 +636,8 @@ export function install(rt) {
     setImmediate(() => { void flushPendingAfterDelete() })
   })
   ctx.effect?.(() => () => {
+    disposedAfterDelete = true
+    clearAfterDeleteRetry()
     offSavedAfterDelete?.()
     pendingAfterDelete.clear()
   }, 'ds-bot: roster after-delete hooks')
@@ -2498,6 +2537,10 @@ export function install(rt) {
         // concurrent save persisted the deletion unobserved and a shutdown dropped the
         // never-run hooks with the profile and check scripts still on disk.
         pendingAfterDelete.add(id)
+        if (afterDeleteRetryTimer === undefined) {
+          afterDeleteRetryAttempts = 0
+          afterDeleteRetryWarned = false
+        }
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
         const noteCleanups = [rt.deleteSegmentNotes?.([...parts]), rt.deleteRestNote?.([...parts]), rt.deleteResolvedViews?.([...parts])]
@@ -2596,15 +2639,23 @@ export function install(rt) {
 
   // Each id is claimed out of the set before its hooks run, so the onSaved trigger
   // and deleteBot's awaited call share one drain instead of running hooks twice. A
-  // failed hook parks the id for the next save rather than retrying inside the drain,
-  // and ids registered while the drain runs are picked up by a further round, so a
-  // flush that overlaps a new registration never drops it.
+  // failed hook parks the id for a bounded backoff retry (and any later save) rather
+  // than retrying inside the drain, and ids registered while the drain runs are picked
+  // up by a further round, so a flush that overlaps a new registration never drops it.
   function flushPendingAfterDelete() {
+    if (disposedAfterDelete) return Promise.resolve()
     if (flushingAfterDelete) {
       rerunAfterDelete = true
       return flushTask
     }
-    if (pendingAfterDelete.size === 0 || lastSavedBotIds === undefined) return Promise.resolve()
+    if (pendingAfterDelete.size === 0) return Promise.resolve()
+    if (lastSavedBotIds === undefined) {
+      if (!warnedMissingSavedBotIds) {
+        warnedMissingSavedBotIds = true
+        rt.warn?.('ds-bot: after-delete hooks are waiting for a save snapshot carrying botIds; the saved event did not include them')
+      }
+      return Promise.resolve()
+    }
     flushingAfterDelete = true
     const task = (async () => {
       const failedIds = []
@@ -2635,7 +2686,18 @@ export function install(rt) {
       } finally {
         flushingAfterDelete = false
         flushTask = null
-        for (const id of failedIds) pendingAfterDelete.add(id)
+        if (disposedAfterDelete) {
+          pendingAfterDelete.clear()
+        } else {
+          for (const id of failedIds) pendingAfterDelete.add(id)
+          if (failedIds.length > 0) {
+            scheduleAfterDeleteRetry()
+          } else {
+            afterDeleteRetryAttempts = 0
+            afterDeleteRetryWarned = false
+            clearAfterDeleteRetry()
+          }
+        }
       }
     })()
     flushTask = task
