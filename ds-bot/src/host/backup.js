@@ -621,6 +621,7 @@ export async function createBackupArchive({
           filePath: snapPath,
           size: snapStat.size,
           mtime: st.mtime,
+          cleanup: () => rm(snapPath, { force: true }).catch(() => {}),
         })
         continue
       }
@@ -630,38 +631,15 @@ export async function createBackupArchive({
         collectDirectoryFiles(fullPath, item.name, zipPrefix, isExcluded, zipEntries, backupWarnings)
         if (item.scope === 'dsh-home' && item.name === 'sessions' && zipEntries.length > before) {
           includedSessions = true
-          // Snapshot each canonical session log into tempWorkDir before validating
-          // and zipping so live appends cannot cause TOCTOU drift between validation
-          // and archive creation, and so verified backups always pass restore checks.
+          // Mark canonical session logs for per-file snapshot, validation, streaming
+          // into the ZIP, and immediate temp deletion so large workspaces never
+          // duplicate all session logs into os.tmpdir() simultaneously.
           for (let i = before; i < zipEntries.length; i += 1) {
             const entry = zipEntries[i]
             const rel = entry.name.slice('dsh-home/'.length)
             const parsedSession = parseCanonicalSessionRelPath(rel)
-            if (!parsedSession || !entry.filePath) continue
-            sessionSnapSeq += 1
-            const snapPath = join(tempWorkDir, `session-snap-${sessionSnapSeq}-${parsedSession.fileName}`)
-            await copyFile(entry.filePath, snapPath)
-            await chmod(snapPath, 0o600).catch(() => {})
-            tempFilesToClean.push(snapPath)
-            const snapStat = statSync(snapPath)
-            entry.filePath = snapPath
-            entry.size = snapStat.size
-            try {
-              const validated = await validateStagedSessionFile(snapPath, {
-                ...parsedSession,
-                archivePath: entry.name,
-              })
-              if (validated.warnings.length > 0) {
-                backupWarnings.push(...validated.warnings)
-              }
-              const prevGroup = backedUpSessionGroups.get(validated.sessionId)
-              if (prevGroup !== undefined && prevGroup !== validated.groupDir) {
-                throw new Error(`Duplicate session ID "${validated.sessionId}" appears in multiple project directories ("${prevGroup}" and "${validated.groupDir}")`)
-              }
-              backedUpSessionGroups.set(validated.sessionId, validated.groupDir)
-            } catch (err) {
-              sessionValidationFailed = true
-              backupWarnings.push(err?.message ?? String(err))
+            if (parsedSession && entry.filePath) {
+              entry.parsedSession = parsedSession
             }
           }
         }
@@ -679,27 +657,74 @@ export async function createBackupArchive({
     }
 
     const createdAt = (now instanceof Date ? now : new Date(now)).toISOString()
-    const manifest = {
-      version: BACKUP_MANIFEST_VERSION,
-      format: 'ds-bot-backup-v1',
-      appVersion: PKG.version,
-      createdAt,
-      botCount,
-      roomCount,
-      includesSessions: includedSessions,
-      includesSecrets: includedSecrets,
-      encryptionScope: includedSecrets ? 'secrets-only' : 'none',
-      strippedFields,
-      entries: zipEntries.map(entry => ({
-        path: entry.name,
-        bytes: entry.size ?? (Buffer.isBuffer(entry.data) ? entry.data.length : Buffer.byteLength(entry.data ?? '')),
-      })),
-    }
+    const manifestEntries = []
+    let manifest = null
 
-    const allEntries = [
-      { name: 'manifest.json', data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'), mtime: now },
-      ...zipEntries,
-    ]
+    async function* streamBackupEntries() {
+      for (const entry of zipEntries) {
+        if (entry.parsedSession && entry.filePath) {
+          sessionSnapSeq += 1
+          const snapPath = join(tempWorkDir, `session-snap-${sessionSnapSeq}-${entry.parsedSession.fileName}`)
+          let snapStat
+          try {
+            await copyFile(entry.filePath, snapPath)
+            await chmod(snapPath, 0o600).catch(() => {})
+            snapStat = statSync(snapPath)
+            try {
+              const validated = await validateStagedSessionFile(snapPath, {
+                ...entry.parsedSession,
+                archivePath: entry.name,
+              })
+              if (validated.warnings.length > 0) {
+                backupWarnings.push(...validated.warnings)
+              }
+              const prevGroup = backedUpSessionGroups.get(validated.sessionId)
+              if (prevGroup !== undefined && prevGroup !== validated.groupDir) {
+                throw new Error(`Duplicate session ID "${validated.sessionId}" appears in multiple project directories ("${prevGroup}" and "${validated.groupDir}")`)
+              }
+              backedUpSessionGroups.set(validated.sessionId, validated.groupDir)
+            } catch (err) {
+              sessionValidationFailed = true
+              backupWarnings.push(err?.message ?? String(err))
+            }
+          } catch (err) {
+            await rm(snapPath, { force: true }).catch(() => {})
+            throw err
+          }
+          manifestEntries.push({ path: entry.name, bytes: snapStat.size })
+          yield {
+            name: entry.name,
+            filePath: snapPath,
+            mtime: entry.mtime,
+            cleanup: () => rm(snapPath, { force: true }).catch(() => {}),
+          }
+          continue
+        }
+
+        const bytes = entry.size ?? (Buffer.isBuffer(entry.data) ? entry.data.length : Buffer.byteLength(entry.data ?? ''))
+        manifestEntries.push({ path: entry.name, bytes })
+        yield entry
+      }
+
+      manifest = {
+        version: BACKUP_MANIFEST_VERSION,
+        format: 'ds-bot-backup-v1',
+        appVersion: PKG.version,
+        createdAt,
+        botCount,
+        roomCount,
+        includesSessions: includedSessions,
+        includesSecrets: includedSecrets,
+        encryptionScope: includedSecrets ? 'secrets-only' : 'none',
+        strippedFields,
+        entries: manifestEntries,
+      }
+      yield {
+        name: 'manifest.json',
+        data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'),
+        mtime: now,
+      }
+    }
 
     const filename = formatBackupFilename(now)
     const finalZipPath = outputPath ? resolve(outputPath) : ''
@@ -720,7 +745,7 @@ export async function createBackupArchive({
         stagingZipPath = join(tempWorkDir, filename)
       }
 
-      const { sizeBytes } = await createZipFile(stagingZipPath, allEntries, { mode: 0o600 })
+      const { sizeBytes } = await createZipFile(stagingZipPath, streamBackupEntries(), { mode: 0o600 })
       await chmod(stagingZipPath, 0o600).catch(() => {})
       const verification = await verifyZipFile(stagingZipPath)
       if (!verification.ok) {
@@ -2475,6 +2500,12 @@ const REPLACE_PRESERVE_BOT_ENTRIES = Object.freeze([
   'backup-config.json',
 ])
 
+// Local-only entries that take precedence over any staged archive copy during replace:
+// `backup-config.json` is sanitized/disabled when staged from an archive, so an existing
+// local `backup-config.json` (with the user's remote target and schedule) must be preserved
+// rather than reset to defaults; the sanitized archive copy is only used when none exists locally.
+const REPLACE_PREFER_LOCAL_BOT_ENTRIES = new Set(['backup-config.json'])
+
 const REPLACE_SWAP_PRESERVE_DIRS = Object.freeze([
   'backups',
   'workspace',
@@ -2487,8 +2518,9 @@ async function preserveLocalFilesForReplace(existingHome, stageBotDir) {
   for (const name of REPLACE_PRESERVE_BOT_ENTRIES) {
     const src = join(existingHome, name)
     const dst = join(stageBotDir, name)
-    if (!existsSync(src) || existsSync(dst)) continue
-    await cp(src, dst, { recursive: true, preserveTimestamps: true })
+    if (!existsSync(src)) continue
+    if (existsSync(dst) && !REPLACE_PREFER_LOCAL_BOT_ENTRIES.has(name)) continue
+    await cp(src, dst, { recursive: true, force: true, preserveTimestamps: true })
   }
 
   const existingProfiles = join(existingHome, 'browser-profiles')
@@ -2552,6 +2584,37 @@ function buildMergeSkipFilter(incomingState, finalState, {
   const excludedDirs = new Set()
   const excludedFiles = new Set()
   const excludedPrefixes = []
+  const keptScriptStoreFiles = new Set()
+  const keptRoomStorePrefixes = []
+
+  for (const botId of addedBots) {
+    if (typeof botId === 'string' && botId !== '') {
+      keptScriptStoreFiles.add(`script-stores/${sanitizeScriptStoreKey(`bot-${botId}`).toLowerCase()}.json`)
+    }
+  }
+
+  for (const roomId of addedRooms) {
+    if (typeof roomId !== 'string' || roomId === '') continue
+    keptRoomStorePrefixes.push(`script-stores/${sanitizeScriptStoreKey(`group-${roomId}`).toLowerCase()}-`)
+    const finalRoom = finalState?.rooms?.[roomId]
+    if (!finalRoom || typeof finalRoom !== 'object') continue
+    const memberIds = new Set()
+    if (Array.isArray(finalRoom.members)) {
+      for (const m of finalRoom.members) {
+        if (typeof m === 'string' && m !== '') memberIds.add(m)
+      }
+    }
+    for (const mapName of ['sessions', 'segments', 'memberDirs']) {
+      if (finalRoom[mapName] && typeof finalRoom[mapName] === 'object') {
+        for (const m of Object.keys(finalRoom[mapName])) {
+          if (m !== '') memberIds.add(m)
+        }
+      }
+    }
+    for (const memberId of memberIds) {
+      keptScriptStoreFiles.add(`script-stores/${sanitizeScriptStoreKey(`group-${roomId}-${memberId}`).toLowerCase()}.json`)
+    }
+  }
 
   for (const botId of skippedBotSet) {
     const lowerId = botId.toLowerCase()
@@ -2602,12 +2665,25 @@ function buildMergeSkipFilter(incomingState, finalState, {
     if (isDir) {
       return excludedDirs.has(lower)
     }
+    if (keptScriptStoreFiles.has(lower)) return false
     if (excludedFiles.has(lower)) return true
     for (const dir of excludedDirs) {
       if (lower.startsWith(`${dir}/`)) return true
     }
+    let longestExcludedPrefix = 0
     for (const prefix of excludedPrefixes) {
-      if (lower.startsWith(prefix)) return true
+      if (lower.startsWith(prefix) && prefix.length > longestExcludedPrefix) {
+        longestExcludedPrefix = prefix.length
+      }
+    }
+    if (longestExcludedPrefix > 0) {
+      let longestKeptPrefix = 0
+      for (const prefix of keptRoomStorePrefixes) {
+        if (lower.startsWith(prefix) && prefix.length > longestKeptPrefix) {
+          longestKeptPrefix = prefix.length
+        }
+      }
+      if (longestExcludedPrefix > longestKeptPrefix) return true
     }
     return false
   }

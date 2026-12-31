@@ -7,7 +7,7 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
-import { createZipBuffer, createZipFile, needsLocalZip64Header, normalizeZipPath, readZipBuffer, readZipFile, writeBufferChunk } from '../src/host/zip.js'
+import { createZipBuffer, createZipFile, needsLocalZip64Header, normalizeZipPath, readZipBuffer, readZipFile, verifyZipFile, writeBufferChunk } from '../src/host/zip.js'
 import { decryptSecrets, encryptSecrets, isEncryptedSecretsFile } from '../src/host/secrets-crypto.js'
 import { redactor } from '../src/host/secrets-redact.js'
 import { createRuntime } from '../index.js'
@@ -6321,6 +6321,170 @@ test('rebindWorkspaceOnDisk awaits async beforeSwapHook rejection instead of swa
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('merge restore preserves script-stores for newly added room whose ID shares prefix with a skipped room', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-merge-room-prefix-'))
+  try {
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    const dstDsh = join(root, 'dst-dsh')
+    const dstHome = join(dstDsh, 'bot')
+    mkdirSync(join(srcHome, 'script-stores'), { recursive: true })
+    mkdirSync(join(dstHome, 'script-stores'), { recursive: true })
+
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { b1: { id: 'b1', name: 'LocalBot' } },
+      rooms: { roomA: { id: 'roomA', name: 'Local Room A', members: ['b1'] } },
+    }, null, 2))
+
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { b1: { id: 'b1', name: 'ArchiveBot' }, b2: { id: 'b2', name: 'NewBot' } },
+      rooms: {
+        roomA: { id: 'roomA', name: 'Archive Room A', members: ['b1', 'b2'] },
+        'roomA-sub': { id: 'roomA-sub', name: 'New Room A Sub', members: ['b2'] },
+      },
+    }, null, 2))
+    writeFileSync(join(srcHome, 'script-stores', 'group-roomA-b2.json'), JSON.stringify({ from: 'skipped-roomA' }))
+    writeFileSync(join(srcHome, 'script-stores', 'group-roomA-sub-b2.json'), JSON.stringify({ from: 'added-roomA-sub' }))
+    writeFileSync(join(srcHome, 'script-stores', 'group-roomA-sub-oldMember.json'), JSON.stringify({ from: 'added-roomA-sub-historical' }))
+
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcDsh, includeSessions: false })
+    const res = await restoreBackupArchive({
+      archiveBuffer: backup.buffer,
+      home: dstHome,
+      dshHome: dstDsh,
+      mode: 'merge',
+    })
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.report.skippedRooms, ['roomA'])
+    assert.deepEqual(res.report.addedRooms, ['roomA-sub'])
+
+    assert.equal(existsSync(join(dstHome, 'script-stores', 'group-roomA-b2.json')), false, 'skipped roomA script store must not be copied')
+    assert.equal(
+      JSON.parse(readFileSync(join(dstHome, 'script-stores', 'group-roomA-sub-b2.json'), 'utf8')).from,
+      'added-roomA-sub',
+      'added roomA-sub member script store must be preserved',
+    )
+    assert.equal(
+      JSON.parse(readFileSync(join(dstHome, 'script-stores', 'group-roomA-sub-oldMember.json'), 'utf8')).from,
+      'added-roomA-sub-historical',
+      'added roomA-sub historical script store must not be skipped by roomA prefix',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('offline replace restore preserves existing local backup-config.json even when archive contains backup-config.json', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-bcfg-'))
+  try {
+    const srcDsh = join(root, 'src-dsh')
+    const srcHome = join(srcDsh, 'bot')
+    const dstDsh = join(root, 'dst-dsh')
+    const dstHome = join(dstDsh, 'bot')
+    const freshDsh = join(root, 'fresh-dsh')
+    const freshHome = join(freshDsh, 'bot')
+    mkdirSync(srcHome, { recursive: true })
+    mkdirSync(dstHome, { recursive: true })
+
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { a: { id: 'a', name: 'ArchiveBot' } },
+      rooms: {},
+    }, null, 2))
+    writeFileSync(join(srcHome, 'backup-config.json'), JSON.stringify({
+      version: 1,
+      target: 's3',
+      s3: { endpoint: 'https://archive-s3.example.test', bucket: 'arch', region: 'us-east-1' },
+      schedule: { enabled: true, interval: 'daily', retention: 7 },
+    }, null, 2))
+
+    const localCfg = {
+      version: 1,
+      target: 'webdav',
+      webdav: { url: 'https://local-dav.example.test/ds-bot', username: 'alice' },
+      schedule: { enabled: true, interval: '12h', retention: 14 },
+    }
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { old: { id: 'old', name: 'OldBot' } },
+      rooms: {},
+    }, null, 2))
+    writeFileSync(join(dstHome, 'backup-config.json'), JSON.stringify(localCfg, null, 2))
+
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcDsh, includeSessions: false })
+
+    // 1. Replace into existing home preserves local backup-config.json verbatim.
+    const res1 = await restoreBackupArchive({
+      archiveBuffer: backup.buffer,
+      home: dstHome,
+      dshHome: dstDsh,
+      mode: 'replace',
+    })
+    assert.equal(res1.ok, true)
+    const preserved = JSON.parse(readFileSync(join(dstHome, 'backup-config.json'), 'utf8'))
+    assert.deepEqual(preserved, localCfg)
+
+    // 2. Replace into fresh home (no local backup-config.json) writes sanitized disabled archive copy.
+    const res2 = await restoreBackupArchive({
+      archiveBuffer: backup.buffer,
+      home: freshHome,
+      dshHome: freshDsh,
+      mode: 'replace',
+    })
+    assert.equal(res2.ok, true)
+    const sanitized = JSON.parse(readFileSync(join(freshHome, 'backup-config.json'), 'utf8'))
+    assert.equal(sanitized.target, 'local')
+    assert.equal(sanitized.schedule.enabled, false)
+    assert.equal(sanitized.schedule.retention, 7)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('createZipFile streams async iterable entries and invokes cleanup immediately after each entry', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ds-bot-zip-stream-clean-'))
+  try {
+    const outZip = join(root, 'streamed.zip')
+    const events = []
+    let activeTempFiles = 0
+    let maxActiveTempFiles = 0
+
+    async function* generateEntries() {
+      for (let i = 1; i <= 3; i += 1) {
+        const tmpFile = join(root, `snap-${i}.txt`)
+        writeFileSync(tmpFile, `session payload ${i}`.repeat(100))
+        activeTempFiles += 1
+        maxActiveTempFiles = Math.max(maxActiveTempFiles, activeTempFiles)
+        events.push(`yield:${i}`)
+        yield {
+          name: `dsh-home/sessions/grp/s${i}/session.v4.jsonl`,
+          filePath: tmpFile,
+          cleanup: () => {
+            rmSync(tmpFile, { force: true })
+            activeTempFiles -= 1
+            events.push(`clean:${i}`)
+          },
+        }
+      }
+      yield { name: 'manifest.json', data: Buffer.from('{"ok":true}\n') }
+    }
+
+    const res = await createZipFile(outZip, generateEntries())
+    assert.equal(res.entryCount, 4)
+    assert.equal(activeTempFiles, 0)
+    assert.equal(maxActiveTempFiles, 1, 'only one temporary snapshot file should exist at a time during ZIP streaming')
+    assert.deepEqual(events, ['yield:1', 'clean:1', 'yield:2', 'clean:2', 'yield:3', 'clean:3'])
+    const verified = await verifyZipFile(outZip)
+    assert.equal(verified.ok, true)
+    assert.equal(verified.entryCount, 4)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 
 
 

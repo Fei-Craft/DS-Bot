@@ -231,10 +231,13 @@ export function needsLocalZip64Header(uncompSize, method) {
 
 /**
  * Stream a ZIP archive directly to `outputPath` on disk without buffering all entry data in RAM.
- * Each entry supports `{ name, data?: Buffer|Uint8Array|string, filePath?: string, mtime?: Date, compress?: boolean }`.
+ * Accepts an array, iterable, or async iterable of entries; each entry supports
+ * `{ name, data?: Buffer|Uint8Array|string, filePath?: string, mtime?: Date, compress?: boolean, cleanup?: () => Promise<void> | void }`.
  */
 export async function createZipFile(outputPath, entries, { strictWindows = process.platform === 'win32', mode, forceLocalZip64 = false } = {}) {
-  if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
+  const isIterable = entries != null
+    && (typeof entries[Symbol.iterator] === 'function' || typeof entries[Symbol.asyncIterator] === 'function')
+  if (!isIterable) throw new TypeError('entries must be an iterable')
   const out = createWriteStream(outputPath, mode !== undefined ? { mode } : undefined)
   let outError = null
   const onOutError = (err) => {
@@ -244,15 +247,17 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
   const centralParts = []
   const seen = new Set()
   let offset = 0
+  let entryCount = 0
 
   try {
-    for (const entry of entries) {
-      if (outError) throw outError
-      const name = normalizeZipPath(entry.name, { strictWindows })
-      if (seen.has(name)) {
-        throw new Error(`Duplicate ZIP entry: ${name}`)
-      }
-      seen.add(name)
+    for await (const entry of entries) {
+      try {
+        if (outError) throw outError
+        const name = normalizeZipPath(entry.name, { strictWindows })
+        if (seen.has(name)) {
+          throw new Error(`Duplicate ZIP entry: ${name}`)
+        }
+        seen.add(name)
 
       const nameBuf = Buffer.from(name, 'utf8')
       const { dosTime, dosDate } = dosDateTime(entry.mtime)
@@ -482,14 +487,21 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
         centralHeader.writeUInt32LE(localOffset >= UINT32_MAX ? UINT32_MAX : localOffset, 42)
         centralParts.push(centralHeader, nameBuf, centralExtra)
       }
+      entryCount += 1
+      } finally {
+        if (typeof entry?.cleanup === 'function') {
+          await entry.cleanup()
+        }
+      }
     }
 
     const centralDir = Buffer.concat(centralParts)
     await writeBufferChunk(out, centralDir)
-    for (const tail of buildEocdBuffers(entries.length, centralDir.length, offset)) {
+    const eocdBuffers = buildEocdBuffers(entryCount, centralDir.length, offset)
+    for (const tail of eocdBuffers) {
       await writeBufferChunk(out, tail)
     }
-    const totalBytes = offset + centralDir.length + buildEocdBuffers(entries.length, centralDir.length, offset).reduce((sum, b) => sum + b.length, 0)
+    const totalBytes = offset + centralDir.length + eocdBuffers.reduce((sum, b) => sum + b.length, 0)
 
     if (outError) throw outError
     await new Promise((resolve, reject) => {
@@ -518,7 +530,7 @@ export async function createZipFile(outputPath, entries, { strictWindows = proce
       out.once('close', onClose)
       out.end()
     })
-    return { sizeBytes: totalBytes, entryCount: entries.length }
+    return { sizeBytes: totalBytes, entryCount }
   } catch (err) {
     out.destroy()
     throw err
