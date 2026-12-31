@@ -219,3 +219,98 @@ test('main.mjs mainWindowState.clear(win) clears reloadFromTray and stopReloadWa
   assert.match(clearBody, /\bstopReloadWatch\s*=\s*undefined\b/, 'clear(win) must clear stopReloadWatch reference')
 })
 
+test('registerShellIpc constructs collaborators before registering ipcMain.handle so retry after init error succeeds without duplicate handlers', () => {
+  const app = new EventEmitter()
+  app.setBadgeCount = () => {}
+  const ipcListeners = new Map()
+  const ipcHandlers = new Map()
+  const ipcMain = {
+    on(channel, fn) { ipcListeners.set(channel, fn) },
+    handle(channel, fn) {
+      if (ipcHandlers.has(channel)) {
+        throw new Error(`Attempted to register a second handler for '${channel}'`)
+      }
+      ipcHandlers.set(channel, fn)
+    },
+    off(channel) { ipcListeners.delete(channel) },
+  }
+  const powerMonitor = new EventEmitter()
+  powerMonitor.getSystemIdleTime = () => 12
+  const screen = new EventEmitter()
+  screen.getPrimaryDisplay = () => ({ bounds: { x: 0, y: 0, width: 1280, height: 800 }, workArea: { x: 0, y: 0, width: 1280, height: 800 } })
+  screen.getAllDisplays = () => [screen.getPrimaryDisplay()]
+  screen.getCursorScreenPoint = () => ({ x: 0, y: 0 })
+
+  class FakeBrowserWindow extends EventEmitter {}
+
+  let logCalls = 0
+  let failOnLogCall = 2 // fail during createComputerCursor() construction
+  const deps = {
+    electron: {
+      app,
+      BrowserWindow: FakeBrowserWindow,
+      ipcMain,
+      nativeTheme: { themeSource: 'system' },
+      Notification: { isSupported: () => false },
+      powerMonitor,
+      screen,
+      shell: { openExternal: async () => {} },
+      systemPreferences: {},
+    },
+    config: {
+      IPC,
+      here: '/tmp',
+      frameFile: '/tmp/nonexistent-start-frame.json',
+      fixed: true,
+      preferredSystemLanguage: () => 'en-US',
+    },
+    window: {
+      state: {
+        window: undefined,
+        trayReloadAsk: undefined,
+        markReady() {},
+        clearTrayReloadAsk() { this.trayReloadAsk = undefined },
+      },
+      fromWindow: () => true,
+      assertWindow: () => {},
+      sendToMainFrame: () => {},
+      deliverToMain: () => {},
+      toFront: () => {},
+      getStartWindow: () => ({ teamReady() {} }),
+      flushPendingMainAction: () => {},
+      clearPendingMainAction: () => {},
+    },
+    appShell: {
+      shell: { setComputer() {}, setBadge() {}, setBots() {} },
+      cards: new Map(),
+      pendingCloseActions: new Map(),
+      pendingReloadActions: new Map(),
+      settleMenuAction: () => {},
+      setActiveShortcuts: () => {},
+      getBotViews: () => undefined,
+      getLogs: () => {
+        logCalls += 1
+        if (logCalls === failOnLogCall) throw new Error('simulated init failure')
+        return { log() {}, warn() {}, error() {} }
+      },
+    },
+    storage: {
+      moveData: () => false,
+      getPlaces: () => ({ dataDir: '/tmp/data', workspace: '/tmp/ws' }),
+      setPlaces: () => {},
+      saveLocations: () => {},
+    },
+  }
+
+  // First attempt fails mid-construction: zero ipcMain.handle channels may be registered yet.
+  assert.throws(() => registerShellIpc(deps), /simulated init failure/)
+  assert.equal(ipcHandlers.size, 0, 'no ipcMain.handle channels should be registered before collaborator construction completes')
+
+  // Retry succeeds cleanly without triggering duplicate ipcMain.handle registration.
+  failOnLogCall = -1
+  assert.doesNotThrow(() => registerShellIpc(deps))
+  assert.ok(ipcHandlers.has(IPC.idleSeconds))
+  assert.ok(ipcHandlers.has(IPC.notifyStatus))
+  assert.ok(ipcHandlers.has(IPC.notify))
+})
+

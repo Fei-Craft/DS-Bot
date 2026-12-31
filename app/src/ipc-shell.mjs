@@ -47,6 +47,12 @@ export function registerShellIpc({ electron, config, window, appShell, storage }
   } = appShell
   const { moveData, getPlaces, setPlaces, saveLocations } = storage
 
+  // Construct collaborators before registering any ipcMain/app/powerMonitor handlers so an
+  // initialization error cannot leave partial handlers registered across registerIpcOnce retries.
+  // The renderer knows which conversation is visible; focusing the window alone
+  // does not mean a reply in another conversation has been seen.
+  const notifications = createNotifications({ Notification, systemPreferences, platform: process.platform, log: getLogs() })
+  const computerCursor = createComputerCursor({ BrowserWindow, screen, platform: process.platform, log: getLogs() })
   const computerIndicator = createComputerIndicator({
     BrowserWindow,
     screen,
@@ -67,9 +73,6 @@ export function registerShellIpc({ electron, config, window, appShell, storage }
 
   ipcMain.handle(IPC.idleSeconds, (event) => (fromWindow(event) ? powerMonitor.getSystemIdleTime() : 0))
 
-  // The renderer knows which conversation is visible; focusing the window alone
-  // does not mean a reply in another conversation has been seen.
-  const notifications = createNotifications({ Notification, systemPreferences, platform: process.platform, log: getLogs() })
   ipcMain.handle(IPC.notifyStatus, (event) => (fromWindow(event) ? notifications.status() : 'unsupported'))
   ipcMain.handle(IPC.notify, (event, notice) => {
     if (!fromWindow(event)) return false
@@ -96,7 +99,6 @@ export function registerShellIpc({ electron, config, window, appShell, storage }
 
   app.on('browser-window-focus', () => notifications.clear())
 
-  const computerCursor = createComputerCursor({ BrowserWindow, screen, platform: process.platform, log: getLogs() })
   ipcMain.on(IPC.computerCursor, (event, entry) => {
     if (!fromWindow(event)) return
     void computerCursor.update(entry)
