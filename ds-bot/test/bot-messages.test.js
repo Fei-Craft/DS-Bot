@@ -800,6 +800,35 @@ test('the privacy guard refuses a private Bot target with the deletion copy befo
   assert.equal(rt.findBot('Writer') !== undefined, true)
 })
 
+test('delete_bot reports a post-commit save failure as deleted with the save pending', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  const origSave = rt.save
+  let failOnce = true
+  rt.save = options => {
+    if (options?.required === true && failOnce) {
+      failOnce = false
+      return Promise.reject(Object.assign(new Error('EIO: disk write error'), { code: 'EIO' }))
+    }
+    return origSave(options)
+  }
+  try {
+    const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+    assert.equal(out.deleted, true)
+    assert.equal(out.name, 'Writer')
+    assert.equal(out.persisted, false)
+    assert.match(out.message, /^Deleted Writer\. Its open work was stopped and its memory and history are archived, but state\.json could not be saved: EIO: disk write error\. The deletion is kept in memory and will be persisted by the next save\.$/)
+    assert.equal(rt.botOf('b'), undefined, 'the Bot is gone from memory')
+    assert.equal(rt.state.rooms.r1.members.includes('b'), false, 'it already left every group')
+    const def = rt.teamTools.find(d => d.name === 'delete_bot')
+    assert.deepEqual(validateJsonSchemaValue(def.output.schema, out), [])
+    assert.deepEqual(def.output.presentationMeta({ bot: 'Writer' }, out), { deleted: true, name: 'Writer', persisted: false })
+  } finally {
+    rt.save = origSave
+  }
+})
+
 test('delete_bot changes nothing when the team write lease is lost', async (t) => {
   const { rt, tool, stop } = await start(team({ group: true }))
   t.after(stop)

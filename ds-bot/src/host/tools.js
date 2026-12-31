@@ -58,11 +58,18 @@ const deleteBotOutput = {
       deleted: { type: 'boolean', required: true },
       name: { type: 'string' },
       message: { type: 'string', required: true },
+      // Present only when the Bot left memory and its work stopped but the state.json
+      // commit failed: the deletion is kept in memory and the next save persists it.
+      persisted: { type: 'boolean' },
     },
   },
   render: (_args, value) => [{ type: 'text', text: value.message }],
   presentationMeta: (_args, value) => (value.deleted === true
-    ? { deleted: true, ...(typeof value.name === 'string' ? { name: value.name } : {}) }
+    ? {
+        deleted: true,
+        ...(typeof value.name === 'string' ? { name: value.name } : {}),
+        ...(value.persisted === false ? { persisted: false } : {}),
+      }
     : { deleted: false }),
 }
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
@@ -1871,6 +1878,17 @@ export function install(rt) {
         await rt.deleteBot(live.id)
         return { deleted: true, name: live.name, message: `Deleted ${live.name}. Its open work was stopped and its memory and history are archived.` }
       } catch (error) {
+        // roster.deleteBot marks a post-commit save failure: the Bot is already removed
+        // from the team in memory and stopped, so reporting "could not delete" would be
+        // false and a retry would only say the Bot no longer exists. Say what happened.
+        if (error?.deletedLocally === true && rt.botOf(target.id) === undefined) {
+          return {
+            deleted: true,
+            name: confirmedName,
+            persisted: false,
+            message: `Deleted ${confirmedName}. Its open work was stopped and its memory and history are archived, but state.json could not be saved: ${error.message}. The deletion is kept in memory and will be persisted by the next save.`,
+          }
+        }
         return fail(`Could not delete the Bot: ${error.message}`)
       }
     },

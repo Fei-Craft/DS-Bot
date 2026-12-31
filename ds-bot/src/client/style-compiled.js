@@ -2,7 +2,7 @@
 // `installCompiledStyles`, which only the DSH plugin entry and lazy windows use.
 // Kept out of style-install.js so the desktop cold-start eager JS does not ship it.
 import { scaleCss } from './css-scale.js'
-import { installStyles } from './style-install.js'
+import { installStyles, syncTailOrder } from './style-install.js'
 
 // Shell chrome only exposes hashed CSS-module classes (`hem6sG_footArea`,
 // `_bubble_12mhf_1`), so the overrides below match on name fragments. Substring
@@ -55,14 +55,21 @@ function collectSheetNames() {
 
 function flushCompiledStyles(onlyMissing = false) {
   let names = null
+  let remounted = false
   for (const entry of compiledEntries) {
     if (entry.disposed) continue
-    if (!entry.style.isConnected) document.head.appendChild(entry.style)
+    if (!entry.style.isConnected) {
+      document.head.appendChild(entry.style)
+      remounted = true
+    }
     if (onlyMissing || !entry.needsCompile) continue
     if (names === null) names = collectSheetNames()
     const next = compileFragmentSelectors(entry.text, names)
     if (entry.style.textContent !== next) entry.style.textContent = next
   }
+  // Re-appended sheets would land after the tail sheets and the user's own stylesheet,
+  // breaking the "loaded last" order, so restore it when anything was reattached.
+  if (remounted) syncTailOrder()
 }
 
 const scheduleCompiledFlush = () => {

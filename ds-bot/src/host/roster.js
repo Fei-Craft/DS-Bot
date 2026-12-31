@@ -2624,7 +2624,19 @@ export function install(rt) {
             .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
-        if (failed !== undefined) throw failed
+        if (failed !== undefined) {
+          // The Bot is already gone from memory and stopped; only the state.json commit
+          // failed. Mark the error so delete_bot reports the removal and the pending save
+          // instead of telling the caller the deletion failed (a retry would now say the
+          // Bot does not exist). Keep the original message and an existing code intact.
+          if (failed !== null && typeof failed === 'object') {
+            try {
+              if (failed.code === undefined) failed.code = 'BOT_DELETED_SAVE_FAILED'
+              failed.deletedLocally = true
+            } catch { /* a frozen error still carries its original message */ }
+          }
+          throw failed
+        }
         // The save above emitted onSaved, so the flush owns this id's hooks; joining
         // it keeps the cleanup inside deleteBot's await and drains ids that queued
         // while it ran.

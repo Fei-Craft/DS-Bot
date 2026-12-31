@@ -48189,14 +48189,19 @@ function collectSheetNames() {
 }
 function flushCompiledStyles(onlyMissing = false) {
   let names2 = null;
+  let remounted = false;
   for (const entry of compiledEntries) {
     if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (!entry.style.isConnected) {
+      document.head.appendChild(entry.style);
+      remounted = true;
+    }
     if (onlyMissing || !entry.needsCompile) continue;
     if (names2 === null) names2 = collectSheetNames();
     const next = compileFragmentSelectors(entry.text, names2);
     if (entry.style.textContent !== next) entry.style.textContent = next;
   }
+  if (remounted) syncTailOrder();
 }
 var scheduleCompiledFlush = () => {
   clearTimeout(headTimer);
