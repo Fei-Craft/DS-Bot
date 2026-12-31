@@ -711,13 +711,16 @@ export function apply(ctx) {
   const showPlainAgentSession = (sessionId, options = {}) => {
     const fromInbox = ui.getSnapshot().inbox === true
     ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
-    dismissShellPanel()
+    const dismissedPanel = dismissShellPanel()
     setPlain(true)
     show(sessionId, () => {
-      const navigation = options.navigation ?? ctx.layout.beginNavigation?.()
-      const mayRestore = options.navigation === undefined
-        ? navigation !== undefined && mainView() === undefined && ctx.sessions.list.getSnapshot().phase === 'pending'
-        : options.mayRestore
+      // selectPanel(null) aborts the navigation openAgent began before its RPC, so
+      // dismissing an active shell panel needs a fresh navigation signal for this open.
+      const reuseNavigation = !dismissedPanel && options.navigation !== undefined
+      const navigation = reuseNavigation ? options.navigation : ctx.layout.beginNavigation?.()
+      const mayRestore = reuseNavigation
+        ? options.mayRestore
+        : navigation !== undefined && mainView() === undefined && ctx.sessions.list.getSnapshot().phase === 'pending'
       return { waitForInitialList: true, navigation, mayRestore }
     })
   }
@@ -1226,9 +1229,10 @@ export function apply(ctx) {
   // drawer before selectPanel(null) so upstream narrowExpanded=false cannot flip
   // it back open (#3166, #4854).
   function dismissShellPanel() {
-    if (!ctx.layout.panelInfo?.getSnapshot().activePanelId) return
+    if (!ctx.layout.panelInfo?.getSnapshot().activePanelId) return false
     if (hasOpenDshDrawer()) ctx.layout.toggleSidebar()
     ctx.layout.selectPanel(null)
+    return true
   }
   // Move unsubmitted question-card text back to the main composer when a pending
   // question disappears externally (never on explicit submit, skip, scroll, or switch).

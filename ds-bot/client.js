@@ -150341,11 +150341,12 @@ ${rules.join("\n")}` : rules.join("\n");
   const showPlainAgentSession = (sessionId, options = {}) => {
     const fromInbox = ui.getSnapshot().inbox === true;
     ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
-    dismissShellPanel();
+    const dismissedPanel = dismissShellPanel();
     setPlain(true);
     show2(sessionId, () => {
-      const navigation = options.navigation ?? ctx.layout.beginNavigation?.();
-      const mayRestore = options.navigation === void 0 ? navigation !== void 0 && mainView() === void 0 && ctx.sessions.list.getSnapshot().phase === "pending" : options.mayRestore;
+      const reuseNavigation = !dismissedPanel && options.navigation !== void 0;
+      const navigation = reuseNavigation ? options.navigation : ctx.layout.beginNavigation?.();
+      const mayRestore = reuseNavigation ? options.mayRestore : navigation !== void 0 && mainView() === void 0 && ctx.sessions.list.getSnapshot().phase === "pending";
       return { waitForInitialList: true, navigation, mayRestore };
     });
   };
@@ -150826,9 +150827,10 @@ ${rules.join("\n")}` : rules.join("\n");
     loadImage: (attachment) => ctx.uiConversation.imageUrl(sessionId, attachment)
   });
   function dismissShellPanel() {
-    if (!ctx.layout.panelInfo?.getSnapshot().activePanelId) return;
+    if (!ctx.layout.panelInfo?.getSnapshot().activePanelId) return false;
     if (hasOpenDshDrawer()) ctx.layout.toggleSidebar();
     ctx.layout.selectPanel(null);
+    return true;
   }
   ctx.effect(() => {
     const offRoster = roster.subscribe(() => {

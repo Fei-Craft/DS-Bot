@@ -188,6 +188,23 @@ export function install(rt) {
     }
   }
 
+  // A DSH Agent session archived from the native sidebar (or another plugin) stays live
+  // and keeps its stored log, but it is no longer in the active session list. Treat it
+  // as missing so openAgent falls back to a survivor or creates a replacement.
+  const isArchivedAgentSession = (sessionId) => {
+    if (rt.isSessionUnarchiving?.(sessionId) === true) return false
+    try {
+      const archived = ctx.workspaceRegistry?.archivedSessionIds
+      if (archived === undefined || archived === null) return false
+      if (typeof archived.has === 'function') return archived.has(sessionId)
+      if (Array.isArray(archived)) return archived.includes(sessionId)
+      if (typeof archived[Symbol.iterator] === 'function') {
+        for (const item of archived) if (item === sessionId) return true
+      }
+    } catch {}
+    return false
+  }
+
   async function selectAgentSession(agentId, task, signal) {
     const agent = record(agentId)
     const persistence = ctx.get?.('sessionPersistence')
@@ -231,6 +248,10 @@ export function install(rt) {
       for (const id of ids) {
         signal.throwIfAborted()
         try {
+          if (isArchivedAgentSession(id)) {
+            missing.add(id)
+            continue
+          }
           if (sessions?.get?.(id) !== undefined || agents?.get?.(id)?.session !== undefined
             || await storedSessionMayExist(persistence, id, signal)) {
             checkedAlive.add(id)

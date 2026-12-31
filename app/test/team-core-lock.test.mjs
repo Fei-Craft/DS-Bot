@@ -299,6 +299,7 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
       set: (next) => { val = typeof next === 'function' ? next(val) : next; for (const fn of [...subs]) fn() },
     }
   }
+  const panelInfo = makeObservable({ activePanelId: null })
   const sessionsList = makeObservable({
     ids: ['bot-a-p2', 'bot-b', 'room-1-p2', 'cs-1', 'cs-2'],
     byId: {
@@ -359,7 +360,11 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
     },
     theme: { overrideTokens: () => () => {} },
     layout: {
-      selectPanel: () => { navigation.abort() },
+      panelInfo,
+      selectPanel: (id) => {
+        panelInfo.set({ ...panelInfo.getSnapshot(), activePanelId: id })
+        navigation.abort()
+      },
       toggleSidebar: () => {},
       beginNavigation: () => {
         navigation.abort()
@@ -458,6 +463,7 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
     openedSessions,
     openNativeSession: fakeCtx.uiWorkspace.openSession,
     selectNativePanel: fakeCtx.layout.selectPanel,
+    panelInfo,
     sessionsList,
     storage,
     dispose: () => { for (const stop of effectsCleanups.splice(0).reverse()) { try { stop() } catch {} } },
@@ -1207,4 +1213,27 @@ test('behavior lock: desktop ui defaults, cross-window storage sync, and setChat
     stop()
     p.dispose()
   }
+})
+
+test('R4 openAgent closes an active DSH shell panel and still opens the Agent session', async (t) => {
+  const timers = new Map()
+  const clock = {
+    schedule: (run, ms) => { const id = Symbol(); timers.set(id, { run, ms }); return id },
+    clear: id => timers.delete(id),
+  }
+  const callHandler = async (endpoint) => {
+    if (endpoint === 'state') return makeRealHostState({
+      agents: [{ id: 'agent-1', name: 'Classic', sessions: ['cs-1'] }],
+    })
+    if (endpoint === 'agent-open') return { sessionId: 'cs-1' }
+    return {}
+  }
+  const plugin = await bootPlugin({ callHandler, timers: clock })
+  t.after(plugin.dispose)
+  await tick()
+  plugin.panelInfo.set({ activePanelId: 'schedules' })
+  assert.equal(await plugin.face.actions.openAgent('agent-1'), 'cs-1')
+  assert.equal(plugin.panelInfo.getSnapshot().activePanelId, null, 'the active shell panel is dismissed')
+  assert.equal(plugin.openedSessions.at(-1), 'cs-1', 'the Agent session opens after the panel is dismissed')
+  assert.equal(plugin.face.hooks.surface.getSnapshot().plain, true)
 })

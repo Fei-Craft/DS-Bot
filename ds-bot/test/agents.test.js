@@ -962,3 +962,31 @@ test('session-fork forks a Classic agent session, adopts it into the agent, and 
   const resolvedPath = lastCreated.cwd ?? ctx.workspaceRegistry.get(lastCreated.workspaceId)?.path
   assert.equal(resolvedPath, customDir)
 })
+
+test('R4 agent-open skips a DSH Agent session archived outside DS Bot', async (t) => {
+  const { call, stop, ctx, home, created } = start({
+    ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['survivor', 'archived'], createdAt: 1 } },
+  })
+  t.after(stop)
+  ctx.workspaceRegistry.archivedSessionIds = new Set(['archived'])
+  await call('state', {})
+  const before = created.length
+  assert.deepEqual((await call('agent-open', { agentId: 'a1' })).value, { sessionId: 'survivor' })
+  assert.equal(created.length, before)
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, ['survivor'])
+})
+
+test('R4 agent-open creates a replacement when the only DSH Agent session is archived', async (t) => {
+  const { call, stop, ctx, home, created } = start({
+    ...TEAM, agents: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['only'], createdAt: 1 } },
+  })
+  t.after(stop)
+  ctx.workspaceRegistry.archivedSessionIds = new Set(['only'])
+  await call('state', {})
+  const before = created.length
+  const result = await call('agent-open', { agentId: 'a1' })
+  assert.ok(result.value?.sessionId)
+  assert.notEqual(result.value.sessionId, 'only')
+  assert.equal(created.length, before + 1)
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, [result.value.sessionId])
+})
