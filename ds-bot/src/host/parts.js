@@ -11992,7 +11992,7 @@ export function install(rt) {
           .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', bot.name, error))
         return { sessionId: rt.chatOf(bot.id), recovered: false }
       }
-      if (mode === 'fresh' && resolveError?.archived === true && lostId !== bot.id) {
+      if (mode === 'fresh' && resolveError?.archived === true) {
         bot.segments ??= []
         if (!bot.segments.some(segment => segment?.sessionId === lostId)) {
           bot.segments.push({ sessionId: lostId, endedAt: Date.now(), cleanPart: true })

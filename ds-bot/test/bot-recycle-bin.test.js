@@ -6632,6 +6632,362 @@ test('finishPurgeCleanup cleans ancillary notes before removing pendingPurges an
   )
 })
 
+test('recoverMissingSession fresh mode preserves archived initial session (lostId === bot.id) in bot.segments', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      freshbot: { id: 'freshbot', name: 'FreshBot', role: 'Helper', instructions: '', capabilities: [], packs: [], sessionMissing: 'freshbot' },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  host.archivedIds.add('freshbot')
+  host.rt.createSession = async () => 'freshbot-new-1'
+  host.rt.resolveAgent = async (sid) => {
+    if (sid === 'freshbot') {
+      throw Object.assign(new Error('Session is archived'), { archived: true })
+    }
+    return { id: sid }
+  }
+  host.ctx.workspaceRegistry.unarchiveSession = async (sid) => {
+    if (sid === 'freshbot') throw new Error('still archived')
+  }
+
+  const res = await host.rt.recoverMissingSession('freshbot', { mode: 'fresh' })
+  assert.equal(res.recovered, true)
+  const bot = host.rt.botOf('freshbot')
+  assert.ok(bot.sessionId && bot.sessionId !== 'freshbot', 'fresh mode must allocate a new sessionId')
+  assert.ok(
+    Array.isArray(bot.segments) && bot.segments.some(seg => seg?.sessionId === 'freshbot' && seg?.cleanPart === true),
+    'archived initial session (bot.id) must be recorded in bot.segments as cleanPart so history remains reachable',
+  )
+})
+
+test('side.js and btw.js clear local dropped tombstones on adopt after remote Bot restore', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-side-btw-adopt-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const hostA = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      scout: { id: 'scout', name: 'Scout', role: 'Ops', instructions: '', capabilities: [], packs: [] },
+    },
+  }, { home: dir })
+  t.after(() => hostA.stop())
+  await hostA.rt.load()
+
+  // Host A deletes scout, setting local `dropped` tombstones in side.js and btw.js.
+  await hostA.rt.deleteBot('scout')
+  assert.equal(hostA.rt.botOf('scout'), undefined)
+
+  // Simulate another host restoring scout to state.json, then Host A adopting the updated state.
+  const statePath = join(dir, 'state.json')
+  const raw = JSON.parse(readFileSync(statePath, 'utf8'))
+  const deletedScout = (raw.deletedBots ?? []).find(item => item.id === 'scout')
+  assert.ok(deletedScout)
+  raw.bots.scout = { id: 'scout', name: 'Scout', role: 'Ops', instructions: '', capabilities: [], packs: [] }
+  raw.deletedBots = (raw.deletedBots ?? []).filter(item => item.id !== 'scout')
+  raw.revision = (raw.revision ?? 0) + 1
+  writeFileSync(statePath, JSON.stringify(raw, null, 2))
+  rmSync(join(dir, 'state.lock'), { force: true })
+
+  await hostA.rt.refresh()
+  assert.ok(hostA.rt.botOf('scout'), 'Host A must adopt remotely restored scout')
+
+  // sideNew must now persist `<home>/side/scout.json` instead of being blocked by stale `dropped` tombstone.
+  await hostA.rt.sideNew({ sessionId: 'scout' })
+  assert.equal(
+    existsSync(join(dir, 'side', 'scout.json')),
+    true,
+    'side.js must clear dropped tombstone on adopt and persist side chats for restored Bot',
+  )
+
+  // btwPartCards must also track and cache the restored Bot's part rather than bailing on `dropped`.
+  const beforeCached = hostA.rt.btwCachedParts()
+  await hostA.rt.btwPartCards('scout', 'scout')
+  assert.ok(
+    hostA.rt.btwCachedParts() > beforeCached,
+    'btw.js must clear dropped tombstone on adopt and cache cards for restored Bot',
+  )
+})
+
+test('deleteBot clears session-state cards for worker and group sessions, keeps coordWorks on retireWorkers failure, and awaits group session archive', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      workerbot: { id: 'workerbot', name: 'WorkerBot', role: 'Ops', instructions: '', capabilities: [], packs: [] },
+    },
+    rooms: {
+      r1: {
+        id: 'r1',
+        name: 'Room',
+        members: ['chief', 'workerbot'],
+        admin: 'chief',
+        sessions: { chief: 'r1-chief', workerbot: 'r1-workerbot-sess' },
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  // Seed pending question/view cards on both the group session and an extra worker session.
+  host.rt.state.questions['r1-workerbot-sess'] = { id: 'q-room', prompt: 'room question' }
+  host.rt.state.views['worker-extra-1'] = { id: 'v-worker', title: 'worker view' }
+  host.rt.state.questions['worker-extra-1'] = { id: 'q-worker', prompt: 'worker question' }
+
+  // 1) Make retireWorkers return extra worker session on first bot delete, while group archive fails.
+  host.rt.retireWorkers = async () => ['worker-extra-1']
+  let failGroupArchive = true
+  host.ctx.workspaceRegistry.archiveSession = async (sid) => {
+    if (sid === 'r1-workerbot-sess' && failGroupArchive) throw new Error('group-archive-transient')
+  }
+
+  const delRes = await host.rt.deleteBot('workerbot')
+  assert.equal(host.rt.state.questions['r1-workerbot-sess'], undefined, 'group session question must be cleared on deleteBot')
+  assert.equal(host.rt.state.questions['worker-extra-1'], undefined, 'extra worker session question must be cleared on deleteBot')
+  assert.equal(host.rt.state.views['worker-extra-1'], undefined, 'extra worker session view must be cleared on deleteBot')
+  assert.ok(
+    Array.isArray(delRes?.warnings) && delRes.warnings.some(msg => String(msg).includes('group-archive-transient')),
+    'deleteBot must surface failed group session archiveSession warning',
+  )
+  const deleted = host.rt.state.deletedBots.find(item => item.id === 'workerbot')
+  assert.ok(
+    deleted?.pendingCleanup?.archiveSessions?.includes('r1-workerbot-sess'),
+    'failed group session archive must stay in pendingCleanup.archiveSessions for retry',
+  )
+
+  // Retry succeeds when archiveSession stops failing.
+  failGroupArchive = false
+  await host.rt.purgeExpiredDeletedBots()
+  assert.equal(deleted.pendingCleanup, undefined)
+
+  // 2) Restore and re-delete when retireWorkers throws: pendingCleanup.coordWorks must stay true.
+  await host.rt.restoreBot('workerbot')
+  host.rt.retireWorkers = async () => {
+    throw new Error('Worker ownership changed')
+  }
+  const delRes2 = await host.rt.deleteBot('workerbot')
+  assert.ok(
+    Array.isArray(delRes2?.warnings) && delRes2.warnings.some(msg => String(msg).includes('Worker ownership changed')),
+  )
+  const deleted2 = host.rt.state.deletedBots.find(item => item.id === 'workerbot')
+  assert.equal(
+    deleted2?.pendingCleanup?.coordWorks,
+    true,
+    'pendingCleanup.coordWorks must remain true when retireWorkers fails so recovery/restore retries it',
+  )
+})
+
+test('background purgeExpiredDeletedBots cancels and rolls back Phase 1 when retention is raised before purgeBotMemory', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    prefs: { deletedBotRetentionDays: 7 },
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      aging: { id: 'aging', name: 'Aging', role: 'Ops', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  const agingMemDir = join(host.home, 'memory', 'bots', 'aging')
+  mkdirSync(agingMemDir, { recursive: true })
+  writeFileSync(join(agingMemDir, 'MEMORY.md'), '# aging memory\n')
+
+  await host.rt.deleteBot('aging')
+  const deletedAging = host.rt.state.deletedBots.find(item => item.id === 'aging')
+  assert.ok(deletedAging?.archivePath && existsSync(deletedAging.archivePath))
+  // Age it to 10 days old: expired under 7-day retention, NOT expired under 30-day retention.
+  deletedAging.deletedAt = Date.now() - 10 * 24 * 60 * 60 * 1000
+  await host.rt.save()
+
+  let purgeMemoryCalled = false
+  const origPurgeMemory = host.rt.purgeBotMemory.bind(host.rt)
+  host.rt.purgeBotMemory = async (...args) => {
+    purgeMemoryCalled = true
+    return origPurgeMemory(...args)
+  }
+
+  // Intercept Phase-1 save inside commitPurgedEntry to raise retention to 30 days mid-flight.
+  const origSave = host.rt.save.bind(host.rt)
+  let raisedRetention = false
+  host.rt.save = async (opts) => {
+    const res = await origSave(opts)
+    if (!raisedRetention && (host.rt.state.pendingPurges ?? []).some(p => p.id === 'aging')) {
+      raisedRetention = true
+      host.rt.state.prefs.deletedBotRetentionDays = 30
+    }
+    return res
+  }
+
+  const sweepRes = await host.rt.purgeExpiredDeletedBots({ background: true, now: Date.now() })
+  assert.equal(sweepRes.purged, 0)
+  assert.equal(purgeMemoryCalled, false, 'purgeBotMemory must not run after retention was raised')
+  assert.equal(
+    host.rt.state.deletedBots.some(item => item.id === 'aging'),
+    true,
+    'non-expired entry must be rolled back into state.deletedBots',
+  )
+  assert.equal(
+    (host.rt.state.pendingPurges ?? []).some(item => item.id === 'aging'),
+    false,
+    'cancelled pendingPurges record must be removed',
+  )
+  assert.equal(existsSync(deletedAging.archivePath), true, 'archived memory must remain intact on disk')
+})
+
+test('startup reconciles orphaned live-Bot archive before WAL replay and restoreBotMemory reconciles interrupted restore before recoverPending', async (t) => {
+  // Part 1: Startup with orphaned live-Bot archive + pending WAL must restore archive FIRST, then apply WAL.
+  const dir1 = mkdtempSync(join(tmpdir(), 'ds-bot-wal-reconcile-order-'))
+  t.after(() => rmSync(dir1, { recursive: true, force: true }))
+  const archiveDir = join(dir1, 'memory', 'archive', 'helper-2026-01-01T00-00-00-000Z')
+  mkdirSync(archiveDir, { recursive: true })
+  writeFileSync(join(archiveDir, 'MEMORY.md'), '# Original full memory\n')
+  writeFileSync(join(archiveDir, 'extra.md'), 'important note\n')
+  writeFileSync(join(dir1, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: 'Ops', instructions: '', capabilities: [], packs: [] },
+    },
+  }, null, 2))
+  writeFileSync(join(dir1, 'memory', 'pending.json'), JSON.stringify({
+    id: 'wal-helper-1',
+    time: Date.now(),
+    op: 'add',
+    scope: 'bot:helper',
+    steps: [
+      { action: 'write', path: 'bots/helper/MEMORY.md', text: '# Original full memory\n- WAL addition\n' },
+    ],
+    row: { id: 'wal-helper-1', time: Date.now(), op: 'add', scope: 'bot:helper', actor: 'helper', actorName: 'Helper', file: 'MEMORY.md', after: '- WAL addition' },
+  }))
+
+  const host1 = startHost(undefined, { home: dir1, memory: true })
+  t.after(() => host1.stop())
+  await host1.rt.load()
+  await host1.rt.whenMemoryReady()
+
+  assert.equal(existsSync(archiveDir), false, 'orphaned live-Bot archive must be moved back before WAL replay')
+  assert.equal(existsSync(join(dir1, 'memory', 'bots', 'helper', 'extra.md')), true, 'full archived files must be preserved')
+  assert.match(readFileSync(join(dir1, 'memory', 'bots', 'helper', 'MEMORY.md'), 'utf8'), /WAL addition/)
+
+  // Part 2: restoreBotMemory with interrupted restore (files at bots/<id>, archive missing) + pending WAL
+  // must reconcile archive BEFORE recoverPending so WAL is applied instead of discarded.
+  const dir2 = mkdtempSync(join(tmpdir(), 'ds-bot-restore-wal-order-'))
+  t.after(() => rmSync(dir2, { recursive: true, force: true }))
+  const expectedArchive = join(dir2, 'memory', 'archive', 'ghost-2026-01-01T00-00-00-000Z')
+  mkdirSync(join(dir2, 'memory', 'archive'), { recursive: true })
+  mkdirSync(join(dir2, 'memory', 'bots', 'ghost'), { recursive: true })
+  writeFileSync(join(dir2, 'memory', 'bots', 'ghost', 'MEMORY.md'), '# Pre-WAL ghost memory\n')
+  writeFileSync(join(dir2, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      { id: 'ghost', name: 'Ghost', role: '', instructions: '', deletedAt: Date.now() - 1000, archivePath: expectedArchive },
+    ],
+  }, null, 2))
+
+  const host2 = startHost(undefined, { home: dir2, memory: true })
+  t.after(() => host2.stop())
+  await host2.rt.load()
+  await host2.rt.whenMemoryReady()
+
+  // Simulate interrupted restore right before restoreBotMemory: archive moved to bots/ghost + pending.json exists.
+  rmSync(join(dir2, 'memory', 'bots', 'ghost'), { recursive: true, force: true })
+  if (existsSync(expectedArchive)) {
+    mkdirSync(join(dir2, 'memory', 'bots'), { recursive: true })
+    renameSync(expectedArchive, join(dir2, 'memory', 'bots', 'ghost'))
+  }
+  writeFileSync(join(dir2, 'memory', 'pending.json'), JSON.stringify({
+    id: 'wal-ghost-restore-1',
+    time: Date.now(),
+    op: 'add',
+    scope: 'bot:ghost',
+    steps: [
+      { action: 'write', path: 'bots/ghost/MEMORY.md', text: '# Pre-WAL ghost memory\n- Preserved WAL write\n' },
+    ],
+    row: { id: 'wal-ghost-restore-1', time: Date.now(), op: 'add', scope: 'bot:ghost', actor: 'ghost', actorName: 'Ghost', file: 'MEMORY.md', after: '- Preserved WAL write' },
+  }))
+
+  const restored = await host2.rt.restoreBotMemory('ghost', expectedArchive)
+  assert.equal(restored, true)
+  assert.match(
+    readFileSync(join(dir2, 'memory', 'bots', 'ghost', 'MEMORY.md'), 'utf8'),
+    /Preserved WAL write/,
+    'restoreBotMemory must reconcile interrupted restore before recoverPending so WAL writes are preserved',
+  )
+})
+
+test('host taking over write lock drains pending delete cleanups immediately', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-takeover-drain-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const statePath = join(dir, 'state.json')
+  writeFileSync(statePath, JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'orphan',
+        name: 'Orphan',
+        role: '',
+        instructions: '',
+        deletedAt: Date.now() - 5000,
+        pendingCleanup: { secrets: true, archiveSessions: ['orphan-sess'] },
+      },
+    ],
+  }, null, 2))
+  // Simulate another live process holding the write lock so Host B starts read-only.
+  const lockPath = join(dir, 'state.lock')
+  writeFileSync(lockPath, JSON.stringify({ pid: 1, at: Date.now(), host: 'other-host' }))
+
+  const hostB = startHost(undefined, { home: dir })
+  t.after(() => hostB.stop({ removeHome: false }))
+  await hostB.rt.load()
+  assert.ok(hostB.rt.readOnly(), 'Host B must start read-only while another process holds lock')
+
+  let secretsWiped = false
+  let sessionArchived = false
+  let drainDone
+  const drained = new Promise(resolve => { drainDone = resolve })
+  const origForgetSecrets = hostB.rt.forgetBotSecrets.bind(hostB.rt)
+  hostB.rt.forgetBotSecrets = async (botId) => {
+    if (botId === 'orphan') secretsWiped = true
+    return origForgetSecrets(botId)
+  }
+  hostB.ctx.workspaceRegistry.archiveSession = async (sid) => {
+    if (sid === 'orphan-sess') {
+      sessionArchived = true
+      drainDone()
+    }
+  }
+
+  // Release the foreign lock; Host B takes over via refresh().
+  rmSync(lockPath, { force: true })
+  await hostB.rt.refresh()
+  assert.equal(hostB.rt.readOnly(), undefined, 'Host B must hold write lock after takeover')
+  await Promise.race([
+    drained,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('timed out waiting for takeover drain')), 5000)),
+  ])
+  assert.equal(secretsWiped, true, 'Host B must wipe pending secrets immediately after write-lock takeover')
+  assert.equal(sessionArchived, true, 'Host B must archive pending sessions immediately after write-lock takeover')
+})
+
+
 
 
 

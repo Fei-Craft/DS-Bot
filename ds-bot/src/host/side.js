@@ -154,6 +154,12 @@ export function install(rt) {
     for (const botId of Object.keys(state.bots)) await readBot(botId)
   })
 
+  const offAdopted = rt.onAdopted?.(() => {
+    for (const botId of dropped) {
+      if (Object.hasOwn(state.bots, botId) && !rt.deletingBots?.has(botId)) dropped.delete(botId)
+    }
+  })
+
   const offRefresh = rt.onRefresh?.(async ({ tookOver } = {}) => {
     // Taking over a team the other host closed makes this one the writer:
     // re-read the loaded Bots so a leftover 'answering' is recorded now.
@@ -373,6 +379,7 @@ export function install(rt) {
   async function sideDispose() {
     disposing = true
     offLoad?.()
+    offAdopted?.()
     offRefresh?.()
     offBotDelete?.()
     offBotAfterDelete?.()

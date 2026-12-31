@@ -2012,15 +2012,15 @@ export function install(rt) {
   ctx.effect(() => {
     startupRecovery = rt.load().then(async () => {
       if (snapshotPruneStopped) return
-      await recover()
-      if (snapshotPruneStopped) return
-      await pruneInBackground()
-      if (snapshotPruneStopped) return
       await reconcileDeletedBotArchives((dir) => {
         mainCache.delete(dir)
         recallCache.delete(dir)
         tailsRead.delete(join(dir, 'journal.jsonl'))
       })
+      if (snapshotPruneStopped) return
+      await recover()
+      if (snapshotPruneStopped) return
+      await pruneInBackground()
       if (snapshotPruneStopped) return
       await sweepRecycleBin()
     }).catch(error => safeWarn('ds-bot: memory recovery failed: %s', error?.message ?? error))
@@ -2503,13 +2503,14 @@ export function install(rt) {
     return queued(async () => {
       if (!canWriteNow()) return false
       const lease = captureWriteLease('memory/restore')
-      await recoverPending()
-      assertWriteLease(lease, 'memory/restore')
       if (!await assertRealArchiveDir(targetArchive, { allowMissing: true })) {
         const reconciled = await reconcileInterruptedRestore(botId, targetArchive, lease, 'memory/restore', { allowRestoring: true })
         if (!reconciled) return false
         await assertRealArchiveDir(targetArchive)
       }
+      assertWriteLease(lease, 'memory/restore')
+      await recoverPending()
+      assertWriteLease(lease, 'memory/restore')
       if (await assertRealBotDir(dir, { allowMissing: true })) {
         if (!isDeletedOnlyArchive(botId, targetArchive, { allowRestoring: true })) return false
         if (!await isEmptyDir(dir)) {
