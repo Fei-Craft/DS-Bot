@@ -2240,3 +2240,65 @@ test('3743 R4: a failed cold cancellation still parks automatic retries', async 
   await tick(3)
   assert.deepEqual(delivered, [], 'a failed cold cancellation must stay parked')
 })
+
+test('3743 R5: an unrelated Stop error keeps the deferred post-stop retry', async t => {
+  const { rt, ctx, append, emit, tick, delivered } = await retryRoom(t)
+  const hold = suspendOnce(t, rt, 'resolveAgent', sid => sid === 'r1')
+  t.mock.method(rt, 'stopRoomWorkers', () => { throw new Error('worker stop failed') })
+  const stopping = rt.stopRoomWork('r1')
+  await hold.started
+  await append(1)
+  await emit('agent/created', await ctx.sessionController.resolveAgent('r1'))
+  hold.resume()
+  await assert.rejects(stopping, /worker stop failed/)
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0], /pending 1/)
+})
+
+test('3743 R5: a failed ledger write after a cancelled dispatch still parks the room', async t => {
+  const { rt, ctx, append, emit, tick, delivered } = await retryRoom(t)
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  await append(1)
+  const written = rt.ledger.written.bind(rt.ledger)
+  let calls = 0
+  rt.ledger.written = (book, ...args) => {
+    calls += 1
+    if (calls === 1) return undefined
+    if (calls === 2) return Promise.reject(new Error('ledger write failed'))
+    return written(book, ...args)
+  }
+  await assert.rejects(rt.stopRoomWork('r1'), /ledger write failed/)
+  rt.ledger.written = written
+  await append(2)
+  await emit('agent/status', { agent, status: 'idle' })
+  await tick(3)
+  assert.deepEqual(delivered, [])
+})
+
+test('3743 R5: a superseded stop cannot delete the cold marker of a newer unverified stop', async t => {
+  const { rt, recover } = await retryRoom(t)
+  rt.readSessionEvidence = async () => unreadableRoom
+  await recover()
+  const gate = Promise.withResolvers()
+  const reached = Promise.withResolvers()
+  let mode = 'gate'
+  rt.readSessionEvidence = async () => {
+    if (mode === 'gate') {
+      mode = 'unverified'
+      reached.resolve()
+      return gate.promise
+    }
+    if (mode === 'unverified') return { status: 'ok', events: [], persisted: false }
+    return readableRoom
+  }
+  const first = rt.stopRoomWork('r1')
+  await reached.promise
+  const second = rt.stopRoomWork('r1')
+  await assert.rejects(second, /not durably readable/)
+  gate.resolve({ status: 'ok', events: [], persisted: true })
+  await first
+  assert.equal(rt.roomHasPendingWork('r1'), true, 'the newer stop cold marker must survive')
+})

@@ -14441,7 +14441,9 @@ export function install(rt) {
         failures.push(reason)
       }
     } else if (cancelledDispatches > 0) {
+      const writtenFailuresBefore = failures.length
       await attempt(async () => rt.ledger.written?.(bookOf(room.id)))
+      if (failures.length > writtenFailuresBefore) stopGuard.cancelFailed = true
     }
     const postStopRoomAgent = ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))
     if (postStopRoomAgent !== undefined) {
@@ -14558,12 +14560,16 @@ export function install(rt) {
     void settleRoomReports(room.id)
       .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
       .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
-    if (failures.length > 0) throw failures[0]
-    stopGuard.completed = true
-    // Only a verified stop can retire earlier cold work. Pass two may overlap a new opening.
-    if ((entryHadLiveSession || coldRoomEvents !== undefined) && pendingColdRoomReconstructions.get(room.id) < stopEntryGen) {
+    // Only a verified cancellation may retire earlier cold work, and only the newest
+    // stop owns that boundary. Pass two may overlap a new opening.
+    if ((entryHadLiveSession || coldRoomEvents !== undefined) && !stopGuard.cancelFailed
+      && latestRoomStop.get(room) === stopGuard
+      && pendingColdRoomReconstructions.get(room.id) < stopEntryGen) {
       pendingColdRoomReconstructions.delete(room.id)
     }
+    stopGuard.cancellationsSettled = !stopGuard.cancelFailed
+    if (failures.length > 0) throw failures[0]
+    stopGuard.completed = true
     return round || stopped || cancelledDispatches > 0
     } finally {
       releaseColdBoundary()
@@ -14582,15 +14588,18 @@ export function install(rt) {
         // when an older stop or an untagged caller requested recovery before the failure.
         // Unrelated stop errors (worker, goal, invite) must not mute automatic recovery.
         latest.parked = !latest.completed && latest.cancelFailed
+        // Cancellation was verified even when an unrelated worker/goal/invite error
+        // failed the stop, so the deferrals collected during it must still resume.
+        const canResumePostStop = latest.completed || (!latest.parked && latest.cancellationsSettled === true)
         if (latest.coldUnverified && pendingColdRoomReconstructions.has(room.id)) {
           // An unverified boundary must not hide an earlier cold marker from a
           // reschedule that compares against the current stop generation.
           notePendingColdRoomReconstruction(room.id, currentGen)
-        } else if (latest.completed && latest.rescan) {
+        } else if (canResumePostStop && latest.rescan) {
           notePendingColdRoomReconstruction(room.id, currentGen)
         }
         // An earlier deferral can still cover a new row outside both successful stops.
-        const hasDeferredPostStopRetry = latest.completed && (
+        const hasDeferredPostStopRetry = canResumePostStop && (
           latest.rescan || latest.agentCreated || deferredGen === currentGen
           || (deferredGen !== undefined && pendingRoomLedgerDispatches(room).length > 0)
           || (latest.postStopKeys.size > 0 && pendingRoomLedgerDispatches(room).some(item => {
