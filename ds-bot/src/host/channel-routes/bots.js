@@ -204,7 +204,7 @@ export function workRoutes(rt, ch) {
     // Stopping parks the active goal synchronously at stop entry (inside stopMemberWork /
     // stopRoomWork) so partial failures still park it, while post-stop messages are never overwritten.
     'stop-member-work': {
-      handler: async ({ body }) => await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? '')),
+      handler: async ({ body }) => await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? ''), { settleGoal: false }),
     },
     'stop-room-work': {
       handler: async ({ body }) => await rt.stopRoomWork(String(body.roomId ?? '')),

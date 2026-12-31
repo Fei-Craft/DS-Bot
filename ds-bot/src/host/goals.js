@@ -312,6 +312,13 @@ export function passGoal(room, input, by, now = Date.now()) {
   return { goal, reply: { event: 'pass', title: goal.title, stage: goal.current, count: goal.stages.length, ...(next !== undefined ? { next: next.title } : {}), text: evidence } }
 }
 
+// An ended helper's job may finish without waking a turn or retaining its parent.
+const deferredGoalChecks = new WeakMap()
+const lostRelays = new WeakMap()
+// A resume registers its relay only after saving the goal. A check that settles in
+// that window must defer instead of queueing a nudge that could replace the resume.
+const resumingGoals = new WeakSet()
+
 export function reworkGoal(room, input, by, memberOf, memberNames, now = Date.now()) {
   const goal = room.goal
   if (goal === undefined) return { error: noGoal(room) }
@@ -339,6 +346,7 @@ export function reworkGoal(room, input, by, memberOf, memberNames, now = Date.no
   touchGoal(goal, { kind: 'rework', by, stage: stage.id, text: headOf(reason, EVENT_TEXT_MAX) }, now)
   if (stage.reworksSinceResume >= GOAL_STAGE_REWORK_LIMIT) {
     const pauseReason = `Paused after ${stage.reworksSinceResume} consecutive reworks on stage ${goal.current + 1} ("${stage.title}"). Review progress or resume to continue.`
+    deferredGoalChecks.delete(goal)
     goal.status = 'paused'
     goal.pausedBy = 'system'
     goal.pauseCause = 'rework-limit'
@@ -365,6 +373,7 @@ export function completeGoal(room, input, by, now = Date.now()) {
   const summary = String(input.summary ?? '').trim()
   if (summary === '') return { error: required('summary', 'complete') }
   if (summary.length > TEXT_MAX) return { error: tooLong('summary', TEXT_MAX) }
+  deferredGoalChecks.delete(goal)
   goal.status = 'complete'
   goal.summary = summary
   goal.evidence = evidence
@@ -377,6 +386,7 @@ export function pauseGoal(room, by, now = Date.now(), reason) {
   const goal = room.goal
   if (goal === undefined) return { error: noGoal(room) }
   if (goal.status !== 'active') return { error: wrongState(room, goal, 'pause', 'active') }
+  deferredGoalChecks.delete(goal)
   goal.status = 'paused'
   goal.pausedBy = by
   const text = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined
@@ -391,6 +401,8 @@ export function resumeGoal(room, by, now = Date.now()) {
   if (by !== 'user' && (goal.pauseCause === 'rework-limit' || goal.pausedBy === 'user')) {
     return { error: `The goal of "${room.name}" is paused and must be resumed by the user.` }
   }
+  deferredGoalChecks.delete(goal)
+  lostRelays.delete(goal)
   goal.status = 'active'
   delete goal.pausedBy
   delete goal.pauseCause
@@ -409,6 +421,7 @@ export function stopGoal(room, reason, by, now = Date.now()) {
   const text = String(reason ?? '').trim()
   if (text === '') return { error: required('reason', 'stop') }
   if (text.length > REASON_MAX) return { error: tooLong('reason', REASON_MAX) }
+  deferredGoalChecks.delete(goal)
   goal.status = 'stopped'
   goal.reason = text
   goal.endedAt = now
@@ -562,34 +575,90 @@ export function install(rt) {
     rt.logRoom?.(room, { who: 'DS Bot', kind: 'notice', reason: 'goal', ...reply })
   }
 
+  const canDriveGoal = (room, goal) =>
+    rt.roomOf(room.id) === room && room.goal === goal && goal?.status === 'active' && goal.idle !== true
+
   // A goal message into the room's own Session, which relays it as a new round:
   // the user's draft request, a resume after the user continues, or an idle nudge.
-  async function queueGoalRelay(room, goal, text, senderName = 'You', origin, { stopGen: capturedStopGen, goalId: capturedGoalId } = {}) {
+  async function queueGoalRelay(room, kind, text, senderName = 'You', origin, { stopGen: capturedStopGen, goalId: capturedGoalId } = {}) {
     const exchangeId = randomUUID()
+    const goal = room.goal
+    const nudge = kind === 'nudge'
     const stopGen = Number.isInteger(capturedStopGen) ? capturedStopGen : (rt.roomStopGenOf?.(room.id) ?? 0)
-    const goalId = capturedGoalId ?? room.goal?.id
+    const goalId = capturedGoalId ?? goal?.id
     const isStaleGoalRelay = () => (
-      goal !== 'draft'
+      kind !== 'draft'
       && ((rt.roomStopGenOf?.(room.id) ?? 0) > stopGen
         || room.goal?.id !== goalId
         || room.goal?.status !== 'active')
     )
     if (isStaleGoalRelay()) return
-    if (goal !== 'draft') rt.noteRoomRelayQueued?.(room.id, exchangeId)
+    if (nudge && resumingGoals.has(goal)) {
+      // A resume owns the next relay while it is still saving and registering it.
+      // Do not overwrite latestGoalRelay with a nudge; give the attempt back.
+      if (canDriveGoal(room, goal) && goal.nudges > 0) {
+        goal.nudges -= 1
+        goal.revision += 1
+        goal.updatedAt = Date.now()
+        await rt.save()
+      }
+      return
+    }
+    const stillQueued = kind === 'draft' ? undefined
+      : rt.noteRoomRelayQueued?.(room.id, exchangeId, undefined, nudge ? goalId : undefined, goal)
+    const canSend = () => !isStaleGoalRelay() && stillQueued?.() !== false
+      && (!nudge || canDriveGoal(room, goal))
+    let queued = false
     try {
-      const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
-      if (isStaleGoalRelay()) {
-        rt.roomRelayTaken?.(room.id, exchangeId)
+      // A room can commit a new part while the relay agent is being activated.
+      // Keep this check registered through a few moves without spending more nudges.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const targetSession = rt.sessionOfRoom(room)
+        let agent
+        try {
+          agent = await rt.resolveAgent(targetSession)
+        } catch (error) {
+          if (!canSend()) return
+          if (kind !== 'draft' && rt.sessionOfRoom(room) !== targetSession) continue
+          throw error
+        }
+        if (!canSend()) return
+        if (kind !== 'draft' && rt.sessionOfRoom(room) !== targetSession) continue
+        // Save and session lookup can both yield to member work. Record the
+        // deferral before finally withdraws and refunds this unsent relay.
+        if (nudge && deferGoalCheckIfBusy(room, goal, { excludeExchangeId: exchangeId })) return
+        agent.followup(createUserMessage({
+          content: [{ type: 'text', text }],
+          source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal: kind, goalId, exchangeId, stopGen, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
+        }))
+        queued = true
+        // An accepted check may already be answered while persistence is
+        // pending. Release its drive so PASS observes work at round end.
+        if (nudge) void flushGoalCheck(room, agent.session)
+        else await ctx.sessions.flush(agent.session)
         return
       }
-      agent.followup(createUserMessage({
-        content: [{ type: 'text', text }],
-        source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal, goalId, exchangeId, stopGen, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
-      }))
-      await ctx.sessions.flush(agent.session)
+      throw new Error('Could not resolve the current room part for the goal check')
+    } finally {
+      if (!queued) {
+        if (nudge) rt.roomRelayTaken?.(room.id, exchangeId, { refundGoalCheck: true })
+        else if (kind === 'resume') {
+          rt.roomRelayTaken?.(room.id, exchangeId)
+          // A resume withdrawn unsent must not strand the check that deferred to it.
+          if (canDriveGoal(room, goal) && deferredGoalChecks.has(goal)) {
+            void goalSettled(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+          }
+        }
+      }
+    }
+  }
+
+  async function flushGoalCheck(room, session) {
+    try {
+      await ctx.sessions.flush(session)
     } catch (error) {
-      if (goal !== 'draft') rt.roomRelayTaken?.(room.id, exchangeId)
-      throw error
+      // Followup owns the wake even when persistence fails.
+      rt.warn('ds-bot: flushing a queued goal check in %s failed: %s', room.name, error)
     }
   }
 
@@ -664,6 +733,7 @@ export function install(rt) {
     const action = String(body.action ?? '')
     if (action === 'pause') {
       if (goal.status !== 'active') return { error: wrongState(room, goal, 'pause', 'active') }
+      rt.clearLatestGoalRelay?.(goal)
       const result = pauseGoal(room, 'user')
       announce(room, result.reply)
       await rt.save()
@@ -677,11 +747,21 @@ export function install(rt) {
       if (admin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
       const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
       const goalId = goal.id
-      const result = resumeGoal(room, 'user')
-      rt.clearRoomIdleStreak?.(room.id)
-      announce(room, result.reply)
-      await rt.save()
-      await queueGoalRelay(room, 'resume', '[Goal resumed]', 'You', origin, { stopGen: entryStopGen, goalId })
+      resumingGoals.add(goal)
+      try {
+        const result = resumeGoal(room, 'user')
+        rt.clearRoomIdleStreak?.(room.id)
+        announce(room, result.reply)
+        await rt.save()
+        await queueGoalRelay(room, 'resume', '[Goal resumed]', 'You', origin, { stopGen: entryStopGen, goalId })
+      } finally {
+        resumingGoals.delete(goal)
+      }
+      // A goal settle that arrived while this resume was saving deferred to us.
+      // Retry once the resume relay is registered so that check is not lost.
+      if (deferredGoalChecks.has(goal)) {
+        void goalSettled(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+      }
       return {}
     }
     if (action === 'stop') {
@@ -707,37 +787,114 @@ export function install(rt) {
     return { error: 'Nothing to do', code: 'bot/invalid' }
   }
 
+  const runningJobOwners = (room) => {
+    const owners = new Set()
+    for (const botId of room.members) {
+      // A group switch publishes the new part before archiving the old one.
+      const segments = rt.own(room.segments, botId) ?? []
+      const sessions = [rt.own(room.sessions, botId), ...segments.map(part => part.sessionId)]
+      for (const sessionId of sessions) {
+        if (sessionId === undefined) continue
+        for (const id of [sessionId, ...(rt.descendantSubagentIds?.(sessionId) ?? [])]) {
+          if ((rt.runningJobs?.(id)?.length ?? 0) > 0) owners.add(id)
+        }
+      }
+    }
+    return owners
+  }
+
+  const goalDrives = new WeakMap()
+
+  function deferGoalCheckIfBusy(room, goal, { excludeExchangeId } = {}) {
+    const jobOwners = runningJobOwners(room)
+    // A finished helper can leave the descendant list before its jobs finish.
+    for (const owner of deferredGoalChecks.get(goal) ?? []) {
+      if ((rt.runningJobs?.(owner)?.length ?? 0) > 0) jobOwners.add(owner)
+    }
+    // A round cannot wait for a late reply that may itself join the next
+    // round. Retry only if this goal is still deferred when the reply leaves.
+    const late = rt.roomLateReplies?.(room.id)
+    if (late) {
+      void late.then(() => {
+        if (room.goal === goal) return goalSettled(room, { deferredOnly: true })
+      }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+    }
+    if (jobOwners.size > 0) rt.attachJobEvents?.()
+    const busy = late !== undefined
+      || hasActiveRoomRound(room.id)
+      || (rt.workingInRoom?.(room) ?? []).length > 0
+      || room.members.some(id => rt.live.get(rt.own(room.sessions, id))?.retrying === true)
+      || [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)
+      || rt.roomBatchPending?.(room.id) === true
+      || (rt.roomInbox.get(room.id)?.length ?? 0) > 0
+      || rt.roomHasPendingPosts?.(room.id) === true
+      || rt.roomHasPendingPost?.(room.id) === true
+      || rt.hasQueuedRoomRelay?.(room.id, excludeExchangeId) === true
+      || resumingGoals.has(goal)
+      || jobOwners.size > 0
+    if (!busy) return false
+    // Keep subscriptions to earlier owners until their queued terminal events arrive.
+    const previousOwners = deferredGoalChecks.get(goal)
+    if (previousOwners === undefined) deferredGoalChecks.set(goal, jobOwners)
+    else for (const owner of jobOwners) previousOwners.add(owner)
+    return true
+  }
+
+  const hasActiveRoomRound = roomId => [...rt.roomProgress.values()].some(active => active.roomId === roomId)
+
+  function goalDrive(room, round, { deferredOnly = false } = {}) {
+    const goal = room.goal
+    if (!canDriveGoal(room, goal)) return Promise.resolve()
+    const previous = goalDrives.get(goal) ?? Promise.resolve()
+    const pending = previous.catch(() => {}).then(() => {
+      if (deferredOnly && !deferredGoalChecks.has(goal)) return
+      if (round === SETTLE_ROUND && hasActiveRoomRound(room.id)) return
+      return driveGoal(room, round, goal)
+    }).finally(() => {
+      if (goalDrives.get(goal) === pending) goalDrives.delete(goal)
+    })
+    goalDrives.set(goal, pending)
+    return pending
+  }
+
   // The idle driver: once a round ends with the goal active and nothing running,
   // wake the admin for a goal check. Progress — a user message or a member's work
   // (the admin's own tools do not count) — only resets the check count; the round
   // still gets its check. An admin that passes waits for the user, and two checks
   // without progress mark the goal idle until something happens.
-  async function goalDrive(room, round) {
-    const goal = room.goal
+  async function driveGoal(room, round, goal) {
     const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
-    if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
-    // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
-    if (round.stoppedOnly === true || round.slots.length === 0) return
+    if (!canDriveGoal(room, goal) || admin === undefined || !room.members.includes(admin.id)) return
+    if (round.goalNudge || round.goalResume || round.userMessage) lostRelays.delete(goal)
+    if (round.stoppedOnly === true || (round.slots.length === 0 && !deferredGoalChecks.has(goal))) return
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
-    if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
-      goal.idle = true
-      goal.revision += 1
-      goal.updatedAt = Date.now()
-      await rt.save()
+    if (rt.goalCheckPending?.(room, goal.id)) return
+    const passedCheck = round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')
+    if (deferGoalCheckIfBusy(room, goal)) {
+      // A check that ended while the room was busy did not use an idle attempt.
+      if (passedCheck && goal.nudges > 0) {
+        goal.nudges -= 1
+        goal.revision += 1
+        goal.updatedAt = Date.now()
+        await rt.save()
+      }
       return
     }
-    if ((rt.workingInRoom?.(room) ?? []).length > 0) return
-    if (rt.roomBatchPending?.(room.id) === true) return
-    if ((rt.roomInbox.get(room.id)?.length ?? 0) > 0) return
-    if (goal.nudges >= GOAL_IDLE_NUDGES) {
+    deferredGoalChecks.delete(goal)
+    const discarded = lostRelays.get(goal) >= GOAL_IDLE_NUDGES
+    if (passedCheck || discarded || goal.nudges >= GOAL_IDLE_NUDGES) {
+      if (discarded) {
+        lostRelays.delete(goal)
+        rt.warn('ds-bot: parking goal in %s after repeated discarded relays', room.name)
+      }
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
       await rt.save()
-      // The checks went unanswered. Parking the goal keeps the room quiet, which is the
-      // point — but going quiet is not the same as being done, and nobody else in the
-      // room was ever told. Hand it to the Main Bot so the user-facing side knows.
-      notifyMainGoalOutcome(room, goal, { by: 'system', parked: true })
+      // PASS intentionally waits for the user. Unanswered or lost checks
+      // need a Main Bot notice unless its room report already covers them.
+      if (!passedCheck) notifyMainGoalOutcome(room, goal, { by: 'system', parked: true })
+      void rt.settleRoomReports?.(room.id).catch(() => {})
       return
     }
     const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
@@ -745,11 +902,16 @@ export function install(rt) {
     goal.nudges += 1
     goal.revision += 1
     goal.updatedAt = Date.now()
+    const revision = goal.revision
     await rt.save()
+    // A user post resets the check budget. Task-only edits advance the
+    // revision but keep the attempt, so they must not swallow its relay.
+    if (!canDriveGoal(room, goal) || (goal.revision !== revision && goal.nudges === 0)) return
     try {
       await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: entryStopGen, goalId })
     } catch (error) {
       rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
+      if (!canDriveGoal(room, goal)) return
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
@@ -764,10 +926,35 @@ export function install(rt) {
   // to allow the check, but do not reset the idle check budget.
   const SETTLE_ROUND = Object.freeze({ stoppedOnly: false, slots: Object.freeze([{ id: '', worked: false }]) })
 
-  async function goalSettled(room) {
-    if (room === undefined) return
-    if ([...rt.roomProgress.values()].some(round => round.roomId === room.id)) return
-    await goalDrive(room, SETTLE_ROUND)
+  async function goalSettled(room, { deferredOnly = false } = {}) {
+    if (room === undefined || (deferredOnly && !deferredGoalChecks.has(room.goal))) return
+    // Do not enqueue a settlement ahead of the round that owns its reply.
+    if (hasActiveRoomRound(room.id) || rt.goalCheckPending?.(room, room.goal?.id)) return
+    // A turn end and its late post are one settlement. Wait outside the
+    // drive chain so an intervening check round can still process PASS.
+    const late = rt.roomLateReplies?.(room.id)
+    if (late) {
+      const goal = room.goal
+      await late
+      if (room.goal !== goal || rt.goalCheckPending?.(room, goal?.id)) return
+    }
+    await goalDrive(room, SETTLE_ROUND, { deferredOnly })
+  }
+
+  async function goalRelayDiscarded(room) {
+    const goal = room.goal
+    if (!canDriveGoal(room, goal)) return
+    // Retry once per uninterrupted loss. Repeated inbox rejection must not
+    // spin forever on refunded nudges or leave reports waiting indefinitely.
+    lostRelays.set(goal, (lostRelays.get(goal) ?? 0) + 1)
+    if (!deferredGoalChecks.has(goal)) deferredGoalChecks.set(goal, new Set())
+    await goalSettled(room, { deferredOnly: true })
+  }
+
+  async function goalJobSettled(sessionId) {
+    for (const room of Object.values(rt.state.rooms ?? {})) {
+      if (deferredGoalChecks.get(room.goal)?.has(sessionId)) await goalSettled(room, { deferredOnly: true })
+    }
   }
 
   // Per-room durability state for `goalUserStopped`: distinguishes "parked in
@@ -820,6 +1007,7 @@ export function install(rt) {
     const goal = rt.roomOf(roomId)?.goal
     if (goal?.status !== 'active') return undefined
     if (Number.isInteger(expectedRevision) && goal.revision !== expectedRevision) return undefined
+    deferredGoalChecks.delete(goal)
     if (goal.idle === true) return persistGoalPark(roomId, goal)
     goal.idle = true
     goal.revision += 1
@@ -834,9 +1022,13 @@ export function install(rt) {
   const goalUserMessage = (roomId) => {
     goalParkDurability.delete(roomId)
     const goal = rt.roomOf(roomId)?.goal
+    lostRelays.delete(goal)
     const stage = goal?.stages?.[goal.current]
     const hasReworkStreak = (stage?.reworksSinceResume ?? 0) > 0
-    if (goal === undefined || (goal.idle === undefined && goal.nudges === 0 && !hasReworkStreak)) return
+    if (goal === undefined) return
+    rt.clearLatestGoalRelay?.(goal)
+    deferredGoalChecks.delete(goal)
+    if (goal.idle === undefined && goal.nudges === 0 && !hasReworkStreak) return
     delete goal.idle
     goal.nudges = 0
     if (hasReworkStreak) stage.reworksSinceResume = 0
@@ -1046,7 +1238,7 @@ export function install(rt) {
   }))
 
   Object.assign(rt, {
-    goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalUserMessage, goalUserStopped,
+    goalBlock, goalLedger, goalDraft, goalControl, goalDrive, goalSettled, goalRelayDiscarded, goalJobSettled, goalUserMessage, goalUserStopped,
     goalAdminCleared, goalMemberRemoved,
     goalTaskWorking: (roomId, botId) => mark(roomId, botId, 'pending', 'working'),
     goalTaskReported: (roomId, botId) => mark(roomId, botId, 'working', 'reported'),

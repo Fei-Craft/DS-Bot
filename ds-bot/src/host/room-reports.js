@@ -93,6 +93,9 @@ export function createRoomReports(rt, deps) {
   // In-memory live tracking for relays currently queued in this process (not persisted;
   // SQLite holds the durable tracker `room_work` across restarts).
   const queuedRelays = new Map()
+  // A task edit changes the revision without spending a check. Only a newer
+  // relay (including resume) supersedes the queued attempt for this goal.
+  const latestGoalRelay = new WeakMap()
   const inFlightLate = new Map()
   const roomOrigins = new Map()
   const originVersions = new Map()
@@ -112,44 +115,80 @@ export function createRoomReports(rt, deps) {
   const isStoppedRelay = post => post?.goal !== 'draft'
     && ((typeof post?.exchangeId === 'string' && stoppedRelays.has(post.exchangeId))
       || (typeof post?.reportId === 'string' && stoppedRelays.has(post.reportId)))
-  const isBotPendingPost = post => post !== undefined
+  const isCancelablePost = post => post !== undefined
     && ((post.botId !== undefined && post.stopped !== true) || post.goal === 'nudge' || post.goal === 'resume')
 
-  const noteRoomRelayQueued = (roomId, exchangeId, reportId) => {
+  // Stop must still drain marked relays from queues, but they cannot keep a room busy.
+  const isBotPendingPost = post => isCancelablePost(post)
+    && ((post.goal !== 'nudge' && post.goal !== 'resume') || !isStoppedRelay(post))
+
+  const noteRoomRelayQueued = (roomId, exchangeId, reportId, goalCheckId, goal) => {
     if (typeof roomId !== 'string' || typeof exchangeId !== 'string' || exchangeId === '') return
     let map = queuedRelays.get(roomId)
     if (map === undefined) queuedRelays.set(roomId, map = new Map())
-    map.set(exchangeId, reportId)
+    const relay = { reportId, goalCheckId }
+    if (goal !== undefined) latestGoalRelay.set(goal, relay)
+    map.set(exchangeId, relay)
+    if (goal !== undefined) return () => queuedRelays.get(roomId)?.get(exchangeId) === relay
+      && latestGoalRelay.get(goal) === relay
+  }
+  const hasQueuedGoalCheck = (roomId, goalId) => {
+    for (const relay of queuedRelays.get(roomId)?.values() ?? []) {
+      if (relay.goalCheckId === goalId) return true
+    }
+    return false
+  }
+  const hasQueuedRoomRelay = (roomId, excludeExchangeId) => {
+    const map = queuedRelays.get(roomId)
+    if (map === undefined) return false
+    if (excludeExchangeId === undefined) return map.size > 0
+    return map.size > (map.has(excludeExchangeId) ? 1 : 0)
   }
   const hasQueuedRelayForReport = (roomId, report) => {
     const map = queuedRelays.get(roomId)
     if (map === undefined) return false
-    for (const rid of map.values()) {
+    for (const { reportId: rid } of map.values()) {
       if (rid !== undefined && (rid === report.id || (report.sub !== undefined && rid === report.sub))) return true
     }
     return false
   }
-  const roomRelayTaken = (roomId, exchangeId) => {
+  const roomRelayTaken = (roomId, exchangeId, { refundGoalCheck = false } = {}) => {
     const map = queuedRelays.get(roomId)
-    if (map === undefined) return
+    const relay = map?.get(exchangeId)
+    if (relay === undefined) return
     map.delete(exchangeId)
     if (map.size === 0) queuedRelays.delete(roomId)
+    if (refundGoalCheck) {
+      const goal = rt.roomOf(roomId)?.goal
+      if (goal?.id === relay.goalCheckId && goal?.status === 'active' && goal.idle !== true
+        && latestGoalRelay.get(goal) === relay && goal.nudges > 0) {
+        goal.nudges = Math.max(0, goal.nudges - 1)
+        goal.revision += 1
+        goal.updatedAt = Date.now()
+        saveSoon()
+      }
+    }
+    return relay
   }
   const enterLate = (roomId, sessionId = '') => {
-    let bySession = inFlightLate.get(roomId)
-    if (bySession === undefined) inFlightLate.set(roomId, bySession = new Map())
+    let batch = inFlightLate.get(roomId)
+    if (batch === undefined) inFlightLate.set(roomId, batch = { bySession: new Map(), ...Promise.withResolvers() })
+    const { bySession } = batch
     bySession.set(sessionId, (bySession.get(sessionId) ?? 0) + 1)
   }
   const leaveLate = (roomId, sessionId = '') => {
-    const bySession = inFlightLate.get(roomId)
+    const bySession = inFlightLate.get(roomId)?.bySession
     if (bySession === undefined) return
     const next = (bySession.get(sessionId) ?? 1) - 1
     if (next <= 0) bySession.delete(sessionId)
     else bySession.set(sessionId, next)
-    if (bySession.size === 0) inFlightLate.delete(roomId)
+    if (bySession.size === 0) {
+      inFlightLate.get(roomId).resolve()
+      inFlightLate.delete(roomId)
+    }
   }
   const hasInFlightLate = (roomId, excludeSessionId) => {
-    const bySession = inFlightLate.get(roomId)
+    const bySession = inFlightLate.get(roomId)?.bySession
     if (bySession === undefined || bySession.size === 0) return false
     if (excludeSessionId === undefined) return true
     for (const [sid, count] of bySession) {
@@ -478,12 +517,16 @@ export function createRoomReports(rt, deps) {
     return false
   }
 
+  // Goal checks run while their own round is finalizing. Only count the
+  // late turn and queued posts here, not the round that is checking them.
+  const roomHasPendingPosts = roomId => laterPostsOf(roomId).some(isBotPendingPost)
+
   const hasRoomPendingWork = (room, { includeAllInbox = false, ignoreRoomInbox = false, excludeSessionId, excludeInFlightLate = true } = {}) =>
     runningRound(room.id) !== undefined
     || isFinalizing(room.id)
     || hasPendingRoomPost?.(room.id) === true
     || hasInFlightLate(room.id, excludeInFlightLate ? excludeSessionId : undefined)
-    || laterPostsOf(room.id).some(isBotPendingPost)
+    || roomHasPendingPosts(room.id)
     || (!ignoreRoomInbox && (includeAllInbox
       ? (rt.roomInbox.get(room.id)?.length ?? 0) > 0
       : (rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost)))
@@ -1184,6 +1227,7 @@ export function createRoomReports(rt, deps) {
 
   async function forgetRoomReports(room) {
     queuedRelays.delete(room.id)
+    inFlightLate.get(room.id)?.resolve()
     inFlightLate.delete(room.id)
     roomOrigins.delete(room.id)
     originVersions.delete(room.id)
@@ -1239,14 +1283,32 @@ export function createRoomReports(rt, deps) {
   const beginWithdrawingRelay = (exchangeId) => { if (typeof exchangeId === 'string' && exchangeId !== '') withdrawingRelays.add(exchangeId) }
   const endWithdrawingRelay = (exchangeId) => { withdrawingRelays.delete(exchangeId) }
 
-  function roomRelayDiscarded(source, sessionId) {
+  function roomRelayDiscarded(source, sessionId, { cleanPart = false } = {}) {
     if (typeof source?.roomId !== 'string') return
     if (typeof source.exchangeId === 'string' && withdrawingRelays.has(source.exchangeId)) return
     const room = rt.roomOf(source.roomId)
-    if (sessionId !== undefined && room !== undefined && sessionId !== rt.sessionOfRoom(room)) return
-    if (Object.values(rt.state.switching ?? {}).some(entry => entry?.roomId === source.roomId && entry.botId === undefined)) return
-    if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === source.roomId && job.botId === undefined)) return
-    roomRelayTaken(source.roomId, source.exchangeId)
+    // A committed clean part drops held goal relays. Other switches may still
+    // move them, so an inbox discard alone cannot tell us they were lost.
+    if (!cleanPart) {
+      if (sessionId !== undefined && room !== undefined && sessionId !== rt.sessionOfRoom(room)) return
+      if (Object.values(rt.state.switching ?? {}).some(entry => entry?.roomId === source.roomId && entry.botId === undefined)) return
+      if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === source.roomId && job.botId === undefined)) return
+    }
+    const isGoal = source.role === 'goal'
+    const goal = room?.goal
+    const relay = roomRelayTaken(source.roomId, source.exchangeId, { refundGoalCheck: isGoal && source.goal === 'nudge' })
+    if (isGoal && relay === undefined) return
+    if (!isGoal && room !== undefined && relay !== undefined) {
+      void Promise.resolve(rt.goalSettled?.(room, { deferredOnly: true }))
+        .catch(error => rt.warn('ds-bot: settling a deferred goal after discarding a room relay failed: %s', error))
+    }
+    if (isGoal && goal?.status === 'active' && goal.id === source.goalId && latestGoalRelay.get(goal) === relay) {
+      // Leave the inbox discard batch before posting its replacement.
+      setImmediate(() => {
+        if (isDisposed() || rt.readOnly?.() !== undefined || room.goal !== goal || latestGoalRelay.get(goal) !== relay) return
+        void rt.goalRelayDiscarded?.(room).catch(error => rt.warn('ds-bot: recovering discarded goal relay failed: %s', error))
+      })
+    }
     if (typeof source.reportId === 'string') {
       const report = getReportById(source.reportId)
       if (report?.status === 'queued') {
@@ -1275,6 +1337,10 @@ export function createRoomReports(rt, deps) {
   }
 
   Object.assign(rt, {
+    roomHasPendingPosts,
+    roomLateReplies: roomId => inFlightLate.get(roomId)?.promise,
+    hasQueuedRoomRelay,
+    clearLatestGoalRelay: goal => latestGoalRelay.delete(goal),
     noteRoomRelayQueued,
     roomRelayTaken,
     roomRelayDiscarded,
@@ -1295,7 +1361,10 @@ export function createRoomReports(rt, deps) {
     rememberStoppedRelay,
     isStoppedRelay,
     isBotPendingPost,
+    isCancelablePost,
     noteRoomRelayQueued,
+    hasQueuedGoalCheck,
+    hasQueuedRoomRelay,
     roomRelayTaken,
     roomRelayDiscarded,
     enterLate,

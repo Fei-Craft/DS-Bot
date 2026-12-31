@@ -146,6 +146,8 @@ export interface HostRuntime {
   attachFoldedMcpToToolSet: any
   /** @owner src/host/mcp-lazy.js */
   attachFoldedMcpToToolStep: any
+  /** @owner src/host/jobs.js */
+  attachJobEvents: any
   /** @owner src/host/delivery.js */
   attachLong: any
   /** @owner src/host/store.js */
@@ -380,6 +382,8 @@ export interface HostRuntime {
   clearGroupPresented: any
   /** @owner src/host/im/index.js */
   clearImOrigin: any
+  /** @owner src/host/room-reports.js */
+  clearLatestGoalRelay: any
   /** @owner src/host/turns.js */
   clearLostUserPrompt: any
   /** @owner src/host/parts.js */
@@ -756,6 +760,8 @@ export interface HostRuntime {
   goalAdminCleared: any
   /** @owner src/host/goals.js */
   goalBlock: any
+  /** @owner src/host/groups.js */
+  goalCheckPending: any
   /** @owner src/host/goals.js */
   goalControl: any
   /** @owner src/host/goals.js */
@@ -763,9 +769,13 @@ export interface HostRuntime {
   /** @owner src/host/goals.js */
   goalDrive: any
   /** @owner src/host/goals.js */
+  goalJobSettled: any
+  /** @owner src/host/goals.js */
   goalLedger: any
   /** @owner src/host/goals.js */
   goalMemberRemoved: any
+  /** @owner src/host/goals.js */
+  goalRelayDiscarded: any
   /** @owner src/host/goals.js */
   goalSettled: any
   /** @owner src/host/goals.js */
@@ -858,6 +868,8 @@ export interface HostRuntime {
   hasPendingRoomChildWork: any
   /** @owner src/host/resume.js */
   hasPendingTaskReport: any
+  /** @owner src/host/room-reports.js */
+  hasQueuedRoomRelay: any
   /** @owner src/host/turns.js */
   hasRoomActivityJobs: any
   /** @owner src/host/room-reports.js */
@@ -1736,6 +1748,8 @@ export interface HostRuntime {
   retireWorkers: any
   /** @owner src/host/roster.js */
   retitleRoom: any
+  /** @owner src/host/groups.js */
+  retryEmptyRoomCallers: any
   /** @owner src/host/models.js */
   retryModel: any
   /** @owner src/host/groups.js */
@@ -1767,9 +1781,15 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   roomHasLiveWork: any
   /** @owner src/host/groups.js */
+  roomHasPendingPost: any
+  /** @owner src/host/room-reports.js */
+  roomHasPendingPosts: any
+  /** @owner src/host/groups.js */
   roomHasPendingWork: any
   /** @owner src/host/turns.js */
   roomInbox: any
+  /** @owner src/host/room-reports.js */
+  roomLateReplies: any
   /** @owner src/host/groups.js */
   roomLedgerGen: any
   /** @owner src/host/mobile.js */
