@@ -201,15 +201,8 @@ export function createBotBrowsers(options) {
     void ensureReal().catch(() => {})
   }
 
-  const runVoid = (fn) => {
-    if (disposed) return
-    if (real !== null) {
-      fn(real)
-      return
-    }
-    pendingOps.push({ fn, onError: null })
-    void ensureReal().catch(() => {})
-  }
+  const callVoid = method => (...args) => whenReady(inst => inst[method](...args))
+  const callAsync = method => (...args) => ensureReal().then(inst => inst?.[method](...args))
 
   return {
     tabs,
@@ -225,24 +218,24 @@ export function createBotBrowsers(options) {
       readyListeners.add(listener)
       return () => { readyListeners.delete(listener) }
     },
-    ensureTabs: (botId) => { runVoid(inst => inst.ensureTabs(botId)) },
+    ensureTabs: callVoid('ensureTabs'),
     openTab: (botId) => {
       if (real !== null) return real.openTab(botId)
-      runVoid(inst => inst.openTab(botId))
+      whenReady(inst => inst.openTab(botId))
       return null
     },
-    closeTab: (botId, tabId) => ensureReal().then(inst => inst?.closeTab(botId, tabId)),
-    activate: (botId, tabId) => { runVoid(inst => inst.activate(botId, tabId)) },
-    show: (tabId, box) => { runVoid(inst => inst.show(tabId, box)) },
+    closeTab: callAsync('closeTab'),
+    activate: callVoid('activate'),
+    show: callVoid('show'),
     navigate: (tabId, input) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input) : false)),
-    command: (tabId, name) => ensureReal().then(inst => inst?.command(tabId, name)),
-    focus: tabId => ensureReal().then(inst => inst?.focus(tabId)),
-    execute: (tabId, script, opts) => ensureReal().then(inst => inst?.execute(tabId, script, opts)),
-    setPreview: (tabId, opts) => ensureReal().then(inst => inst?.setPreview(tabId, opts)),
-    clearConsoleErrors: (tabId) => { runVoid(inst => inst.clearConsoleErrors(tabId)) },
+    command: callAsync('command'),
+    focus: callAsync('focus'),
+    execute: callAsync('execute'),
+    setPreview: callAsync('setPreview'),
+    clearConsoleErrors: callVoid('clearConsoleErrors'),
     openPages: () => (real !== null ? real.openPages() : {}),
-    read: (...args) => ensureReal().then(inst => inst?.read(...args)),
-    list: (...args) => ensureReal().then(inst => inst?.list(...args)),
+    read: callAsync('read'),
+    list: callAsync('list'),
     setHolds: (next) => {
       pendingHolds = next
       hasPendingHolds = true

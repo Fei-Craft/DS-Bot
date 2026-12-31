@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserAddress, createBotBrowsers, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
+import { blockedAddress, browserAddress, createBotBrowsers, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
 import { createBrowserController } from '../src/client/team-core/actions.js'
 import { READ_PAGE_SCRIPT } from '../src/client/read-page.js'
 import { migrateStorage, STORAGE } from '../src/client/storage.js'
@@ -685,6 +685,19 @@ test('browserAddress opens hosts over https, local addresses over http, and sear
   assert.equal(browserAddress('file:///etc/passwd'), null)
   assert.equal(browserAddress('javascript:alert(1)'), null)
   assert.equal(browserAddress('ftp://example.com'), null)
+})
+
+test('blockedAddress refuses cloud metadata hosts including trailing-dot DNS and IPv4-mapped IPv6', () => {
+  assert.equal(blockedAddress('http://169.254.169.254/latest/meta-data'), true)
+  assert.equal(blockedAddress('http://[fd00:ec2::254]/latest/meta-data'), true)
+  assert.equal(blockedAddress('http://metadata.google.internal/computeMetadata/v1/'), true)
+  assert.equal(blockedAddress('http://metadata.google.internal./computeMetadata/v1/'), true)
+  assert.equal(blockedAddress('http://metadata.google.internal../'), true)
+  assert.equal(blockedAddress('http://[::ffff:169.254.169.254]/latest/meta-data'), true)
+  assert.equal(blockedAddress('http://[::ffff:169.254.0.1]/'), true)
+  assert.equal(blockedAddress('http://[::ffff:a9fe:a9fe]/'), true)
+  assert.equal(blockedAddress('http://[::ffff:192.168.1.8]/'), false)
+  assert.equal(blockedAddress('https://example.com/'), false)
 })
 
 test('the page reader is one valid expression', () => {

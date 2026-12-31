@@ -5,6 +5,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { t } from '../../../ds-bot/src/client/i18n.js'
 
 const EMPTY_STATE = Object.freeze({ available: false, items: new Map(), pendingIds: new Set() })
+const DEAD = Object.freeze({ id: null, enabled: false })
+const STALE = Object.freeze({ ok: false, stale: true })
 
 /**
  * Connects a React component to a per-session classic feedback controller loaded
@@ -18,6 +20,7 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
 
   useLayoutEffect(() => {
     liveRef.current = { id: sessionId, enabled }
+    return () => { liveRef.current = DEAD }
   }, [sessionId, enabled])
 
   useEffect(() => {
@@ -58,11 +61,9 @@ export function useSessionFeedbackState(sessionId, enabled, loadController) {
       const live = liveRef.current
       return !live.enabled || !live.id || live.id !== sessionId || genRef.current !== slot?.gen
     }
-    if (stale() || !sameOwner(slot)) {
-      return { ok: false, stale: true }
-    }
+    if (stale() || !sameOwner(slot)) return STALE
     const ctrl = slot.ctrl ?? await (slot.ready ?? slot.startLoad?.())
-    if (stale()) return { ok: false, stale: true }
+    if (stale()) return STALE
     return ctrl ? ctrl[method](a, b) : { ok: false, message: fallback }
   }, [sessionId, enabled, loadController])
 

@@ -1142,13 +1142,51 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     await new Promise(r => setTimeout(r, 20))
     assert.equal(disposedListCalls, 0)
     assert.equal(disposedUpdates, 0)
+
+    // 13. Unmount cleanup in useLayoutEffect invalidates liveRef synchronously before passive
+    // useEffect cleanup runs, blocking retained submit/retract calls from sibling/parent layout effects.
+    let unmountRpcCalls = 0
+    let retainedApi = null
+    let unmountSubmitPromise = null
+    let unmountRetractPromise = null
+    const s13Loader = wrapRpc(() => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (_sid, mid, payload) => {
+        unmountRpcCalls += 1
+        return { ok: true, item: { messageId: mid, rating: payload.rating, version: 1 } }
+      },
+      retractSessionFeedbackRpc: async () => {
+        unmountRpcCalls += 1
+        return { ok: true, absent: true }
+      },
+    }))
+    function UnmountChild() {
+      retainedApi = useSessionFeedbackState('s13', true, s13Loader)
+      return null
+    }
+    function UnmountParent({ show }) {
+      React.useLayoutEffect(() => {
+        if (!show && retainedApi) {
+          unmountSubmitPromise = retainedApi.submit('m-unmount', { rating: 'up' })
+          unmountRetractPromise = retainedApi.retract('m-unmount')
+        }
+      }, [show])
+      return show ? React.createElement(UnmountChild) : null
+    }
+    await React.act(async () => { root.render(React.createElement(UnmountParent, { show: true })) })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(retainedApi.available, true)
+    await React.act(async () => { root.render(React.createElement(UnmountParent, { show: false })) })
+    assert.deepEqual(await unmountSubmitPromise, { ok: false, stale: true })
+    assert.deepEqual(await unmountRetractPromise, { ok: false, stale: true })
+    assert.equal(unmountRpcCalls, 0)
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()
   }
 })
 
-test('classic-lazy loadClassicFeedbackState clears cache when resolved module lacks createSessionFeedbackController', async () => {
+test('classic-lazy loadClassicFeedbackState clears cache on malformed module with descriptive error and falls back from attempt 0 to attempt 1', async () => {
   const { createSessionFeedbackController } = await import('../ui/src/classic-feedback-state.js')
   const React = await import('react')
   const ReactDOM = await import('react-dom')
@@ -1157,7 +1195,8 @@ test('classic-lazy loadClassicFeedbackState clears cache when resolved module la
   installMiniDom()
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-  let chunkCalls = 0
+  const attempts = []
+  const errorMessages = []
   const { outputFiles } = await build({
     stdin: {
       contents: `export { useSessionFeedback } from './app/ui/src/lazy-client/classic-lazy.js'`,
@@ -1177,7 +1216,7 @@ test('classic-lazy loadClassicFeedbackState clears cache when resolved module la
         bundler.onResolve({ filter: /retryable-lazy\.js$/ }, () => ({ path: 'retryable-lazy', namespace: 'stub' }))
         bundler.onLoad({ filter: /^retryable-lazy$/, namespace: 'stub' }, () => ({
           contents: `
-            export const createChunkLoader = (_load, name) => () => globalThis.__loadChunk(name)
+            export const createChunkLoader = (_load, name) => (attempt = 0) => globalThis.__loadChunk(name, attempt)
             export const createLazyGate = () => () => null
             export const createLazyPass = () => () => null
             export const createRetryableLazy = () => () => null
@@ -1198,13 +1237,19 @@ test('classic-lazy loadClassicFeedbackState clears cache when resolved module la
     console,
     setTimeout,
     clearTimeout,
+    Error: function TrackedError(message) {
+      errorMessages.push(message)
+      return new Error(message)
+    },
     require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
-    __loadChunk: (name) => {
+    __loadChunk: (name, attempt) => {
       if (name !== 'classic-feedback-state') return Promise.resolve({})
-      chunkCalls += 1
-      // First call resolves with a malformed module missing createSessionFeedbackController.
-      if (chunkCalls === 1) return Promise.resolve({})
-      // Subsequent retry resolves with a valid controller factory.
+      attempts.push(attempt)
+      // Call 1 (attempt 0): resolves with a malformed module missing createSessionFeedbackController.
+      if (attempts.length === 1) return Promise.resolve({})
+      // Call 2 (attempt 0): rejects to exercise the .catch(() => loadClassicFeedbackStateChunk(1)) fallback.
+      if (attempts.length === 2) return Promise.reject(new Error('transient chunk 0 failure'))
+      // Call 3 (attempt 1): resolves with a valid controller factory.
       return Promise.resolve({
         createSessionFeedbackController: (sid, onUpdate) => createSessionFeedbackController(sid, onUpdate, {
           listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
@@ -1231,7 +1276,11 @@ test('classic-lazy loadClassicFeedbackState clears cache when resolved module la
   try {
     await React.act(async () => { root.render(React.createElement(Harness)) })
     await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
-    assert.equal(chunkCalls, 1)
+    assert.deepEqual(attempts, [0])
+    assert.ok(
+      errorMessages.some(msg => typeof msg === 'string' && msg.includes('createSessionFeedbackController')),
+      `malformed chunk must throw a descriptive error, got: ${JSON.stringify(errorMessages)}`,
+    )
     assert.equal(latest.available, false)
 
     let submitRes
@@ -1239,7 +1288,7 @@ test('classic-lazy loadClassicFeedbackState clears cache when resolved module la
       submitRes = await latest.submit('m-recover', { rating: 'up' })
       await new Promise(r => setTimeout(r, 20))
     })
-    assert.equal(chunkCalls, 2)
+    assert.deepEqual(attempts, [0, 0, 1])
     assert.equal(submitRes.ok, true)
     assert.equal(latest.available, true)
     assert.equal(latest.items.get('m-recover')?.version, 1)

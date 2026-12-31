@@ -5,9 +5,9 @@ export const SEARCH_URL = 'https://www.bing.com/search?q='
 
 // Local and LAN pages open; cloud metadata services do not, since on a cloud machine they
 // hand out account credentials. The Desktop shell already refuses its own host port.
-export const METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i
+export const METADATA_HOST = /^(169\.254\.\d+\.\d+|\[(?:fd00:ec2::254|::ffff:(?:a9fe:[\da-f]{1,4}|169\.254\.\d+\.\d+))\]|metadata\.google\.internal\.?)$/i
 
-export const blockedAddress = url => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname)
+export const blockedAddress = url => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname.replace(/\.+$/, ''))
 
 /**
  * An address-bar entry as a URL: an explicit http(s) URL, a host (local and private

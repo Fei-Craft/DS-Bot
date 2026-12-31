@@ -17,7 +17,7 @@ const loadClassicFeedbackState = () => (feedbackStateMod ??= loadClassicFeedback
   .catch(() => loadClassicFeedbackStateChunk(1))
   .then((mod) => {
     if (typeof mod?.createSessionFeedbackController === 'function') return mod
-    throw new Error()
+    throw new Error('classic-feedback-state missing createSessionFeedbackController')
   })
   .catch((err) => { feedbackStateMod = null; throw err }))
 
