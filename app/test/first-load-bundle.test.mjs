@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, posix } from 'node:path'
+import { dirname, join, posix, relative } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import * as acorn from 'acorn'
+import { ON_DEMAND_CLIENT } from '../vite.config.js'
 
 const appDir = fileURLToPath(new URL('..', import.meta.url))
 const repoDir = fileURLToPath(new URL('../..', import.meta.url))
@@ -178,4 +179,105 @@ test('desktop first-load eager bundle excludes non-English locales, xterm, and o
   }
   const zhChunk = allAssets.find(name => name.startsWith('zh-') && !name.startsWith('zh-tw-') && name.endsWith('.js'))
   assert.match(readFileSync(join(distDir, 'assets', zhChunk), 'utf8'), /切换到自动审批？/, 'zh canary must exist in lazy zh chunk')
+})
+
+function collectJsFiles(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) collectJsFiles(full, out)
+    else if (entry.isFile() && entry.name.endsWith('.js')) out.push(full)
+  }
+  return out
+}
+
+function isPureTopLevelExpr(node) {
+  if (!node) return true
+  switch (node.type) {
+    case 'Literal':
+    case 'Identifier':
+    case 'ArrowFunctionExpression':
+    case 'FunctionExpression':
+      return true
+    case 'TemplateLiteral':
+      return node.expressions.every(isPureTopLevelExpr)
+    case 'UnaryExpression':
+      return isPureTopLevelExpr(node.argument)
+    case 'BinaryExpression':
+    case 'LogicalExpression':
+      return isPureTopLevelExpr(node.left) && isPureTopLevelExpr(node.right)
+    case 'ConditionalExpression':
+      return isPureTopLevelExpr(node.test) && isPureTopLevelExpr(node.consequent) && isPureTopLevelExpr(node.alternate)
+    case 'ArrayExpression':
+      return node.elements.every(el => !el || (el.type === 'SpreadElement' ? isPureTopLevelExpr(el.argument) : isPureTopLevelExpr(el)))
+    case 'ObjectExpression':
+      return node.properties.every(prop => (
+        prop.type === 'SpreadElement'
+          ? isPureTopLevelExpr(prop.argument)
+          : (!prop.computed || isPureTopLevelExpr(prop.key)) && isPureTopLevelExpr(prop.value)
+      ))
+    case 'NewExpression':
+      return node.callee.type === 'Identifier'
+        && (node.callee.name === 'Set' || node.callee.name === 'Map' || node.callee.name === 'RegExp')
+        && node.arguments.every(isPureTopLevelExpr)
+    case 'CallExpression': {
+      // Allow known pure factory/freeze helpers used by ON_DEMAND_CLIENT modules.
+      const isObjectFreeze = node.callee.type === 'MemberExpression'
+        && !node.callee.computed
+        && node.callee.object.type === 'Identifier'
+        && node.callee.object.name === 'Object'
+        && node.callee.property.type === 'Identifier'
+        && node.callee.property.name === 'freeze'
+      const isPureFactory = node.callee.type === 'Identifier' && node.callee.name === 'lineIcon'
+      return (isObjectFreeze || isPureFactory) && node.arguments.every(isPureTopLevelExpr)
+    }
+    default:
+      return false
+  }
+}
+
+test('ON_DEMAND_CLIENT modules marked moduleSideEffects: false have no top-level side effects', () => {
+  const dsBotSrcDir = join(repoDir, 'ds-bot/src')
+  const matched = collectJsFiles(dsBotSrcDir)
+    .map(full => ({ full, rel: relative(repoDir, full).replaceAll('\\', '/') }))
+    .filter(({ rel }) => ON_DEMAND_CLIENT.test(rel))
+    .sort((a, b) => a.rel.localeCompare(b.rel))
+
+  assert.deepEqual(
+    matched.map(m => m.rel),
+    [
+      'ds-bot/src/client/diagnostics-report.js',
+      'ds-bot/src/client/goal-events.js',
+      'ds-bot/src/client/icons-more.js',
+      'ds-bot/src/client/motion-controls.js',
+      'ds-bot/src/client/shortcuts-display.js',
+      'ds-bot/src/client/ui/deep-view-row.js',
+      'ds-bot/src/shared/theme-edit.js',
+    ],
+    'ON_DEMAND_CLIENT should match the exact set of pure lazy leaf modules',
+  )
+
+  for (const { full, rel } of matched) {
+    const ast = acorn.parse(readFileSync(full, 'utf8'), {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+    })
+    for (const stmt of ast.body) {
+      if (stmt.type === 'ImportDeclaration' || stmt.type === 'ExportAllDeclaration') continue
+      const decl = (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration')
+        ? stmt.declaration
+        : stmt
+      if (!decl) continue
+      if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') continue
+      if (decl.type === 'VariableDeclaration') {
+        for (const d of decl.declarations) {
+          assert.ok(
+            isPureTopLevelExpr(d.init),
+            `${rel}: top-level initializer for "${d.id.name ?? '<pattern>'}" is not statically pure; remove side effects or remove from ON_DEMAND_CLIENT`,
+          )
+        }
+        continue
+      }
+      assert.fail(`${rel}: disallowed top-level statement "${stmt.type}" in moduleSideEffects: false module`)
+    }
+  }
 })
