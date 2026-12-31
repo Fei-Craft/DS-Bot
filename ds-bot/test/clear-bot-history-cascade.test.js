@@ -5,8 +5,8 @@
 // failed switch's orphan fresh part survives the clear, and deleteBot cascades
 // into the retired chat sessions.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { baseTeam, dmEvents, openHost, readJson, seedArtifacts } from './clear-bot-history-helpers.js'
 
@@ -196,7 +196,10 @@ test('heldBack replays the Bot-level cleanup and pending cards of a crashed clea
       },
     }),
     events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'dm-b2': dmEvents('b2', 300) },
-    beforeApply: seedArtifacts,
+    beforeApply: (home) => {
+      seedArtifacts(home)
+      writeFileSync(join(home, 'chat-tails', 'b1.json'), JSON.stringify({ session: 'dm-1', lastAt: 1000, preview: 'CANARY_TAIL_PREVIEW' }))
+    },
   })
   const { rt, home, archived } = h
   await rt.load()
@@ -223,7 +226,8 @@ test('heldBack replays the Bot-level cleanup and pending cards of a crashed clea
   assert.ok(retired.some(([botId, freshId]) => botId === 'b1' && freshId === 'dm-2'), `foreground notes retire onto the kept part: ${JSON.stringify(retired)}`)
   assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'old side chats are removed on replay')
   assert.equal(existsSync(join(home, 'side', 'b2.json')), true, 'another Bot keeps its side chats')
-  assert.equal(existsSync(join(home, 'btw', 'b1')), false, 'old aside cards are removed on replay')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'dm-1.json')), false, 'the old part aside cards are removed on replay')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'dm-2.json')), true, 'the kept fresh part aside cards stay on replay')
   assert.equal(existsSync(join(home, 'btw', 'b2', 'dm-b2.json')), true, 'another Bot keeps its aside cards')
   assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'the old chat tail is removed on replay')
   assert.equal(existsSync(join(home, 'chat-tails', 'b2.json')), true, 'another Bot keeps its chat tail')
@@ -351,7 +355,10 @@ test('a legacy cleared record wipes the old Bot-level artifacts once, then keeps
       switching: { 'dm-1': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 } },
     }),
     events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'dm-b2': dmEvents('b2', 300) },
-    beforeApply: seedArtifacts,
+    beforeApply: (home) => {
+      seedArtifacts(home)
+      writeFileSync(join(home, 'chat-tails', 'b1.json'), JSON.stringify({ session: 'dm-1', lastAt: 1000, preview: 'CANARY_TAIL_PREVIEW' }))
+    },
   })
   const { rt, home, archived } = h
   await rt.load()
@@ -363,7 +370,8 @@ test('a legacy cleared record wipes the old Bot-level artifacts once, then keeps
   }
   await rt.heldBack()
   assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'the first replay removes the pre-clear side chats')
-  assert.equal(existsSync(join(home, 'btw', 'b1')), false, 'the first replay removes the pre-clear aside cards')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'dm-1.json')), false, 'the first replay removes the old part aside cards')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'dm-2.json')), true, 'the kept fresh part aside cards stay')
   assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'the first replay removes the pre-clear chat tail')
   assert.equal(existsSync(join(home, 'side', 'b2.json')), true, 'another Bot keeps its side chats')
   assert.equal(rt.state.switching['dm-1']?.botCleanupDone, true, 'the replay marks the Bot-level cleanup done')
@@ -524,4 +532,151 @@ test('a legacy stalled cleared cleanup record is retried by the default heldBack
   await rt.heldBack()
   assert.ok(archived.includes('dm-1'), 'the legacy stalled record is retried without an explicit retryStalled')
   assert.deepEqual(rt.state.switching, {})
+})
+
+const sideChat = (id, sessionId, question) => ({
+  id, botId: 'b1', ...(sessionId !== undefined ? { sessionId } : {}),
+  createdAt: 1, updatedAt: 2, entries: [{ id: `${id}-entry`, question, answer: 'a', status: 'done' }],
+})
+const btwCard = (id, partId, question) => ({
+  id, botId: 'b1', partId, atSeq: 1, question, answer: 'a', status: 'done', createdAt: 1, finishedAt: 2,
+})
+const writeJson = (path, value) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(value)) }
+
+test('a crashed commit before the Bot sweep keeps fresh side chats, aside cards, and chat tails on replay', async (t) => {
+  const team = baseTeam({
+    switching: {
+      'part-1': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 },
+    },
+  })
+  team.bots.b1.sessionId = 'fresh-2'
+  team.bots.b1.segments = []
+  team.bots.b1.retiredChatSessions = ['part-1']
+  const h = openHost(t, {
+    team,
+    events: { 'part-1': dmEvents('p1', 100), 'fresh-2': dmEvents('f2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: (home) => {
+      seedArtifacts(home)
+      writeJson(join(home, 'side', 'b1.json'), [
+        sideChat('side-old', 'part-1', 'CANARY_SIDE_OLD'),
+        sideChat('side-new', 'fresh-2', 'CANARY_SIDE_NEW'),
+      ])
+      writeJson(join(home, 'side', 'b2.json'), [sideChat('side-b2', 'dm-b2', 'CANARY_SIDE_B2')])
+      writeJson(join(home, 'btw', 'b1', 'part-1.json'), [btwCard('card-old', 'part-1', 'CANARY_BTW_OLD')])
+      writeJson(join(home, 'btw', 'b1', 'fresh-2.json'), [btwCard('card-new', 'fresh-2', 'CANARY_BTW_NEW')])
+      writeJson(join(home, 'btw', 'b2', 'dm-b2.json'), [btwCard('card-b2', 'dm-b2', 'CANARY_BTW_B2')])
+      writeJson(join(home, 'chat-tails', 'b1.json'), { session: 'fresh-2', lastAt: 2000, preview: 'CANARY_TAIL_NEW' })
+      writeJson(join(home, 'chat-tails', 'b2.json'), { session: 'dm-b2', lastAt: 1000, preview: 'CANARY_TAIL_B2' })
+    },
+  })
+  const { rt, home, archived } = h
+  await rt.load()
+  await rt.heldBack()
+  assert.deepEqual(rt.state.switching, {})
+  assert.ok(archived.includes('part-1'))
+  const side = JSON.parse(readFileSync(join(home, 'side', 'b1.json'), 'utf8'))
+  assert.deepEqual(side.map(chat => chat.id), ['side-new'], 'the old side chat is removed and the fresh one stays')
+  assert.equal(side[0].entries[0].question, 'CANARY_SIDE_NEW')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'part-1.json')), false, 'the old part cards are removed')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'fresh-2.json')), true, 'the fresh part cards stay')
+  assert.equal(JSON.parse(readFileSync(join(home, 'btw', 'b1', 'fresh-2.json'), 'utf8'))[0].question, 'CANARY_BTW_NEW')
+  assert.equal(JSON.parse(readFileSync(join(home, 'chat-tails', 'b1.json'), 'utf8')).preview, 'CANARY_TAIL_NEW', 'the fresh chat tail stays')
+  assert.equal(existsSync(join(home, 'side', 'b2.json')), true)
+  assert.equal(existsSync(join(home, 'btw', 'b2', 'dm-b2.json')), true)
+  assert.equal(JSON.parse(readFileSync(join(home, 'chat-tails', 'b2.json'), 'utf8')).preview, 'CANARY_TAIL_B2')
+})
+
+test('a failed cleanup marker save and a failed archive keep fresh artifacts on the restarted replay', async (t) => {
+  const h = openClearingHost(t, { keep: true })
+  const { rt, home, archived } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  const failIds = new Set(['dm-1'])
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (failIds.has(id)) throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  const origSave = rt.save
+  let failSaves = false
+  rt.save = (opts) => {
+    if (failSaves) return Promise.reject(new Error('lock lost'))
+    if (opts?.stage && typeof opts.commit === 'function') {
+      return origSave({
+        ...opts,
+        commit() {
+          const out = opts.commit()
+          failSaves = true
+          return out
+        },
+      })
+    }
+    return origSave(opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  rt.save = origSave
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  const freshId = reply.value.sessionId
+  assert.ok(archived.includes('dm-2'), 'the other old part archived')
+  assert.ok(failSaves, 'every save after the commit failed, including the cleanup marker save')
+  const disk = readJson(join(home, 'state.json'))
+  assert.ok(disk.switching['dm-1'], 'the failed archive keeps the retired part on disk')
+  assert.notEqual(disk.switching['dm-1'].botCleanupDone, true, 'the marker never reached disk')
+  await h.dispose()
+  h.ctx.workspaceRegistry.archiveSession = origArchive
+
+  // The user has already started a fresh chat: its artifacts must survive the replay.
+  writeJson(join(home, 'side', 'b1.json'), [
+    sideChat('side-old', 'dm-1', 'CANARY_SIDE_OLD'),
+    sideChat('side-new', freshId, 'CANARY_SIDE_NEW'),
+  ])
+  writeJson(join(home, 'btw', 'b1', 'dm-1.json'), [btwCard('card-old', 'dm-1', 'CANARY_BTW_OLD')])
+  writeJson(join(home, 'btw', 'b1', `${freshId}.json`), [btwCard('card-new', freshId, 'CANARY_BTW_NEW')])
+  writeJson(join(home, 'chat-tails', 'b1.json'), { session: freshId, lastAt: 2000, preview: 'CANARY_TAIL_NEW' })
+
+  const second = openClearingHost(t, { home, agents: h.agents })
+  const rt2 = second.rt
+  await rt2.load()
+  await rt2.heldBack()
+  assert.deepEqual(rt2.state.switching, {}, 'the restarted replay finishes the archive')
+  assert.equal(readJson(join(home, 'state.json')).switching['dm-1'], undefined)
+  const side = JSON.parse(readFileSync(join(home, 'side', 'b1.json'), 'utf8'))
+  assert.deepEqual(side.map(chat => chat.id), ['side-new'], 'the old side chat is removed, the fresh one stays')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'dm-1.json')), false, 'the old part cards are removed')
+  assert.equal(existsSync(join(home, 'btw', 'b1', `${freshId}.json`)), true, 'the fresh part cards stay')
+  assert.equal(JSON.parse(readFileSync(join(home, 'chat-tails', 'b1.json'), 'utf8')).preview, 'CANARY_TAIL_NEW', 'the fresh chat tail stays')
+})
+
+test('a legacy retiredChatSessions record replayed alone keeps fresh artifacts', async (t) => {
+  const team = baseTeam({
+    switching: {
+      'part-1': { botId: 'b1', archiveOnly: true, since: 1 },
+    },
+  })
+  team.bots.b1.sessionId = 'fresh-2'
+  team.bots.b1.segments = []
+  team.bots.b1.retiredChatSessions = ['part-1']
+  const h = openHost(t, {
+    team,
+    events: { 'part-1': dmEvents('p1', 100), 'fresh-2': dmEvents('f2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: (home) => {
+      seedArtifacts(home)
+      writeJson(join(home, 'side', 'b1.json'), [
+        sideChat('side-old', 'part-1', 'CANARY_SIDE_OLD'),
+        sideChat('side-new', 'fresh-2', 'CANARY_SIDE_NEW'),
+      ])
+      writeJson(join(home, 'btw', 'b1', 'part-1.json'), [btwCard('card-old', 'part-1', 'CANARY_BTW_OLD')])
+      writeJson(join(home, 'btw', 'b1', 'fresh-2.json'), [btwCard('card-new', 'fresh-2', 'CANARY_BTW_NEW')])
+      writeJson(join(home, 'chat-tails', 'b1.json'), { session: 'fresh-2', lastAt: 2000, preview: 'CANARY_TAIL_NEW' })
+    },
+  })
+  const { rt, home, archived } = h
+  await rt.load()
+  await rt.heldBack()
+  assert.deepEqual(rt.state.switching, {})
+  assert.ok(archived.includes('part-1'))
+  const side = JSON.parse(readFileSync(join(home, 'side', 'b1.json'), 'utf8'))
+  assert.deepEqual(side.map(chat => chat.id), ['side-new'], 'the old side chat is removed, the fresh one stays')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'part-1.json')), false, 'the old part cards are removed')
+  assert.equal(existsSync(join(home, 'btw', 'b1', 'fresh-2.json')), true, 'the fresh part cards stay')
+  assert.equal(JSON.parse(readFileSync(join(home, 'chat-tails', 'b1.json'), 'utf8')).preview, 'CANARY_TAIL_NEW', 'the fresh chat tail stays')
 })

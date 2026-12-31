@@ -5,7 +5,7 @@
 // Cards live in a file per Bot and part (<home>/btw/<botId>/<partId>.json), not
 // in state.json, so a save never rewrites them; only the host that owns the
 // team writes them.
-import { mkdir, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rmdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { replaceFile } from './files.js'
 import { assembleLlmStream } from './models.js'
@@ -521,30 +521,62 @@ export function install(rt) {
     if (cardsDir !== undefined && writes()) await rm(join(cardsDir, botId), { recursive: true, force: true }).catch(error => rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error))
   }
 
-  // Clears the cards kept for every part of a Bot whose chat history is being cleared.
-  async function clearBotChatCards(botId) {
+  // Clears the cards kept for a Bot whose chat history is being cleared. With
+  // `sessionIds`, only the cards of those parts go, so cards of the fresh part used
+  // after the clear survive a late replay; without it every card of the Bot goes.
+  async function clearBotChatCards(botId, sessionIds) {
+    const targets = new Set((Array.isArray(sessionIds) ? sessionIds : []).filter(id => typeof id === 'string' && id !== ''))
+    const scoped = targets.size > 0
+    const safePart = partId => typeof partId === 'string' && partId !== '' && partId !== '.' && partId !== '..' && !/[\\/]/.test(partId)
+    const matches = partId => !scoped || targets.has(partId)
     await deleting.catch(() => {})
     const prefix = `${botId}/`
     const pending = []
-    for (const [key, job] of reading) if (key.startsWith(prefix)) pending.push(job)
+    for (const [key, job] of reading) if (key.startsWith(prefix) && matches(key.slice(prefix.length))) pending.push(job)
     await Promise.allSettled(pending)
-    cards.delete(botId)
+    const byBot = cards.get(botId)
+    if (byBot !== undefined) {
+      if (!scoped) cards.delete(botId)
+      else {
+        for (const partId of byBot.keys()) if (matches(partId)) byBot.delete(partId)
+        if (byBot.size === 0) cards.delete(botId)
+      }
+    }
     const histPrefix = `${botId}\0`
-    for (const key of historicalParts) if (key.startsWith(histPrefix)) historicalParts.delete(key)
+    for (const key of historicalParts) {
+      if (key.startsWith(histPrefix) && matches(key.slice(histPrefix.length))) historicalParts.delete(key)
+    }
     await writing.catch(() => {})
     if (cardsDir !== undefined && writes()) {
-      try {
-        await rm(join(cardsDir, botId), { recursive: true, force: true })
-      } catch (error) {
-        rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error)
+      if (!scoped) {
         try {
-          const dir = join(cardsDir, botId)
-          for (const name of await readdir(dir)) {
-            if (name.endsWith('.json')) await writeFile(join(dir, name), '[]', 'utf8')
+          await rm(join(cardsDir, botId), { recursive: true, force: true })
+        } catch (error) {
+          rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error)
+          try {
+            const dir = join(cardsDir, botId)
+            for (const name of await readdir(dir)) {
+              if (name.endsWith('.json')) await writeFile(join(dir, name), '[]', 'utf8')
+            }
+          } catch (fallbackError) {
+            rt.warn('ds-bot: btw cards of %s not cleared: %s', botId, fallbackError)
           }
-        } catch (fallbackError) {
-          rt.warn('ds-bot: btw cards of %s not cleared: %s', botId, fallbackError)
         }
+      } else {
+        for (const partId of targets) {
+          if (!safePart(partId)) continue
+          try {
+            await rm(partFile(botId, partId), { force: true })
+          } catch (error) {
+            rt.warn('ds-bot: btw cards of %s not removed: %s', botId, error)
+            try {
+              await writeFile(partFile(botId, partId), '[]', 'utf8')
+            } catch (fallbackError) {
+              rt.warn('ds-bot: btw cards of %s not cleared: %s', botId, fallbackError)
+            }
+          }
+        }
+        await rmdir(join(cardsDir, botId)).catch(() => {})
       }
     }
   }

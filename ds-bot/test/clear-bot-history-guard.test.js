@@ -4,7 +4,7 @@
 // path, and a cutoff row that fails to append is queued and flushed by the next
 // recovery instead of being lost.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { baseTeam, dmEvents, openHost, seedArtifacts } from './clear-bot-history-helpers.js'
@@ -248,6 +248,7 @@ test('a damaged pending archive-rows file is preserved and reported instead of c
   const reply = await rt.clearBotHistory('b1', { clearMemory: true })
   assert.ok(reply.sessionId !== undefined, JSON.stringify(reply))
   assert.equal(reply.memoryCleared, false, 'the unreadable queue blocks the archive instead of dropping the cutoff rows')
+  assert.equal(warnings.some(line => line.includes('cutoff row is queued for retry')), false, `no false queued log when the archive did not run: ${warnings.join('\n')}`)
   assert.equal(readFileSync(pendingPath, 'utf8'), damaged, 'the damaged file is left untouched for the user to repair')
   assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), true, 'the memory stays in place until the queue can be read')
   const deadline = Date.now() + 5_000
@@ -262,4 +263,130 @@ test('a damaged pending archive-rows file is preserved and reported instead of c
     .filter(row => row.id === 'row-1')
   assert.equal(landed.length, 1, 'once the file is repaired the queued row lands on the next recovery')
   assert.equal(existsSync(pendingPath), false, 'the repaired queue file is removed after the row lands')
+})
+
+test('a private Bot without a memory reports memoryCleared true even when the guard save fails', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  rt.state.bots.b1.private = true
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false, 'no memory to move')
+  let archiveCalls = 0
+  const origArchive = rt.archiveBotMemory
+  rt.archiveBotMemory = (...args) => {
+    archiveCalls += 1
+    return origArchive.apply(rt, args)
+  }
+  const origSave = rt.save
+  let failedGuard = false
+  rt.save = (opts) => {
+    // The commit save carries a stage; the next required save is the archive guard.
+    if (opts?.required === true && opts.stage === undefined && !failedGuard) {
+      failedGuard = true
+      return Promise.reject(new Error('lock lost'))
+    }
+    return origSave(opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  rt.save = origSave
+  rt.archiveBotMemory = origArchive
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(failedGuard, true, 'the test exercised the failed guard save')
+  assert.equal(reply.value.memoryCleared, true, 'a Bot with no memory has nothing left uncleared')
+  assert.equal(archiveCalls, 0, 'the archive does not run without its privacy guard')
+  assert.equal(rt.state.bots.b1.archiving, undefined)
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false)
+  assert.ok(warnings.some(line => line.includes('archive guard for') && line.includes('there is no memory to move')), warnings.join('\n'))
+})
+
+test('a cutoff row survives a pending queue file damaged after it was cached, and history and restore honor it', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_CUTOFF_DAMAGED Prefers tea')
+  const journalPath = join(home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow, 'the add row is in the shared log')
+  // Cache the empty pending queue before the log is blocked and the queue file damaged.
+  assert.equal((await rt.channelCall('memory-history', { botId: 'b1' })).ok, true)
+  chmodSync(journalPath, 0o444)
+  t.after(() => { try { chmodSync(journalPath, 0o644) } catch {} })
+  const pendingPath = join(home, 'memory', 'archive-rows-pending.json')
+  const damaged = '[{"id":"broken","op":"arch'
+  writeFileSync(pendingPath, damaged, 'utf8')
+
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true, 'the memory moved and the cutoff row was durably requeued')
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false)
+  const backups = readdirSync(join(home, 'memory')).filter(name => name.startsWith('archive-rows-pending.json.corrupt-'))
+  assert.equal(backups.length, 1, 'the damaged queue file is kept aside as evidence')
+  assert.equal(readFileSync(join(home, 'memory', backups[0]), 'utf8'), damaged)
+  const queued = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  assert.equal(queued.length, 1, 'the rebuilt queue holds the cutoff row')
+  assert.equal(queued[0].op, 'archive')
+  assert.equal(queued[0].scope, 'bot:b1')
+  assert.ok(warnings.some(line => line.includes('damaged pending memory archive rows file kept as')), warnings.join('\n'))
+  assert.ok(warnings.some(line => line.includes('cutoff row is queued for retry')), warnings.join('\n'))
+  assert.equal(warnings.some(line => line.includes('held in memory only')), false, warnings.join('\n'))
+
+  // While the log still refuses the append, the pending cutoff ends the archived memory.
+  const history = await rt.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  assert.equal(history.value.rows.some(row => row.id === addRow.id), false, 'pre-clear records leave the history')
+  assert.equal(history.value.rows.some(row => String(row.text ?? '').includes('CANARY_CUTOFF_DAMAGED')), false)
+  const restore = await rt.channelCall('memory-restore', { botId: 'b1', id: addRow.id })
+  assert.equal(restore.ok, false)
+  assert.match(restore.error.message, /An archived memory cannot be restored from the change log\./)
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false, 'a refused restore does not recreate the memory')
+
+  chmodSync(journalPath, 0o644)
+  const after = await rt.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(after.ok, true, JSON.stringify(after).slice(0, 300))
+  assert.equal(existsSync(pendingPath), false, 'the queued cutoff row lands once the log accepts writes')
+  assert.equal(after.value.rows.some(row => row.id === addRow.id), false)
+  const landed = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .filter(row => row.op === 'archive' && row.scope === 'bot:b1')
+  assert.equal(landed.length, 1)
+})
+
+test('a cutoff row held in memory only hides pre-clear history and never logs a false queue success', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_CUTOFF_HELD Prefers tea')
+  const journalPath = join(home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  assert.equal((await rt.channelCall('memory-history', { botId: 'b1' })).ok, true)
+  chmodSync(journalPath, 0o444)
+  t.after(() => { try { chmodSync(journalPath, 0o644) } catch {} })
+  const pendingPath = join(home, 'memory', 'archive-rows-pending.json')
+  mkdirSync(pendingPath, { recursive: true })
+  writeFileSync(join(pendingPath, 'keep.txt'), 'blocked')
+
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true, 'the memory moved and the row is held in memory')
+  assert.equal(readFileSync(join(pendingPath, 'keep.txt'), 'utf8'), 'blocked', 'the blocking content is left untouched')
+  assert.ok(warnings.some(line => line.includes('held in memory only')), warnings.join('\n'))
+  assert.equal(warnings.some(line => line.includes('cutoff row is queued for retry')), false, `no false queued log: ${warnings.join('\n')}`)
+
+  const history = await rt.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  assert.equal(history.value.rows.some(row => row.id === addRow.id), false, 'the in-memory cutoff hides pre-clear rows')
+  const restore = await rt.channelCall('memory-restore', { botId: 'b1', id: addRow.id })
+  assert.equal(restore.ok, false)
+  assert.match(restore.error.message, /An archived memory cannot be restored from the change log\./)
+
+  rmSync(pendingPath, { recursive: true, force: true })
+  chmodSync(journalPath, 0o644)
+  const after = await rt.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(after.ok, true, JSON.stringify(after).slice(0, 300))
+  assert.equal(after.value.rows.some(row => row.id === addRow.id), false)
+  const landed = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .filter(row => row.op === 'archive' && row.scope === 'bot:b1')
+  assert.equal(landed.length, 1, 'the in-memory cutoff row lands on the next recovery')
 })

@@ -153,25 +153,53 @@ export function install(rt) {
   const pendingArchiveRowsPath = join(root, 'archive-rows-pending.json')
   let pendingArchiveRows
   let pendingArchiveRowsRead
-  const readPendingArchiveRows = async () => {
+  // Rows whose cutoff could not be appended and are held in this process until the
+  // shared log takes them or the pending file is written. They live apart from the
+  // disk queue so a pending file that is damaged or cannot be read never drops a row.
+  const heldArchiveRows = []
+  const mergeArchiveRows = (...lists) => {
+    const rows = []
+    const seen = new Set()
+    for (const list of lists) {
+      for (const row of list ?? []) {
+        if (row == null || typeof row !== 'object' || row.op !== 'archive') continue
+        if (typeof row.id === 'string' && row.id !== '') {
+          if (seen.has(row.id)) continue
+          seen.add(row.id)
+        }
+        rows.push(row)
+      }
+    }
+    return rows
+  }
+  const rememberHeldArchiveRow = (row) => {
+    if (row == null || typeof row !== 'object' || row.op !== 'archive') return
+    if (typeof row.id === 'string' && row.id !== '' && heldArchiveRows.some(held => held.id === row.id)) return
+    heldArchiveRows.push(row)
+  }
+  const parsePendingArchiveRows = (text) => {
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      throw Object.assign(new Error(`pending archive rows file is not valid JSON: ${error.message}`), { cause: error, damaged: true })
+    }
+    if (!Array.isArray(parsed)) throw Object.assign(new Error('pending archive rows file does not hold an array'), { damaged: true })
+    return parsed.filter(row => row != null && typeof row === 'object' && row.op === 'archive')
+  }
+  const readPendingArchiveRowsFile = async () => {
+    let text
+    try {
+      text = await readFile(pendingArchiveRowsPath, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return []
+      throw error
+    }
+    return parsePendingArchiveRows(text)
+  }
+  const readDiskPendingArchiveRows = async () => {
     if (pendingArchiveRows !== undefined) return pendingArchiveRows
-    pendingArchiveRowsRead ??= (async () => {
-      let text
-      try {
-        text = await readFile(pendingArchiveRowsPath, 'utf8')
-      } catch (error) {
-        if (error?.code === 'ENOENT') return []
-        throw error
-      }
-      let parsed
-      try {
-        parsed = JSON.parse(text)
-      } catch (error) {
-        throw Object.assign(new Error(`pending archive rows file is not valid JSON: ${error.message}`), { cause: error })
-      }
-      if (!Array.isArray(parsed)) throw new Error('pending archive rows file does not hold an array')
-      return parsed.filter(row => row != null && typeof row === 'object' && row.op === 'archive')
-    })()
+    pendingArchiveRowsRead ??= readPendingArchiveRowsFile()
     try {
       const rows = await pendingArchiveRowsRead
       pendingArchiveRows ??= rows
@@ -183,13 +211,49 @@ export function install(rt) {
       return unreadable(pendingArchiveRowsPath, error)
     }
   }
+  // Everything waiting to be journaled: the queue file's rows plus the rows held in
+  // this process, whether or not the file could be read.
+  const readPendingArchiveRows = async () => mergeArchiveRows(await readDiskPendingArchiveRows(), heldArchiveRows)
+  // A damaged queue file is kept beside the new one as evidence instead of being
+  // overwritten. A directory or permission block in its place is left untouched.
+  const quarantinePendingArchiveRows = async () => {
+    const backup = `${pendingArchiveRowsPath}.corrupt-${Date.now()}`
+    try {
+      await rename(pendingArchiveRowsPath, backup)
+    } catch (error) {
+      rt.warn('ds-bot: damaged pending memory archive rows file could not be kept aside: %s', error)
+      return false
+    }
+    rt.warn('ds-bot: damaged pending memory archive rows file kept as %s', backup)
+    return true
+  }
   // Returns whether the pending rows are now durable on disk. On failure the in-memory
-  // queue (and any file already on disk) is left as it was, so the next recovery or
-  // persist retries the same rows instead of dropping them.
+  // queues (and any file already on disk) are left as they were, so the next recovery
+  // or persist retries the same rows instead of dropping them.
   const persistPendingArchiveRows = async () => {
     let temp
     try {
-      const rows = await readPendingArchiveRows()
+      let diskRows
+      if (pendingArchiveRows !== undefined) {
+        diskRows = pendingArchiveRows
+        // The queue file may have been damaged since it was read: keep those bytes
+        // aside before the rewrite replaces them.
+        try {
+          parsePendingArchiveRows(await readFile(pendingArchiveRowsPath, 'utf8'))
+        } catch (error) {
+          if (error?.damaged === true && !await quarantinePendingArchiveRows()) throw error
+        }
+      } else {
+        try {
+          diskRows = await readPendingArchiveRowsFile()
+        } catch (error) {
+          if (error?.code !== 'ENOENT') {
+            if (error?.damaged !== true || !await quarantinePendingArchiveRows()) throw error
+          }
+          diskRows = []
+        }
+      }
+      const rows = mergeArchiveRows(diskRows, heldArchiveRows)
       if (rows.length === 0) {
         await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
         await syncDir(root).catch(error => { if (error?.code !== 'ENOENT') throw error })
@@ -201,11 +265,23 @@ export function install(rt) {
         temp = undefined
         await syncDir(root)
       }
+      pendingArchiveRows = rows
+      heldArchiveRows.length = 0
       return true
     } catch (error) {
       if (temp !== undefined) await unlink(temp).catch(() => {})
       rt.warn('ds-bot: pending memory archive rows not saved: %s', error)
       return false
+    }
+  }
+  // Archive cutoff rows still waiting for the shared log: history and restore honor
+  // them even while the append is blocked, so a cleared memory cannot show or restore
+  // its pre-clear records.
+  const pendingArchiveCutoffs = async () => {
+    try {
+      return (await readPendingArchiveRows()).filter(row => row?.op === 'archive')
+    } catch {
+      return heldArchiveRows.filter(row => row?.op === 'archive')
     }
   }
   const dayFormat = new Intl.DateTimeFormat('en-CA', { ...(config.timeZone ? { timeZone: config.timeZone } : {}), year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -1311,7 +1387,16 @@ export function install(rt) {
   async function recoverPending() {
     if (!canWriteNow()) return
     const lease = captureWriteLease('memory/recover')
-    const archiveRows = await readPendingArchiveRows()
+    let archiveRows
+    try {
+      archiveRows = await readPendingArchiveRows()
+    } catch (error) {
+      // A damaged queue file with nothing held in memory blocks the recovery (the file
+      // is evidence the user must repair); rows held in memory can still land.
+      if (heldArchiveRows.length === 0) throw error
+      rt.warn('ds-bot: pending archive rows file is unreadable; retrying the rows held in memory: %s', error)
+      archiveRows = mergeArchiveRows(heldArchiveRows)
+    }
     if (archiveRows.length > 0) {
       const left = []
       for (const row of archiveRows) {
@@ -1322,7 +1407,13 @@ export function install(rt) {
         }
       }
       if (left.length !== archiveRows.length) {
-        pendingArchiveRows = left
+        const keyOf = row => (typeof row?.id === 'string' && row.id !== '' ? `id:${row.id}` : row)
+        const leftKeys = new Set(left.map(keyOf))
+        const keep = row => leftKeys.has(keyOf(row))
+        if (pendingArchiveRows !== undefined) pendingArchiveRows = pendingArchiveRows.filter(keep)
+        for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
+          if (!keep(heldArchiveRows[index])) heldArchiveRows.splice(index, 1)
+        }
         await persistPendingArchiveRows()
       }
     }
@@ -1842,20 +1933,14 @@ export function install(rt) {
         await journalRow(archiveRow, lease)
       } catch (error) {
         // The move stands, so the caller still learns where the memory went; the cutoff
-        // row is queued and flushed by the next recovery, which every history and
-        // restore read runs first — the row needs only the shared log, not the moved
-        // directory. The row stays in the in-memory queue if the queue file cannot be
-        // written, so a later recovery in this process still lands it.
-        let queued = false
-        try {
-          const pendingRows = await readPendingArchiveRows()
-          pendingRows.push(archiveRow)
-          queued = await persistPendingArchiveRows()
-        } catch (queueError) {
-          rt.warn('ds-bot: archive cutoff row of %s could not be queued: %s', bot?.name ?? botId, queueError)
-        }
-        rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
-        if (!queued) rt.warn('ds-bot: archive cutoff row of %s is held in memory only until the pending queue can be written', bot?.name ?? botId)
+        // row is held in this process first, then written to the pending queue, and
+        // flushed by the next recovery, which every history and restore read runs first
+        // — the row needs only the shared log, not the moved directory. Holding the row
+        // before touching the queue file keeps it safe from a damaged or unreadable file.
+        rememberHeldArchiveRow(archiveRow)
+        const queued = await persistPendingArchiveRows()
+        if (queued) rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
+        else rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is held in memory only until the pending queue can be written: %s', bot?.name ?? botId, error)
       }
       return archivePath
     }).catch(error => rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error))
@@ -4223,6 +4308,14 @@ export function install(rt) {
       const archivedAt = new Map()
       const collected = []
       let order = 0
+      // A cutoff row still waiting for the shared log (a full or blocked log) already
+      // ends the memory it archived: its pre-clear rows must not surface meanwhile.
+      for (const row of await pendingArchiveCutoffs()) {
+        if (!keys.has(row.scope)) continue
+        const time = String(row.time ?? '')
+        const prior = archivedAt.get(row.scope)
+        if (prior === undefined || cmpTime(time, prior) > 0) archivedAt.set(row.scope, time)
+      }
       const streams = (await journalPathsOfAsync(panel)).map(path => ({ iter: reverseJournalChunksAsync(path), done: false, minTime: undefined }))
       let dirty = false
       const ensureSorted = () => {
@@ -4335,7 +4428,9 @@ export function install(rt) {
       const row = rows.find(record => record.id === id)
       if (row === undefined) throw new Error('That change is not in the change log of this memory.')
       if (rows.some(record => record.restored === id)) throw new Error('That change is already restored.')
+      const pendingArchives = (await pendingArchiveCutoffs()).filter(record => record.scope === row.scope)
       const archived = rows.find(record => record.op === 'archive' && record.scope === row.scope && cmpTime(String(record.time ?? ''), String(row.time ?? '')) >= 0)
+        ?? pendingArchives.find(record => cmpTime(String(record.time ?? ''), String(row.time ?? '')) >= 0)
       if (archived !== undefined) throw new Error('An archived memory cannot be restored from the change log.')
       const scope = journalScope(row.scope)
       if (scope === undefined || !flatFile(row.file)) {

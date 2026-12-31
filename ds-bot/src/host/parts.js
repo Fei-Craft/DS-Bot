@@ -16,7 +16,7 @@
 // read_own_chat searches every part, the condensed messages included.
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
-import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { replaceFile, replaceFileSync } from './files.js'
@@ -5367,14 +5367,23 @@ export function install(rt) {
                   entry != null && sid !== sessionId && entry.botId === owner.botId && isClearRetiredSwitching(sid, entry)
                 ))
                 if (owner.botCleanupDone !== true && !siblings.some(([, entry]) => entry.botCleanupDone === true)) {
-                  // The Bot-level sweep is idempotent only on the old artifacts. Retrying
-                  // it after the user already started a fresh chat would silently wipe the
-                  // new side chats, aside cards and chat tail, so run it once and persist
-                  // the marker before the archive retry.
+                  // Scope the replay to the Sessions this clear retired. Artifacts of the
+                  // fresh chat created since the clear (even when the marker was never
+                  // saved) are outside it and stay, so a crash or a failed marker save
+                  // cannot wipe them; the one-shot marker still skips repeated sweeps.
+                  const clearedSids = new Set()
+                  for (const [sid, entry] of Object.entries(state.switching ?? {})) {
+                    if (entry != null && entry.botId === owner.botId && isClearRetiredSwitching(sid, entry)) clearedSids.add(sid)
+                  }
+                  for (const sid of Array.isArray(clearBot.retiredChatSessions) ? clearBot.retiredChatSessions : []) {
+                    if (typeof sid === 'string' && sid !== '') clearedSids.add(sid)
+                  }
+                  clearedSids.delete(cleanupTarget)
+                  const scopedSids = [...clearedSids]
                   try { rt.retireForegroundNotes?.(clearBot.id, cleanupTarget) } catch (error) { rt.warn('ds-bot: foreground notes of cleared Bot %s not retired: %s', clearBot.name, error) }
-                  try { await clearOwnChatTail(clearBot.id, [sessionId, cleanupTarget]) } catch (error) { rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
-                  try { await rt.clearBotChatCards?.(clearBot.id) } catch (error) { rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
-                  try { await rt.clearBotSideChats?.(clearBot.id) } catch (error) { rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { await clearOwnChatTail(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { await rt.clearBotChatCards?.(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { await rt.clearBotSideChats?.(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
                 }
                 let cleanupMarked = owner.botCleanupDone !== true
                 owner.botCleanupDone = true
@@ -5384,7 +5393,7 @@ export function install(rt) {
                     cleanupMarked = true
                   }
                 }
-                if (cleanupMarked) await rt.save().catch(() => {})
+                if (cleanupMarked) await rt.save({ required: true }).catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
               }
               if (Array.isArray(owner.pendingCards) && owner.pendingCards.length > 0) {
                 closeClearedPendingCards(sessionId, owner.pendingCards, 'retired cleared part')
@@ -10449,16 +10458,37 @@ export function install(rt) {
       }
     }
   }
+  // `sessionIds` limits the clear to the retired parts: the saved tail file belongs to
+  // whichever Session last wrote it, so a fresh Session's tail written after a clear
+  // is kept when a late retry replays the cleanup. Without it the whole Bot is cleared.
   const clearOwnChatTail = async (botId, sessionIds = []) => {
     const lease = captureTailLease()
-    pendingTailSnapshots.delete(botId)
+    const targets = new Set((Array.isArray(sessionIds) ? sessionIds : []).filter(id => typeof id === 'string' && id !== ''))
+    const scoped = targets.size > 0
+    const pendingSnapshot = pendingTailSnapshots.get(botId)
+    if (pendingSnapshot === undefined || !scoped || targets.has(pendingSnapshot.sessionId)) pendingTailSnapshots.delete(botId)
     const bot = rt.botOf?.(botId)
-    const ids = new Set([botId, ...sessionIds, ...(bot?.segments ?? []).map(seg => seg?.sessionId)].filter(Boolean))
+    const ids = scoped
+      ? new Set([botId, ...targets])
+      : new Set([botId, ...(bot?.segments ?? []).map(seg => seg?.sessionId)].filter(Boolean))
     for (const id of ids) clearTailState(id)
     const pending = tailWrites.get(botId)
     if (pending !== undefined) await pending
     if (lease === undefined) return
     try {
+      if (scoped) {
+        const path = safeTailFile(botId)
+        if (path === undefined) return
+        let savedSession
+        try {
+          const parsed = JSON.parse(await readFile(path, 'utf8'))
+          savedSession = typeof parsed?.session === 'string' ? parsed.session : undefined
+        } catch (error) {
+          if (error?.code !== 'ENOENT') savedSession = undefined
+        }
+        // A tail saved for a Session outside the retired parts (the fresh chat) stays.
+        if (savedSession !== undefined && savedSession !== '' && !targets.has(savedSession)) return
+      }
       await removeTailArtifacts(botId, lease)
     } catch (error) {
       if (!tailsDisposed && !isExpectedTailAbort(error)) rt.warn('ds-bot: chat tail for %s not removed: %s', botId, error)
@@ -12483,7 +12513,7 @@ export function install(rt) {
           } catch (error) {
             guardFailed = true
             delete bot.archiving
-            rt.warn('ds-bot: archive guard for %s not saved; the memory stays in place: %s', bot.name, error)
+            rt.warn('ds-bot: archive guard for %s not saved; %s: %s', bot.name, hadMemory ? 'the memory stays in place' : 'there is no memory to move', error)
           }
         }
         // The Bot leaves `state.bots` only through deleteBot, which refuses to run while
@@ -12536,6 +12566,10 @@ export function install(rt) {
               }
             }
           }
+        } else if (!hadMemory) {
+          // The guard save failed, but there was no memory to move and the archive was
+          // skipped, so nothing was left behind: report the memory as cleared.
+          cleared = true
         }
         memoryCleared = cleared && registrationSaved
       }
@@ -12545,7 +12579,7 @@ export function install(rt) {
         cleanupFailed('foreground notes', error)
       }
       try {
-        await clearOwnChatTail(bot.id, [...oldSids, freshId])
+        await clearOwnChatTail(bot.id, oldSids)
       } catch (error) {
         cleanupFailed('chat tail', error)
       }
@@ -12554,8 +12588,8 @@ export function install(rt) {
         if (Array.isArray(unpurged) && unpurged.length > 0) rt.warn('ds-bot: cleared chat index rows of %s stay pending for retry: %s', bot.name, unpurged.join(', '))
       } catch (error) { cleanupFailed('chat index', error) }
       try { await rt.deleteSegmentNotes?.(oldSids) } catch (error) { cleanupFailed('segment notes', error) }
-      try { await rt.clearBotChatCards?.(bot.id) } catch (error) { cleanupFailed('aside cards', error) }
-      try { await rt.clearBotSideChats?.(bot.id) } catch (error) { cleanupFailed('side chats', error) }
+      try { await rt.clearBotChatCards?.(bot.id, oldSids) } catch (error) { cleanupFailed('aside cards', error) }
+      try { await rt.clearBotSideChats?.(bot.id, oldSids) } catch (error) { cleanupFailed('side chats', error) }
       // The Bot-level sweep above has run: mark the pending cleared records so a later
       // heldBack archive retry never repeats it over artifacts the user created in the
       // fresh chat since. Persist now, before the archive loop can fail and retry.
@@ -12567,7 +12601,7 @@ export function install(rt) {
           cleanupMarked = true
         }
       }
-      if (cleanupMarked) await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
+      if (cleanupMarked) await rt.save({ required: true }).catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
       let changed = false
       for (const oldSid of oldSids) {
         if (!finishBySid.has(oldSid)) continue

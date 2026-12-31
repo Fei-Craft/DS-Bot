@@ -254,7 +254,14 @@ export function install(rt) {
     }
   }
 
-  const newChat = botId => ({ id: randomUUID(), botId, createdAt: Date.now(), updatedAt: Date.now(), entries: [] })
+  const newChat = (botId, sessionId) => ({
+    id: randomUUID(),
+    botId,
+    ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    entries: [],
+  })
 
   function assertSideList(botId, list, sessionId) {
     if (rt.isClearingBot?.(botId) === true || !Array.isArray(list) || chats.get(botId) !== list) {
@@ -266,13 +273,13 @@ export function install(rt) {
   }
 
   async function sideNew({ sessionId: raw }) {
-    const { botId } = locatePrivate(rt, raw, GROUP_REFUSAL)
+    const { sessionId, botId } = locatePrivate(rt, raw, GROUP_REFUSAL)
     if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     const list = await readBot(botId)
     if (rt.isClearingBot?.(botId) === true || !Array.isArray(list) || chats.get(botId) !== list) {
       throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     }
-    const chat = newChat(botId)
+    const chat = newChat(botId, sessionId)
     list.push(chat)
     try {
       await persist(botId)
@@ -326,7 +333,7 @@ export function install(rt) {
       const route = snapshot.header?.config
       if (!route?.provider || !route?.model) throw new Error('This Bot has not called a model yet. Send a normal message first.')
       if (chat === undefined) {
-        chat = newChat(botId)
+        chat = newChat(botId, sessionId)
         list.push(chat)
         created = true
       }
@@ -423,13 +430,34 @@ export function install(rt) {
     if (sideDir !== undefined && writes()) await rm(botFile(botId), { force: true }).catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
   }
 
-  // Stops the Bot's side chats and removes their saved answers when its chat history is cleared.
-  async function clearBotSideChats(botId) {
-    const ids = [...(byBot.get(botId) ?? [])]
-    for (const id of ids) flights.get(id)?.controller.abort()
-    await drain(ids)
+  // Stops the Bot's side chats and removes their saved answers when its chat history
+  // is cleared. With `sessionIds`, only chats of those parts are removed (chats saved
+  // before a part recorded its Session have no `sessionId` and count as old), so a
+  // late replay after the user started a fresh chat leaves its chats alone.
+  async function clearBotSideChats(botId, sessionIds) {
+    const targets = new Set((Array.isArray(sessionIds) ? sessionIds : []).filter(id => typeof id === 'string' && id !== ''))
+    const scoped = targets.size > 0
     const pendingRead = reading.get(botId)
     if (pendingRead !== undefined) await pendingRead.catch(() => {})
+    let list = chats.get(botId)
+    if (list === undefined && sideDir !== undefined && writes()) list = await readBot(botId).catch(() => [])
+    if (!Array.isArray(list)) list = []
+    const removed = scoped
+      ? list.filter(chat => typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId))
+      : [...list]
+    if (removed.length === 0 && scoped) return
+    const removedIds = new Set()
+    for (const chat of removed) for (const entry of chat.entries ?? []) if (entry?.id !== undefined) removedIds.add(entry.id)
+    for (const id of removedIds) flights.get(id)?.controller.abort()
+    if (!scoped) for (const id of [...(byBot.get(botId) ?? [])]) flights.get(id)?.controller.abort()
+    await drain(scoped ? [...removedIds] : undefined)
+    const remaining = scoped ? list.filter(chat => !removed.includes(chat)) : []
+    if (remaining.length > 0) {
+      chats.set(botId, remaining)
+      await writing.catch(() => {})
+      await writeBot(botId).catch(error => rt.warn('ds-bot: side chats of %s not saved: %s', botId, error))
+      return
+    }
     chats.delete(botId)
     await writing.catch(() => {})
     if (sideDir !== undefined && writes()) {
@@ -437,8 +465,10 @@ export function install(rt) {
         await rm(botFile(botId), { force: true })
       } catch (error) {
         rt.warn('ds-bot: side chats of %s not removed: %s', botId, error)
-        chats.set(botId, [])
-        await writeBot(botId).catch(() => {})
+        if (!scoped) {
+          chats.set(botId, [])
+          await writeBot(botId).catch(() => {})
+        }
       }
     }
   }
