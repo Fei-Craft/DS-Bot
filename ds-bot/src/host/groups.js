@@ -14287,14 +14287,15 @@ export function install(rt) {
           || (evidence?.status === 'not_found' && hasDurableSessionReader && evidence.persisted !== true)
         if (verifiedOk) {
           coldRoomEvents = evidence.events
-        } else if (unverified) {
+        } else if (unverified && hadPendingColdReconstruction) {
           stopGuard.coldUnverified = true
-          if (hadPendingColdReconstruction) {
-            stopGuard.cancelFailed = true
-            failures.push(evidence?.status === 'error'
-              ? (evidence.error instanceof Error ? evidence.error : new Error(String(evidence.error ?? 'room session evidence unreadable')))
-              : new Error(`room session evidence is not durably readable (${evidence?.status})`))
-          }
+          stopGuard.cancelFailed = true
+          failures.push(evidence?.status === 'error'
+            ? (evidence.error instanceof Error ? evidence.error : new Error(String(evidence.error ?? 'room session evidence unreadable')))
+            : new Error(`room session evidence is not durably readable (${evidence?.status})`))
+        } else if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
+          // No pending cold obligation to protect; keep using the evidence the reader returned.
+          coldRoomEvents = evidence.events
         }
       } catch (error) {
         if (hadPendingColdReconstruction) {
