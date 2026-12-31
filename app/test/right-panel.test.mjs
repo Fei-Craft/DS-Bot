@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -6397,6 +6398,21 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
   } finally {
     probe.unmount()
   }
+
+  // Sticky column headers must stack above focused data cells during vertical scroll,
+  // while keeping the top-left corner cell above both.
+  const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  const zIndexOf = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const match = appCss.match(new RegExp(`${escaped}\\{[^}]*z-index:\\s*(\\d+)`))
+    assert.ok(match, `expected z-index rule for ${selector}`)
+    return Number(match[1])
+  }
+  const focusedCellZ = zIndexOf('.dsb-pv-sheet-cell:focus-visible')
+  const colHeaderZ = zIndexOf('.dsb-pv-sheet thead th')
+  const cornerZ = zIndexOf('.dsb-pv-sheet thead th.dsb-pv-sheet-corner')
+  assert.ok(colHeaderZ > focusedCellZ, `column header z-index (${colHeaderZ}) must exceed focused cell z-index (${focusedCellZ})`)
+  assert.ok(cornerZ > colHeaderZ, `corner header z-index (${cornerZ}) must exceed column header z-index (${colHeaderZ})`)
 })
 
 test('peek collapse clears across session switches and persists restored from.tab before closing', async () => {

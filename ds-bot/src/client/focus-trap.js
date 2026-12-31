@@ -35,9 +35,11 @@ export function collectFocusableControls(roots, doc) {
   return controls
 }
 
-// Modal layers for inert isolation / Tab trapping. Keeps [role="alertdialog"]
-// aligned with sibling modal detectors (overlay-hooks.js, shortcuts.js, etc.)
-// while excluding inline confirmations (Dialog variant="inline" sets data-variant="inline").
+// Modal layers for inert isolation / Tab trapping. Keeps non-inline
+// [role="alertdialog"] layers included while excluding non-modal inline
+// confirmations (Dialog variant="inline" sets data-variant="inline");
+// shortcut/keyboard-ownership detectors (e.g. overlay-hooks.js) intentionally
+// continue matching inline alertdialogs so they defer background shortcuts.
 function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return []
   return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]:not([data-variant="inline"])')]
