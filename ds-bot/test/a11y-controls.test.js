@@ -208,6 +208,27 @@ test('SettingRow auto-wires label IDs via useId without overwriting explicit ari
   assert.ok(compBtn.props.id, 'button with custom child component gets an id for compound aria-labelledby')
   assert.equal(compBtn.props['aria-labelledby'], `${compBtnLabel.props.id} ${compBtn.props.id}`)
 
+  // 9b2. Unlabeled icon-only button relying on title preserves its title-derived accessible name
+  // via group fallback instead of overriding title with aria-labelledby.
+  function TrashIcon() { return h('svg', { 'aria-hidden': 'true' }) }
+  tree = harness.render(h(SettingRow, { label: 'API key' },
+    h('button', { type: 'button', title: 'Delete' }, h(TrashIcon))))
+  const titledIconLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const titledIconWrap = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-set-control'))[0]
+  const titledIconBtn = findAll(tree, n => n.type === 'button')[0]
+  assert.equal(titledIconBtn.props['aria-labelledby'], undefined)
+  assert.equal(titledIconBtn.props.id, undefined)
+  assert.equal(titledIconBtn.props.title, 'Delete')
+  assert.equal(titledIconWrap.props.role, 'group')
+  assert.equal(titledIconWrap.props['aria-labelledby'], titledIconLabel.props.id)
+
+  // Button with both title and plain visible text still receives compound aria-labelledby.
+  tree = harness.render(h(SettingRow, { label: 'Export data' },
+    h('button', { type: 'button', title: 'Download JSON' }, 'Export')))
+  const titledTextLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
+  const titledTextBtn = findAll(tree, n => n.type === 'button')[0]
+  assert.equal(titledTextBtn.props['aria-labelledby'], `${titledTextLabel.props.id} ${titledTextBtn.props.id}`)
+
   // 9c. Single control alongside a decorative badge span still gets aria-labelledby directly.
   tree = harness.render(h(SettingRow, { label: 'Experimental mode' },
     h('span', { className: 'bt-badge' }, 'Beta'),

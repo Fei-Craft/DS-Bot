@@ -6353,10 +6353,38 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
     assert.equal(cells.length, 4)
     assert.equal(cells[0].props.tabIndex, 0)
     assert.equal(cells[1].props.tabIndex, -1)
+    assert.equal(cells[0].props['data-cell'], '0:0')
+    assert.equal(cells[1].props['data-cell'], '0:1')
+    assert.equal(cells[0].props.ref, undefined, 'grid cells should not attach per-cell inline ref callbacks')
+
+    const tbody = all(tree, n => n.type === 'tbody')[0]
+    assert.ok(tbody?.props?.ref && typeof tbody.props.ref === 'object', 'tbody holds the single container ref')
+    const focusedTargets = []
+    tbody.props.ref.current = {
+      querySelector(selector) {
+        if (selector === 'td[data-cell="0:1"]') {
+          return {
+            focus() {
+              focusedTargets.push(selector)
+              cells[1].props.onFocus()
+            },
+          }
+        }
+        if (selector === 'td[data-cell="1:1"]') {
+          return {
+            focus() {
+              focusedTargets.push(selector)
+            },
+          }
+        }
+        return null
+      },
+    }
 
     let prevented = false
     cells[0].props.onKeyDown({ key: 'ArrowRight', preventDefault: () => { prevented = true } })
     assert.equal(prevented, true)
+    assert.deepEqual(focusedTargets, ['td[data-cell="0:1"]'])
     tree = probe.render({ file })
     const afterRight = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
     assert.equal(afterRight[0].props.tabIndex, -1)

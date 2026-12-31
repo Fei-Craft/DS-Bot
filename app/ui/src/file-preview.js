@@ -1147,7 +1147,7 @@ function SpreadsheetPreview({ file }) {
   const [focused, setFocused] = useState({ r: 0, c: 0 })
   const [copiedCell, setCopiedCell] = useState(false)
   const tabRefs = useRef([])
-  const cellRefs = useRef(new Map())
+  const gridBodyRef = useRef(null)
   const copyTimer = useRef(0)
 
   useEffect(() => {
@@ -1232,14 +1232,17 @@ function SpreadsheetPreview({ file }) {
     ? focused
     : { r: 0, c: 0 }
 
+  const focusCell = (r, c) => setFocused(prev => (prev.r === r && prev.c === c ? prev : { r, c }))
+  const selectCell = (r, c) => setSelected(prev => (prev?.r === r && prev?.c === c ? prev : { r, c }))
+
   const onCellKeyDown = (event, rIdx, cIdx) => {
     if (event.altKey || event.shiftKey) return
     const hasAccel = Boolean(event.ctrlKey || event.metaKey)
     if (event.key === 'Enter' || event.key === ' ') {
       if (hasAccel) return
       event.preventDefault()
-      setFocused({ r: rIdx, c: cIdx })
-      setSelected({ r: rIdx, c: cIdx })
+      focusCell(rIdx, cIdx)
+      selectCell(rIdx, cIdx)
       return
     }
     if (hasAccel && event.key !== 'Home' && event.key !== 'End') return
@@ -1255,10 +1258,11 @@ function SpreadsheetPreview({ file }) {
       shiftKey: event.shiftKey,
     })
     if (!target || mergeLayout.covered.has(`${target.r}:${target.c}`)) return
-    const targetEl = cellRefs.current.get(`${target.r}:${target.c}`)
-    if (cellRefs.current.size > 0 && !targetEl) return
+    const body = gridBodyRef.current
+    const targetEl = body?.querySelector?.(`td[data-cell="${target.r}:${target.c}"]`) ?? null
+    if (body && !targetEl) return
     event.preventDefault()
-    setFocused(target)
+    focusCell(target.r, target.c)
     targetEl?.focus?.()
   }
 
@@ -1299,7 +1303,7 @@ function SpreadsheetPreview({ file }) {
               scope: 'col',
               'data-active': selected?.c === cIdx ? '' : undefined,
             }, letter)))),
-          h('tbody', null, rows.map((row, rIdx) => h('tr', { key: rIdx },
+          h('tbody', { ref: gridBodyRef }, rows.map((row, rIdx) => h('tr', { key: rIdx },
             h('td', {
               className: 'dsb-pv-rn',
               role: 'rowheader',
@@ -1321,10 +1325,7 @@ function SpreadsheetPreview({ file }) {
               ].filter(Boolean).join(' ')
               return h('td', {
                 key: cIdx,
-                ref: (el) => {
-                  if (el) cellRefs.current.set(key, el)
-                  else cellRefs.current.delete(key)
-                },
+                'data-cell': key,
                 role: 'gridcell',
                 tabIndex: isFocused ? 0 : -1,
                 className: cls,
@@ -1333,8 +1334,8 @@ function SpreadsheetPreview({ file }) {
                 'aria-selected': isSelected,
                 'data-selected': isSelected ? '' : undefined,
                 title: cell?.f ? `${cell.f}\n${cell.v}` : (cell?.v || undefined),
-                onFocus: () => setFocused({ r: rIdx, c: cIdx }),
-                onClick: () => { setFocused({ r: rIdx, c: cIdx }); setSelected({ r: rIdx, c: cIdx }) },
+                onFocus: () => focusCell(rIdx, cIdx),
+                onClick: () => { focusCell(rIdx, cIdx); selectCell(rIdx, cIdx) },
                 onKeyDown: (event) => onCellKeyDown(event, rIdx, cIdx),
               }, cell?.v ?? '')
             })))))),

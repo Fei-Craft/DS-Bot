@@ -224,15 +224,17 @@ const cloneWithProps = (el, extra) => (typeof cloneElement === 'function'
   ? cloneElement(el, extra)
   : { ...el, props: { ...el.props, ...extra } })
 
-function hasVisibleText(node) {
+function hasVisibleText(node, includeComponents = true) {
   if (typeof node === 'string') return node.trim().length > 0
   if (typeof node === 'number') return true
-  if (Array.isArray(node)) return node.some(hasVisibleText)
+  if (Array.isArray(node)) return node.some(item => hasVisibleText(item, includeComponents))
   if (isReactElement(node)) {
     const ariaHidden = node.props?.['aria-hidden']
     if (ariaHidden === true || ariaHidden === 'true') return false
-    if (typeof node.type === 'function' || (typeof node.type === 'object' && node.type !== null)) return true
-    return hasVisibleText(node.props?.children ?? node.children)
+    if (typeof node.type === 'function' || (typeof node.type === 'object' && node.type !== null)) {
+      return includeComponents
+    }
+    return hasVisibleText(node.props?.children ?? node.children, includeComponents)
   }
   return false
 }
@@ -279,8 +281,12 @@ function wireSettingControl(children, labelId) {
       && typeof props.value === 'string' && props.value.trim().length > 0
     const role = typeof props.role === 'string' ? props.role.trim().toLowerCase() : ''
     const isLeafRoleControl = child.type === 'button' || LEAF_LABELED_ROLES.has(role)
+    const childNodes = props.children ?? child.children
+    if (isLeafRoleControl && typeof props.title === 'string' && props.title.trim().length > 0 && !hasVisibleText(childNodes, false)) {
+      return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
+    }
     const hasOwnLabelText = isButtonInput
-      || (isLeafRoleControl && hasVisibleText(props.children ?? child.children))
+      || (isLeafRoleControl && hasVisibleText(childNodes))
     let extra
     if (hasOwnLabelText) {
       const ctrlId = props.id ?? `${labelId}-ctrl`
