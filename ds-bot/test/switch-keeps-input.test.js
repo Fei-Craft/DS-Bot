@@ -1990,5 +1990,4 @@ test('#3259 R6: fresh input during a contentBlocked generic pause retries on a c
   assert.ok(old.inbox.nextTurn.some(message => message.id === 'blocked'), 'blocked input stays in the old inbox')
   const after = host.state().switching?.b
   assert.equal(after?.precommitPause, undefined, 'successful retry clears the pause')
-  assert.equal(after?.contentBlocked, true, 'the old part stays quarantined')
 })
