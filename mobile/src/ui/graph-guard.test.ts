@@ -1,7 +1,7 @@
 // Mobile module graph & layer-boundary guard, enforced on the real TypeScript AST:
 //
-// 1. Zero runtime import cycles across `mobile/src/**/*.{ts,tsx}`.
-// 2. Zero full (runtime + type-level) import cycles across `mobile/src/**/*.{ts,tsx}`.
+// 1. Zero runtime import cycles across `mobile/src/**/*.{ts,tsx,mts,js,jsx,mjs}`.
+// 2. Zero full (runtime + type-level) import cycles across `mobile/src/**/*.{ts,tsx,mts,js,jsx,mjs}`.
 // 3. Zero upward imports (runtime or type-only) from `mobile/src/team/` into `mobile/src/screens/`.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -12,9 +12,12 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
 const MOBILE_SRC = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs']
+const TEST_FILE_PATTERN = /\.test\.(?:[cm]?[jt]sx?)$/
 const RESOLVE_EXTENSIONS = [
   '.ts',
   '.tsx',
+  '.mts',
   '.ios.ts',
   '.ios.tsx',
   '.android.ts',
@@ -26,6 +29,14 @@ const RESOLVE_EXTENSIONS = [
   '.js',
   '.jsx',
   '.mjs',
+  '.ios.js',
+  '.ios.jsx',
+  '.android.js',
+  '.android.jsx',
+  '.native.js',
+  '.native.jsx',
+  '.web.js',
+  '.web.jsx',
 ]
 
 interface ImportEdge {
@@ -51,10 +62,10 @@ function walkSourceFiles(dir: string, out: string[] = []): string[] {
       continue
     }
     if (
-      (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx'))
-      && !entry.name.endsWith('.test.ts')
-      && !entry.name.endsWith('.test.tsx')
+      SOURCE_EXTENSIONS.some(ext => entry.name.endsWith(ext))
+      && !TEST_FILE_PATTERN.test(entry.name)
       && !entry.name.endsWith('.d.ts')
+      && !entry.name.endsWith('.d.mts')
     ) {
       out.push(full)
     }
@@ -82,13 +93,20 @@ function isTypeOnlyExport(decl: ts.ExportDeclaration): boolean {
   return false
 }
 
+function scriptKindForFile(fileName: string): ts.ScriptKind {
+  if (fileName.endsWith('.tsx')) return ts.ScriptKind.TSX
+  if (fileName.endsWith('.jsx')) return ts.ScriptKind.JSX
+  if (fileName.endsWith('.js') || fileName.endsWith('.mjs')) return ts.ScriptKind.JS
+  return ts.ScriptKind.TS
+}
+
 export function extractRelativeTsImports(sourceText: string, fileName = 'synthetic.ts'): ImportEdge[] {
   const sf = ts.createSourceFile(
     fileName,
     sourceText,
     ts.ScriptTarget.Latest,
     true,
-    fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    scriptKindForFile(fileName),
   )
   const edges: ImportEdge[] = []
   const add = (node: ts.Node, specifier: string, typeOnly: boolean) => {
@@ -128,15 +146,36 @@ function resolveRelativeTsModule(fromAbs: string, specifier: string): string[] {
   if (existsSync(base) && statSync(base).isFile()) return [base]
 
   const matched: string[] = []
+  const addIfFile = (candidate: string) => {
+    if (existsSync(candidate) && statSync(candidate).isFile() && !matched.includes(candidate)) {
+      matched.push(candidate)
+    }
+  }
+
+  if (base.endsWith('.js')) {
+    const stem = base.slice(0, -3)
+    for (const ext of ['.ts', '.tsx', '.ios.ts', '.ios.tsx', '.android.ts', '.android.tsx', '.native.ts', '.native.tsx', '.web.ts', '.web.tsx']) {
+      addIfFile(`${stem}${ext}`)
+    }
+    if (matched.length > 0) return matched
+  } else if (base.endsWith('.jsx')) {
+    const stem = base.slice(0, -4)
+    for (const ext of ['.tsx', '.ios.tsx', '.android.tsx', '.native.tsx', '.web.tsx']) {
+      addIfFile(`${stem}${ext}`)
+    }
+    if (matched.length > 0) return matched
+  } else if (base.endsWith('.mjs')) {
+    addIfFile(`${base.slice(0, -4)}.mts`)
+    if (matched.length > 0) return matched
+  }
+
   for (const ext of RESOLVE_EXTENSIONS) {
-    const candidate = `${base}${ext}`
-    if (existsSync(candidate) && statSync(candidate).isFile()) matched.push(candidate)
+    addIfFile(`${base}${ext}`)
   }
   if (matched.length > 0) return matched
 
   for (const ext of RESOLVE_EXTENSIONS) {
-    const indexCandidate = join(base, `index${ext}`)
-    if (existsSync(indexCandidate) && statSync(indexCandidate).isFile()) matched.push(indexCandidate)
+    addIfFile(join(base, `index${ext}`))
   }
   return matched
 }
@@ -369,6 +408,62 @@ test('mobile graph guard catches synthetic runtime cycles, type-only cycles, and
     assert.deepEqual(report.fullCycles.map(c => c.members), [['screens/Home.tsx', 'team/bridge.ts', 'team/platform.ios.ts']])
     assert.equal(report.teamToScreens.length, 1)
     assert.ok(report.teamToScreens[0].includes('team/bridge.ts:2 -> screens/Home.tsx'))
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+test('mobile graph guard resolves .js/.mjs specifiers to TS sources and scans .js/.jsx/.mjs files', () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'ds-bot-mobile-graph-js-'))
+  try {
+    mkdirSync(join(tmpRoot, 'team'), { recursive: true })
+    mkdirSync(join(tmpRoot, 'screens'), { recursive: true })
+    writeFileSync(
+      join(tmpRoot, 'team', 'alpha.ts'),
+      'import { beta } from "./beta.js"\nexport const alpha = () => beta\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'team', 'beta.ts'),
+      'import { alpha } from "./alpha.js"\nexport const beta = () => alpha\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'team', 'gamma.mts'),
+      'import { delta } from "./delta.mjs"\nexport const gamma = () => delta\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'team', 'delta.mts'),
+      'export type G = import("./gamma.mjs").G\nexport const delta = 1\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'team', 'legacy.js'),
+      'import { ScreenView } from "../screens/view.jsx"\nexport const legacy = () => ScreenView\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'screens', 'view.jsx'),
+      'import { helper } from "./helper.mjs"\nexport const ScreenView = () => <div>{helper()}</div>\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'screens', 'helper.mjs'),
+      'import { ScreenView } from "./view.jsx"\nexport const helper = () => ScreenView\n',
+    )
+    writeFileSync(
+      join(tmpRoot, 'team', 'ignored.test.js'),
+      'import { ScreenView } from "../screens/view.jsx"\nexport const ignored = ScreenView\n',
+    )
+
+    const report = scanMobileGraph(tmpRoot)
+    assert.ok(!report.files.includes('team/ignored.test.js'))
+    assert.deepEqual(report.runtimeCycles.map(c => c.members), [
+      ['screens/helper.mjs', 'screens/view.jsx'],
+      ['team/alpha.ts', 'team/beta.ts'],
+    ])
+    assert.deepEqual(report.fullCycles.map(c => c.members), [
+      ['screens/helper.mjs', 'screens/view.jsx'],
+      ['team/alpha.ts', 'team/beta.ts'],
+      ['team/delta.mts', 'team/gamma.mts'],
+    ])
+    assert.equal(report.teamToScreens.length, 1)
+    assert.ok(report.teamToScreens[0].includes('team/legacy.js:1 -> screens/view.jsx'))
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true })
   }
