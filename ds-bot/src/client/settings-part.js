@@ -505,11 +505,23 @@ function RecentlyDeletedSection({ roster, actions, run }) {
       }
       if (cleanup?.failed === true) {
         actions.notice?.(t('Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.'), { tone: 'info' })
+      } else if (cleanup?.skipped > 0 && cleanup?.staged > 0) {
+        actions.notice?.(
+          t('Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.', { skipped: cleanup.skipped, staged: cleanup.staged }),
+          { tone: 'info' },
+        )
       } else if (cleanup?.skipped > 0) {
         actions.notice?.(
           cleanup.skipped === 1
             ? t('Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.')
             : t('Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.', { count: cleanup.skipped }),
+          { tone: 'info' },
+        )
+      } else if (cleanup?.staged > 0) {
+        actions.notice?.(
+          cleanup.staged === 1
+            ? t('Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.')
+            : t('Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.', { count: cleanup.staged }),
           { tone: 'info' },
         )
       }

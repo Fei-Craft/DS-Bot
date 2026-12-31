@@ -519,6 +519,8 @@ export interface HostRuntime {
   /** @owner src/host/store.js */
   deleteSegmentNotes: any
   /** @owner src/host/roster.js */
+  deletingArchivePath: any
+  /** @owner src/host/roster.js */
   deletingBots: any
   /** @owner src/host/store.js */
   deletingRooms: any

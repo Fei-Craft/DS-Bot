@@ -5250,7 +5250,18 @@ export function install(rt) {
     const byId = new Map()
     for (const bot of deletedPrivateBots()) byId.set(bot.id, mergeProtectedEntry(byId.get(bot.id), bot))
     for (const archive of state.privateArchives ?? []) byId.set(archive.id, mergeProtectedEntry(byId.get(archive.id), archive))
-    for (const bot of privateBots()) byId.set(bot.id, bot)
+    for (const bot of privateBots()) {
+      const deletingBot = rt.deletingBots?.has(bot.id) === true
+      const pendingArchivePath = rt.deletingArchivePath?.(bot.id)
+      const liveEntry = (deletingBot || pendingArchivePath !== undefined)
+        ? {
+            ...bot,
+            ...(deletingBot ? { archiving: true } : {}),
+            ...(pendingArchivePath === undefined ? {} : { archivePath: pendingArchivePath }),
+          }
+        : bot
+      byId.set(bot.id, liveEntry)
+    }
     return [...byId.values()]
   }
   const existingCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (rt.coordDb && !rt.coordDb.isClosed?.() ? rt.coordDb : null))
@@ -5481,6 +5492,7 @@ export function install(rt) {
   // its own (archivePath) and is checked first; the rest was never closed, and the
   // memory of a Bot whose protection the user lifted is in it.
   const memoryArchive = join(rt.home, 'memory', 'archive')
+  const memoryBots = join(rt.home, 'memory', 'bots')
 
   const DATA_ROOTS_TTL_MS = 1_000
   let dataRootsMemo
@@ -5843,18 +5855,26 @@ export function install(rt) {
       const ownIds = ownRawIds.map(fold)
       const ownOfficeDirs = ownRawIds.map(id => fold(officeKitOwnerDir(id)))
       const ownScriptLogDirs = [...new Set(ownRawIds.map(scriptLogOwnerDir).filter(Boolean).map(fold))]
-      const archiveSpellings = await spellings(memoryArchive, memo)
-      const isPurgingArchiveKey = (key) => archiveSpellings.some((archiveRoot) => {
-        if (!within(key, archiveRoot) || key === archiveRoot) return false
-        const rel = normalizeSlashes(key.slice(archiveRoot.length)).replace(/^\/+/, '')
+      const [archiveSpellings, botsMemorySpellings] = await Promise.all([
+        spellings(memoryArchive, memo),
+        spellings(memoryBots, memo),
+      ])
+      const isPurgingMemoryKey = (key) => [...archiveSpellings, ...botsMemorySpellings].some((memRoot) => {
+        if (!within(key, memRoot) || key === memRoot) return false
+        const rel = normalizeSlashes(key.slice(memRoot.length)).replace(/^\/+/, '')
         return rel.startsWith('.purging-')
       })
-      if (keys.some(isPurgingArchiveKey)) return other
+      if (keys.some(isPurgingMemoryKey)) return other
       let hasPurgingArchive = false
       if (search || globDir) {
-        try {
-          hasPurgingArchive = readdirSync(memoryArchive).some(name => name.startsWith('.purging-'))
-        } catch { /* ignore */ }
+        for (const dir of [memoryArchive, memoryBots]) {
+          try {
+            if (readdirSync(dir).some(name => name.startsWith('.purging-'))) {
+              hasPurgingArchive = true
+              break
+            }
+          } catch { /* ignore */ }
+        }
       }
       // A walk of the archive stays closed while a private Bot's memory is on its way
       // there or while a `.purging-*` staging directory remains on disk: until the path

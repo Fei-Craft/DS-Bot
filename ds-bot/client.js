@@ -2540,8 +2540,11 @@ var init_zh = __esm({
       "Keeping {days} days will permanently delete 1 Bot now.": "改为保留 {days} 天会立即永久删除 1 个 Bot。",
       "Keeping {days} days will permanently delete {count} Bots now.": "改为保留 {days} 天会立即永久删除 {count} 个 Bot。",
       "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "已保存保留时长，但部分已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "已保存保留时长。有 {skipped} 个已过期 Bot 仍保留在「最近删除」中，另有 {staged} 个已移出的 Bot 正在后台完成记忆清理。",
       "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "已保存保留时长。有 1 个已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
       "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "已保存保留时长。有 {count} 个已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "已保存保留时长。1 个已过期 Bot 已从「最近删除」移出，其归档记忆正在后台完成清理。",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "已保存保留时长。{count} 个已过期 Bot 已从「最近删除」移出，其归档记忆正在后台完成清理。",
       "{count} days left": "剩余 {count} 天",
       "Folder stays closed until restored": "恢复前文件夹保持封闭",
       "Instructions, memory, and chats saved": "已保留指令、记忆与对话记录",
@@ -7227,8 +7230,11 @@ var init_ja = __esm({
       "Keeping {days} days will permanently delete 1 Bot now.": "保持期間を {days} 日にすると、1 件の Bot が今すぐ完全に削除されます。",
       "Keeping {days} days will permanently delete {count} Bots now.": "保持期間を {days} 日にすると、{count} 件の Bot が今すぐ完全に削除されます。",
       "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "保持期間を保存しましたが、一部の期限切れ Bot を今すぐ削除できませんでした。「最近削除した項目」に残っています。",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "保持期間を保存しました。期限切れの Bot {skipped} 件は「最近削除した項目」に残っており、削除済みの Bot {staged} 件はバックグラウンドでメモリのクリーンアップを継続しています。",
       "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "保持期間を保存しました。期限切れの Bot 1 件を今すぐ削除できなかったため、「最近削除した項目」に残っています。",
       "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "保持期間を保存しました。期限切れの Bot {count} 件を今すぐ削除できなかったため、「最近削除した項目」に残っています。",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "保持期間を保存しました。期限切れの Bot 1 件を「最近削除した項目」から削除し、アーカイブ済みメモリのクリーンアップをバックグラウンドで完了しています。",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "保持期間を保存しました。期限切れの Bot {count} 件を「最近削除した項目」から削除し、アーカイブ済みメモリのクリーンアップをバックグラウンドで完了しています。",
       "{count} days left": "残り {count} 日",
       "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
       "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
@@ -12474,8 +12480,11 @@ var init_ko = __esm({
       "Keeping {days} days will permanently delete 1 Bot now.": "보관 기간을 {days}일로 줄이면 1개의 Bot이 지금 영구 삭제됩니다.",
       "Keeping {days} days will permanently delete {count} Bots now.": "보관 기간을 {days}일로 줄이면 {count}개의 Bot이 지금 영구 삭제됩니다.",
       "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "보관 기간이 저장되었지만 일부 만료된 Bot을 지금 삭제하지 못했습니다. 최근 삭제된 항목에 남아 있습니다.",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "보관 기간이 저장되었습니다. 만료된 Bot {skipped}개는 최근 삭제된 항목에 남아 있으며, 제거된 Bot {staged}개의 메모리 정리는 백그라운드에서 계속 진행 중입니다.",
       "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "보관 기간이 저장되었습니다. 만료된 Bot 1개를 지금 삭제하지 못해 최근 삭제된 항목에 남아 있습니다.",
       "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "보관 기간이 저장되었습니다. 만료된 Bot {count}개를 지금 삭제하지 못해 최근 삭제된 항목에 남아 있습니다.",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "보관 기간이 저장되었습니다. 만료된 Bot 1개가 최근 삭제된 항목에서 제거되었으며 보관된 메모리 정리가 백그라운드에서 마무리되고 있습니다.",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "보관 기간이 저장되었습니다. 만료된 Bot {count}개가 최근 삭제된 항목에서 제거되었으며 보관된 메모리 정리가 백그라운드에서 마무리되고 있습니다.",
       "{count} days left": "{count}일 남음",
       "Folder stays closed until restored": "복원할 때까지 폴더가 비공개로 유지됩니다",
       "Instructions, memory, and chats saved": "지침, 메모리, 채팅 기록이 보관됨",
@@ -17724,8 +17733,11 @@ var init_es = __esm({
       "Keeping {days} days will permanently delete 1 Bot now.": "Conservar {days} días eliminará permanentemente 1 Bot ahora.",
       "Keeping {days} days will permanently delete {count} Bots now.": "Conservar {days} días eliminará permanentemente {count} Bots ahora.",
       "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Período de retención guardado, pero algunos Bots vencidos no se pudieron eliminar ahora. Permanecen en Eliminados recientemente.",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "Período de retención guardado. {skipped} Bot(s) vencido(s) permanecen en Eliminados recientemente y {staged} Bot(s) eliminado(s) siguen terminando la limpieza de memoria en segundo plano.",
       "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Período de retención guardado. 1 Bot vencido no se pudo eliminar ahora y permanece en Eliminados recientemente.",
       "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Período de retención guardado. {count} Bots vencidos no se pudieron eliminar ahora y permanecen en Eliminados recientemente.",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "Período de retención guardado. Se eliminó 1 Bot vencido de Eliminados recientemente y la limpieza de su memoria archivada está terminando en segundo plano.",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "Período de retención guardado. Se eliminaron {count} Bots vencidos de Eliminados recientemente y la limpieza de su memoria archivada está terminando en segundo plano.",
       "{count} days left": "Quedan {count} días",
       "Folder stays closed until restored": "La carpeta permanece cerrada hasta restaurar",
       "Instructions, memory, and chats saved": "Instrucciones, memoria y chats guardados",
@@ -22932,8 +22944,11 @@ var init_fr = __esm({
       "Keeping {days} days will permanently delete 1 Bot now.": "Conserver {days} jours supprimera définitivement 1 Bot maintenant.",
       "Keeping {days} days will permanently delete {count} Bots now.": "Conserver {days} jours supprimera définitivement {count} Bots maintenant.",
       "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Durée de conservation enregistrée, mais certains Bots expirés n’ont pas pu être supprimés maintenant. Ils restent dans Supprimés récemment.",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "Durée de conservation enregistrée. {skipped} Bot(s) expiré(s) restent dans Supprimés récemment et {staged} Bot(s) retiré(s) terminent le nettoyage de leur mémoire en arrière-plan.",
       "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Durée de conservation enregistrée. 1 Bot expiré n’a pas pu être supprimé maintenant et reste dans Supprimés récemment.",
       "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Durée de conservation enregistrée. {count} Bots expirés n’ont pas pu être supprimés maintenant et restent dans Supprimés récemment.",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "Durée de conservation enregistrée. 1 Bot expiré a été retiré de Supprimés récemment et le nettoyage de sa mémoire archivée se termine en arrière-plan.",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "Durée de conservation enregistrée. {count} Bots expirés ont été retirés de Supprimés récemment et le nettoyage de leur mémoire archivée se termine en arrière-plan.",
       "{count} days left": "{count} jours restants",
       "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
       "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
@@ -28179,8 +28194,11 @@ var init_de = __esm({
       "Keeping {days} days will permanently delete 1 Bot now.": "Bei {days} Tagen Aufbewahrung wird 1 Bot sofort endgültig gelöscht.",
       "Keeping {days} days will permanently delete {count} Bots now.": "Bei {days} Tagen Aufbewahrung werden {count} Bots sofort endgültig gelöscht.",
       "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Aufbewahrungsdauer gespeichert, aber einige abgelaufene Bots konnten jetzt nicht gelöscht werden. Sie bleiben in Zuletzt gelöscht.",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "Aufbewahrungsdauer gespeichert. {skipped} abgelaufene(r) Bot(s) bleiben in Zuletzt gelöscht, und bei {staged} entfernten Bot(s) läuft die Speicherbereinigung noch im Hintergrund.",
       "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Aufbewahrungsdauer gespeichert. 1 abgelaufener Bot konnte jetzt nicht gelöscht werden und bleibt in Zuletzt gelöscht.",
       "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Aufbewahrungsdauer gespeichert. {count} abgelaufene Bots konnten jetzt nicht gelöscht werden und bleiben in Zuletzt gelöscht.",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "Aufbewahrungsdauer gespeichert. 1 abgelaufener Bot wurde aus Zuletzt gelöscht entfernt, und die Bereinigung seines archivierten Speichers läuft im Hintergrund weiter.",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "Aufbewahrungsdauer gespeichert. {count} abgelaufene Bots wurden aus Zuletzt gelöscht entfernt, und die Bereinigung ihres archivierten Speichers läuft im Hintergrund weiter.",
       "{count} days left": "Noch {count} Tage",
       "Folder stays closed until restored": "Ordner bleibt bis zur Wiederherstellung geschützt",
       "Instructions, memory, and chats saved": "Anweisungen, Speicher und Chats gesichert",
@@ -120471,9 +120489,19 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
       }
       if (cleanup?.failed === true) {
         actions.notice?.(t("Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted."), { tone: "info" });
+      } else if (cleanup?.skipped > 0 && cleanup?.staged > 0) {
+        actions.notice?.(
+          t("Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.", { skipped: cleanup.skipped, staged: cleanup.staged }),
+          { tone: "info" }
+        );
       } else if (cleanup?.skipped > 0) {
         actions.notice?.(
           cleanup.skipped === 1 ? t("Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.") : t("Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.", { count: cleanup.skipped }),
+          { tone: "info" }
+        );
+      } else if (cleanup?.staged > 0) {
+        actions.notice?.(
+          cleanup.staged === 1 ? t("Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.") : t("Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.", { count: cleanup.staged }),
           { tone: "info" }
         );
       }

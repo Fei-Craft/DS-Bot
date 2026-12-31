@@ -581,6 +581,7 @@ export function install(rt) {
   // from state.bots; while it is on its way out, no group or Bot change treats it as
   // alive, and a second deleteBot does not start.
   const deleting = new Set()
+  const deletingArchivePaths = new Map()
   // Rooms on their way out of state.rooms. While a room is here, store.js's
   // restoreCurrent() must not un-archive its Sessions: deleteRoom archives them BEFORE
   // the room record leaves the state, and a concurrent save() — which re-indexes the
@@ -2441,6 +2442,9 @@ export function install(rt) {
       // (`botDeleteHooks` or state mutations), so an archive failure aborts cleanly and
       // leaves the Bot and all its ancillary data intact in `state.bots`.
       archivePath = await Promise.resolve(rt.archiveBotMemory(id))
+      if (bot.private === true && typeof archivePath === 'string' && archivePath !== '') {
+        deletingArchivePaths.set(id, archivePath)
+      }
       assertWriteLease(deleteLease, 'roster/delete-bot')
       deleteHooksRan = true
       for (const entry of [...botDeleteHooks]) await entry.hook(id)
@@ -2620,6 +2624,7 @@ export function install(rt) {
           throw saveError
         }
         committedToDeleted = true
+        deletingArchivePaths.delete(id)
         if (failed !== undefined) {
           rt.warn('ds-bot: saving team state after deleting %s failed (will persist on next save): %s', bot.name, failed)
         }
@@ -2901,9 +2906,13 @@ export function install(rt) {
               rt.warn('ds-bot: rollback of archived memory for %s failed: %s', bot.name, rbError)
               return false
             })
-          if (!rolledBack) {
+          if (rolledBack) {
+            deletingArchivePaths.delete(id)
+          } else {
             rt.warn('ds-bot: rollback of archived memory for %s was skipped or failed; archived memory remains at %s until reconciliation', bot.name, archivePath)
           }
+        } else {
+          deletingArchivePaths.delete(id)
         }
         // If any pre-commit delete hooks ran before an abort, invoke restore hooks so
         // in-process delete tombstones (chat-tails, side chats, btw cards) are cleared.
@@ -2917,6 +2926,7 @@ export function install(rt) {
       throw error
     } finally {
       deleting.delete(id)
+      if (committedToDeleted) deletingArchivePaths.delete(id)
     }
   }
 
@@ -4343,21 +4353,21 @@ export function install(rt) {
   async function purgeExpiredDeletedBots(nowOrOpts = Date.now()) {
     const isOpts = nowOrOpts !== null && typeof nowOrOpts === 'object'
     const isBackground = isOpts && nowOrOpts.background === true
-    if (isBackground && retentionUpdateHolds > 0) return { purged: 0, skipped: 0 }
+    if (isBackground && retentionUpdateHolds > 0) return { purged: 0, skipped: 0, staged: 0 }
     const now = isOpts ? (Number.isFinite(nowOrOpts.now) ? nowOrOpts.now : Date.now()) : nowOrOpts
     const allowedEntries = isOpts && Array.isArray(nowOrOpts.allowedEntries) ? nowOrOpts.allowedEntries : undefined
     const allowedKeys = allowedEntries === undefined
       ? undefined
       : new Set(allowedEntries.map(item => `${item.id}\0${item.deletedAt ?? ''}`))
-    if (rt.readOnly?.() !== undefined) return { purged: 0, skipped: 0 }
+    if (rt.readOnly?.() !== undefined) return { purged: 0, skipped: 0, staged: 0 }
     await drainPendingDeleteCleanups()
     await drainPendingPurges()
     if (purgingOps.size > 0) {
       await Promise.allSettled(purgingOps.values())
     }
-    if (rt.readOnly?.() !== undefined || (isBackground && retentionUpdateHolds > 0)) return { purged: 0, skipped: 0 }
+    if (rt.readOnly?.() !== undefined || (isBackground && retentionUpdateHolds > 0)) return { purged: 0, skipped: 0, staged: 0 }
     const entries = state.deletedBots ?? []
-    if (entries.length === 0) return { purged: 0, skipped: 0 }
+    if (entries.length === 0) return { purged: 0, skipped: 0, staged: 0 }
     const cutoff = now - retentionDays() * DAY_MS
     const expired = entries.filter((entry) => {
       const isExpired = Number.isFinite(entry.deletedAt) && entry.deletedAt <= cutoff
@@ -4367,9 +4377,10 @@ export function install(rt) {
       }
       return true
     })
-    if (expired.length === 0) return { purged: 0, skipped: 0 }
+    if (expired.length === 0) return { purged: 0, skipped: 0, staged: 0 }
     let purgedCount = 0
     let skipped = 0
+    let staged = 0
     for (const entry of expired) {
       if (rt.readOnly?.() !== undefined || (isBackground && retentionUpdateHolds > 0)) break
       let gone = false
@@ -4401,13 +4412,17 @@ export function install(rt) {
             }
           : undefined,
       ))
+      if (purged === 'staged') {
+        staged += 1
+        continue
+      }
       if (purged !== true) {
         skipped += 1
         continue
       }
       purgedCount += 1
     }
-    return { purged: purgedCount, skipped }
+    return { purged: purgedCount, skipped, staged }
   }
 
   const deletedBotsView = () => [...(state.deletedBots ?? [])]
@@ -4503,7 +4518,7 @@ export function install(rt) {
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setAllWorkMode, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
-    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, restoringBots: restoring, purgingBots: purging,
+    roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, deletingArchivePath: id => deletingArchivePaths.get(id), restoringBots: restoring, purgingBots: purging,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, restoreBot, purgeDeletedBot, emptyDeletedBots, holdExpiredBotPurge, purgeExpiredDeletedBots, deletedBotsView, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })
@@ -4524,6 +4539,9 @@ export function install(rt) {
     void drainPendingDeleteCleanups().catch(err => rt.warn('ds-bot: pending delete cleanup failed: %s', err))
   })
   rt.onAdopted?.(({ writer = false } = {}) => {
+    for (const botId of deletingArchivePaths.keys()) {
+      if (!deleting.has(botId) && !Object.hasOwn(state.bots ?? {}, botId)) deletingArchivePaths.delete(botId)
+    }
     if (storeLoaded && writer) triggerAdoptedPendingDrain()
   })
   rt.onLockTakeover?.(({ ready = false } = {}) => {

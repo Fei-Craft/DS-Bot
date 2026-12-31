@@ -1504,7 +1504,7 @@ test('set-prefs returns recycleBinCleanup summary including skipped count when e
   host.rt.purgeBotMemory = origPurge
 
   assert.equal(res.ok, true)
-  assert.deepEqual(res.value.recycleBinCleanup, { purged: 1, skipped: 1, failed: false })
+  assert.deepEqual(res.value.recycleBinCleanup, { purged: 1, skipped: 1, staged: 0, failed: false })
   assert.equal(host.rt.state.deletedBots.some(e => e.id === 'old1'), false, 'old1 must be purged')
   assert.equal(host.rt.state.deletedBots.some(e => e.id === 'old2'), true, 'old2 must remain in Recently deleted when skipped')
 })
@@ -6397,13 +6397,14 @@ test('emptyDeletedBots and purgeExpiredDeletedBots distinguish staged background
   )
   assert.equal(host.rt.state.deletedBots.some(item => item.id === 'retryBot'), true)
 
-  // purgeExpiredDeletedBots must count 'staged' as skipped (not purged) and keep pendingPurges.
+  // purgeExpiredDeletedBots must count 'staged' separately from 'skipped' (not purged) and keep pendingPurges.
   const expEntry = host.rt.state.deletedBots.find(item => item.id === 'expiredStaged')
   expEntry.deletedAt = Date.now() - 40 * 24 * 60 * 60 * 1000
   await host.rt.save()
   const sweep = await host.rt.purgeExpiredDeletedBots()
   assert.equal(sweep.purged, 0, 'staged purge must not be counted as fully purged')
-  assert.equal(sweep.skipped, 1, 'staged purge must be counted as skipped until background cleanup completes')
+  assert.equal(sweep.skipped, 0, 'staged purge removed from Recently deleted must not be counted as skipped')
+  assert.equal(sweep.staged, 1, 'staged purge must be counted as staged while background cleanup finishes')
   assert.equal(host.rt.state.deletedBots.some(item => item.id === 'expiredStaged'), false)
   assert.equal(host.rt.state.pendingPurges.some(item => item.id === 'expiredStaged'), true)
 
@@ -7119,4 +7120,151 @@ test('deleteBot post-commit releaseBot resolves deletedBot.sessionId and fromId 
   assert.equal(delivered[0].fromName, 'Worker')
   assert.match(delivered[0].text, /Worker was deleted before it could answer your message\./)
 })
+
+test('private Bot archiving window blocks archive walks and direct reads before privateArchives commits, and clears on abort', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-priv-archive-window-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const hashedId = 'vault:secret/1'
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      [hashedId]: {
+        id: hashedId,
+        name: 'Vault',
+        role: 'Secret',
+        instructions: 'Top secret',
+        private: true,
+        workDir,
+        capabilities: [],
+        packs: [],
+      },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  // Seed private memory using the host's own memory writer so safeId hashing matches production.
+  await host.rt.memoryAdd({ botId: hashedId, scope: 'own', topic: 'Notes', text: 'classified ledger entry' })
+
+  const archiveRoot = join(host.home, 'memory', 'archive')
+  let hookEntered
+  const hookEnteredPromise = new Promise((resolve) => { hookEntered = resolve })
+  let releaseHook
+  const releaseHookPromise = new Promise((resolve) => { releaseHook = resolve })
+  let shouldAbort = true
+
+  const offHook = host.rt.onBotDelete(async (botId) => {
+    if (botId !== hashedId) return
+    hookEntered()
+    await releaseHookPromise
+    if (shouldAbort) throw new Error('simulated pre-commit abort')
+  })
+  t.after(() => offHook())
+
+  const abortedDelete = host.rt.deleteBot(hashedId)
+  await hookEnteredPromise
+
+  // At this point archiveBotMemory has moved the memory into memory/archive/<safeId>-<ts>,
+  // while state.privateArchives and state.deletedBots do NOT yet contain the Bot.
+  assert.equal((host.rt.state.privateArchives ?? []).some(e => e.id === hashedId), false)
+  assert.equal((host.rt.state.deletedBots ?? []).some(e => e.id === hashedId), false)
+  const pendingArchivePath = host.rt.deletingArchivePath(hashedId)
+  assert.ok(pendingArchivePath && pendingArchivePath.startsWith(archiveRoot), 'deletingArchivePath must record the moved archive directory')
+  assert.equal(existsSync(join(pendingArchivePath, 'MEMORY.md')), true)
+
+  const searchOwner = await host.rt.privateOwnerOf(archiveRoot, { self: 'chief', search: true })
+  assert.equal(searchOwner?.id, hashedId, 'grep/search walk of memory/archive must be blocked during private Bot deletion window')
+  const globOwner = await host.rt.privateOwnerOf(archiveRoot, { self: 'chief', globDir: true })
+  assert.equal(globOwner?.id, hashedId, 'glob walk of memory/archive must be blocked during private Bot deletion window')
+  const directOwner = await host.rt.privateOwnerOf(join(pendingArchivePath, 'MEMORY.md'), { self: 'chief' })
+  assert.equal(directOwner?.id, hashedId, 'direct read of newly archived private memory must be blocked before privateArchives commits')
+
+  // Abort the delete and verify rollback clears the in-flight deleting/archiving state.
+  releaseHook()
+  await assert.rejects(() => abortedDelete, /simulated pre-commit abort/)
+  assert.equal(host.rt.deletingBots.has(hashedId), false, 'deletingBots must clear after aborted delete')
+  assert.equal(host.rt.deletingArchivePath(hashedId), undefined, 'deletingArchivePath must clear after successful archive rollback')
+  assert.ok(host.rt.botOf(hashedId), 'Bot must remain active after aborted delete')
+
+  // Now allow deleteBot to complete normally and verify protection transfers cleanly to privateArchives.
+  shouldAbort = false
+  await host.rt.deleteBot(hashedId)
+  assert.equal(host.rt.deletingBots.has(hashedId), false)
+  assert.equal(host.rt.deletingArchivePath(hashedId), undefined)
+  const archived = (host.rt.state.privateArchives ?? []).find(e => e.id === hashedId)
+  assert.ok(archived?.archivePath && existsSync(join(archived.archivePath, 'MEMORY.md')))
+  const postCommitOwner = await host.rt.privateOwnerOf(join(archived.archivePath, 'MEMORY.md'), { self: 'chief' })
+  assert.equal(postCommitOwner?.id, hashedId, 'archived private memory must remain protected after commit')
+})
+
+test('privacy guard blocks direct reads and archive walks when memory/bots/.purging-* staging dir exists', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-priv-bots-purging-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['a'],
+    bots: {
+      // Short public Bot id 'a' to prove .purging-* guard blocks before matchesOwnIdUnderRoot.
+      a: { id: 'a', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: 'Secret', instructions: 'Private', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+  await host.rt.deleteBot('vault')
+
+  const stagedBotsDir = join(host.home, 'memory', 'bots', '.purging-deadbeef-a-1234')
+  mkdirSync(stagedBotsDir, { recursive: true })
+  const secretFile = join(stagedBotsDir, 'MEMORY.md')
+  writeFileSync(secretFile, '# Secret leftover active memory\n')
+
+  const directOwner = await host.rt.privateOwnerOf(secretFile, { self: 'a' })
+  assert.equal(directOwner?.id, 'vault', 'direct read of memory/bots/.purging-* must be blocked even when caller id appears in staging dir name')
+
+  const searchArchiveOwner = await host.rt.privateOwnerOf(join(host.home, 'memory', 'archive'), { self: 'a', search: true })
+  assert.equal(searchArchiveOwner?.id, 'vault', 'archive walk must stay closed while memory/bots/.purging-* exists')
+})
+
+test('set-prefs reports staged count separately from skipped when shortening retention stages background cleanup', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      old1: { id: 'old1', name: 'OldOne', role: 'Worker', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  const activeDir = join(host.home, 'memory', 'bots', 'old1')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# OldOne\n')
+  await host.rt.deleteBot('old1')
+
+  const entry = host.rt.state.deletedBots.find(item => item.id === 'old1')
+  entry.deletedAt = Date.now() - 10 * 24 * 60 * 60 * 1000
+  await host.rt.save()
+
+  const origPurge = host.rt.purgeBotMemory
+  host.rt.purgeBotMemory = async () => 'staged'
+  try {
+    const res = await host.call('set-prefs', {
+      deletedBotRetentionDays: 7,
+      confirmedExpiredEntries: [{ id: 'old1', deletedAt: entry.deletedAt }],
+    })
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.value.recycleBinCleanup, { purged: 0, skipped: 0, staged: 1, failed: false })
+    assert.equal((host.rt.state.deletedBots ?? []).some(item => item.id === 'old1'), false)
+    assert.equal((host.rt.state.pendingPurges ?? []).some(item => item.id === 'old1'), true)
+  } finally {
+    host.rt.purgeBotMemory = origPurge
+  }
+})
+
 

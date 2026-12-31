@@ -1312,10 +1312,10 @@ export function install(rt) {
             ...(cleanupNow === undefined ? {} : { now: cleanupNow }),
           }
           const res = await rt.purgeExpiredDeletedBots?.(purgeOpts)
-          if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, failed: false }
+          if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, staged: res.staged ?? 0, failed: false }
         } catch (error) {
           rt.warn('ds-bot: recycle bin cleanup after retention change failed: %s', error?.message ?? error)
-          recycleBinCleanup = { purged: 0, skipped: 0, failed: true }
+          recycleBinCleanup = { purged: 0, skipped: 0, staged: 0, failed: true }
         }
       }
     } finally {
