@@ -596,6 +596,11 @@ export function install(rt) {
   let flushingAfterDelete = false
   let flushTask = null
   let rerunAfterDelete = false
+  // Retry timers that fired while another pass was draining carry their own id: the
+  // running pass may be scoped to a different id, so those requests must survive the
+  // pass and select those ids for the next round instead of being dropped with the
+  // timer that made them.
+  const rerunAfterDeleteIds = new Set()
   // The Bot ids present in the snapshot of the latest successful save. A pending id is
   // only retired when a published snapshot no longer carries it: an older in-flight
   // save that serialized the Bot before the deletion must not let the hooks run ahead
@@ -2693,11 +2698,14 @@ export function install(rt) {
   // failed hook parks the id for a bounded backoff retry (and any later save) rather
   // than retrying inside the drain, and ids registered while the drain runs are picked
   // up by a further round, so a flush that overlaps a new registration never drops it.
+  // A retry timer that fires during a pass is queued for a further round as well, so a
+  // retry aimed at one id is never lost to a pass that is scoped to another id.
   function flushPendingAfterDelete(retryId) {
     if (disposedAfterDelete) return Promise.resolve()
     if (retryId !== undefined && !pendingAfterDelete.has(retryId)) return Promise.resolve()
     if (flushingAfterDelete) {
-      rerunAfterDelete = true
+      if (retryId === undefined) rerunAfterDelete = true
+      else rerunAfterDeleteIds.add(retryId)
       return flushTask
     }
     if (pendingAfterDelete.size === 0) return Promise.resolve()
@@ -2709,15 +2717,21 @@ export function install(rt) {
       return Promise.resolve()
     }
     flushingAfterDelete = true
+    // The first round services this call; later rounds take the requests that arrived
+    // while it ran. A full request (no id) selects every pending id, while a timer
+    // retry selects only its own id so other parked ids keep their own backoff.
+    let selectAll = retryId === undefined
+    let selectIds = new Set(retryId === undefined ? [] : [retryId])
     const task = (async () => {
       const failedIds = []
       try {
         do {
           rerunAfterDelete = false
+          rerunAfterDeleteIds.clear()
           while (pendingAfterDelete.size > 0) {
             let consumed = false
             for (const id of [...pendingAfterDelete]) {
-              if (retryId !== undefined && id !== retryId) continue
+              if (!selectAll && !selectIds.has(id)) continue
               if (lastSavedBotIds.has(id)) continue
               pendingAfterDelete.delete(id)
               consumed = true
@@ -2739,10 +2753,21 @@ export function install(rt) {
             }
             if (!consumed) break
           }
-        } while (rerunAfterDelete && pendingAfterDelete.size > 0)
+          if (rerunAfterDelete) {
+            selectAll = true
+            selectIds = new Set()
+          } else if (rerunAfterDeleteIds.size > 0) {
+            selectAll = false
+            selectIds = new Set(rerunAfterDeleteIds)
+          } else {
+            break
+          }
+        } while (pendingAfterDelete.size > 0)
       } finally {
         flushingAfterDelete = false
         flushTask = null
+        rerunAfterDelete = false
+        rerunAfterDeleteIds.clear()
         if (disposedAfterDelete) {
           pendingAfterDelete.clear()
           clearAllAfterDeleteRetries()

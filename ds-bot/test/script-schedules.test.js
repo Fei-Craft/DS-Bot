@@ -1927,6 +1927,122 @@ test('a second delete keeps its own after-delete retry budget after an earlier o
   }
 })
 
+test('overlapping after-delete retry timers both drain and keep each Bot\'s full retry budget', async (t) => {
+  const team = {
+    ...TEAM,
+    rooms: {},
+    bots: {
+      ...TEAM.bots,
+      w2: { id: 'w2', sessionId: 'w2', name: 'Editor', role: 'Editor', instructions: '', createdAt: 3 },
+    },
+  }
+  const { rt } = setupHost(t, { team })
+  const delay = 300
+  setAfterDeleteRetryDelaysForTest([delay, delay])
+  const runs = { w1: 0, w2: 0 }
+  const cleaned = new Set()
+  let setupDone = false
+  let blockedOnce = false
+  const w1RetryStarted = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  const done = Promise.withResolvers()
+  const offHook = rt.onBotDelete(async (id) => {
+    runs[id] += 1
+    // The second delete's own full flush re-runs the first parked Bot; the timer
+    // retry is the first run after both deletes returned. Hold that scoped flush
+    // busy past the other Bot's timer deadline so its timer fires mid-flush.
+    if (id === 'w1' && setupDone && !blockedOnce) {
+      blockedOnce = true
+      w1RetryStarted.resolve()
+      await gate.promise
+    }
+    if (id === 'w1' ? runs.w1 < 4 : runs.w2 < 3) throw new Error(`${id} cleanup failed`)
+    cleaned.add(id)
+    if (cleaned.size === 2) done.resolve()
+  }, { after: true })
+  try {
+    await rt.deleteBot('w1')
+    await rt.deleteBot('w2')
+    setupDone = true
+    const w2ArmedAt = Date.now()
+    const retryStarted = await Promise.race([
+      w1RetryStarted.promise.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 3000)),
+    ])
+    assert.equal(retryStarted, true, 'w1\'s retry timer must start its own scoped flush')
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, w2ArmedAt + delay + 100 - Date.now())))
+    gate.resolve()
+    const bothCleaned = await Promise.race([
+      done.promise.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 3000)),
+    ])
+    assert.equal(bothCleaned, true, 'both Bots must be cleaned after their retry timers overlap')
+    assert.equal(runs.w2, 3, 'w2 keeps its retry budget instead of losing the retry to w1\'s flush')
+    assert.equal(runs.w1, 4, 'w1 gets both bounded retries after the overlapping timer')
+    assert.deepEqual([...cleaned].sort(), ['w1', 'w2'])
+  } finally {
+    gate.resolve()
+    offHook()
+    setAfterDeleteRetryDelaysForTest(undefined)
+  }
+})
+
+test('deleteBot waits for its after-delete hook when it joins a flush scoped to another Bot', async (t) => {
+  const team = {
+    ...TEAM,
+    rooms: {},
+    bots: {
+      ...TEAM.bots,
+      w2: { id: 'w2', sessionId: 'w2', name: 'Editor', role: 'Editor', instructions: '', createdAt: 3 },
+    },
+  }
+  const { rt } = setupHost(t, { team })
+  setAfterDeleteRetryDelaysForTest([40, 40])
+  const runs = { w1: 0, w2: 0 }
+  const w1RetryStarted = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  const w2Saved = Promise.withResolvers()
+  const origSave = rt.save
+  let w2DeleteSaves = 0
+  rt.save = async options => {
+    const result = await origSave(options)
+    if (options?.required === true && rt.botOf('w2') === undefined && w2DeleteSaves === 0) {
+      w2DeleteSaves += 1
+      w2Saved.resolve()
+    }
+    return result
+  }
+  const offHook = rt.onBotDelete(async (id) => {
+    runs[id] += 1
+    if (id === 'w1') {
+      if (runs.w1 === 2) {
+        w1RetryStarted.resolve()
+        await gate.promise
+      }
+      if (runs.w1 < 3) throw new Error('w1 cleanup failed')
+      return
+    }
+    if (id === 'w2' && runs.w2 === 1) return
+    throw new Error(`${id} cleanup failed`)
+  }, { after: true })
+  try {
+    await rt.deleteBot('w1')
+    await w1RetryStarted.promise
+    const deleting2 = rt.deleteBot('w2')
+    await w2Saved.promise
+    // Give deleteBot('w2') time to reach its awaited flush while w1's retry is blocked.
+    await new Promise(resolve => setTimeout(resolve, 30))
+    gate.resolve()
+    await deleting2
+    assert.equal(runs.w2, 1, 'deleteBot must not return before the joined flush ran w2\'s hook')
+  } finally {
+    gate.resolve()
+    offHook()
+    rt.save = origSave
+    setAfterDeleteRetryDelaysForTest(undefined)
+  }
+})
+
 test('the deleted Bot\'s schedule cleanup runs inside the write chain behind a queued createTask', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
   const team = { ...TEAM, rooms: {} }
