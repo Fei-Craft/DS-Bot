@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { HarnessError, LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createRuntime } from '../index.js'
 import { LAZY_MCP_TOOLS } from '../src/host/constants.js'
 import { install as installMcpCalls } from '../src/host/mcp-calls.js'
@@ -465,7 +465,7 @@ test('real DSH agentLoop end-to-end: folded MCP schemas, mcp_search, mcp_call th
   // Disable `secret` connector for Bot `a`.
   rt.connectorOffFor = botId => (botId === 'a' ? ['mcp__secret__'] : [])
 
-  const agent = await root.agentLoop.create(SessionId('a'), { provider: 'lazy-test', model: 'test' })
+  const agent = await createTestAgent(root, SessionId('a'), { provider: 'lazy-test', model: 'test' })
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check issue 4453' }] }))
   await agent.whenIdle()
 
@@ -621,22 +621,24 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   assert.equal(ran030, true)
   assert.deepEqual(res030.content, [{ type: 'text', text: 'pong-030' }])
 
-  // 4. Strict step admission: DSH 0.2.2 `exec.toolSet` excluding a live MCP tool must be refused
-  //    in both mcp_call and mcp_search.
-  const emptyToolSet = { dispose() {}, view: () => new Map() }
+  // 4. Strict step admission: excluding a live MCP tool via active step (`exec.toolSet` on
+  //    DSH 0.2.2, `exec.toolStep` on DSH 0.3) must be refused in both mcp_search and mcp_call.
+  const emptyStep = typeof root030.tools.executable === 'function'
+    ? { toolSet: { dispose() {}, view: () => new Map() } }
+    : { toolStep: { agent: { id: 'a' }, declarations: [], declares: () => false } }
   const mcpSearch022 = rt030.teamTools.find(def => def.name === 'mcp_search')
   const searchExcluded022 = await mcpSearch022.execute(
     { server: 'github' },
-    { callId: 'c-022-search-denied', agent: { id: 'a', session: { id: 'a' } }, toolSet: emptyToolSet, signal: new AbortController().signal },
+    { callId: 'c-022-search-denied', agent: { id: 'a', session: { id: 'a' } }, ...emptyStep, signal: new AbortController().signal },
   )
-  assert.match(searchExcluded022, /No MCP tools are currently available/, 'mcp_search honors DSH 0.2.2 exec.toolSet')
+  assert.match(searchExcluded022, /No MCP tools are currently available/, 'mcp_search honors active step admission')
   await assert.rejects(
     () => origExec(
       { name: 'mcp__github__ping', arguments: {} },
-      { callId: 'c-022-denied', agent: { id: 'a', session: { id: 'a' } }, toolSet: emptyToolSet, signal: new AbortController().signal },
+      { callId: 'c-022-denied', agent: { id: 'a', session: { id: 'a' } }, ...emptyStep, signal: new AbortController().signal },
     ),
     /is not available for this Bot/,
-    'mcp_call must not bypass an excluding DSH 0.2.2 toolSet',
+    'mcp_call must not bypass an excluding active step',
   )
   await root030.fiber.dispose()
 
@@ -938,7 +940,7 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   }
   rootAsync.llm.registerAdapter(['async-prepend-test'], new AsyncPrependAdapter())
   await mountAgentLoopTestHarness(rootAsync)
-  const asyncAgent = await rootAsync.agentLoop.create(SessionId('a'), { provider: 'async-prepend-test', model: 'mock' })
+  const asyncAgent = await createTestAgent(rootAsync, SessionId('a'), { provider: 'async-prepend-test', model: 'mock' })
   assert.ok(asyncAgent, 'async prepend test agent must be created')
   const assembledAsync = await rootAsync.systemPrompt.assemble({ agent: asyncAgent, scope: asyncAgent })
   assert.equal(assembledAsync.tools.some(tool => tool.name === 'mcp__github__ping'), false, 'MCP tool folded out')

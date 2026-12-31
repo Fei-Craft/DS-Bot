@@ -558,34 +558,62 @@ for (const receipt of ['delivered', 'legacy', 'reservation', 'incomplete', 'othe
   })
 }
 
-test('a positive receipt after unpair preserves only the original private question route (#4337)', async t => {
-  const s = await start()
-  t.after(s.stop)
-  const conn = await s.addAndPair()
-  await s.dm('u1', 'ask me')
-  s.imTurn()
-  const started = Promise.withResolvers()
-  const gate = Promise.withResolvers()
-  s.fake.beforeSend = () => { started.resolve(); return gate.promise }
-  const asking = s.ask('a', 'Deliver once?')
-  await started.promise
-  const { id, imOrigin } = s.rt.state.questions.a
-  try {
-    await s.rt.imEndpoint('im-unpair', { id: conn.id, senderId: 'u1' })
-  } finally {
-    gate.resolve()
-  }
-  await asking
-  await s.flush()
-  assert.equal(s.fake.sent.length, 1)
-  assert.deepEqual(s.rt.state.questions.a.imOrigin, imOrigin)
-  assert.deepEqual(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, imOrigin)
-  await s.dm('u1', 'pair again')
-  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
-  await s.flush()
-  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `q:${id}:1` })
-  assert.equal((await s.questions()).a, undefined)
-})
+for (const mode of ['live', 'disabled', 'receipt write failure']) {
+  test(`a positive receipt after unpair preserves only the original private question route: ${mode} (#4337)`, async t => {
+    const s = await start()
+    t.after(s.stop)
+    const conn = await s.addAndPair()
+    await s.dm('u1', 'ask me')
+    s.imTurn()
+    const started = Promise.withResolvers()
+    const gate = Promise.withResolvers()
+    s.fake.beforeSend = () => { started.resolve(); return gate.promise }
+    const asking = s.ask('a', 'Deliver once?')
+    await started.promise
+    const { id, imOrigin } = s.rt.state.questions.a
+    const savedOrigin = () => JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin
+    const warnings = []
+    s.rt.warn = (...args) => warnings.push(args.join(' '))
+    let failed = false
+    try {
+      await s.rt.imEndpoint('im-unpair', { id: conn.id, senderId: 'u1' })
+      if (mode === 'disabled') await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+      // Drain the route revocation before allowing an acknowledgement.
+      await s.rt.save()
+      assert.equal(savedOrigin(), null)
+      if (mode === 'receipt write failure') {
+        s.rt.imRuntimeWriteBarrier = (connId, temp) => {
+          if (failed || connId !== conn.id) return
+          const record = JSON.parse(readFileSync(temp, 'utf8')).cards[`q:${id}`]?.[0]
+          if (!record?.delivered) return
+          failed = true
+          throw new Error('test delivery write failed')
+        }
+      }
+    } finally {
+      gate.resolve()
+    }
+    await asking
+    await s.flush()
+    assert.equal(s.fake.sent.length, 1)
+    if (mode === 'receipt write failure') {
+      assert.equal(failed, true)
+      assert.ok(warnings.some(line => line.includes('test delivery write failed')))
+    } else {
+      const runtime = JSON.parse(readFileSync(join(s.home, 'im', `${conn.id}.json`), 'utf8'))
+      assert.equal(runtime.cards[`q:${id}`][0].delivered, true)
+    }
+    assert.deepEqual(s.rt.state.questions.a.imOrigin, imOrigin)
+    assert.deepEqual(savedOrigin(), imOrigin)
+    if (mode === 'disabled') await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+    await s.dm('u1', 'pair again')
+    await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+    await s.flush()
+    assert.equal(s.fake.sent.filter(item => item.text.includes('Deliver once?')).length, 1)
+    await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `q:${id}:1` })
+    assert.equal((await s.questions()).a, undefined)
+  })
+}
 
 test('a failed question-route save is reported and retried on the next card diff (#4337)', async t => {
   const s = await start()

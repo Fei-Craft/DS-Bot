@@ -8,6 +8,7 @@ import { carryPrefixReusableCompaction, isSessionPrefixWarm } from './cache-pref
 import { OCR_CACHE_MAX, OCR_PROMPT, OCR_RETRY_MS, OCR_TIMEOUT_MS } from './constants.js'
 import { replaceFile } from './files.js'
 import { assembleLlmStream } from './models.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import { splitRef } from './text.js'
 
 const DEFAULT_MAX_LIVE_IMAGES = 4
@@ -571,6 +572,7 @@ export function install(rt) {
   }
 
   ctx.on('llm/stream', (options, next) => {
+    if (isProviderGateRewritten(options)) return next()
     const incoming = options.messages ?? []
     // The synchronous fast path must not read isBotSession: session ownership is
     // populated inside rt.load(), so on a cold start it answers false for a real
@@ -742,7 +744,7 @@ export function install(rt) {
             checkedSessions.add(session)
             return
           }
-          const warm = isSessionPrefixWarm(session)
+          const warm = (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
           const highPressure = await pressureTriggered(session, { warm })
           if (!isLiveSession()) return
           if (blockedInsideLock()) {
@@ -777,7 +779,7 @@ export function install(rt) {
             checkedSessions.add(session)
             return
           }
-          const warm = isSessionPrefixWarm(session)
+          const warm = (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
           const highPressure = await pressureTriggered(session, { warm })
           if (!isLiveSession()) return
           if (blockedBeforeLock()) {

@@ -1486,10 +1486,7 @@ test('Chat DM renders real recorded session, show_view via WidgetCell, legacy re
       btn.props.onClick()
       await tick()
     }
-    const pendingCount = () => {
-      const pendingRows = all(inst.render(), n => n.type === 'div' && n.props?.className === 'dsb-pending')
-      return pendingRows[0] ? all(pendingRows[0], n => n.type === 'div' && n.props?.className === 'bt-umsg').length : 0
-    }
+    const pendingCount = () => all(inst.render(), n => n.props?.['data-pending-claimed'] === '').length
     await sendText('继续')
     await sendText('继续')
     assert.equal(pendingCount(), 2)
@@ -2232,6 +2229,115 @@ test('buildSessionRows preserves closed/superseded ask_user and show_view cards 
     assert.equal(row.block.phase, 'result', `${row.block.callId} must settle as result`)
     assert.equal(row.block.isError, false, `${row.block.callId} must not be marked INTERRUPTED_ERROR on step/turn end`)
   }
+})
+
+test('calls that share a short call id keep a row each, in the order they ran', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  const call = (turn, step, args) => {
+    add('step/start', { turn, step })
+    add('assistant/message', { turn, step, message: { content: [{ type: 'tool-call', id: 'call_0', name: 'show_view', arguments: args }] } })
+    add('tool/call', { turn, step, callId: 'call_0', name: 'show_view', arguments: args })
+    add('tool/result', { turn, step, message: { toolCallId: 'call_0', content: [{ type: 'text', text: 'The view is on screen.' }] } })
+    add('step/end', { turn, step })
+  }
+  add('turn/start', { turn: 1 })
+  call(1, 1, { title: 'First' })
+  call(1, 2, { title: 'Second' })
+  add('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  add('turn/start', { turn: 2 })
+  call(2, 1, { title: 'Third' })
+  add('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+  const tools = buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  assert.deepEqual(plain(tools.map(row => [row.turn, row.block.step, JSON.parse(row.block.argsRaw).title, row.phase])), [
+    [1, 1, 'First', 'result'], [1, 2, 'Second', 'result'], [2, 1, 'Third', 'result'],
+  ])
+  assert.deepEqual(plain(tools.map(row => row.key)), ['call:call_0', 'call:call_0@1.2', 'call:call_0@2.1'])
+  // A waiting form or an approval is found by call id, so only the newest call answers to it.
+  assert.deepEqual(plain(tools.map(row => [row.callId, row.block.callId, row.block.modelCallId])), [
+    ['call_0@1.1', 'call_0@1.1', 'call_0'], ['call_0@1.2', 'call_0@1.2', 'call_0'], ['call_0', 'call_0', null],
+  ])
+  assert.deepEqual(plain(tools.map(row => row.block.callSeq)), events.filter(({ event }) => event.type === 'tool/call').map(({ event }) => event.seq))
+})
+
+test('scripts that share a call id keep their own calls', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  const script = (turn, names) => {
+    add('turn/start', { turn })
+    add('step/start', { turn, step: 1 })
+    add('tool/call', { turn, step: 1, callId: 'call_0', name: 'run_code', arguments: { code: `script ${turn}` } })
+    for (const [index, name] of names.entries()) {
+      const ids = { rootCallId: 'call_0', parentCallId: 'call_0', subCallId: `call_0:ptc:${index + 1}`, name, arguments: { turn } }
+      add('tool/ptc-dispatch-start', ids)
+      add('tool/ptc-dispatch', { ...ids, content: [{ type: 'text', text: `${name} ${turn}` }] })
+    }
+    add('tool/result', { turn, step: 1, message: { toolCallId: 'call_0', content: [{ type: 'text', text: 'done' }] } })
+    add('step/end', { turn, step: 1 })
+    add('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const rowsOf = () => {
+    const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+    return buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  }
+  script(1, ['request_connector', 'request_secret'])
+  const alone = plain(rowsOf()[0].block.subCalls)
+  script(2, ['request_connector'])
+  const [first, second, ...more] = rowsOf()
+  assert.equal(more.length, 0)
+  // What the first script asked stays with it, with the time a form is known by.
+  assert.deepEqual(plain(first.block.subCalls.map(call => [call.name, call.callId, call.modelCallId, call.callTime, call.content[0].text])), [
+    ['request_connector', 'call_0:ptc:1@1.1', 'call_0:ptc:1', alone[0].callTime, 'request_connector 1'],
+    // The second script did not use this id.
+    ['request_secret', 'call_0:ptc:2', null, alone[1].callTime, 'request_secret 1'],
+  ])
+  assert.deepEqual(plain(second.block.subCalls.map(call => [call.callId, call.modelCallId, call.content[0].text])), [['call_0:ptc:1', null, 'request_connector 2']])
+  assert.notEqual(second.block.subCalls[0].callTime, alone[0].callTime)
+})
+
+test('a call cut off with its turn keeps its row when a later turn uses its id', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  for (const turn of [1, 2]) {
+    add('turn/start', { turn })
+    add('step/start', { turn, step: 1 })
+    add('tool/call', { turn, step: 1, callId: 'call_0', name: 'show_view', arguments: { title: `View ${turn}` } })
+    if (turn === 1) add('turn/end', { turn, reason: { kind: 'interrupted' } })
+  }
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+  const tools = buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  assert.deepEqual(plain(tools.map(row => [row.turn, row.block.callId, JSON.parse(row.block.argsRaw).title])), [[1, 'call_0@1.1', 'View 1'], [2, 'call_0', 'View 2']])
+})
+
+test('results whose calls are before the window keep an id each when the id comes back', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 41, time: 1000 + events.length, data } })
+  add('tool/result', { turn: 1, message: { toolCallId: 'call_0', content: [{ type: 'text', text: 'The view is on screen.' }] } })
+  add('turn/start', { turn: 2 })
+  add('step/start', { turn: 2, step: 1 })
+  add('tool/call', { turn: 2, step: 1, callId: 'call_0', name: 'show_view', arguments: { title: 'View' } })
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: 44, hasMore: true, records: events })
+  const ids = plain(buildSessionRows(log, { sessionId: 'writer' }).filter(row => row.kind === 'tool').map(row => row.block.callId))
+  assert.equal(new Set(ids).size, ids.length)
+  assert.equal(ids.at(-1), 'call_0')
+  assert.ok(ids.every(id => !id.includes('undefined')), ids.join(' '))
+})
+
+test('a call in a hidden turn takes its id from the card drawn earlier', () => {
+  const events = []
+  const add = (type, data) => events.push({ type: 'event', event: { type, seq: events.length + 1, time: 1000 + events.length, data } })
+  for (const turn of [1, 2]) {
+    add('turn/start', { turn })
+    add('step/start', { turn, step: 1 })
+    add('tool/call', { turn, step: 1, callId: 'call_0', name: 'show_view', arguments: { title: `View ${turn}` } })
+    add('tool/result', { turn, step: 1, message: { toolCallId: 'call_0', content: [{ type: 'text', text: 'The view is on screen.' }] } })
+    add('step/end', { turn, step: 1 })
+    add('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const { log } = applyFrame(emptyLog(), { type: 'snapshot', header: { id: 'writer', cwd: '/repo' }, cursor: events.length, hasMore: false, records: events })
+  const tools = buildSessionRows(log, { roster: { exchangeTurns: { writer: [2] } }, sessionId: 'writer' }).filter(row => row.kind === 'tool')
+  assert.deepEqual(plain(tools.map(row => [row.key, row.block.callId, JSON.parse(row.block.argsRaw).title])), [['call:call_0', 'call_0@1.1', 'View 1']])
 })
 
 test('createTeam rescues unsubmitted question drafts on external question removal and avoids double roster.set on revision change', async () => {
@@ -3414,7 +3520,7 @@ test('resolvePendingInboxUsers handles cancellations, edits, restoreAbortedStep,
   assert.deepEqual(plain(resolvePendingInboxUsers(tailLog)), [], 'tail-sliced pre-baseline splice padding prevents ghost claimed rows')
 })
 
-test('Chat hands off direct steer from optimistic PendingUserRows to host-authoritative unread steering row with zero duplication', async () => {
+test('Chat hands off direct steer from the optimistic row to host-authoritative unread steering row with zero duplication', async () => {
   fetchCtrl.reset()
   const sentCalls = []
   const bot = { id: 'b1', name: 'agy1', sessionId: 'b1', parts: [] }
@@ -3467,7 +3573,7 @@ test('Chat hands off direct steer from optimistic PendingUserRows to host-author
     await tick()
     await tick()
 
-    // Send while busy with runningEnter: 'steer' -> optimistic PendingUserRows shows until host splice arrives.
+    // Send while busy with runningEnter: 'steer' -> the optimistic row shows until host splice arrives.
     const ta = all(inst.render(), n => n.type === 'textarea')[0]
     ta.props.onChange({ target: { value: '顺便看下 t3code' } })
     const btn = all(inst.render(), n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
@@ -3478,7 +3584,7 @@ test('Chat hands off direct steer from optimistic PendingUserRows to host-author
     const rpcId = sentCalls[0].opts.requestId
 
     let tree = inst.render()
-    const pendingBefore = all(tree, n => n.type === 'div' && n.props?.className === 'dsb-pending')
+    const pendingBefore = all(tree, n => n.props?.['data-pending-claimed'] === '')
     assert.equal(pendingBefore.length, 1, 'optimistic pending bubble appears before host splice')
 
     // Host appends agent/inbox/spliced (target: next-step) -> optimistic pending clears AND unread steering row appears (no duplicate!).
@@ -3503,7 +3609,7 @@ test('Chat hands off direct steer from optimistic PendingUserRows to host-author
     await tick()
     await tick()
     tree = inst.render()
-    assert.equal(all(tree, n => n.type === 'div' && n.props?.className === 'dsb-pending').length, 0, 'optimistic pending clears on next-step splice')
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0, 'optimistic pending clears on next-step splice')
     const steerRows = all(tree, n => n.type === 'div' && n.props?.className === 'bt-umsg' && n.props?.['data-pending-steering'] === '')
     assert.equal(steerRows.length, 1, 'host-authoritative unread steering bubble renders immediately')
     assert.equal(all(tree, n => n.type === 'div' && n.props?.className === 'bt-umsg').length, 2, 'zero duplicate user bubbles (1 committed + 1 pending steering)')
@@ -3533,6 +3639,149 @@ test('Chat hands off direct steer from optimistic PendingUserRows to host-author
     tree = inst.render()
     assert.equal(all(tree, n => n.props?.['data-pending-steering'] === '').length, 0)
     assert.equal(all(tree, n => n.type === 'div' && n.props?.className === 'bt-umsg').length, 2, 'committed message replaces pending steering with zero duplicates')
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('a sent message keeps its place while a part switch hands it on, and only a parked one moves to the queue', async () => {
+  fetchCtrl.reset()
+  const sent = []
+  const bot = { id: 'b1', name: 'Bot', sessionId: 'b1', parts: [] }
+  const roster = {
+    bots: [bot], byId: { b1: bot }, rooms: [], roomsById: {}, prefs: { enterToSend: true },
+    questions: {}, views: {}, exchangeTurns: {}, readOnly: null,
+  }
+  let queues = {}
+  let hostId = null
+  const status = new Map()
+  const team = {
+    actions: {
+      noteSent() { return () => {} },
+      send: async (id, text, opts) => {
+        sent.push({ id, text, opts })
+        if (hostId === null) return
+        const requestId = hostId
+        hostId = null
+        throw Object.assign(new Error('Not stored yet'), { code: 'bot/unavailable', details: { requestId } })
+      },
+      updateSessionQueue: async () => ({ accepted: true }),
+      stopChat() {}, clearQuote() {}, speech: () => undefined, openVoice() {}, canReferenceChat: () => false,
+    },
+    hooks: {
+      useRoster: s => s(roster), useUi: s => s({ visits: {} }), useTurnClock: s => s({}),
+      useSessionStatus: s => s(status), useSessionQueues: s => s(queues), useWork: s => s({ bots: {}, approvals: [] }),
+    },
+    chat: { on: () => () => {} },
+  }
+  const inst = mount(Chat, { sessionId: 'b1', team })
+  const settle = async () => { inst.render(); await tick(); await tick(); return inst.render() }
+  const bubbles = tree => all(tree, n => n.type === 'div' && n.props?.className === 'bt-umsg')
+  const docked = tree => all(tree, n => n.type === 'li' && typeof n.props?.['data-queue-id'] === 'string').map(n => n.props['data-queue-id'])
+  const event = (seq, type, data) => fetchCtrl.latest().push('frame', { type: 'event', event: { type, seq, time: 1000 + seq, data } })
+  const send = async (text) => {
+    all(inst.render(), n => n.type === 'textarea')[0].props.onChange({ target: { value: text } })
+    all(inst.render(), n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    await settle()
+    const rpcId = sent.at(-1).opts.requestId
+    return { id: `m:${text}`, role: 'user', source: { kind: 'user', rpcId }, content: [{ type: 'text', text }] }
+  }
+  const snapshot = (id, records = [], cursor = 0) => fetchCtrl.latest().push('frame', {
+    type: 'snapshot', header: { id, cwd: '/repo' }, cursor, hasMore: false,
+    projections: { asOfSeq: cursor, values: { inbox: { 'next-turn': [], 'next-step': [] } } }, records,
+  })
+  try {
+    inst.render()
+    await tick()
+    snapshot('b1')
+    await settle()
+
+    const message = await send('hello')
+    assert.equal(bubbles(await settle()).length, 1)
+
+    // Claimed by a turn, then put back because the chat moves to a fresh part.
+    event(1, 'turn/start', { turn: 1 })
+    event(2, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message] })
+    event(3, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
+    assert.equal(bubbles(await settle()).length, 1, 'claimed: one bubble')
+    queues = { b1: [{ id: message.id, content: message.content, source: message.source, moving: true }] }
+    event(4, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message] })
+    event(5, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    let tree = await settle()
+    assert.equal(bubbles(tree).length, 1, 'handed back: still in the conversation')
+    assert.equal(all(tree, n => n.props?.['data-sending'] !== undefined).length, 0, 'and not marked as sending again')
+    assert.deepEqual(docked(tree), [], 'its queue row stays hidden')
+    await new Promise(resolve => setTimeout(resolve, 1600))
+    assert.equal(bubbles(await settle()).length, 1, 'however long the switch takes')
+
+    // The new part opens and commits it.
+    queues = {}
+    const next = { ...bot, sessionId: 'b1-p2', parts: ['b1'] }
+    roster.bots = [next]
+    roster.byId = { b1: next, 'b1-p2': next }
+    inst.render({ sessionId: 'b1-p2', team })
+    await tick()
+    snapshot('b1-p2', [{ type: 'event', event: { type: 'user/message', seq: 1, time: 3000, data: message } }], 1)
+    tree = await settle()
+    assert.equal(bubbles(tree).length, 1, 'committed: the same single bubble')
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0)
+
+    // One nothing is about to read belongs to the Queue Dock.
+    const parked = await send('later')
+    queues = { 'b1-p2': [{ id: parked.id, content: parked.content, source: parked.source }] }
+    assert.equal(bubbles(await settle()).length, 2)
+    await new Promise(resolve => setTimeout(resolve, 1600))
+    tree = await settle()
+    assert.equal(bubbles(tree).length, 1, 'parked: leaves the conversation')
+    assert.deepEqual(docked(tree), [parked.id], 'and shows in the queue')
+
+    // Read, put back, and read again: the second time it holds its place through a switch too.
+    const splice = (seq, removedCount, inserted) => event(seq, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount, inserted })
+    event(2, 'turn/start', { turn: 1 })
+    splice(3, 0, [parked])
+    splice(4, 1, [])
+    assert.equal(bubbles(await settle()).length, 2)
+    splice(5, 0, [parked])
+    event(6, 'turn/end', { turn: 1, reason: { kind: 'aborted' } })
+    await settle()
+    await new Promise(resolve => setTimeout(resolve, 1600))
+    assert.deepEqual(docked(await settle()), [parked.id], 'put back: in the queue again')
+    event(7, 'turn/start', { turn: 2 })
+    splice(8, 1, [])
+    await settle()
+    queues = { 'b1-p2': [{ ...queues['b1-p2'][0], moving: true }] }
+    splice(9, 0, [parked])
+    event(10, 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+    tree = await settle()
+    assert.deepEqual(docked(tree), [], 'handed on: not in the queue')
+    assert.equal(bubbles(tree).length, 2, 'but in the conversation')
+
+    // A retry under the host's own id is still one message.
+    hostId = 'host-id'
+    const retried = await send('again')
+    assert.equal(retried.source.rpcId, 'host-id')
+    event(11, 'agent/inbox/spliced', { target: 'next-turn', start: 1, removedCount: 0, inserted: [retried] })
+    tree = await settle()
+    assert.equal(bubbles(tree).filter(n => textOf(n).includes('again')).length, 1, 'one bubble under either id')
+
+    // Told to a running turn, then taken back before it was read.
+    status.set('b1-p2', { running: true })
+    inst.render()
+    const input = () => all(inst.render(), n => n.type === 'textarea')[0].props
+    input().onChange({ target: { value: 'wait' } })
+    input().onKeyDown({ key: 'Enter', metaKey: true, preventDefault() {}, nativeEvent: {}, target: { value: 'wait' }, currentTarget: { value: 'wait' } })
+    await settle()
+    const steered = sent.at(-1)
+    assert.equal(steered.opts.mode, 'steer')
+    const steer = { id: 'm:wait', role: 'user', source: { kind: 'user', rpcId: steered.opts.requestId }, content: [{ type: 'text', text: 'wait' }] }
+    const step = (seq, removedCount, inserted) => event(seq, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount, inserted, ...(removedCount ? { outcome: 'canceled' } : {}) })
+    const waits = tree => bubbles(tree).filter(n => textOf(n).includes('wait')).length
+    step(12, 0, [steer])
+    assert.equal(waits(await settle()), 1)
+    step(13, 1, [])
+    await settle()
+    await new Promise(resolve => setTimeout(resolve, 1600))
+    assert.equal(waits(await settle()), 0, 'gone, though the turn is still running')
   } finally {
     inst.unmount()
   }
@@ -3668,7 +3917,7 @@ test('resolvePendingInboxUsers & useSessionFollow handle forward seq gaps (bot/s
   cutLog = applyFrame(cutLog, { type: 'event', event: { type: 'agent/inbox/spliced', seq: 1, time: 100, data: { target: 'next-step', start: 0, inserted: [m1] } } }).log
   assert.deepEqual(plain(resolvePendingInboxUsers(cutLog).map(e => [e.message.id, e.status])), [['m1', 'steering']])
   const steerKey = buildSessionRowParts(cutLog, { sessionId: 's-cut' }).pendingInbox[0].domKey
-  assert.equal(steerKey, 'u:id:m1')
+  assert.equal(steerKey, 'u:rpc:r1')
   cutLog = applyFrame(cutLog, { type: 'event', event: { type: 'agent/inbox/spliced', seq: 2, time: 101, data: { target: 'next-step', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } } }).log
   // steer.js:159-162 appends m1 to next-turn (index 1 behind m2), then removes and prepends m1 to index 0.
   cutLog = applyFrame(cutLog, { type: 'event', event: { type: 'agent/inbox/spliced', seq: 3, time: 102, data: { target: 'next-turn', start: 1, inserted: [m1] } } }).log
@@ -4394,6 +4643,13 @@ test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed
   assert.deepEqual([...(mixedRow?.texts ?? [])], ['pass'], 'human steer overrides bot silent vocabulary while stripping [PASS]')
   assert.deepEqual(JSON.parse(JSON.stringify(mixedRow?.mentionRefsByText ?? null)), [[{ botId: 'b', name: 'Bob' }]], 'mentionRefsByText stays aligned after stripping [PASS]')
 
+  const senderRows = source => buildSessionRows(applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 4 }),
+    ev('user/message', 2, 1001, { turn: 4, source: { kind: 'bot', role: 'reply', ...source }, content: [{ type: 'text', text: 'done' }] }),
+  ], 2)).log, { roster, sessionId: 's1' }).filter(r => r.kind === 'event').length
+  assert.equal(senderRows({ senderName: 'Check agy', workRef: 'ws_1' }), 0, 'a Worker is not another Bot, so its result draws no sender row')
+  assert.equal(senderRows({ senderSessionId: 'b', workRef: 'W13' }), 1)
+
   // #3690 review (klarkxy): on a mixed turn the HUMAN input locks the turn out of the
   // Bot-only silent-vocabulary set. Any later silent Bot event in the SAME turn — a note,
   // a stopped/cancelled notice, or a queued relay — must NEVER re-mark the turn
@@ -4765,4 +5021,29 @@ test('UserImageThumb retries failed preview loads with backoff, then by click, a
     sandbox.clearTimeout = realClearTimeout
     sandbox.__testCall = prevCall
   }
+})
+
+test('a turn the Bot started itself opens with one line, and leaves none when it had nothing to tell', () => {
+  const event = (type, seq, data) => ({ type, seq, time: 1000 + seq, data })
+  const turnOf = (turn, seq, source, text) => [
+    event('turn/start', seq, { turn }),
+    event('user/message', seq + 1, { turn, source: { kind: 'bot', ...source }, content: [{ type: 'text', text: '[Your own time · what you take care of]\nWork' }] }),
+    event('assistant/message', seq + 2, { turn, step: 1, message: { content: [{ type: 'text', text }] } }),
+    event('turn/end', seq + 3, { turn, reason: { kind: 'completed' } }),
+  ]
+  const log = {
+    events: [
+      ...turnOf(1, 1, { role: 'own-time' }, 'The links are checked.'),
+      ...turnOf(2, 5, { role: 'come-back', note: 'See if the build passed' }, 'It passed.'),
+      ...turnOf(3, 9, { role: 'own-time' }, '[PASS]'),
+      ...turnOf(4, 13, { role: 'own-time', retried: true }, '[PASS]'),
+    ],
+    writing: null,
+  }
+  const roster = { bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {}, exchangeTurns: { s1: [3, 4] } }
+  const rows = buildSessionRows(log, { roster, sessionId: 's1' }).filter(row => row.kind === 'event')
+  assert.deepEqual([...rows].map(row => [row.turn, row.eventKind, row.text]), [[1, 'own-time', undefined], [2, 'come-back', 'See if the build passed']])
+  // The line is there while the Bot still works, before the turn turns out silent.
+  const open = buildSessionRows({ ...log, events: log.events.slice(0, 10) }, { roster: { ...roster, exchangeTurns: {} }, sessionId: 's1' })
+  assert.equal([...open].filter(row => row.kind === 'event').length, 3)
 })

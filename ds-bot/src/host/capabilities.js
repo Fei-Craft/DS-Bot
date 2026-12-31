@@ -9,6 +9,7 @@ import { createMcpClientLoader } from './mcp-client-loader.js'
 import { own } from './store.js'
 import { estimateTokens } from './text.js'
 import { activeTasksOf, isMissingSessionError } from './threads.js'
+import { toolSchemasOf } from './tools.js'
 
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const SECRET_REFERENCE = /\$\{DSH_SECRET_([A-Z][A-Z0-9_]*)\}|\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
@@ -1030,6 +1031,7 @@ export function install(rt) {
 
   const statusSet = (botId, itemName, sessionId, status) => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     let byItem = sessionStatuses.get(botId)
     if (!byItem) sessionStatuses.set(botId, byItem = new Map())
     let bySession = byItem.get(itemName)
@@ -1038,6 +1040,7 @@ export function install(rt) {
   }
   const clearStatus = (botId, itemName, sessionId) => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     const byItem = sessionStatuses.get(botId)
     const bySession = byItem?.get(itemName)
     bySession?.delete(sessionId)
@@ -1046,6 +1049,7 @@ export function install(rt) {
   }
   const clearSession = sessionId => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     for (const [botId, byItem] of sessionStatuses) {
       for (const [name, bySession] of byItem) {
         bySession.delete(sessionId)
@@ -2195,9 +2199,10 @@ export function install(rt) {
       agent.ctx.effect(() => () => releaseTrackedSession(sessionId, agent), `ds-bot: capabilities ${sessionId}`)
     }
   }
-  const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent))
+  const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent), { includeActiveOwnerOnArchive: true })
   const offArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     if (typeof sessionId !== 'string') return
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     const tracked = agents.get(sessionId)?.deref()
     agents.delete(sessionId)
     clearSession(sessionId)
@@ -2883,7 +2888,7 @@ export function install(rt) {
     }).join('\n') || `${name}: ready (empty pack)`
     if (typeof rt.codeModeDeltaFor === 'function') {
       const prefixes = [...leaves].map(child => `mcp__${child}__`)
-      const allSchemas = agent.ctx?.tools?.schemas?.(agent) ?? []
+      const allSchemas = toolSchemasOf(agent.ctx, agent) ?? []
       const mountedSchemas = allSchemas.filter(schema => prefixes.some(prefix => schema.name.startsWith(prefix)))
       const delta = rt.codeModeDeltaFor(sessionId, mountedSchemas)
       if (delta) return `${summary}\n\n${delta}`

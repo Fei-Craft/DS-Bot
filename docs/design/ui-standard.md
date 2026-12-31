@@ -15,6 +15,7 @@
 
 - **悬停意图与热切换**：按视觉体量复用 `HOVER_TIMING` + `createHoverGroup` + `useHoverIntent` / `HoverTip`（轻提示 `380ms`、资料卡 `450ms`、大预览 `720ms`；组内 `0ms` 热切并清退旧提示，离开冷却重置）；可移入浮层在触发器与浮层缝隙加透明桥接区；触屏（`noHover()`）禁用悬停浮层。
 - **浮层避让与滚动渐隐**：菜单走 `PopoverMenu` / `SelectMenu` 自动翻边与限高滚动；可滚动内层接 `useScrollFade`（`data-fade` / `data-fade-x`），遮罩只加在内层滚动容器，绝不加在带边框/圆角/阴影的外壳上。
+- **字号取整数像素**：界面文字用 `11 / 12 / 13 / 14 / 15px` 阶梯（标题另用 `16 / 22px` 一类大号），不写 `12.5px` 这样的半像素档（`ui-standard-guards` 拦截；10px 以下的计数角标除外）。分组标题与其下内容的间距小于与上一组的间距。
 - **智能省略**：路径、带版本号文件名、长密钥等靠末尾区分的字符串使用 `MiddleEllipsis`（保留复制/搜索/读屏完整原文）；单行省略的 Flex 子项声明 `min-width: 0`；精确数字用 `tabular-nums` 不截断末位。
 - **零布局偏移（Layout Shift）**：① 先占位再出现（图片/头像预设尺寸）；② 同位同尺寸；③ 异步状态按钮（如 `Check for updates` → `Checking…`）用 `useStableBusyWidth` 锁进入 `busy` 时的最小宽度，空闲态释放；④ 必要结构变化走弹簧过渡。
 - **克制图标微动**：默认静止；严禁在菜单、导航栏或紧排工具栏（`.bt-tools`）里做孤立微动，仅对无邻居干扰的独立主动作按钮按纯 CSS 零过冲微动启用并门控 `hover: hover`、`prefers-reduced-motion`、`data-bt-effects` 与 `:not([data-spinning])`。
@@ -30,6 +31,8 @@
 
 - **只写用户需要的信息**：不把内部实现、计划或过程词（「马上」「下个版本」）写进界面；设置项默认不加说明文字，确有必要时仅写一句中性描述，不比较选项。
 - **更新日志**：`release-notes.json` 面向普通用户、说人话、一屏读完（由 `build-release-notes.mjs` 校验字数、句式与禁词）。
+  - 每次发版在 `ds-bot/src/shared/release-notes.json` 对应版本的 `notes.zh` 和 `notes.en` 中写齐 `items`。只把重点功能按展示顺序写进可选的 `cards` 数组，双语保持相同的 ID、顺序、平台和操作。没有重点时省略 `cards`，直接展示文字。卡片嵌在原更新弹窗顶部，下面始终展示完整文字，保留原有底部操作。
+  - 参考 `0.5.0` 的多张卡片。每张卡提供唯一 `id`、`title`、`preview`，按需配置 `summary`、`platforms` 和 `action`。桌面端和插件端支持 `settings-layout`、`extensions-hub`、`alpha-channel` 实景预览，其他预览 ID 显示品牌标志。新交互需先注册到客户端，配置中只写受支持的操作和目标。修改后在 `ds-bot/` 运行 `npm run build` 校验并生成产物。
 - **源文案**：英文 sentence case，按钮动词开头不加句号，一律走 `t()` 并补齐全部 7 种非英文语言（`i18n.test.js`）。
 - **统一术语**：`Bot` → `Bot` · `Main Bot` → `主 Bot` · `Group chat` → `群聊` · `Group admin` → `群管理员` · `DSH Agent` → `DSH Agent` · `Memory` → `记忆` · `Connectors` → `连接器` · `Extensions`（插件和连接器）→ `扩展` · `Scheduled tasks` → `定时任务` · `Usage` → `用量`。
 
