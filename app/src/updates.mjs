@@ -2,7 +2,35 @@
 // read-only/translocated macOS installs and Linux debs ask before opening the release page.
 // main.mjs asks the questions, in the dialog.update.* copy of start/text.mjs.
 
+import { release as osRelease } from 'node:os'
+import {
+  classifyUpdateError,
+  cleanReleaseVersion,
+  compareVersionDesc,
+  defaultUpdateChannel,
+  formatUpdateError,
+  isEligibleUpdate,
+  isHttpsUrl,
+  isNewer,
+  isSameVersion,
+  makeHttpStatusError,
+  normalizeUpdateChannel,
+  parseVersion,
+  resolveGitHubAssetFromWebFallback,
+} from './update-feed-helpers.mjs'
 import { installChannelAwareProvider } from './updater-channel-provider.mjs'
+
+export {
+  classifyUpdateError,
+  cleanReleaseVersion,
+  compareVersionDesc,
+  defaultUpdateChannel,
+  isEligibleUpdate,
+  isNewer,
+  isSameVersion,
+  normalizeUpdateChannel,
+  parseVersion,
+}
 
 const CHECK_EVERY_MS = 4 * 60 * 60_000
 const DEFAULT_IN_FLIGHT_WAIT_MS = 15_000
@@ -215,77 +243,135 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280, local
   return out.join('\n')
 }
 
-export function parseVersion(version) {
-  if (typeof version !== 'string') return null
-  const value = version.replace(/^v/u, '')
-  const separator = value.indexOf('-')
-  const core = separator < 0 ? value : value.slice(0, separator)
-  const pre = separator < 0 ? null : value.slice(separator + 1).split('.')
-  const parts = core.split('.')
-  if (parts.length > 3 || parts.some(part => !/^\d+$/u.test(part)) || pre?.some(part => !/^[0-9A-Za-z-]+$/u.test(part))) return null
-  return {
-    core: [0, 1, 2].map(index => (index < parts.length ? BigInt(parts[index]) : 0n)),
-    pre,
-  }
-}
+/**
+ * Lowest historical release eligible for automatic in-app rollback:
+ * - v0.4.0 introduced `update-prefs.json` (`autoUpdate: false` honored on startup so old
+ *   binaries do not immediately re-upgrade back over the rollback).
+ * - v0.4.5 introduced coordination database `SCHEMA_VERSION = 4`; earlier builds refuse
+ *   to open a schema-4 team database on restart.
+ */
+export const MIN_COMPATIBLE_ROLLBACK_VERSION = '0.4.5'
 
-export function normalizeUpdateChannel(value) {
-  if (typeof value !== 'string') return null
-  const normalized = value.trim().toLowerCase()
-  return normalized === 'stable' || normalized === 'alpha' ? normalized : null
-}
-
-export function defaultUpdateChannel(current) {
-  const parsed = parseVersion(current)
-  return parsed !== null && parsed.pre !== null ? 'alpha' : 'stable'
+/**
+ * Whether `candidate` is a valid explicit rollback target from `current`:
+ * strictly older in SemVer order and at or above the compatibility floor so
+ * background checks stay monotonic and rollbacks never target releases that
+ * cannot honor `update-prefs.json` or open the current coordination schema.
+ */
+export function isRollbackEligible(candidate, current, { minVersion = MIN_COMPATIBLE_ROLLBACK_VERSION } = {}) {
+  if (parseVersion(candidate) === null || parseVersion(current) === null) return false
+  if (minVersion !== null && parseVersion(minVersion) !== null && isNewer(minVersion, candidate)) return false
+  return isNewer(current, candidate)
 }
 
 /**
- * Decide whether `candidate` is a safe, monotonic update from `current` on `channel`.
- * Follows standard SemVer ordering (`0.4.10-alpha.5 < 0.4.10`):
- * - Stable channel never installs prereleases. Switching back from an Alpha build
- *   (e.g. `0.4.10-alpha.5`) may land on the same-core stable release (`0.4.10`) or any
- *   higher stable release, but never on a lower one.
- * - Alpha channel installs any strictly newer SemVer version, including newer
- *   prereleases and the same-core stable promotion.
+ * Checks `updateInfo.minimumSystemVersion` against the host OS release by comparing
+ * numeric major.minor.patch tuples so Linux distro ABI tags (`6.8.0-45-generic`,
+ * `6.6.105-microsoft-standard-WSL2`) and dirty-tree suffixes (`6.6.105+`) are neither
+ * treated as SemVer prereleases nor rejected by strict SemVer parsing.
  */
-export function isEligibleUpdate(candidate, current, channel) {
-  const cand = parseVersion(candidate)
-  const cur = parseVersion(current)
-  if (cand === null || cur === null) return false
-  const resolved = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
-  if (resolved === 'stable' && cand.pre !== null) return false
-  return isNewer(candidate, current)
+export function isMinimumSystemVersionSatisfied(updateInfo, currentOs = osRelease()) {
+  const minSys = typeof updateInfo?.minimumSystemVersion === 'string'
+    ? updateInfo.minimumSystemVersion.trim()
+    : ''
+  if (minSys === '') return true
+  const minParsed = parseVersion(minSys)
+  if (minParsed === null) return true
+  const rawOs = typeof currentOs === 'string' ? currentOs.trim() : ''
+  const osCoreMatch = /^v?(\d+(?:\.\d+){0,2})(?:$|[-+])/u.exec(rawOs)
+  if (!osCoreMatch) return true
+  const osParsed = parseVersion(osCoreMatch[1])
+  if (osParsed === null) return true
+  for (let index = 0; index < 3; index += 1) {
+    if (osParsed.core[index] !== minParsed.core[index]) {
+      return osParsed.core[index] > minParsed.core[index]
+    }
+  }
+  return true
 }
 
-export function isNewer(candidate, current) {
-  const newer = parseVersion(candidate)
-  const older = parseVersion(current)
-  if (newer === null || older === null) return false
-  for (let index = 0; index < 3; index += 1) {
-    if (newer.core[index] !== older.core[index]) return newer.core[index] > older.core[index]
+const ROLLBACK_CACHE_TTL_MS = 10 * 60_000
+const MIN_STABLE_ROLLBACK_ENTRIES = 3
+
+/**
+ * Fetch GitHub Releases JSON (page 1, plus page 2 / `/releases/latest` when page 1 is full
+ * and contains too few older stable releases so frequent Alpha releases never hide Stable
+ * rollback targets).
+ */
+export async function fetchGitHubReleasesPages({
+  current,
+  feed = RELEASES_URL,
+  fetch = globalThis.fetch,
+  signal,
+  validateUrl = null,
+  isEligibleRelease = null,
+}) {
+  const headers = { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` }
+  if (validateUrl && !validateUrl(feed)) {
+    throw new Error('Update feed URL must use HTTPS (or loopback HTTP)')
   }
-  if (newer.pre === null) return older.pre !== null
-  if (older.pre === null) return false
-  for (let index = 0; index < Math.max(newer.pre.length, older.pre.length); index += 1) {
-    const left = newer.pre[index]
-    const right = older.pre[index]
-    if (left === undefined) return false
-    if (right === undefined) return true
-    if (left === right) continue
-    const leftNumeric = /^\d+$/u.test(left)
-    const rightNumeric = /^\d+$/u.test(right)
-    if (leftNumeric && rightNumeric) return BigInt(left) > BigInt(right)
-    if (leftNumeric !== rightNumeric) return !leftNumeric
-    return left > right
+  const response = await fetch(feed, { headers, signal })
+  if (!response.ok) throw await makeHttpStatusError(response)
+  if (validateUrl && response.url && !validateUrl(response.url)) {
+    throw new Error('Update feed redirected to an untrusted URL')
   }
-  return false
+  const page1 = await response.json()
+  if (!Array.isArray(page1)) throw new Error('releases response is not an array')
+
+  const combined = [...page1]
+  if (feed === RELEASES_URL && page1.length >= 100) {
+    let stableOlderCount = 0
+    for (const release of page1) {
+      if (release === null || typeof release !== 'object' || release.draft === true) continue
+      const ver = cleanReleaseVersion(release.tag_name)
+      if (!ver || release.prerelease === true || parseVersion(ver)?.pre !== null) continue
+      if (isRollbackEligible(ver, current) && (!isEligibleRelease || isEligibleRelease(release, ver))) {
+        stableOlderCount += 1
+      }
+    }
+    if (stableOlderCount < MIN_STABLE_ROLLBACK_ENTRIES) {
+      const extras = await Promise.allSettled([
+        fetch(LATEST_RELEASE_API_URL, { headers, signal }).then(async (res) => {
+          if (!res.ok) return null
+          if (validateUrl && res.url && !validateUrl(res.url)) return null
+          return res.json()
+        }),
+        fetch(`${RELEASES_URL}&page=2`, { headers, signal }).then(async (res) => {
+          if (!res.ok) return null
+          if (validateUrl && res.url && !validateUrl(res.url)) return null
+          return res.json()
+        }),
+      ])
+      if (signal?.aborted) {
+        throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })
+      }
+      const latestItem = extras[0].status === 'fulfilled' ? extras[0].value : null
+      if (latestItem && typeof latestItem === 'object' && !Array.isArray(latestItem)) {
+        combined.push(latestItem)
+      }
+      const page2 = extras[1].status === 'fulfilled' ? extras[1].value : null
+      if (Array.isArray(page2)) combined.push(...page2)
+    }
+  }
+  return combined
 }
 
 function isHttpsPage(page) {
   if (typeof page !== 'string') return false
   try {
     return new URL(page).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+const LOOPBACK_FEED_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+function isAllowedFeedUrl(url) {
+  if (typeof url !== 'string' || url.trim() === '') return false
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'https:') return true
+    return parsed.protocol === 'http:' && LOOPBACK_FEED_HOSTS.has(parsed.hostname)
   } catch {
     return false
   }
@@ -324,6 +410,8 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
   let asked
   let checkSeq = 0
   let latest = Promise.resolve(null)
+  let feedEtagCache = null
+  let latestEtagCache = null
   const holder = stateHolder(log, { phase: auto ? 'checking' : 'idle', autoUpdate: auto, channel: activeChannel })
   const set = (next) => { holder.set({ ...next, autoUpdate: auto, channel: activeChannel }) }
   const run = ({ manual = false } = {}) => {
@@ -332,62 +420,151 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
     set({ phase: 'checking' })
     latest = (async () => {
       try {
-        const response = await fetch(feed, {
-          headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
-        })
-        if (seq !== checkSeq) return null
-        if (!response.ok) {
-          log.error(`DS Bot: update check failed: HTTP ${String(response.status)}`)
-          set({ phase: 'failed' })
-          return null
-        }
-        const releases = await response.json()
-        if (seq !== checkSeq) return null
-        if (!Array.isArray(releases)) {
-          log.error('DS Bot: update check failed: releases response is not an array')
-          set({ phase: 'failed' })
-          return null
-        }
-        const allowPrerelease = channelForCheck === 'alpha'
         let found
-        let sawCurrentOrNewerStable = false
-        const consider = (release) => {
-          if (release === null || typeof release !== 'object' || release.draft === true) return
-          const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
-          const parsedVer = parseVersion(version)
-          if (parsedVer === null) return
-          if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) return
-          const validHttpsPage = isHttpsPage(release.html_url)
-          if (release.prerelease !== true && parsedVer.pre === null && validHttpsPage
-            && parseVersion(current) !== null && !isNewer(current, version)) {
-            sawCurrentOrNewerStable = true
+        let releases = null
+        let apiError = null
+        let apiSecurityFailure = false
+
+        try {
+          const cachedFeed = feedEtagCache !== null && feedEtagCache.feed === feed ? feedEtagCache : null
+          const reqHeaders = { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` }
+          if (cachedFeed !== null) reqHeaders['if-none-match'] = cachedFeed.etag
+          const response = await fetch(feed, { headers: reqHeaders })
+          if (seq !== checkSeq) return null
+          if (isHttpsUrl(feed) && response.url && !isHttpsUrl(response.url)) {
+            apiSecurityFailure = true
+            throw new Error('Update feed redirected to an untrusted URL')
           }
-          if (release.prerelease === true && !allowPrerelease) return
-          if (!isEligibleUpdate(version, current, channelForCheck)) return
-          if (!validHttpsPage) {
-            log.error('DS Bot: update check failed: release page URL is not HTTPS')
-            return
-          }
-          const notes = summarizeReleaseNotes(release.body, { locale })
-          if (found === undefined || isNewer(version, found.version)) {
-            found = { version, page: release.html_url, ...(notes ? { notes } : {}) }
-          }
-        }
-        for (const release of releases) consider(release)
-        if (!sawCurrentOrNewerStable && feed === RELEASES_URL && releases.length >= 100) {
-          try {
-            const latestResponse = await fetch(LATEST_RELEASE_API_URL, {
-              headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
-            })
-            if (seq !== checkSeq) return null
-            if (latestResponse.ok) {
-              const latestRelease = await latestResponse.json()
-              if (seq !== checkSeq) return null
-              consider(latestRelease)
+          if (response.status === 304 && cachedFeed !== null) {
+            releases = cachedFeed.releases
+            const refreshedEtag = response.headers?.get?.('etag')
+            if (typeof refreshedEtag === 'string' && refreshedEtag.trim() !== '') {
+              feedEtagCache = { feed, etag: refreshedEtag.trim(), releases }
             }
-          } catch {
+          } else if (!response.ok) {
+            throw await makeHttpStatusError(response)
+          } else {
+            const parsed = await response.json()
             if (seq !== checkSeq) return null
-            // Non-fatal: keep page-1 result if the secondary /releases/latest lookup fails.
+            if (!Array.isArray(parsed)) throw new Error('releases response is not an array')
+            releases = parsed
+            const nextEtag = response.headers?.get?.('etag')
+            if (typeof nextEtag === 'string' && nextEtag.trim() !== '') {
+              feedEtagCache = { feed, etag: nextEtag.trim(), releases }
+            } else {
+              feedEtagCache = null
+            }
+          }
+        } catch (error) {
+          if (seq !== checkSeq) return null
+          if (apiSecurityFailure || feed !== RELEASES_URL) throw error
+          apiError = error instanceof Error ? error : new Error(String(error))
+        }
+
+        if (apiError !== null) {
+          const fallback = await resolveGitHubAssetFromWebFallback({
+            current,
+            channel: channelForCheck,
+            assetNameForVersion: assetName,
+            fetch,
+            apiError,
+            isStale: () => seq !== checkSeq,
+          })
+          if (fallback.stale || seq !== checkSeq) return null
+          if (fallback.found) {
+            const notes = summarizeReleaseNotes(fallback.found.releaseNotes, { locale })
+            found = {
+              version: fallback.found.version,
+              page: fallback.found.page,
+              ...(notes ? { notes } : {}),
+            }
+          }
+        } else {
+          const allowPrerelease = channelForCheck === 'alpha'
+          let sawCurrentOrNewerStable = false
+          const consider = (release) => {
+            if (release === null || typeof release !== 'object' || release.draft === true) return
+            const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
+            const parsedVer = parseVersion(version)
+            if (parsedVer === null) return
+            if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) return
+            const validHttpsPage = isHttpsPage(release.html_url)
+            if (release.prerelease !== true && parsedVer.pre === null && validHttpsPage
+              && parseVersion(current) !== null && !isNewer(current, version)) {
+              sawCurrentOrNewerStable = true
+            }
+            if (release.prerelease === true && !allowPrerelease) return
+            if (!isEligibleUpdate(version, current, channelForCheck)) return
+            if (!validHttpsPage) {
+              log.error('DS Bot: update check failed: release page URL is not HTTPS')
+              return
+            }
+            const notes = summarizeReleaseNotes(release.body, { locale })
+            if (found === undefined || isNewer(version, found.version)) {
+              found = { version, page: release.html_url, ...(notes ? { notes } : {}) }
+            }
+          }
+          for (const release of releases) consider(release)
+          if (!sawCurrentOrNewerStable && feed === RELEASES_URL && releases.length >= 100) {
+            let latestApiError = null
+            let latestSecurityFailure = false
+            try {
+              const latestHeaders = { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` }
+              if (latestEtagCache !== null) latestHeaders['if-none-match'] = latestEtagCache.etag
+              const latestResponse = await fetch(LATEST_RELEASE_API_URL, { headers: latestHeaders })
+              if (seq !== checkSeq) return null
+              if (latestResponse.url && !isAllowedFeedUrl(latestResponse.url)) {
+                latestSecurityFailure = true
+              } else if (latestResponse.status === 304 && latestEtagCache !== null) {
+                const refreshedEtag = latestResponse.headers?.get?.('etag')
+                if (typeof refreshedEtag === 'string' && refreshedEtag.trim() !== '') {
+                  latestEtagCache = { etag: refreshedEtag.trim(), release: latestEtagCache.release }
+                }
+                consider(latestEtagCache.release)
+              } else if (latestResponse.ok) {
+                const latestRelease = await latestResponse.json()
+                if (seq !== checkSeq) return null
+                const nextLatestEtag = latestResponse.headers?.get?.('etag')
+                if (typeof nextLatestEtag === 'string' && nextLatestEtag.trim() !== '') {
+                  latestEtagCache = { etag: nextLatestEtag.trim(), release: latestRelease }
+                } else {
+                  latestEtagCache = null
+                }
+                consider(latestRelease)
+              } else if (latestResponse.status !== 404) {
+                latestApiError = await makeHttpStatusError(latestResponse)
+              }
+            } catch (error) {
+              if (seq !== checkSeq) return null
+              latestApiError = error instanceof Error ? error : new Error(String(error))
+            }
+
+            if (latestApiError !== null && !latestSecurityFailure) {
+              try {
+                const fallback = await resolveGitHubAssetFromWebFallback({
+                  current,
+                  channel: 'stable',
+                  assetNameForVersion: assetName,
+                  fetch,
+                  apiError: latestApiError,
+                  isStale: () => seq !== checkSeq,
+                })
+                if (fallback.stale || seq !== checkSeq) return null
+                if (fallback.found && (found === undefined || isNewer(fallback.found.version, found.version))) {
+                  const notes = summarizeReleaseNotes(fallback.found.releaseNotes, { locale })
+                  found = {
+                    version: fallback.found.version,
+                    page: fallback.found.page,
+                    ...(notes ? { notes } : {}),
+                  }
+                }
+              } catch (fallbackError) {
+                if (seq !== checkSeq) return null
+                // Fail closed when page 1 neither proved up-to-date nor found an update,
+                // so a 304 + rate-limited /releases/latest never falsely reports `current`.
+                if (found === undefined) throw fallbackError
+              }
+            }
           }
         }
         if (found === undefined) {
@@ -409,8 +586,9 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
         return found
       } catch (error) {
         if (seq !== checkSeq) return null
-        log.error(`DS Bot: update check failed: ${error instanceof Error ? error.message : String(error)}`)
-        set({ phase: 'failed' })
+        log.error(`DS Bot: update check failed: ${formatUpdateError(error)}`)
+        const errorKind = classifyUpdateError(error)
+        set({ phase: 'failed', failedStage: 'check', ...(errorKind ? { errorKind } : {}) })
         return null
       }
     })()
@@ -452,11 +630,83 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
     run({ manual: true })
     return holder.state()
   }
+  let rollbackCache = { at: 0, locale: '', versions: [], pages: new Map() }
+  let rollbackInFlight = null
+  let rollbackListGen = 0
+  const listVersions = async ({ fresh = false, locale: explicitLocale } = {}) => {
+    const resolvedLocale = resolveNotesLocale(explicitLocale ?? locale) ?? ''
+    if (!fresh && rollbackCache.at > 0 && rollbackCache.locale === resolvedLocale
+      && Date.now() - rollbackCache.at < ROLLBACK_CACHE_TTL_MS) {
+      return { supported: true, canInstall: false, versions: rollbackCache.versions }
+    }
+    if (!fresh && rollbackInFlight !== null && rollbackInFlight.locale === resolvedLocale) return rollbackInFlight.promise
+    const gen = ++rollbackListGen
+    const entry = { locale: resolvedLocale, promise: null }
+    const task = (async () => {
+      const releases = await fetchGitHubReleasesPages({
+        current,
+        feed,
+        fetch,
+        validateUrl: isAllowedFeedUrl,
+        isEligibleRelease: (release, ver) => Array.isArray(release.assets)
+          && release.assets.some(entry => entry?.name === assetName(ver))
+          && isHttpsPage(release.html_url),
+      })
+      const byVersion = new Map()
+      const pages = new Map()
+      for (const release of releases) {
+        if (release === null || typeof release !== 'object' || release.draft === true) continue
+        const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : ''
+        const version = cleanReleaseVersion(tag)
+        if (!version || !isRollbackEligible(version, current)) continue
+        if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) continue
+        if (!isHttpsPage(release.html_url)) continue
+        if (byVersion.has(version)) continue
+        const summary = summarizeReleaseNotes(release.body, { maxItems: 1, maxChars: 140, locale: resolvedLocale || undefined })
+        pages.set(version, release.html_url)
+        byVersion.set(version, {
+          version,
+          tag,
+          prerelease: release.prerelease === true || parseVersion(version)?.pre !== null,
+          publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
+          page: release.html_url,
+          ...(summary ? { summary } : {}),
+          canInstall: false,
+        })
+      }
+      const versions = [...byVersion.values()].sort((a, b) => compareVersionDesc(a.version, b.version))
+      if (gen === rollbackListGen) {
+        rollbackCache = { at: Date.now(), locale: resolvedLocale, versions, pages }
+      }
+      return { supported: true, canInstall: false, versions }
+    })().finally(() => {
+      if (rollbackInFlight === entry) rollbackInFlight = null
+    })
+    entry.promise = task
+    rollbackInFlight = entry
+    return task
+  }
+  const openVersion = async (targetVersion) => {
+    const clean = cleanReleaseVersion(targetVersion)
+    if (!clean || !isRollbackEligible(clean, current)) {
+      throw new Error(`DS Bot: rollback target must be older than ${current}`)
+    }
+    let page = rollbackCache.pages.get(clean)
+    if (!page) {
+      const res = await listVersions({ fresh: true })
+      page = res.versions.find(entry => entry.version === clean)?.page ?? rollbackCache.pages.get(clean)
+    }
+    if (!page || !isHttpsPage(page)) {
+      throw new Error(`DS Bot: version ${clean} is not available for download`)
+    }
+    await open?.(page)
+    return { opened: true, version: clean, page }
+  }
   if (auto) {
     run({ manual: false })
     startTimer()
   }
-  return { stop: stopTimer, latest: () => latest, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate, setChannel }
+  return { stop: stopTimer, latest: () => latest, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate, setChannel, listVersions, openVersion }
 }
 
 /**
@@ -534,7 +784,7 @@ export function relaunchOptionsForApp({ platform = process.platform, env = proce
   return undefined
 }
 
-export function watchUpdates({ updater, current, beforeInstall, onInstallAborted, shouldInstallOnQuit, ask, feed, log = console, autoUpdate = true, channel, locale, createCancellationToken = defaultCancellationToken, inFlightWaitMs = DEFAULT_IN_FLIGHT_WAIT_MS }) {
+export function watchUpdates({ updater, current, beforeInstall, onBeforeRollbackInstall, onInstallAborted, shouldInstallOnQuit, ask, feed, log = console, autoUpdate = true, channel, locale, createCancellationToken = defaultCancellationToken, inFlightWaitMs = DEFAULT_IN_FLIGHT_WAIT_MS }) {
   const currentVersion = typeof current === 'string' && current !== ''
     ? current
     : typeof updater?.currentVersion === 'string'
@@ -556,8 +806,13 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   let stopped = false
   let quitInstallDisarmed = false
   let checkSeq = 0
+  let rollbackState = null
+  let rollbackFailed = false
+  let pinnedRollbackTarget = null
+  let rollbackPinnedChecking = false
   const hasStaging = () => typeof updater.getStagedVersion === 'function'
-  const canInstallOnQuit = () => !quitInstallDisarmed && (typeof shouldInstallOnQuit !== 'function' || shouldInstallOnQuit() !== false)
+  const hasRollbackStaging = () => typeof updater.getStagedRollbackVersion === 'function'
+  const canInstallOnQuit = () => !quitInstallDisarmed && rollbackState === null && (typeof shouldInstallOnQuit !== 'function' || shouldInstallOnQuit() !== false)
   const applyQuitInstall = (disarmed) => {
     updater.autoInstallOnAppQuit = auto && !disarmed && canInstallOnQuit()
   }
@@ -568,6 +823,14 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     if (parsed === null) return false
     return targetChannel === 'alpha' || parsed.pre === null
   }
+  const isRollbackTargetActive = (version) => (
+    rollbackState !== null
+    && rollbackState.status === 'downloading'
+    && rollbackState.seq === checkSeq
+    && typeof version === 'string'
+    && isSameVersion(version, rollbackState.version)
+    && isRollbackEligible(version, currentVersion)
+  )
   const readyDownload = (() => {
     const entry = { version: null, notes: '', intact: false, disarmed: false, upgrading: false }
     return {
@@ -614,7 +877,9 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
       },
     }
   })()
-  const isQuitInstallDisarmed = () => readyDownload.disarmed || (!hasStaging() && readyDownload.version !== null && !readyDownload.intact)
+  const isQuitInstallDisarmed = () => readyDownload.disarmed
+    || rollbackFailed
+    || (!hasStaging() && readyDownload.version !== null && !readyDownload.intact)
   const syncQuitInstall = () => applyQuitInstall(isQuitInstallDisarmed())
   const checks = (() => {
     let current = null
@@ -683,6 +948,8 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   const holder = stateHolder(log, { phase: auto ? 'checking' : 'idle', autoUpdate: auto, channel: activeChannel })
   const set = (next) => { holder.set({ ...next, autoUpdate: auto, channel: activeChannel }) }
   const setDownloadedState = () => {
+    rollbackFailed = false
+    syncQuitInstall()
     const currentState = holder.state()
     const version = readyDownload.version ?? currentState.version
     const notes = readyDownload.version !== null
@@ -701,7 +968,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     if (currentState.phase !== 'downloaded') setDownloadedState()
     return true
   }
-  const recoverFailedDownload = (currentState) => {
+  const recoverFailedDownload = (currentState, error = null) => {
     if (restoreReadyUpdate(currentState)) return
     if (readyDownload.upgrading && currentState.phase === 'downloading'
       && typeof currentState.version === 'string' && currentState.version !== '') {
@@ -718,13 +985,15 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
       })
       return
     }
+    const failedStage = currentState.phase === 'downloading' ? 'download' : 'check'
+    const errorKind = classifyUpdateError(error)
     readyDownload.finishUpgrade()
-    set({ phase: 'failed' })
+    set({ phase: 'failed', failedStage, ...(errorKind ? { errorKind } : {}) })
   }
-  const settleFailure = () => {
+  const settleFailure = (error = null) => {
     const currentState = holder.state()
     if (currentState.phase === 'checking' || (currentState.phase === 'downloading' && !manualDownload)) {
-      recoverFailedDownload(currentState)
+      recoverFailedDownload(currentState, error)
     }
   }
   let restoredIsUpdateAvailable = null
@@ -738,7 +1007,23 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     updater.__dsbRawIsUpdateAvailable = boundIsUpdateAvailable
     updater.isUpdateAvailable = async (updateInfo) => {
       if (stopped || installing || checks.isStaleEvent()) return false
+      if (!isMinimumSystemVersionSatisfied(updateInfo)) return false
       const version = updateInfo?.version
+      if (isRollbackTargetActive(version)) {
+        if (updater.allowDowngrade !== true) return false
+        if (typeof updater.isUpdateSupported === 'function') {
+          if (!(await Promise.resolve(updater.isUpdateSupported(updateInfo)))) return false
+        } else if (typeof updater.checkIfUpdateSupported === 'function') {
+          // isMinimumSystemVersionSatisfied already checked minimumSystemVersion with numeric
+          // OS core tuples (handling Linux ABI strings like 6.8.0-45-generic); strip it here so
+          // AppUpdater's raw semver.lt cannot reject valid distro kernel strings.
+          const sanitized = updateInfo && typeof updateInfo === 'object' && 'minimumSystemVersion' in updateInfo
+            ? { ...updateInfo, minimumSystemVersion: undefined }
+            : updateInfo
+          if (!(await Promise.resolve(updater.checkIfUpdateSupported(sanitized)))) return false
+        }
+        return true
+      }
       if (!isCandidateEligible(version, activeChannel)) return false
       if (readyDownload.hasEligible() && !readyDownload.isStrictlyNewer(version)) return false
       return boundIsUpdateAvailable(updateInfo)
@@ -751,6 +1036,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   const uninstallChannelProvider = installChannelAwareProvider(updater, {
     currentVersion,
     getChannel: () => activeChannel,
+    getPinnedTarget: () => pinnedRollbackTarget,
     isNativeUpdateAvailable: nativeIsUpdateAvailable,
     log,
   })
@@ -765,7 +1051,14 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     try { cancel?.cancel?.() } catch { /* ignore */ }
   }
   const canInstallNow = () => {
-    if (stopped || readyDownload.disarmed) return false
+    if (stopped) return false
+    if (rollbackState !== null) {
+      if (rollbackState.status !== 'downloaded') return false
+      if (!isRollbackEligible(rollbackState.version, currentVersion)) return false
+      if (hasRollbackStaging() && updater.getStagedRollbackVersion() !== rollbackState.version) return false
+      return true
+    }
+    if (readyDownload.disarmed || rollbackFailed) return false
     const currentState = holder.state()
     const targetVersion = readyDownload.version ?? (currentState.phase === 'downloaded' ? currentState.version : null)
     if (typeof targetVersion === 'string' && !isCandidateEligible(targetVersion, activeChannel)) {
@@ -778,6 +1071,8 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   }
   const install = async () => {
     if (installing || !canInstallNow()) return false
+    const isRollbackInstall = rollbackState?.status === 'downloaded'
+    const rollbackTargetVersion = isRollbackInstall ? rollbackState.version : null
     installing = true
     stopTimer()
     checkSeq += 1
@@ -789,22 +1084,45 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
       manualDownload = false
       cancelBackgroundDownload(cancel, dl)
     }
+    let undoRollbackPrefs = null
+    const restoreRollbackPrefs = async () => {
+      if (typeof undoRollbackPrefs !== 'function') return
+      const undo = undoRollbackPrefs
+      undoRollbackPrefs = null
+      try { await undo() } catch { /* ignore restore failure */ }
+    }
+    let hostStopped = false
     try {
       await beforeInstall()
-    } finally {
+      hostStopped = true
+      if (!canInstallNow()) {
+        installing = false
+        if (!stopped) onInstallAborted?.()
+        return false
+      }
+      if (isRollbackInstall && typeof onBeforeRollbackInstall === 'function') {
+        undoRollbackPrefs = await onBeforeRollbackInstall(rollbackTargetVersion)
+        if (!canInstallNow()) {
+          await restoreRollbackPrefs()
+          installing = false
+          if (!stopped) onInstallAborted?.()
+          return false
+        }
+      }
+      updater.quitAndInstall(true, true)
+    } catch (error) {
+      await restoreRollbackPrefs()
       installing = false
+      if (hostStopped && !stopped) onInstallAborted?.()
+      throw error
     }
-    if (!canInstallNow()) {
-      if (!stopped) onInstallAborted?.()
-      return false
-    }
-    updater.quitAndInstall(true, true)
     return true
   }
   let asked
   let pendingNotes = ''
   const onCheckingForUpdate = () => {
     if (stopped || installing || checks.isStaleEvent()) return
+    if (rollbackState !== null) return
     const currentState = holder.state()
     if (currentState.phase === 'downloaded' && readyDownload.hasEligible()) return
     if (currentState.phase === 'checking' && currentState.autoUpdate === auto && currentState.channel === activeChannel) return
@@ -813,6 +1131,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   const onUpdateNotAvailable = () => {
     if (stopped || installing || checks.isStaleEvent()) return
     checks.markEventSettled()
+    if (rollbackState !== null) return
     const currentState = holder.state()
     if (currentState.phase === 'downloading') return
     if (restoreReadyUpdate(currentState)) return
@@ -823,6 +1142,10 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   }
   const onUpdateAvailable = (info) => {
     if (stopped || installing || checks.isStaleEvent()) return
+    if (rollbackState !== null) {
+      checks.markEventSettled()
+      return
+    }
     const version = info?.version
     if (!isCandidateEligible(version, activeChannel)) return
     checks.markEventSettled()
@@ -843,7 +1166,8 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   }
   // The download's progress, for the failure page's update banner: once per whole per cent.
   const onDownloadProgress = (progress) => {
-    if (stopped || installing || cancelling !== null || checks.isStaleEvent()) return
+    const activeMacRollback = rollbackState !== null && rollbackState.seq === checkSeq && rollbackState.started === true
+    if (stopped || installing || cancelling !== null || (!activeMacRollback && checks.isStaleEvent())) return
     const currentState = holder.state()
     const percent = Math.floor(Number(progress?.percent))
     if (currentState.phase !== 'downloading' || !Number.isFinite(percent) || percent === currentState.percent) return
@@ -852,8 +1176,29 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   const onUpdateDownloaded = (info) => {
     if (stopped || installing) return
     const version = info?.version
-    const notes = summarizeReleaseNotes(info?.releaseNotes, { locale }) || pendingNotes
     const nextVersion = typeof version === 'string' && version !== '' ? version : null
+    if (isRollbackTargetActive(nextVersion)) {
+      activeCancel = null
+      activeDownload = null
+      manualDownload = false
+      // The rollback payload has now replaced any previously staged forward bundle on disk.
+      readyDownload.disarm()
+      const targetVersion = rollbackState.version
+      rollbackState = { ...rollbackState, status: 'downloaded' }
+      // Never auto-install a rollback on app quit; wait for an explicit restart click.
+      updater.autoInstallOnAppQuit = false
+      log.info(`DS Bot: rollback ${targetVersion} downloaded`)
+      set({ phase: 'downloaded', version: targetVersion, action: 'rollback', autoInstall: false })
+      return
+    }
+    if (info?.isRollback === true) return
+    if (rollbackState !== null) {
+      // A racing forward download finished while a rollback is downloading or ready:
+      // ignore it completely so it cannot drop rollback's cancel token, flip the UI, or arm quit-install.
+      updater.autoInstallOnAppQuit = false
+      return
+    }
+    const notes = summarizeReleaseNotes(info?.releaseNotes, { locale }) || pendingNotes
     if (nextVersion !== null && !isCandidateEligible(nextVersion, activeChannel)) {
       // If a valid, eligible downloaded update is already ready on the active channel,
       // discard the stale ineligible event rather than erasing ready state or disarming quit-install.
@@ -874,6 +1219,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     activeCancel = null
     activeDownload = null
     manualDownload = false
+    rollbackFailed = false
     readyDownload.markDownloaded(nextVersion, notes)
     // electron-updater adds its quit handler at most once per process, and only when
     // autoInstallOnAppQuit is true at download time; once registered, the quit handler stays
@@ -888,21 +1234,52 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   }
   // A downloaded update stays ready: a later failed check does not hide it.
   const onError = (error) => {
-    if (stopped || installing || cancelling !== null || checks.isStaleEvent()) return
+    const activeMacRollback = rollbackState !== null && rollbackState.seq === checkSeq && rollbackState.started === true
+    if (stopped || installing || cancelling !== null || (!activeMacRollback && checks.isStaleEvent())) return
     checks.markEventSettled()
     activeCancel = null
     activeDownload = null
     manualDownload = false
-    log.error(`DS Bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
-    recoverFailedDownload(holder.state())
+    if (rollbackState !== null) {
+      if (rollbackState.status === 'downloaded') return
+      const failedVersion = rollbackState.version
+      rollbackState = null
+      pinnedRollbackTarget = null
+      updater.allowDowngrade = false
+      if (!rollbackPinnedChecking) updater.autoDownload = auto
+      if (readyDownload.hasEligible()) readyDownload.finishUpgrade()
+      // Keep quit-install disarmed while the UI displays the rollback failure so any
+      // preserved staged forward update cannot silently install on quit behind the error.
+      rollbackFailed = true
+      syncQuitInstall()
+      log.error(`DS Bot: rollback to ${failedVersion} failed: ${formatUpdateError(error)}`)
+      const errorKind = classifyUpdateError(error)
+      set({ phase: 'failed', action: 'rollback', version: failedVersion, ...(errorKind ? { errorKind } : {}) })
+      return
+    }
+    log.error(`DS Bot: update failed: ${formatUpdateError(error)}`)
+    recoverFailedDownload(holder.state(), error)
   }
   const onUpdateCancelled = () => {
-    if (stopped || installing || cancelling !== null || checks.isStaleEvent()) return
+    const activeMacRollback = rollbackState !== null && rollbackState.seq === checkSeq && rollbackState.started === true
+    if (stopped || installing || cancelling !== null || (!activeMacRollback && checks.isStaleEvent())) return
     checks.markEventSettled()
     activeCancel = null
     activeDownload = null
     manualDownload = false
-    recoverFailedDownload(holder.state())
+    if (rollbackState !== null) {
+      if (rollbackState.status === 'downloaded') return
+      rollbackState = null
+      pinnedRollbackTarget = null
+      updater.allowDowngrade = false
+      if (!rollbackPinnedChecking) updater.autoDownload = auto
+      syncQuitInstall()
+      if (!restoreReadyUpdate()) set({ phase: 'idle' })
+      return
+    }
+    const currentState = holder.state()
+    if (currentState.phase !== 'checking' && currentState.phase !== 'downloading') return
+    recoverFailedDownload(currentState)
   }
   const updaterListeners = [
     ['checking-for-update', onCheckingForUpdate],
@@ -938,7 +1315,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
           if (stopped || seq !== checkSeq) return null
           if (!settledCancel && cancelling === pendingCancel) {
             log.warn?.('DS Bot: timed out waiting for cancelled update download; waiting for cancellation to settle before checking')
-            settleFailure()
+            settleFailure(Object.assign(new Error('Timed out waiting for cancelled update download'), { code: 'ETIMEDOUT' }))
             void pendingCancel.finally(() => {
               if (!stopped && seq === checkSeq) run({ waitInFlight: true })
             })
@@ -978,7 +1355,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
       if (reused !== null) {
         checks.restore(entry, reused)
         if (!stopped && seq === checkSeq) {
-          settleFailure()
+          settleFailure(Object.assign(new Error('Timed out waiting for previous update check'), { code: 'ETIMEDOUT' }))
           if (!reused.settled) {
             void reused.promise.then(() => {
               if (!stopped && seq === checkSeq) run({ waitInFlight: true })
@@ -1043,11 +1420,11 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
       if (canTransitionFound) set({ phase: 'available', version, canDownload: true })
       return null
     }
-    latest = startCheck().catch(() => {
+    latest = startCheck().catch((error) => {
       if (stopped || seq !== checkSeq) return null
       activeCancel = null
       activeDownload = null
-      settleFailure()
+      settleFailure(error)
       return null
     })
   }
@@ -1060,6 +1437,9 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     if (stopped) return
     stopped = true
     checkSeq += 1
+    rollbackState = null
+    pinnedRollbackTarget = null
+    updater.allowDowngrade = false
     stopTimer()
     for (const [event, handler] of updaterListeners) {
       if (typeof updater.off === 'function') updater.off(event, handler)
@@ -1110,7 +1490,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
           if (stopped || seq !== checkSeq || token.cancelled || holder.state().phase !== 'downloading') return
           if (!settledCancel && cancelling === pendingCancel) {
             log.warn?.('DS Bot: timed out waiting for cancelled update download; aborting manual download retry')
-            recoverFailedDownload(holder.state())
+            recoverFailedDownload(holder.state(), Object.assign(new Error('Timed out waiting for cancelled update download'), { code: 'ETIMEDOUT' }))
             return
           }
         }
@@ -1119,8 +1499,8 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
         await updater.downloadUpdate(token)
       } catch (error) {
         if (!stopped && seq === checkSeq && !token.cancelled && holder.state().phase === 'downloading') {
-          log.error(`DS Bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
-          recoverFailedDownload(holder.state())
+          log.error(`DS Bot: update failed: ${formatUpdateError(error)}`)
+          recoverFailedDownload(holder.state(), error)
         }
       } finally {
         if (activeCancel === token) activeCancel = null
@@ -1131,10 +1511,11 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     activeDownload = promise
   }
   const setAutoUpdate = (enabled) => {
+    if (stopped || (installing && rollbackState !== null)) return holder.state()
     const next = Boolean(enabled)
     if (next === auto) return holder.state()
     auto = next
-    updater.autoDownload = auto
+    if (!rollbackPinnedChecking) updater.autoDownload = auto
     syncQuitInstall()
     if (auto) startTimer()
     else {
@@ -1142,6 +1523,10 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
       latest = Promise.resolve(null)
     }
     const current = holder.state()
+    if (rollbackState !== null) {
+      set(current)
+      return holder.state()
+    }
     if (!auto) {
       if (current.phase === 'downloading' && !manualDownload) {
         const cancel = activeCancel
@@ -1167,12 +1552,38 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     }
     return holder.state()
   }
+  const clearRollback = ({ resetState = false } = {}) => {
+    if (rollbackState === null && pinnedRollbackTarget === null) return
+    rollbackState = null
+    rollbackFailed = false
+    pinnedRollbackTarget = null
+    updater.allowDowngrade = false
+    if (!rollbackPinnedChecking) updater.autoDownload = auto
+    if (activeCancel || activeDownload) {
+      const cancel = activeCancel
+      const dl = activeDownload
+      activeCancel = null
+      activeDownload = null
+      manualDownload = false
+      cancelBackgroundDownload(cancel, dl)
+    }
+    if (typeof updater.discardRollback === 'function') {
+      try { updater.discardRollback() } catch { /* ignore */ }
+    }
+    syncQuitInstall()
+    if (resetState) {
+      if (!restoreReadyUpdate()) set({ phase: 'idle' })
+    }
+  }
   const setChannel = (nextChannel) => {
     const normalized = normalizeUpdateChannel(nextChannel)
     if (normalized === null) throw new Error(`DS Bot: update channel must be "stable" or "alpha" (got ${String(nextChannel)})`)
+    if (stopped || (installing && rollbackState !== null)) return holder.state()
     if (normalized === activeChannel) return holder.state()
     activeChannel = normalized
     pendingNotes = ''
+    rollbackFailed = false
+    clearRollback({ resetState: false })
     if (activeCancel || activeDownload) {
       const cancel = activeCancel
       const dl = activeDownload
@@ -1205,14 +1616,184 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     if (!installing) run({ waitInFlight: true })
     return holder.state()
   }
+  const listVersions = async ({ fresh = false, locale: explicitLocale } = {}) => {
+    if (stopped) return { supported: false, canInstall: false, versions: [] }
+    const resolvedLocale = resolveNotesLocale(explicitLocale ?? locale)
+    if (typeof updater.listVersions === 'function') {
+      return await updater.listVersions({ fresh, locale: resolvedLocale })
+    }
+    if (typeof uninstallChannelProvider.listVersions === 'function') {
+      return await uninstallChannelProvider.listVersions({ fresh, locale: resolvedLocale })
+    }
+    return { supported: false, canInstall: false, versions: [] }
+  }
+  const rollback = (targetVersion) => {
+    const cleanTarget = cleanReleaseVersion(targetVersion)
+    if (!cleanTarget || !isRollbackEligible(cleanTarget, currentVersion)) {
+      throw new Error(`DS Bot: rollback target must be older than ${currentVersion}`)
+    }
+    if (stopped || installing) return holder.state()
+    const seq = ++checkSeq
+    if (activeCancel || activeDownload) {
+      const cancel = activeCancel
+      const dl = activeDownload
+      activeCancel = null
+      activeDownload = null
+      manualDownload = false
+      cancelBackgroundDownload(cancel, dl)
+    }
+    if (hasStaging()) {
+      // Staging updaters (macOS) preserve the prior forward bundle until the rollback
+      // bundle finishes verification; keep readyDownload recoverable on cancel/failure.
+      if (readyDownload.hasEligible()) readyDownload.beginUpgrade()
+    } else {
+      readyDownload.disarm()
+    }
+    if (typeof updater.discardRollback === 'function') {
+      try { updater.discardRollback() } catch { /* ignore */ }
+    }
+    const resolvedTag = typeof uninstallChannelProvider.resolveTag === 'function'
+      ? (uninstallChannelProvider.resolveTag(cleanTarget) ?? `v${cleanTarget}`)
+      : `v${cleanTarget}`
+    rollbackFailed = false
+    rollbackState = { status: 'downloading', version: cleanTarget, tag: resolvedTag, seq }
+    updater.autoInstallOnAppQuit = false
+    const token = createCancellationToken()
+    activeCancel = token
+    manualDownload = true
+    set({ phase: 'downloading', version: cleanTarget, action: 'rollback', percent: 0, received: 0, total: 0 })
+
+    const promise = (async () => {
+      try {
+        while (cancelling !== null) {
+          const pendingCancel = cancelling
+          const settledCancel = await waitBounded(pendingCancel, inFlightWaitMs)
+          if (stopped || seq !== checkSeq || token.cancelled || rollbackState === null) return
+          if (!settledCancel && cancelling === pendingCancel) {
+            throw new Error('Timed out waiting for previous update download to cancel')
+          }
+        }
+        if (stopped || seq !== checkSeq || token.cancelled || rollbackState === null) return
+
+        // Wait for any in-flight forward check (and any cancellation it triggers) before
+        // starting a rollback download on either macOS or electron-updater.
+        let timedOutCheck = null
+        while (checks.shouldWait(true)) {
+          const pendingCheck = checks.current()
+          const settledCheck = await waitBounded(pendingCheck.promise, inFlightWaitMs)
+          if (stopped || seq !== checkSeq || token.cancelled || rollbackState === null) return
+          if (!settledCheck && checks.current() === pendingCheck) {
+            timedOutCheck = checks.markTimedOut(pendingCheck)
+            break
+          }
+        }
+        while (cancelling !== null) {
+          const pendingCancel = cancelling
+          const settledCancel = await waitBounded(pendingCancel, inFlightWaitMs)
+          if (stopped || seq !== checkSeq || token.cancelled || rollbackState === null) return
+          if (!settledCancel && cancelling === pendingCancel) {
+            throw new Error('Timed out waiting for previous update download to cancel')
+          }
+        }
+        if (stopped || seq !== checkSeq || token.cancelled || rollbackState === null) return
+
+        if (typeof updater.downloadRollback === 'function') {
+          rollbackState = { ...rollbackState, started: true }
+          await updater.downloadRollback(cleanTarget, token)
+          return
+        }
+
+        const entry = checks.start(seq, activeChannel)
+        let result
+        rollbackPinnedChecking = true
+        pinnedRollbackTarget = { version: cleanTarget, tag: resolvedTag }
+        updater.autoDownload = false
+        updater.autoInstallOnAppQuit = false
+        updater.allowDowngrade = true
+        try {
+          let rawCheck
+          try {
+            rawCheck = updater.checkForUpdates()
+          } catch (error) {
+            checks.restore(entry, timedOutCheck)
+            throw error
+          }
+          const reused = checks.lookupTimedOut(rawCheck)
+          if (reused !== null) {
+            checks.restore(entry, reused)
+            throw new Error('Timed out waiting for previous update check to finish')
+          }
+          const checkPromise = checks.track(entry, rawCheck, (staleResult) => {
+            if (staleResult?.cancellationToken || staleResult?.downloadPromise) {
+              cancelBackgroundDownload(staleResult?.cancellationToken, staleResult?.downloadPromise)
+            }
+          })
+          result = await checkPromise
+        } finally {
+          rollbackPinnedChecking = false
+          pinnedRollbackTarget = null
+          updater.allowDowngrade = false
+          updater.autoDownload = auto
+          syncQuitInstall()
+        }
+        if (stopped || seq !== checkSeq || token.cancelled || rollbackState === null) return
+        if (result?.isUpdateAvailable !== true || !isSameVersion(result?.updateInfo?.version, cleanTarget)) {
+          throw new Error(`Version ${cleanTarget} is not available for rollback`)
+        }
+        updater.autoInstallOnAppQuit = false
+        await updater.downloadUpdate(token)
+      } catch (error) {
+        if (!stopped && seq === checkSeq && !token.cancelled && rollbackState !== null && rollbackState.status === 'downloading') {
+          rollbackState = null
+          pinnedRollbackTarget = null
+          updater.allowDowngrade = false
+          updater.autoDownload = auto
+          if (readyDownload.hasEligible()) readyDownload.finishUpgrade()
+          rollbackFailed = true
+          syncQuitInstall()
+          log.error(`DS Bot: rollback to ${cleanTarget} failed: ${formatUpdateError(error)}`)
+          const errorKind = classifyUpdateError(error)
+          set({ phase: 'failed', action: 'rollback', version: cleanTarget, ...(errorKind ? { errorKind } : {}) })
+        }
+      } finally {
+        if (activeCancel === token) activeCancel = null
+        if (activeDownload === promise) activeDownload = null
+        if (seq === checkSeq) manualDownload = false
+      }
+    })()
+    activeDownload = promise
+    return holder.state()
+  }
+  const cancelRollback = () => {
+    if (stopped || installing) return holder.state()
+    if (rollbackState === null) return holder.state()
+    checkSeq += 1
+    clearRollback({ resetState: true })
+    return holder.state()
+  }
   const disarmQuitInstall = () => {
     quitInstallDisarmed = true
     updater.autoInstallOnAppQuit = false
-    if (!stopped && holder.state().phase === 'downloaded') setDownloadedState()
+    if (!stopped && holder.state().phase === 'downloaded' && rollbackState === null) setDownloadedState()
   }
   if (auto) {
     run()
     startTimer()
   }
-  return { stop, latest: () => latest, install, download, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate, setChannel, disarmQuitInstall }
+  return {
+    stop,
+    latest: () => latest,
+    install,
+    download,
+    state: holder.state,
+    subscribe: holder.subscribe,
+    check,
+    setAutoUpdate,
+    setChannel,
+    disarmQuitInstall,
+    listVersions,
+    rollback,
+    cancelRollback,
+    isInstallingRollback: () => installing && rollbackState !== null,
+  }
 }

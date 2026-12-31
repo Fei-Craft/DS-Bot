@@ -8,6 +8,7 @@
 // Protocol ported from @larksuiteoapi/node-sdk (MIT, see NOTICE).
 import { isSessionObservationAbort } from '../../errors.js'
 import { chunkMarkdown } from '../format.js'
+import { matchImSlashCommand } from '../slash-command.js'
 import {
   createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
   fileExtension, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes, readJson,
@@ -456,7 +457,12 @@ export default {
           text, images, files,
           mentioned, messageId: String(message.message_id ?? ''),
         }
-        await deliver(incoming, incoming.messageId, handlers.onMessage)
+        // A control can already have taken effect when observation fails.
+        // Re-running /stop could capture work started after the first stop.
+        // Only /queue and /steer are prompts with an admission receipt.
+        const command = matchImSlashCommand(text, { kind })
+        if (command && command.name !== 'queue' && command.name !== 'steer') await handlers.onMessage(incoming)
+        else await deliver(incoming, incoming.messageId, handlers.onMessage)
       }
       if (type === 'card' || payload.header?.event_type === 'card.action.trigger') {
         const event = payload.event ?? {}
@@ -467,6 +473,8 @@ export default {
         const kind = chatKinds.get(chatId)
           ?? (rawChatType === 'p2p' ? 'direct' : rawChatType !== undefined && rawChatType !== '' ? 'group' : 'direct')
         if (stopped) return
+        // event.token and the card's message ID need not identify a unique
+        // click. Deliver legacy frames once without inventing a retry key.
         const id = typeof payload.header?.event_id === 'string' ? payload.header.event_id.trim() : ''
         const click = {
           ...(id ? { id } : {}),
@@ -915,6 +923,7 @@ export default {
             const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
               body: {
                 receive_id: chat.key,
+                ...(message?.deliveryKey ? { uuid: `${message.deliveryKey}-${index}` } : {}),
                 msg_type: interactive ? 'interactive' : 'text',
                 content: interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk }),
               },

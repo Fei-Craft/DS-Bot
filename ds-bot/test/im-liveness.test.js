@@ -355,7 +355,7 @@ test('Feishu retries an ACKed card with its event ID and never replays an unkeye
     payload: Buffer.from(JSON.stringify({
       header: { event_type: 'card.action.trigger', event_id: id },
       event: {
-        operator: { open_id: 'u1' }, action: { value: { v: 'q:one:0' } },
+        operator: { open_id: 'u1' }, token: 'not-an-event-id', action: { value: { v: 'q:one:0' } },
         context: { open_chat_id: 'fixture-chat', open_message_id: 'same-card' },
       },
     })),
@@ -428,6 +428,29 @@ test('Feishu bounds admission retries and leaves unkeyed, permanent and unrelate
   assert.equal(fake.messages.length, 9, 'a stopped adapter never re-enters the host')
 })
 
+test('Feishu never replays controls after an observation abort, but queued prompts still retry (#3619)', async t => {
+  const calls = []
+  const fake = fixture(t, 'feishu', {
+    onMessage({ text }) {
+      calls.push(text)
+      if (calls.filter(value => value === text).length === 1) {
+        throw Object.assign(new Error('observation interrupted'), { code: 'SESSION_QUERY_ABORTED' })
+      }
+    },
+  })
+  await fake.settle()
+  const messages = ['/stop', '/STOP@Bot', '/new-part', '/queue continue']
+  for (const [index, text] of messages.entries()) {
+    const frame = decodeFrame(feishuMessage(String(index)))
+    const payload = JSON.parse(frame.payload.toString('utf8'))
+    payload.event.message.content = JSON.stringify({ text })
+    fake.sockets[0].receive(encodeFrame({ ...frame, payload: Buffer.from(JSON.stringify(payload)) }))
+  }
+  await fake.settle()
+  await fake.advance(250)
+  assert.deepEqual(calls, [...messages, '/queue continue'])
+})
+
 test('Feishu retries a timed-out receipt scan only once before releasing the chat (#3619)', async t => {
   const fake = fixture(t, 'feishu', {
     onMessage({ messageId }) {
@@ -473,7 +496,7 @@ test('DingTalk times out a hung send as unknown, in-flight stop rejects retryabl
     type: 'CALLBACK', headers: { messageId: 'fixture-callback' },
     data: JSON.stringify({
       conversationType: '1', senderStaffId: 'fixture-user', msgtype: 'text',
-      text: { content: 'hello' }, sessionWebhook: 'https://fixture.invalid/webhook/fixture-session',
+      text: { content: 'hello' }, sessionWebhook: 'https://oapi.dingtalk.com/webhook/fixture-session',
     }),
   }))
   await fake.settle()

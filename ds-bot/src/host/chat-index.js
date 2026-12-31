@@ -17,6 +17,7 @@ import { formatOwnChatBrief, isReplacementToolResult } from './context-pack.js'
 import { imChannelNameOfSource } from './context-messages.js'
 import { excerpt, textOf } from './text.js'
 import { isMissingSessionError } from './threads.js'
+import { readSessionEventsPage } from './services.js'
 
 const INDEX_VERSION = 8
 const VIA_SCANS_MAX = 100
@@ -346,7 +347,7 @@ export function install(rt) {
       if (read !== undefined) read.pages = pages + 1
       let page
       try {
-        page = await ctx.sessionController.page({
+        page = await readSessionEventsPage(ctx.sessionController, {
           address: { kind: 'session', sessionId },
           ...(throughSeq === undefined ? {} : { throughSeq }),
           ...(beforeSeq === undefined ? {} : { beforeSeq }),
@@ -595,14 +596,30 @@ export function install(rt) {
   // (`tool/ptc-dispatch-start` + `tool/ptc-dispatch`, keyed by `subCallId`) tool events.
   const redactForSession = sessionId => rt.groupVaultMask?.(sessionId) ?? redactText
 
+  function unpackMcpCall(name, rawArgs) {
+    if (name !== 'mcp_call') return { name, rawArgs }
+    let parsed = rawArgs
+    if (typeof parsed === 'string') {
+      try { parsed = JSON.parse(parsed) } catch { return { name, rawArgs } }
+    }
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const targetName = typeof parsed.name === 'string' ? parsed.name.trim() : ''
+      if (targetName.startsWith('mcp__') && targetName.length > 'mcp__'.length) {
+        return { name: targetName, rawArgs: parsed.arguments }
+      }
+    }
+    return { name, rawArgs }
+  }
+
   function decodeToolStart(event, sessionId) {
     if (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start') {
       const callId = event.type === 'tool/ptc-dispatch-start'
         ? (event.data?.subCallId ?? event.data?.callId)
         : event.data?.callId
-      const name = event.data?.name
-      if (typeof callId !== 'string' || callId === '' || typeof name !== 'string' || name === '') return undefined
-      const meta = vaultTool(name) ? { args: '', files: '' } : extractToolCallMeta(event.data.arguments, redactForSession(sessionId))
+      const rawName = event.data?.name
+      if (typeof callId !== 'string' || callId === '' || typeof rawName !== 'string' || rawName === '') return undefined
+      const { name, rawArgs } = unpackMcpCall(rawName, event.data.arguments)
+      const meta = vaultTool(name) ? { args: '', files: '' } : extractToolCallMeta(rawArgs, redactForSession(sessionId))
       return {
         callId,
         name,
@@ -631,7 +648,9 @@ export function install(rt) {
       const data = event.data
       const callId = data?.subCallId ?? data?.callId
       if (typeof callId !== 'string' || callId === '') return undefined
-      const fallbackName = data?.name ?? data?.toolName
+      const rawFallbackName = data?.name ?? data?.toolName
+      const unpackedFallback = unpackMcpCall(rawFallbackName, data?.arguments)
+      const fallbackName = unpackedFallback.name
       const ok = data?.isError === true || data?.ok === false || data?.error != null ? 0 : 1
       let rawBody = ''
       if (data?.content != null) rawBody = typeof data.content === 'string' ? data.content : textOf(data.content)
@@ -640,7 +659,7 @@ export function install(rt) {
       if (rawBody === '' && data?.error != null) {
         rawBody = typeof data.error === 'string' ? data.error : String(data.error?.message ?? stringifyPayload(data.error))
       }
-      const fallbackMeta = !vaultTool(fallbackName) && data?.arguments != null ? extractToolCallMeta(data.arguments, redact) : undefined
+      const fallbackMeta = !vaultTool(fallbackName) && unpackedFallback.rawArgs != null ? extractToolCallMeta(unpackedFallback.rawArgs, redact) : undefined
       return {
         callId,
         fallbackName,
@@ -682,7 +701,10 @@ export function install(rt) {
     const settled = next.catch(() => {})
     sessionOps.set(sessionId, settled)
     settled.finally(() => {
-      if (sessionOps.get(sessionId) === settled) sessionOps.delete(sessionId)
+      if (sessionOps.get(sessionId) === settled) {
+        sessionOps.delete(sessionId)
+        forgetGen.delete(sessionId)
+      }
     })
     return next
   }
@@ -1037,8 +1059,9 @@ export function install(rt) {
     return cap
   }
 
-  const notePreviewOf = (part) => {
-    const raw = rt.noteText?.(part)
+  const OVERVIEW_NOTE_CONCURRENCY = 8
+
+  const extractNotePreview = (raw) => {
     if (typeof raw !== 'string' || raw.trim() === '') return undefined
     for (const line of raw.split('\n')) {
       const trimmed = line.replace(/^[-*#>\s]+/, '').trim()
@@ -1046,6 +1069,13 @@ export function install(rt) {
       return trimmed.length <= 120 ? trimmed : `${trimmed.slice(0, 120)}…`
     }
     return undefined
+  }
+
+  const notePreviewOfAsync = async (part) => {
+    const raw = typeof rt.noteTextAsync === 'function'
+      ? await rt.noteTextAsync(part, { populateCache: false })
+      : rt.noteText?.(part)
+    return extractNotePreview(raw)
   }
 
   // Structured archive overview: every part with message/tool/error counts and handoff note
@@ -1071,7 +1101,6 @@ export function install(rt) {
           errors = counts?.errors ?? 0
         }
       }
-      const notePreview = part.endedAt !== undefined ? notePreviewOf(part) : undefined
       return {
         number: part.number,
         sessionId: part.sessionId,
@@ -1080,11 +1109,33 @@ export function install(rt) {
         messages,
         tools,
         errors,
-        hasNote: notePreview !== undefined,
-        notePreview,
+        hasNote: false,
+        notePreview: undefined,
         unreadable: failedSet.has(part.number),
       }
     })
+    // Load closing handoff note previews asynchronously with bounded concurrency and
+    // without polluting the bounded LRU noteCache so long histories never block the
+    // event loop or evict hotter recent notes.
+    const endedIndexes = []
+    for (let i = 0; i < parts.length; i += 1) {
+      if (parts[i].endedAt !== undefined) endedIndexes.push(i)
+    }
+    if (endedIndexes.length > 0) {
+      let next = 0
+      const worker = async () => {
+        while (next < endedIndexes.length) {
+          const idx = endedIndexes[next]
+          next += 1
+          const notePreview = await notePreviewOfAsync(parts[idx])
+          partSummaries[idx].hasNote = notePreview !== undefined
+          partSummaries[idx].notePreview = notePreview
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(OVERVIEW_NOTE_CONCURRENCY, endedIndexes.length) }, worker),
+      )
+    }
     let tasks = []
     let groups = []
     if (roomId === undefined && taskId === undefined) {
@@ -1233,7 +1284,7 @@ export function install(rt) {
       if (beforeSeq <= 0) {
         let hasLater = false
         try {
-          const probe = await ctx.sessionController.page({
+          const probe = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId: part.sessionId },
             ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
             maxMessages: 1,
@@ -1248,7 +1299,7 @@ export function install(rt) {
         return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater, capped: false, failed }
       }
       try {
-        const probe = await ctx.sessionController.page({
+        const probe = await readSessionEventsPage(ctx.sessionController, {
           address: { kind: 'session', sessionId: part.sessionId },
           ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
           maxMessages: 1,
@@ -1877,7 +1928,9 @@ export function install(rt) {
 
   function forgetChatIndexSession(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return
-    forgetGen.set(sessionId, (forgetGen.get(sessionId) ?? 0) + 1)
+    if (sessionOps.has(sessionId)) {
+      forgetGen.set(sessionId, (forgetGen.get(sessionId) ?? 0) + 1)
+    }
     if (disposed || !chatIndex) return
     const index = chatIndex
     try {
@@ -1894,6 +1947,7 @@ export function install(rt) {
   }
 
   const checkpointChatIndex = opts => (disposed || !chatIndex ? undefined : checkpointWal(chatIndex.db, { walPath: `${indexPath}-wal`, ...opts }))
+  const chatIndexStats = () => ({ sessionOps: sessionOps.size, forgetGen: forgetGen.size })
 
   Object.assign(rt, {
     eventsBackwards,
@@ -1906,6 +1960,7 @@ export function install(rt) {
     recallToolOutput,
     forgetChatIndexSession,
     checkpointChatIndex,
+    chatIndexStats,
     partIndex,
     ownChatBrief,
   })

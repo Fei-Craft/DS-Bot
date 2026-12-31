@@ -1612,6 +1612,41 @@ test('host: retrying the same prepared IM event reuses receipts and reports a fa
   assert.equal(s.prompts.length, 1)
 })
 
+test('host: a known IM receipt outlives the bounded chat binding history without widening archive reads (#3619)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedHost(s)
+  const chat = { key: 'grp-rotate', kind: 'group', title: 'Group' }
+  one.chats[chat.key] = { kind: 'group', title: chat.title, target: { botId: 'a' }, at: 1 }
+  const replacements = Array.from({ length: 17 }, (_, i) => 'bot-' + i)
+  for (const id of replacements) s.rt.state.bots[id] = { id, name: id, role: 'Worker', sessionId: id, createdAt: 1 }
+  await s.rt.save()
+  const deliver = id => s.fake.handlers.onMessage({
+    chat, sender: { id: 'u1', name: 'U1' }, text: 'once', mentioned: true, messageId: id,
+  })
+  const flush = s.ctx.sessions.flush
+  s.ctx.sessions.flush = async () => false
+  await assert.rejects(deliver('rotate-1'), error => error?.durable === false)
+  assert.equal(s.prompts.length, 1)
+  s.ctx.sessions.flush = flush
+  for (const botId of replacements) {
+    await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: chat.key, target: { botId } })
+  }
+  assert.equal(one.chats[chat.key].pastTargets.includes('a'), false)
+  const read = s.rt.readSessionEvidence
+  const reads = []
+  s.rt.readSessionEvidence = async (sid, ...args) => {
+    reads.push(sid)
+    return read(sid, ...args)
+  }
+  await deliver('rotate-1')
+  assert.equal(s.prompts.length, 1, 'confirm the original admission rather than prompting the new Bot')
+  await deliver('rotate-2')
+  assert.equal(s.prompts.length, 2, 'distinct deliveries still reach the new Bot')
+  assert.equal(s.prompts.at(-1).sessionId, replacements.at(-1))
+  assert.ok(!reads.includes('a'), 'the evicted target is not a cold candidate')
+})
+
 test('host: the final IM send checks former bindings without reading unrelated sessions (#3619)', async t => {
   const s = await start()
   t.after(s.stop)

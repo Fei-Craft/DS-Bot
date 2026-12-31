@@ -322,6 +322,21 @@ export function install(rt) {
         set.delete(rpcId)
         if (set.size === 0) admittedRpcIds.delete(sessionId)
       }
+      const durability = sessionRpcDurability.get(sessionId)
+      if (durability !== undefined) {
+        const entry = durability.get(rpcId)
+        if (entry !== undefined && entry.userMessage !== true) {
+          durability.delete(rpcId)
+          if (durability.size === 0) sessionRpcDurability.delete(sessionId)
+        }
+      }
+    } else {
+      for (const [sid, durability] of sessionRpcDurability) {
+        const entry = durability.get(rpcId)
+        if (entry === undefined || entry.userMessage === true) continue
+        durability.delete(rpcId)
+        if (durability.size === 0) sessionRpcDurability.delete(sid)
+      }
     }
     for (const [ownerKey, logical] of admittedLogicalRpcIds) {
       if (!logical.has(rpcId)) continue
@@ -799,8 +814,10 @@ export function install(rt) {
             for (const msg of inserted) {
               if (matches(msg)) {
                 everInserted = true
-                claimedInTurn = false
-                turnError = undefined
+                // DSH 0.3+/0.4 returns an unopened claim to the inbox before turn/end.
+                // That re-insertion belongs to the still-open failed turn, so keep
+                // its claim attribution until turn/end reports the turn error.
+                if (!claimedInTurn) turnError = undefined
               }
               if (msg?.source?.kind === 'user') {
                 dropFrom(recoverableAborted, msg?.id)
@@ -1062,7 +1079,14 @@ export function install(rt) {
       const check = () => {
         if (holds()) return finish(true)
         if (hostStopped()) return finish(false)
-        if (inFlight()) sawInFlight = true
+        if (inFlight()) {
+          sawInFlight = true
+          return
+        }
+        // DSH 0.3+/0.4 returns a failed pre-step claim and its cleanup removes it
+        // before/after turn/end; once an observed in-flight prompt is gone
+        // without a user/message, it can never land on this flush wait.
+        if (sawInFlight) finish(false)
       }
       try {
         offs.push(ctx.on('session/event', (evSession, ev) => {
@@ -1363,7 +1387,7 @@ export function install(rt) {
     return undefined
   }
 
-  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, freshAttempt = false, targetOnly = false, includeMemberSegments = false } = {}) => {
+  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, freshAttempt = false, targetOnly = false, includeMemberSegments = false, includeKnownImReceipt = false } = {}) => {
     if (requestId === undefined) return { admitted: false }
     const owner = logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref)
     const ownerKey = ownerKeyOf(owner)
@@ -1436,7 +1460,10 @@ export function install(rt) {
       }
     }
     const isImRequest = typeof requestId === 'string' && requestId.startsWith('im:')
-    if (isImRequest && !targetOnly) {
+    // A fully qualified inbound ID survives more rebindings than pastTargets
+    // remembers. Revalidate exact in-memory receipts across owners without
+    // widening the cold archive scan or trusting a discarded inbox entry.
+    if (isImRequest && (!targetOnly || includeKnownImReceipt)) {
       for (const [key, map] of admittedLogicalRpcIds.entries()) {
         const hit = map.get(requestId)
         if (hit !== undefined) {
@@ -1881,7 +1908,7 @@ export function install(rt) {
       if (typeof src.exchangeId === 'string' && src.exchangeId !== '') {
         rt.forgetDelivery?.(src.exchangeId)
       }
-      if (src.role === 'post') {
+      if (src.role === 'post' || src.role === 'goal') {
         rt.roomRelayDiscarded?.(src, discardSid)
         return
       }
@@ -1998,7 +2025,7 @@ export function install(rt) {
     rt.forgetSessionTurn?.(id)
     rt.forgetSessionModel?.(id)
     rt.releaseSession?.(id, { reason: 'task-pruned' })
-    return rt.deleteSegmentNotes?.([id])
+    return Promise.all([rt.deleteSegmentNotes?.([id]), rt.deleteRestNote?.(id), rt.deleteResolvedViews?.([id])]).then(() => {})
   }
   const sessionBusy = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)

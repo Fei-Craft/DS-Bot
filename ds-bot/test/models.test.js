@@ -769,6 +769,14 @@ test('the catalog attaches thinking levels to models a Bot uses', async () => {
   assert.equal(entries.find(entry => entry.ref === 'stepfun/step-5')?.reasoning, undefined)
 })
 
+test('the catalog attaches thinking levels to models only Workers use', async () => {
+  const reasoning = { efforts: [{ id: 'xhigh', name: 'Extra High' }] }
+  const { rt } = bench({ reasoning: { 'deepseek/v4-flash': { reasoning }, 'stepfun/step-5': { reasoning } } })
+  rt.state.prefs = { workerConfig: { defaultModel: 'deepseek/v4-flash', profiles: [{ id: 'p', model: 'stepfun/step-5' }] } }
+  const entries = await rt.catalog()
+  for (const ref of ['deepseek/v4-flash', 'stepfun/step-5']) assert.deepEqual(entries.find(entry => entry.ref === ref)?.reasoning, reasoning)
+})
+
 // #637: a hosted loop engine publishes a route that resolves models but refuses every
 // generation with HOSTED_ENGINE_ROUTE; once it refuses, nothing chooses it again.
 test('a route refused for not being a model endpoint is chosen nowhere again', async () => {
@@ -2417,4 +2425,33 @@ test('transient cloud or local listing failures preserve retry/force state and a
   await Promise.all([first, second])
   // Only the already in-flight first call ran; the queued forced second call bailed out.
   assert.deepEqual(selected, ['rDoomed:workbuddy-global/deepseek-v4.1-flash-sg'])
+})
+
+test('defaultBotModel falls back to an answerable keyed model when the saved defaultBotModel loses its API key or is refused', async () => {
+  const missing = new Set()
+  const { rt } = bench({
+    providers: { openai: ['gpt-4o'], deepseek: ['v4-flash'] },
+    fallback: { provider: 'deepseek', model: 'v4-flash' },
+  })
+  rt.missingKeys = async () => new Set(missing)
+  rt.state.prefs = { defaultBotModel: 'openai/gpt-4o' }
+
+  assert.equal(await rt.defaultBotModel(), 'openai/gpt-4o')
+
+  // Deleting OpenAI's API key marks openai/gpt-4o as needsKey: true; defaultBotModel falls back cleanly.
+  missing.add('openai')
+  rt.dropCatalog()
+  assert.equal(await rt.defaultBotModel(), 'deepseek/v4-flash')
+
+  // When every provider lacks an API key, defaultBotModel returns undefined instead of an unkeyed route.
+  missing.add('deepseek')
+  rt.dropCatalog()
+  assert.equal(await rt.defaultBotModel(), undefined)
+
+  // Restoring keys restores preferred; refusing preferred falls back to another answerable model.
+  missing.clear()
+  rt.dropCatalog()
+  assert.equal(await rt.defaultBotModel(), 'openai/gpt-4o')
+  await rt.routeRefused('openai/gpt-4o')
+  assert.equal(await rt.defaultBotModel(), 'deepseek/v4-flash')
 })

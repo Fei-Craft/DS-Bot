@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
-import { install } from '../src/host/api/index.js'
+import { install, writeEndpointAtomic } from '../src/host/api/index.js'
 import { createApiRoutes } from '../src/host/api/routes.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -552,4 +552,31 @@ test('read-only host skips startup api-uploads sweep until it takes over write o
 
   const swept = await waitUntil(() => !existsSync(liveWriterUpload))
   assert.equal(swept, true, 'taking over write ownership must sweep orphaned uploads')
+})
+
+test('writeEndpointAtomic uses replaceFileSync semantics and cleans up temp files on failure', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-api-endpoint-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = join(dir, ENDPOINT_FILE)
+
+  // 1. Happy path replaces atomically and leaves no .tmp debris.
+  writeEndpointAtomic(target, { version: 1, baseUrl: 'http://127.0.0.1:17830' })
+  assert.deepEqual(JSON.parse(readFileSync(target, 'utf8')), { version: 1, baseUrl: 'http://127.0.0.1:17830' })
+  assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.tmp')), [])
+
+  // 2. When replace throws (e.g. persistent Windows EPERM / AV lock), temp file is removed in finally.
+  let seenTemp = null
+  assert.throws(() => {
+    writeEndpointAtomic(target, { version: 1, baseUrl: 'http://127.0.0.1:17831' }, {
+      replace: (temp) => {
+        seenTemp = temp
+        assert.equal(existsSync(temp), true, 'temp file exists before replace attempt')
+        throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+      },
+    })
+  }, /EPERM/)
+  assert.ok(seenTemp && !existsSync(seenTemp), 'failed writeEndpointAtomic must unlink its temp file')
+  assert.deepEqual(readdirSync(dir).filter(name => name.endsWith('.tmp')), [], 'no .tmp files may leak after failure')
+  // Original endpoint file remains intact.
+  assert.equal(JSON.parse(readFileSync(target, 'utf8')).baseUrl, 'http://127.0.0.1:17830')
 })

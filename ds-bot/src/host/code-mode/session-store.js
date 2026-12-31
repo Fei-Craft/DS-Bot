@@ -6,6 +6,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024
 const DEFAULT_MAX_ENTRY_BYTES = 8 * 1024 * 1024
 const DEFAULT_MAX_KEYS = 256
+const MIN_MAX_TOMBSTONES = 512
 const DEFAULT_SUMMARY_CHARS = 1200
 const MAX_DESC_CHARS = 200
 
@@ -139,6 +140,9 @@ export class ScriptSessionStore {
     this._onPersistError = typeof onPersistError === 'function' ? onPersistError : null
     this._entries = new Map()
     this._revisions = new Map()
+    this._tombstones = new Set()
+    this._deleteEpoch = 0
+    this._maxTombstones = Math.max(this.maxKeys * 2, MIN_MAX_TOMBSTONES)
     this._totalBytes = 0
     this._persistSeq = 0
     this._destroyed = false
@@ -168,6 +172,8 @@ export class ScriptSessionStore {
     this.filePath = null
     this._destroyed = true
     this.clear()
+    this._revisions.clear()
+    this._tombstones.clear()
     if (filePath) rmSync(filePath, { force: true })
   }
 
@@ -192,9 +198,36 @@ export class ScriptSessionStore {
     }
   }
 
+  defaultRevision() {
+    return this._deleteEpoch
+  }
+
+  _nextRevision(key) {
+    return Math.max(this.revisionOf(key), this._deleteEpoch) + 1
+  }
+
+  _recordLiveRevision(key, rev) {
+    this._tombstones.delete(key)
+    this._revisions.set(key, rev)
+  }
+
+  _recordDeletedKey(key, rev) {
+    this._tombstones.delete(key)
+    this._revisions.set(key, rev)
+    this._tombstones.add(key)
+    while (this._tombstones.size > this._maxTombstones) {
+      const oldest = this._tombstones.values().next().value
+      this._tombstones.delete(oldest)
+      const evictedRev = this._revisions.get(oldest) ?? 0
+      this._revisions.delete(oldest)
+      this._deleteEpoch = Math.max(this._deleteEpoch + 1, evictedRev)
+    }
+  }
+
   revisionOf(key) {
     if (typeof key !== 'string' || FORBIDDEN_KEYS.has(key)) return 0
-    return this._revisions.get(key) ?? 0
+    if (this._revisions.has(key)) return this._revisions.get(key)
+    return this._deleteEpoch
   }
 
   get(key) {
@@ -285,7 +318,7 @@ export class ScriptSessionStore {
 
   _reset() {
     for (const key of this._entries.keys()) {
-      this._revisions.set(key, this.revisionOf(key) + 1)
+      this._recordDeletedKey(key, this._nextRevision(key))
     }
     this._entries.clear()
     this._totalBytes = 0
@@ -346,7 +379,12 @@ export class ScriptSessionStore {
     this._entries = next
     this._totalBytes = totalBytes
     for (const key of affectedKeys) {
-      this._revisions.set(key, this.revisionOf(key) + 1)
+      const nextRev = this._nextRevision(key)
+      if (this._entries.has(key)) {
+        this._recordLiveRevision(key, nextRev)
+      } else {
+        this._recordDeletedKey(key, nextRev)
+      }
     }
     if (persist) this._persist()
   }
@@ -505,12 +543,14 @@ export class ScriptSessionStore {
         }
 
         for (const [key, value] of overlay.entries()) {
+          const nextRev = store._nextRevision(key)
           if (value === null) {
             store._entries.delete(key)
+            store._recordDeletedKey(key, nextRev)
           } else {
             store._entries.set(key, cloneEntry(value))
+            store._recordLiveRevision(key, nextRev)
           }
-          store._revisions.set(key, store.revisionOf(key) + 1)
         }
         store._totalBytes = totalBytes
         overlay.clear()

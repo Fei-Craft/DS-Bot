@@ -21,7 +21,7 @@ import { isOverloadFailure, normalizeFailureCode } from '../src/host/overload.js
 import { isCorruptSessionError } from '../src/host/session-log-repair.js'
 import { install as installResume } from '../src/host/resume.js'
 import { geminiLevelsOf } from '../src/host/provider-schema.js'
-import { DEFAULT_PROGRAM_TOOLS, isProgramTool } from '../src/host/code-mode/sdk-gen.js'
+import { isProgramTool } from '../src/host/code-mode/sdk-gen.js'
 import { preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave } from '../src/client/speech.js'
 import { DSH_CONVERSATION_CSS, DSH_RETURN_CSS, DSH_SHELL_CSS } from '../src/client/styles-dsh.js'
 import { createSessionStatusSource } from '../src/client/host-service.js'
@@ -679,13 +679,11 @@ test('models.js and usage.js prefer DSH 0.3.0 sessionProjections.getProjectionsF
 })
 
 test('code-mode includes DSH 0.3.0 document_* tools alongside 0.2.2 office_* tools', () => {
-  assert.equal(DEFAULT_PROGRAM_TOOLS.has('document_render'), true)
-  assert.equal(DEFAULT_PROGRAM_TOOLS.has('document_convert'), true)
-  assert.equal(DEFAULT_PROGRAM_TOOLS.has('document_recalculate'), true)
-  assert.equal(DEFAULT_PROGRAM_TOOLS.has('office_render'), true)
-  assert.equal(isProgramTool('document_convert', 'script'), true)
-  assert.equal(isProgramTool('document_recalculate', 'script'), true)
-  assert.equal(isProgramTool('document_custom', 'script'), true)
+  assert.equal(isProgramTool('document_render'), true)
+  assert.equal(isProgramTool('document_convert'), true)
+  assert.equal(isProgramTool('document_recalculate'), true)
+  assert.equal(isProgramTool('office_render'), true)
+  assert.equal(isProgramTool('document_custom'), true)
 })
 
 // --- 5. Pass-2 Deep Pitfalls (Office single-skill, CUA held-inputs/HarnessError/Windows,
@@ -1274,5 +1272,29 @@ test('ds_bot_connector_scope filters DSH 0.3.0 toolStep / getAll assemblies whil
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(nullStepCtx.toolSet, origToolSet, 'restores original toolSet cleanly after null toolStep assembly')
   assert.equal(nullStepCtx.toolStep, null, 'restores original null toolStep cleanly')
+
+  // With eager connectors and no connector denies, the work role alone
+  // still has to filter both DSH generations before schema assembly.
+  rt.connectorOffFor = () => []
+  rt.botOf('w1').workMode = 'router'
+  const workerAgent = { id: 'ws', session: { id: 'ws' } }
+  rt.workerOwners.set('ws', { id: 'job', botId: 'w1', sessionId: 'ws', status: 'running' })
+  for (const [agent, allowed, denied] of [
+    [botAgent, 'worker_start', 'bash'],
+    [workerAgent, 'bash', 'worker_start'],
+  ]) {
+    const declarations = [{ name: allowed }, { name: denied }]
+    ctx.tools.definitions = () => declarations
+    const step = { agent, declarations, declares: def => declarations.includes(def) }
+    const set = { dispose() {}, view: () => new Map(declarations.map(d => [d.name, d])) }
+    const assembly = { agent, scope: agent, toolStep: step, toolSet: set }
+    connectorVar(assembly)
+    assert.deepEqual([...assembly.toolSet.view(agent).keys()], [allowed])
+    assert.deepEqual(assembly.toolStep.declarations.map(d => d.name), [allowed])
+    assert.equal(assembly.toolStep.declares(declarations[1]), false)
+    await Promise.resolve()
+    assert.equal(assembly.toolStep, step)
+    assert.equal(assembly.toolSet, set)
+  }
   delete ctx.tools.definitions
 })
