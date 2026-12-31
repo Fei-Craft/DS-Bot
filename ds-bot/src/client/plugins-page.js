@@ -11,12 +11,29 @@ import { PluginMark, browserMetaFor } from './plugin-marks.js'
 import { isExternalBrowserPlugin } from './browser-plugin-mode.js'
 import {
   CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon,
-  PlusIcon, SearchIcon, SpinnerIcon, TrashIcon,
+  PlusIcon, SearchIcon, SpinnerIcon, TrashIcon, WarnIcon,
 } from './icons.js'
 import { Segmented } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { isReservedCuaPlugin, isUnsupportedPlatform, pluginText as localizedField, shownPlugins } from './plugin-text.js'
 import { DelayedLoading } from './delayed-loading.js'
+
+function PluginsSkeleton({ count = 4, compact = false } = {}) {
+  const tiles = h('div', { className: 'bt-plg-grid' },
+    Array.from({ length: count }, (_, index) => h('div', { key: index, className: 'bt-plg-skel-tile' },
+      h('span', { className: 'bt-plg-skel-icon' }),
+      h('span', { className: 'bt-plg-skel-copy' },
+        h('span', { className: 'bt-plg-skel-bar bt-plg-skel-name' }),
+        h('span', { className: 'bt-plg-skel-bar bt-plg-skel-sub' })),
+      h('span', { className: 'bt-plg-skel-btn' }))))
+  return h('div', { className: 'bt-plg-skeleton', role: 'status', 'aria-busy': true, 'aria-label': t('Loading…') },
+    compact
+      ? tiles
+      : h('section', { className: 'bt-plg-section' },
+          h('div', { className: 'bt-plg-sec-head' },
+            h('span', { className: 'bt-plg-skel-bar bt-plg-skel-head' })),
+          tiles))
+}
 
 const DISCOVER_PAGE_SIZE = 24
 
@@ -57,7 +74,7 @@ function pluginErrorText(raw) {
   if (!raw) return ''
   const text = String(raw).trim()
   if (text === 'unsupported-platform') return t('Not supported on this platform.')
-  return hostText(text)
+  return hostText(text).trim() || t('Request failed')
 }
 function safeExternalUrl(raw) {
   if (typeof raw !== 'string') return null
@@ -827,6 +844,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const [view, setView] = useState(() => viewCache?.current ?? null)
   const [loading, setLoading] = useState(view === null)
   const [error, setError] = useState('')
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false)
   const [pendingApproval, setPendingApproval] = useState(null)
   const [subview, setSubview] = useState(null) // null | 'add' | 'installed' | { plugin: id }
   const inLocalSubview = subview !== null || pendingApproval !== null || error !== ''
@@ -847,6 +865,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const [refreshing, setRefreshing] = useState(false)
   const aliveRef = useRef(true)
   const seqRef = useRef(0)
+  const loadSeqRef = useRef(0)
   const busySeqRef = useRef(0)
   const hasViewRef = useRef(view !== null)
   const busyRef = useRef(false)
@@ -857,6 +876,9 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const receiveView = useCallback((next) => {
     hasViewRef.current = true
     if (viewCache) viewCache.current = next
+    setInitialLoadFailed(false)
+    setLoading(false)
+    setRefreshing(false)
     setView(next)
   }, [viewCache])
 
@@ -873,25 +895,37 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   }, [initialFilter])
 
   const load = useCallback((refresh = false, { keepError = false } = {}) => {
-    if (!actions.pluginsList) {
-      setLoading(false)
-      return Promise.resolve()
-    }
     const seq = ++seqRef.current
+    const loadSeq = ++loadSeqRef.current
     if (refresh) setRefreshing(true)
     else if (!hasViewRef.current) setLoading(true)
     if (!keepError) setError('')
-    return Promise.resolve(refresh && actions.pluginsCatalogRefresh ? actions.pluginsCatalogRefresh() : actions.pluginsList(refresh))
+    let req
+    try {
+      const call = refresh && typeof actions?.pluginsCatalogRefresh === 'function'
+        ? () => actions.pluginsCatalogRefresh()
+        : typeof actions?.pluginsList === 'function'
+          ? () => actions.pluginsList(refresh)
+          : null
+      if (!call) throw new Error('Request failed')
+      req = Promise.resolve(call())
+    } catch (failure) {
+      req = Promise.reject(failure)
+    }
+    return req
       .then((next) => {
         if (!aliveRef.current || seq !== seqRef.current) return
-        if (next) receiveView(next)
+        if (!next || typeof next !== 'object') throw new Error('Request failed')
+        receiveView(next)
       })
       .catch((failure) => {
         if (!aliveRef.current || seq !== seqRef.current) return
-        setError(hostText(failure?.message ?? String(failure)))
+        const raw = typeof failure?.message === 'string' ? failure.message.trim() : String(failure ?? '').trim()
+        if (!hasViewRef.current) setInitialLoadFailed(true)
+        setError(raw || 'Request failed')
       })
       .finally(() => {
-        if (!aliveRef.current || seq !== seqRef.current) return
+        if (!aliveRef.current || loadSeq !== loadSeqRef.current) return
         setLoading(false)
         setRefreshing(false)
       })
@@ -908,9 +942,10 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
 
   const exec = (id, promise, { onError } = {}) => {
     const seq = ++seqRef.current
+    if (!hasViewRef.current) loadSeqRef.current += 1
     const busySeq = ++busySeqRef.current
     setBusyId(id)
-    setError('')
+    if (hasViewRef.current) setError('')
     return Promise.resolve(promise)
       .then((res) => {
         if (!aliveRef.current || seq !== seqRef.current) return res
@@ -927,7 +962,17 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         const handled = onError?.(failure) === true
         if (!handled) {
           onDismissTour?.()
-          setError(hostText(failure?.message ?? String(failure)))
+          const raw = typeof failure?.message === 'string' ? failure.message.trim() : String(failure ?? '').trim()
+          setError(raw || 'Request failed')
+        }
+        if (!hasViewRef.current) {
+          if (handled) {
+            void load(false)
+          } else {
+            setInitialLoadFailed(true)
+            setLoading(false)
+            setRefreshing(false)
+          }
         }
         throw failure
       })
@@ -1144,6 +1189,19 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const browserSlotError = browserSlot?.status === 'error' || browserSlot?.status === 'unavailable'
     ? pluginErrorText(browserSlot.error || t('Active browser plugin failed to load.'))
     : null
+  const initialLoadError = Boolean(view === null && !loading && !refreshing)
+  const initialLoadErrorCard = initialLoadError
+    ? h('div', { key: 'err', className: 'bt-plg-banner bt-plg-load-error', 'data-tone': 'error', role: 'alert' },
+        h('div', { className: 'bt-plg-load-error-body' },
+          h('span', { className: 'bt-plg-load-error-icon' }, h(WarnIcon)),
+          h('span', { className: 'bt-plg-load-error-msg' }, pluginErrorText(error || 'Request failed'))),
+        h('button', {
+          type: 'button',
+          className: 'bt-soft bt-soft-sm bt-plg-load-retry',
+          disabled: loading || refreshing,
+          onClick: () => void load(false),
+        }, t('Retry')))
+    : null
   const canFallbackToBotBrowser = Boolean(
     browserSlotError
     && botBrowserPlugin
@@ -1180,9 +1238,10 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const banners = [
     showReadOnlyBanner ? h('div', { key: 'ro', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'status' },
       h('span', null, hostText(roster.readOnly))) : null,
-    error ? h('div', { key: 'err', className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
+    error && !initialLoadError ? h('div', { key: 'err', className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, pluginErrorText(error)),
       h('button', { type: 'button', className: 'bt-x', 'aria-label': t('Dismiss'), onClick: () => setError('') }, '×')) : null,
+    !inMainView ? initialLoadErrorCard : null,
     pendingApproval ? h('div', { key: 'approval', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'alert' },
       h('span', null, t('Build scripts require approval for: {packages}', { packages: pendingApproval.packages.join(', ') })),
       h('div', { className: 'bt-plg-banner-actions' },
@@ -1230,8 +1289,13 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
 
   // Subview: Add custom plugin & registries
   if (subview === 'add') {
-    return h('div', { className: 'bt-plugins-page' },
+    const subviewLoading = (loading || refreshing) && !view
+    return h('div', { className: 'bt-plugins-page', 'aria-busy': subviewLoading || undefined },
       banners,
+      subviewLoading
+        ? h(DelayedLoading, null, h('div', { className: 'bt-plg-banner', role: 'status', 'aria-busy': true },
+            h('span', null, t('Loading…'))))
+        : null,
       h(AddCustomSection, {
         key: 'add-custom',
         view,
@@ -1251,67 +1315,75 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   if (subview === 'installed') {
     const installedBrowser = installedAll.filter(p => p.slot === 'browser')
     const installedOther = installedAll.filter(p => !p.slot)
-    return h('div', { className: 'bt-plugins-page' },
+    const subviewLoading = (loading || refreshing) && !view
+    return h('div', { className: 'bt-plugins-page', 'aria-busy': subviewLoading || undefined },
       banners,
       h(Subview, { title: t('Installed'), onBack: () => setSubview(null) },
-        installedBrowser.length > 0 ? h('section', { className: 'bt-plg-section' },
-          h('div', { className: 'bt-plg-sec-head' },
-            h('h3', null, t('Browser plugins')),
-            stagePlugin && !stageIsOff ? h('span', { className: 'bt-plg-sec-meta' }, `${t('In use')}: ${localizedField(stagePlugin, 'name') || stagePlugin.name}`) : null),
-          h('div', { className: 'bt-plg-list' },
-            installedBrowser.map(plugin => h(PluginTile, {
-              key: plugin.id,
-              plugin,
-              compact: true,
-              singleBrowser: singleBrowserMode,
-              managerAvailable: view?.managerAvailable === true,
-              busyId,
-              readOnly,
-              onOpen: id => openSubview({ plugin: id }),
-              onActivateSlot: handleActivateSlot,
-              onInstall: handleInstall,
-              onToggle: handleToggle,
-              onCopy: handleCopy,
-              onConsent: handleConsent,
-            })))) : null,
-        installedOther.length > 0 ? h('section', { className: 'bt-plg-section' },
-          h('div', { className: 'bt-plg-sec-head' }, h('h3', null, t('Installed plugins'))),
-          h('div', { className: 'bt-plg-list' },
-            installedOther.map(plugin => h(PluginTile, {
-              key: plugin.id,
-              plugin,
-              compact: true,
-              managerAvailable: view?.managerAvailable === true,
-              busyId,
-              readOnly,
-              onOpen: id => openSubview({ plugin: id }),
-              onActivateSlot: handleActivateSlot,
-              onInstall: handleInstall,
-              onToggle: handleToggle,
-              onCopy: handleCopy,
-              onConsent: handleConsent,
-            })))) : null))
+        subviewLoading
+          ? h(DelayedLoading, null, h(PluginsSkeleton))
+          : [
+            installedBrowser.length > 0 ? h('section', { key: 'installed-browser', className: 'bt-plg-section' },
+              h('div', { className: 'bt-plg-sec-head' },
+                h('h3', null, t('Browser plugins')),
+                stagePlugin && !stageIsOff ? h('span', { className: 'bt-plg-sec-meta' }, `${t('In use')}: ${localizedField(stagePlugin, 'name') || stagePlugin.name}`) : null),
+              h('div', { className: 'bt-plg-list' },
+                installedBrowser.map(plugin => h(PluginTile, {
+                  key: plugin.id,
+                  plugin,
+                  compact: true,
+                  singleBrowser: singleBrowserMode,
+                  managerAvailable: view?.managerAvailable === true,
+                  busyId,
+                  readOnly,
+                  onOpen: id => openSubview({ plugin: id }),
+                  onActivateSlot: handleActivateSlot,
+                  onInstall: handleInstall,
+                  onToggle: handleToggle,
+                  onCopy: handleCopy,
+                  onConsent: handleConsent,
+                })))) : null,
+            installedOther.length > 0 ? h('section', { key: 'installed-other', className: 'bt-plg-section' },
+              h('div', { className: 'bt-plg-sec-head' }, h('h3', null, t('Installed plugins'))),
+              h('div', { className: 'bt-plg-list' },
+                installedOther.map(plugin => h(PluginTile, {
+                  key: plugin.id,
+                  plugin,
+                  compact: true,
+                  managerAvailable: view?.managerAvailable === true,
+                  busyId,
+                  readOnly,
+                  onOpen: id => openSubview({ plugin: id }),
+                  onActivateSlot: handleActivateSlot,
+                  onInstall: handleInstall,
+                  onToggle: handleToggle,
+                  onCopy: handleCopy,
+                  onConsent: handleConsent,
+                })))) : null,
+          ]))
   }
 
   if (only !== null) {
     const plugin = plugins.find(entry => entry.id === only)
-    return h('div', { className: 'bt-plugins-page bt-plg-only' },
+    const onlyLoading = (loading || refreshing) && !view
+    return h('div', { className: 'bt-plugins-page bt-plg-only', 'aria-busy': onlyLoading || undefined },
       banners,
-      plugin ? h('div', { className: 'bt-plg-grid' }, h(PluginTile, {
-        plugin,
-        compact: true,
-        singleBrowser: singleBrowserMode,
-        hint: plugin.slot === 'browser' ? t('Browser plugin') : t('Plugin'),
-        managerAvailable: view?.managerAvailable === true,
-        busyId,
-        readOnly,
-        onOpen: id => openSubview({ plugin: id }),
-        onActivateSlot: handleActivateSlot,
-        onInstall: handleInstall,
-        onToggle: handleToggle,
-        onCopy: handleCopy,
-        onConsent: handleConsent,
-      })) : null)
+      onlyLoading
+        ? h(DelayedLoading, null, h(PluginsSkeleton, { count: 1, compact: true }))
+        : plugin ? h('div', { className: 'bt-plg-grid' }, h(PluginTile, {
+          plugin,
+          compact: true,
+          singleBrowser: singleBrowserMode,
+          hint: plugin.slot === 'browser' ? t('Browser plugin') : t('Plugin'),
+          managerAvailable: view?.managerAvailable === true,
+          busyId,
+          readOnly,
+          onOpen: id => openSubview({ plugin: id }),
+          onActivateSlot: handleActivateSlot,
+          onInstall: handleInstall,
+          onToggle: handleToggle,
+          onCopy: handleCopy,
+          onConsent: handleConsent,
+        })) : null)
   }
 
   const showCategories = availableCategories.length > 2 || category !== 'all'
@@ -1324,7 +1396,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const visibleCommunity = communityDiscover.slice(0, discoverLimit)
   const remainingCommunity = Math.max(0, communityDiscover.length - visibleCommunity.length)
 
-  return h('div', { className: 'bt-plugins-page', 'aria-busy': loading || undefined },
+  return h('div', { className: 'bt-plugins-page', 'aria-busy': (loading || (refreshing && !view)) || undefined },
     banners,
     h('div', { className: 'bt-plg-bar', 'data-tour': 'plugins-bar' },
       // Two filters that show the same list are no choice (unless deep-linked into a specific filter).
@@ -1345,8 +1417,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
           type: 'button',
           className: 'bt-soft bt-soft-sm bt-with-icon',
           'data-tour': 'plugins-custom',
-          disabled: readOnly,
-          onClick: () => { if (!readOnly) openSubview('add') },
+          disabled: readOnly || initialLoadError || initialLoadFailed,
+          onClick: () => { if (!readOnly && !initialLoadError && !initialLoadFailed) openSubview('add') },
         }, h(PlusIcon), t('Custom')))),
     showToolbar ? h('div', { className: 'bt-plg-toolbar' },
       showInlineSearch ? h('div', { className: 'bt-plg-search' },
@@ -1373,9 +1445,11 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
           onClick: () => { setSourceFilter(id); setDiscoverLimit(DISCOVER_PAGE_SIZE) },
         }, label))) : null) : null,
     category === 'all' && !normalizedQuery && sourceFilter === 'all' ? windowPlugins : null,
-    loading && !view
-      ? h(DelayedLoading, null, h('p', { className: 'bt-plg-empty' }, t('Loading…')))
-      : [
+    (loading || refreshing) && !view
+      ? h(DelayedLoading, null, h(PluginsSkeleton))
+      : initialLoadError
+        ? initialLoadErrorCard
+        : [
         showBrowserSection ? h('section', { key: 'browser-slot', className: 'bt-plg-section bt-plg-browser-sec', 'data-tour': 'plugins-browser' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser control'))),
@@ -1486,7 +1560,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               className: 'bt-soft bt-soft-sm',
               onClick: () => setDiscoverLimit(n => n + DISCOVER_PAGE_SIZE),
             }, t('Show more ({count})', { count: remainingCommunity }))) : null) : null,
-        !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0
+        view !== null && !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0
           ? h('p', { key: 'empty', className: 'bt-plg-empty' }, t('No matching plugins'))
           : null,
       ],

@@ -2,6 +2,7 @@
 // line in its details panel. DSH runs the tasks (see src/host/schedules.js); a task
 // sends its prompt to the Bot's chat when it is due.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { DelayedLoading } from './delayed-loading.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ClockIcon, CodeIcon, PauseIcon, PlusIcon, RefreshIcon, ResumeIcon, TrashIcon } from './icons.js'
 import { Segmented, reducedMotion } from './motion.js'
@@ -40,17 +41,26 @@ export function useSchedulesState(actions) {
       if (!stopped && !inFlight && nextView?.pending === true) schedule(nextView)
     }
     rescheduleListeners.add(onPublish)
-    const load = () => {
+    const load = ({ clearError = false } = {}) => {
       if (stopped || inFlight) return
       if (typeof document !== 'undefined' && document.hidden) return
+      if (clearError) setError('')
       inFlight = true
       const seq = publishSeq
       let latest = shared
-      Promise.resolve(actions.schedules?.())
+      let req
+      try {
+        if (typeof actions?.schedules !== 'function') throw new Error('Request failed')
+        req = Promise.resolve(actions.schedules())
+      } catch (failure) {
+        req = Promise.reject(failure)
+      }
+      req
         .then((next) => {
           if (stopped) return
+          if (!next || typeof next !== 'object') throw new Error('Request failed')
           setError('')
-          if (next !== undefined && publishSeq === seq) {
+          if (publishSeq === seq) {
             latest = next
             publish(next)
           } else {
@@ -58,7 +68,10 @@ export function useSchedulesState(actions) {
           }
         })
         .catch((failure) => {
-          if (!stopped && publishSeq === seq) setError(hostText(failure?.message ?? String(failure)))
+          if (!stopped && publishSeq === seq) {
+            const raw = typeof failure?.message === 'string' ? failure.message.trim() : String(failure ?? '').trim()
+            setError((raw ? hostText(raw).trim() : '') || t('Request failed'))
+          }
           latest = shared
         })
         .finally(() => { inFlight = false; schedule(latest) })
@@ -79,7 +92,7 @@ export function useSchedulesState(actions) {
       rescheduleListeners.delete(onPublish)
     }
   }, [])
-  return { view, error, retry: () => { setError(''); loadRef.current?.() } }
+  return { view, error, retry: () => { loadRef.current?.({ clearError: true }) } }
 }
 export function useSchedules(actions) {
   return useSchedulesState(actions).view
@@ -484,6 +497,18 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'data-tour': 'open-plugins', onClick: () => actions.openSettings('dsh', 'plugins') }, t('Open Plugins')))
 }
 
+function SchedulesSkeleton() {
+  return h('section', { className: 'bt-set-section', role: 'status', 'aria-busy': true, 'aria-label': t('Loading…') },
+    h('div', { className: 'bt-la-sec-head' },
+      h('span', { className: 'bt-task-skel-bar bt-task-skel-head' })),
+    h('div', { className: 'bt-set-card bt-task-skel-card' },
+      Array.from({ length: 3 }, (_, index) => h('div', { key: index, className: 'bt-set-row bt-task-skel-row' },
+        h('div', { className: 'bt-set-copy bt-task-skel-copy' },
+          h('span', { className: 'bt-task-skel-bar bt-task-skel-title' }),
+          h('span', { className: 'bt-task-skel-bar bt-task-skel-sub' })),
+        h('span', { className: 'bt-task-skel-bar bt-task-skel-meta' })))))
+}
+
 // A plain `start` opens the create form for that Bot or group chat; the
 // `bot:<id>`/`room:<id>` form asks for just that owner's tasks, which is how a
 // Bot's own view gets here.
@@ -509,7 +534,7 @@ export function SchedulesPage({ roster, actions, start, onDismissTour = null, on
         h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, loadError),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: retry }, t('Retry')))
     }
-    return h('div', { className: 'bt-set-hint' }, t('Loading…'))
+    return h(DelayedLoading, null, h(SchedulesSkeleton))
   }
   const hasAnyService = view.available === true || view.scriptAvailable === true || (view.tasks?.length ?? 0) > 0
   if (!hasAnyService) {
@@ -664,6 +689,14 @@ export const SCHEDULE_CSS = `
 .bt-task-off-mark svg{width:20px;height:20px}
 .bt-task-off-title{font-size:14px;line-height:20px;font-weight:600}
 .bt-task-off .bt-set-hint{max-width:380px}
+.bt-task-skel-bar{display:block;border-radius:4px;background:var(--bt-hover)}
+.bt-task-skel-head{width:140px;height:14px;border-radius:6px}
+.bt-task-skel-row{cursor:default;justify-content:space-between;gap:12px}
+.bt-task-skel-row:hover{background:none}
+.bt-task-skel-copy{gap:6px}
+.bt-task-skel-title{width:44%;height:12px}
+.bt-task-skel-sub{width:68%;height:10px}
+.bt-task-skel-meta{flex:none;width:56px;height:10px}
 .bt-task-list{display:flex;flex-direction:column;gap:2px}
 .bt-task-line{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:6px 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink);font:inherit;font-size:13px;text-align:left;cursor:pointer;transition:background-color .12s ease}
 .bt-task-line:hover{background:var(--bt-hover)}

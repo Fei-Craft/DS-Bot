@@ -1,9 +1,10 @@
 // Settings → Feedback: report a problem as a GitHub issue with the diagnostics filled
 // in, see the latest errors, and download the log. Also the toast for actions that
 // fail away from any form (menus, the palette).
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
+import { DelayedLoading } from './delayed-loading.js'
 import { clearClientErrors, clientErrors, clientFacts, extractProviderReason, failureLabel, isAuthLikeFailure, issueUrl, shouldShowProviderReason, WHAT_MAX } from './diagnostics.js'
-import { dateLocale, t } from './i18n.js'
+import { dateLocale, hostText, t } from './i18n.js'
 import { SPRING_SHAPE } from './motion.js'
 import { reserveWindow } from './open-window.js'
 import { InfoLabel } from './info-label.js'
@@ -52,28 +53,109 @@ const SOURCES = { turn: 'Model call', host: 'DS Bot', api: 'DS Bot', browser: 'T
 // Where the new issue opens; `go(url)` tells whether it did.
 const issueWindow = reserveWindow
 
+function FeedbackErrorsSkeleton() {
+  return h('div', { className: 'bt-set-row bt-fb-skel-row', role: 'status', 'aria-busy': true, 'aria-label': t('Loading…') },
+    h('span', { className: 'bt-fb-skel-dot' }),
+    h('div', { className: 'bt-set-copy bt-fb-skel-copy' },
+      h('span', { className: 'bt-fb-skel-line bt-fb-skel-title' }),
+      h('span', { className: 'bt-fb-skel-line bt-fb-skel-sub' })))
+}
+
+function failureMessage(failure) {
+  const raw = typeof failure?.message === 'string' ? failure.message.trim() : String(failure ?? '').trim()
+  return (raw ? hostText(raw).trim() : '') || t('Request failed')
+}
+
 export function FeedbackPage({ actions, run, Section, Row }) {
   const [what, setWhat] = useState('')
   const [report, setReport] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [preview, setPreview] = useState(false)
   const [note, setNote] = useState('')
+  const aliveRef = useRef(true)
+  const latestRef = useRef(0)
+  const hasReportRef = useRef(false)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => { aliveRef.current = false }
+  }, [])
   // Each action reads the report again, so it holds errors from the last few seconds.
-  const fetchReport = () => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => { setReport(next); return next })
+  const fetchReport = (ticket = ++latestRef.current) => {
+    if (!hasReportRef.current) {
+      setLoading(true)
+      setLoadError('')
+    }
+    let req
+    try {
+      if (typeof actions?.diagnostics !== 'function') throw new Error('Request failed')
+      req = Promise.resolve(actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }))
+    } catch (failure) {
+      req = Promise.reject(failure)
+    }
+    return req.then((next) => {
+      if (!next || typeof next !== 'object') throw new Error('Request failed')
+      return next
+    }).then((next) => {
+      if (!aliveRef.current || ticket !== latestRef.current) return null
+      hasReportRef.current = true
+      setReport(next)
+      setLoadError('')
+      setLoading(false)
+      return next
+    }, (failure) => {
+      if (!aliveRef.current || ticket !== latestRef.current) return null
+      setLoading(false)
+      if (!hasReportRef.current) {
+        setLoadError(failureMessage(failure))
+        return null
+      }
+      throw failure
+    })
+  }
   const load = () => fetchReport().then(() => undefined)
-  useEffect(() => { void run(load()) }, [])
+  const loadInitial = (clearOuter = false) => {
+    const ticket = ++latestRef.current
+    setLoading(true)
+    setLoadError('')
+    return fetchReport(ticket)
+      .then((next) => {
+        if (clearOuter && next && aliveRef.current && ticket === latestRef.current) {
+          void run(Promise.resolve())
+        }
+      })
+      .catch(() => undefined)
+  }
+  useEffect(() => { void loadInitial() }, [])
 
-  const copyReport = () => run(fetchReport().then(async (next) => {
-    const copied = await copy(next.markdown)
-    setNote(copied ? t('Copied the diagnostics.') : t('Could not copy. Select the text below and copy it.'))
-    if (!copied) setPreview(true)
-  }))
+  const copyReport = () => {
+    const ticket = ++latestRef.current
+    return run(fetchReport(ticket).then(async (next) => {
+      if (!next || !aliveRef.current || ticket !== latestRef.current) return
+      const copied = await copy(next.markdown)
+      if (!aliveRef.current || ticket !== latestRef.current) return
+      setNote(copied ? t('Copied the diagnostics.') : t('Could not copy. Select the text below and copy it.'))
+      if (!copied) setPreview(true)
+    }))
+  }
   const [issueLink, setIssueLink] = useState(null)
   const openIssue = () => {
     const target = issueWindow()
-    run(fetchReport().then(async (next) => {
+    const ticket = ++latestRef.current
+    let navigated = false
+    run(fetchReport(ticket).then(async (next) => {
+      if (!next || !aliveRef.current || ticket !== latestRef.current) {
+        target.close()
+        return
+      }
       const copied = await copy(next.markdown)
+      if (!aliveRef.current || ticket !== latestRef.current) {
+        target.close()
+        return
+      }
       const { url, inline } = issueUrl(next.issuesUrl, { what, diagnostics: next.markdown })
       if (target.go(url)) {
+        navigated = true
         setIssueLink(null)
         setNote(inline
           ? t('Opened a new GitHub issue with the diagnostics filled in. Check it before you submit.')
@@ -85,6 +167,9 @@ export function FeedbackPage({ actions, run, Section, Row }) {
         setNote(t('The browser blocked the new window.'))
       }
       if (!inline && !copied) setPreview(true)
+    }).catch((failure) => {
+      if (!navigated) target.close()
+      throw failure
     }))
   }
   const downloadLog = () => run(actions.diagnosticsLog().then((text) => {
@@ -106,7 +191,7 @@ export function FeedbackPage({ actions, run, Section, Row }) {
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setPreview(!preview), 'aria-expanded': preview }, preview ? t('Hide') : t('Show')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: copyReport }, t('Copy')),
         h('button', { type: 'button', className: 'bt-fb-primary', title: t('Nothing is sent until you submit it on GitHub.'), onClick: openIssue }, t('Report on GitHub'))),
-      preview ? h('div', { className: 'bt-set-row bt-fb-preview' }, h('pre', { tabIndex: 0, 'aria-label': t('Diagnostics') }, report?.markdown || t('Loading…'))) : null),
+      preview ? h('div', { className: 'bt-set-row bt-fb-preview' }, h('pre', { tabIndex: 0, 'aria-label': t('Diagnostics') }, report?.markdown || (loadError || t('Loading…')))) : null),
     note ? h('div', { key: 'note', className: 'bt-note bt-fb-note', role: 'status' },
       note,
       issueLink ? [' ', h('a', { key: 'link', href: issueLink, target: '_blank', rel: 'noopener noreferrer' }, t('Open the issue'))] : null) : null,
@@ -119,6 +204,13 @@ export function FeedbackPage({ actions, run, Section, Row }) {
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: downloadLog }, t('Download')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: clearLog, disabled: !report || total === 0 }, t('Clear'))),
     },
+      report === null && loadError
+        ? h('div', { key: 'load-error', className: 'bt-set-row bt-fb-err-row', role: 'alert' },
+            h('span', { className: 'bt-danger bt-set-hint' }, loadError),
+            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: loading, onClick: () => void loadInitial(true) }, t('Retry')))
+        : report === null
+          ? h(DelayedLoading, { key: 'loading' }, h(FeedbackErrorsSkeleton))
+          : null,
       shown.map((entry, index) => h('div', { key: `${entry.time}-${index}`, className: 'bt-set-row bt-fb-entry', title: isAuthLikeFailure(entry.code, entry.status) ? (entry.code || undefined) : entry.text },
             h('span', { className: 'bt-fb-dot', 'data-level': entry.level, 'aria-hidden': true }),
             h('div', { className: 'bt-set-copy' },
@@ -131,7 +223,14 @@ export function FeedbackPage({ actions, run, Section, Row }) {
 export const FEEDBACK_CSS = `
 .bt-fb-actions{display:inline-flex;align-items:center;gap:6px}
 .bt-fb-what{cursor:default}
-.bt-fb-what:hover,.bt-fb-entry:hover,.bt-fb-preview:hover{background:none}
+.bt-fb-what:hover,.bt-fb-entry:hover,.bt-fb-preview:hover,.bt-fb-err-row:hover,.bt-fb-skel-row:hover{background:none}
+.bt-fb-err-row{cursor:default;justify-content:space-between;gap:12px}
+.bt-fb-skel-row{cursor:default;align-items:flex-start}
+.bt-fb-skel-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;margin-top:6px;background:var(--bt-hover)}
+.bt-fb-skel-copy{gap:6px}
+.bt-fb-skel-line{display:block;height:10px;border-radius:4px;background:var(--bt-hover)}
+.bt-fb-skel-title{width:52%}
+.bt-fb-skel-sub{width:34%}
 .bt-fb-what .bt-input-area{min-height:80px}
 .bt-fb-preview{cursor:default;padding:0}
 .bt-fb-preview pre{margin:0;width:100%;max-height:240px;overflow:auto;padding:10px 12px;box-sizing:border-box;font:11px/16px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--bt-ink-2);white-space:pre-wrap;word-break:break-word;outline:none}

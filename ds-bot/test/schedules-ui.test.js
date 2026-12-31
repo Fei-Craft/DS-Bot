@@ -153,7 +153,7 @@ test('SchedulesPage surfaces load errors with Retry instead of hanging on Loadin
   }
   const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
   const first = harness.render(el())
-  assert.match(textOf(first), /Loading…/)
+  assert.equal(first, null, 'DelayedLoading must not flash immediate Loading… text before 150ms')
   await tick()
   await tick()
   const failed = harness.render(el())
@@ -162,6 +162,162 @@ test('SchedulesPage surfaces load errors with Retry instead of hanging on Loadin
   assert.ok(retryBtn, 'failed load must offer a Retry button')
 
   fail = false
+  retryBtn.props.onClick()
+  await tick()
+  await tick()
+  const recovered = harness.render(el())
+  assert.equal(calls, 2)
+  assert.match(textOf(recovered), /Scheduled tasks · /)
+})
+
+test('SchedulesPage renders DelayedLoading skeleton card instead of immediate Loading… text while pending', async (t) => {
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+
+  const actions = {
+    schedules: () => new Promise(() => {}),
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  const immediate = harness.render(el())
+  assert.equal(immediate, null, 'SchedulesPage must stay silent during the 150ms DelayedLoading window')
+
+  await new Promise(r => setTimeout(r, 180))
+  const delayed = harness.render(el())
+  const skelCard = findAll(delayed, n => n.props?.className?.includes('bt-task-skel-card'))[0]
+  assert.ok(skelCard, 'SchedulesPage must render skeleton card after 150ms')
+  assert.equal(delayed.props.role, 'status')
+  assert.equal(delayed.props['aria-busy'], true)
+  assert.doesNotMatch(textOf(delayed), /Loading…/, 'skeleton must replace plain Loading… text')
+})
+
+test('SchedulesPage falls back to generic error message with Retry when schedules() rejects with empty message', async (t) => {
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+
+  const actions = {
+    schedules: () => Promise.reject(new Error('')),
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  harness.render(el())
+  await tick()
+  await tick()
+  const failed = harness.render(el())
+  assert.match(textOf(failed), /Request failed/, 'empty error message must fall back to generic error text')
+  const retryBtn = findAll(failed, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retryBtn, 'empty error rejection must still offer a Retry button instead of sticking on skeleton')
+})
+
+test('SchedulesPage catches synchronous throws and falsy/missing schedules() results and recovers on Retry', async (t) => {
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+
+  let step = 0
+  const actions = {
+    schedules: () => {
+      step += 1
+      if (step === 1) throw new Error('Sync schedules crash')
+      if (step === 2) return Promise.resolve(undefined)
+      return Promise.resolve({ available: true, canPause: true, tasks: [] })
+    },
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  assert.doesNotThrow(() => harness.render(el()))
+  await tick()
+  await tick()
+  const afterSync = harness.render(el())
+  assert.match(textOf(afterSync), /Sync schedules crash/)
+  const retry1 = findAll(afterSync, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retry1)
+
+  retry1.props.onClick()
+  await tick()
+  await tick()
+  const afterFalsy = harness.render(el())
+  assert.match(textOf(afterFalsy), /Request failed/, 'undefined schedules() resolution must surface error instead of sticking on skeleton')
+  const retry2 = findAll(afterFalsy, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retry2)
+
+  retry2.props.onClick()
+  await tick()
+  await tick()
+  const recovered = harness.render(el())
+  assert.equal(step, 3)
+  assert.match(textOf(recovered), /Scheduled tasks · /)
+})
+
+test('SchedulesPage retry() keeps the error and Retry button visible when document.hidden is true', async (t) => {
+  const prevDocument = globalThis.document
+  const listeners = new Map()
+  const fakeDoc = {
+    hidden: false,
+    addEventListener(type, fn) { listeners.set(type, fn) },
+    removeEventListener(type) { listeners.delete(type) },
+  }
+  globalThis.document = fakeDoc
+  const code = await loadSchedulesModule()
+  const harness = makeReact()
+  t.after(() => {
+    try { harness.unmount() } finally {
+      if (prevDocument === undefined) delete globalThis.document
+      else globalThis.document = prevDocument
+    }
+  })
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const { SchedulesPage } = mod.exports
+
+  let calls = 0
+  const actions = {
+    schedules: async () => {
+      calls += 1
+      if (calls === 1) throw new Error('Initial schedules failure')
+      return { available: true, canPause: true, tasks: [] }
+    },
+    openSettings() {},
+  }
+  const el = () => harness.React.createElement(SchedulesPage, { roster: ROSTER, actions })
+  harness.render(el())
+  await tick()
+  await tick()
+  const failed = harness.render(el())
+  assert.equal(calls, 1)
+  assert.match(textOf(failed), /Initial schedules failure/)
+  const retryBtn = findAll(failed, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+  assert.ok(retryBtn)
+
+  // Triggering retry while document.hidden is true must skip the fetch AND preserve the error UI.
+  fakeDoc.hidden = true
+  retryBtn.props.onClick()
+  const stillFailed = harness.render(el())
+  assert.equal(calls, 1, 'retry must not fetch while document.hidden is true')
+  assert.match(textOf(stillFailed), /Initial schedules failure/, 'error must remain visible when retry is skipped due to document.hidden')
+  assert.ok(findAll(stillFailed, n => n.type === 'button' && textOf(n) === 'Retry')[0], 'Retry button must remain available')
+
+  // Once visible again, retry clears the error, fetches, and recovers.
+  fakeDoc.hidden = false
   retryBtn.props.onClick()
   await tick()
   await tick()
