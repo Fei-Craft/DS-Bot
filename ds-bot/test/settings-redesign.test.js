@@ -6,18 +6,35 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const bundleCache = new Map()
 
-async function loadBundle(contents) {
-  const { outputFiles } = await build({
-    stdin: { contents, resolveDir: join(repoRoot, 'ds-bot') },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
-  })
-  return outputFiles[0].text
+// Shared entry for every test that evaluates `./src/client/settings.js` (which already
+// bundles `settings-tour.js` and `settings-part.js`), so the heavy settings graph builds
+// once while each test still evaluates the immutable JS string in a fresh module scope.
+const SETTINGS_BUNDLE_ENTRY = [
+  "export { GeneralPage, SettingsPages as SettingsDialog } from './src/client/settings.js'",
+  "export { searchHits } from './src/client/settings-palette.js'",
+  "export { SettingsTour, TOUR_SEEN_KEY, computeCardLayout, hasSectionTour, measureSpotlightElement, placeCard, stepsForTour } from './src/client/settings-tour.js'",
+].join('\n')
+
+function loadBundle(contents, extraOptions = {}) {
+  const key = `${contents}\0${JSON.stringify(extraOptions)}`
+  let pending = bundleCache.get(key)
+  if (!pending) {
+    pending = build({
+      stdin: { contents, resolveDir: join(repoRoot, 'ds-bot') },
+      bundle: true,
+      format: 'cjs',
+      platform: 'browser',
+      write: false,
+      logLevel: 'silent',
+      external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+      ...extraOptions,
+    }).then(({ outputFiles }) => outputFiles[0].text)
+    pending.catch(() => { bundleCache.delete(key) })
+    bundleCache.set(key, pending)
+  }
+  return pending
 }
 
 function makeStatefulReact() {
@@ -221,7 +238,7 @@ const withGlobals = async (fn) => {
 }
 
 test('General settings use the effective review state and protect unavailable or read-only profiles', async () => {
-  const code = await loadBundle("export { GeneralPage } from './src/client/settings.js'; export { searchHits } from './src/client/settings-palette.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -276,7 +293,7 @@ test('General settings use the effective review state and protect unavailable or
 })
 
 test('New Bots settings save, reset, and show refusals for the team Agent preset', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -296,7 +313,7 @@ test('New Bots settings save, reset, and show refusals for the team Agent preset
         prefs = { ...prefs, ...patch }
       },
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
       page: 'general', roster: { ...baseRoster, prefs }, actions,
     }))
     const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -413,6 +430,36 @@ test('Create Bot shows the host default when the inherited preset is unavailable
   })
 })
 
+test('shared to-do rows keep labeled native checkboxes beneath the custom indicator', async () => {
+  const code = await loadBundle("export { GroupTodos } from './src/client/group-settings.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const calls = []
+  const render = todos => harness.render(harness.React.createElement(mod.exports.GroupTodos, {
+    room: { id: 'room', todos },
+    actions: { roomTodoCheck: async (...args) => { calls.push(args); throw new Error('offline') } },
+  }))
+  assert.equal(findAll(render([]), node => node.type === 'input').length, 0)
+  const tree = render([{ id: 'open', text: 'Open task' }, { id: 'done', text: 'Done task', done: true }])
+  const labels = findAll(tree, node => node.type === 'label')
+  assert.equal(labels.length, 2)
+  for (const [index, label] of labels.entries()) {
+    const [input] = findAll(label, node => node.type === 'input')
+    const [indicator] = findAll(label, node => node.props?.className === 'bt-gt-box')
+    assert.equal(input.props.type, 'checkbox')
+    assert.equal(input.props.checked, index === 1)
+    assert.equal(indicator.props['aria-hidden'], true)
+    assert.equal(findAll(indicator, node => node.type === 'svg').length, index)
+    assert.equal(textOf(label), index === 0 ? 'Open task' : 'Done task')
+    input.props.onChange()
+  }
+  assert.deepEqual(calls, [['room', 'open', true], ['room', 'done', false]])
+  harness.unmount()
+})
+
 test('group settings distinguish user mentions from admin assignments', async () => {
   const code = await loadBundle(`
     export { GroupSettingsForm } from './src/client/group-settings.js'
@@ -457,7 +504,7 @@ test('group settings distinguish user mentions from admin assignments', async ()
 })
 
 test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discrete domain tabs for every legacy deep link', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -483,7 +530,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
 
     const renderPage = (page, id = null, extraProps = {}) => {
       harness.unmount()
-      return harness.render(harness.React.createElement(SettingsDialog, {
+      return harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
         page, id, roster: baseRoster, actions, useUpdate: sel => sel({ available: true }), ...extraProps,
       }))
     }
@@ -493,7 +540,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
     assert.equal(textOf(findAll(home, n => n.type === 'h2')[0]), 'Overview')
     const nav = findAll(home, n => n.type === 'nav' && n.props?.className === 'bt-settings-nav')[0]
     const labels = findAll(nav, n => n.props?.className === 'bt-settings-label').map(textOf)
-    assert.deepEqual(labels, ['Overview', 'General', 'Appearance', 'Models', 'Team', 'Connect', 'Tools', 'Plugins', 'Usage', 'About DS Bot'])
+    assert.deepEqual(labels, ['Overview', 'General', 'Appearance', 'Models', 'Team', 'Extensions', 'Connect', 'Tools', 'Usage', 'About DS Bot'])
     // Team shows its count; About shows an update when one is out.
     assert.equal(textOf(findAll(nav, n => n.props?.className === 'bt-settings-count')[0]), '2')
     assert.equal(textOf(findAll(nav, n => n.props?.className === 'bt-settings-chip')[0]), 'Update')
@@ -523,7 +570,8 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
       ['bots', 'Team', 'Bots'],
       ['groups', 'Team', 'Group chats'],
       ['schedules', 'Team', 'Scheduled tasks'],
-      ['connectors', 'Connect', 'Connectors'],
+      ['plugins', 'Extensions', 'Plugins'],
+      ['connectors', 'Extensions', 'Connectors'],
       ['im', 'Connect', 'IM'],
       ['phone', 'Connect', 'Phone'],
       ['api', 'Connect', 'API'],
@@ -630,7 +678,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
 
     desktopSlotCalls.length = 0
     const diagTree = renderPage('plugins', 'diagnostics:shell', { dsh: desktopDshStub })
-    assert.equal(textOf(findAll(diagTree, n => n.type === 'h2')[0]), 'Plugins')
+    assert.equal(textOf(findAll(diagTree, n => n.type === 'h2')[0]), 'Extensions')
     const diagCall = desktopSlotCalls.find(c => c.name === 'settings.section' && c.opts.only === 'engine-diagnostics')
     assert.ok(diagCall, 'Plugins renders engine-diagnostics slot')
     assert.equal(diagCall.props.subTarget, 'shell')
@@ -638,7 +686,7 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
 
     desktopSlotCalls.length = 0
     const legacyDiagTree = renderPage('dsh', 'plugins:agent-loop', { dsh: desktopDshStub })
-    assert.equal(textOf(findAll(legacyDiagTree, n => n.type === 'h2')[0]), 'Plugins')
+    assert.equal(textOf(findAll(legacyDiagTree, n => n.type === 'h2')[0]), 'Extensions')
     const legacyDiagCall = desktopSlotCalls.find(c => c.name === 'settings.section' && c.opts.only === 'engine-diagnostics')
     assert.equal(legacyDiagCall?.props?.subTarget, 'agent-loop')
 
@@ -658,149 +706,80 @@ test('SettingsDialog opens on Overview, lists 10 nav groups, and switches discre
   })
 })
 
-test('Settings search opens as a palette from the rail or ⌘K, finds settings, Bots and models, and Escape closes it before Settings', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
-  await withGlobals(async (listeners) => {
+test('A searched hit opens its page: settings, Bots, a model for Bot models, and Advanced unfolded every time', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
     new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
       id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
     ))
-    const { SettingsDialog } = mod.exports
+    const { SettingsDialog, searchHits } = mod.exports
+    const find = query => searchHits(query, { roster: baseRoster, hasSurface: false })
+    const titles = query => find(query).map(hit => hit.title)
 
-    let closed = 0
+    // Title/group matches rank ahead of keyword-only hits ("model" ranks Default model / Bot models ahead of Providers / keywords).
+    const modelTitles = titles('model')
+    for (const title of ['Default model', 'Bot models', 'Providers']) assert.ok(modelTitles.includes(title), title)
+    assert.ok(modelTitles.indexOf('Default model') < modelTitles.indexOf('Providers'), 'title match must outrank group/keyword hit')
+    assert.ok(modelTitles.indexOf('Bot models') < modelTitles.indexOf('Providers'), 'title match must outrank group/keyword hit')
+    // Searching "模型" surfaces Default model / Providers / Bot models without irrelevant General ahead of them.
+    const zhModelTitles = titles('模型')
+    for (const title of ['Default model', 'Bot models', 'Providers']) assert.ok(zhModelTitles.includes(title), title)
+    assert.equal(zhModelTitles.includes('General'), false)
+    // Chinese keywords reach IM, and exact visible control labels match.
+    assert.equal(find('微信').length, 1)
+    assert.match(titles('微信')[0], /IM/)
+    for (const q of ['Show thinking', 'Bot animation', 'Bring up related memory', 'Background commands', 'Bubble width']) {
+      assert.ok(find(q).length >= 1, `search should match "${q}"`)
+    }
+
     const opened = []
+    let moved = 0
     let currentPage = 'general'
     let currentId = null
+    let arrival = null
     const actions = {
       openSettings: (page, id) => { opened.push([page, id ?? null]); currentPage = page; currentId = id ?? null },
-      closeSettings: () => { closed += 1 },
+      closeSettings: () => {},
       providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
       folders: () => Promise.resolve({ team: '/work' }),
       setPrefs: () => Promise.resolve(),
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
-      page: currentPage, id: currentId, roster: baseRoster, actions, useUpdate: sel => sel({}),
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
+      page: currentPage, id: currentId, roster: baseRoster, actions, useUpdate: sel => sel({}), arrival, onMove: () => { moved += 1 },
     }))
-    const fire = event => { for (const fn of Array.from(listeners)) fn({ isComposing: false, preventDefault() {}, stopPropagation() {}, ...event }) }
-    // ⌘K on a Mac, Ctrl+K elsewhere; the other one is left to the text fields.
-    const mac = /mac|iphone|ipad/i.test(globalThis.navigator?.platform ?? globalThis.navigator?.userAgent ?? '')
-    const primary = mac ? { metaKey: true } : { ctrlKey: true }
-    const other = mac ? { ctrlKey: true } : { metaKey: true }
-
+    const pick = (hit) => { assert.ok(hit); arrival = { ...hit }; draw(); draw(); return draw() }
     let tree = draw()
-    const searchInput = () => findAll(tree, n => n.type === 'input' && n.props?.className === 'bt-set-search-input')[0]
-    const hits = () => findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-set-search-hit')
-    const type = (value) => { searchInput().props.onChange({ target: { value } }); tree = draw() }
-    assert.equal(searchInput(), undefined, 'the palette stays closed until asked for')
-
-    // The rail's search button opens the palette with immediate quick-jump suggestions.
-    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-set-search')[0].props.onClick()
-    tree = draw()
-    assert.ok(searchInput())
-    assert.ok(hits().length > 0, 'empty query should show quick-jump pages and Bots')
-
-    // Title/group matches rank ahead of keyword-only hits ("model" ranks Default model / Bot models ahead of Providers / keywords).
-    type('model')
-    const modelTitles = hits().map(h => textOf(findAll(h, n => n.props?.className === 'bt-set-search-title')[0]))
-    assert.ok(modelTitles.indexOf('Default model') >= 0 && modelTitles.indexOf('Bot models') >= 0 && modelTitles.indexOf('Providers') >= 0)
-    assert.ok(modelTitles.indexOf('Default model') < modelTitles.indexOf('Providers'), 'title match must outrank group/keyword hit')
-    assert.ok(modelTitles.indexOf('Bot models') < modelTitles.indexOf('Providers'), 'title match must outrank group/keyword hit')
-
-    // Searching "模型" surfaces Default model / Providers / Bot models without irrelevant General ahead of them.
-    type('模型')
-    const zhModelTitles = hits().map(h => textOf(findAll(h, n => n.props?.className === 'bt-set-search-title')[0]))
-    assert.ok(zhModelTitles.includes('Default model') && zhModelTitles.includes('Providers') && zhModelTitles.includes('Bot models'))
-    assert.equal(zhModelTitles.includes('General'), false)
-
-    // Chinese keywords reach IM.
-    type('微信')
-    assert.equal(hits().length, 1)
-    assert.match(textOf(hits()[0]), /IM/)
-
-    // IME composition Enter & Escape (isComposing and legacy keyCode 229) must not navigate or close.
-    searchInput().props.onKeyDown({ key: 'Enter', isComposing: true, preventDefault() {}, stopPropagation() {} })
-    searchInput().props.onKeyDown({ key: 'Enter', isComposing: false, keyCode: 229, preventDefault() {}, stopPropagation() {} })
-    searchInput().props.onKeyDown({ key: 'Escape', isComposing: true, preventDefault() {}, stopPropagation() {} })
-    assert.deepEqual(opened, [])
-    tree = draw()
-    assert.equal(searchInput().props.value, '微信')
-
-    // Escape from outside the field closes the palette, not Settings; a second one closes Settings.
-    fire({ key: 'Escape', keyCode: 27 })
-    assert.equal(closed, 0)
-    tree = draw()
-    assert.equal(searchInput(), undefined)
-    fire({ key: 'Escape', keyCode: 27 })
-    assert.equal(closed, 1)
-
-    // ⌘K (or Ctrl+K) opens it again from anywhere in Settings; plain K and the other
-    // platform's modifier do nothing.
-    fire({ key: 'k' })
-    fire({ key: 'k', ...other })
-    tree = draw()
-    assert.equal(searchInput(), undefined)
-    fire({ key: 'k', ...primary })
-    tree = draw()
-    assert.ok(searchInput())
-
-    // Exact visible control labels match.
-    for (const q of ['Show thinking', 'Bot animation', 'Bring up related memory', 'Background commands', 'Bubble width']) {
-      type(q)
-      assert.ok(hits().length >= 1, `search should match "${q}"`)
-    }
 
     // Bots and group chats are found by name and open their own settings.
-    type('writer')
-    const botHit = hits().find(hit => textOf(hit).includes('Writer'))
-    assert.ok(botHit)
-    botHit.props.onClick()
+    pick(find('writer').find(hit => hit.title.includes('Writer')))
     assert.deepEqual(opened.at(-1), ['bots', 'writer'])
-    tree = draw()
-    assert.equal(searchInput(), undefined, 'picking a hit closes the palette')
+    assert.equal(moved, 1, 'a move clears what the input still shows')
 
     // A model offers the batch switch, which opens Bot models with the model preset.
-    fire({ key: 'k', ...primary })
-    tree = draw()
-    type('deepseek chat')
-    const switchHit = hits().find(hit => textOf(hit).startsWith('Switch Bots to DeepSeek Chat'))
-    assert.ok(switchHit)
-    switchHit.props.onClick()
+    tree = pick(find('deepseek chat').find(hit => hit.title.startsWith('Switch Bots to DeepSeek Chat')))
     assert.deepEqual(opened.at(-1), ['bot-models', 'deepseek/deepseek-chat'])
-    tree = draw()
     const offer = findAll(tree, n => n.props?.className === 'bt-set-row bt-bm-offer')[0]
     assert.ok(offer, 'Bot models asks before switching')
     assert.match(textOf(offer), /Switch Chief, Writer to DeepSeek Chat\?/)
 
-    // Searching "memory" opens General with Advanced expanded; a later Advanced hit re-expands it.
-    fire({ key: 'k', ...primary })
-    tree = draw()
-    type('memory')
-    hits()[0].props.onClick()
-    assert.deepEqual(opened.at(-1), ['general', null])
-    draw()
-    tree = draw()
-    let collapseBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-set-row bt-set-collapse')[0]
-    assert.equal(collapseBtn.props['aria-expanded'], true, 'jumping to Memory via search must auto-expand Advanced')
-    collapseBtn.props.onClick()
-    tree = draw()
-    collapseBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-set-row bt-set-collapse')[0]
-    assert.equal(collapseBtn.props['aria-expanded'], false, 'manual click collapses Advanced')
-
-    fire({ key: 'k', ...primary })
-    tree = draw()
-    type('Background commands')
-    hits()[0].props.onClick()
-    draw()
-    tree = draw()
-    collapseBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-set-row bt-set-collapse')[0]
-    assert.equal(collapseBtn.props['aria-expanded'], true, 'second Advanced search hit must re-expand Advanced')
+    // "memory" opens General with Advanced expanded; a later Advanced hit re-expands it, the same one too.
+    const collapse = () => findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-set-row bt-set-collapse')[0]
+    for (const query of ['memory', 'Background commands', 'Background commands']) {
+      tree = pick(find(query)[0])
+      assert.deepEqual(opened.at(-1), ['general', null])
+      assert.equal(collapse().props['aria-expanded'], true, `${query} must unfold Advanced`)
+      collapse().props.onClick()
+      tree = draw()
+      assert.equal(collapse().props['aria-expanded'], false, 'manual click collapses Advanced')
+    }
     harness.unmount()
   })
 })
 
 test('SettingsTour auto-runs once on first open, catches Escape before Settings, and replays from About and per-section header', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'; export { TOUR_SEEN_KEY, placeCard, stepsForTour } from './src/client/settings-tour.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async (listeners) => {
     const store = new Map()
     globalThis.window.localStorage = {
@@ -812,7 +791,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
       id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
     ))
-    const { SettingsDialog, TOUR_SEEN_KEY, placeCard, stepsForTour } = mod.exports
+    const { SettingsDialog, TOUR_SEEN_KEY, computeCardLayout, hasSectionTour, measureSpotlightElement, placeCard, stepsForTour } = mod.exports
 
     let closed = 0
     const opened = []
@@ -828,7 +807,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
       repoStars: () => Promise.resolve(null),
       setPrefs: () => Promise.resolve(),
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
       page: currentPage, id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
     }))
 
@@ -888,24 +867,133 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     assert.ok(tourLayer)
     assert.equal(tourLayer.props['data-tour-mode'], 'full')
 
-    // Smart card placement keeps popover inside dialog bounds on desktop and mobile.
-    const railPos = placeCard({ left: 10, top: 16, width: 192, height: 32, dialogW: 1100, dialogH: 780 }, 304, 140)
-    assert.ok(railPos.left > 202, 'left-rail target places card to the right')
+    // Smart card placement keeps popover inside dialog bounds on desktop and mobile,
+    // and centers cleanly under full-width top bars so Overview is never clipped.
+    const railLayout = computeCardLayout({ left: 10, top: 16, width: 192, height: 32, dialogW: 1100, dialogH: 780 }, 368, 200)
+    assert.ok(railLayout.style.left > 202, 'left-rail target places card to the right')
+    assert.equal(railLayout.side, 'left')
+    const barLayout = computeCardLayout({ left: 0, top: 0, width: 1100, height: 60, dialogW: 1100, dialogH: 780, shape: 'bar' }, 368, 200)
+    assert.equal(barLayout.side, 'top')
+    assert.ok(barLayout.style.left >= 340 && barLayout.style.left <= 390, `wide top bar centers card clear of sidebar & Overview heading (got left=${barLayout.style.left})`)
+    assert.equal(barLayout.style.top, 72, 'card sits cleanly below flush top bar without overlapping Overview')
+    const constrainedLayout = computeCardLayout({ left: 214, top: 180, width: 860, height: 280, dialogW: 1100, dialogH: 780 }, 368, 360)
+    assert.equal(constrainedLayout.side, 'top', 'tall spotlight still places card cleanly below without overlapping spotlight')
+    assert.equal(constrainedLayout.style.top, 472)
+    assert.equal(constrainedLayout.style.maxHeight, 296)
     const belowPos = placeCard({ left: 240, top: 80, width: 500, height: 100, dialogW: 1100, dialogH: 780 }, 304, 140)
     assert.ok(belowPos.top >= 190, 'upper content target places card below')
     const abovePos = placeCard({ left: 240, top: 600, width: 500, height: 120, dialogW: 1100, dialogH: 780 }, 304, 140)
     assert.ok(abovePos.top <= 450, 'bottom content target places card above')
-    const mobilePos = placeCard({ left: 16, top: 120, width: 340, height: 80, dialogW: 390, dialogH: 844 }, 304, 140)
-    assert.equal(mobilePos.bottom, 12, 'mobile target near top docks card at bottom')
+    const mobileLayout = computeCardLayout({ left: 16, top: 120, width: 340, height: 80, dialogW: 390, dialogH: 844 }, 304, 140)
+    assert.equal(mobileLayout.style.bottom, 12, 'mobile target near top docks card at bottom')
+    assert.equal(mobileLayout.style.width, 'auto', 'narrow dock explicitly overrides desktop card width')
+    assert.equal(mobileLayout.side, 'dock')
+    const mobileBottomTarget = computeCardLayout({ left: 16, top: 620, width: 340, height: 180, dialogW: 390, dialogH: 844 }, 340, 220)
+    assert.equal(mobileBottomTarget.style.top, 12, 'mobile target near bottom docks card at top')
+    const mobileTallTarget = computeCardLayout({ left: 12, top: 60, width: 366, height: 760, dialogW: 390, dialogH: 844 }, 366, 260)
+    assert.equal(mobileTallTarget.style.bottom, 12, 'full-height mobile spotlight keeps card docked at bottom so upper rows stay tappable')
+    assert.ok(mobileTallTarget.style.maxHeight <= 320 && mobileTallTarget.style.maxHeight >= 220, 'full-height mobile spotlight caps card height while keeping body readable')
+    const desktopShortFallback = computeCardLayout({ left: 214, top: 60, width: 860, height: 420, dialogW: 1100, dialogH: 520 }, 368, 360)
+    assert.equal(desktopShortFallback.side, 'dock')
+    assert.equal(desktopShortFallback.style.maxHeight, 496, 'short desktop dock fallback bounds maxHeight inside dialog')
+    const desktopTightClearance = computeCardLayout({ left: 200, top: 220, width: 680, height: 270, dialogW: 900, dialogH: 520 }, 368, 270)
+    assert.equal(desktopTightClearance.side, 'bottom', 'desktop 180-219px clear space above spotlight stays unblocked instead of docking over controls')
+    assert.equal(desktopTightClearance.style.maxHeight, 196)
+    assert.equal(desktopTightClearance.style.top, 12)
 
-    // Every data-tour target referenced by settings-tour.js exists in client source.
+    // Flush full-bleed top askBar spotlight lets outer .bt-liquid-clip / .bt-settings clip
+    // top corners concentrically with zero moat or inner corner mismatch.
+    const mockDialog = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1100, bottom: 780, width: 1100, height: 780 }) }
+    const mockAskBar = {
+      classList: { contains: name => name === 'bt-intent-ask' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 1100, bottom: 60, width: 1100, height: 60 }),
+    }
+    const barSpot = measureSpotlightElement(mockDialog, mockAskBar)
+    assert.equal(barSpot.shape, 'bar')
+    assert.equal(barSpot.left, 0)
+    assert.equal(barSpot.top, 0)
+    assert.equal(barSpot.width, 1100)
+    assert.equal(barSpot.height, 60, 'flush top askBar spotlight spans exact 60px command bar without bleeding into row 2')
+
+    // Compact buttons use 4px pad to match concentric 8px + 4px = 12px radius.
+    const mockBtn = {
+      tagName: 'BUTTON',
+      getBoundingClientRect: () => ({ left: 900, top: 100, right: 980, bottom: 128, width: 80, height: 28 }),
+    }
+    const compactSpot = measureSpotlightElement(mockDialog, mockBtn)
+    assert.equal(compactSpot.shape, 'compact')
+    assert.equal(compactSpot.left, 896)
+    assert.equal(compactSpot.top, 96)
+    assert.equal(compactSpot.width, 88)
+    assert.equal(compactSpot.height, 36)
+
+    // Negative-margin .bt-set-card inside a .bt-set-section expands horizontal spotlight bounds cleanly.
+    const mockScroll = { getBoundingClientRect: () => ({ left: 204, top: 60, right: 1090, bottom: 770, width: 886, height: 710 }) }
+    const mockInnerCard = { getBoundingClientRect: () => ({ left: 220, top: 140, right: 1074, bottom: 260, width: 854, height: 120 }) }
+    const mockSection = {
+      tagName: 'SECTION',
+      getBoundingClientRect: () => ({ left: 236, top: 120, right: 1058, bottom: 260, width: 822, height: 140 }),
+      querySelector: sel => (sel === '.bt-set-card' ? mockInnerCard : null),
+      closest: sel => (sel === '.bt-settings-scroll' ? mockScroll : null),
+    }
+    const sectionSpot = measureSpotlightElement(mockDialog, mockSection)
+    assert.equal(sectionSpot.left, 214, 'spotlight unions -16px .bt-set-card left bound + PAD')
+    assert.equal(sectionSpot.left + sectionSpot.width, 1080, 'spotlight unions -16px .bt-set-card right bound + PAD')
+
+    // Overview header Guide button launches the Overview section guide (search -> ov-team -> ov-tiles).
+    currentPage = 'overview'
+    tree = draw()
+    const overviewGuide = findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0]
+    assert.ok(overviewGuide, 'Overview page exposes header Guide button')
+    overviewGuide.props.onClick()
+    tree = draw()
+    const overviewTour = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
+    assert.equal(overviewTour.props['data-tour-mode'], 'overview')
+    assert.ok(findAll(overviewTour, n => n.props?.className === 'bt-tour-points').length === 1, 'step renders structured detail points')
+    const overviewDots = findAll(overviewTour, n => n.type === 'button' && n.props?.className === 'bt-tour-dot')
+    assert.equal(overviewDots.length, stepsForTour('overview').length, 'Overview guide dots match 3 overview steps')
+    overviewDots[1].props.onClick()
+    tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'ov-team')
+    overviewDots[2].props.onClick()
+    tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'ov-tiles')
+
+    // Full tour (replayed from About) exposes clickable dots jumping directly across domains (e.g. step 3 -> bots).
+    currentPage = 'about'
+    tree = draw()
+    findAll(tree, n => n.type === 'button' && textOf(n).includes('Start'))[0].props.onClick()
+    tree = draw()
+    tree = draw()
+    const fullTour = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
+    assert.equal(fullTour.props['data-tour-mode'], 'full')
+    const dots = findAll(fullTour, n => n.type === 'button' && n.props?.className === 'bt-tour-dot')
+    assert.equal(dots.length, stepsForTour('full', { hasProviders: true }).length, 'clickable step dots match step count')
+    dots[2].props.onClick()
+    tree = draw()
+    assert.equal(currentPage, 'bots')
+    tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'bot-list')
+
+    // Every data-tour target (and fallback) across ALL 27 pages + full tour must exist as a real
+    // data-tour / tour: anchor in client source (not merely an unrelated string literal).
     const clientDir = join(repoRoot, 'ds-bot/src/client')
     const allClientSource = readdirSync(clientDir).filter(f => f.endsWith('.js') && f !== 'settings-tour.js').map(f => readFileSync(join(clientDir, f), 'utf8')).join('\n')
-    const modes = ['full', 'general', 'appearance', 'models', 'bot-models', 'local-agents', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'im', 'phone', 'api', 'computer', 'browser', 'capabilities', 'secrets', 'usage']
+    const declaredTargets = new Set()
+    for (const match of allClientSource.matchAll(/(?:['"]data-tour['"]\s*:\s*|data-tour=|tour\s*:\s*(?:[^,\n?]*\?\s*)?)(['"])([a-z0-9-]+)\1/g)) {
+      declaredTargets.add(match[2])
+    }
+    const modes = ['full', 'overview', 'account', 'general', 'voice', 'shortcuts', 'appearance', 'models', 'bot-models', 'local-agents', 'deepseek-services', 'bots', 'groups', 'schedules', 'plugins', 'connectors', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback']
     for (const mode of modes) {
-      for (const step of stepsForTour(mode, { hasProviders: true, hasAdvancedModels: true })) {
-        const present = allClientSource.includes(`'${step.target}'`) || allClientSource.includes(`"${step.target}"`)
-        assert.ok(present, `tour target "${step.target}" (${mode}) must exist in client source`)
+      if (mode !== 'full') assert.equal(hasSectionTour(mode), true, `section tour must exist for "${mode}"`)
+      const modeSteps = stepsForTour(mode, { hasProviders: true, hasVoice: true })
+      assert.ok(modeSteps.length > 0, `tour "${mode}" must return at least one step`)
+      for (const step of modeSteps) {
+        assert.ok(declaredTargets.has(step.target), `tour target "${step.target}" (${mode}) must be declared via data-tour or tour: prop in client source`)
+        assert.ok(Array.isArray(step.points) && step.points.length >= 2, `tour step "${step.target}" (${mode}) should provide detailed points`)
+        if (step.fallback) {
+          assert.ok(declaredTargets.has(step.fallback.target), `tour fallback "${step.fallback.target}" (${mode}) must be declared via data-tour or tour: prop in client source`)
+        }
       }
     }
 
@@ -919,8 +1007,8 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
   })
 })
 
-test('SettingsTour replays from step 0 without unmounting, ends when search opens, and avoids snap-back', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'; export { SettingsTour, TOUR_SEEN_KEY } from './src/client/settings-tour.js'")
+test('SettingsTour replays from step 0 without unmounting, ends when the input is asked for, and avoids snap-back', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const store = new Map()
     globalThis.window.localStorage = {
@@ -947,32 +1035,28 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
       repoStars: () => Promise.resolve(null),
       setPrefs: () => Promise.resolve(),
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+    const handleRef = { current: null }
+    let arrival = null
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, handleRef, arrival,
       page: currentPage, id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
     }))
 
-    // First-run full tour starts on step 0 (search).
+    // First-run full tour starts on step 0 (the window's input, which carries data-tour="search").
     let tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'search')
 
-    // The search step's target opens the search palette; the walkthrough ends there (and is
-    // marked seen) so the field takes the keyboard.
-    const searchButton = findAll(tree, n => n.type === 'button' && n.props?.['data-tour'] === 'search')[0]
-    assert.ok(searchButton, '[data-tour="search"] must be the rail search button')
-    searchButton.props.onClick()
+    // ⌘K goes to the input; the walkthrough ends there (and is marked seen) so the field
+    // takes the keyboard.
+    handleRef.current.dismissTour()
     tree = draw()
-    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'opening search ends the walkthrough')
-    assert.equal(store.get(TOUR_SEEN_KEY), '1', 'opening search during the full walkthrough marks it seen')
-    const searchInput = () => findAll(tree, n => n.type === 'input' && n.props?.className === 'bt-set-search-input')[0]
-    searchInput().props.onChange({ target: { value: '微信' } })
-    tree = draw()
-    assert.equal(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-set-search-hit').length, 1)
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'the input ends the walkthrough')
+    assert.equal(store.get(TOUR_SEEN_KEY), '1', 'leaving the full walkthrough for the input marks it seen')
 
     // Picking a hit goes to IM and stays there.
-    searchInput().props.onKeyDown({ key: 'Enter', isComposing: false, preventDefault() {}, stopPropagation() {} })
+    arrival = { page: 'im' }
     tree = draw()
     tree = draw()
-    assert.equal(currentPage, 'im', 'picking IM search hit must not snap back')
+    assert.equal(currentPage, 'im', 'picking IM must not snap back')
 
     // Replay the same section guide without unmounting: advance, skip, then start again → must start at step 0.
     currentPage = 'general'
@@ -983,7 +1067,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when search open
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'default-model')
     findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-send bt-soft-sm')[0].props.onClick()
     tree = draw()
-    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'locations')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'general-basics')
     findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-tour-skip')[0].props.onClick()
     tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
@@ -1106,7 +1190,7 @@ test('SettingsTour scrolls off-screen targets into view before clipping, tracks 
       // First render while target is not yet mounted (async page) → mobile fallback stays bounded left & right.
       let tree = renderTour()
       const fallbackCard = findAll(tree, n => n.props?.className === 'bt-tour-card')[0]
-      assert.deepEqual(fallbackCard.props.style, { left: 12, right: 12, bottom: 12 })
+      assert.deepEqual(fallbackCard.props.style, { left: 12, right: 12, bottom: 12, width: 'auto' })
 
       // Target mounts off-screen → MutationObserver triggers sync → scrollIntoView runs BEFORE clipping → spotlight locks on.
       mounted = true
@@ -1123,20 +1207,334 @@ test('SettingsTour scrolls off-screen targets into view before clipping, tracks 
       const clipped = measureSpotlight(dialogEl, 'default-model')
       assert.equal(clipped.top, 82)
 
-      // ArrowRight with Ctrl/Meta or inside an INPUT must NOT advance step; plain ArrowRight DOES advance.
+      // ArrowRight with Ctrl/Meta, inside an INPUT, or inside an interactive widget/menu must NOT advance step; plain ArrowRight DOES advance.
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', ctrlKey: true, preventDefault() {} })
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', target: { tagName: 'INPUT' }, preventDefault() {} })
+      for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', target: { tagName: 'BUTTON', closest: sel => (sel.includes('[role="menu"]') ? {} : null) }, preventDefault() {} })
       tree = renderTour()
       assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'default-model')
 
       for (const fn of Array.from(listeners)) fn({ key: 'ArrowRight', preventDefault() {} })
       tree = renderTour()
-      assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'locations')
+      assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'general-basics')
       harness.unmount()
     } finally {
       globalThis.MutationObserver = prevMO
       globalThis.requestAnimationFrame = prevRaf
     }
+  })
+})
+
+test('SettingsTour keeps spotlight stable across stacked-domain mountedPages, dismisses on drill-down, and resolves account-dsh & filtered connectors', async () => {
+  const code = await loadBundle(`${SETTINGS_BUNDLE_ENTRY}\nexport { ConnectorsPage } from './src/client/connectors-page.js'`)
+  await withGlobals(async () => {
+    const store = new Map()
+    globalThis.window.localStorage = {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, val) => { store.set(key, String(val)) },
+    }
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog, SettingsTour, ConnectorsPage, TOUR_SEEN_KEY } = mod.exports
+
+    // 1. Drilling into a Bot detail form during the full walkthrough dismisses the tour and marks it seen.
+    let currentPage = 'overview'
+    let currentId = null
+    const actions = {
+      openSettings: (page, id = null) => { currentPage = page; currentId = id ?? null },
+      closeSettings() {},
+      providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+      deepseekServices: () => Promise.resolve(null),
+      folders: () => Promise.resolve({ team: '/work' }),
+      schedules: () => Promise.resolve({ available: true, tasks: [] }),
+      diagnostics: () => Promise.resolve({ entries: [], total: 0, markdown: '' }),
+      repoStars: () => Promise.resolve(null),
+      setPrefs: () => Promise.resolve(),
+    }
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+      frameRef: { current: null }, page: currentPage, id: currentId, roster: baseRoster, actions, useUpdate: sel => sel({}),
+    }))
+    let tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 1)
+    // Jump via step dot 2 to Team (bots), then drill into a Bot detail page (depth === 1).
+    const dots = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-tour-dot')
+    dots[2].props.onClick()
+    tree = draw()
+    tree = draw()
+    assert.equal(currentPage, 'bots')
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 1)
+    actions.openSettings('bots', baseRoster.bots[0].id)
+    tree = draw()
+    tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'drilling into Bot detail during full tour must dismiss the guide')
+    assert.equal(store.get(TOUR_SEEN_KEY), '1', 'dismissing full tour on drill-down marks it seen')
+    harness.unmount()
+
+    // 2. Stacked-domain mountedPages keeps spotlight active even if scroll-spy shifts to a sibling part,
+    // and onScrollTarget fires before targetEl.scrollIntoView so settle timers stop fighting tour scroll.
+    const scrollOrder = []
+    const botListEl = {
+      getBoundingClientRect: () => ({ left: 240, top: 180, right: 980, bottom: 320, width: 740, height: 140 }),
+      closest: () => null,
+      scrollIntoView() { scrollOrder.push('scrollIntoView') },
+    }
+    const accountDshEl = {
+      getBoundingClientRect: () => ({ left: 240, top: 160, right: 980, bottom: 280, width: 740, height: 120 }),
+      closest: () => null,
+      scrollIntoView() {},
+    }
+    const dialogEl = {
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 1100, bottom: 780, width: 1100, height: 780 }),
+      querySelector: sel => (sel === '[data-tour="bot-list"]' ? botListEl : sel === '[data-tour="account-dsh"]' ? accountDshEl : null),
+      addEventListener() {},
+      removeEventListener() {},
+    }
+    const renderStacked = (page, mountedPages, tour) => harness.render(harness.React.createElement(SettingsTour, {
+      tour,
+      currentPage: page,
+      mountedPages,
+      dialogRef: { current: dialogEl },
+      hasProviders: true,
+      onNavigate() {},
+      onScrollTarget: () => scrollOrder.push('onScrollTarget'),
+      onDismiss() {},
+    }))
+    let stackedTree = renderStacked('bots', ['bots', 'groups', 'schedules'], { mode: 'full', nonce: 1 })
+    const stackedDots = findAll(stackedTree, n => n.type === 'button' && n.props?.className === 'bt-tour-dot')
+    stackedDots[2].props.onClick()
+    renderStacked('bots', ['bots', 'groups', 'schedules'], { mode: 'full', nonce: 1 })
+    stackedTree = renderStacked('bots', ['bots', 'groups', 'schedules'], { mode: 'full', nonce: 1 })
+    assert.equal(findAll(stackedTree, n => n.props?.className === 'bt-tour-spot').length, 1, 'bot-list spotlight renders on Team domain')
+    assert.deepEqual(scrollOrder, ['onScrollTarget', 'scrollIntoView'], 'onScrollTarget runs before scrollIntoView to cancel stacked-domain settle')
+    // Simulate sibling scroll-spy change within the same mounted stacked domain.
+    renderStacked('schedules', ['bots', 'groups', 'schedules'], { mode: 'full', nonce: 1 })
+    stackedTree = renderStacked('schedules', ['bots', 'groups', 'schedules'], { mode: 'full', nonce: 1 })
+    assert.equal(findAll(stackedTree, n => n.props?.className === 'bt-tour-spot').length, 1, 'spotlight stays active while step.page remains in mountedPages')
+
+    // 3. Account section tour falls back to account-dsh when CloudAccountPage is absent,
+    // and fallbacks that omit points do NOT leak primary step points.
+    let acctTree = renderStacked('account', ['account'], { mode: 'account', nonce: 2 })
+    acctTree = renderStacked('account', ['account'], { mode: 'account', nonce: 2 })
+    const acctLayer = findAll(acctTree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
+    assert.equal(acctLayer.props['data-tour-step'], 'account-dsh')
+    assert.equal(acctLayer.props['aria-label'], 'Engine account')
+    assert.equal(findAll(acctTree, n => n.props?.className === 'bt-tour-spot').length, 1)
+    const connCustomEl = {
+      getBoundingClientRect: () => ({ left: 820, top: 120, right: 940, bottom: 152, width: 120, height: 32 }),
+      closest: () => null,
+      scrollIntoView() {},
+    }
+    const connDialogEl = {
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 1100, bottom: 780, width: 1100, height: 780 }),
+      querySelector: sel => (sel === '[data-tour="conn-custom"]' ? connCustomEl : null),
+      addEventListener() {},
+      removeEventListener() {},
+    }
+    const renderConnFallback = () => harness.render(harness.React.createElement(SettingsTour, {
+      tour: { mode: 'connectors', nonce: 3 },
+      currentPage: 'connectors',
+      mountedPages: ['connectors'],
+      dialogRef: { current: connDialogEl },
+      hasProviders: true,
+      onNavigate() {},
+      onDismiss() {},
+    }))
+    renderConnFallback()
+    const connFallbackTree = renderConnFallback()
+    assert.equal(findAll(connFallbackTree, n => n.props?.className === 'bt-tour-points').length, 0, 'fallback without points must not inherit primary step points')
+    // Modified / IME arrow keys on step dots must not advance tour steps.
+    const stepsGroup = findAll(connFallbackTree, n => n.props?.className === 'bt-tour-steps')[0]
+    let prevented = false
+    stepsGroup.props.onKeyDown({ key: 'ArrowRight', metaKey: true, preventDefault() { prevented = true }, stopPropagation() {} })
+    stepsGroup.props.onKeyDown({ key: 'ArrowRight', isComposing: true, preventDefault() { prevented = true }, stopPropagation() {} })
+    assert.equal(prevented, false, 'modified or IME arrow keys on .bt-tour-steps must pass through')
+    harness.unmount()
+
+    // 4a. Opening a local subview (e.g. IM AddView) hides the header Guide button on IM so
+    // unsaved drafts are never silently discarded, keeps Guide available on sibling Phone, and
+    // restores Guide on IM once the subview closes.
+    currentPage = 'im'
+    currentId = null
+    const imRoster = {
+      ...baseRoster,
+      im: { platforms: ['telegram'], connections: [] },
+      imStatus: {},
+    }
+    const drawIm = () => harness.render(harness.React.createElement(SettingsDialog, {
+      frameRef: { current: null }, page: currentPage, id: currentId, roster: imRoster, actions, useUpdate: sel => sel({}),
+    }))
+    let imTree = drawIm()
+    const tgBtn = findAll(imTree, n => n.type === 'button' && n.props?.className === 'bt-app-main')[0]
+    assert.ok(tgBtn, 'IM platform tile renders')
+    tgBtn.props.onClick()
+    drawIm()
+    imTree = drawIm()
+    assert.equal(findAll(imTree, n => n.props?.['data-tour'] === 'im-platforms').length, 0, 'ImPage entered AddView setup form')
+    assert.equal(findAll(imTree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger')).length, 0, 'header Guide button hides while IM local AddView is open')
+    // Switch to sibling Phone page -> Guide button is visible for Phone and starting Phone guide preserves IM AddView!
+    currentPage = 'phone'
+    drawIm()
+    imTree = drawIm()
+    const phoneGuideBtn = findAll(imTree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0]
+    assert.ok(phoneGuideBtn, 'sibling Phone still exposes header Guide while IM subview is open')
+    phoneGuideBtn.props.onClick()
+    imTree = drawIm()
+    imTree = drawIm()
+    assert.equal(findAll(imTree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-mode'], 'phone')
+    assert.equal(findAll(imTree, n => n.props?.['data-tour'] === 'im-platforms').length, 0, 'starting sibling Phone guide must preserve unsaved IM setup form')
+    // Close IM AddView via its Back button -> header Guide button reappears on IM.
+    currentPage = 'im'
+    drawIm()
+    imTree = drawIm()
+    const imBackBtn = findAll(imTree, n => n.type === 'button' && n.props?.className === 'bt-icon-btn' && n.props?.['aria-label'] === 'Back')[0]
+    assert.ok(imBackBtn, 'IM AddView renders Back button')
+    imBackBtn.props.onClick()
+    drawIm()
+    imTree = drawIm()
+    assert.equal(findAll(imTree, n => n.props?.['data-tour'] === 'im-platforms').length, 1, 'ImPage returned to im-platforms list')
+    assert.equal(findAll(imTree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger')).length, 1, 'header Guide button reappears after leaving IM subview')
+    harness.unmount()
+
+    // 4b. Full-tour cross-page navigation onto a stacked multi-part domain (e.g. bots -> bot-list)
+    // must NOT schedule SettingsPages settle() scrollTo({ top: 0 }) over SettingsTour's target scroll.
+    const rafQueue = []
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancelRaf = globalThis.cancelAnimationFrame
+    const origSetTimeout = globalThis.setTimeout
+    const origClearTimeout = globalThis.clearTimeout
+    globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length }
+    globalThis.cancelAnimationFrame = () => {}
+    const timers = []
+    globalThis.setTimeout = (cb, ms) => { timers.push({ cb, ms }); return timers.length }
+    globalThis.clearTimeout = () => {}
+    try {
+      currentPage = 'about'
+      currentId = null
+      const scrollCalls = []
+      const fakeScrollBox = {
+        scrollTop: 180,
+        scrollTo: opts => scrollCalls.push(opts),
+        getBoundingClientRect: () => ({ top: 0, left: 0, right: 900, bottom: 700, width: 900, height: 700 }),
+        querySelector: sel => (String(sel).startsWith('[data-part=') ? { getBoundingClientRect: () => ({ top: 240 }) } : null),
+        querySelectorAll: () => [],
+      }
+      const drawFullScroll = () => {
+        const rendered = draw()
+        const scrollNode = findAll(rendered, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]
+        if (scrollNode?.props?.ref && typeof scrollNode.props.ref === 'object') scrollNode.props.ref.current = fakeScrollBox
+        return rendered
+      }
+      let fullScrollTree = drawFullScroll()
+      findAll(fullScrollTree, n => n.type === 'button' && textOf(n).includes('Start'))[0].props.onClick()
+      drawFullScroll()
+      fullScrollTree = drawFullScroll()
+      const fullDots = findAll(fullScrollTree, n => n.type === 'button' && n.props?.className === 'bt-tour-dot')
+      scrollCalls.length = 0
+      rafQueue.length = 0
+      timers.length = 0
+      // Jump to step 3 (bots, a stacked multi-part domain).
+      fullDots[2].props.onClick()
+      drawFullScroll()
+      drawFullScroll()
+      while (rafQueue.length > 0) rafQueue.shift()()
+      for (const item of timers.filter(t => t.ms === 420)) item.cb()
+      assert.equal(currentPage, 'bots')
+      assert.equal(scrollCalls.length, 0, 'SettingsPages must not call scrollTo({ top: 0 }) while SettingsTour owns scrolling on cross-page full-tour navigation')
+
+      // 4c. An external route change to another page (not initiated by SettingsTour) MUST dismiss
+      // the active full tour and allow SettingsPages settle() to scroll to the new page.
+      currentPage = 'models'
+      drawFullScroll()
+      const afterExternalFull = drawFullScroll()
+      assert.equal(findAll(afterExternalFull, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'external depth-0 route change dismisses full tour')
+      while (rafQueue.length > 0) rafQueue.shift()()
+      assert.ok(scrollCalls.length > 0, 'external route change still runs settle() scrollToPart')
+
+      // 4d. Inside a stacked domain (Models -> deepseek-services), external sibling navigation
+      // to `models` (or clicking an in-spotlight actions.openSettings('models') link) dismisses
+      // the active section tour AND lets settle() scroll to Models.
+      currentPage = 'deepseek-services'
+      drawFullScroll()
+      let svcTree = drawFullScroll()
+      const svcGuide = findAll(svcTree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0]
+      assert.ok(svcGuide, 'deepseek-services exposes Guide button')
+      svcGuide.props.onClick()
+      drawFullScroll()
+      svcTree = drawFullScroll()
+      assert.equal(findAll(svcTree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-mode'], 'deepseek-services')
+      scrollCalls.length = 0
+      rafQueue.length = 0
+      currentPage = 'models'
+      drawFullScroll()
+      svcTree = drawFullScroll()
+      assert.equal(findAll(svcTree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'sibling route change inside stacked domain dismisses active section tour')
+      while (rafQueue.length > 0) rafQueue.shift()()
+      assert.ok(scrollCalls.length > 0, 'dismissed stacked section tour allows settle() to scroll to target sibling part')
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancelRaf
+      globalThis.setTimeout = origSetTimeout
+      globalThis.clearTimeout = origClearTimeout
+      harness.unmount()
+    }
+
+    // 4. GeneralPage puts data-tour="advanced" on the enclosing SetSection (not just toggle button) so
+    // expanded Advanced controls stay inside the spotlight, and external tab switch dismisses tabbed section guides.
+    currentPage = 'general'
+    currentId = null
+    actions.voiceStatus = () => Promise.resolve({ available: true })
+    tree = draw()
+    const advSection = findAll(tree, n => n.type === 'section' && n.props?.['data-tour'] === 'advanced')[0]
+    assert.ok(advSection, 'GeneralPage attaches data-tour="advanced" on the enclosing SetSection')
+    const advToggle = findAll(advSection, n => n.type === 'button' && n.props?.['aria-expanded'] === false)[0]
+    assert.ok(advToggle, 'Advanced toggle lives inside section[data-tour="advanced"]')
+    advToggle.props.onClick()
+    tree = draw()
+    const expandedAdvSection = findAll(tree, n => n.type === 'section' && n.props?.['data-tour'] === 'advanced')[0]
+    assert.ok(findAll(expandedAdvSection, n => n.props?.['data-setting'] === 'memory-recall').length === 1, 'expanded Advanced controls remain inside data-tour="advanced"')
+    // Start General section tour, then externally switch to sibling tab Shortcuts -> section tour must dismiss.
+    findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-tour-trigger'))[0].props.onClick()
+    tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-mode'], 'general')
+    currentPage = 'shortcuts'
+    tree = draw()
+    tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'external sibling tab switch inside tabbed domain dismisses section tour')
+    harness.unmount()
+
+    // 5. ConnectorsPage preserves data-tour="conn-grid" when filtered by a category chip,
+    // and reports local subview open/close when running without Settings route navigation.
+    const connRoster = {
+      ...baseRoster,
+      connectors: {
+        mail: { accounts: [], google: false },
+        connectors: [
+          { id: 'github', name: 'GitHub', category: 'dev', state: 'off' },
+          { id: 'notion', name: 'Notion', category: 'work', state: 'off' },
+        ],
+      },
+    }
+    const connLocalEvents = []
+    const onConnLocal = (pageKey, open) => connLocalEvents.push([pageKey, open])
+    const drawConn = () => harness.render(harness.React.createElement(ConnectorsPage, { roster: connRoster, actions: {}, onLocalSubview: onConnLocal }))
+    let connTree = drawConn()
+    const chipButtons = findAll(connTree, n => n.type === 'button' && n.props?.['aria-pressed'] !== undefined)
+    const nonAllChip = chipButtons.find(btn => btn.props['aria-pressed'] === false)
+    assert.ok(nonAllChip, 'ConnectorsPage renders category filter chips')
+    nonAllChip.props.onClick()
+    connTree = drawConn()
+    const filteredGrid = findAll(connTree, n => n.props?.['data-tour'] === 'conn-grid')
+    assert.equal(filteredGrid.length, 1, 'filtered ConnectorsPage category view keeps data-tour="conn-grid"')
+    const customBtn = findAll(connTree, n => n.type === 'button' && n.props?.['data-tour'] === 'conn-custom')[0]
+    assert.ok(customBtn, 'ConnectorsPage renders custom MCP button')
+    customBtn.props.onClick()
+    drawConn()
+    assert.deepEqual(connLocalEvents.at(-1), ['connectors', true], 'opening local Connectors subview reports localSubview=true')
+    harness.unmount()
+    assert.deepEqual(connLocalEvents.at(-1), ['connectors', false], 'unmounting ConnectorsPage clears localSubview')
   })
 })
 
@@ -1161,17 +1559,63 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
       phoneRemove: () => Promise.resolve(),
       phoneProbe: () => { calls.push(['probe']); return Promise.resolve() },
       phoneTest: url => { calls.push(['test', url]); return Promise.resolve({ ok: true, latencyMs: 24, authMode: 'off' }) },
+      phoneAuthStart: () => { calls.push(['auth-start']); return Promise.resolve({ dshAuth: { signedIn: false, pending: { scanUrl: 'https://dsh.r2049.cn/api/v1/auth/q/test' } } }) },
+      phoneAuthCancel: () => { calls.push(['auth-cancel']); return Promise.resolve() },
+      phoneAuthSignOut: () => { calls.push(['auth-signout']); return Promise.resolve() },
     }
 
-    let phone = { mode: 'official', on: false, status: 'off', server: 'wss://relay.dsbot.app/v1/link', customServer: '', phones: [], pairing: null }
+    let phone = {
+      mode: 'official',
+      on: false,
+      status: 'off',
+      server: 'https://dsh.r2049.cn',
+      customServer: '',
+      webSupported: false,
+      dshAuth: { server: 'https://dsh.r2049.cn', signedIn: false, account: null, pending: null },
+      phones: [],
+      pairing: null,
+    }
     const draw = () => harness.render(harness.React.createElement(PhonePage, {
       roster: { phone }, actions, Section, Row,
     }))
 
     let tree = draw()
     assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Download').length, 1)
-    // Official mode keeps custom relay input hidden.
+    // Official mode keeps custom relay input hidden and renders dsh.r2049.cn + Sign in action.
     assert.equal(findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server').length, 0)
+    assert.match(textOf(tree), /dsh\.r2049\.cn/)
+    const signInBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Sign in')[0]
+    assert.ok(signInBtn)
+
+    // Pending DSH sign-in shows Open browser, Copy link, and Cancel.
+    phone = {
+      ...phone,
+      dshAuth: { server: 'https://dsh.r2049.cn', signedIn: false, account: null, pending: { scanUrl: 'https://dsh.r2049.cn/api/v1/auth/q/test', expiresAt: Date.now() + 60_000, startedAt: Date.now() } },
+    }
+    tree = draw()
+    assert.match(textOf(tree), /Complete sign-in in your browser/)
+    assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Open browser').length, 1)
+    const cancelAuthBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
+    assert.ok(cancelAuthBtn)
+    cancelAuthBtn.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, [['auth-cancel']])
+    calls.length = 0
+
+    // Signed-in official relay shows account and Sign out.
+    phone = {
+      ...phone,
+      dshAuth: { server: 'https://dsh.r2049.cn', signedIn: true, account: 'alice@dsbot.app', pending: null },
+    }
+    tree = draw()
+    assert.match(textOf(tree), /alice@dsbot\.app/)
+    const signOutBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Sign out')[0]
+    assert.ok(signOutBtn)
+    signOutBtn.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = draw()
+    assert.deepEqual(calls, [['auth-signout']])
+    calls.length = 0
 
     // Switch to Custom relay via Segmented mode picker.
     const customBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Custom relay')[0]
@@ -1223,6 +1667,47 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     assert.deepEqual(calls, [['probe']])
     assert.match(textOf(tree), /Tailscale HTTPS/)
     assert.match(textOf(tree), /wss:\/\/mac\.tail123\.ts\.net:8443\/v1\/link/)
+
+    // When Tailscale probe reports httpsEnabled === false while Tailscale HTTPS is enabled (#4520),
+    // surface actionable guidance next to the HTTPS switch and the disabled QR row.
+    phone = {
+      ...phone,
+      mode: 'tailscale',
+      on: true,
+      status: 'offline',
+      error: 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS',
+      tailscale: { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' },
+      probe: { tailscale: { running: true, ip: '100.64.0.1', dnsName: 'mac.tail123.ts.net', httpsEnabled: false } },
+    }
+    tree = draw()
+    assert.match(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+    assert.match(textOf(tree), /Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS/)
+
+    // Missing CLI (cliPath: null) or disabled MagicDNS (dnsName: null) must NOT show misleading HTTPS-cert hints.
+    phone = {
+      ...phone,
+      probe: { tailscale: { running: true, ip: '100.64.0.1', cliPath: null, dnsName: 'mac.tail123.ts.net', httpsEnabled: false } },
+    }
+    tree = draw()
+    assert.doesNotMatch(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+
+    phone = {
+      ...phone,
+      probe: { tailscale: { running: true, ip: '100.64.0.1', cliPath: '/usr/bin/tailscale', dnsName: null, httpsEnabled: false } },
+    }
+    tree = draw()
+    assert.doesNotMatch(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+
+    // Turning off Tailscale HTTPS clears the missing-certificate warning.
+    phone = {
+      ...phone,
+      status: 'online',
+      error: undefined,
+      tailscale: { useServe: false, servePort: 8443, localPort: 8789, publicUrl: '' },
+    }
+    tree = draw()
+    assert.doesNotMatch(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+    assert.match(textOf(tree), /Direct IP/)
 
     // SSH mode displays copyable ssh command and reverse tunnel toggle.
     phone = {
@@ -1359,7 +1844,7 @@ test('BrowserPage collapses Allow an action form behind Allow action toggle and 
 })
 
 test('Overview fixes a missing API key in place, marks the Bots it stops, and sums the last 7 days', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1398,7 +1883,7 @@ test('Overview fixes a missing API key in place, marks the Bots it stops, and su
       usage: () => Promise.resolve({ now, scanning: false, rows: [[now, 'chief', 'deepseek/deepseek-chat', 'chat', 1000, 0, 0, 500, 1], ['2026-11-19 09', 'chief', 'deepseek/deepseek-chat', 'chat', 2000, 0, 0, 0, 1]] }),
       schedules: () => Promise.resolve({ available: true, tasks: [{ id: 't1', status: 'active', kind: 'daily', time: '09:00', scheduledAt: '2099-01-01T09:00:00Z' }] }),
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { page: 'overview', id: null, roster, actions, useUpdate: sel => sel({}) }))
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, page: 'overview', id: null, roster, actions, useUpdate: sel => sel({}) }))
     draw()
     await new Promise(resolve => setTimeout(resolve, 0))
     draw()
@@ -1425,26 +1910,26 @@ test('Overview fixes a missing API key in place, marks the Bots it stops, and su
     const tiles = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-ov-tile')
     const value = at => textOf(findAll(tiles[at], n => n.props?.className === 'bt-ov-value')[0])
     assert.equal(value(0), '1models')
-    assert.equal(value(3), '3.5Ktokens')
     assert.equal(value(4), '1active')
+    assert.equal(value(6), '3.5Ktokens')
 
     // Bot models' offer lists only the Bots that would move, and none shows when none would.
     const offerOf = ref => {
       harness.unmount()
-      const page = harness.render(harness.React.createElement(SettingsDialog, { page: 'bot-models', id: ref, roster, actions, useUpdate: sel => sel({}) }))
+      const page = harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, page: 'bot-models', id: ref, roster, actions, useUpdate: sel => sel({}) }))
       return findAll(page, n => n.props?.className === 'bt-set-row bt-bm-offer')[0]
     }
     assert.match(textOf(offerOf('deepseek/deepseek-chat')), /^Switch Writer to DeepSeek Chat\?/)
     const allOn = { ...roster, bots: bots.map(bot => ({ ...bot, model: 'deepseek/deepseek-chat' })) }
     harness.unmount()
-    const none = harness.render(harness.React.createElement(SettingsDialog, { page: 'bot-models', id: 'deepseek/deepseek-chat', roster: { ...allOn, byId: Object.fromEntries(allOn.bots.map(bot => [bot.id, bot])) }, actions, useUpdate: sel => sel({}) }))
+    const none = harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, page: 'bot-models', id: 'deepseek/deepseek-chat', roster: { ...allOn, byId: Object.fromEntries(allOn.bots.map(bot => [bot.id, bot])) }, actions, useUpdate: sel => sel({}) }))
     assert.equal(findAll(none, n => n.props?.className === 'bt-set-row bt-bm-offer').length, 0)
     harness.unmount()
   })
 })
 
 test('Overview lists a Bot the model stopped once, and the Bots list shows engine, privacy, fix and model from the roster', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1481,7 +1966,7 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
       }),
       schedules: () => Promise.resolve({ available: true, tasks: [] }),
     }
-    const draw = (page, extra = actions) => harness.render(harness.React.createElement(SettingsDialog, { page, id: null, roster, actions: extra, useUpdate: sel => sel({}) }))
+    const draw = (page, extra = actions) => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, page, id: null, roster, actions: extra, useUpdate: sel => sel({}) }))
     // Before the providers answer, keyless Writer waits for its key row instead of showing a failure.
     const first = findAll(draw('overview'), n => n.props?.className === 'bt-ov-alert')
     assert.deepEqual(first.map(alert => textOf(findAll(alert, n => n.props?.className === 'bt-ov-alert-title')[0])), ['Coder'])
@@ -1547,7 +2032,7 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
 })
 
 test('General Locations shows Data location from folders() fallback when dsBotApp is absent', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const prevApp = globalThis.dsBotApp
     delete globalThis.dsBotApp
@@ -1564,7 +2049,7 @@ test('General Locations shows Data location from folders() fallback when dsBotAp
         folders: () => Promise.resolve({ team: '/tmp/team-ws', data: '/tmp/dsh-data' }),
         setPrefs: () => Promise.resolve(),
       }
-      const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+      const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
         page: 'general', id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
       }))
       draw()
@@ -1581,7 +2066,7 @@ test('General Locations shows Data location from folders() fallback when dsBotAp
 })
 
 test('a part keeps the request it opened with while the user moves between anchors of its domain', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1597,7 +2082,7 @@ test('a part keeps the request it opened with while the user moves between ancho
       providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
       schedules: () => Promise.resolve({ available: true, tasks: [] }),
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { page: route[0], id: route[1], roster: baseRoster, actions, useUpdate: sel => sel({}) }))
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, page: route[0], id: route[1], roster: baseRoster, actions, useUpdate: sel => sel({}) }))
     const anchorBtn = (tree, label) => findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-anchor' && textOf(n) === label)[0]
     const panel = (tree, key) => findAll(tree, n => n.props?.className === 'bt-set-part' && n.props?.['data-part'] === key)[0]
     const newTaskButton = tree => findAll(panel(tree, 'schedules'), n => n.type === 'button' && n.props?.['data-tour'] === 'new-task')
@@ -1627,7 +2112,7 @@ test('a part keeps the request it opened with while the user moves between ancho
 })
 
 test('Scheduled tasks "Show all" clears a Bot filter, while an anchor round trip keeps it', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1643,7 +2128,7 @@ test('Scheduled tasks "Show all" clears a Bot filter, while an anchor round trip
       providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
       schedules: () => Promise.resolve({ available: true, tasks: [] }),
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { page: route[0], id: route[1], roster: baseRoster, actions, useUpdate: sel => sel({}) }))
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, page: route[0], id: route[1], roster: baseRoster, actions, useUpdate: sel => sel({}) }))
     const part = tree => findAll(tree, n => n.props?.className === 'bt-set-part' && n.props?.['data-part'] === 'schedules')[0]
     const showAll = tree => findAll(part(tree), n => n.type === 'button' && textOf(n) === 'Show all')
     draw()
@@ -1855,7 +2340,7 @@ test('PrivacyPage displays Saved confirmation when session log upload succeeds a
 })
 
 test('SettingsDialog passes dsh?.ownWindow to PluginsPage so plugin fallback without dsh keeps all DSH bundles visible while desktop hides disabled ones', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const prevApp = globalThis.dsBotApp
     delete globalThis.dsBotApp
@@ -1905,7 +2390,7 @@ test('SettingsDialog passes dsh?.ownWindow to PluginsPage so plugin fallback wit
           folders: () => Promise.resolve({ team: '/work' }),
           pluginsList: () => Promise.resolve(pluginsView),
         }
-        const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+        const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
           page: 'plugins', id: null, roster: baseRoster, actions, dsh, useUpdate: sel => sel({}),
         }))
         draw()
@@ -1933,7 +2418,7 @@ test('SettingsDialog passes dsh?.ownWindow to PluginsPage so plugin fallback wit
 })
 
 test('readOnly roster disables mutating controls across all Settings pages while preserving navigation and inspection', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const readOnlyRoster = {
       ...baseRoster,
@@ -2021,7 +2506,7 @@ test('readOnly roster disables mutating controls across all Settings pages while
         diagnosticsLog: () => Promise.resolve({ entries: [] }),
         repoStars: () => Promise.resolve(0),
       }
-      const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+      const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
         page, id, roster: readOnlyRoster, actions, dsh: { ownWindow: true, sections: [], renderSlot: () => null }, useUpdate: sel => sel({}),
       }))
       draw()
@@ -2102,8 +2587,9 @@ test('readOnly roster disables mutating controls across all Settings pages while
       assert.equal(findAll(groupForm, n => n.type === 'button' && n.props?.className === 'bt-gs-who')[0]?.props?.disabled, undefined, 'Member chat navigation stays enabled')
 
       // Connect & Tools pages: mutating controls disabled while search/filter/show stay enabled.
-      const conn = await open('connectors')
-      assert.equal(findAll(conn.tree, n => n.type === 'button' && textOf(n).includes('Custom'))[0]?.props?.disabled, true)
+      const extensions = await open('connectors')
+      assert.equal(findAll(extensions.tree, n => n.type === 'button' && textOf(n).includes('Custom'))[0]?.props?.disabled, true)
+      const conn = await open('im')
       assert.equal(findAll(conn.tree, n => n.type === 'button' && textOf(n) === 'Allow')[0]?.props?.disabled, true, 'IM Allow disabled')
       assert.equal(findAll(conn.tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Phone access')[0]?.props?.disabled, true)
 
@@ -2127,8 +2613,8 @@ test('readOnly roster disables mutating controls across all Settings pages while
   })
 })
 
-test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms and works when parts === null after prior scroll', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+test('An Advanced jump from the input stays anchored when ResizeObserver fires past 450 ms and works when parts === null after prior scroll', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const origRO = globalThis.ResizeObserver
     const roCallbacks = []
@@ -2143,7 +2629,9 @@ test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms an
       new Function('module', 'exports', 'require', code)(mod, mod.exports, dep => (
         dep === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : dep === 'react-dom' ? { createPortal: el => el } : harness.React
       ))
-      const { SettingsDialog } = mod.exports
+      const { SettingsDialog, searchHits } = mod.exports
+      const memory = () => ({ ...searchHits('Memory', { roster: baseRoster })[0] })
+      let arrival = null
 
       let currentPage = 'bots'
       const scrollCalls = []
@@ -2161,6 +2649,7 @@ test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms an
         scrollTo: (opts) => { scrollCalls.push(opts.top) },
       })
       const box = makeBox()
+      const frameRef = { current: { querySelector: sel => (sel === '.bt-settings-scroll' ? box : null) } }
       const actions = {
         openSettings: (page) => { currentPage = page },
         closeSettings: () => {},
@@ -2170,31 +2659,23 @@ test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms an
         setPrefs: () => Promise.resolve(),
       }
       const draw = () => {
-        const tree = harness.render(harness.React.createElement(SettingsDialog, {
+        const tree = harness.render(harness.React.createElement(SettingsDialog, { frameRef, arrival,
           page: currentPage, id: null, roster: baseRoster, actions, dsh: { ownWindow: true, sections: [], renderSlot: () => null }, useUpdate: sel => sel({}),
         }))
         const scroller = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]
         if (scroller?.props?.ref) scroller.props.ref.current = box
-        const dialog = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-settings'))[0]
-        if (dialog?.props?.ref) dialog.props.ref.current = { querySelector: sel => (sel === '.bt-settings-scroll' ? box : null) }
         return tree
       }
 
-      // Simulate user scrolling on another page before opening ⌘K.
+      // The user scrolls on another page before asking.
       let tree = draw()
       const scroller = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]
       scroller.props.onWheel?.()
 
-      // Open search palette, pick Memory (General → Advanced).
-      const searchBtn = findAll(tree, n => n.type === 'button' && n.props?.['data-tour'] === 'search')[0]
-      searchBtn.props.onClick()
+      // Pick Memory (General → Advanced).
+      arrival = memory()
+      assert.ok(arrival.expandAdvanced)
       tree = draw()
-      const paletteInput = findAll(tree, n => n.type === 'input' && n.props?.role === 'combobox')[0]
-      paletteInput.props.onChange({ target: { value: 'Memory' } })
-      tree = draw()
-      const memHit = findAll(tree, n => n.type === 'button' && n.props?.role === 'option' && textOf(n).includes('Memory'))[0]
-      assert.ok(memHit, 'Memory search hit found')
-      memHit.props.onClick()
       tree = draw()
       assert.equal(currentPage, 'general')
 
@@ -2215,22 +2696,17 @@ test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms an
       tree = draw()
       findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]?.props?.onWheel?.()
       const drawSinglePart = () => {
-        const t2 = harness.render(harness.React.createElement(SettingsDialog, {
+        const t2 = harness.render(harness.React.createElement(SettingsDialog, { frameRef, arrival,
           page: currentPage, id: null, roster: baseRoster, actions, dsh: { ownWindow: false, sections: [], renderSlot: () => null }, useUpdate: sel => sel({}),
         }))
         const scroller2 = findAll(t2, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-settings-scroll'))[0]
         if (scroller2?.props?.ref) scroller2.props.ref.current = box
-        const dialog2 = findAll(t2, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-settings'))[0]
-        if (dialog2?.props?.ref) dialog2.props.ref.current = { querySelector: sel => (sel === '.bt-settings-scroll' ? box : null) }
         return t2
       }
       scrollCalls.length = 0
       tree = drawSinglePart()
-      findAll(tree, n => n.type === 'button' && n.props?.['data-tour'] === 'search')[0].props.onClick()
+      arrival = memory()
       tree = drawSinglePart()
-      findAll(tree, n => n.type === 'input' && n.props?.role === 'combobox')[0].props.onChange({ target: { value: 'Memory' } })
-      tree = drawSinglePart()
-      findAll(tree, n => n.type === 'button' && n.props?.role === 'option' && textOf(n).includes('Memory'))[0].props.onClick()
       tree = drawSinglePart()
       await new Promise(r => setTimeout(r, 480))
       assert.ok(scrollCalls.some(top => top > 0), `single-part General should scroll to Advanced after prior scroll: ${JSON.stringify(scrollCalls)}`)
@@ -2242,7 +2718,7 @@ test('⌘K Advanced jump stays anchored when ResizeObserver fires past 450 ms an
 })
 
 test('Overview tiles/links and anchor bar goPart dismiss an active walkthrough tour', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -2264,7 +2740,7 @@ test('Overview tiles/links and anchor bar goPart dismiss an active walkthrough t
       repoStars: () => Promise.resolve(0),
       setPrefs: () => Promise.resolve(),
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
       page: currentPage, id: currentId, roster: baseRoster, actions, dsh: { ownWindow: true, sections: [], renderSlot: () => null }, useUpdate: sel => sel({}),
     }))
 
@@ -2303,7 +2779,7 @@ test('Overview tiles/links and anchor bar goPart dismiss an active walkthrough t
 })
 
 test('General and Shortcuts switch as discrete tabs instead of stacking on one scrolling page', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -2320,7 +2796,7 @@ test('General and Shortcuts switch as discrete tabs instead of stacking on one s
       folders: () => Promise.resolve({ team: '/work' }),
       setPrefs: () => Promise.resolve(),
     }
-    const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
       page: currentPage, id: null, roster: baseRoster, actions, dsh: { ownWindow: true, sections: [], renderSlot: () => null }, useUpdate: sel => sel({}),
     }))
 
@@ -2368,7 +2844,7 @@ test('General and Shortcuts switch as discrete tabs instead of stacking on one s
 })
 
 test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow, never in DSH Web', async () => {
-  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -2393,7 +2869,7 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
       },
     }
     try {
-      const webTree = harness.render(harness.React.createElement(SettingsDialog, {
+      const webTree = harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
         page: 'plugins', id: null, roster: baseRoster, actions, dsh: webDsh, useUpdate: sel => sel({}),
       }))
       assert.equal(
@@ -2428,7 +2904,7 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
       },
     }
     try {
-      const desktopTree = desktopHarness.render(desktopHarness.React.createElement(desktopMod.exports.SettingsDialog, {
+      const desktopTree = desktopHarness.render(desktopHarness.React.createElement(desktopMod.exports.SettingsDialog, { frameRef: { current: null },
         page: 'plugins', id: null, roster: baseRoster, actions, dsh: desktopDsh, useUpdate: sel => sel({}),
       }))
       assert.equal(
@@ -2445,4 +2921,105 @@ test('SettingsDialog only embeds inline windowPlugins slot on desktop ownWindow,
       desktopHarness.unmount()
     }
   })
+})
+
+test('SettingsDialog opens connector detail as a clean depth-1 subpage without sibling sections', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, dep => (
+      dep === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : dep === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog } = mod.exports
+    const nav = []
+    const roster = {
+      ...baseRoster,
+      connectors: {
+        connectors: [{
+          id: 'github', name: 'GitHub', category: 'dev',
+          about: 'Repositories, issues, and pull requests',
+          state: 'ready', account: 'Fei2411', readOnly: false, tools: 4, offFor: [],
+        }],
+        mail: { accounts: [] },
+      },
+      im: { connections: [], platforms: ['telegram', 'wechat'] },
+    }
+    const actions = {
+      openSettings: (page, id) => nav.push([page, id ?? null]),
+      closeSettings: () => {},
+      connectorSet: () => Promise.resolve(),
+      connectorDisconnect: () => Promise.resolve(),
+    }
+    try {
+      const tree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: 'app:github', roster, actions, useUpdate: sel => sel({}),
+      }))
+      const h2 = findAll(tree, n => n.type === 'h2')[0]
+      assert.equal(textOf(h2), 'GitHub')
+      const backBtn = findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back to Connectors')[0]
+      assert.ok(backBtn, 'Back to Connectors button rendered in Settings header')
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-settings-anchors').length, 0, 'anchor bar hidden in connector detail')
+      assert.equal(findAll(tree, n => n.props?.['data-part'] === 'plugins').length, 0, 'Plugins section must not bleed above connector detail')
+      assert.equal(findAll(tree, n => n.props?.['data-part'] === 'im').length, 0, 'IM section must not bleed below connector detail')
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-conn-hero').length, 1, 'connector detail hero rendered')
+      backBtn.props.onClick()
+      assert.deepEqual(nav.at(-1), ['connectors', null])
+
+      // Removing a custom connector while viewing its route falls back cleanly to the Extensions domain.
+      const missingTree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: 'app:removed-custom', roster, actions, useUpdate: sel => sel({}),
+      }))
+      assert.equal(findAll(missingTree, n => n.props?.['data-part'] === 'connectors').length, 1)
+
+      // Scroll position is saved when leaving the Connectors catalog for a depth-1 detail page and restored on return.
+      const scrollCalls = []
+      const scrollEl = {
+        scrollTop: 280,
+        clientHeight: 500,
+        scrollHeight: 1600,
+        getBoundingClientRect: () => ({ top: 0 }),
+        querySelector: sel => (sel === '[data-part="connectors"]' ? { getBoundingClientRect: () => ({ top: 0 }) } : null),
+        querySelectorAll: () => [{ dataset: { part: 'connectors' }, getBoundingClientRect: () => ({ top: 0 }) }],
+        scrollTo: opts => scrollCalls.push(opts.top),
+      }
+      const catalogTree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: null, roster, actions, useUpdate: sel => sel({}),
+      }))
+      const scrollNode = findAll(catalogTree, n => String(n.props?.className ?? '').includes('bt-settings-scroll'))[0]
+      if (scrollNode?.props?.ref) scrollNode.props.ref.current = scrollEl
+      const appsRoot = findAll(catalogTree, n => n.props?.className === 'bt-apps')[0]
+      if (appsRoot?.props?.ref) appsRoot.props.ref.current = { closest: sel => (sel === '.bt-settings-scroll' ? scrollEl : null) }
+      const ghTile = findAll(catalogTree, n => n.type === 'button' && n.props?.className === 'bt-app-main' && textOf(n).includes('GitHub'))[0]
+      assert.ok(ghTile)
+      ghTile.props.onClick()
+      assert.deepEqual(nav.at(-1), ['connectors', 'app:github'])
+      const detailTree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: 'app:github', roster, actions, useUpdate: sel => sel({}),
+      }))
+      // Clicking / scrolling inside the detail page must NOT clear the saved catalog scrollTop.
+      const detailScroll = findAll(detailTree, n => String(n.props?.className ?? '').includes('bt-settings-scroll'))[0]
+      detailScroll?.props?.onPointerDownCapture?.()
+      detailScroll?.props?.onWheel?.()
+      const returnedTree = harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'connectors', id: null, roster, actions, useUpdate: sel => sel({}),
+      }))
+      const retScrollNode = findAll(returnedTree, n => String(n.props?.className ?? '').includes('bt-settings-scroll'))[0]
+      if (retScrollNode?.props?.ref) retScrollNode.props.ref.current = scrollEl
+      await new Promise(resolve => setTimeout(resolve, 460))
+      assert.equal(scrollCalls.at(-1), 280, 'returning from connector detail restores saved catalog scrollTop even after interacting inside detail')
+    } finally {
+      harness.unmount()
+    }
+  })
+})
+
+test('the look shared by settings pages leaves the Usage page as it is', async () => {
+  const { SETTINGS_LOOK_CSS } = await import('../src/client/settings-look.js')
+  assert.doesNotMatch(SETTINGS_LOOK_CSS, /\.bt-us[-\s{.>]/)
 })

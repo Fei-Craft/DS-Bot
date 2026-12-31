@@ -1,15 +1,15 @@
 import { createElement as h, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { createPortal } from 'react-dom'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { lruSet } from '../../../ds-bot/src/client/lru.js'
+import { lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../../../ds-bot/src/client/send-request.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
-import { TextSelectionAction } from '../../../ds-bot/src/client/text-annotation.js'
-import { writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
+import { botTintStyle } from '../../../ds-bot/src/client/themes.js'
 import { Transcript, adaptRoomItem, adaptRoomItems, mergeIncrementalItems, mergeLatestPage } from './chat-transcript.js'
+import { EMPTY_OBJ, EMPTY_LIST, EMPTY_WORK, EMPTY_SESSIONS, CONNECTED_STATE, NO_OBJ_HOOK } from './empty-hooks.js'
 import { ChatTail } from './chat-tail.js'
+import { userMessageSummary } from './session-chat.js'
 import {
   ComposerArea,
   bytesToBase64,
@@ -21,23 +21,36 @@ import {
 } from './composer-area.js'
 import { formatClassicFileMention } from './composer-menus.js'
 import { reconcileFailedSends, revokeUrl } from './failed-send-bar.js'
+import { sentPreviews } from './image-cache.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { queueRowText } from './queue-dock.js'
 import { createClassicSessionData } from './classic-session-data.js'
 import { ClassicPromptTrace, ClassicSessionBar, ClassicStatsFooter, useClassicTab } from './classic-session-ui.js'
 import { consumeActiveWorkspaceDrag, matchesWorkspaceDragDrop, peekActiveWorkspaceDrag } from './workspace-drag.js'
-import { readContainerSelection } from './text-selection.js'
+import { TextSelectionOverlay } from './text-selection-overlay.js'
+export { TextSelectionOverlay }
 
-const EMPTY_OBJ = Object.freeze({})
-const EMPTY_LIST = Object.freeze([])
-const EMPTY_WORK = Object.freeze({ bots: EMPTY_OBJ, rooms: EMPTY_OBJ, approvals: EMPTY_LIST })
-const EMPTY_SESSIONS = Object.freeze({ ids: EMPTY_LIST, byId: EMPTY_OBJ })
 const EMPTY_MAP = new Map()
-const CONNECTED_STATE = Object.freeze({ status: 'connected' })
-const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
+// What the chat's parts read, and what each reads where the host gives no such hook.
+const HOOK_FALLBACKS = [
+  ['useCards', EMPTY_OBJ],
+  ['useHeldCards', EMPTY_OBJ],
+  ['useComputer', EMPTY_OBJ],
+  ['useBrowserHolds', EMPTY_OBJ],
+  ['useBrowserTabs', EMPTY_OBJ],
+  ['useBrowserPages', EMPTY_OBJ],
+  ['useWork', EMPTY_WORK],
+  ['useUserQuestions', EMPTY_LIST],
+  ['useConnection', CONNECTED_STATE],
+  ['useUi', EMPTY_OBJ],
+  ['useSessionStatus', EMPTY_MAP],
+  ['useSessions', EMPTY_SESSIONS],
+  ['useSessionQueues', EMPTY_OBJ],
+]
 const MAX_CONFIRMED_SENDS = 256
 const MAX_PENDING_PER_CHAT = 32
 const hasRequestId = id => typeof id === 'string' && id !== ''
+const requestIdOf = item => [item?.requestId, item?.source?.rpcId].find(hasRequestId)?.trim() ?? ''
 const matchesRequest = (entry, id) => entry.requestId === id || entry.request.requestId === id
 
 // Per-feed optimistic pending bubble store so switching chats (unmounting/remounting `Chat`)
@@ -101,19 +114,12 @@ function addPendingEntry(store, key, entry) {
     || isPendingConfirmed(store, key, entry.requestId)
     || list.some(item => matchesRequest(item, entry.request.requestId))
   ) {
-    entry.removed = true
-    revokeEntryUrls(entry)
+    dropEntry(entry)
     return
   }
-  const next = list.length >= MAX_PENDING_PER_CHAT ? [...list.slice(list.length - MAX_PENDING_PER_CHAT + 1), entry] : [...list, entry]
-  if (list.length >= MAX_PENDING_PER_CHAT) {
-    for (const dropped of list.slice(0, list.length - MAX_PENDING_PER_CHAT + 1)) {
-      dropped.removed = true
-      revokeEntryUrls(dropped)
-    }
-  }
-  store.entriesByKey.set(key, next)
-  notifyPendingKey(store, key)
+  const over = Math.max(0, list.length - MAX_PENDING_PER_CHAT + 1)
+  list.slice(0, over).forEach(dropEntry)
+  setPendingList(store, key, [...list.slice(over), entry])
 }
 
 function removePendingEntry(store, key, entry) {
@@ -122,33 +128,75 @@ function removePendingEntry(store, key, entry) {
   if (!list || list.length === 0) return
   const next = list.filter(item => item !== entry)
   if (next.length === list.length) return
+  dropEntry(entry)
+  setPendingList(store, key, next)
+}
+
+function dropEntry(entry) {
   entry.removed = true
   revokeEntryUrls(entry)
-  if (next.length === 0) store.entriesByKey.delete(key)
-  else store.entriesByKey.set(key, next)
+}
+
+function setPendingList(store, key, list) {
+  if (list.length === 0) store.entriesByKey.delete(key)
+  else store.entriesByKey.set(key, list)
   notifyPendingKey(store, key)
+}
+
+// Entries are updated in place; a new list reference is what tells the views.
+function touchPending(store, key) {
+  const list = store.entriesByKey.get(key)
+  if (!list) return
+  setPendingList(store, key, list.slice())
+}
+
+// The host's inbox knows this message, but it is not in the conversation yet, and a part
+// switch may still hand it back to the queue. A message already shown as sent keeps its
+// place until its committed row lands; only one waiting in the Queue Dock moves on.
+function holdPendingUser(store, key, item, requestId) {
+  const entry = (store.entriesByKey.get(key) ?? EMPTY_LIST).find(each => matchesRequest(each, requestId))
+  if (entry) {
+    if (entry.queued && item.claimed !== true) return false
+    if (entry.queued || !entry.seen) {
+      entry.queued = false
+      entry.seen = true
+      touchPending(store, key)
+    }
+    return true
+  }
+  if (item.claimed === true && !isPendingConfirmed(store, key, requestId)) {
+    addPendingEntry(store, key, {
+      request: { requestId },
+      requestId,
+      adopted: true,
+      text: item.text,
+      attachments: item.attachments,
+      settled: true,
+      seen: true,
+      time: Number.isFinite(item.time) ? item.time : Date.now(),
+      targetId: item.sessionId,
+    })
+  }
+  return true
 }
 
 function clearPendingForUsers(store, key, freshUsers, initial) {
   if (!key || !Array.isArray(freshUsers) || freshUsers.length === 0) return
   for (const item of freshUsers) {
     if (!item) continue
-    const itemRequestId = typeof item.requestId === 'string' && item.requestId.trim() !== ''
-      ? item.requestId.trim()
-      : (typeof item.source?.rpcId === 'string' && item.source.rpcId.trim() !== '' ? item.source.rpcId.trim() : '')
+    const itemRequestId = requestIdOf(item)
     if (item.fromQueue !== true && hasRequestId(itemRequestId)) {
       markPendingConfirmed(store, key, itemRequestId)
     }
   }
+  const held = freshUsers.filter(item => item?.fromQueue === true && requestIdOf(item) !== '' && holdPendingUser(store, key, item, requestIdOf(item)))
   const list = store.entriesByKey.get(key)
   if (!list || list.length === 0) return
   const next = list.slice()
   const removed = []
   for (const item of freshUsers) {
-    if (item?.pendingAlreadyCleared === true) continue
-    const itemRequestId = typeof item?.requestId === 'string' && item.requestId.trim() !== ''
-      ? item.requestId.trim()
-      : (typeof item?.source?.rpcId === 'string' && item.source.rpcId.trim() !== '' ? item.source.rpcId.trim() : '')
+    if (item?.pendingAlreadyCleared === true || held.includes(item)) continue
+    const itemRequestId = requestIdOf(item)
     const itemImages = item.images ?? item.imageRefs?.length ?? 0
     const itemFiles = item.fileCount ?? item.fileRefs?.length ?? (Array.isArray(item.files) ? item.files.length : 0)
     const at = hasRequestId(itemRequestId)
@@ -160,18 +208,13 @@ function clearPendingForUsers(store, key, freshUsers, initial) {
     if (at >= 0) removed.push(...next.splice(at, 1))
   }
   if (removed.length === 0) return
-  for (const entry of removed) {
-    entry.removed = true
-    revokeEntryUrls(entry)
-  }
-  if (next.length === 0) store.entriesByKey.delete(key)
-  else store.entriesByKey.set(key, next)
-  notifyPendingKey(store, key)
+  removed.forEach(dropEntry)
+  setPendingList(store, key, next)
 }
 
 function resetPendingStore(store) {
   const keys = Array.from(store.entriesByKey.keys())
-  for (const list of store.entriesByKey.values()) clearPendingEntries(list)
+  for (const list of store.entriesByKey.values()) list.forEach(dropEntry)
   store.entriesByKey.clear()
   store.confirmedByKey.clear()
   for (const key of keys) notifyPendingKey(store, key)
@@ -179,8 +222,7 @@ function resetPendingStore(store) {
 
 function prunePendingStore(store, chatIds) {
   for (const key of chatIds ?? []) {
-    const list = store.entriesByKey.get(key)
-    if (list) clearPendingEntries(list)
+    store.entriesByKey.get(key)?.forEach(dropEntry)
     store.entriesByKey.delete(key)
     store.confirmedByKey.delete(key)
     notifyPendingKey(store, key)
@@ -210,21 +252,34 @@ function pruneSettledPending(store, key) {
   if (!key) return
   const list = store.entriesByKey.get(key)
   if (!list || list.length === 0) return
-  const kept = []
-  let removedAny = false
-  for (const entry of list) {
-    if (entry.settled === true) {
-      entry.removed = true
-      revokeEntryUrls(entry)
-      removedAny = true
-    } else {
-      kept.push(entry)
-    }
+  const kept = list.filter(entry => entry.settled !== true)
+  if (kept.length === list.length) return
+  list.filter(entry => entry.settled === true).forEach(dropEntry)
+  setPendingList(store, key, kept)
+}
+
+// How long a sent message may sit in the queue, with nothing about to read it, before it is
+// shown there instead; and how long one the host no longer knows of stays on screen.
+const PARKED_MS = 1500
+const ORPHANED_MS = 30_000
+
+// Lets go of sent messages that will not reach the conversation by themselves: one parked in
+// the queue (work paused, or another turn got there first) belongs to the Queue Dock, and one
+// withdrawn from another window is gone.
+function releaseParked(running, { store, key, pending, queuedRows, sessionId, visibleIds }) {
+  const timers = []
+  for (const entry of pending) {
+    if (entry.queued || !entry.settled) continue
+    const row = queuedRows.find(each => matchesRequest(entry, each?.source?.rpcId))
+    const switched = entry.targetId !== sessionId
+    // Taken back before the running turn read it: that turn will not bring it.
+    const takenBack = !row && entry.steer && entry.seen && !switched
+    // Read next: the chat is moving to a new part, or that part is still opening.
+    const onItsWay = row ? row.moving === true || (running && switched)
+      : (running && !takenBack) || visibleIds?.has(entry.request.requestId)
+    if (!onItsWay) timers.push(setTimeout(() => removePendingEntry(store, key, entry), row || takenBack ? PARKED_MS : ORPHANED_MS))
   }
-  if (!removedAny) return
-  if (kept.length === 0) store.entriesByKey.delete(key)
-  else store.entriesByKey.set(key, kept)
-  notifyPendingKey(store, key)
+  return () => { for (const timer of timers) clearTimeout(timer) }
 }
 
 function usePendingEntries(store, key) {
@@ -304,230 +359,22 @@ function parseWorkspaceFilePayload(raw) {
   return { path: text, kind: isDir ? 'directory' : 'file' }
 }
 
-function clearPendingEntries(list) {
-  for (const entry of list) {
-    entry.removed = true
-    revokeEntryUrls(entry)
-  }
-  return []
-}
 
 function revokeEntryUrls(entry) {
   if (entry?.settled !== true || entry.revoked === true) return
   entry.revoked = true
-  for (const url of entry.previewUrls ?? []) revokeUrl(url)
+  // The stored copy may still be loading behind the preview.
+  if (entry.previewUrls?.length) {
+    setTimeout(() => {
+      forgetPreviews(entry)
+      entry.previewUrls.forEach(revokeUrl)
+    }, ORPHANED_MS)
+  }
 }
 
-const SELECTION_SESSION_STATE = Object.freeze({ removed: false, subagent: null })
-const useSelectionSession = selector => selector(SELECTION_SESSION_STATE)
-const selectionHostT = key => (key === 'quote.add' ? t('Quote') : t(key))
-
-function isMacPlatform() {
-  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
+function forgetPreviews({ previewUrls }) {
+  for (const [key, { url }] of sentPreviews) if (previewUrls?.includes(url)) sentPreviews.delete(key)
 }
-
-async function copySelectedText(text) {
-  if (!text) return false
-  try {
-    const ok = await writeClipboard(text)
-    if (ok !== false) return true
-  } catch { /* fall through to navigator.clipboard */ }
-  try {
-    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch { /* ignore */ }
-  return false
-}
-
-export const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, containerRef, insertQuoteRef, canQuote = true, actions, useRoster }) {
-  const [selection, setSelection] = useState(null)
-  const [box, setBox] = useState(null)
-  const hostRef = useRef(null)
-  const seqRef = useRef(0)
-  const interactingRef = useRef(false)
-
-  const dismiss = useCallback(() => {
-    interactingRef.current = false
-    setSelection(null)
-    setBox(null)
-  }, [])
-
-  const clearSelection = useCallback(() => {
-    try { window.getSelection?.()?.removeAllRanges?.() } catch { /* ignore */ }
-  }, [])
-
-  const readText = useCallback(() => {
-    const raw = window.getSelection?.()?.toString?.() ?? ''
-    if (raw.trim() !== '') return raw.trim()
-    return selection?.text ?? null
-  }, [selection])
-
-  const readCopyText = useCallback(() => {
-    const raw = window.getSelection?.()?.toString?.() ?? ''
-    if (raw.trim() !== '') return raw
-    return selection?.rawText ?? selection?.text ?? null
-  }, [selection])
-
-  const inputActions = useMemo(() => {
-    const insertQuote = (raw, annotation) => insertQuoteRef?.current?.(raw, annotation) === true
-    return { insertQuote, insertAnnotation: insertQuote }
-  }, [insertQuoteRef])
-
-  const place = useCallback((rect) => {
-    if (!rect || typeof window === 'undefined') return null
-    const pad = 12
-    const vw = window.innerWidth || 1280
-    const vh = window.innerHeight || 800
-    const measuredW = hostRef.current?.offsetWidth || 210
-    const measuredH = hostRef.current?.offsetHeight || 36
-    const centerX = rect.left + rect.width / 2
-    const left = Math.max(pad, Math.min(vw - measuredW - pad, Math.round(centerX - measuredW / 2)))
-    const preferTop = Math.round(rect.top - measuredH - 8)
-    const top = preferTop >= pad ? preferTop : Math.max(pad, Math.min(vh - measuredH - pad, Math.round(rect.bottom + 8)))
-    return { left, top }
-  }, [])
-
-  const hasSelection = selection !== null
-
-  useEffect(() => {
-    interactingRef.current = false
-    dismiss()
-  }, [sessionId, dismiss])
-
-  useEffect(() => {
-    if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
-    const isInHost = (node) => Boolean(hostRef.current && node && hostRef.current.contains(node))
-    const capture = (event) => {
-      if (event?.type === 'mouseup' && (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform()))) return
-      if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
-      const found = readContainerSelection(containerRef.current, window.getSelection?.())
-      if (!found) {
-        dismiss()
-        return
-      }
-      setSelection((prev) => {
-        if (event?.type !== 'mouseup'
-          && prev
-          && prev.text === found.text
-          && prev.rawText === found.rawText
-          && prev.quotable === found.quotable
-          && Math.abs(prev.rect.top - found.rect.top) < 2
-          && Math.abs(prev.rect.left - found.rect.left) < 2) {
-          return prev
-        }
-        seqRef.current += 1
-        return { key: seqRef.current, text: found.text, rawText: found.rawText, rect: found.rect, quotable: found.quotable }
-      })
-    }
-    // Never preventDefault on contextmenu so the OS/browser native right-click menu
-    // opens with full system actions (Look Up, Copy, Speech, Services, etc.). Hide
-    // the floating pill bar so it does not overlap the native menu.
-    const onContextMenu = (event) => {
-      if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
-      setSelection(prev => (prev ? null : prev))
-      setBox(prev => (prev ? null : prev))
-    }
-    document.addEventListener('mouseup', capture)
-    document.addEventListener('keyup', capture)
-    document.addEventListener('contextmenu', onContextMenu)
-    return () => {
-      document.removeEventListener('mouseup', capture)
-      document.removeEventListener('keyup', capture)
-      document.removeEventListener('contextmenu', onContextMenu)
-    }
-  }, [containerRef, dismiss])
-
-  useEffect(() => {
-    if (!hasSelection || typeof document === 'undefined' || typeof window === 'undefined') {
-      interactingRef.current = false
-      return undefined
-    }
-    const isInHost = (node) => Boolean(hostRef.current && node && hostRef.current.contains(node))
-    const onPointerDown = (event) => {
-      if (isInHost(event.target)) {
-        interactingRef.current = true
-        return
-      }
-      // Keep selection intact on right-click so the native OS context menu receives it.
-      if (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform())) return
-      interactingRef.current = false
-      setSelection(prev => (prev ? null : prev))
-      setBox(prev => (prev ? null : prev))
-    }
-    const onFocusIn = (event) => {
-      if (isInHost(event.target)) interactingRef.current = true
-    }
-    const onSelectionChange = () => {
-      if (interactingRef.current || isInHost(document.activeElement)) return
-      const sel = window.getSelection?.()
-      if (!sel || sel.isCollapsed || sel.toString().trim() === '') dismiss()
-    }
-    const onScroll = () => {
-      if (interactingRef.current || isInHost(document.activeElement)) return
-      dismiss()
-    }
-    const scroller = containerRef.current
-    document.addEventListener('selectionchange', onSelectionChange)
-    document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('focusin', onFocusIn, true)
-    scroller?.addEventListener('scroll', onScroll, { passive: true })
-    return () => {
-      document.removeEventListener('selectionchange', onSelectionChange)
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('focusin', onFocusIn, true)
-      scroller?.removeEventListener('scroll', onScroll)
-    }
-  }, [hasSelection, containerRef, dismiss])
-
-  const repositionRef = useRef(null)
-  const onActionReady = useCallback(() => { repositionRef.current?.() }, [])
-
-  useLayoutEffect(() => {
-    if (!selection) { repositionRef.current = null; setBox(null); return undefined }
-    const reposition = () => setBox(place(selection.rect))
-    repositionRef.current = reposition
-    reposition()
-    window.addEventListener('resize', reposition)
-    const node = hostRef.current
-    const ro = node && typeof ResizeObserver === 'function' ? new ResizeObserver(reposition) : null
-    ro?.observe?.(node)
-    return () => {
-      window.removeEventListener('resize', reposition)
-      ro?.disconnect?.()
-    }
-  }, [selection, place])
-
-  if (!selection || typeof document === 'undefined' || !document.body) return null
-  const style = box ? { left: `${box.left}px`, top: `${box.top}px` } : { left: `${Math.max(12, Math.round(selection.rect.left))}px`, top: `${Math.max(12, Math.round(selection.rect.top - 44))}px`, visibility: 'hidden' }
-  return createPortal(
-    h('div', { ref: hostRef, className: 'dsb-selection-host', style },
-      h(ChatErrorBoundary, {
-        name: 'text-selection',
-        variant: 'compact',
-        resetKey: selection.key,
-        onRetry: () => TextSelectionAction.reset?.(),
-      },
-      h(TextSelectionAction, {
-        key: selection.key,
-        sessionId,
-        dismiss,
-        readText,
-        readCopyText,
-        clearSelection,
-        inputActions,
-        useSession: useSelectionSession,
-        useRoster,
-        actions,
-        t: selectionHostT,
-        onCopy: copySelectedText,
-        canQuote: Boolean(canQuote && selection.quotable !== false),
-        onReady: onActionReady,
-      }))),
-    document.body,
-  )
-})
 
 // One conversation in the main view, split into `Transcript` (subscribes to the live
 // streaming session log) and `ComposerArea` (composer, docks, and queue, isolated from
@@ -602,43 +449,27 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
 
   const clearPendingUsers = useCallback((freshUsers, initial) => {
     const key = activeChatKeyRef.current
-    if (Array.isArray(freshUsers)) {
-      const durableUsers = []
-      for (const item of freshUsers) {
-        if (!item) continue
-        if (item.fromQueue !== true && item.durable === true) durableUsers.push(item)
-      }
-      if (key && durableUsers.length > 0) {
-        reconcileFailedSends(key, durableUsers)
-      }
-    }
+    const durableUsers = (freshUsers ?? []).filter(item => item && item.fromQueue !== true && item.durable === true)
+    if (key && durableUsers.length > 0) reconcileFailedSends(key, durableUsers)
     clearPendingForUsers(pendingStore, key, freshUsers, initial)
   }, [pendingStore])
 
   const onSessionUser = useCallback((text, time, initial, summary) => {
     if (summary?.committed === true) {
-      const id = typeof summary.id === 'string' && summary.id !== '' ? summary.id : ''
-      const rpcId = hasRequestId(summary.requestId) ? summary.requestId : ''
-      const freshId = id !== '' && !committedIdsRef.current.has(id)
-      const freshRpc = rpcId !== '' && !committedIdsRef.current.has(rpcId)
-      if (freshId) lruSet(committedIdsRef.current, id, true, MAX_CONFIRMED_SENDS)
-      if (freshRpc) lruSet(committedIdsRef.current, rpcId, true, MAX_CONFIRMED_SENDS)
-      if ((freshId || freshRpc) && queuedRowsRef.current.some(row => (freshId && row?.id === id) || (freshRpc && row?.source?.rpcId === rpcId))) {
+      const fresh = [summary.id, summary.requestId].filter(id => hasRequestId(id) && !committedIdsRef.current.has(id))
+      for (const id of fresh) lruSet(committedIdsRef.current, id, true, MAX_CONFIRMED_SENDS)
+      if (queuedRowsRef.current.some(row => fresh.includes(row?.id) || fresh.includes(row?.source?.rpcId))) {
         setHiddenQueueRev(rev => rev + 1)
       }
     }
+    const { files = 0, ...rest } = summary ?? {}
     clearPendingUsers([{
+      ...rest,
       text,
       time,
-      images: summary?.images ?? 0,
-      fileCount: summary?.files ?? 0,
-      ...(Array.isArray(summary?.imageList) ? { imageList: summary.imageList } : {}),
-      ...(Array.isArray(summary?.fileList) ? { fileList: summary.fileList } : {}),
-      ...(summary?.sessionId ? { sessionId: summary.sessionId } : {}),
-      ...(Number.isSafeInteger(summary?.seq) ? { seq: summary.seq } : {}),
-      ...(summary?.requestId ? { requestId: summary.requestId } : {}),
-      ...(summary?.durable === true ? { durable: true } : {}),
-      ...(summary?.pendingAlreadyCleared === true ? { pendingAlreadyCleared: true } : {}),
+      images: rest.images ?? 0,
+      fileCount: files,
+      fromQueue: summary !== undefined && summary.committed !== true,
     }], initial)
   }, [clearPendingUsers])
 
@@ -651,7 +482,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   }, [viewingSubagent, subagentStack, activeSessionId])
   const openSubagent = useCallback((entry) => {
     if (!entry?.sessionId || !entry?.parentSessionId) return
-    transcriptRef.current?.resetFollow?.()
+    transcriptRef.current?.resetFollow?.({ preserveCache: true })
     setSubagentStack(prev => (prev.at(-1)?.sessionId === entry.sessionId ? prev : [...prev, entry]))
   }, [])
   useEffect(() => {
@@ -662,7 +493,8 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     }
   }, [openSubagentRef, openSubagent])
   const prevComposerSessionRef = useRef(composerSessionId)
-  useEffect(() => {
+  // Before the transcript's effects, which record what the new session has already committed.
+  useLayoutEffect(() => {
     if (prevComposerSessionRef.current === composerSessionId) return
     prevComposerSessionRef.current = composerSessionId
     committedIdsRef.current = new Map()
@@ -674,15 +506,15 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     seenQueuedIdsRef.current = new Set()
   }, [viewedSessionId, activeSessionId])
   const popSubagent = useCallback(() => {
-    transcriptRef.current?.resetFollow?.()
+    transcriptRef.current?.resetFollow?.({ preserveCache: true })
     setSubagentStack(prev => prev.slice(0, -1))
   }, [])
   const selectSubagentDepth = useCallback((depth) => {
-    transcriptRef.current?.resetFollow?.()
+    transcriptRef.current?.resetFollow?.({ preserveCache: true })
     setSubagentStack(prev => prev.slice(0, Math.max(0, depth)))
   }, [])
   const selectClassicSubagent = useCallback((path) => {
-    transcriptRef.current?.resetFollow?.()
+    transcriptRef.current?.resetFollow?.({ preserveCache: true })
     setSubagentStack(path)
   }, [])
 
@@ -724,7 +556,8 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     const freshFirstAttempt = options?.fresh === true || generatedFresh
     const request = options.request ?? { requestId: explicitRequestId ?? newSendRequestId() }
     const sendMode = options?.mode === 'steer' ? 'steer' : (options?.mode === 'queue' ? 'queue' : undefined)
-    const pendingAttachments = items.map(item => (item.isImage
+    // Images first, as the host stores them.
+    const pendingAttachments = [...items].sort((a, b) => Boolean(b.isImage) - Boolean(a.isImage)).map(item => (item.isImage
       ? { type: 'image', attachment: { name: item.name, previewUrl: item.previewUrl } }
       : { type: 'file', attachment: { name: item.name, bytes: item.size } }))
     const imageCount = items.filter(item => item.isImage).length
@@ -733,6 +566,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       request,
       requestId: request.requestId,
       queued: runningRef.current && !isRoomRef.current && sendMode !== 'steer',
+      steer: runningRef.current && !isRoomRef.current && sendMode === 'steer',
       kind: 'user',
       text,
       attachments: pendingAttachments,
@@ -743,6 +577,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       removed: false,
       revoked: false,
       time: Date.now(),
+      targetId: composerSessionId,
     }
     const targetId = composerSessionId
     const targetKey = activeChatKeyRef.current ?? targetId
@@ -750,7 +585,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       || isPendingConfirmed(pendingStore, targetKey, entry.requestId)
     addPendingEntry(pendingStore, targetKey, entry)
     const pendingPlacement = entry.queued ? 'queued'
-      : (runningRef.current && !isRoomRef.current && sendMode === 'steer' ? 'steering' : 'transcript')
+      : (entry.steer ? 'steering' : 'transcript')
     const cancelSent = confirmed() ? undefined
       : actions.noteSent(targetId, { requestId: entry.requestId, text: entry.text, time: entry.time, placement: pendingPlacement })
     let staged
@@ -782,6 +617,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
           request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
         }
         if (updateSendRequest(request, firstError) || (firstError?.code === 'bot/stale' && staged?.hadPreStaged)) {
+          touchPending(pendingStore, targetKey)
           await dispatchSend(firstError.code === 'bot/stale', false)
         } else {
           throw firstError
@@ -794,6 +630,8 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       if (confirmed() || !isPendingKeyViewed(pendingStore, targetKey)) {
         if (typeof cancelSent === 'function') cancelSent()
         removePendingEntry(pendingStore, targetKey, entry)
+      } else {
+        touchPending(pendingStore, targetKey)
       }
     } catch (error) {
       if (deliveryPhaseOf(error) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
@@ -802,6 +640,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       updateSendRequest(request, error)
       if (typeof cancelSent === 'function') cancelSent()
       removePendingEntry(pendingStore, targetKey, entry)
+      forgetPreviews(entry)
       throw error
     }
   }, [composerSessionId, actions, pendingStore])
@@ -833,72 +672,29 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   const locked = waitingForModel || readOnly
   const useSessionQueues = hooks.useSessionQueues ?? NO_OBJ_HOOK
 
-  // Once an optimistic message lands in the live Queue Dock, drop its faded pending bubble
-  // from the transcript so queued messages are never shown twice. Track seen queue item IDs
+  // Once a message sent to the queue lands in the live Queue Dock, drop its optimistic row so
+  // it is never shown twice; one already shown in the transcript stays there and its queue row
+  // is hidden instead (see `holdPendingUser`). Track seen queue item IDs
   // so an already-queued identical message never clears a second in-flight send early.
   const queuedRows = useSessionQueues(map => map?.[composerSessionId] ?? EMPTY_LIST)
   queuedRowsRef.current = queuedRows
+  const watchParked = useCallback(running => releaseParked(running, {
+    store: pendingStore, key: activeChatKey, pending, queuedRows, sessionId: composerSessionId, visibleIds: activePendingIds,
+  }), [pendingStore, activeChatKey, pending, queuedRows, composerSessionId, activePendingIds])
   const hiddenQueueIds = useMemo(() => {
-    const committed = committedIdsRef.current
-    if (!Array.isArray(queuedRows) || queuedRows.length === 0 || (committed.size === 0 && !activePendingIds)) return null
-    let set = null
-    for (const row of queuedRows) {
-      const id = typeof row?.id === 'string' ? row.id : ''
-      const rpc = hasRequestId(row?.source?.rpcId) ? row.source.rpcId : ''
-      const hit = (id !== '' && (committed.has(id) || activePendingIds?.has(id)) && id)
-        || (rpc !== '' && (committed.has(rpc) || activePendingIds?.has(rpc)) && rpc)
-      if (hit) (set ??= new Set()).add(hit)
-    }
-    return set
-  }, [queuedRows, hiddenQueueRev, activePendingIds])
+    const shown = id => hasRequestId(id) && (committedIdsRef.current.has(id) || activePendingIds?.has(id)
+      || pending.some(entry => !entry.queued && matchesRequest(entry, id)))
+    const ids = queuedRows.flatMap(row => [row?.id, row?.source?.rpcId].filter(shown))
+    return ids.length > 0 ? new Set(ids) : null
+  }, [queuedRows, hiddenQueueRev, activePendingIds, pending])
   useEffect(() => {
-    if (!Array.isArray(queuedRows) || queuedRows.length === 0) return
     const seen = seenQueuedIdsRef.current
-    const freshRows = []
-    for (const row of queuedRows) {
-      const rowId = typeof row?.id === 'string' ? row.id : ''
-      if (rowId !== '') {
-        if (seen.has(rowId)) continue
-        seen.add(rowId)
-      }
-      freshRows.push(row)
-    }
+    const freshRows = queuedRows.filter(row => !hasRequestId(row?.id) || !seen.has(row.id))
+    for (const row of freshRows) if (hasRequestId(row?.id)) seen.add(row.id)
     if (freshRows.length === 0) return
     const queuedUsers = freshRows.map((row) => {
-      const blocks = Array.isArray(row?.content) ? row.content : []
-      let images = 0
-      let files = 0
-      const imageList = []
-      const fileList = []
-      for (const block of blocks) {
-        if (block?.type === 'image') {
-          images += 1
-          imageList.push({
-            name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
-            mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
-            bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
-          })
-        } else if (block?.type === 'file') {
-          files += 1
-          fileList.push({
-            name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
-            mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
-            bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
-          })
-        }
-      }
-      const rpcId = typeof row?.source?.rpcId === 'string' && row.source.rpcId.trim() !== ''
-        ? row.source.rpcId.trim()
-        : undefined
-      return {
-        text: queueRowText(blocks),
-        images,
-        fileCount: files,
-        imageList,
-        fileList,
-        fromQueue: true,
-        ...(rpcId ? { requestId: rpcId } : {}),
-      }
+      const { files, ...summary } = userMessageSummary(row)
+      return { ...summary, text: queueRowText(row.content), fileCount: files, fromQueue: true }
     })
     clearPendingUsers(queuedUsers, false)
   }, [queuedRows, clearPendingUsers])
@@ -1003,39 +799,10 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   )
 
   const stableHooks = useMemo(() => {
-    const bind = (fn, fallback) => (typeof fn === 'function' ? fn : s => s(fallback))
-    return {
-      useRoster: hooks.useRoster,
-      useCards: bind(hooks.useCards, EMPTY_OBJ),
-      useHeldCards: bind(hooks.useHeldCards, EMPTY_OBJ),
-      useComputer: bind(hooks.useComputer, EMPTY_OBJ),
-      useBrowserHolds: bind(hooks.useBrowserHolds, EMPTY_OBJ),
-      useBrowserTabs: bind(hooks.useBrowserTabs, EMPTY_OBJ),
-      useBrowserPages: bind(hooks.useBrowserPages, EMPTY_OBJ),
-      useWork: bind(hooks.useWork, EMPTY_WORK),
-      useUserQuestions: bind(hooks.useUserQuestions, EMPTY_LIST),
-      useConnection: bind(hooks.useConnection, CONNECTED_STATE),
-      useUi: bind(hooks.useUi, EMPTY_OBJ),
-      useSessionStatus: bind(hooks.useSessionStatus, EMPTY_MAP),
-      useSessions: bind(hooks.useSessions, EMPTY_SESSIONS),
-      useSessionQueues: bind(hooks.useSessionQueues, EMPTY_OBJ),
-    }
-  }, [
-    hooks.useRoster,
-    hooks.useCards,
-    hooks.useHeldCards,
-    hooks.useComputer,
-    hooks.useBrowserHolds,
-    hooks.useBrowserTabs,
-    hooks.useBrowserPages,
-    hooks.useWork,
-    hooks.useUserQuestions,
-    hooks.useConnection,
-    hooks.useUi,
-    hooks.useSessionStatus,
-    hooks.useSessions,
-    hooks.useSessionQueues,
-  ])
+    const bound = { useRoster: hooks.useRoster }
+    for (const [name, fallback] of HOOK_FALLBACKS) bound[name] = typeof hooks[name] === 'function' ? hooks[name] : s => s(fallback)
+    return bound
+  }, [hooks.useRoster, ...HOOK_FALLBACKS.map(([name]) => hooks[name])])
   const subagentSessionId = viewingSubagent?.sessionId ?? null
   const isViewingSubagent = Boolean(viewingSubagent)
   const tail = useMemo(() => h(ChatTail, {
@@ -1100,6 +867,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       dmWriting,
       pendingQueue,
       hiddenQueueIds,
+      watchParked,
       composerRootRef: setComposerRootEl,
       addFilesRef,
       withdrawRef,
@@ -1121,6 +889,9 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   return h('div', {
     ref: chatRef,
     className: isClassic ? 'dsb-chat dsb-classic-chat' : 'dsb-chat',
+    'data-bt-session': activeSessionId || undefined,
+    'data-bt-bot-tint': bot ? '' : undefined,
+    style: bot ? botTintStyle(bot.color) : undefined,
     'data-classic': isClassic ? '' : undefined,
     'data-bt-room': isRoom ? '' : undefined,
     'data-dragging': dragging || undefined,

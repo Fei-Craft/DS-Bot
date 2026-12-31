@@ -15,8 +15,12 @@ const { JSDOM } = harnessReq('jsdom')
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      export { SettingsDialog, settingsOwnsKeyboard } from './src/client/settings.js'
-      export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert, useModalFocusTrap } from './src/client/overlay-hooks.js'
+      export { SettingsDialog } from './src/client/settings-home.js'
+      export { SettingsPages } from './src/client/settings.js'
+      export { settingsOwnsKeyboard } from './src/client/overlay-hooks.js'
+      export { hasRelevantModalMutation, useModalFocusTrap } from './src/client/focus-trap.js'
+      export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert } from './src/client/overlay-hooks.js'
+      export { registerPopupOwner } from './src/client/popup-ownership.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
     `,
@@ -32,6 +36,9 @@ const { outputFiles } = await build({
 
 const primitivesStub = {
   IconSettingsOutlineMedium: () => null,
+  IconUserOutlineMedium: () => null,
+  IconArchiveOutlineMedium: () => null,
+  IconAgentPresetOutlineMedium: () => null,
 }
 
 function loadSettingsModule() {
@@ -90,7 +97,7 @@ test('covered surfaces release only their own inert lock on close', async () => 
   }
 })
 
-test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a foreground modal dialog', async () => {
+test('⌘K goes to the Settings input, ignores repeat holds and never steals focus from a foreground modal dialog', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
   const prev = {
     window: globalThis.window,
@@ -189,27 +196,33 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
   }
 
   try {
-    // 1. SettingsDialog alone: ⌘K opens SettingsPalette and focuses its search input.
+    // 1. Settings alone: ⌘K goes to the input from anywhere in the window.
     renderTree(false)
     const settingsEl = dom.window.document.querySelector('.bt-settings')
-    assert.ok(settingsEl, 'SettingsDialog must be mounted')
+    assert.ok(settingsEl, 'the settings pages must be mounted')
     assert.equal(settingsOwnsKeyboard(settingsEl, dom.window.document), true)
-
+    const input = dom.window.document.querySelector('.bt-intent-input')
+    const elsewhere = dom.window.document.querySelector('.bt-settings-item')
+    act(() => { elsewhere.focus() })
+    assert.notEqual(dom.window.document.activeElement, input)
     pressCmdK()
-    const input = dom.window.document.querySelector('.bt-set-search-input')
-    assert.ok(input, '⌘K opens SettingsPalette when Settings owns the top modal layer')
+    assert.equal(dom.window.document.activeElement, input, '⌘K goes to the input when Settings owns the top modal layer')
+
+    // 2. Holding ⌘K (repeat: true) and pressing it again leave the keyboard there.
+    pressCmdK({ repeat: true })
+    pressCmdK()
     assert.equal(dom.window.document.activeElement, input)
 
-    // 2. Holding ⌘K (repeat: true) must NOT flicker or close SettingsPalette.
-    pressCmdK({ repeat: true })
-    assert.ok(dom.window.document.querySelector('.bt-set-search-input'), 'repeat ⌘K must not toggle search closed')
-
-    // 3. Releasing and pressing ⌘K closes SettingsPalette.
-    pressCmdK()
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null)
+    // 3. Without the modifier, with the other platform's, or with one more key held, it is a
+    //    key like any other.
+    act(() => { elsewhere.focus() })
+    for (const extra of [{ metaKey: false }, { metaKey: false, ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      assert.equal(pressCmdK(extra).defaultPrevented, false)
+      assert.notEqual(dom.window.document.activeElement, input)
+    }
 
     // 4. Mount a foreground modal (ShortcutsDialog) on top of Settings:
-    //    ⌘K must NOT open SettingsPalette or steal focus from the foreground modal.
+    //    ⌘K must NOT steal focus from the foreground modal.
     renderTree(true)
     const closeBtn = dom.window.document.querySelector('.dsb-shortcuts-close')
     assert.ok(closeBtn)
@@ -218,12 +231,10 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
 
     const blocked = pressCmdK()
     assert.equal(blocked.defaultPrevented, false, 'SettingsDialog must not swallow ⌘K when covered by a foreground modal')
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null, 'SettingsPalette must stay closed under ShortcutsDialog')
     assert.equal(dom.window.document.activeElement, closeBtn, 'focus must stay on foreground ShortcutsDialog')
 
     // 5. Repeat ⌘K while covered also stays a no-op.
     pressCmdK({ repeat: true })
-    assert.equal(dom.window.document.querySelector('.bt-set-search-input'), null)
     assert.equal(dom.window.document.activeElement, closeBtn)
 
     // 6. A fading-out modal (data-leaving) does NOT block SettingsDialog once dismissed.
@@ -237,7 +248,7 @@ test('SettingsDialog ⌘K ignores repeat holds and never steals focus from a for
     renderTree(false)
     assert.equal(settingsOwnsKeyboard(settingsEl, dom.window.document), true, 'fading-out modal must not block Settings')
     pressCmdK()
-    assert.ok(dom.window.document.querySelector('.bt-set-search-input'), '⌘K works again after foreground modal closes')
+    assert.equal(dom.window.document.activeElement, input, '⌘K works again after foreground modal closes')
     leavingLayer.remove()
 
     // 7. An open alertdialog (e.g. sign-out confirmation) also blocks Settings ⌘K.
@@ -375,12 +386,13 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
         dom.window.document.body,
       )
     }
+    const compactRoster = { ...baseRoster, prefs: { ...baseRoster.prefs, settingsExpanded: false } }
     const renderTour = (shortcutsOpen) => act(() => {
       root.render(React.createElement(React.Fragment, null,
         React.createElement(SettingsDialog, {
           page: 'overview',
           id: null,
-          roster: baseRoster,
+          roster: compactRoster,
           actions,
           useUpdate: sel => sel({}),
         }),
@@ -388,8 +400,10 @@ test('Two-phase Escape preserves plugin-mode DSH Modal layering and SettingsTour
       ))
     })
 
-    // First open without TOUR_SEEN_KEY starts SettingsTour automatically.
+    // Going on to the pages from compact input mode starts SettingsTour; the input alone does not.
     renderTour(false)
+    assert.equal(dom.window.document.querySelector('.bt-tour-card'), null)
+    act(() => { dom.window.document.querySelector('.bt-intent-go').click() })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.ok(dom.window.document.querySelector('.bt-tour-card'), 'SettingsTour auto-starts on first open')
     assert.equal(Boolean(sibling.inert), true, 'SettingsTour marks non-settings body siblings inert')
@@ -511,7 +525,7 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
   })
 
   try {
-    // 1. Open Settings -> SettingsTour auto-starts at step 1 and marks background inert.
+    // 1. Default full settings opens directly on the pages -> SettingsTour auto-starts at step 1 and marks background inert.
     renderAll()
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     const initialStep = dom.window.document.querySelector('.bt-tour-count')?.textContent?.trim()
@@ -597,6 +611,303 @@ test('ShortcutsDialog traps Tab/Shift+Tab, blocks SettingsTour ArrowRight/ArrowL
     globalThis.Event = prev.Event
     globalThis.localStorage = prev.localStorage
     globalThis.getComputedStyle = prev.getComputedStyle
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
+  }
+})
+
+test('hasRelevantModalMutation filters streaming chat/composer mutations and useModalFocusTrap coalesces relevant updates', async () => {
+  const dom = new JSDOM(
+    '<!doctype html><html><body>'
+    + '<div id="shell">'
+    + '  <div data-bt-scroll id="bt-scroll"><div id="scroll-child"></div><div data-bt-flow id="bt-flow"><div id="msg"></div></div></div>'
+    + '  <div data-bt-composer id="composer"><div id="ed"></div></div>'
+    + '  <div id="other"></div>'
+    + '</div>'
+    + '<div id="root"></div>'
+    + '</body></html>',
+    { url: 'http://localhost/' },
+  )
+  const doc = dom.window.document
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  globalThis.window = dom.window
+  globalThis.document = doc
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { hasRelevantModalMutation, registerPopupOwner, useModalFocusTrap } = loadSettingsModule()
+  const root = createRoot(doc.getElementById('root'))
+
+  try {
+    // 1. Direct unit checks for hasRelevantModalMutation across all 3 stream containers.
+    const plainSpan = doc.createElement('span')
+    plainSpan.textContent = 'token'
+    for (const id of ['msg', 'scroll-child', 'ed']) {
+      const target = doc.getElementById(id)
+      assert.equal(
+        hasRelevantModalMutation([{ type: 'childList', target, addedNodes: [plainSpan], removedNodes: [] }], doc),
+        false,
+        `plain childList mutation inside #${id} must be ignored`,
+      )
+    }
+
+    // Adding or removing a real modal/alertdialog/dialog inside a stream container IS relevant.
+    const modalWrap = doc.createElement('div')
+    const nestedAlert = doc.createElement('div')
+    nestedAlert.setAttribute('role', 'alertdialog')
+    modalWrap.appendChild(nestedAlert)
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'childList', target: doc.getElementById('msg'), addedNodes: [modalWrap], removedNodes: [] }], doc),
+      true,
+      'nested alertdialog added inside stream container must trigger sync',
+    )
+    const dialogEl = doc.createElement('div')
+    dialogEl.setAttribute('role', 'dialog')
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'childList', target: doc.getElementById('ed'), addedNodes: [], removedNodes: [dialogEl] }], doc),
+      true,
+      'removed [role="dialog"] inside composer must trigger sync',
+    )
+    const ariaModalEl = doc.createElement('div')
+    ariaModalEl.setAttribute('aria-modal', 'true')
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'childList', target: doc.getElementById('msg'), addedNodes: [], removedNodes: [ariaModalEl] }], doc),
+      true,
+      'removed [aria-modal="true"] inside stream container must trigger sync',
+    )
+    // A real popup portal mounted/removed on document.body (the real registerPopupOwner() path)
+    // triggers sync via target === doc.body without requiring any synthetic DOM attribute.
+    const portalPopup = doc.createElement('div')
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'childList', target: doc.body, addedNodes: [portalPopup], removedNodes: [] }], doc),
+      true,
+      'popup portal mounted on document.body must trigger sync',
+    )
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'childList', target: doc.body, addedNodes: [], removedNodes: [portalPopup] }], doc),
+      true,
+      'popup portal removed from document.body must trigger sync',
+    )
+    // Mutations on non-stream nodes and attributes remain relevant.
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'childList', target: doc.getElementById('other'), addedNodes: [plainSpan], removedNodes: [] }], doc),
+      true,
+    )
+    assert.equal(
+      hasRelevantModalMutation([{ type: 'attributes', target: doc.getElementById('msg') }], doc),
+      true,
+    )
+
+    // 2. End-to-end useModalFocusTrap: streaming tokens cause ZERO document.querySelectorAll scans;
+    //    real registerPopupOwner() document.body portals trigger sync and stay interactive (non-inert);
+    //    bursts of relevant mutations coalesce via queueMicrotask; unmount disposed guard suppresses late sync.
+    function Modal({ open }) {
+      const ref = React.useRef(null)
+      useModalFocusTrap(ref, open)
+      if (!open) return null
+      return React.createElement('div', { ref, role: 'dialog', 'aria-modal': 'true' },
+        React.createElement('button', { type: 'button', id: 'modal-btn' }, 'OK'))
+    }
+    act(() => root.render(React.createElement(Modal, { open: true })))
+
+    let modalQueries = 0
+    const origQsa = doc.querySelectorAll.bind(doc)
+    doc.querySelectorAll = (selector) => {
+      if (String(selector).includes('aria-modal')) modalQueries += 1
+      return origQsa(selector)
+    }
+
+    // Stream 15 tokens across [data-bt-flow], [data-bt-scroll], and [data-bt-composer].
+    for (let i = 0; i < 5; i += 1) {
+      for (const id of ['msg', 'scroll-child', 'ed']) {
+        const s = doc.createElement('span')
+        s.textContent = `tok-${i}`
+        doc.getElementById(id).appendChild(s)
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(modalQueries, 0, 'streaming mutations inside chat/composer must trigger zero modal DOM scans')
+
+    // Real registerPopupOwner() portal mounted onto document.body triggers sync and stays non-inert.
+    const triggerBtn = doc.getElementById('modal-btn')
+    const livePortal = doc.createElement('div')
+    livePortal.id = 'owned-portal-popup'
+    const unregisterPopup = registerPopupOwner({ current: triggerBtn }, { current: livePortal })
+    doc.body.appendChild(livePortal)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(modalQueries, 1, 'mounting a registerPopupOwner() document.body portal must trigger sync')
+    assert.equal(Boolean(livePortal.inert), false, 'owned popup portaled to document.body must not be marked inert')
+    doc.body.removeChild(livePortal)
+    unregisterPopup()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(modalQueries, 2, 'removing a document.body portal must trigger sync')
+
+    // Multiple non-stream mutations in the same tick coalesce into one sync.
+    modalQueries = 0
+    const other = doc.getElementById('other')
+    other.appendChild(doc.createElement('div'))
+    other.appendChild(doc.createElement('div'))
+    other.appendChild(doc.createElement('div'))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(modalQueries, 1, 'burst of relevant mutations must coalesce into a single sync')
+
+    // Unmounting before a queued microtask runs must not invoke sync after disposal.
+    modalQueries = 0
+    other.appendChild(doc.createElement('div'))
+    act(() => root.render(React.createElement(Modal, { open: false })))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    // One query may occur during restorePreviousFocus on unmount; none from a stale post-dispose sync.
+    const queriesAfterUnmount = modalQueries
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(modalQueries, queriesAfterUnmount)
+  } finally {
+    act(() => root.unmount())
+    dom.window.close()
+    globalThis.window = prev.window
+    globalThis.document = prev.document
+    globalThis.HTMLElement = prev.HTMLElement
+    globalThis.Element = prev.Element
+    globalThis.Node = prev.Node
+    globalThis.MutationObserver = prev.MutationObserver
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
+  }
+})
+
+test('SettingsPages shares ref-counted inert locks with SettingsTour for .bt-settings-usage and covered .bt-settings-main', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true })
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.requestAnimationFrame = cb => setTimeout(cb, 0)
+  globalThis.cancelAnimationFrame = id => clearTimeout(id)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  // Give JSDOM elements non-zero geometry so findTourTarget resolves [data-tour].
+  const origRect = dom.window.Element.prototype.getBoundingClientRect
+  dom.window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    return { left: 20, top: 20, right: 420, bottom: 120, width: 400, height: 100 }
+  }
+
+  const { createRoot } = await import('react-dom/client')
+  const { SettingsPages, TOUR_SEEN_KEY } = loadSettingsModule()
+  // Prevent first-open auto-tour so we start cleanly on Usage first.
+  dom.window.localStorage.setItem(TOUR_SEEN_KEY, '1')
+  const root = createRoot(dom.window.document.getElementById('root'))
+
+  let page = 'usage'
+  let covered = false
+  const dialogRef = { current: null }
+  const actions = {
+    openSettings(nextPage) { page = nextPage; render() },
+    closeSettings() {},
+    usage: () => Promise.resolve({ firstHour: null, rows: [] }),
+    providers: () => Promise.resolve({ providers: [] }),
+    quotas: () => Promise.resolve({ quotas: {} }),
+  }
+  const render = () => act(() => root.render(
+    React.createElement('div', { className: 'bt-ui-dialog bt-settings', ref: dialogRef },
+      React.createElement('form', { className: 'bt-intent-ask', 'data-tour': 'search' },
+        React.createElement('input', { type: 'text', 'aria-label': 'Ask' })),
+      React.createElement(SettingsPages, {
+        page,
+        id: null,
+        roster: baseRoster,
+        actions,
+        covered,
+        frameRef: dialogRef,
+        useUpdate: sel => sel({}),
+      })),
+  ))
+
+  try {
+    // 1. Visit Usage so .bt-settings-usage stays mounted, then move to Overview.
+    render()
+    const usageEl = dom.window.document.querySelector('.bt-settings-usage')
+    assert.ok(usageEl, '.bt-settings-usage mounts on first visit')
+    assert.equal(Boolean(usageEl.inert), false, 'active Usage page starts non-inert')
+
+    page = 'overview'
+    render()
+    assert.equal(usageEl.inert, true, 'background Usage page becomes inert via useInert')
+
+    // 2. Start Overview tour -> advance to Step 3 (ov-tiles) -> click Usage tile/rail to return to Usage.
+    const guideBtn = dom.window.document.querySelector('.bt-tour-trigger')
+    assert.ok(guideBtn, 'Overview Guide button renders')
+    act(() => guideBtn.click())
+    const dots = dom.window.document.querySelectorAll('.bt-tour-dot')
+    assert.ok(dots.length >= 3, 'Overview tour renders 3 step dots')
+    act(() => dots[2].click())
+    assert.equal(usageEl.inert, true, 'background Usage page stays inert during Overview tour')
+
+    // Navigate back to Usage via the rail/Overview click path (dismissTour + go('usage') in same turn).
+    const usageTile = [...dom.window.document.querySelectorAll('.bt-ov-tile')].find(el => /usage|days/i.test(el.textContent || ''))
+    assert.ok(usageTile, 'Overview Usage tile renders')
+    act(() => usageTile.click())
+    assert.equal(page, 'usage')
+    assert.equal(Boolean(usageEl.inert), false, 'returning to previously visited Usage from Overview tour must NOT leave Usage permanently inert')
+
+    // 3. Return to Overview, start Overview tour on Step 0 (search), then open covered overlay (typing in Quick Command bar).
+    page = 'overview'
+    render()
+    const mainEl = dom.window.document.querySelector('.bt-settings-main')
+    assert.ok(mainEl)
+    const guideBtn2 = dom.window.document.querySelector('.bt-tour-trigger')
+    act(() => guideBtn2.click())
+    assert.equal(mainEl.inert, true, 'SettingsTour isolates .bt-settings-main during Step 0 (search)')
+
+    // Cover activates -> dismisses tour -> .bt-settings-main MUST stay inert while covered === true!
+    covered = true
+    render()
+    assert.equal(dom.window.document.querySelector('.bt-tour-layer'), null, 'covered overlay dismisses active tour')
+    assert.equal(mainEl.inert, true, 'dismissing tour while Quick Command cover is active must keep .bt-settings-main inert')
+
+    // Cover closes -> .bt-settings-main releases its final inert lock cleanly.
+    covered = false
+    render()
+    assert.equal(Boolean(mainEl.inert), false, 'closing cover releases final inert lock on .bt-settings-main')
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+  } finally {
+    act(() => root.unmount())
+    dom.window.Element.prototype.getBoundingClientRect = origRect
+    dom.window.close()
+    globalThis.window = prev.window
+    globalThis.document = prev.document
+    if (prev.navigator) Object.defineProperty(globalThis, 'navigator', prev.navigator)
+    globalThis.HTMLElement = prev.HTMLElement
+    globalThis.Element = prev.Element
+    globalThis.Node = prev.Node
+    globalThis.MutationObserver = prev.MutationObserver
+    globalThis.ResizeObserver = prev.ResizeObserver
     globalThis.requestAnimationFrame = prev.requestAnimationFrame
     globalThis.cancelAnimationFrame = prev.cancelAnimationFrame
     globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT

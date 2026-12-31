@@ -3,11 +3,13 @@
 // primitives from `ui/hover.js` and `ui/scroll-fade.js`.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { SPRING_SLIDE, stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
+import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
 import { registerPopupOwner } from '../popup-ownership.js'
+import { Collapse } from './collapse.js'
 import { measureScrollFade, useScrollFade } from './scroll-fade.js'
 
+export { Collapse }
 export { HOVER_TIMING, HoverTip, TIP_EXIT_MS, createHoverGroup, measureTipPlace, useHoverIntent } from './hover.js'
 export { measureScrollFade, useScrollFade }
 
@@ -15,7 +17,8 @@ export const MENU_EXIT_MS = 120
 
 // A menu that opens under its trigger, or above when the window has no room below.
 // A click outside, Escape, or scrolling the page or a trigger ancestor closes it.
-export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
+// `room` is the height below that is enough to stay there when there is more above.
+export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss, room = 260) {
   const [anchor, setAnchor] = useState(null)
   const [place, setPlace] = useState(null)
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS)
@@ -63,10 +66,10 @@ export function useAnchoredMenu(minWidth = 240, align = 'right', onDismiss) {
     const left = Math.max(8, Math.min(rawLeft, window.innerWidth - width - 8))
     const below = viewBottom() - rect.bottom
     const originX = align === 'left' ? 'left' : 'right'
-    setPlace(below >= 260 || below >= rect.top
+    setPlace(below >= room || below >= rect.top
       ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, '--bt-origin': `top ${originX}` }
       : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, '--bt-origin': `bottom ${originX}` })
-  }, [anchor, tick, minWidth, align])
+  }, [anchor, tick, minWidth, align, room])
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close }
 }
 
@@ -92,22 +95,6 @@ export function useInlineMenu() {
   }, [isOpen])
   useEscape(() => { close(); button.current?.focus() }, isOpen, { priority: ESCAPE_PRIORITY.MENU })
   return { isOpen, root, button, menu, open: () => setOpen(true), close }
-}
-
-// Content that grows from nothing and shrinks back to nothing in the flow on SPRING_SLIDE (zero overshoot).
-export function Collapse({ open, children }) {
-  const [shown] = useLinger(open, SPRING_SLIDE.duration)
-  const [expanded, setExpanded] = useState(open)
-  const box = useRef(null)
-  const last = useRef(children)
-  if (open) last.current = children
-  useLayoutEffect(() => {
-    if (open) void box.current?.offsetHeight
-    setExpanded(open)
-  }, [open])
-  if (!shown) return null
-  return h('div', { ref: box, className: 'bt-collapse', 'data-open': expanded || undefined },
-    h('div', { className: 'bt-collapse-in' }, open ? children : last.current))
 }
 
 // Declarative portal popover menu backed by `useAnchoredMenu`, with scroll-edge fades

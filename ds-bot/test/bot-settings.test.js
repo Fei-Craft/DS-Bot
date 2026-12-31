@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
 
 const { outputFiles } = await build({
   stdin: {
@@ -503,4 +508,59 @@ test('BotSettingsForm omits redundant default hints on Label, Instructions, Pin,
   ]) {
     assert.equal(hints.includes(removed), false, `should omit redundant hint: ${removed}`)
   }
+})
+
+test('BotSettingsForm never exposes a user-facing Code mode toggle (Code Mode is default-on single architecture)', () => {
+  const hasCodeModeControl = (rosterPatch = {}, botPatch = {}) => {
+    const roster = { mainBotIds: [], mainBotId: null, rooms: [], models: [], memory: false, ...rosterPatch }
+    const tree = walk(BotSettingsForm({ bot: { ...bot, ...botPatch }, roster, actions: { updateBot: () => {} }, run: fn => fn }))
+    return tree.some(node => node.props?.label === 'Code mode' || node.props?.title === 'Code mode')
+  }
+  assert.equal(hasCodeModeControl(), false)
+  assert.equal(hasCodeModeControl({ codeModeAvailable: true }), false)
+  assert.equal(hasCodeModeControl({ codeModeAvailable: false }), false)
+  assert.equal(hasCodeModeControl({ codeModeAvailable: true }, { engine: 'local-codex-cli' }), false)
+})
+
+test('host state view exposes codeModeAvailable based on whether rt.codeModeFor is installed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-cm-avail-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief of Staff', lab: 'deepseek', instructions: '', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const ctx = fakeContext()
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    if (options.path === '/api/bot') route = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, { home })
+  t.after(() => ctx.dispose())
+  assert.ok(route, '/api/bot route must be registered')
+  const fetchState = async () => (await route.fetch(new Request('http://localhost/api/bot', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint: 'state', payload: {} }),
+  }))).json()
+
+  // Without installBotCodeMode (e.g. DSH 0.3/0.4 plugin mode lacking executor API), codeModeAvailable and codeModeDefault are false.
+  const withoutCodeMode = await fetchState()
+  assert.equal(withoutCodeMode.ok, true, JSON.stringify(withoutCodeMode))
+  assert.equal(withoutCodeMode.value.codeModeAvailable, false)
+  assert.equal(withoutCodeMode.value.codeModeDefault, false)
+
+  // Once Code Mode installs rt.codeModeFor, state view reports codeModeAvailable: true and codeModeDefault.
+  rt.codeModeFor = () => 'on'
+  rt.codeModeDefault = false
+  const withCodeMode = await fetchState()
+  assert.equal(withCodeMode.ok, true, JSON.stringify(withCodeMode))
+  assert.equal(withCodeMode.value.codeModeAvailable, true)
+  assert.equal(withCodeMode.value.codeModeDefault, false)
 })

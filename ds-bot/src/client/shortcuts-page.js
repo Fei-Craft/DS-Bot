@@ -273,7 +273,7 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
   }
 
   return h('div', { className: 'bt-sc-page' },
-    h('div', { className: 'bt-sc-bar' },
+    h('div', { className: 'bt-sc-bar', 'data-tour': 'sc-search' },
       h('div', { className: 'bt-sc-search-wrap' },
         h('span', { className: 'bt-sc-search-ico', 'aria-hidden': true }, h(SearchIcon)),
         h('input', {
@@ -302,12 +302,12 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
     grouped.length === 0 && fixedRows.length === 0
       ? h('div', { className: 'bt-empty' }, t('No matching shortcuts'))
       : null,
-    grouped.map(group => h(Section, { key: group.id, title: t(group.label) },
+    grouped.map((group, groupIndex) => h(Section, { key: group.id, title: t(group.label), tour: groupIndex === 0 ? 'sc-list' : undefined },
       group.items.map((def) => {
         const binding = effectiveBinding(def.id, overrides)
         const caps = formatBindingCaps(binding, mac)
         const customized = store.isCustomized(def.id)
-        const suppressed = !customized && Object.prototype.hasOwnProperty.call(overrides, def.id)
+        const suppressed = !customized && Object.hasOwn(overrides, def.id)
         const isRecording = recordingId === def.id
         const rowNotice = notice?.id === def.id ? notice : null
         const label = labelForDef(def, classic)

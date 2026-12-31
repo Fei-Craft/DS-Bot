@@ -61,7 +61,7 @@ export const toolDefs = [
   {
     name: 'browser_upload',
     needsBrowser: true,
-    description: 'Upload 1–10 existing local files through a file input.',
+    description: 'Upload 1–10 existing local files through a file input or a button that opens a file chooser.',
     parameters: {
       ref: REF,
       paths: { type: 'array', items: { type: 'string' }, required: true, description: 'Absolute paths of 1–10 files to upload' },
@@ -159,7 +159,7 @@ export const toolDefs = [
     description: 'Resume browser actions after the user finishes.',
     parameters: {},
     async execute(_args, ctx) {
-      return { text: ctx.session.resume() }
+      return { text: ctx.session.resume(ctx.origin) }
     },
   },
 ]

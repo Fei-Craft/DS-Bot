@@ -296,7 +296,7 @@ test('useIslandExit keeps the closing panel in the same .bt-island-slot without 
     assert.equal(timers.size, 1)
 
     // 3. CSS defines --bt-slot-w, hides non-last closing slots, and reverses smoothly via transition
-    assert.match(ui.ISLAND_CSS, /:where\(\.bt-island-slot\)\{--bt-slot-w:100%;[^}]*transition:opacity \.2s ease-out,translate \.2s ease-out/)
+    assert.match(ui.ISLAND_CSS, /:where\(\.bt-island-slot\)\{--bt-slot-w:100%;[^}]*transition:opacity \.2s ease-out,translate var\(--bt-spring-tap\)/)
     assert.match(ui.ISLAND_CSS, /:where\(\.bt-island-slot\[data-closing\]:not\(:last-child\)\)\{display:none\}/)
 
     // 4. Re-opening mid-close cancels the exit timer and clears inert & data-closing
@@ -345,4 +345,25 @@ test('controls.js primitives (Switch, SettingSection, SettingRow, StatusAlert, S
 
   const alert = render(ui.StatusAlert, { error: 'Offline' })
   assert.equal(findAll(alert, n => n.props?.role === 'alert').length, 1)
+})
+
+test('Dialog confirm variant defaults to ALERT layer, alertdialog role, sm size, and first-class ariaDescribedBy', () => {
+  const { ui, render } = loadUi()
+  const tree = render(ui.Dialog, {
+    open: true,
+    variant: 'confirm',
+    ariaLabelledBy: 't-id',
+    ariaDescribedBy: 'd-id',
+    title: 'Reset all?',
+    onClose: () => {},
+  })
+  const mask = findAll(tree, n => n.props?.['data-bt-dialog-mask'] === '')[0]
+  assert.equal(mask.props['data-layer'], 'ALERT')
+  assert.equal(mask.props['data-variant'], 'confirm')
+  const dlg = findAll(tree, n => n.props?.role === 'alertdialog')[0]
+  assert.ok(dlg, 'confirm variant defaults role to alertdialog')
+  assert.equal(dlg.props['aria-modal'], true)
+  assert.equal(dlg.props['aria-labelledby'], 't-id')
+  assert.equal(dlg.props['aria-describedby'], 'd-id')
+  assert.match(dlg.props.className, /\bbt-ui-dialog-sm\b/)
 })

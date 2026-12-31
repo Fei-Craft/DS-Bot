@@ -4,7 +4,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative as relativePath } from 'node:path'
-import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from '../browser.js'
+import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from './url-safety.js'
 import { replaceFile, writeFileFlushed } from '../files.js'
 import { resolveBrowserLaunch } from './executable.js'
 import { gateScope } from './gate.js'
@@ -31,6 +31,10 @@ const ACTION_TIMEOUT = 5_000
 // no download must not pay the whole action timeout. The window opens when the click
 // resolves, so the settle that follows it counts against the grace.
 const DOWNLOAD_GRACE_MS = 300
+// How long a button-triggered upload waits after click() resolves for a file chooser
+// to open. Bounded below ACTION_TIMEOUT so clicking a non-upload button fails promptly
+// while still allowing async SPA click handlers (e.g. React modals) to open the picker.
+const FILE_CHOOSER_TIMEOUT = 2_000
 const SNAPSHOT_LIMIT = 40_000
 const SEARCH_SNAPSHOT_LIMIT = 16_000
 const DIFF_MIN_CHARS = 6_000
@@ -54,6 +58,39 @@ const NON_INTERACTIVE_ROLES = new Set([
   'form', 'group', 'none', 'presentation',
 ])
 
+const BARE_CONTAINER_RE = /^- (?:generic|none|presentation|group)(?:\s+\[[^\]]+\])*:\s*$/
+
+function formatSnapshotUrl(rawUrl, truncateUrls) {
+  const trimmed = String(rawUrl ?? '').trim()
+  const quoted = trimmed.length >= 2
+    && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  const url = quoted ? trimmed.slice(1, -1).trim() : trimmed
+  if (/^data:/i.test(url) && url.length > 64) {
+    return `${url.slice(0, 32)}...(${Buffer.byteLength(url, 'utf8')}B)`
+  }
+  if (truncateUrls && url.length > 84) {
+    return `${url.slice(0, 81)}...`
+  }
+  return trimmed
+}
+
+function quotedLabelOf(lineText) {
+  const match = /^- '?[a-z][\w-]* "((?:[^"\\]|\\.)*)"/.exec(lineText)
+  return match ? match[1].replace(/\\(["\\])/g, '$1').trim() : ''
+}
+
+function isRedundantChildLabel(childText, parentLabel) {
+  if (!parentLabel) return false
+  if (/\[ref=(?:f\d+)?e\d+\]/.test(childText) || INTERACTIVE_STATE_RE.test(childText)) return false
+  const textMatch = /^- (?:text|generic):\s*(.+)$/.exec(childText)
+  if (!textMatch) return false
+  const raw = textMatch[1].trim()
+  const unquoted = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')
+    ? raw.slice(1, -1).replace(/\\(["\\])/g, '$1').trim()
+    : raw
+  return unquoted === parentLabel
+}
+
 export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'string' && yaml.length > 20_000 } = {}) {
   if (typeof yaml !== 'string' || yaml.length === 0) return ''
   const nodes = yaml.split('\n').map(line => {
@@ -65,13 +102,11 @@ export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'stri
     if (hasPointer) node.text = node.text.replace(/ \[cursor=pointer\]/g, '')
     const roleMatch = /^- ['"]?([a-z][\w-]*)\b/.exec(node.text)
     const role = roleMatch?.[1] ?? ''
-    if (role === 'generic') {
-      // Collapse bare container generic wrappers (no direct text) by dropping their ref,
-      // while keeping refs on generic nodes that hold direct text or pointer interaction.
-      const isBareContainer = /^- generic(?:\s+\[[^\]]+\])*:\s*$/.test(node.text)
-      if (isBareContainer && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
-        node.text = '- generic:'
-      }
+    if ((role === 'generic' || role === 'none' || role === 'presentation' || role === 'group')
+      && BARE_CONTAINER_RE.test(node.text) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
+      // Collapse bare structural wrappers (no direct text, label, or interaction) by
+      // dropping their ref, while keeping refs on nodes with text or pointer interaction.
+      node.text = '- generic:'
     } else if (role && NON_INTERACTIVE_ROLES.has(role) && !INTERACTIVE_ROLES.has(role) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
       node.text = node.text.replace(/ \[ref=(?:f\d+)?e\d+\]/g, '')
     }
@@ -91,18 +126,50 @@ export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'stri
       continue
     }
     let lineText = cur.text
-    if (lineText.endsWith(':') && i + 1 < nodes.length) {
-      const next = nodes[i + 1]
-      const afterNext = nodes[i + 2]
-      const urlMatch = /^- \/url:\s*(.+)$/.exec(next.text)
-      if (urlMatch && next.indent > cur.indent && (!afterNext || afterNext.indent <= cur.indent)) {
-        const rawUrl = urlMatch[1]
-        const shownUrl = truncateUrls && rawUrl.length > 84 ? `${rawUrl.slice(0, 81)}...` : rawUrl
-        lineText = `${lineText.slice(0, -1)} -> ${shownUrl}`
-        i += 1
-        const newIndent = Math.max(0, cur.indent - skippedAbove * 2)
-        out.push(`${' '.repeat(newIndent)}${lineText}`)
-        continue
+    if (lineText.endsWith(':') && i + 1 < nodes.length && nodes[i + 1].indent > cur.indent) {
+      // Inline direct `/url:` children onto the parent line (even when sibling
+      // children exist) and drop duplicate direct child text that merely repeats the parent label.
+      // Track `blockedUntilIndent` so we never steal `/url:` or text from a nested child's subtree.
+      const parentLabel = quotedLabelOf(lineText)
+      let inlinedUrl = null
+      let cursor = i + 1
+      let hasKeptDescendant = false
+      let blockedUntilIndent = Infinity
+      while (cursor < nodes.length && nodes[cursor].indent > cur.indent) {
+        const child = nodes[cursor]
+        if (child.indent > blockedUntilIndent) {
+          hasKeptDescendant = true
+          cursor += 1
+          continue
+        }
+        blockedUntilIndent = Infinity
+        if (!child.text || child.text === '- generic:') {
+          cursor += 1
+          continue
+        }
+        const isLeaf = !nodes[cursor + 1] || nodes[cursor + 1].indent <= child.indent
+        const urlMatch = inlinedUrl === null && isLeaf ? /^- \/url:\s*(.+)$/.exec(child.text) : null
+        if (urlMatch) {
+          inlinedUrl = formatSnapshotUrl(urlMatch[1], truncateUrls)
+          child.text = ''
+          cursor += 1
+          continue
+        }
+        if (isLeaf && isRedundantChildLabel(child.text, parentLabel)) {
+          child.text = ''
+          cursor += 1
+          continue
+        }
+        hasKeptDescendant = true
+        blockedUntilIndent = child.indent
+        cursor += 1
+      }
+      if (inlinedUrl !== null) {
+        lineText = hasKeptDescendant
+          ? `${lineText.slice(0, -1)} -> ${inlinedUrl}:`
+          : `${lineText.slice(0, -1)} -> ${inlinedUrl}`
+      } else if (!hasKeptDescendant) {
+        lineText = lineText.slice(0, -1)
       }
     }
     const newIndent = Math.max(0, cur.indent - skippedAbove * 2)
@@ -333,7 +400,54 @@ function inspectWrappedEditable(el, innerSelector) {
   return null
 }
 
-function inspectWriteTarget(el, { url, mode, active = false }) {
+const NOT_FILE_INPUT_ERROR_RE = /Node is not an HTMLInputElement/i
+
+// Mirrors Playwright's `retarget(node, 'follow-label')` check for `setInputFiles`:
+// direct `<input type="file">` and `<label>` targets associated with a file input keep
+// using `locator.setInputFiles` without clicking, non-upload form controls (checkbox,
+// radio, switch, text/search/combobox/spinbutton, link role, reset, textarea, select,
+// contenteditable) are rejected pre-click as `'unsupported'`, and buttons/custom controls
+// use the click + `filechooser` flow.
+export function inspectUploadTarget(el) {
+  let element = el?.nodeType === 1 ? el : el?.parentElement
+  if (!element) return 'direct'
+  if (!element.matches?.('input, textarea, select') && !element.isContentEditable) {
+    element = element.closest?.(
+      'button, [role="button"], [role="checkbox"], [role="radio"], [role="switch"], [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"], [role="link"]',
+    ) || element
+  }
+  const unsupportedRoles = new Set([
+    'checkbox', 'radio', 'switch', 'textbox', 'searchbox', 'combobox', 'spinbutton', 'link',
+  ])
+  const isFileInput = node => node?.tagName?.toLowerCase() === 'input'
+    && String(node.type ?? node.getAttribute?.('type') ?? '').toLowerCase() === 'file'
+  const isUnsupportedFormControl = node => {
+    if (!node || node.nodeType !== 1) return false
+    if (node.isContentEditable === true) return true
+    const tag = node.tagName?.toLowerCase() ?? ''
+    if (tag === 'textarea' || tag === 'select') return true
+    if (tag === 'button' && String(node.type || node.getAttribute?.('type') || '').toLowerCase() === 'reset') return true
+    if (tag === 'input') {
+      const type = String(node.type ?? node.getAttribute?.('type') ?? '').toLowerCase()
+      if (!['file', 'button', 'submit', 'image'].includes(type)) return true
+    }
+    const role = String(node.getAttribute?.('role') ?? '').toLowerCase()
+    return unsupportedRoles.has(role)
+  }
+  if (isFileInput(element)) return 'direct'
+  if (isUnsupportedFormControl(element)) return 'unsupported'
+  if (!element.matches?.('a, input, textarea, button, select')) {
+    const label = element.closest?.('label')
+    if (label && isUnsupportedFormControl(label.control)) return 'unsupported'
+  }
+  if (!element.matches?.('a, input, textarea, button, select, [role="link"], [role="button"], [role="checkbox"], [role="radio"]') && !element.isContentEditable) {
+    const label = element.closest?.('label')
+    if (label && isFileInput(label.control)) return 'direct'
+  }
+  return 'filechooser'
+}
+
+export function inspectWriteTarget(el, { url, mode, active = false, uploadTrigger = false }) {
   const target = active ? document.activeElement : el
   const labelOf = node => String(
     node?.getAttribute('aria-label')
@@ -366,7 +480,7 @@ function inspectWriteTarget(el, { url, mode, active = false }) {
   const origin = parsedUrl.origin
   const host = parsedUrl.hostname
   const action = (kind, label, submitter = target) => {
-    const form = formOf(target)
+    const form = formOf(submitter) ?? formOf(target)
     const fields = []
     for (const input of Array.from(form?.elements ?? [])) {
       const type = String(input.type ?? '').toLowerCase()
@@ -400,6 +514,248 @@ function inspectWriteTarget(el, { url, mode, active = false }) {
       // Page scripts can replace even native submissions; DOM data cannot bind their effects.
       evidenceComplete: false,
     }
+  }
+
+  if (mode === 'click' && uploadTrigger) {
+    const raw = target?.nodeType === 1 ? target : target?.parentElement
+    if (!raw) return null
+    const parentOf = node => {
+      if (!node) return null
+      if (node.assignedSlot) return node.assignedSlot
+      if (node.parentElement) return node.parentElement
+      if (node.parentNode?.nodeType === 11 && node.parentNode.host) return node.parentNode.host
+      const root = node.getRootNode?.()
+      if (root && root !== node && root.nodeType === 11 && root.host) return root.host
+      return null
+    }
+    const closestComposed = (start, selector) => {
+      const seen = new Set()
+      for (let cur = start; cur && cur.nodeType === 1 && !seen.has(cur); cur = parentOf(cur)) {
+        seen.add(cur)
+        if (cur.matches?.(selector)) return cur
+      }
+      return null
+    }
+    const isHiddenNode = node => {
+      if (!node || node.nodeType !== 1) return true
+      if (node.hidden || node.getAttribute?.('aria-hidden') === 'true') return true
+      const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node)
+      return style?.display === 'none' || style?.visibility === 'hidden'
+    }
+    const resolveLabelledBy = node => {
+      const labelledBy = node.getAttribute?.('aria-labelledby')
+      if (!labelledBy) return ''
+      const root = node.getRootNode?.()
+      return labelledBy.trim().split(/\s+/).map(id => {
+        const refEl = (typeof root?.getElementById === 'function' ? root.getElementById(id) : null)
+          ?? node.ownerDocument?.getElementById?.(id)
+        return refEl?.textContent ?? ''
+      }).join(' ').trim()
+    }
+    const descendantLabelsOf = rootNode => {
+      const parts = []
+      const visited = new Set([rootNode])
+      const visitNode = (cur, { insideComposed = false } = {}) => {
+        if (!cur || visited.has(cur)) return
+        visited.add(cur)
+        if (cur.nodeType === 3) {
+          if (insideComposed) {
+            const text = String(cur.nodeValue ?? cur.textContent ?? '').trim()
+            if (text) parts.push(text)
+          }
+          return
+        }
+        if (cur.nodeType !== 1 && cur.nodeType !== 11) return
+        if (cur.nodeType === 1) {
+          if (isHiddenNode(cur)) return
+          const tag = cur.tagName?.toLowerCase() ?? ''
+          if (tag === 'script' || tag === 'style') return
+          const isSvgTitle = tag === 'title'
+          for (const rawPart of [
+            cur.getAttribute?.('aria-label'),
+            resolveLabelledBy(cur),
+            cur.getAttribute?.('alt'),
+            cur.getAttribute?.('title'),
+            isSvgTitle ? cur.textContent : '',
+          ]) {
+            const trimmed = String(rawPart ?? '').trim()
+            if (trimmed) parts.push(trimmed)
+          }
+          if (insideComposed && tag === 'input') {
+            const val = String(cur.value ?? '').trim()
+            if (val) parts.push(val)
+          }
+          if (tag === 'slot' && (typeof cur.assignedNodes === 'function' || typeof cur.assignedElements === 'function')) {
+            const assigned = typeof cur.assignedNodes === 'function'
+              ? cur.assignedNodes({ flatten: true })
+              : cur.assignedElements({ flatten: true })
+            if (assigned.length > 0) {
+              for (const slotted of assigned) visitNode(slotted, { insideComposed: true })
+              return
+            }
+          }
+          if (cur.shadowRoot) {
+            visitNode(cur.shadowRoot, { insideComposed: true })
+            return
+          }
+        }
+        const children = cur.childNodes ?? cur.children ?? []
+        for (const child of children) visitNode(child, { insideComposed })
+      }
+      if (rootNode.shadowRoot) {
+        visitNode(rootNode.shadowRoot, { insideComposed: true })
+      } else {
+        const children = rootNode.childNodes ?? rootNode.children ?? []
+        for (const child of children) visitNode(child, { insideComposed: false })
+      }
+      return parts
+    }
+    const dedupeParts = rawParts => {
+      const unique = []
+      for (const part of rawParts) {
+        const trimmed = String(part ?? '').trim()
+        if (trimmed && !unique.includes(trimmed)) unique.push(trimmed)
+      }
+      return unique
+    }
+    // Non-interactive shadow host containers (e.g. `<upload-dialog>`) must only be checked
+    // for their own explicit label attributes, never their light-DOM subtree text, so sibling
+    // Submit/Publish/Delete buttons in the same dialog do not block legitimate uploads.
+    const ownAttrPartsOf = node => {
+      if (!node || node.nodeType !== 1) return []
+      return dedupeParts([
+        node.getAttribute?.('aria-label'),
+        resolveLabelledBy(node),
+        node.getAttribute?.('title'),
+        node.getAttribute?.('alt'),
+      ])
+    }
+    const uploadTextPartsOf = node => {
+      if (!node || node.nodeType !== 1) return []
+      const tag = node.tagName?.toLowerCase() ?? ''
+      const inputType = tag === 'input' ? String(node.type ?? node.getAttribute?.('type') ?? '').toLowerCase() : ''
+      const defaultSubmitLabel = (inputType === 'submit' && !String(node.value ?? '').trim())
+        || (inputType === 'image' && !String(node.getAttribute?.('alt') ?? '').trim())
+        ? 'submit'
+        : ''
+      const unique = dedupeParts([
+        node.getAttribute?.('aria-label'),
+        resolveLabelledBy(node),
+        node.innerText,
+        node.value,
+        node.getAttribute?.('title'),
+        node.getAttribute?.('alt'),
+        defaultSubmitLabel,
+        ...descendantLabelsOf(node),
+      ])
+      if (unique.length === 0) {
+        const fallback = String(node.textContent ?? '').trim()
+        if (fallback) unique.push(fallback)
+      }
+      return unique
+    }
+    const classifyParts = parts => {
+      let matched = null
+      for (const part of parts) {
+        const kind = kindOf(part)
+        if (kind === 'payment') return { kind, label: part.slice(0, 80) }
+        if (kind && !matched) matched = { kind, label: part.slice(0, 80) }
+      }
+      if (matched) return matched
+      const combined = parts.join(' ')
+      const kind = kindOf(combined)
+      return kind ? { kind, label: combined.slice(0, 80) } : null
+    }
+    const INTERACTIVE_SELECTOR = 'button, [role="button"], [role="menuitem"], a[href]'
+    const candidates = []
+    const attrOnlyCandidates = new Set()
+    const addCandidate = (node, { attrOnly = false } = {}) => {
+      if (!node || node.nodeType !== 1) return
+      if (!candidates.includes(node)) {
+        candidates.push(node)
+        if (attrOnly) attrOnlyCandidates.add(node)
+      } else if (!attrOnly) {
+        attrOnlyCandidates.delete(node)
+      }
+    }
+    const addInteractiveAncestors = start => {
+      const seen = new Set()
+      for (let cur = start; cur && cur.nodeType === 1 && !seen.has(cur);) {
+        seen.add(cur)
+        if (cur.matches?.(INTERACTIVE_SELECTOR)) {
+          addCandidate(cur)
+        }
+        const crossedShadowHost = !cur.assignedSlot && !cur.parentElement
+          && ((cur.parentNode?.nodeType === 11 && cur.parentNode.host)
+            || (cur.getRootNode?.()?.nodeType === 11 && cur.getRootNode?.()?.host))
+        const next = parentOf(cur)
+        if (crossedShadowHost && next && next.nodeType === 1) {
+          addCandidate(next, { attrOnly: !next.matches?.(INTERACTIVE_SELECTOR) })
+        }
+        cur = next
+      }
+    }
+    const isFileInput = node => node?.tagName?.toLowerCase() === 'input'
+      && String(node.type ?? '').toLowerCase() === 'file'
+    addCandidate(raw)
+    addInteractiveAncestors(raw)
+    const closestLink = closestComposed(raw, 'a[href]')
+    const closestLabel = closestComposed(raw, 'label')
+    addCandidate(closestLabel)
+    const control = closestLabel?.control && !isFileInput(closestLabel.control) ? closestLabel.control : null
+    if (control) {
+      addCandidate(control)
+      addInteractiveAncestors(control)
+    }
+    const controlLink = control ? closestComposed(control, 'a[href]') : null
+    // Also inspect external `<label for="id">` associations on collected candidates
+    // (e.g. `<label for="go">Pay $10</label><button id="go"></button>`). Snapshot first
+    // so iteration never mutates `candidates` in place or re-expands `lbl.control`.
+    for (const candidate of candidates.slice()) {
+      if (attrOnlyCandidates.has(candidate)) continue
+      for (const lbl of Array.from(candidate.labels ?? [])) {
+        addCandidate(lbl)
+      }
+    }
+    // Check every activated candidate across light, slot, and shadow boundaries (including
+    // explicit attributes on shadow hosts, interactive ancestors, `<label>` + `label.control`,
+    // `a[href]`, GET/dialog submitters, and non-button clickable nodes). Payment wins first.
+    let firstWrite = null
+    for (const candidate of candidates) {
+      const parts = attrOnlyCandidates.has(candidate)
+        ? ownAttrPartsOf(candidate)
+        : uploadTextPartsOf(candidate)
+      const effectiveParts = parts.length > 0 ? parts : (candidate === control ? uploadTextPartsOf(closestLabel) : [])
+      const hit = classifyParts(effectiveParts)
+      if (hit?.kind === 'payment') return action(hit.kind, hit.label, candidate)
+      if (hit && !firstWrite) firstWrite = action(hit.kind, hit.label, candidate)
+    }
+    if (firstWrite) return firstWrite
+    // Reject native form submit controls (`<input type="submit|image">` anywhere, or
+    // `<button type="submit">` / default submit `<button>` owned by a `<form>`) even
+    // when their label is harmless (e.g. "Upload"), since clicking submits the form.
+    for (const candidate of candidates) {
+      if (attrOnlyCandidates.has(candidate)) continue
+      const tag = candidate.tagName?.toLowerCase() ?? ''
+      const effectiveType = String(candidate.type || candidate.getAttribute?.('type') || '').toLowerCase()
+      const isButtonSubmit = tag === 'button' && (!effectiveType || effectiveType === 'submit')
+      const isNativeSubmit = (tag === 'input' && (effectiveType === 'submit' || effectiveType === 'image'))
+        || ((isButtonSubmit || isSubmitter(candidate)) && Boolean(formOf(candidate)))
+      if (isNativeSubmit) {
+        const label = (uploadTextPartsOf(candidate).join(' ') || 'submit').slice(0, 80)
+        return action('post', label, candidate)
+      }
+    }
+    for (const link of [closestLink, controlLink]) {
+      if (!link) continue
+      const rawHref = (link.getAttribute?.('href') ?? '').trim()
+      const nonNavigating = rawHref.startsWith('#') || /^javascript:/i.test(rawHref)
+      if (!nonNavigating) {
+        const label = (uploadTextPartsOf(link).join(' ') || uploadTextPartsOf(raw).join(' ') || rawHref || 'link').slice(0, 80)
+        return action('link', label, link)
+      }
+    }
+    return null
   }
 
   if (mode === 'click') {
@@ -582,10 +938,12 @@ async function installNavigationGuard(context, dnsLookup) {
 /**
  * @param {{ botId: string, profileRoot: string, headless?: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, downloadDir?: string | (() => Promise<string | undefined>), uploadRoots?: () => Promise<string[]>, connect?: (botId: string) => Promise<string>, getHold?: () => any, onHold?: (hold: any) => void, onActivity?: () => void, dnsLookup?: Function, detectSystemProxy?: () => Promise<any>, upstreamResolver?: (url: string) => Promise<string | null> }} options
  */
-export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, uploadRoots, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver }) {
+export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver, signal }) {
   const getDownloadDir = typeof downloadDir === 'function' ? downloadDir : async () => downloadDir
   const userDataDir = join(profileRoot, botId)
+  if (signal?.aborted) throw new Error('The browser startup was aborted.')
   const chromium = await loadChromium(playwrightUrl)
+  if (signal?.aborted) throw new Error('The browser startup was aborted.')
   let launchExecutablePath = executablePath
   let launchHeadless = headless
   if (!connect && !playwrightUrl) {
@@ -606,20 +964,24 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
     browser?.off?.('disconnected', onEarlyClose)
   }
   const assertAlive = () => {
+    if (signal?.aborted) throw new Error('The browser startup was aborted.')
     if (closedDuringInit || (browser && typeof browser.isConnected === 'function' && !browser.isConnected())) {
       throw new Error('The browser closed during initialization.')
     }
   }
   try {
+    assertAlive()
     browser = connect
       ? await chromium.connectOverCDP(await connect(botId))
       : undefined
+    assertAlive()
     if (!connect) {
       await mkdir(userDataDir, { recursive: true })
       const envHasProxy = hasEnvProxy(process.env)
       const osProxy = (!envHasProxy && !upstreamResolver)
         ? await detectSystemProxy().catch(() => ({ kind: 'none' }))
         : null
+      assertAlive()
       // When an enterprise machine configures ONLY an explicit OS PAC URL (and no env or
       // static OS proxy), let Chromium evaluate the PAC natively in its own sandboxed V8
       // resolver rather than forcing `--proxy-server` without a PAC engine; CDP navigation
@@ -631,6 +993,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
           ...(envHasProxy || upstreamResolver ? {} : { detectSystemProxy }),
         })
       }
+      assertAlive()
     }
     context = browser
       ? browser.contexts()[0]
@@ -680,7 +1043,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
       }
     }
     assertAlive()
-    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, uploadRoots, disposeGuard, dnsLookup })
+    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, disposeGuard, dnsLookup })
     detachEarlyClose()
     return session
   } catch (error) {
@@ -693,7 +1056,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
   }
 }
 
-export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, uploadRoots, disposeGuard, dnsLookup }) {
+export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, disposeGuard, dnsLookup }) {
   const pages = new Set()
   const unknownByOrigin = new Map()
   const unknownPageOrigins = new WeakMap()
@@ -708,6 +1071,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   let lastImage = ''
   let activeDownloads = null
   let inScriptDepth = 0
+  let activeScriptState = null
   let closed = false
   let closing = null
   // A context that ended on its own (crash, external close, browser disconnect) cannot
@@ -848,16 +1212,18 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }
   }
 
-  function sleepAbortable(ms) {
-    if (ms <= 0 || lifetime.signal.aborted) return Promise.resolve()
+  function sleepAbortable(ms, extraSignal) {
+    if (ms <= 0 || lifetime.signal.aborted || extraSignal?.aborted) return Promise.resolve()
     return new Promise(resolve => {
       const done = () => {
         clearTimeout(timer)
         lifetime.signal.removeEventListener('abort', done)
+        extraSignal?.removeEventListener('abort', done)
         resolve()
       }
       const timer = setTimeout(done, ms)
       lifetime.signal.addEventListener('abort', done, { once: true })
+      extraSignal?.addEventListener('abort', done, { once: true })
     })
   }
 
@@ -910,7 +1276,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     await target.mouse?.wheel?.(0, dir === 'up' || dir === 'top' ? -700 : 700)
   }
 
-  async function waitBeforeSnapshot(target, { waitMs, waitFor } = {}) {
+  async function waitBeforeSnapshot(target, { waitMs, waitFor, signal } = {}) {
     const needle = typeof waitFor === 'string' ? waitFor.trim() : ''
     const rawMs = Number(waitMs)
     const timeoutMs = Number.isFinite(rawMs) && rawMs > 0
@@ -918,12 +1284,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       : needle ? 5_000 : 0
     if (!needle && timeoutMs <= 0) return
     if (!needle) {
-      await sleepAbortable(timeoutMs)
+      await sleepAbortable(timeoutMs, signal)
       return
     }
     const lower = needle.toLowerCase()
     const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline && !lifetime.signal.aborted && !target.isClosed()) {
+    while (Date.now() < deadline && !lifetime.signal.aborted && !signal?.aborted && !target.isClosed()) {
       let matched = false
       if (typeof target.evaluate === 'function') {
         const text = await bounded(target.evaluate(() => document.body?.innerText ?? '')).catch(() => '')
@@ -936,7 +1302,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       if (matched) return
       const remaining = deadline - Date.now()
       if (remaining <= 0) return
-      await sleepAbortable(Math.min(200, remaining))
+      await sleepAbortable(Math.min(200, remaining), signal)
     }
   }
 
@@ -952,7 +1318,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     })))
   }
 
-  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false } = {}) {
+  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false, signal, onObserved } = {}) {
     ready()
     await pendingPageReady
     const target = activePage()
@@ -962,7 +1328,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       await settle()
     }
     if (waitFor || waitMs) {
-      await waitBeforeSnapshot(target, { waitMs, waitFor })
+      await waitBeforeSnapshot(target, { waitMs, waitFor, signal })
+      if (signal?.aborted) throw (signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser script was aborted.')))
     }
     const searchQuery = typeof query === 'string' ? query.trim() : ''
     const [title, rawYaml, openTabs, scrollInfo] = await Promise.all([
@@ -1072,7 +1439,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }
     if (observe) {
       const unknown = unknownByOrigin.get(originOf(target))
-      if (unknown) unknown.observed = true
+      if (unknown) {
+        if (inScriptDepth === 0) unknown.observed = true
+        else onObserved?.(unknown)
+      }
     }
     return lines.join('\n')
   }
@@ -1257,7 +1627,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     return `${String(result ?? '')}\n\n${suffix}`
   }
 
-  async function captureAction(perform, { target = activePage(), waitForDownload = false, resolvedAt } = {}) {
+  async function captureAction(perform, { target = activePage(), waitForDownload = false, cancelDownloadsOnFailure = false, resolvedAt } = {}) {
     const parent = activeDownloads
     const batch = parent ?? {
       gate: gateScope.getStore(), items: [], pages: new Set(target ? [target] : []),
@@ -1273,7 +1643,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       } catch (error) {
         failure = error
       }
-      const openingDownload = failure && String(failure?.message ?? failure).includes('Download is starting')
+      const openingDownload = !cancelDownloadsOnFailure
+        && Boolean(failure && String(failure?.message ?? failure).includes('Download is starting'))
       if (!parent && !closed && batch.pages.size > 0 && batch.items.length === 0
         && (openingDownload || (!failure && batch.waitForDownload))) {
         // Async exports begin after click() resolves. Keep the original call's
@@ -1299,13 +1670,37 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         return result
       }
       const messages = []
-      for (const item of batch.items) messages.push(await finishDownload(item, batch.gate))
+      const cancelUnexpectedDownloads = Boolean(
+        failure && !openingDownload && cancelDownloadsOnFailure && batch.items.length > 0,
+      )
+      if (cancelUnexpectedDownloads) {
+        // A non-download action (such as browser_upload) failed after unexpectedly triggering
+        // a download: cancel it immediately instead of running download approval or saving it.
+        for (const { download } of batch.items) {
+          const filename = download.suggestedFilename().replace(/\s+/g, ' ').slice(0, 80)
+          await download.cancel().catch(() => {})
+          await download.delete().catch(() => {})
+          messages.push(`Download "${filename}" started during the failed action and was canceled. Nothing was saved.`)
+        }
+      } else {
+        for (const item of batch.items) messages.push(await finishDownload(item, batch.gate))
+      }
       activeDownloads = null
-      if (failure && batch.items.length > 0) {
+      // Only a navigation that intentionally turned into a download (`Download is starting`)
+      // succeeds via its download outcome; other failures (such as a button-triggered upload
+      // that started a download instead of opening a file chooser) must still reject.
+      if (failure && openingDownload && batch.items.length > 0) {
         const snapshot = await snapshotText().catch(() => '')
         return snapshot ? `${snapshot}\n\n${messages.join('\n')}` : messages.join('\n')
       }
-      if (failure) throw failure
+      if (failure) {
+        if (messages.length > 0 && failure instanceof Error) {
+          const annotated = new Error(`${failure.message}\n\n${messages.join('\n')}`, { cause: failure })
+          if (failure.code !== undefined) annotated.code = failure.code
+          throw annotated
+        }
+        throw failure
+      }
       if (typeof result === 'function') {
         try {
           result = await result()
@@ -1324,7 +1719,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     return new Error(`An earlier "${previous.label}" action on ${previous.host} has an unknown result. Call browser_snapshot and check the page first. Do not repeat it unless the page shows it did not go through.`)
   }
 
-  async function unknownResult(action, error, target, resultPages = []) {
+  function markWriteUnknown(action, target, resultPages = []) {
     const entry = {
       origin: action.origin,
       host: action.host,
@@ -1356,11 +1751,15 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       adopt: safeUrl(page) === 'about:blank',
       entry,
     })
-    unknownPageOrigins.set(target, bindOutcome(target))
+    if (target) unknownPageOrigins.set(target, bindOutcome(target))
     for (const resultPage of resultPages) {
       if (resultPage.isClosed()) continue
       unknownPageOrigins.set(resultPage, bindOutcome(resultPage))
     }
+  }
+
+  async function unknownResult(action, error, target, resultPages = []) {
+    markWriteUnknown(action, target, resultPages)
     const detail = String(error?.message ?? error ?? 'page did not respond').replace(/\s+/g, ' ').slice(0, 120)
     const text = `The "${action.label}" action on ${action.host} was sent, but its result is unknown (${detail || 'page did not respond'}). Do not repeat it. Call browser_snapshot and look for evidence that it went through (a confirmation, the new item, an order number) before doing anything else.`
     try {
@@ -1401,7 +1800,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   async function performWrite(action, target, perform, inspectAgain) {
     await authorizeWrite(action)
     if (inspectAgain && JSON.stringify(await inspectAgain()) !== JSON.stringify(action)) throw new Error('The action changed while approval was pending. Inspect it and ask again. Nothing was done.')
-    return captureAction(async () => {
+    const scriptState = activeScriptState
+    const writeRecord = scriptState ? { action, target, settledBeforeFinish: false } : null
+    if (writeRecord) scriptState.writes.push(writeRecord)
+    const result = await captureAction(async () => {
       const requests = []
       const pendingRequests = new Map()
       // Once a frame starts loading another document, the requests that follow from it, or
@@ -1683,9 +2085,157 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         if (browserCdp) await browserCdp.detach().catch(() => {})
       }
     }, { target, waitForDownload: true })
+    if (writeRecord && !scriptState.finished) writeRecord.settledBeforeFinish = true
+    return result
   }
 
-  async function finishAction(perform, target = activePage(), waitForDownload = true, { allowDiff = false } = {}) {
+  async function inspectUploadWriteAction(target, locator, reference) {
+    try {
+      return await bounded(locator.evaluate(inspectWriteTarget, {
+        url: target.url(),
+        mode: 'click',
+        uploadTrigger: true,
+      }))
+    } catch (error) {
+      const unknown = unknownByOrigin.get(originOf(target))
+      if (unknown && !unknown.observed) throw pendingWriteError(unknown)
+      if (await bounded(locator.count()).catch(() => 0) === 0) throw missingRef(reference)
+      throw compactPlaywrightError(error)
+    }
+  }
+
+  async function inspectUpload(target, locator, reference) {
+    let mode
+    try {
+      mode = await bounded(locator.evaluate(inspectUploadTarget))
+    } catch (error) {
+      const unknown = unknownByOrigin.get(originOf(target))
+      if (unknown && !unknown.observed) throw pendingWriteError(unknown)
+      if (await bounded(locator.count()).catch(() => 0) === 0) throw missingRef(reference)
+      throw compactPlaywrightError(error)
+    }
+    if (mode === 'unsupported') return { mode: 'unsupported', writeAction: null, inferred: false }
+    if (mode !== 'filechooser') return { mode: 'direct', writeAction: null, inferred: mode == null }
+    const writeAction = await inspectUploadWriteAction(target, locator, reference)
+    return { mode: 'filechooser', writeAction, inferred: false }
+  }
+
+  async function assertSafeUploadTrigger(clickAction, reference) {
+    if (!clickAction) return
+    if (clickAction.kind === 'payment') {
+      await clearPendingDelete()
+      throw paymentError(clickAction)
+    }
+    if (clickAction.kind === 'link') {
+      throw new Error(`Element ${reference} is a navigation link ("${clickAction.label}"), not a file upload control. Nothing was uploaded.`)
+    }
+    throw new Error(`Element ${reference} looks like a ${clickAction.kind} action ("${clickAction.label}"), not a file upload control. Nothing was uploaded.`)
+  }
+
+  async function uploadViaFileChooser(target, locator, reference, files, onClickDispatched) {
+    let chooser = null
+    let chooserError = null
+    let clicked = false
+    let resolveChooser
+    let rejectChooser
+    const chooserPromise = new Promise((resolve, reject) => {
+      resolveChooser = resolve
+      rejectChooser = reject
+    })
+    // Prevent an unhandled rejection if click() fails or the page closes before we await.
+    chooserPromise.catch(() => {})
+
+    const noteClicked = () => {
+      if (clicked) return
+      clicked = true
+      onClickDispatched?.()
+    }
+    const onChooser = picked => {
+      if (chooser || chooserError) return
+      noteClicked()
+      chooser = picked
+      resolveChooser(picked)
+    }
+    const failChooser = message => () => {
+      if (chooser || chooserError) return
+      chooserError = new Error(message)
+      rejectChooser(chooserError)
+    }
+    const onClose = failChooser('The browser page closed while waiting for the file chooser.')
+    const onCrash = failChooser('The browser page crashed while waiting for the file chooser.')
+    const onAbort = failChooser('The browser session closed while waiting for the file chooser.')
+
+    target.on('filechooser', onChooser)
+    target.on('close', onClose)
+    target.on('crash', onCrash)
+    lifetime.signal.addEventListener('abort', onAbort, { once: true })
+
+    const retryNote = `Because element ${reference} was clicked, call browser_snapshot to check the page before retrying.`
+    const wrapAfterClick = error => {
+      const compact = compactPlaywrightError(error)
+      if (!clicked || compact.message.includes('browser_snapshot')) return compact
+      return new Error(`${compact.message} ${retryNote}`, { cause: compact })
+    }
+
+    let timer
+    try {
+      try {
+        await locator.click({ timeout: actionTimeout, noWaitAfter: true })
+        noteClicked()
+      } catch (error) {
+        if (
+          chooser
+          || chooserError
+          || target.isClosed?.()
+          || crashedPages.has(target)
+          || (activeDownloads?.items?.length ?? 0) > 0
+          || /Download is starting/i.test(String(error?.message ?? error))
+        ) {
+          noteClicked()
+        }
+        throw wrapAfterClick(error)
+      }
+      if (!chooser) {
+        if (chooserError) throw wrapAfterClick(chooserError)
+        if (target.isClosed?.() || crashedPages.has(target)) {
+          throw new Error(`The browser page closed or crashed while waiting for the file chooser. ${retryNote}`)
+        }
+        if (lifetime.signal.aborted) {
+          throw new Error(`The browser session closed while waiting for the file chooser. ${retryNote}`)
+        }
+        const chooserWaitMs = Math.min(actionTimeout, FILE_CHOOSER_TIMEOUT)
+        try {
+          chooser = await Promise.race([
+            chooserPromise,
+            new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                reject(new Error(`Clicking element ${reference} did not open a file chooser. ${retryNote}`))
+              }, chooserWaitMs)
+            }),
+          ])
+        } catch (error) {
+          throw wrapAfterClick(error)
+        }
+      }
+    } finally {
+      clearTimeout(timer)
+      target.off('filechooser', onChooser)
+      target.off('close', onClose)
+      target.off('crash', onCrash)
+      lifetime.signal.removeEventListener('abort', onAbort)
+    }
+
+    if (files.length > 1 && typeof chooser.isMultiple === 'function' && !chooser.isMultiple()) {
+      throw new Error(`This file input only accepts a single file. Pass 1 file path. ${retryNote}`)
+    }
+    try {
+      await chooser.setFiles(files, { timeout: actionTimeout })
+    } catch (error) {
+      throw wrapAfterClick(error)
+    }
+  }
+
+  async function finishAction(perform, target = activePage(), waitForDownload = true, { allowDiff = false, cancelDownloadsOnFailure = false } = {}) {
     let resolvedAt
     return captureAction(async () => {
       await perform()
@@ -1693,7 +2243,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       await settle()
       // The observation wait and download approval can change the page and refs.
       return () => snapshotText({ allowDiff })
-    }, { target, waitForDownload, resolvedAt: () => resolvedAt })
+    }, { target, waitForDownload, cancelDownloadsOnFailure, resolvedAt: () => resolvedAt })
   }
 
   async function shot() {
@@ -1702,8 +2252,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     if (!target) throw new Error('The browser has no open tabs.')
     const image = await target.screenshot({ type: 'jpeg', quality: 32 })
     if (image.length > 180_000) return { text: `Screenshot of ${target.url()} was too large to attach.` }
-    lastImage = image.toString('base64')
-    return { text: `Screenshot of ${target.url()}.`, image: lastImage }
+    const encoded = image.toString('base64')
+    if (inScriptDepth > 0) lastImage = encoded
+    return { text: `Screenshot of ${target.url()}.`, image: encoded }
   }
 
   return {
@@ -1735,6 +2286,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       // fallback binding; navigating back to the write's origin still unlocks via its
       // live origin, while opening an unrelated site must never unlock it.
       unknownPageOrigins.delete(target)
+      if (activeScriptState) {
+        for (const write of activeScriptState.writes) {
+          if (write.target === target) write.target = null
+        }
+      }
       return finishAction(async () => {
         const response = await target.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 })
         const server = await response?.serverAddr?.().catch(() => null)
@@ -1987,12 +2543,107 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         files.push(realFile)
         labels.push(relativePath(root, realFile))
       }
-      const { target, locator } = await refLocator(ref)
+      const { target, locator, ref: reference } = await refLocator(ref)
+      let inspection = await inspectUpload(target, locator, reference)
+      if (inspection.mode === 'unsupported') {
+        throw new Error(`Element ${reference} is not a file input or upload trigger button. Nothing was uploaded.`)
+      }
+      if (inspection.mode === 'filechooser') {
+        await assertSafeUploadTrigger(inspection.writeAction, reference)
+      }
       const url = new URL(target.url())
       const label = labels.join(', ').slice(0, 80) || 'uploaded files'
       // File selection can send bytes through arbitrary page handlers.
-      await authorizeWrite({ kind: 'upload', label, origin: url.origin, host: url.hostname, files, evidenceComplete: false })
-      return finishAction(() => locator.setInputFiles(files, { timeout: actionTimeout }), target, false)
+      const uploadAction = { kind: 'upload', label, origin: url.origin, host: url.hostname, files, evidenceComplete: false }
+      await authorizeWrite(uploadAction)
+      const assertSameUploadOrigin = () => {
+        let currentOrigin = ''
+        try {
+          currentOrigin = new URL(target.url()).origin
+        } catch {}
+        if (target.isClosed?.() || currentOrigin !== uploadAction.origin) {
+          throw new Error('The action changed while approval was pending. Inspect it and ask again. Nothing was done.')
+        }
+      }
+      assertSameUploadOrigin()
+      // Always re-inspect after approval wait (even for initially direct inputs such as a
+      // `<label for="f1">` mutated to `label.htmlFor = 'pay'`) before touching the page.
+      inspection = await inspectUpload(target, locator, reference)
+      if (inspection.mode === 'unsupported') {
+        throw new Error(`Element ${reference} is not a file input or upload trigger button. Nothing was uploaded.`)
+      }
+      if (inspection.mode === 'filechooser') {
+        await assertSafeUploadTrigger(inspection.writeAction, reference)
+      }
+      assertSameUploadOrigin()
+      const scriptState = activeScriptState
+      let writeRecord = null
+      let didClick = false
+      let didDirectInput = false
+      const recordWrite = () => {
+        if (!scriptState || writeRecord) return
+        writeRecord = { action: uploadAction, target, settledBeforeFinish: false }
+        scriptState.writes.push(writeRecord)
+      }
+      const dropWrite = () => {
+        if (!scriptState || !writeRecord) return
+        const idx = scriptState.writes.lastIndexOf(writeRecord)
+        if (idx !== -1) scriptState.writes.splice(idx, 1)
+        writeRecord = null
+      }
+      const onClickDispatched = () => { didClick = true }
+      const performUpload = async () => {
+        if (inspection.mode === 'filechooser') {
+          recordWrite()
+          await uploadViaFileChooser(target, locator, reference, files, onClickDispatched)
+          return
+        }
+        didDirectInput = true
+        recordWrite()
+        try {
+          await locator.setInputFiles(files, { timeout: actionTimeout })
+        } catch (error) {
+          if (!NOT_FILE_INPUT_ERROR_RE.test(String(error?.message ?? ''))) {
+            throw compactPlaywrightError(error)
+          }
+          // Playwright rejected before modifying any input; drop the tentative record so
+          // a pre-click refusal in the fallback path never leaves a false unknown-write lock.
+          didDirectInput = false
+          dropWrite()
+          assertSameUploadOrigin()
+          const fallbackInspection = await inspectUpload(target, locator, reference)
+          if (fallbackInspection.mode === 'unsupported') {
+            throw new Error(`Element ${reference} is not a file input or upload trigger button. Nothing was uploaded.`)
+          }
+          if (fallbackInspection.mode === 'direct' && !fallbackInspection.inferred) {
+            throw compactPlaywrightError(error)
+          }
+          const clickAction = fallbackInspection.mode === 'filechooser'
+            ? fallbackInspection.writeAction
+            : await inspectUploadWriteAction(target, locator, reference)
+          await assertSafeUploadTrigger(clickAction, reference)
+          assertSameUploadOrigin()
+          recordWrite()
+          await uploadViaFileChooser(target, locator, reference, files, onClickDispatched)
+        }
+      }
+      try {
+        const result = await finishAction(performUpload, target, false, { cancelDownloadsOnFailure: true })
+        if (writeRecord && !scriptState.finished) writeRecord.settledBeforeFinish = true
+        return result
+      } catch (error) {
+        if (didClick) {
+          // A click was already dispatched to the page before the upload failed; lock this
+          // origin even for top-level browser_upload calls until browser_snapshot checks it.
+          const existing = unknownByOrigin.get(uploadAction.origin)
+          if (!existing || existing.observed) {
+            markWriteUnknown(uploadAction, target)
+          }
+        } else if (!didDirectInput) {
+          dropWrite()
+        }
+        throw error
+      }
     },
     async scroll(direction = 'down') {
       ready()
@@ -2007,6 +2658,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       ready()
       await clearPendingDelete()
       const target = activePage()
+      if (target && activeScriptState) {
+        for (const write of activeScriptState.writes) {
+          if (write.target === target) write.target = null
+        }
+      }
       return finishAction(() => target.goBack({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => {}), target, false)
     },
     shot,
@@ -2019,6 +2675,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     // `origin` names the call and Session that asked, so a card can answer them.
     handoff(reason, note, origin) {
       ready()
+      if (origin?.allowHandoff === false) {
+        throw new Error(origin?.handoffHint === 'top-level'
+          ? 'Call the top-level browser_handoff tool instead of handoff() inside browser_exec.'
+          : 'Browser handoff is unavailable in background tasks or scheduled checks. Finish without handing off or report back in the main chat.')
+      }
       const kind = REASONS.has(reason) ? reason : 'other'
       hold = { reason: kind, note: String(note ?? '').slice(0, 300) }
       onHold?.({ by: 'bot', reason: kind, note: hold.note, ...origin })
@@ -2028,24 +2689,39 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         : 'Stop calling browser tools now and ask the user to act; do not call browser_resume until after they reply. Call browser_resume when they have finished.'
       return `Waiting for the user (${kind}). ${hold.note || 'Ask them to take over.'} ${guidance}`
     },
-    resume() {
+    resume(origin) {
+      if (origin?.allowHandoff === false) {
+        throw new Error(origin?.handoffHint === 'top-level'
+          ? 'Call the top-level browser_resume tool instead of resume() inside browser_exec.'
+          : 'Browser handoff/resume is unavailable in background tasks or scheduled checks.')
+      }
       if (getHold?.()?.by === 'user') throw new Error('The user has taken over this browser. Only the user can give it back.')
       hold = null
       onHold?.(null)
       return 'The browser is yours again.'
     },
-    async runScript(source, origin, signal) {
+    async runScript(source, origin, signal, { timeout } = {}) {
       const body = String(source ?? '')
       if (body.length > 8_000) throw new Error('Script is longer than 8000 characters.')
       let lastHandoffText = ''
       let capturedScreenshot = false
+      const scriptAbort = new AbortController()
+      const preExistingUnknowns = new Set(
+        [...unknownByOrigin.values()].filter(entry => !entry.observed),
+      )
+      const scriptState = { writes: [], finished: false, observedUnknowns: new Set() }
       const helpers = {
         goto: url => this.open(url),
-        snapshot: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false }),
+        snapshot: options => this.snapshotText({
+          ...publicSnapshotOptions(options),
+          allowDiff: false,
+          signal: scriptAbort.signal,
+          onObserved: entry => scriptState.observedUnknowns.add(entry),
+        }),
         items: async options => {
           const opts = publicSnapshotOptions(options)
           if (opts.query !== undefined || opts.from !== undefined) {
-            return (await this.snapshotData({ ...opts, observe: false, updateRefs: false, drainNotices: false, allowDiff: false })).items
+            return (await this.snapshotData({ ...opts, observe: false, updateRefs: false, drainNotices: false, allowDiff: false, signal: scriptAbort.signal })).items
           }
           ready()
           await pendingPageReady
@@ -2056,7 +2732,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             await settle()
           }
           if (opts.waitFor || opts.waitMs) {
-            await waitBeforeSnapshot(target, { waitMs: opts.waitMs, waitFor: opts.waitFor })
+            await waitBeforeSnapshot(target, { waitMs: opts.waitMs, waitFor: opts.waitFor, signal: scriptAbort.signal })
+            if (scriptAbort.signal.aborted) throw (scriptAbort.signal.reason instanceof Error ? scriptAbort.signal.reason : new Error('The browser script was aborted.'))
           }
           const rawYaml = await bounded(target.ariaSnapshot({ mode: 'ai' }))
           return parseSnapshotItems(compactAriaSnapshot(rawYaml, { truncateUrls: false }))
@@ -2089,8 +2766,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         press: key => this.press(key),
         scroll: direction => this.scroll(direction),
         wait: (msOrText, timeoutMs) => (typeof msOrText === 'string'
-          ? this.snapshotText({ waitFor: msOrText, waitMs: timeoutMs, allowDiff: false })
-          : this.snapshotText({ waitMs: msOrText, allowDiff: false })),
+          ? this.snapshotText({ waitFor: msOrText, waitMs: timeoutMs, allowDiff: false, signal: scriptAbort.signal })
+          : this.snapshotText({ waitMs: msOrText, allowDiff: false, signal: scriptAbort.signal })),
         tabs: (action, index) => {
           const act = String(action ?? '').trim().toLowerCase()
           if (act === 'list') return this.tabs()
@@ -2103,15 +2780,24 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           capturedScreenshot = Boolean(picture.image)
           return picture.text
         },
-        text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false }),
+        text: options => this.snapshotText({
+          ...publicSnapshotOptions(options),
+          allowDiff: false,
+          signal: scriptAbort.signal,
+          onObserved: entry => scriptState.observedUnknowns.add(entry),
+        }),
         upload: (ref, paths) => this.upload(ref, paths),
-        handoff: (reason, note) => {
-          const message = this.handoff(reason, note, origin)
+        handoff: async (reason, note) => {
+          const message = onScriptHandoff
+            ? await onScriptHandoff(reason, note, origin)
+            : this.handoff(reason, note, origin)
           lastHandoffText = message
           return message
         },
-        resume: () => {
-          const message = this.resume()
+        resume: async () => {
+          const message = onScriptResume
+            ? await onScriptResume(origin)
+            : this.resume(origin)
           lastHandoffText = ''
           return message
         },
@@ -2128,33 +2814,113 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         return running
       }]))
       const gate = gateScope.getStore()
+      const onOuterAbort = () => scriptAbort.abort(signal?.reason ?? new Error('The browser script was aborted.'))
+      const onLifetimeAbort = () => scriptAbort.abort(new Error('The browser session was closed.'))
+      if (signal?.aborted) onOuterAbort()
+      else signal?.addEventListener('abort', onOuterAbort, { once: true })
+      if (lifetime.signal.aborted) onLifetimeAbort()
+      else lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true })
       let cancelGate
       const canceled = new Promise((_, reject) => { cancelGate = reject })
-      // A script's timeout also ends its host-side approval wait. The underlying
-      // approval may answer later; it must never resume a finished script's action.
+      // A script's timeout or termination also aborts its host-side approval wait so no
+      // orphaned approval card lingers in the UI and no late answer can resume a finished action.
       canceled.catch(() => {})
+      let timerControl = null
       const scriptGate = async action => {
-        if (finished) throw new Error('The browser script has finished.')
-        await Promise.race([Promise.resolve().then(() => gate?.(action)), canceled])
-        if (finished) throw new Error('The browser script has finished.')
+        if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
+        // Pause the 45s script wall-clock timeout while waiting for human approval on a write action.
+        timerControl?.pause()
+        try {
+          await Promise.race([Promise.resolve().then(() => gate?.(action, scriptAbort.signal)), canceled])
+        } finally {
+          timerControl?.resume()
+        }
+        if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
       }
+      const prevScriptState = activeScriptState
+      activeScriptState = scriptState
       inScriptDepth += 1
+      lastImage = ''
       let answer = null
+      let scriptSucceeded = false
       try {
-        answer = await gateScope.run(scriptGate, () => runIsolatedScript(body, ordered, { signal }))
+        answer = await gateScope.run(scriptGate, () => runIsolatedScript(body, ordered, {
+          ...(timeout !== undefined ? { timeout } : {}),
+          signal: scriptAbort.signal,
+          onTimerControl: control => { timerControl = control },
+        }))
+        scriptSucceeded = true
       } finally {
         finished = true
+        scriptState.finished = true
+        signal?.removeEventListener('abort', onOuterAbort)
+        lifetime.signal.removeEventListener('abort', onLifetimeAbort)
+        if (!scriptAbort.signal.aborted) scriptAbort.abort(new Error('The browser script has finished.'))
         cancelGate(new Error('The browser script has finished.'))
         // A helper already running in the host survives the script child.
         // Drain it before computing any fallback snapshot or returning the browser.
         await pending
+        activeScriptState = prevScriptState
+        const unverifiedWrites = scriptSucceeded
+          ? scriptState.writes.filter(w => !w.settledBeforeFinish)
+          : scriptState.writes
+        if (unverifiedWrites.length > 0) {
+          // A write that executed before the script failed/aborted OR was left unawaited
+          // when the script returned may have landed without the model verifying it.
+          // Mark its origin unknown so retries must snapshot and verify before writing again.
+          // Only bind `target` as fallback observation evidence if it was not navigated away
+          // to an unrelated origin after the write; otherwise unlocking must require
+          // inspecting `action.origin` directly.
+          for (const { action, target } of unverifiedWrites) {
+            const existing = unknownByOrigin.get(action.origin)
+            if (!existing || existing.observed) {
+              let bindTarget = target && !target.isClosed?.() ? target : null
+              if (bindTarget) {
+                let currentUrl = ''
+                let currentOrigin = ''
+                try {
+                  currentUrl = String(bindTarget.url() || '')
+                  currentOrigin = new URL(currentUrl).origin
+                } catch {}
+                const isErrorOrBlank = currentUrl === 'about:blank' || currentUrl.startsWith('chrome-error://')
+                if (currentOrigin !== action.origin && !isErrorOrBlank) {
+                  bindTarget = null
+                }
+              }
+              markWriteUnknown(action, bindTarget)
+            }
+          }
+        }
+        if (!scriptSucceeded || !capturedScreenshot) lastImage = ''
         inScriptDepth -= 1
       }
+      const pendingUnknown = scriptState.writes
+        .map(w => unknownByOrigin.get(w.action.origin))
+        .find(u => u && !u.observed)
+      if (pendingUnknown) {
+        const snap = !closed && activePage()
+          ? await this.snapshotText({ observe: false, allowDiff: false }).catch(() => '')
+          : ''
+        const warning = pendingWriteError(pendingUnknown).message
+        return snap ? `${warning}\n\n${snap}` : warning
+      }
+      const hasNewUnknownWrite = [...unknownByOrigin.values()]
+        .some(entry => !entry.observed && !preExistingUnknowns.has(entry))
+      if (scriptSucceeded && inScriptDepth === 0 && answer !== null && !hasNewUnknownWrite && scriptState.observedUnknowns.size > 0) {
+        for (const entry of scriptState.observedUnknowns) {
+          if (preExistingUnknowns.has(entry) && unknownByOrigin.get(entry.origin) === entry) {
+            entry.observed = true
+          }
+        }
+      }
       if (answer !== null) return answer
-      if (lastHandoffText && hold) return lastHandoffText
+      const externalHold = getHold?.()
+      if (hold && getHold && externalHold == null) hold = null
+      const currentHold = getHold ? externalHold : hold
+      if (lastHandoffText && currentHold) return lastHandoffText
       if (capturedScreenshot && lastImage) return 'Screenshot captured. Inspect the attached image.'
       const target = activePage()
-      if (!hold && !closed && target) {
+      if (!currentHold && !closed && target) {
         const unknown = unknownByOrigin.get(originOf(target))
         if (unknown && !unknown.observed) {
           const snap = await this.snapshotText({ observe: false, allowDiff: false }).catch(() => '')

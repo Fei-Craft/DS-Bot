@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { DICTIONARY, LANGUAGES, dateLocale, ensureLocale, hostText, installLocale, isLocaleLoaded, language, loadAllLocales, localAgentHostText, t } from '../src/client/i18n.js'
 import * as i18nMod from '../src/client/i18n.js'
+import { HOST_ERRORS } from '../src/client/locales/zh.js'
 import { DSH_JA, HOST_ERRORS_JA } from '../src/client/locales/ja.js'
 import { DSH_KO, HOST_ERRORS_KO } from '../src/client/locales/ko.js'
 import { DSH_ES, HOST_ERRORS_ES } from '../src/client/locales/es.js'
@@ -84,6 +85,15 @@ test('i18n starts English-only and loads non-English locales dynamically on dema
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Start page'), `${loc} must include Start page translation`)
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Reload window?'), `${loc} must include Reload window? translation`)
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Unsent attachments will be removed.'), `${loc} must include Unsent attachments will be removed. translation`)
+    for (const key of [
+      'Update existing secret',
+      'Replaces saved key · {scope}',
+      'Updated {name}',
+      '{bot} asked to update {name}',
+      'Asks to update the secret {name}',
+    ]) {
+      assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, key), `${loc} must include "${key}" translation`)
+    }
   }
 })
 
@@ -159,24 +169,40 @@ test('ensureLocale retries transient failures with incrementing ?retry=N busting
 
 test('every literal the client translates has an entry in all supported locales', async () => {
   await loadAllLocales()
-  const dirs = [
-    new URL('../src/client/', import.meta.url),
-    new URL('../src/shared/', import.meta.url),
+  const roots = [
+    { label: 'client', dir: new URL('../src/client/', import.meta.url), skip: name => name.startsWith('locales/') },
+    { label: 'shared', dir: new URL('../src/shared/', import.meta.url), skip: () => false },
+    { label: 'app-ui', dir: new URL('../../app/ui/src/', import.meta.url), skip: () => false },
   ]
   const missing = []
   const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
-  for (const dir of dirs) {
-    for (const name of readdirSync(dir).filter(file => file.endsWith('.js'))) {
+  for (const { label, dir, skip } of roots) {
+    let entries
+    try { entries = readdirSync(dir, { recursive: true }) } catch { continue }
+    for (const raw of entries) {
+      const name = String(raw).replaceAll('\\', '/')
+      if (!name.endsWith('.js') || skip(name)) continue
       const text = readFileSync(new URL(name, dir), 'utf8')
       for (const match of text.matchAll(/\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
         const key = match[2].replace(/\\'/g, "'")
         for (const loc of locales) {
-          if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}:${name}: ${key}`)
+          if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}:${label}/${name}: ${key}`)
         }
       }
     }
   }
   assert.deepEqual(missing, [])
+})
+
+test('dynamic learning diff state labels exist in all supported locales', async () => {
+  await loadAllLocales()
+  const required = ['Added', 'Modified', 'Updated', 'Removed', 'Retire skill']
+  const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
+  for (const key of required) {
+    for (const loc of locales) {
+      assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, key), `missing ${loc}: ${key}`)
+    }
+  }
 })
 
 test('every DICTIONARY.zh key exists in all other supported locales', () => {
@@ -260,6 +286,7 @@ test('copy follows the DSH language across all locales and stays English without
 
 test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
   const hostTables = {
+    zh: HOST_ERRORS,
     ja: HOST_ERRORS_JA,
     ko: HOST_ERRORS_KO,
     es: HOST_ERRORS_ES,
@@ -268,12 +295,22 @@ test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
   }
   const base = HOST_ERRORS_JA
   assert.ok(Array.isArray(base) && base.length > 0)
+  const keyOf = re => `${re.source}/${re.flags}`
+  const zhKeys = new Set(HOST_ERRORS.map(([re]) => keyOf(re)))
+  assert.equal(zhKeys.size, HOST_ERRORS.length, 'HOST_ERRORS (zh) must not contain duplicate regexes')
   const groupCount = re => new RegExp(`${re.source}|`).exec('').length - 1
   for (const [loc, table] of Object.entries(hostTables)) {
-    assert.equal(table.length, base.length, `HOST_ERRORS length mismatch for ${loc}`)
-    for (let i = 0; i < base.length; i++) {
-      assert.equal(table[i][0].source, base[i][0].source, `HOST_ERRORS[${i}] regex source mismatch for ${loc}`)
-      assert.equal(table[i][0].flags, base[i][0].flags, `HOST_ERRORS[${i}] regex flags mismatch for ${loc}`)
+    assert.equal(table.length, HOST_ERRORS.length, `HOST_ERRORS length mismatch for ${loc}`)
+    const tableKeys = new Set(table.map(([re]) => keyOf(re)))
+    const missing = [...zhKeys].filter(key => !tableKeys.has(key))
+    const extra = [...tableKeys].filter(key => !zhKeys.has(key))
+    assert.deepEqual(missing, [], `HOST_ERRORS missing zh patterns for ${loc}`)
+    assert.deepEqual(extra, [], `HOST_ERRORS extra patterns vs zh for ${loc}`)
+    for (let i = 0; i < table.length; i++) {
+      if (loc !== 'zh') {
+        assert.equal(table[i][0].source, base[i][0].source, `HOST_ERRORS[${i}] regex source mismatch for ${loc}`)
+        assert.equal(table[i][0].flags, base[i][0].flags, `HOST_ERRORS[${i}] regex flags mismatch for ${loc}`)
+      }
       const groups = groupCount(table[i][0])
       for (const m of table[i][1].matchAll(/\$(\d+)/g)) {
         assert.ok(Number(m[1]) >= 1 && Number(m[1]) <= groups, `HOST_ERRORS[${i}] bad $${m[1]} ref for ${loc}`)
@@ -447,6 +484,15 @@ test('user-facing host errors translate across all non-English locales', () => {
     'System permissions are not available here',
     'This host keeps no Bot data folder, so it has no avatar library.',
     'DS Bot is shutting down',
+    // Extra folders & DeepSeek services / voice / credential store
+    'A Bot or a group can have at most 5 extra folders',
+    'Writer runs on a local agent, which keeps its own file permissions, so it has no extra folders',
+    'Writer works in extra folders, and a private Bot works in its own folder only. Remove its extra folders first',
+    'The DeepSeek API key (DEEPSEEK_API_KEY) is not set',
+    'This DSH has no speech-to-text service (voice input is not mounted)',
+    'The speech provider is registering',
+    'This DSH has no credential store.',
+    "DS Bot cannot tell the DeepSeek key from another server's: custom base URL is set",
   ]
   const mock = fakeLocale('zh')
   const off = installLocale(mock)
@@ -702,5 +748,82 @@ test('localAgentHostText never prints a doubled period before the Traditional Ch
     assert.equal(innerPunct, 'Codex 无法切换模型 m：失败. 请重试。请在 Bot 设置中更换模型')
   } finally {
     off()
+  }
+})
+
+test('plugin slot availability host errors and Use Bot Browser translate across all locales', async () => {
+  await loadAllLocales()
+  const errors = [
+    'Plugin "dsh-ego-browser" is not installed in this profile.',
+    'Plugin "dsh-ego-browser" is disabled in Engine plugins.',
+    'Plugin "dsh:dsh-ego-browser" is not loaded yet.',
+  ]
+  const mock = fakeLocale('zh')
+  const off = installLocale(mock)
+  try {
+    assert.equal(t('Use Bot Browser'), '使用 Bot Browser')
+    assert.equal(hostText(errors[0]), '插件「dsh-ego-browser」未安装在当前配置中。')
+    assert.equal(hostText(errors[1]), '插件「dsh-ego-browser」已在引擎插件中停用。')
+    assert.equal(hostText(errors[2]), '插件「dsh:dsh-ego-browser」尚未加载。')
+
+    mock.setActive('zh-TW')
+    assert.equal(t('Use Bot Browser'), '使用 Bot Browser')
+    assert.match(hostText(errors[0]), /外掛「dsh-ego-browser」未安裝/)
+
+    for (const loc of ['ja', 'ko', 'es', 'fr', 'de']) {
+      mock.setActive(loc)
+      assert.notEqual(t('Use Bot Browser'), 'Use Bot Browser', `${loc} missing Use Bot Browser`)
+      for (const err of errors) {
+        const translated = hostText(err)
+        assert.notEqual(translated, err, `${loc} did not translate: ${err}`)
+        assert.match(translated, /dsh-ego-browser/, `${loc} dropped plugin name for: ${err}`)
+      }
+    }
+  } finally {
+    off()
+  }
+})
+
+test('every SettingsTour step copy string translates across all 7 non-English locales', async () => {
+  await loadAllLocales()
+  const { parse } = await import('acorn')
+  const src = readFileSync(new URL('../src/client/settings-tour.js', import.meta.url), 'utf8')
+  const ast = parse(src, { ecmaVersion: 2024, sourceType: 'module' })
+  const keys = new Set()
+  const add = value => { if (typeof value === 'string' && value.trim() !== '') keys.add(value) }
+  for (const m of src.matchAll(/\bt\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) add(m[2].replace(/\\'/g, "'").replace(/\\"/g, '"'))
+  const stepFields = new Set(['title', 'cue', 'points', 'examples'])
+  const collectStrings = (node) => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'Literal' && typeof node.value === 'string') add(node.value)
+    else if (node.type === 'ArrayExpression') node.elements.forEach(collectStrings)
+    else if (node.type === 'ConditionalExpression') { collectStrings(node.consequent); collectStrings(node.alternate) }
+  }
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'Property' && node.key?.type === 'Identifier' && stepFields.has(node.key.name)) collectStrings(node.value)
+    for (const v of Object.values(node)) {
+      if (Array.isArray(v)) v.forEach(walk)
+      else if (v && typeof v.type === 'string') walk(v)
+    }
+  }
+  walk(ast)
+  assert.ok(keys.size > 200, `expected >200 SettingsTour i18n keys (got ${keys.size})`)
+  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'de', 'es', 'fr']) {
+    const dict = DICTIONARY[loc] ?? {}
+    const missing = [...keys].filter(key => !Object.hasOwn(dict, key))
+    assert.deepEqual(missing, [], `${loc} missing SettingsTour translations`)
+    for (const key of keys) {
+      const value = dict[key]
+      assert.equal(typeof value, 'string', `${loc} non-string value for ${key}`)
+      assert.ok(value.trim().length > 0, `${loc} empty value for ${key}`)
+      for (const placeholder of key.match(/\{[a-zA-Z0-9_]+\}/g) ?? []) {
+        assert.ok(value.includes(placeholder), `${loc} dropped placeholder ${placeholder} in ${key}`)
+      }
+      if (loc === 'zh-TW') {
+        const simplifiedResidual = value.match(/[严习净厂抢拥挥携监积绍职脱觉赋遥驱筛]/g)
+        assert.equal(simplifiedResidual, null, `zh-TW tour string still contains simplified char(s) ${JSON.stringify(simplifiedResidual)} in "${value}"`)
+      }
+    }
   }
 })

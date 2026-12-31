@@ -14,7 +14,7 @@ const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
 
 const stubs = {
-  'cells.js': 'export const Bubbles = () => null\nexport const ThinkingRow = () => null\nexport const AgentActivityRow = () => null\nexport const EarlierParts = () => null\nexport const PartLine = () => null\nexport const NewDivider = () => null\nexport const unseenSince = () => false\nexport const ChatRows = (props) => ({ type: "chat-rows", props: { ...props, children: [] } })\nexport const Shimmer = () => null\nexport const Elapsed = () => null\nexport const workPhrase = () => ""\nexport const ToolCell = () => null\nexport const isBotTool = () => false\n',
+  'cells.js': 'export const Bubbles = () => null\nexport const ThinkingRow = () => null\nexport const AgentActivityRow = () => null\nexport const EarlierParts = () => null\nexport const PartLine = () => null\nexport const ReadAloudButton = () => null\nexport const NewDivider = () => null\nexport const unseenSince = () => false\nexport const ChatRows = (props) => ({ type: "chat-rows", props: { ...props, children: [] } })\nexport const Shimmer = () => null\nexport const Elapsed = () => null\nexport const workPhrase = () => ""\nexport const ToolCell = () => null\nexport const isBotTool = () => false\n',
   'widget-cell.js': 'export const WidgetCell = () => null\nexport const ViewTail = () => null\nexport const AnsweredReply = () => null\n',
   'model-menu.js': 'export const ModelChoiceTail = () => null\nexport const ModelKeyCard = () => null\nexport const ModelMenu = () => null\nexport const Caret = () => null\nexport const useAnchoredMenu = () => ({ open: false, setOpen() {}, triggerRef: { current: null }, menuRef: { current: null }, style: {} })\nexport const modelOf = () => null\nexport const manageModels = () => undefined\n',
   'primitives.js': 'export const FishLogo = () => null\nexport const MarkdownText = ({ text }) => ({ type: "markdown", props: { text, children: [text] } })\nexport const JsonBlock = () => null\nexport const writeClipboard = async () => true\nexport const fileExtension = name => /\\.([^./\\\\]+)$/.exec(String(name ?? ""))?.[1] ?? ""\nexport const fileSizeText = bytes => (Number.isFinite(bytes) ? `${bytes} B` : "")\n',
@@ -127,7 +127,8 @@ const navigatorState = { onLine: true, platform: 'MacIntel', userAgent: 'Mozilla
 
 const sandbox = {
   console,
-  setTimeout,
+  // Previews are let go half a minute after a send; that must not hold the test process.
+  setTimeout: (fn, ms, ...args) => { const timer = setTimeout(fn, ms, ...args); if (ms === 30_000) timer.unref(); return timer },
   clearTimeout,
   setInterval,
   clearInterval,
@@ -353,7 +354,7 @@ test('Issue #2299: host restart Failed to fetch lands in FailedSendBar with deli
     tree = inst.render()
 
     // Optimistic pending bubble is gone; FailedSendBar surfaces visibly in the conversation!
-    assert.equal(all(tree, n => n.props?.className === 'dsb-pending').length, 0)
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0)
     const failedRegion = all(tree, n => n.props?.['data-failed-sends'] === '')[0]
     assert.ok(failedRegion, 'transport failure must immediately render FailedSendBar even when composer is empty')
     const row = all(failedRegion, n => typeof n.props?.className === 'string' && n.props.className.split(' ').includes('dsb-failed-card'))[0]
@@ -841,7 +842,7 @@ test('P1 #2 / R3 P1-1: live non-durable SSE before RPC drop clears optimistic bu
     await tick()
     await tick()
     tree = inst.render()
-    assert.equal(all(tree, n => n.props?.className === 'dsb-pending').length, 0)
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0)
     assert.equal(all(tree, n => typeof n.props?.className === 'string' && n.props.className.split(' ').includes('dsb-failed-card')).length, 1, 'non-durable live SSE must NOT suppress FailedSendBar when HTTP drops')
 
     // Host later confirms durability via feed `send-confirmed` -> clears FailedSendBar cleanly!
@@ -876,7 +877,7 @@ test('P1 #2 / R3 P1-1: live non-durable SSE before RPC drop clears optimistic bu
     await tick()
     tree = inst.render()
     assert.equal(all(tree, n => n.props?.['data-failed-sends'] === '').length, 0, 'host-confirmed durable send must not create FailedSendBar when RPC drops later')
-    assert.equal(all(tree, n => n.props?.className === 'dsb-pending').length, 0)
+    assert.equal(all(tree, n => n.props?.['data-pending-claimed'] === '').length, 0)
   } finally {
     try { sseController?.close() } catch { /* already closed */ }
     inst.unmount()

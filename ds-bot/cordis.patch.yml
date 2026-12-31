@@ -5,7 +5,7 @@
       name: ds-bot
       config:
         codeMode:
-          enabled: false
+          enabled: true
     # Web search with the current conversation route's own key, else a keyless
     # results-page fallback (see README "Web search").
     - id: web-search-auto
