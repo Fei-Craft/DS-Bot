@@ -759,6 +759,7 @@ test('an inline cleanup failure leaves the retry marker unset so heldBack repeat
   const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
   chmodSync(tailDir, 0o755)
   assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.cleanupPending, true, 'the incomplete sweep is reported in the result')
   assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), true, 'the tail removal failed')
   const disk = readJson(join(home, 'state.json'))
   assert.ok(disk.switching['dm-1'], 'the failed archive leaves its record')

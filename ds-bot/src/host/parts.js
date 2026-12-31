@@ -12515,6 +12515,7 @@ export function install(rt) {
       const forgetSids = oldSids
       try { rt.forgetBotReview?.(forgetSids) } catch (error) { cleanupFailed('memory review', error) }
       let memoryCleared = false
+      let memoryClearFailure
       let moved = false
       if (clearMemory === true) {
         // A private Bot's memory must never sit unregistered in the shared archive: hold
@@ -12529,6 +12530,7 @@ export function install(rt) {
         let registrationSaved = true
         let guardFailed = false
         let cutoffLost = false
+        let cutoffLostReason
         // The privacy state is fixed at entry: an update-bot flipping the Bot public
         // while the guard save or the move runs must never leave the guard set or the
         // moved archive unregistered. The guard is armed even when no memory directory
@@ -12559,7 +12561,7 @@ export function install(rt) {
               sessions: oldSids,
               private: archivePrivate,
               reviewSessions: oldSids,
-              onCutoffLost: () => { cutoffLost = true },
+              onCutoffLost: (_row, reason) => { cutoffLost = true; cutoffLostReason = reason },
             })
             moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
             if (moved && archivePrivate) {
@@ -12572,7 +12574,7 @@ export function install(rt) {
                 owner.archivePaths = [...new Set([...(Array.isArray(owner.archivePaths) ? owner.archivePaths : []), memoryArchivePath])]
               }
             }
-            cleared = !hadMemory || (moved && !cutoffLost)
+            cleared = moved ? !cutoffLost : !hadMemory
           } catch (error) {
             rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
           } finally {
@@ -12610,6 +12612,15 @@ export function install(rt) {
           if (stillEmpty) cleared = true
         }
         memoryCleared = cleared && registrationSaved
+        if (clearMemory === true && !memoryCleared) {
+          memoryClearFailure = !moved
+            ? 'in-place'
+            : !registrationSaved
+              ? 'registration'
+              : cutoffLost
+                ? (cutoffLostReason === 'journal' ? 'journal' : 'cutoff')
+                : 'in-place'
+        }
         if (clearMemory === true && !moved) {
           // Nothing was archived (including a Bot with no memory to clear): restore the
           // review fence so in-flight reviews are not dropped by a clear that moved
@@ -12753,6 +12764,8 @@ export function install(rt) {
         memoryCleared,
         clearedParts: oldSids.length,
         ...(clearMemory === true ? { memoryArchived: moved } : {}),
+        ...(memoryClearFailure !== undefined ? { memoryClearFailure } : {}),
+        ...(botSweepOk ? {} : { cleanupPending: true }),
       }
     } finally {
       if (clearingBots.get(requestedId) === token) clearingBots.delete(requestedId)

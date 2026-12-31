@@ -2726,8 +2726,9 @@ export function install(rt) {
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      // A card the clear removed (or is about to remove) must not be written back.
-      if (answerClearingError(sessionId) === undefined) state.questions[sessionId] ??= question
+      // Only a committed clear owns the card for good: while a clear is merely in
+      // progress (or fails), the claimed card goes back so a waiter is not stranded.
+      if (!retiredByClear(sessionId)) state.questions[sessionId] ??= question
       throw error
     }
     resolveUserQuestionWait({
@@ -2755,6 +2756,7 @@ export function install(rt) {
     // Claim the view before queueing so a second answer is refused.
     delete state.views[sessionId]
     let consumed = false
+    let issueStarted = false
     let issueReportResult
     try {
       await rt.ensureCapabilities(sessionId, { visible: true })
@@ -2766,6 +2768,7 @@ export function install(rt) {
         await rt.save({ required: true })
         consumed = true
         assertAnswerable(sessionId)
+        issueStarted = true
         issueReportResult = await rt.settleIssueReport(sessionId, pending.issueDraft)
         reply.text = JSON.stringify({ ...JSON.parse(reply.text), issueReportResult })
       }
@@ -2788,7 +2791,19 @@ export function install(rt) {
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      if (!consumed && answerClearingError(sessionId) === undefined) state.views[sessionId] ??= pending
+      const retired = retiredByClear(sessionId)
+      if (!retired && (!consumed || !issueStarted)) {
+        state.views[sessionId] ??= pending
+        if (consumed) {
+          // Undo the persisted claim too, so a restart keeps the card when the clear
+          // did not commit and the issue was never published.
+          try {
+            await rt.save()
+          } catch (saveError) {
+            rt.warn('ds-bot: restored view card of %s not saved: %s', sessionId, saveError)
+          }
+        }
+      }
       throw error
     }
     resolveUserQuestionWait({

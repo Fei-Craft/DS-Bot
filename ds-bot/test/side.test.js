@@ -897,9 +897,12 @@ test('a scoped side-chat clear whose delete fails puts the chats back and retrie
   const first = await rt.clearBotSideChats('b1', ['s-old'])
   assert.equal(first, false, 'the failed delete is reported')
   assert.equal(chatsOf(rt, 'b1').length, 1, 'the chat is restored for the retry')
+  rt.state.bots.b1.retiredChatSessions = ['s-old']
+  assert.equal(chatsOf(rt, 'b1').length, 0, 'a restored chat whose Session was retired stays hidden from the panel')
   rmSync(file, { recursive: true, force: true })
+  writeFileSync(file, JSON.stringify([{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [] }]))
   const second = await rt.clearBotSideChats('b1', ['s-old'])
   assert.equal(second, true)
   assert.equal(chatsOf(rt, 'b1').length, 0)
-  assert.equal(existsSync(file), false)
+  assert.equal(existsSync(file), false, 'the retry removes the old chat file left on disk')
 })

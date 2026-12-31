@@ -572,3 +572,102 @@ test('a card answer that loses the race to a clear drops its claim without resto
   assert.equal(rt.state.views[freshId], undefined, 'the refused view answer does not write the card back')
   assert.deepEqual(settledIssues, [], 'no issue is published for the retired part')
 })
+
+test('a card answer refused during a clear that fails keeps the question card', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, ctx } = h
+  await rt.load()
+  const resolvedWaits = []
+  rt.resolveUserQuestionWait = entry => resolvedWaits.push(entry)
+  let releaseAnswer
+  const answerGate = new Promise(resolve => { releaseAnswer = resolve })
+  let answerEntered
+  const answerStarted = new Promise(resolve => { answerEntered = resolve })
+  let gated = false
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'dm-2' && !gated) {
+      gated = true
+      answerEntered()
+      await answerGate
+    }
+    return origResolve(id)
+  }
+  const answering = rt.answerQuestion('dm-2', 'q-2', { selected: ['Yes'] }).then(() => undefined, error => error)
+  await answerStarted
+  assert.equal(rt.state.questions['dm-2'], undefined, 'the answer claimed the question before the clear')
+  let releaseClear
+  const clearGate = new Promise(resolve => { releaseClear = resolve })
+  let clearEntered
+  const clearStarted = new Promise(resolve => { clearEntered = resolve })
+  const origCreate = ctx.sessionController.create
+  ctx.sessionController.create = async () => {
+    clearEntered()
+    await clearGate
+    throw new Error('disk full')
+  }
+  const clearing = rt.clearBotHistory('b1').then(() => undefined, error => error)
+  await clearStarted
+  assert.equal(rt.isClearingSession('dm-2'), true)
+  releaseAnswer()
+  const answerError = await answering
+  assert.equal(answerError?.code, 'bot/busy')
+  assert.ok(rt.state.questions['dm-2'], 'the claimed question is restored while the clear is only in progress')
+  releaseClear()
+  const clearError = await clearing
+  assert.ok(clearError, 'the clear failed before commit')
+  ctx.sessionController.create = origCreate
+  assert.ok(rt.state.questions['dm-2'], 'the question card survives the failed clear')
+  assert.deepEqual(resolvedWaits, [], 'the card waiter is not resolved by the refused answer')
+  assert.equal(rt.state.questions['dm-2'].id, 'q-2')
+})
+
+test('a view answer refused during a clear that fails keeps the view and its issue draft', async (t) => {
+  const team = baseTeam()
+  team.views['dm-2'] = { id: 'v-2', callId: 'call-v2', view: { type: 'confirm', id: 'publish_ds_bot_issue' }, issueDraft: { title: 'Issue' } }
+  const h = openClearingHost(t, { team })
+  const { rt, ctx } = h
+  await rt.load()
+  const settledIssues = []
+  rt.settleIssueReport = async (...args) => { settledIssues.push(args); return 'published' }
+  let releaseAnswer
+  const answerGate = new Promise(resolve => { releaseAnswer = resolve })
+  let answerEntered
+  const answerStarted = new Promise(resolve => { answerEntered = resolve })
+  let gated = false
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'dm-2' && !gated) {
+      gated = true
+      answerEntered()
+      await answerGate
+    }
+    return origResolve(id)
+  }
+  const answering = rt.answerView('dm-2', 'v-2', 'publish_ds_bot_issue', { confirmed: true }).then(() => undefined, error => error)
+  await answerStarted
+  assert.equal(rt.state.views['dm-2'], undefined, 'the view answer claimed the card before the clear')
+  let releaseClear
+  const clearGate = new Promise(resolve => { releaseClear = resolve })
+  let clearEntered
+  const clearStarted = new Promise(resolve => { clearEntered = resolve })
+  const origCreate = ctx.sessionController.create
+  ctx.sessionController.create = async () => {
+    clearEntered()
+    await clearGate
+    throw new Error('disk full')
+  }
+  const clearing = rt.clearBotHistory('b1').then(() => undefined, error => error)
+  await clearStarted
+  releaseAnswer()
+  const viewError = await answering
+  assert.equal(viewError?.code, 'bot/busy')
+  assert.ok(rt.state.views['dm-2'], 'the view card is restored while the clear is only in progress')
+  releaseClear()
+  const clearError = await clearing
+  assert.ok(clearError, 'the clear failed before commit')
+  ctx.sessionController.create = origCreate
+  assert.equal(rt.state.views['dm-2']?.id, 'v-2', 'the view card survives the failed clear')
+  assert.deepEqual(rt.state.views['dm-2']?.issueDraft, { title: 'Issue' }, 'the issue draft stays with the restored view')
+  assert.deepEqual(settledIssues, [], 'no issue is published')
+})

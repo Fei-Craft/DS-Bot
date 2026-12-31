@@ -115,3 +115,29 @@ test('the fresh part and live task sessions keep reviewing after a memory clear'
   assert.equal(requests.length, 2, 'a cleared part stays dropped')
   assert.equal(cursorsOf(h.home)['chat:dm-1'], undefined)
 })
+
+test('a no-memory clear wakes the Bot task review, not a group review', async (t) => {
+  const team = baseTeam()
+  team.bots.b1.model = 'deepseek/v4'
+  team.bots.b1.tasks = [{ id: 't1', title: 'Live task', status: 'done', sessionId: 'task-1', segments: [] }]
+  team.rooms.r1.seq = 5
+  team.rooms.r1.log = [{ seq: 4, who: 'User', text: 'Group line for review' }, { seq: 5, who: 'User', text: 'Another group line' }]
+  const h = openHost(t, {
+    team,
+    events: { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'task-1': dmEvents('task1', 300), 'g-b1-1': [] },
+  })
+  const { rt, ctx } = h
+  const requests = []
+  installReviewModel(ctx, requests)
+  rt.config.memoryReviewDelayMs = 0
+  rt.config.memoryReviewRetryMs = 10
+  rt.config.memoryReviewCatchupDelayMs = 1e9
+  await rt.load()
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true)
+  await waitFor(() => cursorsOf(h.home)['chat:task-1'] !== undefined, 'the task review was not woken by the clear')
+  await settle(50)
+  assert.ok(requests.length >= 1, 'the woken task review called the model')
+  assert.equal(cursorsOf(h.home)['group:r1'], undefined, 'the group review is not part of this wake')
+})

@@ -170,7 +170,10 @@ export function install(rt) {
   const sideView = () => {
     const view = {}
     for (const botId of Object.keys(state.bots)) {
-      const list = chats.get(botId) ?? []
+      // A cleared chat's side chats fail to delete may be restored in memory for a retry;
+      // keep them out of the panel while their Session is retired.
+      const retired = new Set(Array.isArray(state.bots[botId]?.retiredChatSessions) ? state.bots[botId].retiredChatSessions : [])
+      const list = (chats.get(botId) ?? []).filter(chat => !(typeof chat?.sessionId === 'string' && retired.has(chat.sessionId)))
       if (list.length > 0) view[botId] = [...list].sort((a, b) => (a?.createdAt ?? 0) - (b?.createdAt ?? 0))
     }
     return view

@@ -317,3 +317,25 @@ test('a cleared chat whose memory moved but lost its cutoff explains the archive
     hooks.restore()
   }
 })
+
+test('a cleared chat whose archive registration was lost explains the registration failure', async () => {
+  const { hooks, actions, render, closed } = setupDialog()
+  actions.sideCall = () => Promise.resolve({ sessionId: 'fresh-13', memoryCleared: false, memoryArchived: true, memoryClearFailure: 'registration' })
+  try {
+    let nodes = render()
+    switchRowOf(nodes).props.onChange(true)
+    nodes = render()
+    buttonWith(nodes, 'Clear chat history').props.onClick()
+    await tick()
+    assert.equal(closed(), 0)
+    nodes = render()
+    const paragraph = nodes.find(node => node.type === 'p')
+    assert.match(textOf(paragraph), /could not be registered/)
+    assert.doesNotMatch(textOf(paragraph), /memory page/)
+    assert.doesNotMatch(textOf(paragraph), /history cutoff/)
+    buttonWith(nodes, 'Close').props.onClick()
+    assert.equal(closed(), 1)
+  } finally {
+    hooks.restore()
+  }
+})

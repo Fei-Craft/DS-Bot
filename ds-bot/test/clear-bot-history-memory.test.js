@@ -279,6 +279,8 @@ test('a private Bot whose cleared memory registration cannot be saved reports me
   const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
   assert.equal(reply.ok, true, JSON.stringify(reply))
   assert.equal(reply.value.memoryCleared, false, 'the registration was not saved')
+  assert.equal(reply.value.memoryArchived, true)
+  assert.equal(reply.value.memoryClearFailure, 'registration')
   assert.equal(rt.state.bots.b1.archiving, true, 'the archive stays closed in memory')
   assert.ok(rt.state.bots.b1.archivePath?.startsWith(join(home, 'memory', 'archive')))
   assert.ok(warnings.some(line => line.includes('cleared memory registration of') && line.includes('not saved: lock lost')))

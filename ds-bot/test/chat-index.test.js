@@ -1030,3 +1030,49 @@ test('searchOwnChat drops rows purged while the IM backfill awaits', async (t) =
   assert.equal(purged, true, 'the purge ran while the backfill waited')
   assert.deepEqual(found.lines, [], 'rows purged during the backfill are not returned')
 })
+
+test('overviewOwnChat drops counts and note preview for a session purged while notes load', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-overview-purge-'))
+  const disposers = []
+  const events = [
+    { seq: 0, time: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'CANARY_OVERVIEW_PURGE hello' }] } },
+  ]
+  const { historyEntry } = await import('../src/host/parts.js')
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: events.map(event => ({ event })), hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0, endedAt: 10 }],
+    resolveAgent: async () => ({ session: { seq: events.length } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: () => {},
+  }
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.ok((await rt.searchOwnChat('b', 'CANARY_OVERVIEW_PURGE')).lines.length > 0)
+  const before = await rt.overviewOwnChat('b')
+  assert.ok(before.parts[0].messages > 0, 'the part is counted before the purge')
+  let purged = false
+  rt.noteTextAsync = async () => {
+    if (!purged) {
+      purged = true
+      const previous = rt.readOnly
+      rt.readOnly = () => 'locked for the test'
+      try { await rt.purgeChatIndexSessions(['s1']) } finally { rt.readOnly = previous }
+    }
+    return 'CANARY_OVERVIEW_NOTE secret preview'
+  }
+  const after = await rt.overviewOwnChat('b')
+  assert.equal(purged, true, 'the purge ran while the note preview awaited')
+  assert.equal(after.parts[0].hasNote, false)
+  assert.equal(after.parts[0].notePreview, undefined, 'the handoff note preview is not leaked')
+  assert.equal(after.parts[0].messages, 0, 'the purged part counts as empty')
+  assert.equal(after.parts[0].tools, 0)
+  assert.equal(after.parts[0].errors, 0)
+})

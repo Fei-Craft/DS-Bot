@@ -1147,6 +1147,7 @@ export function install(rt) {
           const idx = endedIndexes[next]
           next += 1
           const notePreview = await notePreviewOfAsync(parts[idx])
+          if (purgedSessions.has(parts[idx].sessionId)) continue
           partSummaries[idx].hasNote = notePreview !== undefined
           partSummaries[idx].notePreview = notePreview
         }
@@ -1154,6 +1155,19 @@ export function install(rt) {
       await Promise.all(
         Array.from({ length: Math.min(OVERVIEW_NOTE_CONCURRENCY, endedIndexes.length) }, worker),
       )
+    }
+    // A clear that landed while the note previews awaited must not leak its counts or
+    // handoff note preview.
+    for (let i = 0; i < parts.length; i += 1) {
+      if (!purgedSessions.has(parts[i].sessionId)) continue
+      const summary = partSummaries[i]
+      summary.hasNote = false
+      summary.notePreview = undefined
+      if (summary.messages !== null) {
+        summary.messages = 0
+        summary.tools = 0
+        summary.errors = 0
+      }
     }
     let tasks = []
     let groups = []
