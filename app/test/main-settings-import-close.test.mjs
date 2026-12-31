@@ -47,6 +47,23 @@ test('Settings Locations import relaunches into the untouched team when the user
   hostState.emitFromHost({ type: 'ds-bot:team-workspace-changed', path: updatedWorkspace })
   assert.equal(JSON.parse(readFileSync(join(paths.userData, 'locations.json'), 'utf8')).workspace, updatedWorkspace)
 
+  // If writing locations.json fails (e.g. read-only userData / EISDIR), the IPC listener must not throw.
+  const locationsPath = join(paths.userData, 'locations.json')
+  const savedLocationsText = readFileSync(locationsPath, 'utf8')
+  const failingWorkspace = join(home, 'browser-updated-workspace-readonly')
+  mkdirSync(failingWorkspace, { recursive: true })
+  const origUserData = paths.userData
+  paths.userData = join(locationsPath, 'not-a-dir')
+  try {
+    assert.doesNotThrow(() => {
+      hostState.emitFromHost({ type: 'ds-bot:team-workspace-changed', path: failingWorkspace })
+    })
+  } finally {
+    paths.userData = origUserData
+  }
+  assert.equal(readFileSync(locationsPath, 'utf8'), savedLocationsText)
+  hostState.emitFromHost({ type: 'ds-bot:team-workspace-changed', path: updatedWorkspace })
+
   const importRun = state.ipc.get('ds-bot:import-team')(event, workspace)
   await waitFor(() => windowCards(win).length === 1, 'show confirmation card')
   answerCard(0, win)

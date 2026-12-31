@@ -3023,4 +3023,120 @@ describe('finding the team', () => {
     assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [], 'no backup created before journal succeeds')
     assert.deepEqual(readdirSync(to).filter(name => name.startsWith('.import-journal-')), [], 'no partial journal left behind')
   })
+
+  test('replace: true persists journal entries before renaming bot/, keys, and sessions so mid-rename crashes recover cleanly', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-journal-wal-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({
+      bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } },
+      rooms: {},
+    }))
+    write(join(from, 'sessions', 'g', 's1', 'log.txt'), 'imported-s1')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  openai/key:\n    value: from-dsh\n')
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({
+      bots: { old1: { id: 'old1', name: 'OriginalTeam', sessionId: 's1' } },
+      rooms: {},
+    }))
+    write(join(to, 'sessions', 'g', 's1', 'log.txt'), 'original-s1')
+    write(join(to, '.credentials.yaml'), HOST_CREDENTIALS)
+
+    const snapshots = {}
+    const readCurrentJournal = () => {
+      const name = readdirSync(to).find(entry => entry.startsWith('.import-journal-') && entry.endsWith('.json'))
+      return name ? readJson(join(to, name)) : undefined
+    }
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (src === join(to, 'bot') && typeof dst === 'string' && dst.includes('bot-backup-')) {
+        snapshots.beforeBotBackup = { journal: readCurrentJournal(), dst }
+      } else if (src === join(to, '.credentials.yaml') && typeof dst === 'string' && dst.includes('-keys')) {
+        snapshots.beforeKeyBackup = { journal: readCurrentJournal(), dst }
+      } else if (src === join(to, 'sessions', 'g', 's1') && typeof dst === 'string' && dst.includes('-sessions')) {
+        snapshots.beforeSessionBackup = { journal: readCurrentJournal(), dst }
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithWalCheck } = await import('../src/import.mjs?journal-wal-check')
+
+    await importWithWalCheck({ from, to, workspace, replace: true })
+
+    assert.equal(snapshots.beforeBotBackup?.journal?.backupPath, snapshots.beforeBotBackup?.dst, 'backupPath persisted before rename(targetBot, backupPath)')
+    assert.equal(snapshots.beforeBotBackup?.journal?.botBackedUp, false)
+
+    assert.ok(snapshots.beforeKeyBackup?.journal?.keysBackupDir, 'keysBackupDir persisted before rename(targetKey, saved)')
+    assert.deepEqual(snapshots.beforeKeyBackup?.journal?.keys, [
+      { target: join(to, '.credentials.yaml'), saved: snapshots.beforeKeyBackup.dst, restoreOnly: true },
+    ])
+
+    assert.ok(snapshots.beforeSessionBackup?.journal?.sessionsBackupDir, 'sessionsBackupDir persisted before rename(targetSession, saved)')
+    assert.deepEqual(snapshots.beforeSessionBackup?.journal?.sessions, [
+      { target: join(to, 'sessions', 'g', 's1'), saved: snapshots.beforeSessionBackup.dst, restoreOnly: true },
+    ])
+
+    // Verify startup recoverImportJournals restores original bot/ if crash occurred right after rename(targetBot, backupPath).
+    const crashDir = join(root, 'crash-bot')
+    const crashBackup = join(crashDir, 'bot-backup-2026-01-01')
+    const crashJournal = join(crashDir, '.import-journal-bot-backup-2026-01-01.json')
+    write(join(crashBackup, 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'OriginalBot' } }, rooms: {} }))
+    write(crashJournal, JSON.stringify({
+      status: 'in-progress',
+      backupPath: crashBackup,
+      botBackedUp: false,
+      botSwapped: false,
+      sessions: [],
+      keys: [],
+    }))
+    const recovered = await recoverImportJournals(crashDir)
+    assert.equal(recovered.recovered, 1)
+    assert.equal(readJson(join(crashDir, 'bot', 'state.json')).bots.old1.name, 'OriginalBot')
+    assert.equal(existsSync(crashBackup), false)
+    assert.equal(existsSync(crashJournal), false)
+  })
+
+  test('recoverImportJournals preserves untracked session and key backups instead of deleting backup dirs', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-recover-untracked-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const to = join(root, 'data')
+    const sessionsBackupDir = join(to, 'bot-backup-2026-01-01-sessions')
+    const keysBackupDir = join(to, 'bot-backup-2026-01-01-keys')
+    const journalPath = join(to, '.import-journal-bot-backup-2026-01-01.json')
+
+    write(join(sessionsBackupDir, 'g', 's-untracked', 'log.txt'), 'precious-chat')
+    write(join(keysBackupDir, '.credentials.yaml'), 'precious-key')
+    write(journalPath, JSON.stringify({
+      status: 'in-progress',
+      botBackedUp: false,
+      botSwapped: false,
+      sessionsBackupDir,
+      sessions: [],
+      keysBackupDir,
+      keys: [],
+    }))
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await recoverImportJournals(to)
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /untracked session backups remain/u)
+
+    assert.equal(caught?.rollbackFailed, true)
+    assert.ok(caught?.backupPaths?.includes(sessionsBackupDir))
+    assert.ok(caught?.backupPaths?.includes(keysBackupDir))
+    assert.equal(readFileSync(join(sessionsBackupDir, 'g', 's-untracked', 'log.txt'), 'utf8'), 'precious-chat')
+    assert.equal(readFileSync(join(keysBackupDir, '.credentials.yaml'), 'utf8'), 'precious-key')
+    assert.equal(existsSync(journalPath), true, 'journal preserved when untracked backups exist')
+  })
 })

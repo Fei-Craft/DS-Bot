@@ -1210,7 +1210,13 @@ function newHost() {
     if (message?.type === 'ds-bot:chatgpt') chatgptGate.handle(message)
     if (message?.type === 'ds-bot:team-workspace-changed' && mine === attempt && places !== undefined && typeof message.path === 'string' && isAbsolute(message.path)) {
       places = { ...places, workspace: message.path }
-      if (!process.env.DS_BOT_HOME) saveLocations(places)
+      if (!process.env.DS_BOT_HOME) {
+        try {
+          saveLocations(places)
+        } catch (error) {
+          console.error('DS Bot: could not save updated team workspace location:', error)
+        }
+      }
     }
     webFetch?.handle(message, response => child.send(response))
   })

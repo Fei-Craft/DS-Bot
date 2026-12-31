@@ -315,31 +315,47 @@ async function moveSessionDirs(stage, to, sessions, signal, rollback, onJournal)
     await mkdir(dirname(target), { recursive: true })
     if (rollback !== undefined) {
       let saved
+      let entry
       if (existsSync(target)) {
         saved = join(rollback.sessionsBackupDir, group, id)
         await mkdir(dirname(saved), { recursive: true })
-        await rename(target, saved)
+        entry = { target, saved, groupDir: targetDir, groupRootCreated, restoreOnly: true }
+        rollback.sessions.push(entry)
         rollback.sessionsBackedUp = true
+        try {
+          await onJournal?.()
+          await rename(target, saved)
+        } catch (error) {
+          rollback.sessions.pop()
+          await onJournal?.().catch((journalError) => { console.error('DS Bot: failed to persist import transaction journal:', journalError) })
+          throw error
+        }
+        delete entry.restoreOnly
+      } else {
+        entry = { target, saved: undefined, groupDir: targetDir, groupRootCreated }
+        rollback.sessions.push(entry)
       }
       try {
-        if (saved !== undefined) await onJournal?.()
+        await onJournal?.()
         await rename(staged, target)
       } catch (error) {
         if (saved !== undefined) {
           try {
             await rename(saved, target)
+            rollback.sessions.pop()
           } catch {
             // Keep track of the un-restored backup without deleting `target` during rollback.
-            rollback.sessions.push({ target, saved, groupDir: targetDir, groupRootCreated, restoreOnly: true })
+            entry.restoreOnly = true
             await onJournal?.().catch((journalError) => { console.error('DS Bot: failed to persist import transaction journal:', journalError) })
           }
-        } else if (groupRootCreated !== undefined) {
-          await cleanupEmptyAncestors(targetDir, groupRootCreated)
+        } else {
+          rollback.sessions.pop()
+          if (groupRootCreated !== undefined) {
+            await cleanupEmptyAncestors(targetDir, groupRootCreated)
+          }
         }
         throw error
       }
-      rollback.sessions.push({ target, saved, groupDir: targetDir, groupRootCreated })
-      await onJournal?.()
     } else {
       // A copy that stopped can have moved the Session in already.
       await rm(target, { recursive: true, force: true })
@@ -505,6 +521,7 @@ async function commitKeys(stage, planned, rollback, onJournal) {
   for (const { name, staged, target, replaceExisting } of planned) {
     let saved
     if (rollback !== undefined) {
+      let entry
       if (existsSync(target)) {
         if (!replaceExisting || name !== '.credentials.yaml' || !(await onlyHostRecords(target))) {
           kept.push(name)
@@ -512,26 +529,40 @@ async function commitKeys(stage, planned, rollback, onJournal) {
         }
         saved = join(rollback.keysBackupDir, name)
         await mkdir(dirname(saved), { recursive: true })
-        await rename(target, saved)
+        entry = { target, saved, restoreOnly: true }
+        rollback.keys.push(entry)
         rollback.keysBackedUp = true
+        try {
+          await onJournal?.()
+          await rename(target, saved)
+        } catch (error) {
+          rollback.keys.pop()
+          await onJournal?.().catch((journalError) => { console.error('DS Bot: failed to persist import transaction journal:', journalError) })
+          throw error
+        }
+        delete entry.restoreOnly
+      } else {
+        entry = { target, saved: undefined }
+        rollback.keys.push(entry)
       }
       try {
-        if (saved !== undefined) await onJournal?.()
+        await onJournal?.()
         await rename(staged, target)
       } catch (error) {
         if (saved !== undefined) {
           try {
             await rename(saved, target)
+            rollback.keys.pop()
           } catch {
             // Keep track of the un-restored backup without deleting `target` during rollback.
-            rollback.keys.push({ target, saved, restoreOnly: true })
+            entry.restoreOnly = true
             await onJournal?.().catch((journalError) => { console.error('DS Bot: failed to persist import transaction journal:', journalError) })
           }
+        } else {
+          rollback.keys.pop()
         }
         throw error
       }
-      rollback.keys.push({ target, saved })
-      await onJournal?.()
     } else {
       if (replaceExisting && existsSync(target) && (name !== '.credentials.yaml' || !(await onlyHostRecords(target)))) {
         kept.push(name)
@@ -1068,6 +1099,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     keys: [],
     sessions: [],
     attachmentsCreated: [],
+    botBackupPending: false,
     botBackedUp: false,
     botSwapped: false,
     modelPatchWritten: false,
@@ -1086,7 +1118,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       startedAt,
       updatedAt: new Date().toISOString(),
       status,
-      ...(backupPath !== undefined && rollback.botBackedUp ? { backupPath } : {}),
+      ...(backupPath !== undefined && (rollback.botBackedUp || rollback.botBackupPending) ? { backupPath } : {}),
       botBackedUp: rollback.botBackedUp,
       botSwapped: rollback.botSwapped,
       ...(rollback.sessionsBackedUp ? { sessionsBackupDir: rollback.sessionsBackupDir } : {}),
@@ -1108,10 +1140,14 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       if (skipped.length > 0) console.warn('DS Bot: the import skipped what it could not read in the old team workspace:', skipped)
     }
     signal?.throwIfAborted()
-    await persistJournal('in-progress')
     if (backupPath !== undefined) {
+      rollback.botBackupPending = true
+      await persistJournal('in-progress')
       await rename(targetBot, backupPath)
       rollback.botBackedUp = true
+      rollback.botBackupPending = false
+      await persistJournal('in-progress')
+    } else {
       await persistJournal('in-progress')
     }
     const newlyKept = await commitKeys(stage, plannedKeys, rollback, () => persistJournal('in-progress'))
@@ -1123,9 +1159,9 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     }
     signal?.throwIfAborted()
     if (backupPath === undefined) await rm(targetBot, { recursive: true, force: true })
-    await rename(join(stage, 'bot'), targetBot)
     rollback.botSwapped = true
     await persistJournal('in-progress')
+    await rename(join(stage, 'bot'), targetBot)
     signal?.throwIfAborted()
     modelPatch = rows.length > 0 ? await prepareModelRows(to, rows, from) : undefined
     if (modelPatch !== undefined) {
@@ -1134,6 +1170,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       signal?.throwIfAborted()
     }
   } catch (error) {
+    rollback.botBackupPending = false
     const restoreErrors = []
     if (rollback.modelPatchWritten && modelPatch !== undefined) {
       try {
@@ -1147,8 +1184,10 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     let botRestoreFailed = false
     if (rollback.botSwapped) {
       try {
-        if (rollback.botBackedUp) await rename(targetBot, join(stage, 'bot'))
-        else await rm(targetBot, { recursive: true, force: true })
+        if (existsSync(targetBot)) {
+          if (rollback.botBackedUp) await rename(targetBot, join(stage, 'bot'))
+          else await rm(targetBot, { recursive: true, force: true })
+        }
         rollback.botSwapped = false
       } catch (restoreError) {
         botRestoreFailed = true
@@ -1300,6 +1339,28 @@ function isPathInsideDir(candidate, dir) {
   return within(realCandidate, realDir) && realCandidate !== realDir
 }
 
+function hasUntrackedFiles(dir, accountedPaths) {
+  const stack = [dir]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (accountedPaths.has(real(current))) continue
+    let entries
+    try {
+      entries = readdirSync(current, { withFileTypes: true })
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue
+      return true
+    }
+    for (const entry of entries) {
+      const child = join(current, entry.name)
+      if (accountedPaths.has(real(child))) continue
+      if (entry.isDirectory()) stack.push(child)
+      else return true
+    }
+  }
+  return false
+}
+
 /**
  * Recovers any unfinished or rollback-failed replace-import transaction journals in `dataDir`
  * before the Host starts or `restoreSessions` runs.
@@ -1346,6 +1407,21 @@ export async function recoverImportJournals(dataDir) {
       // Never delete targetBot when its backup is missing: targetBot may already be the restored original.
       botRestoreFailed = true
       restoreErrors.push(`bot backup is missing at ${String(journal?.backupPath ?? 'unknown')}`)
+    } else if (!botBackedUp && !botSwapped && hasBotBackup) {
+      // Process crashed after rename(targetBot, backupPath) and before botBackedUp was persisted.
+      if (!existsSync(targetBot)) {
+        try {
+          await rename(backupPath, targetBot)
+        } catch (restoreError) {
+          botRestoreFailed = true
+          const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+          restoreErrors.push(`failed to restore backup from ${backupPath}: ${restoreMessage}`)
+          console.error(restoreError)
+        }
+      } else {
+        botRestoreFailed = true
+        restoreErrors.push(`cannot restore bot backup from ${backupPath}: destination ${targetBot} already exists`)
+      }
     } else if (botSwapped || (botBackedUp && hasBotBackup)) {
       if (existsSync(targetBot)) {
         try {
@@ -1374,12 +1450,14 @@ export async function recoverImportJournals(dataDir) {
     }
     let sessionsRestoreFailed = false
     const remainingSessions = []
+    const accountedSessionBackups = new Set()
     const sessionEntries = Array.isArray(journal?.sessions) ? journal.sessions : []
     for (let i = sessionEntries.length - 1; i >= 0; i -= 1) {
       const entry = sessionEntries[i]
       if (!entry || !isPathInsideDir(entry.target, dataDir)) continue
       const hasDeclaredSaved = typeof entry.saved === 'string' && entry.saved !== ''
       const saved = hasDeclaredSaved && isPathInsideDir(entry.saved, dataDir) ? entry.saved : undefined
+      if (saved !== undefined) accountedSessionBackups.add(real(saved))
       if (entry.restoreOnly) {
         if (saved !== undefined && existsSync(saved) && !existsSync(entry.target)) {
           try {
@@ -1432,16 +1510,23 @@ export async function recoverImportJournals(dataDir) {
       }
     }
     if (sessionsBackupDir !== undefined && !sessionsRestoreFailed && existsSync(sessionsBackupDir)) {
-      await rm(sessionsBackupDir, { recursive: true, force: true }).catch(() => {})
+      if (hasUntrackedFiles(sessionsBackupDir, accountedSessionBackups)) {
+        sessionsRestoreFailed = true
+        restoreErrors.push(`untracked session backups remain in ${sessionsBackupDir}`)
+      } else {
+        await rm(sessionsBackupDir, { recursive: true, force: true }).catch(() => {})
+      }
     }
     let keysRestoreFailed = false
     const remainingKeys = []
+    const accountedKeyBackups = new Set()
     const keyEntries = Array.isArray(journal?.keys) ? journal.keys : []
     for (let i = keyEntries.length - 1; i >= 0; i -= 1) {
       const entry = keyEntries[i]
       if (!entry || !isPathInsideDir(entry.target, dataDir)) continue
       const hasDeclaredSaved = typeof entry.saved === 'string' && entry.saved !== ''
       const saved = hasDeclaredSaved && isPathInsideDir(entry.saved, dataDir) ? entry.saved : undefined
+      if (saved !== undefined) accountedKeyBackups.add(real(saved))
       if (entry.restoreOnly) {
         if (saved !== undefined && existsSync(saved) && !existsSync(entry.target)) {
           try {
@@ -1494,7 +1579,12 @@ export async function recoverImportJournals(dataDir) {
       }
     }
     if (keysBackupDir !== undefined && !keysRestoreFailed && existsSync(keysBackupDir)) {
-      await rm(keysBackupDir, { recursive: true, force: true }).catch(() => {})
+      if (hasUntrackedFiles(keysBackupDir, accountedKeyBackups)) {
+        keysRestoreFailed = true
+        restoreErrors.push(`untracked key backups remain in ${keysBackupDir}`)
+      } else {
+        await rm(keysBackupDir, { recursive: true, force: true }).catch(() => {})
+      }
     }
     if (restoreErrors.length > 0) {
       const backupPaths = [
@@ -1513,7 +1603,7 @@ export async function recoverImportJournals(dataDir) {
         restoreErrors,
         backupPaths,
       }
-      if (!botBackedUp) delete updatedJournal.backupPath
+      if (!botBackedUp && !botRestoreFailed) delete updatedJournal.backupPath
       if (!sessionsRestoreFailed && (sessionsBackupDir === undefined || !existsSync(sessionsBackupDir))) {
         delete updatedJournal.sessionsBackupDir
       }
