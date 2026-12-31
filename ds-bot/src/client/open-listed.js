@@ -83,7 +83,7 @@ export function listedOpener({ list, open, refresh, current, begin, done, fail, 
       rebind = undefined
       clearTimer()
       unbindNavigation()
-      fail?.(target, reason)
+      if (fail?.(target, reason) === false) settle()
       return true
     }
     const armTimeout = (ms) => {

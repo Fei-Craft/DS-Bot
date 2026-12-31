@@ -213,12 +213,13 @@ export function install(rt) {
     const missing = new Set()
     const checkedAlive = new Set()
     const failed = new Set()
+    const isCurrent = () => rt.own(state.agents, agentId) === agent && !removing.has(agent)
     let sessionId
     let lookupError
     while (true) {
       signal.throwIfAborted()
       const current = rt.own(state.agents, agentId)
-      if (current !== agent) throw new Error('Unknown DSH Agent')
+      if (!isCurrent()) throw new Error('Unknown DSH Agent')
       const ids = current.sessions.filter(id => !missing.has(id) && !checkedAlive.has(id) && !failed.has(id)).reverse()
       const pref = task.preferredId
       const prefIndex = typeof pref === 'string' && pref !== '' ? ids.indexOf(pref) : -1
@@ -236,13 +237,14 @@ export function install(rt) {
         const replacement = await createAgentSessionInternal(agentId, undefined, undefined, undefined, signal, { kind: 'open-replacement' })
         if (replacement === undefined) continue
         const latest = rt.own(state.agents, agentId)
-        if (!signal.aborted && missing.size > 0 && rt.readOnly() === undefined && latest === agent) {
+        if (!signal.aborted && missing.size > 0 && rt.readOnly() === undefined && latest === agent && !removing.has(agent)) {
           try {
             await forgetMissingSessions(latest, missing)
           } catch (error) {
             ctx.logger.warn('[ds-bot] could not remove missing DSH Agent sessions', error)
           }
         }
+        if (!isCurrent()) throw new Error('Unknown DSH Agent')
         return { sessionId: replacement, created: true }
       }
       for (const id of ids) {
@@ -254,6 +256,10 @@ export function install(rt) {
           }
           if (sessions?.get?.(id) !== undefined || agents?.get?.(id)?.session !== undefined
             || await storedSessionMayExist(persistence, id, signal)) {
+            if (isArchivedAgentSession(id)) {
+              missing.add(id)
+              continue
+            }
             checkedAlive.add(id)
             break
           }
@@ -266,7 +272,7 @@ export function install(rt) {
       }
       if (checkedAlive.size > 0) {
         const nowCurrent = rt.own(state.agents, agentId)
-        if (nowCurrent !== agent) throw new Error('Unknown DSH Agent')
+        if (!isCurrent()) throw new Error('Unknown DSH Agent')
         const nowPref = task.preferredId
         if (typeof nowPref === 'string' && nowPref !== ''
           && nowCurrent.sessions.includes(nowPref)
@@ -282,6 +288,7 @@ export function install(rt) {
       }
     }
     signal.throwIfAborted()
+    if (!isCurrent()) throw new Error('Unknown DSH Agent')
     const finalAgent = rt.own(state.agents, agentId)
     if (finalAgent === agent && missing.size > 0 && rt.readOnly() === undefined) {
       try {
@@ -291,6 +298,7 @@ export function install(rt) {
         ctx.logger.warn('[ds-bot] could not remove missing DSH Agent sessions', error)
       }
     }
+    if (!isCurrent()) throw new Error('Unknown DSH Agent')
     return { sessionId }
   }
 

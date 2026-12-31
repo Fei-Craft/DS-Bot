@@ -620,12 +620,13 @@ export function apply(ctx) {
     if (ownerOfSession(target) === undefined) {
       endOpening()
       actions.reportError(new Error(t(reason === 'timeout' ? 'This session is not available yet.' : 'This session is no longer available.')), 'open-session')
-      return
+      return false
     }
     openingWait.fail(target, reason)
+    return true
   }
   const lostSession = (target) => (roster.getSnapshot().bots ?? []).some(bot => bot.sessionMissing === target)
-  const show = listedOpener({ list: ctx.sessions.list, refresh: () => Promise.resolve(ctx.sessions.refresh?.()).catch(quietly('refresh sessions')), open: (target) => { expected = target; ctx.uiWorkspace.openSession(target) }, current: mainView, begin: beginOpening, done: endOpening, fail: failOpening, gone: lostSession })
+  const show = listedOpener({ list: ctx.sessions.list, refresh: () => Promise.resolve(ctx.sessions.refresh?.()).catch(quietly('refresh sessions')), open: (target) => { expected = target; setPlain(isAgentSessionId(target)); ctx.uiWorkspace.openSession(target) }, current: mainView, begin: beginOpening, done: endOpening, fail: failOpening, gone: lostSession })
   const nav = createNavigationActions({
     call,
     after,
@@ -712,7 +713,6 @@ export function apply(ctx) {
     const fromInbox = ui.getSnapshot().inbox === true
     ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
     const dismissedPanel = dismissShellPanel()
-    setPlain(true)
     show(sessionId, () => {
       // selectPanel(null) aborts the navigation openAgent began before its RPC, so
       // dismissing an active shell panel needs a fresh navigation signal for this open.

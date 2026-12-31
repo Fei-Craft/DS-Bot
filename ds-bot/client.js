@@ -149134,7 +149134,7 @@ function listedOpener({ list, open, refresh, current: current2, begin, done, fai
       rebind = void 0;
       clearTimer();
       unbindNavigation();
-      fail2?.(target, reason);
+      if (fail2?.(target, reason) === false) settle();
       return true;
     };
     const armTimeout = (ms) => {
@@ -150262,13 +150262,15 @@ ${rules.join("\n")}` : rules.join("\n");
     if (ownerOfSession2(target) === void 0) {
       endOpening();
       actions.reportError(new Error(t(reason === "timeout" ? "This session is not available yet." : "This session is no longer available.")), "open-session");
-      return;
+      return false;
     }
     openingWait.fail(target, reason);
+    return true;
   };
   const lostSession = (target) => (roster.getSnapshot().bots ?? []).some((bot) => bot.sessionMissing === target);
   const show2 = listedOpener({ list: ctx.sessions.list, refresh: () => Promise.resolve(ctx.sessions.refresh?.()).catch(quietly("refresh sessions")), open: (target) => {
     expected2 = target;
+    setPlain(isAgentSessionId(target));
     ctx.uiWorkspace.openSession(target);
   }, current: mainView, begin: beginOpening, done: endOpening, fail: failOpening, gone: lostSession });
   const nav = createNavigationActions({
@@ -150342,7 +150344,6 @@ ${rules.join("\n")}` : rules.join("\n");
     const fromInbox = ui.getSnapshot().inbox === true;
     ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
     const dismissedPanel = dismissShellPanel();
-    setPlain(true);
     show2(sessionId, () => {
       const reuseNavigation = !dismissedPanel && options.navigation !== void 0;
       const navigation = reuseNavigation ? options.navigation : ctx.layout.beginNavigation?.();

@@ -990,3 +990,45 @@ test('R4 agent-open creates a replacement when the only DSH Agent session is arc
   assert.equal(created.length, before + 1)
   assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1.sessions, [result.value.sessionId])
 })
+
+test('R5 agent-open stops when removeAgent starts during a slow session lookup', async (t) => {
+  const statGate = Promise.withResolvers()
+  const atStat = Promise.withResolvers()
+  const archiveGate = Promise.withResolvers()
+  const archiveStarted = Promise.withResolvers()
+  const fixture = await startAgentOpen(t, {
+    stat: async () => { atStat.resolve(); return statGate.promise },
+    open: async id => { throw Object.assign(new Error('missing'), { name: 'SessionPersistenceNotFoundError', sessionId: id }) },
+  })
+  const originalArchive = fixture.ctx.workspaceRegistry.archiveSession
+  fixture.ctx.workspaceRegistry.archiveSession = async id => {
+    if (id === 'old') { archiveStarted.resolve(); await archiveGate.promise }
+    return originalArchive(id)
+  }
+  const opening = fixture.rt.openAgentSession('a1', 'old').catch(error => error)
+  await atStat.promise
+  const removal = fixture.rt.removeAgent('a1')
+  await archiveStarted.promise
+  statGate.resolve({ header: { id: 'old' } })
+  const outcome = await opening
+  assert.match(outcome.message, /Unknown DSH Agent/)
+  archiveGate.resolve()
+  await removal
+})
+
+test('R5 agent-open re-checks archived state after a slow session stat', async (t) => {
+  const statGate = Promise.withResolvers()
+  const atStat = Promise.withResolvers()
+  const fixture = await startAgentOpen(t, {
+    stat: async () => { atStat.resolve(); return statGate.promise },
+    open: async id => { throw Object.assign(new Error('missing'), { name: 'SessionPersistenceNotFoundError', sessionId: id }) },
+  })
+  fixture.ctx.workspaceRegistry.archivedSessionIds = new Set()
+  const opening = fixture.rt.openAgentSession('a1', 'old')
+  await atStat.promise
+  fixture.ctx.workspaceRegistry.archivedSessionIds.add('old')
+  statGate.resolve({ header: { id: 'old' } })
+  const result = await opening
+  assert.equal(result.created, true)
+  assert.notEqual(result.sessionId, 'old')
+})

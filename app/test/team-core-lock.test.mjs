@@ -1237,3 +1237,35 @@ test('R4 openAgent closes an active DSH shell panel and still opens the Agent se
   assert.equal(plugin.openedSessions.at(-1), 'cs-1', 'the Agent session opens after the panel is dismissed')
   assert.equal(plugin.face.hooks.surface.getSnapshot().plain, true)
 })
+
+test('R5 a failed standalone Agent open keeps the Bot surface and drops the list wait', async (t) => {
+  const timers = new Map()
+  const clock = {
+    schedule: (run, ms) => { const id = Symbol(); timers.set(id, { run, ms }); return id },
+    clear: id => timers.delete(id),
+  }
+  const callHandler = async (endpoint) => {
+    if (endpoint === 'state') return makeRealHostState({
+      agents: [{ id: 'agent-1', name: 'Classic', sessions: ['unlisted'] }],
+    })
+    if (endpoint === 'agent-open') return { sessionId: 'unlisted' }
+    return {}
+  }
+  const plugin = await bootPlugin({ callHandler, timers: clock })
+  t.after(plugin.dispose)
+  await tick()
+  const openedBefore = plugin.openedSessions.length
+  await plugin.face.actions.openAgent('agent-1')
+  assert.equal(plugin.face.hooks.surface.getSnapshot().plain, false, 'waiting for an unlisted Agent session keeps the Bot surface')
+  for (const { run, ms } of Array.from(timers.values()).filter(timer => timer.ms === 10_000)) run()
+  await tick()
+  assert.equal(plugin.face.hooks.surface.getSnapshot().plain, false)
+  assert.ok(plugin.face.hooks.ui.getSnapshot().toast?.text)
+  plugin.sessionsList.set(list => ({
+    ...list,
+    ids: [...list.ids, 'unlisted'],
+    byId: { ...list.byId, unlisted: { id: 'unlisted', updatedAt: 300, retainedBy: {} } },
+  }))
+  await tick()
+  assert.equal(plugin.openedSessions.length, openedBefore, 'a late arrival after the failure must not hijack the current chat')
+})
