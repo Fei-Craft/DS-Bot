@@ -1,7 +1,6 @@
 {
   "overwrites": {},
   "externalHooks": {
-    "afterDeleteRetryDelaysMs": "test timing override in roster.js",
     "capabilityConcurrency": "test concurrency override in capabilities.js",
     "capabilityEnsureTimeoutMs": "test timing override in capabilities.js and delivery.js",
     "capabilityMountConcurrency": "test concurrency override in capabilities.js",

@@ -87057,7 +87057,7 @@ var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
 var MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
 var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
-var DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\.$/;
+var DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\b/;
 function deleteBotOutcome(call2) {
   if (call2?.isError === true) return { deleted: false };
   const meta = call2?.meta;

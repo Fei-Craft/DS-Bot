@@ -15,7 +15,9 @@ const FOLD_EVENTS = new Set('update,resume,retry,continue,schedule,report,reques
 const FOLD_RELAYS = new Set('goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done'.split(','))
 const MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /
 const GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/
-export const DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\.$/
+// The history sentence is followed by extra text when state.json could not be saved, so
+// legacy events without meta still need to match the confirmed-deletion prefix.
+export const DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\b/
 export function deleteBotOutcome(call) {
   if (call?.isError === true) return { deleted: false }
   const meta = call?.meta

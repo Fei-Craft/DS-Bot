@@ -58,6 +58,16 @@ function cleanBrowserGrants(input) {
   return grants
 }
 
+// Test-only override for the after-delete backoff delays, kept outside the rt surface
+// so the rt ownership contract needs no new external hook.
+let afterDeleteRetryDelaysOverride
+export function setAfterDeleteRetryDelaysForTest(delays) {
+  afterDeleteRetryDelaysOverride = Array.isArray(delays)
+    && delays.every(ms => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0)
+    ? [...delays]
+    : undefined
+}
+
 export function install(rt) {
   const { ctx, defaults, state } = rt
 
@@ -597,36 +607,54 @@ export function install(rt) {
   // host exits first. A bounded backoff retries it against the same saved snapshot,
   // unref'd so it never holds the process open and cleared on disposal.
   const afterDeleteRetryDelaysMs = [250, 1000, 5000]
-  let afterDeleteRetryTimer
-  let afterDeleteRetryAttempts = 0
-  let afterDeleteRetryWarned = false
-  let disposedAfterDelete = false
-  const clearAfterDeleteRetry = () => {
-    if (afterDeleteRetryTimer === undefined) return
-    clearTimeout(afterDeleteRetryTimer)
-    afterDeleteRetryTimer = undefined
-  }
-  const scheduleAfterDeleteRetry = () => {
-    if (disposedAfterDelete || afterDeleteRetryTimer !== undefined) return
-    const configured = rt.afterDeleteRetryDelaysMs
-    const delays = Array.isArray(configured) && configured.every(ms => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0)
+  const afterDeleteRetryDelays = () => {
+    const configured = afterDeleteRetryDelaysOverride ?? afterDeleteRetryDelaysMs
+    return Array.isArray(configured) && configured.every(ms => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0)
       ? configured
       : afterDeleteRetryDelaysMs
-    const delay = delays[afterDeleteRetryAttempts]
+  }
+  // Retry budgets and timers are per deleted Bot: one id exhausting its backoff must
+  // not cut a later deletion's retries short while the earlier one is still parked.
+  const afterDeleteRetryState = new Map()
+  let disposedAfterDelete = false
+  const clearAfterDeleteRetry = (id) => {
+    const state = afterDeleteRetryState.get(id)
+    if (state?.timer === undefined) return
+    clearTimeout(state.timer)
+    state.timer = undefined
+  }
+  const forgetAfterDeleteRetry = (id) => {
+    clearAfterDeleteRetry(id)
+    afterDeleteRetryState.delete(id)
+  }
+  const clearAllAfterDeleteRetries = () => {
+    for (const id of afterDeleteRetryState.keys()) clearAfterDeleteRetry(id)
+    afterDeleteRetryState.clear()
+  }
+  const scheduleAfterDeleteRetry = (id) => {
+    if (disposedAfterDelete) return
+    let state = afterDeleteRetryState.get(id)
+    if (state === undefined) {
+      state = { attempts: 0, warned: false, timer: undefined }
+      afterDeleteRetryState.set(id, state)
+    }
+    if (state.timer !== undefined) return
+    const delays = afterDeleteRetryDelays()
+    const delay = delays[state.attempts]
     if (delay === undefined) {
-      if (!afterDeleteRetryWarned) {
-        afterDeleteRetryWarned = true
-        rt.warn?.('ds-bot: after-delete hooks are still pending after %d retries; they will run on the next save', delays.length)
+      if (!state.warned) {
+        state.warned = true
+        rt.warn?.('ds-bot: after-delete hooks for %s are still pending after %d retries; they will run on the next save', id, delays.length)
       }
       return
     }
-    afterDeleteRetryAttempts += 1
-    afterDeleteRetryTimer = setTimeout(() => {
-      afterDeleteRetryTimer = undefined
+    state.attempts += 1
+    state.timer = setTimeout(() => {
+      state.timer = undefined
       if (disposedAfterDelete) return
-      void flushPendingAfterDelete().catch(error => rt.warn?.('ds-bot: after-delete retry failed: %s', error?.message ?? error))
+      void flushPendingAfterDelete(id).catch(error => rt.warn?.('ds-bot: after-delete retry failed: %s', error?.message ?? error))
     }, delay)
-    afterDeleteRetryTimer.unref?.()
+    state.timer.unref?.()
   }
   // The flush starts once the triggering save has settled, not inside its write job,
   // so the hooks' lease capture reads the post-save state the same way deleteBot's
@@ -637,7 +665,7 @@ export function install(rt) {
   })
   ctx.effect?.(() => () => {
     disposedAfterDelete = true
-    clearAfterDeleteRetry()
+    clearAllAfterDeleteRetries()
     offSavedAfterDelete?.()
     pendingAfterDelete.clear()
   }, 'ds-bot: roster after-delete hooks')
@@ -2527,20 +2555,19 @@ export function install(rt) {
       const releaseRetains = bot.private === true
         ? []
         : [...parts].map(part => rt.retainLocalAgentSession?.(part))
+      let stateMutated = false
       try {
         if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
         if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
         delete state.bots[id]
+        stateMutated = true
         // Any save from here on — this delete's own or a concurrent one — can be the
         // one that persists the deletion, so the id joins the after-hook set before
         // the first await. Registering only after saveForDelete left a window where a
         // concurrent save persisted the deletion unobserved and a shutdown dropped the
         // never-run hooks with the profile and check scripts still on disk.
         pendingAfterDelete.add(id)
-        if (afterDeleteRetryTimer === undefined) {
-          afterDeleteRetryAttempts = 0
-          afterDeleteRetryWarned = false
-        }
+        forgetAfterDeleteRetry(id)
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
         const noteCleanups = [rt.deleteSegmentNotes?.([...parts]), rt.deleteRestNote?.([...parts]), rt.deleteResolvedViews?.([...parts])]
@@ -2604,14 +2631,16 @@ export function install(rt) {
         await rt.forgetBotRoomReports?.(id, touched)
           .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
         await followMemberNames(touched)
-        await rt.forgetBotSecrets(id)
         const archivePath = await archived
         if (closedArchive !== undefined) {
           // No path means nothing was moved: a memory that stayed in place is a region already.
           if (archivePath !== undefined) closedArchive.archivePath = archivePath
           delete closedArchive.archiving
         }
+        // Re-assert the lease before the last irreversible cleanup and the commit, so a
+        // lock lost during the awaits above skips the secrets purge as well.
         if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
+        await rt.forgetBotSecrets(id)
         // A transient failure here leaves the deletion in memory for a later save to
         // persist, and the id waits in pendingAfterDelete until that save's flush.
         const failed = await saveForDelete(writeLease)
@@ -2641,6 +2670,16 @@ export function install(rt) {
         // it keeps the cleanup inside deleteBot's await and drains ids that queued
         // while it ran.
         await flushPendingAfterDelete()
+      } catch (error) {
+        // A failure after the Bot left memory but before state.json was committed leaves
+        // this host torn: the in-memory team is partly cleaned while disk still carries
+        // the Bot. The transient-save path marks deletedLocally instead, because that
+        // deletion is kept in memory for the next save.
+        if (stateMutated && error?.deletedLocally !== true) {
+          try { error.stateTorn = true } catch { /* a frozen error still carries its message */ }
+          rt.warn?.('ds-bot: deleteBot for %s failed after the local state was partly cleaned (%s); state.json still has the Bot, so this host must reload the team state or restart before deleting it again', bot.name, error?.message ?? error)
+        }
+        throw error
       } finally {
         for (const release of releaseRetains) release?.()
       }
@@ -2654,8 +2693,9 @@ export function install(rt) {
   // failed hook parks the id for a bounded backoff retry (and any later save) rather
   // than retrying inside the drain, and ids registered while the drain runs are picked
   // up by a further round, so a flush that overlaps a new registration never drops it.
-  function flushPendingAfterDelete() {
+  function flushPendingAfterDelete(retryId) {
     if (disposedAfterDelete) return Promise.resolve()
+    if (retryId !== undefined && !pendingAfterDelete.has(retryId)) return Promise.resolve()
     if (flushingAfterDelete) {
       rerunAfterDelete = true
       return flushTask
@@ -2677,10 +2717,14 @@ export function install(rt) {
           while (pendingAfterDelete.size > 0) {
             let consumed = false
             for (const id of [...pendingAfterDelete]) {
+              if (retryId !== undefined && id !== retryId) continue
               if (lastSavedBotIds.has(id)) continue
               pendingAfterDelete.delete(id)
               consumed = true
-              if (rt.botOf(id) !== undefined) continue
+              if (rt.botOf(id) !== undefined) {
+                forgetAfterDeleteRetry(id)
+                continue
+              }
               let failed = false
               for (const entry of [...botAfterDeleteHooks]) {
                 try {
@@ -2691,6 +2735,7 @@ export function install(rt) {
                 }
               }
               if (failed) failedIds.push(id)
+              else forgetAfterDeleteRetry(id)
             }
             if (!consumed) break
           }
@@ -2700,14 +2745,11 @@ export function install(rt) {
         flushTask = null
         if (disposedAfterDelete) {
           pendingAfterDelete.clear()
+          clearAllAfterDeleteRetries()
         } else {
-          for (const id of failedIds) pendingAfterDelete.add(id)
-          if (failedIds.length > 0) {
-            scheduleAfterDeleteRetry()
-          } else {
-            afterDeleteRetryAttempts = 0
-            afterDeleteRetryWarned = false
-            clearAfterDeleteRetry()
+          for (const id of failedIds) {
+            pendingAfterDelete.add(id)
+            scheduleAfterDeleteRetry(id)
           }
         }
       }

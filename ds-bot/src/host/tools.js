@@ -1889,6 +1889,14 @@ export function install(rt) {
             message: `Deleted ${confirmedName}. Its open work was stopped and its memory and history are archived, but state.json could not be saved: ${error.message}. The deletion is kept in memory and will be persisted by the next save.`,
           }
         }
+        // The delete failed after this host already cleaned part of the Bot out of memory
+        // but before state.json was committed: say so instead of claiming nothing changed.
+        if (error?.stateTorn === true && rt.botOf(target.id) === undefined) {
+          const detail = error?.code === 'ELOCKLOST'
+            ? 'lost the state lock before state.json was saved'
+            : `failed before state.json was saved: ${error?.message ?? error}`
+          return fail(`The deletion of ${confirmedName} ${detail}. state.json was not changed, but this host's in-memory team state was already partly cleaned up; restart the host or wait for the team state to reload, then check whether ${confirmedName} is still there before retrying.`)
+        }
         return fail(`Could not delete the Bot: ${error.message}`)
       }
     },

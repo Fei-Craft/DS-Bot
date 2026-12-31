@@ -829,6 +829,75 @@ test('delete_bot reports a post-commit save failure as deleted with the save pen
   }
 })
 
+test('delete_bot reports a torn local state when the commit loses the lease', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  const origSave = rt.save
+  rt.save = options => {
+    if (options?.required === true) {
+      return Promise.reject(Object.assign(new Error('ds-bot lost the state lock to another dsh (delete)'), { code: 'ELOCKLOST' }))
+    }
+    return origSave(options)
+  }
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+    assert.equal(out.deleted, false)
+    assert.match(out.message, /^The deletion of Writer lost the state lock before state\.json was saved\./)
+    assert.match(out.message, /state\.json was not changed, but this host's in-memory team state was already partly cleaned up/)
+    assert.equal(rt.botOf('b'), undefined, 'the Bot was already removed from memory before the commit failed')
+    assert.equal(warnings.some(line => line.includes('deleteBot for %s failed after the local state was partly cleaned')), true, 'the torn state is warned for the host log')
+  } finally {
+    rt.save = origSave
+    rt.warn = origWarn
+  }
+})
+
+test('deleteBot skips the secrets purge and marks the state torn when the lease is lost before commit', async (t) => {
+  const { rt, stop } = await start(team({ group: true }))
+  t.after(stop)
+  const origAssert = rt.assertTeamWriteLease
+  let deleteBotAsserts = 0
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (context === 'deleteBot') {
+      deleteBotAsserts += 1
+      if (deleteBotAsserts >= 4) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
+    }
+    return origAssert(lease, context)
+  }
+  let secretsPurged = 0
+  const origForgetSecrets = rt.forgetBotSecrets
+  rt.forgetBotSecrets = (...args) => {
+    secretsPurged += 1
+    return origForgetSecrets?.(...args)
+  }
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    const error = await rt.deleteBot('b').then(() => null, e => e)
+    assert.equal(error?.code, 'ELOCKLOST')
+    assert.equal(error?.stateTorn, true)
+    assert.equal(deleteBotAsserts, 4, 'the lease is re-asserted after the awaits and before the secrets purge')
+    assert.equal(secretsPurged, 0, 'the irreversible secrets purge is skipped once the lease is lost')
+    assert.equal(rt.botOf('b'), undefined)
+    assert.equal(warnings.some(line => line.includes('deleteBot for %s failed after the local state was partly cleaned')), true)
+  } finally {
+    rt.assertTeamWriteLease = origAssert
+    rt.forgetBotSecrets = origForgetSecrets
+    rt.warn = origWarn
+  }
+})
+
 test('delete_bot changes nothing when the team write lease is lost', async (t) => {
   const { rt, tool, stop } = await start(team({ group: true }))
   t.after(stop)

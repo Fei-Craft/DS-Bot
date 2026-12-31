@@ -966,6 +966,18 @@ test('delete_bot trusts the structured outcome over the model-facing sentence', 
   const legacyFailed = { ...legacy, content: [{ type: 'text', text: 'Deleted memory and history are archived became a private Bot while the approval was open, and other Bots cannot delete it.' }] }
   assert.deepEqual({ ...deleteBotOutcome(legacyFailed) }, { deleted: false })
 
+  // A legacy event without meta still recognizes a deletion whose state.json save failed.
+  const legacySaveFailed = {
+    ...legacy,
+    content: [{ type: 'text', text: 'Deleted Writer. Its open work was stopped and its memory and history are archived, but state.json could not be saved: EIO: disk write error. The deletion is kept in memory and will be persisted by the next save.' }],
+  }
+  assert.deepEqual({ ...deleteBotOutcome(legacySaveFailed) }, { deleted: true, name: 'Writer' })
+  assert.deepEqual({ ...deleteBotOutcome({ ...legacySaveFailed, meta: { deleted: false } }) }, { deleted: false })
+  const legacyHardFail = { ...legacy, content: [{ type: 'text', text: 'Could not delete the Bot: ds-bot lost the state lock to another dsh' }] }
+  assert.deepEqual({ ...deleteBotOutcome(legacyHardFail) }, { deleted: false })
+  const legacyTorn = { ...legacy, content: [{ type: 'text', text: "The deletion of Writer lost the state lock before state.json was saved. state.json was not changed, but this host's in-memory team state was already partly cleaned up; restart the host or wait for the team state to reload, then check whether Writer is still there before retrying." }] }
+  assert.deepEqual({ ...deleteBotOutcome(legacyTorn) }, { deleted: false })
+
   // Folding follows the same outcome.
   const metaOnlyRows = compactSessionRows(
     [

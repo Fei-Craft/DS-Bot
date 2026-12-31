@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createRuntime } from '../index.js'
 import { computeNextOccurrence, interpretCheckResult, normalizeWhen, SCRIPT_SCHEDULES_FILE } from '../src/host/script-schedules.js'
+import { setAfterDeleteRetryDelaysForTest } from '../src/host/roster.js'
 import { busyRename } from './busy-rename.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -1832,7 +1833,7 @@ test('after-delete hook retries are bounded and the exhausted state is warned on
   })
   assert.equal(created.ok, true)
   const storePath = join(home, SCRIPT_SCHEDULES_FILE)
-  rt.afterDeleteRetryDelaysMs = [20, 20]
+  setAfterDeleteRetryDelaysForTest([20, 20])
   let cleanupRuns = 0
   const offHook = rt.onBotDelete((id) => {
     if (id === 'w1') cleanupRuns += 1
@@ -1852,6 +1853,7 @@ test('after-delete hook retries are bounded and the exhausted state is warned on
   } finally {
     offHook()
     rt.warn = origWarn
+    setAfterDeleteRetryDelaysForTest(undefined)
   }
 })
 
@@ -1869,7 +1871,7 @@ test('a pending after-delete retry timer is cleared on host disposal', async (t)
   assert.equal(created.ok, true)
   const storePath = join(home, SCRIPT_SCHEDULES_FILE)
   const validStore = readFileSync(storePath, 'utf8')
-  rt.afterDeleteRetryDelaysMs = [30]
+  setAfterDeleteRetryDelaysForTest([30])
   let cleanupRuns = 0
   const offHook = rt.onBotDelete((id) => {
     if (id === 'w1') cleanupRuns += 1
@@ -1884,6 +1886,44 @@ test('a pending after-delete retry timer is cleared on host disposal', async (t)
     assert.equal(cleanupRuns, 1, 'the queued retry must not run after disposal')
   } finally {
     offHook()
+    setAfterDeleteRetryDelaysForTest(undefined)
+  }
+})
+
+test('a second delete keeps its own after-delete retry budget after an earlier one is exhausted', async (t) => {
+  const team = {
+    ...TEAM,
+    rooms: {},
+    bots: {
+      ...TEAM.bots,
+      w2: { id: 'w2', sessionId: 'w2', name: 'Editor', role: 'Editor', instructions: '', createdAt: 3 },
+    },
+  }
+  const { rt } = setupHost(t, { team })
+  setAfterDeleteRetryDelaysForTest([15, 15])
+  let firstRuns = 0
+  let secondRuns = 0
+  const offHook = rt.onBotDelete((id) => {
+    if (id === 'w1') {
+      firstRuns += 1
+      throw new Error('w1 cleanup failed')
+    }
+    if (id === 'w2') {
+      secondRuns += 1
+      if (secondRuns < 3) throw new Error('w2 cleanup failed')
+    }
+  }, { after: true })
+  try {
+    await rt.deleteBot('w1')
+    await new Promise(resolve => setTimeout(resolve, 250))
+    assert.equal(firstRuns, 3, 'the first Bot exhausts one initial run plus two bounded retries')
+
+    await rt.deleteBot('w2')
+    await new Promise(resolve => setTimeout(resolve, 250))
+    assert.equal(secondRuns, 3, 'the second Bot gets its own full retry budget instead of inheriting the exhausted one')
+  } finally {
+    offHook()
+    setAfterDeleteRetryDelaysForTest(undefined)
   }
 })
 
