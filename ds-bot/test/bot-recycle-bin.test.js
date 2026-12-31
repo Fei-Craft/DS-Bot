@@ -6987,15 +6987,79 @@ test('host taking over write lock drains pending delete cleanups immediately', a
   assert.equal(sessionArchived, true, 'Host B must archive pending sessions immediately after write-lock takeover')
 })
 
+test('drainPendingDeleteCleanups clears localAgents.sessions for private Bots while preserving non-private bindings', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+    },
+  }, { memory: false })
+  t.after(() => host.stop())
+  await host.rt.load()
 
+  host.rt.state.deletedBots = [
+    {
+      id: 'priv-crash',
+      name: 'PrivCrash',
+      role: 'Ops',
+      instructions: '',
+      private: true,
+      deletedAt: Date.now() - 1000,
+      sessionId: 'priv-crash-sess',
+      sessionIds: ['priv-crash-sess'],
+      pendingCleanup: {
+        archiveSessions: ['priv-crash-sess'],
+      },
+    },
+    {
+      id: 'pub-crash',
+      name: 'PubCrash',
+      role: 'Ops',
+      instructions: '',
+      deletedAt: Date.now() - 1000,
+      sessionId: 'pub-crash-sess',
+      sessionIds: ['pub-crash-sess'],
+      pendingCleanup: {
+        archiveSessions: ['pub-crash-sess'],
+      },
+    },
+  ]
+  host.rt.state.localAgents = {
+    sessions: {
+      'priv-crash-sess': { adapter: 'codex', sessionId: 'priv-crash-sess' },
+      'pub-crash-sess': { adapter: 'codex', sessionId: 'pub-crash-sess' },
+    },
+  }
 
+  const forgotten = []
+  const prevForget = host.rt.forgetLocalAgentSession
+  host.rt.forgetLocalAgentSession = (sid, opts) => {
+    forgotten.push({ sid, opts })
+    if (typeof prevForget === 'function') return prevForget(sid, opts)
+    const sessions = host.rt.state.localAgents?.sessions
+    if (sessions && Object.hasOwn(sessions, sid)) {
+      delete sessions[sid]
+      return true
+    }
+    return false
+  }
 
+  await host.rt.purgeExpiredDeletedBots()
 
-
-
-
-
-
-
-
-
+  assert.deepEqual(
+    forgotten,
+    [{ sid: 'priv-crash-sess', opts: { persist: false } }],
+    'drainPendingDeleteCleanups must call forgetLocalAgentSession({ persist: false }) only for private Bot sessions',
+  )
+  assert.equal(
+    host.rt.state.localAgents.sessions['priv-crash-sess'],
+    undefined,
+    'private Bot localAgents.sessions entry must be removed during pending delete cleanup',
+  )
+  assert.deepEqual(
+    host.rt.state.localAgents.sessions['pub-crash-sess'],
+    { adapter: 'codex', sessionId: 'pub-crash-sess' },
+    'non-private Bot localAgents.sessions binding must remain intact while in the recycle bin',
+  )
+})

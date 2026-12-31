@@ -3755,7 +3755,7 @@ export function install(rt) {
       && (!Array.isArray(pending.archiveSessions) || pending.archiveSessions.length === 0)
       && (!Array.isArray(pending.rooms) || pending.rooms.length === 0))
 
-  async function runPendingDeleteCleanup(botId, botName, pending, { recordExtraSessions, shouldAbort } = {}) {
+  async function runPendingDeleteCleanup(botId, botName, pending, { isPrivate = false, recordExtraSessions, shouldAbort } = {}) {
     if (isPendingCleanupEmpty(pending)) return { changed: false, empty: true, aborted: false }
     const aborted = () => Object.hasOwn(state.bots ?? {}, botId) || restoring.has(botId) || shouldAbort?.() === true
     let changed = false
@@ -3867,6 +3867,21 @@ export function install(rt) {
             changed = true
           }
         }
+        if (isPrivate) {
+          const localAgentSessions = state.localAgents?.sessions
+          const hadLocalAgentSession = localAgentSessions !== undefined
+            && localAgentSessions !== null
+            && typeof localAgentSessions === 'object'
+            && Object.hasOwn(localAgentSessions, sid)
+          if (typeof rt.forgetLocalAgentSession === 'function') {
+            if (rt.forgetLocalAgentSession(sid, { persist: false }) === true || hadLocalAgentSession) {
+              changed = true
+            }
+          } else if (hadLocalAgentSession) {
+            delete localAgentSessions[sid]
+            changed = true
+          }
+        }
         let archived = true
         await ctx.workspaceRegistry.archiveSession(sid, { stopActivity: true })
           .catch((error) => {
@@ -3920,6 +3935,7 @@ export function install(rt) {
         let leaseLost = false
         const op = (async () => {
           const { changed, empty, aborted } = await runPendingDeleteCleanup(entry.id, entry.name || entry.id, pendingCopy, {
+            isPrivate: live.private === true,
             recordExtraSessions: sids => extraSessionIds.push(...sids),
             shouldAbort: () => !isSameLease(lease) || purging.has(entry.id) || deleting.has(entry.id),
           })
@@ -3987,6 +4003,7 @@ export function install(rt) {
         record.name || record.id,
         pendingCopy,
         {
+          isPrivate: record.private === true || (state.privateArchives ?? []).some(item => item.id === record.id),
           recordExtraSessions: sids => extraSessionIds.push(...sids),
           shouldAbort: () => !isSameLease(lease) || deleting.has(record.id),
         },
