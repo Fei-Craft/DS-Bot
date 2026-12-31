@@ -879,6 +879,40 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
     assert.ok(listbox, 'SelectMenu listbox portal mounts on document.body')
     assert.equal(Boolean(listbox.inert), false, 'open SelectMenu popup stays interactive')
 
+    // Modified Tab shortcuts (Ctrl/Meta/Alt+Tab) while SelectMenu is open must pass through without closing or refocusing trigger.
+    const focusBeforeModTab = doc.activeElement
+    for (const mods of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      act(() => {
+        listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, ...mods }))
+      })
+      assert.equal(listbox.hasAttribute('data-leaving'), false, `SelectMenu must ignore Tab with ${Object.keys(mods)[0]}`)
+      assert.equal(selBtn.getAttribute('aria-expanded'), 'true', `SelectMenu must stay open on Tab with ${Object.keys(mods)[0]}`)
+      assert.equal(doc.activeElement, focusBeforeModTab, `SelectMenu must not move focus on Tab with ${Object.keys(mods)[0]}`)
+    }
+
+    // If focus moved outside an open SelectMenu (e.g. via a global shortcut), pressing Tab closes the menu without yanking focus back to trigger.
+    let activeAfterSelectMenuKey = null
+    const captureAfterWindow = () => { activeAfterSelectMenuKey = doc.activeElement }
+    dom.window.addEventListener('keydown', captureAfterWindow, true)
+    try {
+      act(() => {
+        firstBtn.focus()
+        firstBtn.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      })
+    } finally {
+      dom.window.removeEventListener('keydown', captureAfterWindow, true)
+    }
+    assert.equal(listbox.hasAttribute('data-leaving'), true, 'Tab dismisses stale open SelectMenu when focus is elsewhere')
+    assert.equal(activeAfterSelectMenuKey === firstBtn, true, 'SelectMenu Tab handler does not yank focus to trigger when menu no longer owns focus')
+    assert.equal(doc.activeElement === selBtn, true, 'Tab advances normally from firstBtn to selBtn instead of wrapping from a yanked trigger')
+
+    // Reopen SelectMenu so focus is owned by the listbox again, then press Tab.
+    act(() => {
+      selBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(doc.activeElement === listbox, true, 'reopened SelectMenu owns focus before owned-Tab check')
+
     // Press Tab from inside the open SelectMenu: focus must wrap cleanly to firstBtn (NOT jump into closing listbox options).
     act(() => {
       listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
