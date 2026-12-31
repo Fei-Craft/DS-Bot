@@ -7,7 +7,7 @@
 // a classic script; the wrapper mirrors packages/client/tsdown.client.ts in
 // deepseek-harness: `require` resolves the shell-seeded platform modules (react,
 // react-dom, ui-primitives, ...), which therefore stay external.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync as hasFile, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -144,7 +144,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const releaseNotes = bundleReleaseNotes()
   const zhTwRuntime = generateZhTwRuntimeModule()
   const zhTw = generateZhTwModule()
-  const hasMobileSource = existsSync(MOBILE_ZH_SOURCE)
+  const hasMobileSource = hasFile(MOBILE_ZH_SOURCE)
   if (!hasMobileSource && process.argv.includes('--require-mobile')) {
     console.error(`Missing mobile i18n source: ${MOBILE_ZH_SOURCE}`)
     process.exit(1)
