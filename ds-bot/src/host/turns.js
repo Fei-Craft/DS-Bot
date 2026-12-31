@@ -6294,10 +6294,13 @@ export function install(rt) {
     }
     const current = live.get(id)
     const groupOwner = current?.turn !== undefined || current?.carry !== undefined
-      ? groupMemberOwner(id, current.info ?? current.carry?.info)
+      || current?.pending !== undefined || current?.roomDeliveries?.size > 0
+      || current?.claimed?.length > 0
+      || (event.type === 'turn/start' && rt.pastOwners?.has?.(id))
+      ? groupMemberOwner(id, current?.info ?? current?.carry?.info)
       : rt.groupOwners.get(id)
     if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd && !groupOwner) {
-      if (live.delete(id)) setActivity(id, undefined)
+      if (!current?.roomDeliveries?.size && live.delete(id)) setActivity(id, undefined)
       return
     }
     const entry = liveOf(id)
@@ -6307,6 +6310,7 @@ export function install(rt) {
     if (handler !== undefined) handler({ session, event, id, entry, ownerComposer, groupOwner })
     // Waiter settlement and deferred deliveries must register before cleanup.
     if (groupOwner && event.type === 'turn/end') flushHandoffs(groupOwner)
+    if (event.type === 'turn/end' && !switchedEnd && !rt.isBotSession(id) && !rt.roomOf(id)) forgetIdleTurn(id, entry)
   })
 
   // Observe non-persisted in-process PTC dispatches from background `run_code` scripts

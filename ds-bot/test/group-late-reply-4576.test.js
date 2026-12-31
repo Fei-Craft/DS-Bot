@@ -1495,3 +1495,43 @@ test('R8: a claim on an archived part protects the call until pre-step forwards 
   await rt.lateRoomReply('gb-2', forwarded.source, 'Forwarded result')
   assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
 })
+
+test('R8: archived part events preserve in-flight room delivery and allow turn/start to complete', async t => {
+  const { host, callMessage: { source }, bare, work } = await switchedCall(t)
+  const { rt } = host
+  host.beginWithSource('gb-2', source)
+  await rt.lateRoomReply('gb-2', bare, HANDOFF_ACK)
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+  const pending = Promise.withResolvers()
+  const deliver = rt.deliver
+  let dispatch
+  rt.deliver = args => {
+    if (args.exchangeId !== source.exchangeId) return deliver(args)
+    dispatch = args
+    return pending.promise
+  }
+  host.finish('gb-2', "I'll check the logs.")
+  try {
+    assert.ok(dispatch?.retried)
+    await switchWriterPart(host, 'gb-2', 'gb-3')
+    for (const listener of host.ctx.listeners.get('agent/disposed') ?? []) listener({ agent: host.agentOf('gb-2') })
+    host.emit('gb-2', 'workspace/changes', { files: [] })
+    assert.equal(rt.live.get('gb-2')?.roomDeliveries?.size, 1, 'session event must not discard in-flight roomDeliveries')
+    host.emit('gb-2', 'turn/start', { turn: 2 })
+    assert.equal(rt.live.get('gb-2')?.roomDeliveries?.size, 1, 'turn/start must not discard in-flight roomDeliveries')
+    assert.equal(rt.live.get('gb-2')?.turn, 2, 'archived part turn/start must not be dropped')
+    await rt.flushOrphanedHandoffExchanges('r1', 'b')
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'running', 'in-flight delivery still owns the exchange')
+    host.agentOf('gb-2').inbox.nextTurn.push({ source })
+  } finally {
+    pending.resolve()
+    rt.deliver = deliver
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  host.agentOf('gb-2').inbox.nextTurn.length = 0
+  host.emit('gb-2', 'user/message', { source, content: [{ type: 'text', text: 'Retry' }] })
+  host.emit('gb-2', 'assistant/message', { message: { content: [{ type: 'text', text: 'Recovered archived answer' }] } })
+  host.emit('gb-2', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settle(() => rt.coordDb.getWork(work.workId).status === 'done', 3000, 'archived retry turn settles done')
+  assert.equal(rt.live.has('gb-2'), false, 'release idle archived part after retried turn completes')
+})
