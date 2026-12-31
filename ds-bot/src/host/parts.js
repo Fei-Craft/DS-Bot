@@ -7939,6 +7939,21 @@ export function install(rt) {
           && (isToolHistoryResetSource(source) || (pause.reason === 'generic' && source?.kind === SOURCE_KIND
             && source.handoff !== true && source.role !== 'resume' && isWakingSource(source)))
       })
+      if (state.switching[agent.id]?.contentBlocked === true) {
+        // A content-blocked part stays quarantined until a clean switch retry.
+        // Preset pauses wait for the user; a generic pause can retry on fresh input.
+        if (pause.reason === 'generic' && freshInput && !readOnly()) {
+          restore(agent, payload.messages ?? [])
+          await ctx.sessions.flush(agent.session)
+          void startSwitch(agent, {
+            retryPause: pause, hard: true, resume: pause.resume === true, info: pause.info, joined: pause.joined,
+          })
+          return takeOverStep(agent, payload)
+        }
+        restore(agent, payload.messages ?? [])
+        await ctx.sessions.flush(agent.session)
+        return takeOverStep(agent, payload)
+      }
       if (!freshInput || readOnly()) {
         restore(agent, payload.messages ?? [])
         await ctx.sessions.flush(agent.session)
