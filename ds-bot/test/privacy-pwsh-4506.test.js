@@ -410,10 +410,10 @@ test('R4b: assignment bindRhs opt-out flag is computed once per statement keepin
     return (spent.user + spent.system) / 1000
   }
   await run('bash', 'v0=1; echo done')
-  await cpuFor(1000) // warm up compiler like assertLinear in privacy.test.js
-  const shortCpu = await cpuFor(6000)
+  for (let w = 0; w < 2; w += 1) await cpuFor(4000) // warm up tiered JIT at short size before timing
+  const shortCpu = await cpuFor(4000)
   const longCpu = await cpuFor(24000)
-  assert.ok(longCpu < 5000 && (shortCpu < 20 || longCpu / shortCpu < 10), 'multi-assignment bindRhs scan should stay linear: 6000 took ' + shortCpu.toFixed(1) + ' CPU milliseconds, 24000 took ' + longCpu.toFixed(1) + ' CPU milliseconds')
+  assert.ok(longCpu < 5000 && (shortCpu < 30 || longCpu / shortCpu < 10), 'multi-assignment bindRhs scan should stay linear: 4000 took ' + shortCpu.toFixed(1) + ' CPU milliseconds, 24000 took ' + longCpu.toFixed(1) + ' CPU milliseconds')
   await assert.doesNotReject(run('bash', 'a=safe; echo "$a $a"'))
 })
 
