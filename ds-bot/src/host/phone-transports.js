@@ -643,6 +643,15 @@ export class TailscaleServeBridge {
           }
           return
         }
+        if (this.currentDnsName) {
+          const { stdout } = await this.execFileFn(this.cliPath, ['status', '--json'], {
+            timeout: PROBE_TIMEOUT_MS,
+            maxBuffer: 2 * 1024 * 1024,
+            env: this.execEnv,
+          })
+          const liveDnsName = normalizeTailscaleDnsName(parseStatusJsonObject(stdout)?.Self?.DNSName)
+          if (liveDnsName !== this.currentDnsName) return
+        }
         await this.execFileFn(this.cliPath, ['serve', `--https=${this.servePort}`, '--set-path=/', 'off'], { timeout: SERVE_TIMEOUT_MS, env: this.execEnv })
         try { if (this.onRouteRemoved !== null) await this.onRouteRemoved(staleTargets) } catch { /* best-effort hook */ }
         return

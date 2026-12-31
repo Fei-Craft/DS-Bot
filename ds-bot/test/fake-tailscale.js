@@ -15,6 +15,9 @@ export function makeFakeTailscale({ config = null, hostKey = 'desk.tail99.ts.net
   const serveError = (message) => Object.assign(new Error(`tailscale serve: ${message}`), { stderr: `error: ${message}\n` })
   const execFileFn = async (bin, args) => {
     state.calls.push([bin, [...args]])
+    if (args[0] === 'status' && args[1] === '--json') {
+      return { stdout: JSON.stringify({ Self: { DNSName: `${state.hostKey}.` } }), stderr: '' }
+    }
     if (args[0] !== 'serve') throw serveError(`unexpected command ${args.join(' ')}`)
     if (args[1] === 'status') {
       if (state.failStatus) throw serveError('failed to connect to local tailscaled')
@@ -68,7 +71,7 @@ export function makeFakeTailscale({ config = null, hostKey = 'desk.tail99.ts.net
 }
 
 export function serveCallsOnly(state) {
-  return state.calls.map(([, args]) => args)
+  return state.calls.map(([, args]) => args).filter(args => args[0] === 'serve')
 }
 
 // Rejects every `serve --bg` write BEFORE tailscaled applies it (the write is

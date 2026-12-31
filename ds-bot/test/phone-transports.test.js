@@ -636,6 +636,31 @@ test('TailscaleServeBridge preserves unrelated routes and reports stale hostname
   }
 })
 
+test('TailscaleServeBridge does not remove another app on the new live hostname when stopping', async (t) => {
+  for (const statusAvailable of [true, false]) {
+    await t.test(statusAvailable ? 'renamed host' : 'unverifiable live hostname', async () => {
+      const fake = makeFakeTailscale()
+      const bridge = new TailscaleServeBridge({
+        cliPath: 'tailscale', currentDnsName: fake.state.hostKey, servePort: 8443, localPort: 18789,
+        execFileFn: (bin, args) => args[0] === 'status' && !statusAvailable
+          ? Promise.resolve({ stdout: '{}', stderr: '' })
+          : fake.execFileFn(bin, args),
+      })
+      await bridge.start()
+      fake.state.hostKey = 'renamed.tail99.ts.net'
+      const foreignKey = 'renamed.tail99.ts.net:8443'
+      const foreignRoute = { Handlers: { '/': { Text: 'user app' } } }
+      fake.state.config.Web[foreignKey] = foreignRoute
+      const expected = structuredClone(fake.state.config)
+
+      await bridge.stop()
+
+      assert.ok(!serveCallsOnly(fake.state).some(args => args.includes('off')))
+      assert.deepEqual(fake.state.config, expected)
+    })
+  }
+})
+
 test('TailscaleServeBridge leaves the stale warning and does not write a route when Serve reset fails', async () => {
   const oldKey = 'old.tail99.ts.net:8443'
   const fake = makeFakeTailscale({ config: { Web: { [oldKey]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:18789' } } } } } })
@@ -988,9 +1013,10 @@ test('host phone module supports SSH manual direct pairing, Tailscale Serve life
 
   // Turning off re-verifies ownership, then removes only the `/` mount.
   await rt.phoneEndpoint('phone-set', { on: false })
-  await until(async () => serveCalls.length, n => n >= 4)
+  await until(async () => serveCalls.length, n => n >= 5)
   assert.deepEqual(serveCalls[2][1], ['serve', 'status', '--json'])
-  assert.deepEqual(serveCalls[3][1], ['serve', '--https=8443', '--set-path=/', 'off'])
+  assert.deepEqual(serveCalls[3][1], ['status', '--json'])
+  assert.deepEqual(serveCalls[4][1], ['serve', '--https=8443', '--set-path=/', 'off'])
   assert.equal(fakeTailscale.state.config.Web, undefined, 'teardown removed the owned mount')
 
   // If another app has Funnel enabled on port 8443 (even with only `/app`), phone-set fails cleanly
