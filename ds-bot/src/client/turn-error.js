@@ -557,13 +557,13 @@ function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   if (reply?.requestId && blocked.requestId && blocked.requestId !== reply.requestId) {
     return undefined
   }
+  const confirmedByRequest = Boolean(reply?.requestId && blocked.requestId === reply.requestId)
   const replyTime = replyTimestampMs(reply?.time)
   const blockedAt = typeof blocked.at === 'number' && Number.isFinite(blocked.at) ? blocked.at : undefined
-  if (replyTime !== undefined && blockedAt !== undefined && blockedAt > replyTime) {
+  if (!confirmedByRequest && replyTime !== undefined && blockedAt !== undefined && blockedAt > replyTime) {
     return undefined
   }
   const confirmedBySession = expectedSessionId !== undefined && blocked.sessionId === expectedSessionId
-  const confirmedByRequest = Boolean(reply?.requestId && blocked.requestId === reply.requestId)
   const confirmedByTime = replyTime !== undefined && blockedAt !== undefined && blockedAt <= replyTime
   if (!confirmedBySession && !confirmedByRequest && !confirmedByTime) return undefined
   return blocked

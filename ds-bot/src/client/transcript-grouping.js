@@ -692,6 +692,18 @@ function groupRowsOnce(actions, sessionId, range, scopeKey = '') {
   }
 }
 
+function roomQuietToken(snapshot, sessionId) {
+  const room = snapshot?.roomsById?.[sessionId]
+  if (room === undefined) return snapshot?.revision
+  const hasRoomSeq = Number.isInteger(room.seq)
+  const hasLastAt = room.lastAt !== undefined && room.lastAt !== null
+  if (!hasRoomSeq && !hasLastAt) return snapshot?.revision
+  const memberPart = Array.isArray(room.members)
+    ? room.members.map(id => `${id}:${room.memberSessions?.[id] ?? ''}:${snapshot.byId?.[id]?.blocked?.at ?? ''}`).join(',')
+    : ''
+  return `${room.seq ?? ''}:${room.lastAt ?? ''}:${room.ownParts?.length ?? 0}:${room.parts?.length ?? 0}:${memberPart}`
+}
+
 export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage, EarlierUser, Shimmer, workPhrase } = parts
   const [live, setLive] = useState({ replies: [], speaking: [] })
@@ -722,22 +734,36 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   }, [sessionId, preview])
   const rowsKey = range === undefined ? undefined : `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
   const [view, setView] = useState(() => (rowsKey === undefined ? null : lruGet(settledRows, rowsKey) ?? null))
+  const seenRowsRef = useRef({ rowsKey: undefined, json: '', quietKey: undefined })
   const roundOpen = view?.roundOpen === true || view?.open === true
   const roundActive = view?.roundActive === true || view?.active === true
   const quiet = roundOpen && !roundActive
-  const quietRevision = useRoster?.(value => (quiet ? value.revision : undefined))
-  const quietKey = quiet ? (quietRevision ?? roster.revision) : undefined
+  const roomToken = roomQuietToken(roster, sessionId)
+  const quietToken = useRoster?.(value => (quiet ? roomQuietToken(value, sessionId) : undefined))
+  const quietKey = quiet ? (quietToken ?? roomToken) : undefined
   useEffect(() => {
     if (rowsKey === undefined) return undefined
+    if (seenRowsRef.current.rowsKey !== rowsKey) {
+      seenRowsRef.current = { rowsKey, json: '', quietKey: undefined }
+    } else if (quietKey !== undefined && seenRowsRef.current.json !== '' && seenRowsRef.current.quietKey === quietKey) {
+      return undefined
+    }
     const known = lruGet(settledRows, rowsKey)
-    if (known !== undefined) { setView(known); return undefined }
+    if (known !== undefined) {
+      const knownJson = JSON.stringify(known)
+      if (knownJson !== seenRowsRef.current.json) {
+        seenRowsRef.current.json = knownJson
+        setView(known)
+      }
+      return undefined
+    }
     let stop = false
     let timer
-    let seen = ''
     let delay = 1000
     const pendingRows = new Set()
     const scopeKey = quietKey === undefined ? '' : `quiet:${quietKey}`
     const tick = async () => {
+      const reqToken = quietKey ?? roomToken
       const req = groupRowsOnce(actions, sessionId, range, scopeKey)
       pendingRows.add(req)
       try {
@@ -748,8 +774,9 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
           const nextRoundOpen = next.roundOpen === true || next.open === true
           const nextRoundActive = next.roundActive === true || next.active === true
           if (!nextRoundOpen) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS)
+          seenRowsRef.current.quietKey = reqToken
           const key = JSON.stringify(next)
-          if (key !== seen) { seen = key; setView(next) }
+          if (key !== seenRowsRef.current.json) { seenRowsRef.current.json = key; setView(next) }
           if (!nextRoundOpen || !nextRoundActive) return
         } else {
           delay = Math.min(delay * 2, 30_000)

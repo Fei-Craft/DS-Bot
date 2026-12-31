@@ -1660,7 +1660,7 @@ test('GroupFailureEvent does not borrow newer same-room bot.blocked or dismiss i
   assert.deepEqual(mismatchedSessionCard.calls, [], 'known sessionId mismatch must not call dismissBlocked')
   assert.deepEqual(mismatchedSessionCard.bot.blocked, roomOnlyBlocked)
 
-  // 4. ISO string reply.time rejects newer blocked.at.
+  // 4. ISO string reply.time rejects newer blocked.at when requestId does not confirm identity.
   const isoTime = '2026-12-28T03:00:00.000Z'
   const isoNewerBlocked = { code: 'AUTH', status: 401, requestId: 'req-iso-new', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: Date.parse(isoTime) + 1 }
   const isoCard = groupCell({ code: 'AUTH', time: isoTime, replySessionId: 'room-1-coder', blocked: isoNewerBlocked, signIn: false })
@@ -1668,6 +1668,13 @@ test('GroupFailureEvent does not borrow newer same-room bot.blocked or dismiss i
   await tick()
   assert.deepEqual(isoCard.calls, [], 'ISO reply.time must reject newer blocked.at')
   assert.deepEqual(isoCard.bot.blocked, isoNewerBlocked)
+
+  // 5. Exact matching requestId confirms identity even if blocked.at was stamped after reply.time.
+  const reqMatchBlocked = { code: 'AUTH', status: 401, requestId: 'req-exact-1', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 5005 }
+  const reqMatchCard = groupCell({ code: 'AUTH', time: 5000, requestId: 'req-exact-1', replySessionId: 'room-1-coder', blocked: reqMatchBlocked, signIn: false })
+  reqMatchCard.actionButtons(reqMatchCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(reqMatchCard.calls, [['dismissBlocked', 'coder', 5005]], 'exact requestId match must confirm blocked record even when blocked.at > reply.time')
 })
 
 test('GroupFailureEvent binds joining to the initiated sign-in attempt and cancels on abandonment, replacement, or switching to API key', async () => {

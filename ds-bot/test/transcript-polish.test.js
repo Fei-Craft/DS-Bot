@@ -856,6 +856,55 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
   const splitSupersededRelays = walk(splitSupersededTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
   assert.ok(splitSupersededRelays.every(n => n.props.liveFailure === false), 'superseded multi-anchor round must settle all failures')
 
+  // Case 6: Quiet open-round segments ignore unrelated roster.revision bumps when room.seq is present,
+  // and refetch only when room-specific state changes.
+  let quietCalls = 0
+  const quietView = {
+    rows: [{ kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', text: '429', time: 100 }],
+    open: false,
+    active: false,
+    roundOpen: true,
+    roundActive: false,
+    speaking: [],
+  }
+  const quietActions = {
+    roomProgress: async () => [],
+    groupRows: async () => { quietCalls += 1; return { ...quietView } },
+  }
+  const makeQuietRoster = (revision, seq) => ({
+    ...groupRoster,
+    revision,
+    roomsById: {
+      'room-1': { ...groupRoster.roomsById['room-1'], seq },
+    },
+  })
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  const renderQuiet = (revision, seq) => {
+    const r = makeQuietRoster(revision, seq)
+    scope = ''; cursor = 0
+    return expand(react.createElement(GroupReplies, {
+      sessionId: 'room-1',
+      callId: 'c-quiet',
+      done: true,
+      content: [{ type: 'text', text: JSON.stringify({ from: 60, anchor: 'a-quiet-1' }) }],
+      roster: r,
+      useRoster: select => select(r),
+      actions: quietActions,
+      parts,
+    }))
+  }
+  renderQuiet(1, 10)
+  await flush()
+  assert.equal(quietCalls, 1, 'initial mount fetches groupRows once')
+  // Unrelated roster.revision bump with unchanged room.seq must NOT refetch.
+  renderQuiet(2, 10)
+  await flush()
+  assert.equal(quietCalls, 1, 'unrelated roster.revision bump must not refetch quiet open-round segment')
+  // Room-specific seq bump DOES refetch.
+  renderQuiet(3, 11)
+  await flush()
+  assert.equal(quietCalls, 2, 'room.seq bump must refetch quiet open-round segment')
+
   // Touch target CSS guard for new GroupFailureEvent controls (>= 28px).
   assert.match(TURN_ERROR_CSS, /\.bt-fail-tech-toggle\{[^}]*min-height:28px/)
   assert.match(TURN_ERROR_CSS, /\.bt-group-fail-details \.bt-fail-copy\{[^}]*min-height:28px/)

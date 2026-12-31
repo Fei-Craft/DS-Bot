@@ -88035,13 +88035,13 @@ function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
   if (reply?.requestId && blocked.requestId && blocked.requestId !== reply.requestId) {
     return void 0;
   }
+  const confirmedByRequest = Boolean(reply?.requestId && blocked.requestId === reply.requestId);
   const replyTime = replyTimestampMs(reply?.time);
   const blockedAt = typeof blocked.at === "number" && Number.isFinite(blocked.at) ? blocked.at : void 0;
-  if (replyTime !== void 0 && blockedAt !== void 0 && blockedAt > replyTime) {
+  if (!confirmedByRequest && replyTime !== void 0 && blockedAt !== void 0 && blockedAt > replyTime) {
     return void 0;
   }
   const confirmedBySession = expectedSessionId !== void 0 && blocked.sessionId === expectedSessionId;
-  const confirmedByRequest = Boolean(reply?.requestId && blocked.requestId === reply.requestId);
   const confirmedByTime = replyTime !== void 0 && blockedAt !== void 0 && blockedAt <= replyTime;
   if (!confirmedBySession && !confirmedByRequest && !confirmedByTime) return void 0;
   return blocked;
@@ -89342,6 +89342,15 @@ function groupRowsOnce(actions, sessionId, range, scopeKey = "") {
     }
   };
 }
+function roomQuietToken(snapshot, sessionId) {
+  const room2 = snapshot?.roomsById?.[sessionId];
+  if (room2 === void 0) return snapshot?.revision;
+  const hasRoomSeq = Number.isInteger(room2.seq);
+  const hasLastAt = room2.lastAt !== void 0 && room2.lastAt !== null;
+  if (!hasRoomSeq && !hasLastAt) return snapshot?.revision;
+  const memberPart = Array.isArray(room2.members) ? room2.members.map((id) => `${id}:${room2.memberSessions?.[id] ?? ""}:${snapshot.byId?.[id]?.blocked?.at ?? ""}`).join(",") : "";
+  return `${room2.seq ?? ""}:${room2.lastAt ?? ""}:${room2.ownParts?.length ?? 0}:${room2.parts?.length ?? 0}:${memberPart}`;
+}
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
   const [live2, setLive] = (0, import_react73.useState)({ replies: [], speaking: [] });
@@ -89380,25 +89389,36 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   }, [sessionId, preview]);
   const rowsKey = range === void 0 ? void 0 : `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}`;
   const [view, setView] = (0, import_react73.useState)(() => rowsKey === void 0 ? null : lruGet(settledRows, rowsKey) ?? null);
+  const seenRowsRef = (0, import_react73.useRef)({ rowsKey: void 0, json: "", quietKey: void 0 });
   const roundOpen = view?.roundOpen === true || view?.open === true;
   const roundActive = view?.roundActive === true || view?.active === true;
   const quiet2 = roundOpen && !roundActive;
-  const quietRevision = useRoster?.((value) => quiet2 ? value.revision : void 0);
-  const quietKey = quiet2 ? quietRevision ?? roster.revision : void 0;
+  const roomToken = roomQuietToken(roster, sessionId);
+  const quietToken = useRoster?.((value) => quiet2 ? roomQuietToken(value, sessionId) : void 0);
+  const quietKey = quiet2 ? quietToken ?? roomToken : void 0;
   (0, import_react73.useEffect)(() => {
     if (rowsKey === void 0) return void 0;
+    if (seenRowsRef.current.rowsKey !== rowsKey) {
+      seenRowsRef.current = { rowsKey, json: "", quietKey: void 0 };
+    } else if (quietKey !== void 0 && seenRowsRef.current.json !== "" && seenRowsRef.current.quietKey === quietKey) {
+      return void 0;
+    }
     const known = lruGet(settledRows, rowsKey);
     if (known !== void 0) {
-      setView(known);
+      const knownJson = JSON.stringify(known);
+      if (knownJson !== seenRowsRef.current.json) {
+        seenRowsRef.current.json = knownJson;
+        setView(known);
+      }
       return void 0;
     }
     let stop = false;
     let timer3;
-    let seen = "";
     let delay = 1e3;
     const pendingRows = /* @__PURE__ */ new Set();
     const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
     const tick2 = async () => {
+      const reqToken = quietKey ?? roomToken;
       const req = groupRowsOnce(actions, sessionId, range, scopeKey);
       pendingRows.add(req);
       try {
@@ -89409,9 +89429,10 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
           const nextRoundOpen = next.roundOpen === true || next.open === true;
           const nextRoundActive = next.roundActive === true || next.active === true;
           if (!nextRoundOpen) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS);
+          seenRowsRef.current.quietKey = reqToken;
           const key = JSON.stringify(next);
-          if (key !== seen) {
-            seen = key;
+          if (key !== seenRowsRef.current.json) {
+            seenRowsRef.current.json = key;
             setView(next);
           }
           if (!nextRoundOpen || !nextRoundActive) return;
