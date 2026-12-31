@@ -89488,7 +89488,8 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       broken = parsed.broken;
     }
   }
-  const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : [] : done ? [] : live2.speaking;
+  const awaitingOpenRows = range !== void 0 && view === null && live2.replies.length > 0;
+  const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : awaitingOpenRows ? live2.speaking : [] : done ? [] : live2.speaking;
   const doing = JSON.parse(useWork?.((work) => JSON.stringify(pending.map((id) => {
     const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find((item) => item.botId === id);
     return entry ? [entry.tool, entry.tool ? workPhrase2(entry) : "", entry.since, entry.switching === true] : [];
@@ -89499,7 +89500,6 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   const room2 = roster.roomsById[sessionId];
   const stacked = stackReplies(replies);
   const compacted = compactGroupReplies(stacked);
-  const awaitingOpenRows = range !== void 0 && view === null && live2.replies.length > 0;
   const latestRound = range === void 0 || roundOpen || awaitingOpenRows;
   const trackLiveFailures = range !== void 0 ? roundOpen || awaitingOpenRows : done !== true;
   let lastPausedIndex = -1;

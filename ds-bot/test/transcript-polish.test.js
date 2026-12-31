@@ -717,10 +717,12 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
   assert.equal(legacyRelays.length, 4)
   assert.ok(legacyRelays.every(n => n.props.liveFailure === false), 'completed legacy inline group_relay must stay read-only')
 
-  // Case 4: Live-to-done handoff keeps liveFailure=true while groupRows is still in flight (view === null, fallback to live.replies).
+  // Case 4: Live-to-done handoff keeps unresolved failures live AND keeps speaking bots settled
+  // while groupRows is still in flight (view === null, fallback to live.replies + live.speaking).
   let resolveHandoffRows
   const handoffRowsPromise = new Promise(resolve => { resolveHandoffRows = resolve })
   const handoffReplies = [
+    { kind: 'failed', botId: 'b1', code: 'RATE_LIMIT', text: '429', time: 8 },
     { kind: 'failed', botId: 'b2', code: 'MISSING_CREDENTIAL', text: 'missing key', time: 9 },
   ]
   const handoffActions = {
@@ -750,8 +752,9 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
     parts,
   }))
   const liveHandoffRelays = walk(liveHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
-  assert.equal(liveHandoffRelays.length, 1)
-  assert.equal(liveHandoffRelays[0].props.liveFailure, true, 'active live round must pass liveFailure=true')
+  assert.equal(liveHandoffRelays.length, 2)
+  assert.equal(liveHandoffRelays[0].props.liveFailure, false, 'speaking bot b1 must stay settled in active live round')
+  assert.equal(liveHandoffRelays[1].props.liveFailure, true, 'unresolved bot b2 must pass liveFailure=true in active live round')
 
   // Transition done false -> true with ledger range while groupRows has not resolved yet.
   pendingEffects.length = 0; scope = ''; cursor = 0
@@ -765,10 +768,19 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
     parts,
   }))
   const inFlightRelays = walk(inFlightHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
-  assert.equal(inFlightRelays.length, 1)
-  assert.equal(inFlightRelays[0].props.liveFailure, true, 'live-to-done handoff must preserve liveFailure=true while groupRows is in flight')
+  assert.equal(inFlightRelays.length, 2)
+  assert.equal(inFlightRelays[0].props.liveFailure, false, 'live-to-done handoff must keep speaking bot b1 settled while groupRows is in flight')
+  assert.equal(inFlightRelays[1].props.liveFailure, true, 'live-to-done handoff must preserve liveFailure=true for unresolved bot b2 while groupRows is in flight')
 
-  resolveHandoffRows({ rows: [{ ...handoffReplies[0], roomSeq: 41 }], open: true, active: false, speaking: [] })
+  resolveHandoffRows({
+    rows: [
+      { ...handoffReplies[0], roomSeq: 40 },
+      { ...handoffReplies[1], roomSeq: 41 },
+    ],
+    open: true,
+    active: true,
+    speaking: ['b1'],
+  })
   await flush()
   scope = ''; cursor = 0
   const resolvedHandoffTree = expand(react.createElement(GroupReplies, {
@@ -781,8 +793,9 @@ test('GroupReplies tracks latest unresolved failure per botId in open ledger rou
     parts,
   }))
   const resolvedRelays = walk(resolvedHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
-  assert.equal(resolvedRelays.length, 1)
-  assert.equal(resolvedRelays[0].props.liveFailure, true, 'resolved open groupRows must keep liveFailure=true')
+  assert.equal(resolvedRelays.length, 2)
+  assert.equal(resolvedRelays[0].props.liveFailure, false, 'resolved open groupRows must keep speaking bot b1 settled')
+  assert.equal(resolvedRelays[1].props.liveFailure, true, 'resolved open groupRows must keep liveFailure=true for unresolved bot b2')
 
   // Case 5: Multi-anchor split round (`open: false` because a later anchor joined the same running round)
   // keeps unresolved failures interactive via `roundOpen: true` and settles them when `resolvedBots` reports recovery.

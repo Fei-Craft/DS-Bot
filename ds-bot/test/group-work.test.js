@@ -6112,6 +6112,60 @@ test('multi-anchor group-rows keeps roundOpen/roundActive on earlier segments of
   assert.equal(superseded.roundActive, false)
 })
 
+test('joinRound records anchor before own-branch continue and forwards anchor across recursive handoffs', async (t) => {
+  const host = await start(t)
+  host.emit('r1', 'user/message', host.say('@Writer 写第一句'))
+  const seg1 = JSON.parse(await host.tool('group_relay', {}, 'r1', { callId: 'c-own-1', signal: new AbortController().signal }))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+
+  // 1. Joined post hits the `own` branch (images !== undefined) and defers via `continue`:
+  // the running round must still record seg2.anchor in round.anchors.
+  host.emit('r1', 'user/message', {
+    ...host.say('@Tester 看图'),
+    images: [{ mediaType: 'image/png', data: 'AA==' }],
+  })
+  const seg2 = JSON.parse(await host.tool('group_relay', {}, 'r1', { callId: 'c-own-2', signal: new AbortController().signal }))
+  assert.notEqual(seg2.anchor, seg1.anchor)
+  const activeEntry = [...rt.roomProgress.entries()].find(([, round]) => round.roomId === 'r1')
+  assert.ok(activeEntry, 'expected running round for r1')
+  const [activeKey, activeRound] = activeEntry
+  assert.ok(activeRound.anchors?.includes(seg1.anchor), 'running round must keep initial anchor')
+  assert.ok(activeRound.anchors?.includes(seg2.anchor), 'own-branch joinRound must record joined anchor on round')
+
+  // 2. Recursive joinRound handoff: a still-starting placeholder resolves ready -> undefined
+  // while `activeRound` is live, forwarding `anchor` into the recursive joinRound(room, current, ...).
+  let resolveStarting
+  const startingPlaceholder = {
+    roomId: 'r1',
+    starting: true,
+    ready: new Promise((resolve) => { resolveStarting = resolve }),
+  }
+  rt.roomProgress.delete(activeKey)
+  rt.roomProgress.set('starting-placeholder', startingPlaceholder)
+  host.emit('r1', 'user/message', host.say('@Tester 递归加入'))
+  const seg3Promise = host.tool('group_relay', {}, 'r1', { callId: 'c-rec-3', signal: new AbortController().signal })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  rt.roomProgress.delete('starting-placeholder')
+  rt.roomProgress.set(activeKey, activeRound)
+  resolveStarting(undefined)
+  const seg3 = JSON.parse(await seg3Promise)
+  assert.notEqual(seg3.anchor, seg2.anchor)
+  assert.ok(activeRound.anchors?.includes(seg3.anchor), 'recursive joinRound handoff must forward and record anchor')
+
+  // Cleanly finish the active round (and any deferred own-branch follow-up round).
+  host.begin('gb')
+  host.finish('gb', '第一句好了。')
+  await settle(() => host.agentOf('gc').calls.length >= 1)
+  host.begin('gc')
+  host.finish('gc', '收到。')
+  await settle(() => rt.roomRounds('r1').length === 0 || host.agentOf('gc').calls.length >= 2)
+  if (host.agentOf('gc').calls.length >= 2) {
+    host.begin('gc')
+    host.finish('gc', '图看完了。')
+    await settle(() => rt.roomRounds('r1').length === 0)
+  }
+})
+
 test('lateRoomFailure marks delegated only for bot-invoked turns and not for user-originated rw_caller works', async (t) => {
   await start(t)
   const room = rt.roomOf('r1')

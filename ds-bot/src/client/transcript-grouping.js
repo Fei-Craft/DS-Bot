@@ -830,7 +830,10 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       broken = parsed.broken
     }
   }
-  const pending = range !== undefined ? (view?.open ? view.speaking ?? [] : []) : done ? [] : live.speaking
+  const awaitingOpenRows = range !== undefined && view === null && live.replies.length > 0
+  const pending = range !== undefined
+    ? (view?.open ? view.speaking ?? [] : awaitingOpenRows ? live.speaking : [])
+    : done ? [] : live.speaking
   const doing = JSON.parse(useWork?.(work => JSON.stringify(pending.map((id) => {
     const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find(item => item.botId === id)
     return entry ? [entry.tool, entry.tool ? workPhrase(entry) : '', entry.since, entry.switching === true] : []
@@ -841,7 +844,6 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   const room = roster.roomsById[sessionId]
   const stacked = stackReplies(replies)
   const compacted = compactGroupReplies(stacked)
-  const awaitingOpenRows = range !== undefined && view === null && live.replies.length > 0
   const latestRound = range === undefined || roundOpen || awaitingOpenRows
   const trackLiveFailures = range !== undefined ? (roundOpen || awaitingOpenRows) : done !== true
   let lastPausedIndex = -1

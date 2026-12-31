@@ -10676,6 +10676,8 @@ export function install(rt) {
       round = running.starting ? await running.ready : running
       posts = filterJoinPosts(posts)
       if (posts.length === 0) {
+        if (round !== undefined) noteJoinedAnchor(round)
+        if (running !== round) noteJoinedAnchor(running)
         sweepDequeuedPosts(running)
         return
       }
@@ -10685,7 +10687,7 @@ export function install(rt) {
           // Hand the lane to the round the recursion re-notes it under: no leaked entries
           // under the dead starter key, no visibility gap in between.
           rekeyDequeuedPosts(running, current)
-          return joinRound(room, current, posts, agent)
+          return joinRound(room, current, posts, agent, anchor)
         }
         sweepDequeuedPosts(running)
         if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
@@ -10695,7 +10697,7 @@ export function install(rt) {
           posts = filterJoinPosts(posts)
           if (posts.length === 0 || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
           const live = runningRound(room.id)
-          if (live !== undefined) return joinRound(room, live, posts, resolvedAgent)
+          if (live !== undefined) return joinRound(room, live, posts, resolvedAgent, anchor)
           if (finalizing.has(room.id)) {
             laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
             return
@@ -10707,7 +10709,7 @@ export function install(rt) {
           }
           const left = laterPosts.get(room.id) ?? []
           laterPosts.delete(room.id)
-          startRound(room, [...left, ...posts], resolvedAgent)
+          startRound(room, [...left, ...posts], resolvedAgent, undefined, anchor)
         }
         return
       }
@@ -10726,6 +10728,8 @@ export function install(rt) {
       throw error
     }
     try {
+    noteJoinedAnchor(round)
+    if (running !== round) noteJoinedAnchor(running)
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const post of posts) {
       if (post.logged !== undefined || isPostStoppedByRoomGen(room, post)) continue
@@ -10759,8 +10763,6 @@ export function install(rt) {
         laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), post])
         continue
       }
-      noteJoinedAnchor(round)
-      if (running !== round) noteJoinedAnchor(running)
       const sender = post.botId === undefined ? undefined : rt.botOf(post.botId)
       if (sender !== undefined) {
         noteAskers(room, [post])
