@@ -1763,10 +1763,12 @@ function UpdateButton({ useUpdate, actions }) {
   const [Comp, setComp] = useState(() => loadedUpdateButton)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [loadFailed, setLoadFailed] = useState(false)
+  const myTokenRef = useRef(null)
   const dismissLoadErrorToast = useCallback(() => {
     if (loadErrorToastToken !== null) {
       const token = loadErrorToastToken
       loadErrorToastToken = null
+      if (myTokenRef.current === token) myTokenRef.current = null
       actions?.dismissToast?.(token)
     }
   }, [actions])
@@ -1781,12 +1783,21 @@ function UpdateButton({ useUpdate, actions }) {
     // dynamic import specifier hits the browser's cached rejected module record;
     // reload the window safely (preserving drafts / confirming unsent files).
     if (!resolveUpdateChunkRetryUrl(loadAttempt + 1) && typeof globalThis.location?.reload === 'function') {
-      requestWindowReload()
+      requestWindowReload({
+        onBlocked: (reason) => {
+          const message = (typeof reason === 'string' && reason.trim()) || t('Could not open updates')
+          const token = actions?.reportError?.(markNoted(new Error(message)), 'update-button', {
+            action: { label: t('Try again'), run: retryLoad },
+          })
+          myTokenRef.current = token ?? null
+          loadErrorToastToken = myTokenRef.current
+        },
+      })
       return
     }
     setLoadFailed(false)
     setLoadAttempt(n => n + 1)
-  }, [dismissLoadErrorToast, loadAttempt])
+  }, [actions, dismissLoadErrorToast, loadAttempt])
   useEffect(() => {
     if (!visible) {
       dismissLoadErrorToast()
@@ -1794,7 +1805,6 @@ function UpdateButton({ useUpdate, actions }) {
     }
     if (Comp) return undefined
     let live = true
-    let myToken = null
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded
       if (live) {
@@ -1810,12 +1820,12 @@ function UpdateButton({ useUpdate, actions }) {
       const token = actions?.reportError?.(markNoted(new Error(t('Could not open updates'))), 'update-button', {
         action: { label: t('Try again'), run: retryLoad },
       })
-      myToken = token ?? null
-      loadErrorToastToken = myToken
+      myTokenRef.current = token ?? null
+      loadErrorToastToken = myTokenRef.current
     })
     return () => {
       live = false
-      if (myToken !== null && loadErrorToastToken === myToken) {
+      if (myTokenRef.current !== null && loadErrorToastToken === myTokenRef.current) {
         dismissLoadErrorToast()
       }
     }

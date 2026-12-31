@@ -2,7 +2,7 @@
 // starts one. A chat is a list of question/answer entries; a follow-up carries
 // the chat's earlier finished pairs to the model.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { runDesktopAction } from './action-feedback.js'
+import { reportDesktopActionError, runDesktopAction } from './action-feedback.js'
 import { call } from './api.js'
 import { keepDraftText, readDraftText } from './draft-keep.js'
 import { MarkdownText } from './dsh-primitives.js'
@@ -19,6 +19,11 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
   const [cancelling, setCancelling] = useState(false)
   const cancellingRef = useRef(false)
   const [cancelError, setCancelError] = useState('')
+  const unmountedRef = useRef(false)
+  useEffect(() => {
+    unmountedRef.current = false
+    return () => { unmountedRef.current = true }
+  }, [])
   useEffect(() => {
     setCancelError('')
   }, [chatId, entry.id])
@@ -37,12 +42,18 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
           where: 'side-cancel',
           falseAsError: false,
           silentToast: true,
-          onError: setCancelError,
+          onError: (message, rawErr) => {
+            if (unmountedRef.current) {
+              reportDesktopActionError(rawErr, { actions, where: 'side-cancel', fallback: message, note: false })
+              return
+            }
+            setCancelError(message)
+          },
         },
       )
     } finally {
       cancellingRef.current = false
-      setCancelling(false)
+      if (!unmountedRef.current) setCancelling(false)
     }
   }
   return h('div', { className: 'bt-side-pair', 'data-status': entry.status },

@@ -1132,5 +1132,144 @@ test('UpdateButton records installUpdate, rollbackUpdate, and installDshUpdate r
   clearClientErrors()
 })
 
+test('UpdateButton surfaces blocked reload reason in a retryable toast and cleans it up on unmount', async () => {
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const sidebarPath = fileURLToPath(new URL('../src/client/sidebar.js', import.meta.url))
+
+  const { outputFiles: sidebarOut } = await build({
+    stdin: {
+      contents: [
+        "export { __TestUpdateButton } from './src/client/sidebar.js'",
+        "export { registerReloadGuard } from './src/client/reload-action.js'",
+      ].join('\n'),
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [{
+      name: 'intercept-update-chunk-blocked-reload',
+      setup(b) {
+        b.onLoad({ filter: /sidebar\.js$/ }, (args) => {
+          if (path.resolve(args.path) !== path.resolve(sidebarPath)) return null
+          let src = fs.readFileSync(args.path, 'utf8')
+            .replace("return import('./update-button.js')", "return globalThis.__loadUpdateChunk('./update-button.js')")
+            .replace(
+              'if (retryUrl) return import(/* @vite-ignore */ retryUrl)',
+              'if (retryUrl) return globalThis.__loadUpdateChunk(retryUrl)',
+            )
+          src += '\nexport { UpdateButton as __TestUpdateButton }\n'
+          return { contents: src, loader: 'js', resolveDir: path.dirname(args.path) }
+        })
+      },
+    }],
+  })
+
+  let reloadCalls = 0
+  const sidebarReact = {
+    ...react,
+    createContext: (v) => ({ Provider: ({ children }) => children, _v: v }),
+    useContext: (c) => c?._v,
+    forwardRef: fn => fn,
+    memo: fn => fn,
+  }
+  const sidebarMod = { exports: {} }
+  runInNewContext(sidebarOut[0].text, {
+    module: sidebarMod,
+    exports: sidebarMod.exports,
+    require(name) {
+      if (name === 'react') return sidebarReact
+      if (name === 'react-dom') return { createPortal: node => node }
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') {
+        return { FishLogo: 'fish', MarkdownText: () => null, writeClipboard: () => {} }
+      }
+      throw new Error(`unexpected require: ${name}`)
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: { querySelector: () => null, documentElement: { addEventListener() {}, removeEventListener() {} } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { reload() { reloadCalls += 1 } },
+    setTimeout,
+    clearTimeout,
+    console,
+    __loadUpdateChunk() {
+      return Promise.reject(new Error('opaque module failure without url'))
+    },
+  })
+
+  const { __TestUpdateButton: TestUpdateButton, registerReloadGuard } = sidebarMod.exports
+  const { ui, actions } = makeTeamToastHarness()
+  const useUpdate = (sel) => sel({ available: true, phase: 'idle', latest: '0.5.0', current: '0.4.0' })
+
+  const stopGuard = registerReloadGuard(() => true)
+  try {
+    resetRender()
+    expand(react.createElement(TestUpdateButton, { useUpdate, actions }))
+    flushEffects()
+    await tick()
+
+    const initialToast = ui.getSnapshot().toast
+    assert.ok(initialToast?.action?.run, 'initial chunk failure should offer Try again CTA')
+
+    // Without confirm host or globalThis.confirm, requestWindowReload is blocked and surfaces reason.
+    initialToast.action.run()
+    assert.equal(reloadCalls, 0, 'blocked reload must not call location.reload')
+    const blockedToast = ui.getSnapshot().toast
+    assert.ok(blockedToast, 'blocked reload must show an error toast instead of silently dismissing')
+    assert.match(blockedToast.text, /Unsent attachments will be removed/)
+    assert.equal(typeof blockedToast.action?.run, 'function', 'blocked reload toast should remain retryable')
+
+    // Unmounting UpdateButton while the blocked toast is open cleans it up.
+    unmountRender()
+    assert.equal(ui.getSnapshot().toast, null, 'unmounting UpdateButton must dismiss its blocked-reload toast')
+  } finally {
+    stopGuard()
+  }
+})
+
+test('SideEntry cancel rejection after unmount falls back to global toast without double-logging diagnostics', async () => {
+  resetRender()
+  clearClientErrors()
+  const { ui, actions: teamActs } = makeTeamToastHarness()
+  const deferreds = []
+  const actions = {
+    ...teamActs,
+    cancelSide: (chatId, entryId) => new Promise((resolve, reject) => {
+      deferreds.push({ chatId, entryId, resolve, reject })
+    }),
+  }
+  const props = {
+    subject: 'bot-1',
+    chat: { id: 'chat-a', entries: [{ id: 'e1', question: 'Q?', status: 'answering' }] },
+    roster: { byId: {}, prefs: {} },
+    actions,
+  }
+
+  const tree = expand(react.createElement(SideChatView, props))
+  flushEffects()
+  const cancelBtn = walk(tree, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
+  assert.ok(cancelBtn)
+
+  cancelBtn.props.onClick()
+  await tick()
+  assert.equal(deferreds.length, 1)
+
+  // Close the side panel (unmounting SideEntry) before cancelSide settles.
+  unmountRender()
+
+  // Reject cancelSide after unmount -> should surface a global toast and log diagnostics once.
+  deferreds.shift().reject(new Error('Cancel failed after close'))
+  await tick()
+
+  assert.equal(ui.getSnapshot().toast?.text, 'Cancel failed after close', 'unmounted SideEntry cancel failure should surface via global toast')
+  assert.equal(clientErrors().length, 1, 'unmounted SideEntry cancel failure must not double-log diagnostics')
+  assert.match(clientErrors()[0].text, /side-cancel: Cancel failed after close/)
+  clearClientErrors()
+})
+
 
 

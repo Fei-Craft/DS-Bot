@@ -95244,10 +95244,12 @@ function UpdateButton2({ useUpdate, actions }) {
   const [Comp, setComp] = (0, import_react82.useState)(() => loadedUpdateButton);
   const [loadAttempt, setLoadAttempt] = (0, import_react82.useState)(0);
   const [loadFailed, setLoadFailed] = (0, import_react82.useState)(false);
+  const myTokenRef = (0, import_react82.useRef)(null);
   const dismissLoadErrorToast = (0, import_react82.useCallback)(() => {
     if (loadErrorToastToken !== null) {
       const token = loadErrorToastToken;
       loadErrorToastToken = null;
+      if (myTokenRef.current === token) myTokenRef.current = null;
       actions?.dismissToast?.(token);
     }
   }, [actions]);
@@ -95259,12 +95261,21 @@ function UpdateButton2({ useUpdate, actions }) {
       return;
     }
     if (!resolveUpdateChunkRetryUrl(loadAttempt + 1) && typeof globalThis.location?.reload === "function") {
-      requestWindowReload();
+      requestWindowReload({
+        onBlocked: (reason) => {
+          const message = typeof reason === "string" && reason.trim() || t("Could not open updates");
+          const token = actions?.reportError?.(markNoted(new Error(message)), "update-button", {
+            action: { label: t("Try again"), run: retryLoad }
+          });
+          myTokenRef.current = token ?? null;
+          loadErrorToastToken = myTokenRef.current;
+        }
+      });
       return;
     }
     setLoadFailed(false);
     setLoadAttempt((n) => n + 1);
-  }, [dismissLoadErrorToast, loadAttempt]);
+  }, [actions, dismissLoadErrorToast, loadAttempt]);
   (0, import_react82.useEffect)(() => {
     if (!visible) {
       dismissLoadErrorToast();
@@ -95272,7 +95283,6 @@ function UpdateButton2({ useUpdate, actions }) {
     }
     if (Comp) return void 0;
     let live2 = true;
-    let myToken = null;
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded;
       if (live2) {
@@ -95288,12 +95298,12 @@ function UpdateButton2({ useUpdate, actions }) {
       const token = actions?.reportError?.(markNoted(new Error(t("Could not open updates"))), "update-button", {
         action: { label: t("Try again"), run: retryLoad }
       });
-      myToken = token ?? null;
-      loadErrorToastToken = myToken;
+      myTokenRef.current = token ?? null;
+      loadErrorToastToken = myTokenRef.current;
     });
     return () => {
       live2 = false;
-      if (myToken !== null && loadErrorToastToken === myToken) {
+      if (myTokenRef.current !== null && loadErrorToastToken === myTokenRef.current) {
         dismissLoadErrorToast();
       }
     };
@@ -138022,6 +138032,13 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
   const [cancelling, setCancelling] = (0, import_react147.useState)(false);
   const cancellingRef = (0, import_react147.useRef)(false);
   const [cancelError, setCancelError] = (0, import_react147.useState)("");
+  const unmountedRef = (0, import_react147.useRef)(false);
+  (0, import_react147.useEffect)(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
   (0, import_react147.useEffect)(() => {
     setCancelError("");
   }, [chatId, entry.id]);
@@ -138040,12 +138057,18 @@ function SideEntry({ chatId, sessionId, entry, actions }) {
           where: "side-cancel",
           falseAsError: false,
           silentToast: true,
-          onError: setCancelError
+          onError: (message, rawErr) => {
+            if (unmountedRef.current) {
+              reportDesktopActionError(rawErr, { actions, where: "side-cancel", fallback: message, note: false });
+              return;
+            }
+            setCancelError(message);
+          }
         }
       );
     } finally {
       cancellingRef.current = false;
-      setCancelling(false);
+      if (!unmountedRef.current) setCancelling(false);
     }
   };
   return (0, import_react147.createElement)(
