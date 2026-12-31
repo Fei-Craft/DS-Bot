@@ -501,8 +501,9 @@ export function install(rt) {
     return true
   }
 
-  async function sweepStagedPurgeDirs() {
+  async function sweepStagedPurgeDirs({ serialize = true } = {}) {
     if (disposed || !canWriteNow()) return
+    const run = serialize ? queued : (job) => Promise.resolve().then(job)
     const targets = [
       { parentDir: resolve(join(root, 'archive')), isArchive: true },
       { parentDir: resolve(join(root, 'bots')), isArchive: false },
@@ -521,7 +522,7 @@ export function install(rt) {
         if (disposed || !canWriteNow()) return
         if (!name.startsWith('.purging-')) continue
         const stagedPath = join(parentDir, name)
-        await queued(async () => {
+        await run(async () => {
           if (disposed || !canWriteNow()) return
           const lease = captureWriteLease('memory/reconcile-purge')
           const ok = isArchive
@@ -535,9 +536,10 @@ export function install(rt) {
     }
   }
 
-  async function reconcileDeletedBotArchives(onReconciled) {
+  async function reconcileDeletedBotArchives(onReconciled, { serialize = true } = {}) {
     if (disposed || !canWriteNow()) return
-    await sweepStagedPurgeDirs()
+    const run = serialize ? queued : (job) => Promise.resolve().then(job)
+    await sweepStagedPurgeDirs({ serialize })
     const entries = [...(state.deletedBots ?? [])]
     for (const entry of entries) {
       if (disposed) return
@@ -545,7 +547,7 @@ export function install(rt) {
       if (rt.deletingBots?.has(entry.id) || rt.restoringBots?.has(entry.id) || rt.purgingBots?.has(entry.id)) continue
       const targetArchive = archivedPathInside(entry.archivePath, entry.id)
       if (targetArchive === undefined || !isDeletedOnlyArchive(entry.id, targetArchive)) continue
-      await queued(async () => {
+      await run(async () => {
         if (disposed || !canWriteNow()) return
         if (rt.deletingBots?.has(entry.id) || rt.restoringBots?.has(entry.id) || rt.purgingBots?.has(entry.id)) return
         if (!isDeletedOnlyArchive(entry.id, targetArchive)) return
@@ -608,7 +610,7 @@ export function install(rt) {
       if (candidates.length === 0) continue
       const newestArchive = candidates[candidates.length - 1]
       const dir = dirOf(ownScope(botId))
-      await queued(async () => {
+      await run(async () => {
         if (disposed || !canWriteNow()) return
         if (rt.deletingBots?.has(botId) || rt.restoringBots?.has(botId) || rt.purgingBots?.has(botId)) return
         const lease = captureWriteLease('memory/reconcile-live-archive')
@@ -677,7 +679,10 @@ export function install(rt) {
     ctx.effect(() => {
       startupRecycleSweep = rt.load().then(async () => {
         if (recycleStopped) return
-        await reconcileDeletedBotArchives()
+        await queued(async () => {
+          if (recycleStopped) return
+          await reconcileDeletedBotArchives(undefined, { serialize: false })
+        })
         if (recycleStopped) return
         await sweepRecycleBin()
       }).catch(error => safeWarn('ds-bot: recycle bin startup cleanup failed: %s', error?.message ?? error))
@@ -2012,13 +2017,20 @@ export function install(rt) {
   ctx.effect(() => {
     startupRecovery = rt.load().then(async () => {
       if (snapshotPruneStopped) return
-      await reconcileDeletedBotArchives((dir) => {
-        mainCache.delete(dir)
-        recallCache.delete(dir)
-        tailsRead.delete(join(dir, 'journal.jsonl'))
+      // Run startup archive reconciliation and WAL replay atomically in a single
+      // queued() job registered immediately when rt.load() resolves, so orphaned
+      // archives are reconciled before WAL replay AND post-load writes/snapshots
+      // cannot jump ahead of startup recovery in the memory write queue.
+      await queued(async () => {
+        if (snapshotPruneStopped) return
+        await reconcileDeletedBotArchives((dir) => {
+          mainCache.delete(dir)
+          recallCache.delete(dir)
+          tailsRead.delete(join(dir, 'journal.jsonl'))
+        }, { serialize: false })
+        if (snapshotPruneStopped) return
+        await recoverPending()
       })
-      if (snapshotPruneStopped) return
-      await recover()
       if (snapshotPruneStopped) return
       await pruneInBackground()
       if (snapshotPruneStopped) return
