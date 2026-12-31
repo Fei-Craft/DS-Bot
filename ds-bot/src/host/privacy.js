@@ -4052,7 +4052,7 @@ const INLINE_SHELL_CMDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'f
 const CROSS_PHASE_CMDS = new Set(['eval', 'env', 'source', '.', 'command', 'builtin', 'xargs', 'exec'])
 const INLINE_INTERPRETER_RE = /^(?:python(?:2|3(?:\.\d+)?)?|py|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell|osascript|lua)$/i
 function hasCrossPhaseToken(tokens) {
-  const ci = skipCommandWrappers(tokens), ct = ci !== -1 ? tokens[ci] : null
+  const nonRedir = tokens.filter(t => !t.redir), ci = skipCommandWrappers(nonRedir), ct = ci !== -1 ? nonRedir[ci] : null
   if (ct !== null && !ct.value.includes('=') && (ct.value.includes('\\') || ct.value.includes('$') || ct.value.includes('%'))) return true
   return tokens.some((t) => {
     if (t.singleQuotedVar) return true

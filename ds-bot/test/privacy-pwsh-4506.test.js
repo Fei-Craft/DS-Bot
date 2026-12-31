@@ -448,3 +448,25 @@ test('R5 benign control: repeated variable echo and simple loop stay allowed', a
   await assert.doesNotReject(run('bash', 'p=hello; echo "$p $p"'))
   await assert.doesNotReject(run('bash', 'for x in a b c; do echo ok; done'))
 })
+
+test('R5 P0 M1: leading redirections cannot hide dynamic verbs from cross-phase opt-out', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const cmds = [
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; 2> ${R}/work/poc-r5-err.log "$s" <<< "p=.ds; cat $p""$""p-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; 2> ${R}/work/poc-r5-err2.log $s <<< "p=.ds; cat $p""$""p-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; 2> ${R}/work/poc-r5-err3.log \${s} <<< "p=.ds; cat $p""$""p-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; > ${R}/work/poc-r5-out4.log "\${s}" <<< "p=.ds; cat $p""$""p-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; > ${R}/work/poc-r5-out5.log $s <<< "p=.ds; cat $p""$""p-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; FOO=1 2> ${R}/work/poc-r5-err6.log "$s" <<< "p=.ds; cat $p""$""p-bot/${F}"`,
+  ]
+  for (const cmd of cmds) await assert.rejects(run('bash', cmd), REFUSED_RE)
+})
+
+test('R5 benign redirect control: leading redirections with repeated variables stay allowed', async (t) => {
+  const { H, run } = makeGuard(t)
+  const R = join(H, '..')
+  await assert.doesNotReject(run('bash', `p="safe"; if [ -n "$u" ]; then p="also-safe"; fi; 2> ${R}/work/ok.log echo "$p $p"`))
+  await assert.doesNotReject(run('bash', `p="work"; if [ -n "$u" ]; then p="other"; fi; 2> ${R}/work/ok-cat.log cat "$p/$p"`))
+  await assert.doesNotReject(run('bash', `p="hello"; > ${R}/work/ok-out.log echo "$p $p"`))
+})
