@@ -277,7 +277,7 @@ const liveThroughSeqOf = (agent) => {
 const ROOM_SIGNAL_MS = 150
 // Non-revision pending items (approvals, browser holds) coalesce briefly into one `live` signal.
 const LIVE_SIGNAL_MS = 50
-const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut'])
+const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut', 'worker'])
 const POST_HEADER = /^\[Group post from [^\r\n]*\]\r?\n/
 // Distinguishes user items projected from DSH session `user/message` events from
 // user rows projected from the group ledger (`rowsOf(range)` -> `replyItem`), without
@@ -369,6 +369,7 @@ function replyItem(reply, id, extra = {}) {
     ...(reply.code ? { code: reply.code } : {}),
     ...(reply.status !== undefined ? { status: reply.status } : {}),
     ...(reply.requestId ? { requestId: reply.requestId } : {}),
+    ...(reply.workerId ? { workerId: reply.workerId } : {}),
     time, ...extra,
   }
 }
