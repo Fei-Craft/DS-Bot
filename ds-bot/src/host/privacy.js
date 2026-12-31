@@ -578,6 +578,9 @@ const NON_FILE_SHELL_COMMANDS = new Set([
   'return', 'export', 'unset', 'readonly', 'declare', 'typeset',
   'local', 'alias', 'unalias', 'kill', 'write-output', 'write-host',
 ])
+const LITERAL_BRACE_SAFE_COMMANDS = new Set([
+  'echo', 'printf', 'write-output', 'write-host',
+])
 const IMPLICIT_CWD_COMMANDS = new Set([
   'ls', 'll', 'la', 'dir', 'find', 'fd', 'fdfind', 'du', 'tree',
   'rg', 'ag', 'ack', 'get-childitem', 'gci',
@@ -4873,13 +4876,15 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     andFallback = null
   }
 
-  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false) => {
+  const pushSubCands = (rawVal, baseDir, activeVars, search = false, skipIndeterminateGlob = false, allowLiteralBrace = false) => {
     if (!rawVal || rawVal.length > 4096) return
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawVal)) return
     if (/^-[A-Za-z0-9-]+$/.test(rawVal)) return
     const meta = expandShellTokenVariantsWithMeta(rawVal, vars, baseDir, activeVars)
     for (const expanded of meta.values) {
-      const isGlob = SHELL_PATH_GLOB_RE.test(expanded) || hasShellBraceExpand(expanded)
+      const isGlob = allowLiteralBrace
+        ? (SHELL_PATH_GLOB_RE.test(expanded) || hasShellBraceExpand(expanded))
+        : SHELL_GLOB_RE.test(expanded)
       addCandidate(expanded, baseDir, isGlob, false, search)
       if (search && !skipIndeterminateGlob && /^~[A-Za-z_][A-Za-z0-9_.-]*$/.test(expanded)) {
         addCandidate('/**', baseDir, true, false, true)
@@ -5064,6 +5069,12 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       }
     }
 
+    const allowLiteralBrace = depth === 0 && initialPrevBases === undefined
+      && events.length === 1 && !inPipeline
+      && cmdIdx === 0 && tokens.length === rawTokens.length
+      && LITERAL_BRACE_SAFE_COMMANDS.has(tokens[0].value.toLowerCase())
+      && !tokens.some(t => t.redir)
+
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (cdInfo !== null && !tok.redir) continue
@@ -5092,7 +5103,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         pieces.push(inlinePath)
       }
       for (const baseDir of bases) {
-        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob)
+        for (const piece of pieces) pushSubCands(piece, baseDir, cmdVars, isRecursiveTarget, skipIndeterminateGlob, allowLiteralBrace)
       }
     }
     if (!openedAndChainCd && nextSep !== '&&') {

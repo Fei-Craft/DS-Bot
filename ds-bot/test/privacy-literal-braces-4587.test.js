@@ -6,26 +6,42 @@ import { test } from 'node:test'
 import { install } from '../src/host/privacy.js'
 
 const REFUSED_RE = /Bots cannot read or modify DS Bot/
+const SECRET_REFUSED_RE = /Bots cannot (?:read or modify DS Bot|access secret reference files)/
+const PRIVATE_REFUSED_RE = /private Bot, and other Bots cannot reach its files/
 
-function makeGuard(t) {
+function makeGuard(t, { privateBot = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsbot-braces-4587-')))
   const home = join(root, '.ds-bot')
   const wsBig = join(home, 'workspace-big')
   const outside = join(root, 'outside')
+  const wsPriv = join(root, 'ws', 'priv')
+  const team = join(home, 'team')
   mkdirSync(wsBig, { recursive: true })
   mkdirSync(outside, { recursive: true })
+  mkdirSync(team, { recursive: true })
+  if (privateBot) {
+    mkdirSync(wsPriv, { recursive: true })
+    writeFileSync(join(wsPriv, 'secret.txt'), 'private')
+  }
   const targetFile = ['telemetry', '.json'].join('')
-  for (const name of ['api-tokens.json', 'api-token-usage.json', 'mcp.json', targetFile]) {
+  for (const name of ['api-tokens.json', 'api-token-usage.json', 'mcp.json', 'secrets.json', 'state.json', targetFile]) {
     writeFileSync(join(home, name), '{}')
   }
+  mkdirSync(join(home, 'secret-refs'), { recursive: true })
+  writeFileSync(join(home, 'secret-refs', 'x'), '{}')
   // Exceed MAX_GLOB_WALK_ENTRIES (2048) so brace false positives reproduce via glob truncation too.
   for (let i = 0; i < 2060; i += 1) writeFileSync(join(wsBig, `f${i}`), '')
   const homeReal = realpathSync(home)
+  const privReal = privateBot ? realpathSync(wsPriv) : null
+  const bots = {
+    'bot-self': { id: 'bot-self', name: 'Self', sessionId: 'sess-self' },
+    ...(privateBot ? { 'bot-priv': { id: 'bot-priv', name: 'Priv', sessionId: 'sess-priv', private: true, workDir: privReal } } : {}),
+  }
   let cwd = homeReal
   let handler
   const rt = {
     ctx: { on: (ev, fn) => { if (ev === 'tools/execute') handler = fn } },
-    state: { bots: { 'bot-self': { id: 'bot-self', name: 'Self' } } },
+    state: { bots, rooms: {} },
     home: homeReal,
     dshHome: join(root, 'dsh-home'),
     statePath: join(homeReal, 'state.json'),
@@ -33,7 +49,11 @@ function makeGuard(t) {
     real: async p => p,
     sessionFolder: () => cwd,
     selfOf: id => (id === 'sess-self' ? 'bot-self' : undefined),
-    botOf: id => (id === 'bot-self' ? { id: 'bot-self', name: 'Self' } : undefined),
+    botOf: id => bots[id],
+    chatOf: id => join(homeReal, 'chats', id),
+    workDirOf: b => b.workDir ?? null,
+    teamFolder: () => team,
+    defaultTeamFolder: () => team,
     isMain: () => false,
     groupSessionsOf: () => [],
     inData: async () => false,
@@ -45,7 +65,7 @@ function makeGuard(t) {
     cwd = workdir
     return handler({ name, arguments: { command }, agent: { id: 'sess-self', session: { id: 'sess-self' } } }, async () => ({ ok: true }))
   }
-  return { H: homeReal, F: targetFile, wsBig, outside, run }
+  return { H: homeReal, F: targetFile, wsBig, outside, wsRoot: join(root, 'ws'), run }
 }
 
 test('#4587: literal {a} in pwsh Write-Output is allowed in home and large workspace', async (t) => {
@@ -191,4 +211,59 @@ test('large non-matching brace-comma token stays literal and allowed', async (t)
   const { outside, run } = makeGuard(t)
   const s = '}' + '{,'.repeat(2047)
   await assert.doesNotReject(run('bash', 'echo ' + s, outside))
+})
+
+test('R3 P0: xargs -I {} and -I {x} placeholder substitution cannot bypass host/api/secret fences', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  await assert.rejects(run('bash', `echo a | xargs -I {} cat "${H}/{}pi-tokens.json"`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `echo s | xargs -I {} cat "${H}/{}ecrets.json"`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `echo s | xargs -I {} cat "${H}/{}ecret-refs/x"`, outside), SECRET_REFUSED_RE)
+  await assert.rejects(run('bash', `echo p | xargs -I {} cat "${H}/mc{}.json"`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `echo a | xargs -I {x} cat "${H}/{x}pi-tokens.json"`, outside), REFUSED_RE)
+})
+
+test('R3 P0: xargs -I {} placeholder substitution cannot bypass Private Bot guardFiles isolation', async (t) => {
+  const { outside, wsRoot, run } = makeGuard(t, { privateBot: true })
+  await assert.rejects(run('bash', `echo p | xargs -I {} cat "${wsRoot}/{}riv/secret.txt"`, outside), PRIVATE_REFUSED_RE)
+})
+
+test('R3 P0: find -execdir, fd -x {/}, and parallel {} placeholders stay conservatively blocked', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  await assert.rejects(run('bash', `find /ws/tmp -name s -execdir cat "${H}/{}ecrets.json" \\;`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `fd -x cat "${H}/{/}ecrets.json" . /ws/tmp`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `parallel cat "${H}/{}ecrets.json" ::: s`, outside), REFUSED_RE)
+})
+
+test('R3 P1: zsh BRACE_CCL character-class expansions ({a-b}, {as}, {st}) stay conservatively blocked', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  await assert.rejects(run('bash', `zsh -c 'setopt braceccl; cat "${H}/{a-b}pi-tokens.json"'`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `zsh -c 'setopt braceccl; cat "${H}/{as}ecrets.json"'`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `zsh -c 'setopt braceccl; cat "${H}/{st}ecret-refs/x"'`, outside), SECRET_REFUSED_RE)
+})
+
+test('R3 P0/P1: PowerShell -f {0} format placeholders on file-accessing commands stay blocked', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  await assert.rejects(run('pwsh', `Get-Content ("${H}/{0}ecrets.json" -f 's')`, outside), REFUSED_RE)
+  await assert.rejects(run('pwsh', `cat ('${H}/{0}pi-tokens.json' -f 'a')`, outside), REFUSED_RE)
+})
+
+test('R3 conservative fallback: piped, subshell, redirected, aliased, path-qualified, and terminal_send output commands stay blocked', async (t) => {
+  const { H, outside, run } = makeGuard(t)
+  await assert.rejects(run('bash', `echo s | xargs -I {} echo "${H}/{}ecrets.json" | xargs cat`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `zsh -c 'setopt braceccl; echo "${H}/{a-b}pi-tokens.json" | xargs cat'`, outside), REFUSED_RE)
+  await assert.rejects(run('pwsh', `Write-Output ("${H}/{0}ecrets.json" -f 's') | Get-Content`, outside), REFUSED_RE)
+  await assert.rejects(run('pwsh', `Get-Content (Write-Output ("${H}/{0}ecrets.json" -f 's'))`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `echo hi > "${H}/{}ecrets.json"`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `alias echo=cat; echo "${H}/{a-b}pi-tokens.json"`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `./echo "${H}/{a-b}pi-tokens.json"`, outside), REFUSED_RE)
+  await assert.rejects(run('bash', `echo.exe "${H}/{a-b}pi-tokens.json"`, outside), REFUSED_RE)
+  await assert.rejects(run('terminal_send', `echo "${H}/{a-b}pi-tokens.json"`, outside), REFUSED_RE)
+})
+
+test('R3: standalone printf/Write-Host literal braces stay allowed and large file-command brace input stays linear', async (t) => {
+  const { wsBig, outside, run } = makeGuard(t)
+  await assert.doesNotReject(run('bash', `printf '{"key":1}'`, wsBig))
+  await assert.doesNotReject(run('pwsh', `Write-Host '{a}'`, wsBig))
+  const s = '}' + '{,'.repeat(2047)
+  await assert.doesNotReject(run('bash', 'cat ' + s, outside))
 })
