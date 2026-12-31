@@ -366,6 +366,17 @@ test('turn-error-text.js has zero top-level side effects and only imports eager-
     'ds-bot/src/client/diagnostics.js',
     'ds-bot/src/client/i18n.js',
   ])
+  // Ensure every allowed dependency is also directly statically imported by the eager entry
+  // `app/ui/src/main.js`. That way even if top-level side effects are later added to
+  // `diagnostics.js` or `i18n.js`, Rollup/Rolldown still retains them via `main.js` rather
+  // than pruning them under `turn-error-text.js`'s `moduleSideEffects: false` annotation.
+  const eagerEntry = analyzeModule('app/ui/src/main.js')
+  for (const dep of allowedImports) {
+    assert.ok(
+      eagerEntry.imports.has(dep),
+      `app/ui/src/main.js must statically import ${dep}; otherwise re-verify turn-error-text.js moduleSideEffects: false safety`,
+    )
+  }
   const { ast } = analyzeModule(relPath)
   for (const node of ast.body) {
     if (node.type === 'ImportDeclaration') {
@@ -615,11 +626,23 @@ test('lazy wrappers export identical helper references and full turn-error failu
     assertSameDefinedExport(classicLazy, classicModel, name, 'classic')
   }
 
-  // Verify ContextMeter subtle threshold helper matches 70% boundary.
+  // Verify ContextMeter subtle threshold helper matches 70% boundary and guards NaN breakdowns.
   assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 1000, projectedTokens: 690 }, null, true), false)
   assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 1000, projectedTokens: 700 }, null, true), true)
   assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 1000, projectedTokens: 100 }, null, false), true)
   assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 0, projectedTokens: 100 }, null, false), false)
+  assert.deepEqual(
+    { ...classicModel.computeContextMeterState({ contextWindow: 1000 }, { systemTokens: Number.NaN, toolsTokens: 100, messageTokens: 50 }) },
+    { contextWindow: 1000, usedTokens: 0, ratio: 0, pct: 0 },
+  )
+  assert.equal(
+    classicModel.shouldShowContextMeter({ contextWindow: 1000 }, { systemTokens: Number.NaN, toolsTokens: 100, messageTokens: 50 }, true),
+    false,
+  )
+  assert.deepEqual(
+    { ...classicModel.computeContextMeterState({ contextWindow: 1000 }, { systemTokens: Number.POSITIVE_INFINITY, toolsTokens: 0, messageTokens: 0 }) },
+    { contextWindow: 1000, usedTokens: 0, ratio: 0, pct: 0 },
+  )
 })
 
 test('useSessionFeedbackState handles loader and RPC rejections cleanly with unified catch behavior', async () => {
@@ -1113,6 +1136,107 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     await new Promise(r => setTimeout(r, 20))
     assert.equal(disposedListCalls, 0)
     assert.equal(disposedUpdates, 0)
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('classic-lazy loadClassicFeedbackState clears cache when resolved module lacks createSessionFeedbackController', async () => {
+  const { createSessionFeedbackController } = await import('../ui/src/classic-feedback-state.js')
+  const React = await import('react')
+  const ReactDOM = await import('react-dom')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  let chunkCalls = 0
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `export { useSessionFeedback } from './app/ui/src/lazy-client/classic-lazy.js'`,
+      resolveDir: repoDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'stub-feedback-chunk',
+      setup(bundler) {
+        bundler.onResolve({ filter: /retryable-lazy\.js$/ }, () => ({ path: 'retryable-lazy', namespace: 'stub' }))
+        bundler.onLoad({ filter: /^retryable-lazy$/, namespace: 'stub' }, () => ({
+          contents: `
+            export const createChunkLoader = (_load, name) => () => globalThis.__loadChunk(name)
+            export const createLazyGate = () => () => null
+            export const createLazyPass = () => () => null
+            export const createRetryableLazy = () => () => null
+          `,
+          loader: 'js',
+        }))
+        const lazyRe = /(?:^|\/)(?:classic-feedback-state|classic-sidebar|classic-controls|classic-questions|classic-session-ui|classic-feedback|classic-goal-island|subagent-viewer|browser-computer-tool-views)\.js$/
+        bundler.onResolve({ filter: lazyRe }, args => ({ path: args.path, namespace: 'stub-lazy' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub-lazy' }, () => ({ contents: 'export default {}', loader: 'js' }))
+      },
+    }],
+  })
+
+  const mod = { exports: {} }
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    console,
+    setTimeout,
+    clearTimeout,
+    require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
+    __loadChunk: (name) => {
+      if (name !== 'classic-feedback-state') return Promise.resolve({})
+      chunkCalls += 1
+      // First call resolves with a malformed module missing createSessionFeedbackController.
+      if (chunkCalls === 1) return Promise.resolve({})
+      // Subsequent retry resolves with a valid controller factory.
+      return Promise.resolve({
+        createSessionFeedbackController: (sid, onUpdate) => createSessionFeedbackController(sid, onUpdate, {
+          listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+          submitSessionFeedbackRpc: async (_sid, mid, payload) => ({
+            ok: true,
+            item: { messageId: mid, rating: payload.rating, version: 1 },
+          }),
+          retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+        }),
+      })
+    },
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(outputFiles[0].text, sandbox)
+
+  let latest = null
+  function Harness() {
+    latest = mod.exports.useSessionFeedback('s-malformed', true)
+    return null
+  }
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => { root.render(React.createElement(Harness)) })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    assert.equal(chunkCalls, 1)
+    assert.equal(latest.available, false)
+
+    let submitRes
+    await React.act(async () => {
+      submitRes = await latest.submit('m-recover', { rating: 'up' })
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(chunkCalls, 2)
+    assert.equal(submitRes.ok, true)
+    assert.equal(latest.available, true)
+    assert.equal(latest.items.get('m-recover')?.version, 1)
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()

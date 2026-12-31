@@ -20,8 +20,7 @@ export function resolveSubagentCatalog(log) {
     const childSessionId = nonEmptyStr(raw.id, raw.childId, raw.childSessionId, raw.sessionId)
     if (!childSessionId) return
     const prev = byId.get(childSessionId) ?? {}
-    const createdAt = fin(raw.createdAt) ? raw.createdAt
-      : (fin(raw.childCreatedAt) ? raw.childCreatedAt : prev.createdAt)
+    const createdAt = [raw.createdAt, raw.childCreatedAt].find(fin) ?? prev.createdAt
     byId.set(childSessionId, {
       childSessionId,
       name: nonEmptyStr(raw.name, prev.name),
@@ -31,7 +30,7 @@ export function resolveSubagentCatalog(log) {
     })
   }
   const proj = log?.projections?.values?.subagentCatalog
-  if (proj && typeof proj === 'object') (Array.isArray(proj) ? proj : Object.values(proj)).forEach(add)
+  if (proj && typeof proj === 'object') Object.values(proj).forEach(add)
   for (const event of Array.isArray(log?.events) ? log.events : []) {
     if (event?.type === 'subagent/catalog') add(event.data)
   }
@@ -45,11 +44,8 @@ export function resolveSubagentCatalog(log) {
 export function computeContextMeterState(pressure, breakdown) {
   const contextWindow = fin(pressure?.contextWindow) && pressure.contextWindow > 0 ? pressure.contextWindow : 0
   if (!contextWindow) return null
-  const usedTokens = fin(pressure?.projectedTokens)
-    ? pressure.projectedTokens
-    : (fin(pressure?.pressureTokens)
-      ? pressure.pressureTokens
-      : Math.max(0, (breakdown?.systemTokens ?? 0) + (breakdown?.toolsTokens ?? 0) + (breakdown?.messageTokens ?? 0)))
+  const sum = (breakdown?.systemTokens ?? 0) + (breakdown?.toolsTokens ?? 0) + (breakdown?.messageTokens ?? 0)
+  const usedTokens = [pressure?.projectedTokens, pressure?.pressureTokens].find(fin) ?? (fin(sum) && sum > 0 ? sum : 0)
   const ratio = Math.max(0, Math.min(1, usedTokens / contextWindow))
   return { contextWindow, usedTokens, ratio, pct: Math.min(100, Math.round(ratio * 100)) }
 }
@@ -60,7 +56,7 @@ export function computeContextMeterState(pressure, breakdown) {
  */
 export function shouldShowContextMeter(pressure, breakdown, subtle = false) {
   const state = computeContextMeterState(pressure, breakdown)
-  return Boolean(state && (!subtle || state.pct >= CONTEXT_METER_SUBTLE_MIN_PCT))
+  return !!(state && (!subtle || state.pct >= CONTEXT_METER_SUBTLE_MIN_PCT))
 }
 
 export function useClassicTab() {

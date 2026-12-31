@@ -15,6 +15,10 @@ const loadClassicFeedbackStateChunk = createChunkLoader(
 let feedbackStateMod = null
 const loadClassicFeedbackState = () => (feedbackStateMod ??= loadClassicFeedbackStateChunk(0)
   .catch(() => loadClassicFeedbackStateChunk(1))
+  .then((mod) => {
+    if (typeof mod?.createSessionFeedbackController === 'function') return mod
+    throw new Error()
+  })
   .catch((err) => { feedbackStateMod = null; throw err }))
 
 export function useSessionFeedback(sessionId, enabled) {
@@ -67,14 +71,14 @@ export const ContextMeter = createLazyWhen(loadClassicControls, 'ContextMeter', 
 export const ComputerToolView = createLazyPass(loadComputerToolView, 'ComputerToolView')
 export const ClassicGoalIslandPod = createLazyWhen(loadClassicGoalIsland, 'ClassicGoalIslandPod', props => props?.goal && props.goal.phase !== 'complete')
 export const ClassicFeedbackActions = createLazyWhen(loadClassicFeedback, 'ClassicFeedbackActions', props => props?.messageId && !props.readOnly)
-export const ClassicFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicFeedbackDialog', props => Boolean(props?.draft))
-export const ClassicSessionFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicSessionFeedbackDialog', props => Boolean(props?.open))
+export const ClassicFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicFeedbackDialog', props => !!props?.draft)
+export const ClassicSessionFeedbackDialog = createLazyGate(loadClassicFeedback, 'ClassicSessionFeedbackDialog', props => !!props?.open)
 const createQuestionTail = (name, probe) => createLazyWhen(loadClassicQuestions, name, ({ ctx }) => ctx.use.userQuestions(list => probe(list, ctx.sessionId)))
 export const ClassicPlanReviewTail = createQuestionTail('ClassicPlanReviewTail', probeClassicPlan)
 export const ClassicQuestionTail = createQuestionTail('ClassicQuestionTail', probeClassicQuestion)
 
 export const ClassicSessionBar = createLazyPass(loadClassicSessionUi, 'ClassicSessionBar')
-export const ClassicPromptTrace = createLazyGate(loadClassicSessionUi, 'ClassicPromptTrace', props => Boolean(props?.active))
+export const ClassicPromptTrace = createLazyGate(loadClassicSessionUi, 'ClassicPromptTrace', props => !!props?.active)
 export const ClassicStatsFooter = createLazyPass(loadClassicSessionUi, 'ClassicStatsFooter')
 export const SubagentLineageBar = createLazyWhen(loadSubagentViewer, 'SubagentLineageBar', props => Array.isArray(props?.stack) && props.stack.length > 0)
 export const SubagentReadOnlyBar = createLazyPass(loadSubagentViewer, 'SubagentReadOnlyBar')
