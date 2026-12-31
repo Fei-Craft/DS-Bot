@@ -4,7 +4,7 @@ import { presentedFileTarget } from '../../../ds-bot/src/client/file-target.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { fileChunks } from '../../../ds-bot/src/shared/file-chunks.js'
-import { buildImageUrl, imageSizeCache, isInlineImageUrl, previewImageCache, reservedImageStyle } from './image-cache.js'
+import { buildImageUrl, imageSizeCache, isInlineImageUrl, previewImageCache, reservedImageStyle, sentPreviews } from './image-cache.js'
 import { ImageContextMenu, ImageLightbox, defaultImageFilename } from './image-lightbox.js'
 
 const IMAGE_TYPE = /^image\/(png|jpeg|gif|webp)$/
@@ -14,7 +14,7 @@ const IMG_RETRY_DELAYS = [400, 1200, 3000]
 const nextKeyedUrl = (key, url) => (prev) => (prev.key === key && prev.url === url ? prev : { key, url })
 const nextKeyedUrlGen = (key, url, gen = null) => (prev) => (prev.key === key && prev.url === url && prev.gen === gen ? prev : { key, url, gen })
 
-export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment, loadImage }) {
+export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment, loadImage, sentKey = null }) {
   const name = attachment?.name || t('Image')
   const direct = attachment?.previewUrl ?? null
   const attachmentId = attachment?.attachmentId
@@ -31,14 +31,20 @@ export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment,
   const [decodedSrc, setDecodedSrc] = useState(null)
   const imgRef = useRef(null)
   const loaded = loadedState.key === cacheKey ? loadedState.url : cached
-  const src = direct ? (directFailed ? null : direct) : loaded
+  const held = direct || !sentKey ? undefined : sentPreviews.get(sentKey)
+  const src = direct ? (directFailed ? null : direct) : (loaded ?? held?.url ?? null)
   const dimKey = direct ? null : cacheKey
+  const noteSize = (img) => {
+    if (dimKey) imageSizeCache.set(dimKey, img?.naturalWidth, img?.naturalHeight)
+    else if (sentKey) sentPreviews.set(sentKey, { url: direct, width: img?.naturalWidth, height: img?.naturalHeight })
+    if (loaded) sentPreviews.delete(sentKey)
+    setDecodedSrc(src)
+  }
   useEffect(() => {
     const img = imgRef.current
     if (!src || !img) return
     if (img.complete && img.naturalWidth > 0) {
-      if (dimKey) imageSizeCache.set(dimKey, img.naturalWidth, img.naturalHeight)
-      setDecodedSrc(src)
+      noteSize(img)
     }
   }, [src, dimKey])
 
@@ -83,6 +89,7 @@ export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment,
       alive = false
       clearTimeout(timer)
       setRelease(() => {})
+      sentPreviews.delete(sentKey)
       setLoadedState(nextKeyedUrl(cacheKey, null))
       setPendingLoad(false)
       setZoomed(false)
@@ -109,6 +116,7 @@ export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment,
           retryCountRef.current = n + 1
           timer = setTimeout(() => { if (alive) tryLoad(true) }, IMG_RETRY_DELAYS[n])
         } else {
+          sentPreviews.delete(sentKey)
           setPendingLoad(false)
         }
       })
@@ -145,7 +153,7 @@ export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment,
     ? () => loadImage(sessionId, attachmentId, { parent, mode, ancestors, preview: false })
     : undefined
   const downloadName = defaultImageFilename(src, name, attachment?.name)
-  const savedDims = dimKey ? imageSizeCache.peek(dimKey) : null
+  const savedDims = dimKey ? imageSizeCache.peek(dimKey) ?? (held?.width > 0 ? held : null) : null
   const imgStyle = reservedImageStyle(savedDims, '220px', '240px')
   const imgPending = !savedDims && decodedSrc !== src
   return h(Fragment, null,
@@ -169,11 +177,15 @@ export function UserImageThumb({ sessionId, parent, mode, ancestors, attachment,
       height: savedDims?.height,
       style: imgStyle,
       onLoad: (event) => {
-        if (dimKey) imageSizeCache.set(dimKey, event?.currentTarget?.naturalWidth, event?.currentTarget?.naturalHeight)
-        setDecodedSrc(src)
+        noteSize(event?.currentTarget)
       },
       onError: () => {
-        if (direct) { setDirectFailed(true); return }
+        if (direct || src === held?.url) {
+          sentPreviews.delete(sentKey)
+          if (direct) setDirectFailed(true)
+          else setCycle(c => c + 1)
+          return
+        }
         const cur = previewImageCache.peek(cacheKey)
         if (effectReleaseRef.current.url === src) {
           effectReleaseRef.current.release()

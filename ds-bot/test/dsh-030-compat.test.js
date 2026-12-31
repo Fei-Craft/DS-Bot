@@ -21,7 +21,7 @@ import { isOverloadFailure, normalizeFailureCode } from '../src/host/overload.js
 import { isCorruptSessionError } from '../src/host/session-log-repair.js'
 import { install as installResume } from '../src/host/resume.js'
 import { geminiLevelsOf } from '../src/host/provider-schema.js'
-import { DEFAULT_PROGRAM_TOOLS, isProgramTool } from '../src/host/code-mode/sdk-gen.js'
+import { isProgramTool } from '../src/host/code-mode/sdk-gen.js'
 import { preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave } from '../src/client/speech.js'
 import { DSH_CONVERSATION_CSS, DSH_RETURN_CSS, DSH_SHELL_CSS } from '../src/client/styles-dsh.js'
 import { createSessionStatusSource } from '../src/client/host-service.js'
@@ -679,13 +679,11 @@ test('models.js and usage.js prefer DSH 0.3.0 sessionProjections.getProjectionsF
 })
 
 test('code-mode includes DSH 0.3.0 document_* tools alongside 0.2.2 office_* tools', () => {
-  assert.equal(DEFAULT_PROGRAM_TOOLS.has('document_render'), true)
-  assert.equal(DEFAULT_PROGRAM_TOOLS.has('document_convert'), true)
-  assert.equal(DEFAULT_PROGRAM_TOOLS.has('document_recalculate'), true)
-  assert.equal(DEFAULT_PROGRAM_TOOLS.has('office_render'), true)
-  assert.equal(isProgramTool('document_convert', 'script'), true)
-  assert.equal(isProgramTool('document_recalculate', 'script'), true)
-  assert.equal(isProgramTool('document_custom', 'script'), true)
+  assert.equal(isProgramTool('document_render'), true)
+  assert.equal(isProgramTool('document_convert'), true)
+  assert.equal(isProgramTool('document_recalculate'), true)
+  assert.equal(isProgramTool('office_render'), true)
+  assert.equal(isProgramTool('document_custom'), true)
 })
 
 // --- 5. Pass-2 Deep Pitfalls (Office single-skill, CUA held-inputs/HarnessError/Windows,

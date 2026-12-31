@@ -10,10 +10,23 @@ export const ECHO_MIN_BYTES = 1024
 export const MAX_OUTPUT_ITEMS = 1024
 export const MAX_OUTPUT_BYTES = 5 * 1024 * 1024
 export const MAX_SESSION_LOG_BYTES = 64 * 1024 * 1024
+export const MAX_LOG_SEGMENT_BYTES = 80
+const HASHED_SEGMENT_PREFIX_CHARS = 32
 
-function sanitizeSegment(value, fallback = 'default') {
-  const clean = String(value ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
-  return /^\.*$/.test(clean) ? fallback : clean
+// Keep path segments within POSIX NAME_MAX (255 bytes) with headroom for ".log"
+// and Windows MAX_PATH, hashing the raw value whenever it exceeds the byte bound
+// or contains non-ASCII characters so distinct long or non-ASCII IDs never collide
+// after character sanitization.
+export function sanitizeLogSegment(value, fallback = 'default') {
+  const raw = String(value ?? '')
+  const clean = raw.replace(/[^a-zA-Z0-9._-]/g, '_')
+  if (/^\.*$/.test(clean)) return fallback
+  if (Buffer.byteLength(raw, 'utf8') === raw.length && clean.length <= MAX_LOG_SEGMENT_BYTES) {
+    return clean
+  }
+  const prefix = clean.slice(0, HASHED_SEGMENT_PREFIX_CHARS).replace(/^\.+/, '')
+  const digest = sha1Hex(raw)
+  return prefix ? `${prefix}-${digest}` : `${fallback}-${digest}`
 }
 
 function sha1Hex(text) {
@@ -139,8 +152,8 @@ export class ScriptOutputLedger {
     this.storedImages = new Map()
     this.maxSessionLogBytes = Math.max(0, Math.floor(maxSessionLogBytes))
 
-    const safeSession = sanitizeSegment(sessionId, 'session')
-    const safeCall = sanitizeSegment(callId, 'call')
+    const safeSession = sanitizeLogSegment(sessionId, 'session')
+    const safeCall = sanitizeLogSegment(callId, 'call')
     this.sessionLogDir = logDir ? join(logDir, safeSession) : null
     this.logPath = this.sessionLogDir ? join(this.sessionLogDir, `${safeCall}.log`) : null
     this.hasLog = false
