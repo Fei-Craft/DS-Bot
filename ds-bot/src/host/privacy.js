@@ -1316,7 +1316,59 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
     }
     return braceCloseMap.get(openIdx) ?? -1
   }
+  let bindLeft = null
+  if (allowBind) {
+    bindLeft = new Map()
+    const bump = (k) => { if (k !== null) bindLeft.set(k, (bindLeft.get(k) ?? 0) + 1) }
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i]
+      if (ch === '$') {
+        if (text[i + 1] === '{') {
+          const closeIdx = findMatchingCloseBrace(i + 1)
+          if (closeIdx !== -1) {
+            const inner = text.slice(i + 2, closeIdx)
+            if (expandBracedShellParam(inner, vars, pwd, localVars, depth) !== undefined) {
+              bump(/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner) ? `sh:${inner}` : null)
+              i = closeIdx
+            }
+          }
+          continue
+        }
+        PS_ENV_VAR_STICKY_RE.lastIndex = i + 1
+        const psVar = PS_ENV_VAR_STICKY_RE.exec(text)
+        if (psVar !== null) {
+          const end = i + 1 + psVar[0].length
+          if (resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: true }) !== undefined) bump(`psenv:${psVar[1]}`)
+          i = end - 1
+          continue
+        }
+        BARE_VAR_STICKY_RE.lastIndex = i + 1
+        const bareVar = BARE_VAR_STICKY_RE.exec(text)
+        if (bareVar !== null) {
+          const end = i + 1 + bareVar[0].length
+          if (resolveShellVarValues(bareVar[0], vars, pwd, localVars) !== undefined) bump(`sh:${bareVar[0]}`)
+          i = end - 1
+          continue
+        }
+      } else if (ch === '%') {
+        WIN_VAR_STICKY_RE.lastIndex = i
+        const winVar = WIN_VAR_STICKY_RE.exec(text)
+        if (winVar !== null) {
+          const end = i + winVar[0].length
+          if (resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true }) !== undefined) bump(`win:${winVar[1]}`)
+          i = end - 1
+        }
+      }
+    }
+  }
   const appendChoices = (choices, spanEnd, varKey = null) => {
+    let bindLive = false
+    if (varKey !== null && bindLeft !== null) {
+      const left = (bindLeft.get(varKey) ?? 1) - 1
+      if (left > 0) bindLeft.set(varKey, left)
+      else bindLeft.delete(varKey)
+      bindLive = left > 0
+    }
     if (states.length === 1 && choices.length === 1 && (varKey === null || !states[0].bound?.has(varKey))) {
       if (states[0].text.length + choices[0].length > maxOutputLen) {
         indeterminate = true
@@ -1338,9 +1390,13 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         }
         const combined = state.text + piece
         let nextBound = state.bound
-        if (allowBind && varKey !== null && bound === undefined) {
+        if (allowBind && varKey !== null && bindLive && bound === undefined) {
           nextBound = new Map(nextBound ?? undefined)
           nextBound.set(varKey, piece)
+        } else if (varKey !== null && !bindLive && nextBound !== null && nextBound.has(varKey)) {
+          nextBound = new Map(nextBound)
+          nextBound.delete(varKey)
+          if (nextBound.size === 0) nextBound = null
         }
         const dedupeKey = nextBound ? JSON.stringify([combined, ...[...nextBound.entries()].sort((x, y) => x[0] < y[0] ? -1 : 1)]) : combined
         if (seenNext.has(dedupeKey)) continue
@@ -3997,7 +4053,14 @@ const CROSS_PHASE_CMDS = new Set(['eval', 'env', 'source', '.', 'command', 'buil
 const INLINE_INTERPRETER_RE = /^(?:python(?:2|3(?:\.\d+)?)?|py|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell|osascript|lua)$/i
 function hasCrossPhaseToken(tokens) {
   const ci = skipCommandWrappers(tokens), ct = ci !== -1 ? tokens[ci] : null
-  return (ct !== null && !ct.quoted && !ct.value.includes('=') && (ct.value.includes('$') || ct.value.includes('%'))) || tokens.some(t => !t.redir && (t.singleQuotedVar || INLINE_SHELL_CMDS.has(normalizeCommandName(t.value)) || CROSS_PHASE_CMDS.has(normalizeCommandName(t.value)) || INLINE_INTERPRETER_RE.test(normalizeCommandName(t.value))))
+  if (ct !== null && !ct.value.includes('=') && (ct.value.includes('\\') || ct.value.includes('$') || ct.value.includes('%'))) return true
+  return tokens.some((t) => {
+    if (t.singleQuotedVar) return true
+    if (t.redir) return false
+    const name = normalizeCommandName(t.value)
+    const bare = t.value.includes('\\') ? normalizeCommandName(t.value.replaceAll('\\', '')) : name
+    return INLINE_SHELL_CMDS.has(name) || INLINE_SHELL_CMDS.has(bare) || CROSS_PHASE_CMDS.has(name) || CROSS_PHASE_CMDS.has(bare) || INLINE_INTERPRETER_RE.test(name) || INLINE_INTERPRETER_RE.test(bare)
+  })
 }
 
 function extractInlineShellScripts(tokens) {

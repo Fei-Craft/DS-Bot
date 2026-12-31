@@ -402,14 +402,49 @@ test("R4 P1: inline shell inner cd recursion keeps binding disabled after outer 
 // # R4b multi-assignment linear CPU guard
 test('R4b: assignment bindRhs opt-out flag is computed once per statement keeping O(N) CPU', async (t) => {
   const { run } = makeGuard(t)
-  const n = 24000
-  const assigns = Array.from({ length: n }, (_, i) => `v${i}=1`).join(' ')
-  const cmd = `${assigns}; echo done`
+  const cpuFor = async (count) => {
+    const assigns = Array.from({ length: count }, (_, i) => `v${i}=1`).join(' ')
+    const start = process.cpuUsage()
+    await run('bash', `${assigns}; echo done`)
+    const spent = process.cpuUsage(start)
+    return (spent.user + spent.system) / 1000
+  }
   await run('bash', 'v0=1; echo done')
-  const start = process.cpuUsage()
-  await run('bash', cmd)
-  const spent = process.cpuUsage(start)
-  const cpuMs = (spent.user + spent.system) / 1000
-  assert.ok(cpuMs < 600, 'multi-assignment bindRhs scan should stay linear: ' + cpuMs.toFixed(1) + ' CPU milliseconds for ' + n + ' assignments')
+  await cpuFor(1000) // warm up compiler like assertLinear in privacy.test.js
+  const shortCpu = await cpuFor(6000)
+  const longCpu = await cpuFor(24000)
+  assert.ok(longCpu < 5000 && (shortCpu < 20 || longCpu / shortCpu < 10), 'multi-assignment bindRhs scan should stay linear: 6000 took ' + shortCpu.toFixed(1) + ' CPU milliseconds, 24000 took ' + longCpu.toFixed(1) + ' CPU milliseconds')
   await assert.doesNotReject(run('bash', 'a=safe; echo "$a $a"'))
+})
+
+test('R5 P0: quoted dynamic verbs and backslash verbs with here-strings cannot bypass cross-phase opt-out', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = String.fromCharCode(92)
+  const cmds = [
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; "$s" <<< "p=.ds; cat $p"'$p'"-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; s${B}h <<< "p=.ds; cat $p"'$p'"-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; "$s" <<< "p=.ds; cat $p"'$p'"-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; "$s" <<< 'cat '"$p"'$p'"-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s\\h <<< "p=.ds; cat $p"'$p'"-bot/${F}"`,
+    `p="${R}/"; if [ -n "$u" ]; then p=".ds"; fi; s="sh"; "$s" <<< "cat $p"'$p'"-bot/${F}"`,
+  ]
+  for (const cmd of cmds) await assert.rejects(run('bash', cmd), REFUSED_RE)
+})
+
+test('R5 P1: single-occurrence conditional variables keep baseline text dedupe without spurious overflow blocks', async (t) => {
+  const { run } = makeGuard(t)
+  const cmds = [
+    'a=""; b=""; c=""; d=""; if [ -n "$u" ]; then a="x"; b="x"; c="x"; d="x"; fi; cat "/tmp/safe/$a$b$c$d"',
+    'a=""; b=""; c=""; d=""; e=""; f=""; if [ -n "$u" ]; then a="x"; b="x"; c="x"; d="x"; e="x"; f="x"; fi; cat "/tmp/safe/$a$b$c$d$e$f"',
+    'a=""; [ -n "$u" ] && a="x"; b=""; [ -n "$u" ] && b="x"; c=""; [ -n "$u" ] && c="x"; d=""; [ -n "$u" ] && d="x"; ls "$a$b$c$d"',
+    'a=""; b=""; c=""; d=""; e=""; if [ -n "$u" ]; then a="x"; b="x"; c="x"; d="x"; e="x"; fi; cat "$a$b$c$d$e.txt"',
+  ]
+  for (const cmd of cmds) await assert.doesNotReject(run('bash', cmd))
+})
+
+test('R5 benign control: repeated variable echo and simple loop stay allowed', async (t) => {
+  const { run } = makeGuard(t)
+  await assert.doesNotReject(run('bash', 'p=hello; echo "$p $p"'))
+  await assert.doesNotReject(run('bash', 'for x in a b c; do echo ok; done'))
 })
