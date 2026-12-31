@@ -422,8 +422,8 @@ test('the Bot status line needs the runStats action and then draws speed, cache 
     contextPressure: { pressureTokens: 41_000, contextWindow: 100_000 },
   }
   let asked
-  const syncThenable = (val) => Object.fromEntries([[['th', 'en'].join(''), ok => { ok(val) }]])
-  const actions = { runStats: (id) => { asked = id; return syncThenable(values) } }
+  // oxlint-disable-next-line unicorn/no-thenable -- intentional synchronous thenable stub for runStats
+  const actions = { runStats: (id) => { asked = id; return { then: ok => { ok(values) } } } }
   // The first render starts the read; it has nothing to draw until the read lands.
   assert.equal(RunStats({ bot, part: 'a', running: false, actions }), null)
   const node = RunStats({ bot, part: 'a', running: false, actions })

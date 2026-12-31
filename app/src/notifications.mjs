@@ -10,7 +10,6 @@ const LIVE_TTL_MS = 10 * 60_000
  * @param {{
  *   Notification: new (options: object) => { on: (event: string, run: () => void) => void, show: () => void, close?: () => void },
  *   systemPreferences?: { getNotificationSettings?: () => { authorizationStatus?: string } },
- *   platform?: string,
  *   isSupported?: () => boolean,
  *   maxLive?: number,
  *   ttlMs?: number,
