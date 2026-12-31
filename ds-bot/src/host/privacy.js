@@ -3169,18 +3169,19 @@ function parseShellFlow(text) {
   let tokenRedir = false
   let tokenQuoted = false
   let tokenUnquotedHash = false
+  let tokenSingleQuotedVar = false
   let nextRedir = false
   let quote = null
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
 
   const flushToken = () => {
     if (!hasToken) return
-    current.push({ value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
+    current.push({ value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash, singleQuotedVar: tokenSingleQuotedVar })
     buf = ''
     hasToken = false
     tokenRedir = false
     tokenQuoted = false
-    tokenUnquotedHash = false
+    tokenUnquotedHash = tokenSingleQuotedVar = false
   }
   const flushSegment = (nextSep = '') => {
     flushToken()
@@ -3195,7 +3196,7 @@ function parseShellFlow(text) {
       hasToken = true
       tokenRedir = nextRedir
       tokenQuoted = false
-      tokenUnquotedHash = false
+      tokenUnquotedHash = tokenSingleQuotedVar = false
       nextRedir = false
     }
   }
@@ -3207,6 +3208,7 @@ function parseShellFlow(text) {
         quote = null
       } else {
         startToken()
+        if (ch === '$' || ch === '%') tokenSingleQuotedVar = true
         buf += ch
       }
       continue
@@ -3991,10 +3993,11 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
 
 const INLINE_SHELL_CMDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'fish', 'pwsh', 'powershell', 'cmd'])
 const CROSS_PHASE_CMDS = new Set(['eval', 'env', 'source', '.', 'command', 'builtin', 'xargs', 'exec'])
-function hasCrossPhaseToken(tokens) {
-  return tokens.some(t => !t.redir && (INLINE_SHELL_CMDS.has(normalizeCommandName(t.value)) || CROSS_PHASE_CMDS.has(normalizeCommandName(t.value))))
-}
 const INLINE_INTERPRETER_RE = /^(?:python(?:2|3(?:\.\d+)?)?|py|node|nodejs|deno|bun|ruby|perl|php|pwsh|powershell|osascript|lua)$/i
+function hasCrossPhaseToken(tokens) {
+  const ci = skipCommandWrappers(tokens), ct = ci !== -1 ? tokens[ci] : null
+  return (ct !== null && !ct.quoted && !ct.value.includes('=') && (ct.value.includes('$') || ct.value.includes('%'))) || tokens.some(t => !t.redir && (t.singleQuotedVar || INLINE_SHELL_CMDS.has(normalizeCommandName(t.value)) || CROSS_PHASE_CMDS.has(normalizeCommandName(t.value)) || INLINE_INTERPRETER_RE.test(normalizeCommandName(t.value))))
+}
 
 function extractInlineShellScripts(tokens) {
   const cmdIdx = skipCommandWrappers(tokens)
@@ -5603,7 +5606,7 @@ export function install(rt) {
           for (let wi = 3; wi < rawTokens.length; wi += 1) {
             if (rawTokens[wi].redir) continue
             for (const baseDir of baseList) {
-              const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, activeVars, baseDir, localVars)
+              const meta = expandShellTokenVariantsWithMeta(rawTokens[wi].value, activeVars, baseDir, localVars, 0, !hasCrossPhaseToken(tokens))
               expandedWords.push(...meta.values)
               if (meta.indeterminate) expandedWords.push(SHELL_VAR_INDETERMINATE)
             }

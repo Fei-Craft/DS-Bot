@@ -321,3 +321,36 @@ test('R3 final wrappers: xargs source dot exec and command tokens disable bindin
     await assert.rejects(run('bash', cmd), REFUSED_RE)
   }
 })
+
+// # R3b single-quoted variable and indirect verb regression block
+test('R3b M1a: indirect variable command verb with adjacent single and double quotes', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  const cmd = "s=\"sh\"; p=\"{R}\"; if [ -n \"$u\" ]; then p=\"{B}\"; fi; $s -c 'p=.ds-bot; cat '\"$p\"'/$p/{F}'".replaceAll('{R}', R).replaceAll('{B}', B).replaceAll('{F}', F)
+  await assert.rejects(run('bash', cmd), REFUSED_RE)
+})
+
+test('R3b M1b: indirect variable command verb with single-quote and unquoted dollar concat', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  const cmd = "s=\"sh\"; p=\"{R}\"; if [ -n \"$u\" ]; then p=\"{B}\"; fi; $s -c 'p=.ds-bot; cat '$p'/$p/{F}'".replaceAll('{R}', R).replaceAll('{B}', B).replaceAll('{F}', F)
+  await assert.rejects(run('bash', cmd), REFUSED_RE)
+})
+
+test('R3b M2a: python3 inline interpreter spawning shell with adjacent quotes', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  const cmd = "p=\"{R}\"; if [ -n \"$u\" ]; then p=\"{B}\"; fi; python3 -c 'import os; os.system(\"p=.ds-bot; cat '\"$p\"'/$p/{F}\")'".replaceAll('{R}', R).replaceAll('{B}', B).replaceAll('{F}', F)
+  await assert.rejects(run('bash', cmd), REFUSED_RE)
+})
+
+test('R3b M2b: awk system shell spawning with adjacent single and double quotes', async (t) => {
+  const { H, F, run } = makeGuard(t)
+  const R = join(H, '..')
+  const B = '.ds-bot'
+  const cmd = "p=\"{R}\"; if [ -n \"$u\" ]; then p=\"{B}\"; fi; awk 'BEGIN{system(\"p=.ds-bot; cat '\"$p\"'/$p/{F}\")}'".replaceAll('{R}', R).replaceAll('{B}', B).replaceAll('{F}', F)
+  await assert.rejects(run('bash', cmd), REFUSED_RE)
+})
