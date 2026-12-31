@@ -2923,16 +2923,25 @@ export class QuotaProbes {
       planType: planType ?? prev?.planType ?? null,
       source: 'live',
     }
+    // Window-only updates past the credits TTL may drop expired credits only when a
+    // healthy window proves the subscription usable. Exhausted windows keep the stale
+    // credits view and make the next read re-probe instead of reviving passive cooldown.
+    let retryTtl = QUOTA_TTL_MS
     if (hasCredits) {
       good.creditsAvailable = creditsAvailable
       if (creditsAvailable) good.creditsAt = checkedAt
-    } else if (prev?.creditsAvailable === true && prev.creditsAt !== undefined && checkedAt < prev.creditsAt + QUOTA_TTL_MS) {
-      good.creditsAvailable = true
-      good.creditsAt = prev.creditsAt
+    } else if (prev?.creditsAvailable === true && prev.creditsAt !== undefined) {
+      const expired = checkedAt >= prev.creditsAt + QUOTA_TTL_MS
+      const healthy = mergedWindows.some(w => w?.disabled !== true && typeof w?.remainingFraction === 'number' && Number.isFinite(w.remainingFraction) && w.remainingFraction > 0)
+      if (!expired || !healthy) {
+        good.creditsAvailable = true
+        good.creditsAt = prev.creditsAt
+      }
+      if (expired && !healthy) retryTtl = 0
     }
     this.lastGood.set(route, good)
     this.failureStreak.delete(route)
-    return this.cacheGood(route, good, checkedAt)
+    return this.cacheGood(route, good, checkedAt, retryTtl)
   }
 
   read(route, { refresh = false, probe }) {
