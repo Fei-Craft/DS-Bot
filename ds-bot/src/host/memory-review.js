@@ -1444,6 +1444,9 @@ export function installReview(rt, memory) {
     dropReviewKeys(roomId === undefined ? [] : [`group:${roomId}`], ids)
   }
 
+  // Set inside the review-enabled block below; a no-op when review is off.
+  let requeueBotReviews = () => {}
+
   if (config.memoryReview !== false) {
     const delay = config.memoryReviewDelayMs ?? REVIEW_DELAY_MS
     const groupWaitBase = config.memoryReviewGroupWaitMs ?? Math.max(delay, 50)
@@ -1587,7 +1590,33 @@ export function installReview(rt, memory) {
       activeSessions.clear()
       turnOwners.clear()
     }, 'ds-bot: memory review')
+    // A clear that failed leaves the Bot's memory in place: resume the reviews its
+    // generation fence stopped, including task sessions the startup catch-up skips.
+    requeueBotReviews = (botId) => {
+      if (stopped || !reviewOn() || rt.readOnly() !== undefined) return
+      const bot = rt.botOf?.(botId)
+      if (bot === undefined) return
+      const sessions = new Set([
+        rt.chatOf?.(botId),
+        ...(bot.segments ?? []).map(segment => segment?.sessionId),
+        ...(bot.tasks ?? []).map(task => task?.sessionId),
+        ...(bot.tasks ?? []).flatMap(task => (task?.segments ?? []).map(segment => segment?.sessionId)),
+        ...(rt.groupSessionsOf?.(botId) ?? []),
+      ].filter(id => typeof id === 'string' && id !== ''))
+      for (const [sessionId, owner] of rt.taskOwners ?? []) {
+        if (owner?.botId === botId) sessions.add(sessionId)
+      }
+      for (const sessionId of sessions) {
+        const seen = reviewOf(sessionId)
+        if (seen === undefined) continue
+        if (seen.roomId !== undefined) {
+          if (!groupBusy(seen.roomId)) scheduleReview(seen, 0)
+        } else if (!reviewBusy(seen)) {
+          queueReview(seen)
+        }
+      }
+    }
   }
 
-  return { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview }
+  return { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview, rewakeBotReviews: requeueBotReviews }
 }

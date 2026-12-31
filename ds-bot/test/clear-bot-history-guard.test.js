@@ -509,3 +509,72 @@ test('concurrent memory archives for two Bots queue both cutoff rows when the lo
     .filter(row => row.op === 'archive')
   assert.deepEqual(landed.map(row => row.scope).sort(), ['bot:b1', 'bot:b2'])
 })
+
+test('a cutoff row already appended to the journal keeps the archive and reports not cleared', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_CUTOFF_APPENDED Prefers tea')
+  const journalPath = join(home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  // Cache the empty pending queue before blocking it.
+  assert.equal((await rt.channelCall('memory-history', { botId: 'b1' })).ok, true)
+  const pendingPath = join(home, 'memory', 'archive-rows-pending.json')
+  mkdirSync(pendingPath, { recursive: true })
+  writeFileSync(join(pendingPath, 'keep.txt'), 'blocked')
+  // The journal append succeeds, then the lease check right after it fails.
+  rt.teamWriteLease = () => 'lease-1'
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (context !== 'memory/journal' || !existsSync(journalPath)) return
+    let hasArchive = false
+    try { hasArchive = readFileSync(journalPath, 'utf8').includes('"op":"archive"') } catch {}
+    if (hasArchive) throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, false, 'the failed journal write is reported as not cleared')
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false, 'the archive is kept instead of rolling back under the journal row')
+  const archives = readdirSync(join(home, 'memory', 'archive')).filter(name => name.startsWith('b1-'))
+  assert.equal(archives.length, 1)
+  assert.equal(existsSync(join(home, 'memory', 'archive', archives[0], 'MEMORY.md')), true)
+  const rows = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(rows.filter(row => row.op === 'archive' && row.scope === 'bot:b1').length, 1)
+  assert.ok(warnings.some(line => line.includes('already in the change log')), warnings.join('\n'))
+  const history = await rt.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  assert.equal(history.value.rows.some(row => row.id === addRow.id), false)
+  const restore = await rt.channelCall('memory-restore', { botId: 'b1', id: addRow.id })
+  assert.equal(restore.ok, false)
+  assert.match(restore.error.message, /An archived memory cannot be restored from the change log\./)
+})
+
+test('a failed memory clear restores memoryClearGeneration and rewakes reviews', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_GEN_RESTORE Keep me')
+  rt.state.bots.b1.memoryClearGeneration = 4
+  const woke = []
+  const origRewake = rt.rewakeMemoryReviews
+  rt.rewakeMemoryReviews = (botId) => { woke.push(botId); return origRewake?.call(rt, botId) }
+  const origArchive = rt.archiveBotMemory
+  rt.archiveBotMemory = async () => { throw new Error('disk gone') }
+  const first = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(first.ok, true, JSON.stringify(first))
+  assert.equal(first.value.memoryCleared, false)
+  assert.equal(rt.state.bots.b1.memoryClearGeneration, 4, 'the review fence is restored when the memory stays in place')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.b1.memoryClearGeneration, 4, 'the restored fence is saved')
+  assert.deepEqual(woke, ['b1'], 'the fenced reviews are woken again')
+  delete rt.state.bots.b1.memoryClearGeneration
+  const second = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  assert.equal(second.ok, true, JSON.stringify(second))
+  assert.equal(second.value.memoryCleared, false)
+  assert.equal(rt.state.bots.b1.memoryClearGeneration, undefined, 'an absent generation is restored as absent')
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal('memoryClearGeneration' in disk.bots.b1, false)
+  rt.archiveBotMemory = origArchive
+  rt.rewakeMemoryReviews = origRewake
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1', 'MEMORY.md')), true)
+})

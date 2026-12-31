@@ -187,6 +187,65 @@ export function install(rt) {
     }
     if (pendingArchiveRows !== undefined) pendingArchiveRows = pendingArchiveRows.filter(entry => archiveRowKey(entry) !== key)
   }
+  // Whether the shared log already holds this cutoff row: journalRow can fail after
+  // appending it (fsync error or a lost lease). Returns undefined when it cannot tell.
+  const journalHasArchiveRow = async (row) => {
+    const { path } = journalFor(row.scope, row.op)
+    let info
+    try {
+      info = await stat(path)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false
+      return undefined
+    }
+    if (!info.isFile()) return false
+    try {
+      const { bytes } = await journalTailAsync(path)
+      return findJournalRowSpan(bytes, row.id) !== undefined
+    } catch {
+      return undefined
+    }
+  }
+  // Removes this row from the pending queue file on disk, so a rollback cannot leave a
+  // persisted cutoff behind. Returns true only when the file is known not to hold it.
+  const removePendingArchiveRowFromDisk = async (row) => {
+    const key = archiveRowKey(row)
+    let rows
+    try {
+      rows = await readPendingArchiveRowsFile()
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.damaged === true) return true
+      try {
+        const info = await stat(pendingArchiveRowsPath)
+        if (!info.isFile()) return true
+      } catch (statError) {
+        if (statError?.code === 'ENOENT') return true
+      }
+      return false
+    }
+    const remaining = rows.filter(entry => archiveRowKey(entry) !== key)
+    if (remaining.length === rows.length) return true
+    let temp
+    try {
+      if (remaining.length === 0) {
+        await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        await syncDir(root).catch(error => { if (error?.code !== 'ENOENT') throw error })
+      } else {
+        await mkdir(root, { recursive: true })
+        temp = join(root, `.${basename(pendingArchiveRowsPath).slice(0, 32)}.${process.pid}.${randomUUID()}.tmp`)
+        await writeFileFlushed(temp, JSON.stringify(remaining), 'utf8')
+        await replaceFile(temp, pendingArchiveRowsPath)
+        temp = undefined
+        await syncDir(root)
+      }
+      pendingArchiveRows = remaining
+      return true
+    } catch (error) {
+      if (temp !== undefined) await unlink(temp).catch(() => {})
+      rt.warn('ds-bot: pending memory archive rows could not be rewritten after rollback: %s', error)
+      return false
+    }
+  }
   const parsePendingArchiveRows = (text) => {
     let parsed
     try {
@@ -1961,10 +2020,16 @@ export function install(rt) {
         if (!queued) {
           // A cutoff held only in memory is lost on restart, and the cleared memory's
           // history would come back: move the memory back so the clear reports failure
-          // and can be retried.
+          // and can be retried. Roll back only after confirming the cutoff did not
+          // already reach the shared log and removing it from the queue file on disk.
+          const inJournal = await journalHasArchiveRow(archiveRow)
+          const queueClean = inJournal === false && !await existsAsync(dir)
+            ? await removePendingArchiveRowFromDisk(archiveRow)
+            : false
           let rolledBack = false
-          if (!await existsAsync(dir)) {
+          if (queueClean) {
             try {
+              assertWriteLease(lease, 'memory/archive/rollback')
               await rename(archivePath, dir)
               rolledBack = true
             } catch (rollbackError) {
@@ -1980,7 +2045,8 @@ export function install(rt) {
             return
           }
           onCutoffLost?.(archiveRow)
-          rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is held in memory only until the pending queue can be written: %s', bot?.name ?? botId, error)
+          if (inJournal === true) rt.warn('ds-bot: archive of the memory of %s not logged cleanly; its cutoff row is already in the change log, so the archive is kept and reported uncleared: %s', bot?.name ?? botId, error)
+          else rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is held in memory only until the pending queue can be written: %s', bot?.name ?? botId, error)
         } else {
           rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
         }
@@ -4584,7 +4650,7 @@ export function install(rt) {
     return await memoryView(panelBody(panel))
   }
 
-  const { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview } = installReview(rt, { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesTeam, labelOf, fileName, today, writeText, settled, loadScope, loadScopeAsync, addEntry, replaceEntry, removeEntry, entryProblem, secretEntry, reviewShot, languageNow, taskOwnerOf, groupMemoryMask })
+  const { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview, rewakeBotReviews } = installReview(rt, { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesTeam, labelOf, fileName, today, writeText, settled, loadScope, loadScopeAsync, addEntry, replaceEntry, removeEntry, entryProblem, secretEntry, reviewShot, languageNow, taskOwnerOf, groupMemoryMask })
 
   async function teamCoreLinesAsync(budget = 3_000) {
     if (budget <= 0) return []
@@ -4696,7 +4762,7 @@ export function install(rt) {
       const roomId = roomIdOf(sessionId) ?? rt.roomOwners?.get(sessionId)
       return roomId === undefined ? message : projectMemoryMessage(roomId, message)
     },
-    memoryReviewEnabled: reviewOn, memoryReviewChanged,
+    memoryReviewEnabled: reviewOn, memoryReviewChanged, rewakeMemoryReviews: rewakeBotReviews,
     memoryNews: () => Object.fromEntries([...news].map(([id, entry]) => [id, rt.roomOf(id) === undefined ? entry : { ...entry, text: projectMemory(id, entry.text) }])),
     botShot, auxiliaryShot, usableWindowFor, tidyMemoryNow: tidyNow, tidyMemoryTick: tidyTick, pruneMemorySnapshots: pruneSnapshotsAsync,
   })

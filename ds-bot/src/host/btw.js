@@ -547,6 +547,7 @@ export function install(rt) {
       if (key.startsWith(histPrefix) && matches(key.slice(histPrefix.length))) historicalParts.delete(key)
     }
     await writing.catch(() => {})
+    let ok = true
     if (cardsDir !== undefined && writes()) {
       if (!scoped) {
         try {
@@ -560,6 +561,7 @@ export function install(rt) {
             }
           } catch (fallbackError) {
             rt.warn('ds-bot: btw cards of %s not cleared: %s', botId, fallbackError)
+            ok = false
           }
         }
       } else {
@@ -573,12 +575,14 @@ export function install(rt) {
               await writeFile(partFile(botId, partId), '[]', 'utf8')
             } catch (fallbackError) {
               rt.warn('ds-bot: btw cards of %s not cleared: %s', botId, fallbackError)
+              ok = false
             }
           }
         }
         await rmdir(join(cardsDir, botId)).catch(() => {})
       }
     }
+    return ok
   }
 
   // Channel can be installed without the roster (the thinking route test).

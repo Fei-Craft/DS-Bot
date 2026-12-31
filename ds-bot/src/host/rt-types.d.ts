@@ -1230,6 +1230,8 @@ export interface HostRuntime {
   memoryReviewEnabled: any
   /** @owner src/host/memory.js */
   memoryReviews: any
+  /** @owner src/host/memory.js */
+  rewakeMemoryReviews: any
   /** @owner src/host/handoffs.js */
   mergeDuplicateRevision: any
   /** @owner src/host/handoffs.js */

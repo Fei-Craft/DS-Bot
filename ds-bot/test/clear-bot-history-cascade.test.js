@@ -5,7 +5,7 @@
 // failed switch's orphan fresh part survives the clear, and deleteBot cascades
 // into the retired chat sessions.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { baseTeam, dmEvents, openHost, readJson, seedArtifacts } from './clear-bot-history-helpers.js'
@@ -741,4 +741,69 @@ test('scoped chat-tail cleanup leaves a concurrent fresh-session temp file alone
   rt.retireForegroundNotes = origRetire
   assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'the old session tail is removed')
   assert.equal(existsSync(tmpPath), true, 'the concurrent writer temp file is not swept')
+})
+
+test('an inline cleanup failure leaves the retry marker unset so heldBack repeats the sweep', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = openClearingHost(t, { beforeApply: seedArtifacts })
+  const { rt, home } = h
+  await rt.load()
+  const origArchive = h.ctx.workspaceRegistry.archiveSession
+  let failDM1 = true
+  h.ctx.workspaceRegistry.archiveSession = async (id, opts) => {
+    if (failDM1 && id === 'dm-1') throw new Error('archive backend down')
+    return origArchive(id, opts)
+  }
+  const tailDir = join(home, 'chat-tails')
+  chmodSync(tailDir, 0o555)
+  t.after(() => { try { chmodSync(tailDir, 0o755) } catch {} })
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  chmodSync(tailDir, 0o755)
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), true, 'the tail removal failed')
+  const disk = readJson(join(home, 'state.json'))
+  assert.ok(disk.switching['dm-1'], 'the failed archive leaves its record')
+  for (const record of Object.values(disk.switching)) {
+    assert.notEqual(record?.botCleanupDone, true, 'the failed sweep does not write the done marker')
+  }
+  failDM1 = false
+  await rt.heldBack()
+  assert.equal(existsSync(join(home, 'chat-tails', 'b1.json')), false, 'heldBack retries the failed sweep')
+  assert.deepEqual(rt.state.switching, {})
+})
+
+test('a heldBack replay whose scoped sweep fails retries before archiving', async (t) => {
+  const team = baseTeam({
+    switching: { 'part-1': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 } },
+  })
+  team.bots.b1.sessionId = 'fresh-2'
+  team.bots.b1.segments = []
+  team.bots.b1.retiredChatSessions = ['part-1']
+  const h = openHost(t, {
+    team,
+    events: { 'part-1': dmEvents('p1', 100), 'fresh-2': dmEvents('f2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: (home) => {
+      seedArtifacts(home)
+      writeJson(join(home, 'side', 'b1.json'), [sideChat('side-old', 'part-1', 'CANARY_SIDE_OLD')])
+    },
+  })
+  const { rt, home, archived } = h
+  await rt.load()
+  let failures = 1
+  const origSide = rt.clearBotSideChats
+  rt.clearBotSideChats = async (...args) => {
+    if (failures > 0) {
+      failures -= 1
+      return false
+    }
+    return origSide(...args)
+  }
+  await rt.heldBack()
+  assert.ok(rt.state.switching['part-1'], 'the record stays pending when the sweep failed')
+  assert.equal(rt.state.switching['part-1'].botCleanupDone, undefined)
+  assert.equal(archived.includes('part-1'), false, 'the part waits for the sweep')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), true)
+  await rt.heldBack()
+  assert.deepEqual(rt.state.switching, {})
+  assert.ok(archived.includes('part-1'))
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'the retried sweep removes the old side chats')
 })

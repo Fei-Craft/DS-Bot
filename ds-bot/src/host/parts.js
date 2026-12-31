@@ -5357,12 +5357,10 @@ export function install(rt) {
               }
               const clearBot = ownerBotGone ? undefined : rt.botOf(owner.botId)
               if (clearBot !== undefined) {
-                // The one-shot gate is per Bot, not per part: a multi-part clear leaves
-                // one cleared record per retired part. Any sibling carrying the marker
-                // proves the Bot-level sweep already ran; otherwise run it once and
-                // persist the marker on every sibling before the archive retry, or a
-                // later part would replay the sweep over artifacts the user created in
-                // the fresh chat since.
+                // Every cleared part of a multi-part clear runs the same scoped sweep
+                // until one succeeds; only that record then marks its siblings before the
+                // archive retry, or a later part would replay the sweep over artifacts
+                // the user created in the fresh chat since.
                 const siblings = Object.entries(state.switching ?? {}).filter(([sid, entry]) => (
                   entry != null && sid !== sessionId && entry.botId === owner.botId && isClearRetiredSwitching(sid, entry)
                 ))
@@ -5384,11 +5382,20 @@ export function install(rt) {
                   }
                   clearedSids.delete(cleanupTarget)
                   const scopedSids = [...clearedSids]
-                  try { rt.retireForegroundNotes?.(clearBot.id, cleanupTarget) } catch (error) { rt.warn('ds-bot: foreground notes of cleared Bot %s not retired: %s', clearBot.name, error) }
-                  try { await clearOwnChatTail(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
-                  try { await rt.clearBotChatCards?.(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
-                  try { await rt.clearBotSideChats?.(clearBot.id, scopedSids) } catch (error) { rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
-                  // Only a record that actually ran the sweep marks its siblings: an
+                  let sweepOk = true
+                  try { rt.retireForegroundNotes?.(clearBot.id, cleanupTarget) } catch (error) { sweepOk = false; rt.warn('ds-bot: foreground notes of cleared Bot %s not retired: %s', clearBot.name, error) }
+                  try { if (!await clearOwnChatTail(clearBot.id, scopedSids)) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { if ((await rt.clearBotChatCards?.(clearBot.id, scopedSids)) === false) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { if ((await rt.clearBotSideChats?.(clearBot.id, scopedSids)) === false) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  if (!sweepOk) {
+                    // Leave the record pending so the next pass retries the scoped sweep.
+                    const { stalled } = recordSwitchingFailure(sessionId, owner, new Error('Bot-level cleanup incomplete'), { surfaceOnStall: false })
+                    if (!stalled) retryNeeded = true
+                    await rt.save().catch(() => {})
+                    rt.warn('ds-bot: Bot-level cleanup of cleared parts of %s will be retried', clearBot.name)
+                    continue
+                  }
+                  // Only a record whose sweep succeeded marks its siblings: an
                   // already-marked record from an earlier clear must not mark the newer
                   // clear's records as done without their sweep.
                   owner.botCleanupDone = true
@@ -10505,12 +10512,14 @@ export function install(rt) {
     for (const id of ids) clearTailState(id)
     const pending = tailWrites.get(botId)
     if (pending !== undefined) await pending
-    if (lease === undefined) return
+    if (lease === undefined) return true
     try {
       if (scoped) await removeScopedTailArtifact(botId, lease, targets)
       else await removeTailArtifacts(botId, lease)
+      return true
     } catch (error) {
       if (!tailsDisposed && !isExpectedTailAbort(error)) rt.warn('ds-bot: chat tail for %s not removed: %s', botId, error)
+      return false
     }
   }
   rt.onBotDelete?.(dropBotTail)
@@ -12353,6 +12362,7 @@ export function install(rt) {
         }
       }
       const since = Date.now()
+      const memoryClearGenerationBefore = bot.memoryClearGeneration
       // The switching records the clear is about to overwrite: a prior cleanup-only
       // entry can carry an unowned freshId whose archive retry must not be lost.
       const priorSwitching = new Map(oldSids.map(sid => [sid, state.switching[sid]]))
@@ -12600,15 +12610,34 @@ export function install(rt) {
           if (stillEmpty) cleared = true
         }
         memoryCleared = cleared && registrationSaved
+        if (clearMemory === true && !cleared && !moved) {
+          // Nothing was archived: restore the review fence so in-flight reviews are
+          // not dropped by a clear that did not happen, and wake the ones that stopped.
+          if (memoryClearGenerationBefore === undefined) delete bot.memoryClearGeneration
+          else bot.memoryClearGeneration = memoryClearGenerationBefore
+          try {
+            await rt.save({ required: true })
+          } catch (error) {
+            rt.warn('ds-bot: restored memory clear generation of %s not saved: %s', bot.name, error)
+          }
+          try {
+            rt.rewakeMemoryReviews?.(bot.id)
+          } catch (error) {
+            rt.warn('ds-bot: memory reviews of %s not woken after failed clear: %s', bot.name, error)
+          }
+        }
       }
+      let botSweepOk = true
       try {
         rt.retireForegroundNotes?.(bot.id, freshId)
       } catch (error) {
+        botSweepOk = false
         cleanupFailed('foreground notes', error)
       }
       try {
-        await clearOwnChatTail(bot.id, oldSids)
+        if (!await clearOwnChatTail(bot.id, oldSids)) botSweepOk = false
       } catch (error) {
+        botSweepOk = false
         cleanupFailed('chat tail', error)
       }
       try {
@@ -12616,18 +12645,32 @@ export function install(rt) {
         if (Array.isArray(unpurged) && unpurged.length > 0) rt.warn('ds-bot: cleared chat index rows of %s stay pending for retry: %s', bot.name, unpurged.join(', '))
       } catch (error) { cleanupFailed('chat index', error) }
       try { await rt.deleteSegmentNotes?.(oldSids) } catch (error) { cleanupFailed('segment notes', error) }
-      try { await rt.clearBotChatCards?.(bot.id, oldSids) } catch (error) { cleanupFailed('aside cards', error) }
-      try { await rt.clearBotSideChats?.(bot.id, oldSids) } catch (error) { cleanupFailed('side chats', error) }
-      // The Bot-level sweep above has run: mark the pending cleared records so a later
-      // heldBack archive retry never repeats it over artifacts the user created in the
-      // fresh chat since. Persist now, before the archive loop can fail and retry.
+      try {
+        if ((await rt.clearBotChatCards?.(bot.id, oldSids)) === false) botSweepOk = false
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('aside cards', error)
+      }
+      try {
+        if ((await rt.clearBotSideChats?.(bot.id, oldSids)) === false) botSweepOk = false
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('side chats', error)
+      }
+      // Mark the pending cleared records only when the Bot-level sweep really ran, so
+      // a later heldBack archive retry repeats it over any artifact that failed here.
+      // Persist now, before the archive loop can fail and retry.
       let cleanupMarked = false
-      for (const oldSid of oldSids) {
-        const record = state.switching[oldSid]
-        if (record?.cleared === true && record.botCleanupDone !== true) {
-          record.botCleanupDone = true
-          cleanupMarked = true
+      if (botSweepOk) {
+        for (const oldSid of oldSids) {
+          const record = state.switching[oldSid]
+          if (record?.cleared === true && record.botCleanupDone !== true) {
+            record.botCleanupDone = true
+            cleanupMarked = true
+          }
         }
+      } else {
+        rt.warn('ds-bot: Bot-level cleanup of cleared parts of %s incomplete; leaving the retry marker unset', bot.name)
       }
       if (cleanupMarked) await rt.save({ required: true }).catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
       let changed = false
@@ -12673,10 +12716,16 @@ export function install(rt) {
           }
           if (!orphanPending) {
             try { await finishSchedules?.() } catch (error) { rt.warn('ds-bot: schedule cleanup of cleared part %s did not persist: %s', oldSid, error) }
-            rt.forgetLocalAgentSession?.(oldSid)
-            rt.releaseSession?.(oldSid, { reason: 'part-switched' })
-            switchFailures.delete(oldSid)
-            delete state.switching[oldSid]
+            if (botSweepOk) {
+              rt.forgetLocalAgentSession?.(oldSid)
+              rt.releaseSession?.(oldSid, { reason: 'part-switched' })
+              switchFailures.delete(oldSid)
+              delete state.switching[oldSid]
+            } else if (state.switching[oldSid] !== undefined) {
+              // Keep the cleared record so heldBack retries the Bot-level sweep.
+              delete state.switching[oldSid].botCleanupDone
+              scheduleHeldBackRetry()
+            }
           }
           changed = true
         }

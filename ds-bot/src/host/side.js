@@ -450,18 +450,23 @@ export function install(rt) {
         } catch (error) {
           rt.warn('ds-bot: side chats of %s not removed: %s', botId, error)
           chats.set(botId, [])
-          await writeBot(botId).catch(() => {})
+          try {
+            await writeBot(botId)
+          } catch (writeError) {
+            rt.warn('ds-bot: side chats of %s not saved: %s', botId, writeError)
+            return false
+          }
         }
       }
-      return
+      return true
     }
     const pendingRead = reading.get(botId)
     if (pendingRead !== undefined) await pendingRead.catch(() => {})
     let list = chats.get(botId)
     if (list === undefined && sideDir !== undefined && writes()) list = await readBot(botId).catch(() => [])
-    if (!Array.isArray(list)) return
+    if (!Array.isArray(list)) return true
     const removed = list.filter(chat => typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId))
-    if (removed.length === 0) return
+    if (removed.length === 0) return true
     const removedIds = new Set()
     for (const chat of removed) for (const entry of chat.entries ?? []) if (entry?.id !== undefined) removedIds.add(entry.id)
     for (const id of removedIds) flights.get(id)?.controller.abort()
@@ -475,8 +480,13 @@ export function install(rt) {
     chats.set(botId, list)
     await writing.catch(() => {})
     if (list.length > 0) {
-      await writeBot(botId).catch(error => rt.warn('ds-bot: side chats of %s not saved: %s', botId, error))
-      return
+      try {
+        await writeBot(botId)
+        return true
+      } catch (error) {
+        rt.warn('ds-bot: side chats of %s not saved: %s', botId, error)
+        return false
+      }
     }
     if (sideDir !== undefined && writes()) {
       try {
@@ -485,9 +495,15 @@ export function install(rt) {
         rt.warn('ds-bot: side chats of %s not removed: %s', botId, error)
         // The whole list is gone from memory: overwrite the file even when scoped so
         // the old chats cannot come back on the next load.
-        await writeBot(botId).catch(writeError => rt.warn('ds-bot: side chats of %s not saved: %s', botId, writeError))
+        try {
+          await writeBot(botId)
+        } catch (writeError) {
+          rt.warn('ds-bot: side chats of %s not saved: %s', botId, writeError)
+          return false
+        }
       }
     }
+    return true
   }
 
   // Channel can be installed without the roster (the thinking route test).
