@@ -1184,9 +1184,25 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
     ['复选框', '複選框'],
     ['复核与复查', '複核與複查'],
     ['批复', '批覆'],
+    ['显示二维码', '顯示 QR Code'],
+    ['二维码已过期', 'QR Code 已過期'],
+    ['扫描二维码以配对', '掃描 QR Code 以配對'],
+    ['前台与后台', '前台與後台'],
+    ['添加一台电脑', '新增一台電腦'],
   ]) {
     assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
     assert.equal(toTraditional(sample), convertZhToTw(sample), `runtime/build parity for ${sample}`)
+  }
+  assert.equal(
+    ZH_TW['Click "Turn on & pair" or "Show QR code" and scan from the mobile app.'],
+    '點選「開啟並配對」或「顯示 QR Code」，在手機端掃碼配對。',
+  )
+  assert.equal(ZH_TW['Foreground'], '可以動前台')
+  assert.equal(ZH_TW['In the foreground'], '前台')
+  assert.equal(ZH_TW['{name} · foreground'], '{name} · 前台')
+  for (const [key, val] of Object.entries(ZH_TW)) {
+    assert.ok(!val.includes('臺'), `ZH_TW[${JSON.stringify(key)}] must use unified 台 instead of 臺: ${val}`)
+    assert.doesNotMatch(val, /[\u4e00-\u9fff]QR Code|QR Code[\u4e00-\u9fff]/, `ZH_TW[${JSON.stringify(key)}] missing space around QR Code: ${val}`)
   }
 
   // Runtime `toTraditional()` must convert zh release notes without Simplified leaks.

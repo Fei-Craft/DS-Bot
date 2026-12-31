@@ -288,7 +288,9 @@ const PRE_PHRASES = [
   ['许可权', '權限'],
   ['权限', '權限'],
   ['这台', '這台'],
+  ['一台', '一台'],
   ['平台', '平台'],
+  ['前台', '前台'],
   ['后台', '後台'],
   ['只能', '只能'],
   ['审核', '審核'],
@@ -558,6 +560,11 @@ export function convertZhToTw(text) {
     }
     out = fixed
   }
+  if (out.includes('QR Code')) {
+    out = out
+      .replace(/([\u4e00-\u9fff])QR Code/g, '$1 QR Code')
+      .replace(/QR Code([\u4e00-\u9fff])/g, 'QR Code $1')
+  }
   return out
 }
 
@@ -667,6 +674,11 @@ function makeRuntimeConverter(hans, hant) {
         }
       },
     )
+    if (res.includes('QR Code')) {
+      res = res
+        .replace(/([\u4e00-\u9fff])QR Code/g, '$1 QR Code')
+        .replace(/QR Code([\u4e00-\u9fff])/g, 'QR Code $1')
+    }
     return res
   }
 }
@@ -759,6 +771,9 @@ export function generateZhTwRuntimeModule() {
     '      }',
     '      i++',
     '    }',
+    '  }',
+    "  if (res.includes('QR Code')) {",
+    "    res = res.replace(/([\\u4e00-\\u9fff])QR Code/g, '$1 QR Code').replace(/QR Code([\\u4e00-\\u9fff])/g, 'QR Code $1')",
     '  }',
     '  return res',
     '}',

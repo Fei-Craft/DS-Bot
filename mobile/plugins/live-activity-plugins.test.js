@@ -426,6 +426,7 @@ test('Android native notification channels and live activity support all 8 local
     assert.ok(liveContentKt.includes(locale), `DsBotLiveContent.kt missing locale ${locale}`)
   }
   assert.match(notifyKt, /fun normalizeLocale\(/, 'DsBotNotifyHelper.kt must expose normalizeLocale()')
+  assert.match(notifyKt, /substringBefore\('\.'\)\s*\?\.\s*substringBefore\('@'\)/, 'DsBotNotifyHelper.kt normalizeLocale must strip POSIX codeset and modifier suffixes')
   assert.match(notifyKt, /matchesLang\(trimmed,\s*"zh-tw"\)/, 'DsBotNotifyHelper.kt normalizeLocale must match BCP-47 subtag boundaries')
   assert.match(notifyKt, /trimmed == "auto" \|\| trimmed == "system"/, 'DsBotNotifyHelper.kt must treat auto and system as follow-system')
   assert.match(notifyKt, /KEY_LOCALE_FOLLOW_SYSTEM/, 'DsBotNotifyHelper.kt must persist an explicit follow-system flag')

@@ -397,7 +397,7 @@ export function selectReleaseNotes(entry, locale = 'en') {
   }
   if (byLower.size === 0) return null
 
-  const raw = String(locale ?? 'en').trim().toLowerCase().replace(/_/gu, '-')
+  const raw = String(locale ?? 'en').trim().split(/[.@]/u, 1)[0].toLowerCase().replace(/_/gu, '-')
   const candidates = []
   if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/u.test(raw)) {
     candidates.push('zh-tw', 'zh', 'en')

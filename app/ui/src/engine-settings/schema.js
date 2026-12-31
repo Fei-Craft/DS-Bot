@@ -477,7 +477,8 @@ export function resolveLocalizedMetaText(value, lang = language()) {
   if (!value || typeof value !== 'object') return ''
   const active = String(lang || 'en').trim()
   const lower = active.toLowerCase()
-  const base = lower.split('-')[0]
+  const normalized = active.split(/[.@]/, 1)[0].replaceAll('_', '-').toLowerCase()
+  const base = normalized.split('-')[0]
   const pick = (key) => {
     if (!key) return ''
     for (const [k, v] of Object.entries(value)) {
@@ -485,9 +486,9 @@ export function resolveLocalizedMetaText(value, lang = language()) {
     }
     return ''
   }
-  const direct = pick(lower)
+  const direct = pick(lower) || (normalized !== lower ? pick(normalized) : '')
   if (direct) return direct
-  if (/^zh-(?:hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/.test(lower.replaceAll('_', '-'))) {
+  if (/^zh-(?:hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/.test(normalized)) {
     const zh = pick('zh') || pick('zh-cn')
     if (zh) return toTraditional(zh)
   }

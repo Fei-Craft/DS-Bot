@@ -71,7 +71,7 @@ object DsBotNotifyHelper {
     tag == code || tag.startsWith("$code-")
 
   fun normalizeLocale(raw: String?): String? {
-    val trimmed = raw?.trim()?.replace('_', '-')?.lowercase(Locale.US) ?: return null
+    val trimmed = raw?.trim()?.substringBefore('.')?.substringBefore('@')?.replace('_', '-')?.lowercase(Locale.US) ?: return null
     if (trimmed.isEmpty() || trimmed == "auto" || trimmed == "system") return null
     return when {
       matchesLang(trimmed, "zh-tw") ||
