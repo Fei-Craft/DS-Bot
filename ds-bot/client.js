@@ -2027,6 +2027,7 @@ var init_zh = __esm({
       "Cache hit": "缓存命中",
       "Deleted Bot": "已删除的 Bot",
       Deleted: "已删除",
+      "Not saved yet": "尚未保存",
       "Deleted group chat": "已删除的群聊",
       "Group chat": "群聊",
       "Own chat": "单聊",
@@ -6684,6 +6685,7 @@ var init_ja = __esm({
       "Cache hit": "キャッシュヒット",
       "Deleted Bot": "削除された Bot",
       "Deleted": "削除済み",
+      "Not saved yet": "未保存",
       "Deleted group chat": "削除されたグループチャット",
       "Group chat": "グループチャット",
       "Own chat": "個別チャット",
@@ -11884,6 +11886,7 @@ var init_ko = __esm({
       "Cache hit": "캐시 적중",
       "Deleted Bot": "삭제된 Bot",
       Deleted: "삭제됨",
+      "Not saved yet": "아직 저장되지 않음",
       "Deleted group chat": "삭제된 그룹 채팅",
       "Group chat": "그룹 채팅",
       "Own chat": "개인 대화",
@@ -17092,6 +17095,7 @@ var init_es = __esm({
       "Cache hit": "Acierto de caché",
       "Deleted Bot": "Bot eliminado",
       Deleted: "Eliminado",
+      "Not saved yet": "Aún no guardado",
       "Deleted group chat": "Chat grupal eliminado",
       "Group chat": "Chat grupal",
       "Own chat": "Chat individual",
@@ -22263,6 +22267,7 @@ var init_fr = __esm({
       "Cache hit": "Cache atteint",
       "Deleted Bot": "Bot supprimé",
       "Deleted": "Supprimé",
+      "Not saved yet": "Pas encore enregistré",
       "Deleted group chat": "Discussion de groupe supprimée",
       "Group chat": "Discussion de groupe",
       "Own chat": "Discussion privée",
@@ -27463,6 +27468,7 @@ var init_de = __esm({
       "Cache hit": "Cache-Treffer",
       "Deleted Bot": "Gelöschter Bot",
       Deleted: "Gelöscht",
+      "Not saved yet": "Noch nicht gespeichert",
       "Deleted group chat": "Gelöschter Gruppenchat",
       "Group chat": "Gruppenchat",
       "Own chat": "Einzelchat",
@@ -87061,15 +87067,19 @@ var DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memo
 function deleteBotOutcome(call2) {
   if (call2?.isError === true) return { deleted: false };
   const meta = call2?.meta;
-  const matched = DELETE_BOT_OK.exec(contentText(call2?.content));
+  const text = contentText(call2?.content);
+  const matched = DELETE_BOT_OK.exec(text);
   if (meta !== null && typeof meta === "object") {
     if (meta.deleted === false) return { deleted: false };
     if (meta.deleted === true) {
       const name = typeof meta.name === "string" ? meta.name : matched?.[1];
-      return name === void 0 ? { deleted: true } : { deleted: true, name };
+      const persisted2 = meta.persisted === false ? { persisted: false } : {};
+      return { deleted: true, ...name === void 0 ? {} : { name }, ...persisted2 };
     }
   }
-  return matched === null ? { deleted: false } : { deleted: true, name: matched[1] };
+  if (matched === null) return { deleted: false };
+  const persisted = /, but state\.json could not be saved:/.test(text) ? { persisted: false } : {};
+  return { deleted: true, name: matched[1], ...persisted };
 }
 var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
 var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
@@ -88430,6 +88440,7 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             const deletedName = outcome.name ?? arg("bot") ?? t("a Bot");
             addBot({ name: deletedName, color: "gray" });
             preview = joinLabel(t("Deleted"), deletedName);
+            if (outcome.persisted === false) preview += ` · ${t("Not saved yet")}`;
             break;
           }
           case "create_group":
@@ -90587,10 +90598,11 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
 }
 var activityParts = (line) => line.split("`").map((part, index) => index % 2 === 1 ? (0, import_react76.createElement)("code", { key: index }, part) : part);
 var eventText = (text) => (0, import_react76.createElement)("div", { className: "bt-event" }, text);
-function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
+function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false, suffix }) {
+  const note = suffix ? (0, import_react76.createElement)("span", { className: "bt-event-note" }, suffix) : null;
   if (whole2 && bots.length === 1) {
     const line = (0, import_react76.createElement)("span", null, prefix), mark2 = (0, import_react76.createElement)(BotMark, { bot: bots[0], size: 16 }), name = (0, import_react76.createElement)("span", { className: "bt-event-name" }, bots[0].name);
-    if (!onOpen) return (0, import_react76.createElement)("div", { className: "bt-event" }, line, mark2, name);
+    if (!onOpen) return (0, import_react76.createElement)("div", { className: "bt-event" }, line, mark2, name, note);
     return (0, import_react76.createElement)(
       "div",
       { className: "bt-event" },
@@ -90599,7 +90611,8 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
         { type: "button", className: "bt-event-whole", title: bots[0].name, onClick: () => onOpen?.(bots[0]) },
         line,
         mark2,
-        name
+        name,
+        note
       )
     );
   }
@@ -90614,6 +90627,7 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
       bot.name
     ));
   });
+  if (note) parts.push(note);
   return eventText(parts);
 }
 function SpeakerHead({ bot, time }) {
@@ -92148,7 +92162,12 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       if (!done) return (0, import_react76.createElement)(CellEmpty);
       const outcome = deleteBotOutcome(call2);
       if (!outcome.deleted) return (0, import_react76.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
-      return (0, import_react76.createElement)(EventLine, { prefix: t("Deleted"), bots: [{ name: outcome.name ?? arg("bot") ?? "…", color: "gray" }], whole: true });
+      return (0, import_react76.createElement)(EventLine, {
+        prefix: t("Deleted"),
+        bots: [{ name: outcome.name ?? arg("bot") ?? "…", color: "gray" }],
+        whole: true,
+        ...outcome.persisted === false ? { suffix: t("Not saved yet") } : {}
+      });
     }
     case "update_bot": {
       if (!done) return (0, import_react76.createElement)(CellEmpty);

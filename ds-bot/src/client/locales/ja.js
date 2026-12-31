@@ -1877,6 +1877,7 @@ export const JA = {
   "Cache hit": "キャッシュヒット",
   "Deleted Bot": "削除された Bot",
   "Deleted": "削除済み",
+  "Not saved yet": "未保存",
   "Deleted group chat": "削除されたグループチャット",
   "Group chat": "グループチャット",
   "Own chat": "個別チャット",

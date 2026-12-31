@@ -1903,6 +1903,7 @@ export const ES = {
   'Cache hit': 'Acierto de caché',
   'Deleted Bot': 'Bot eliminado',
   Deleted: 'Eliminado',
+  'Not saved yet': 'Aún no guardado',
   'Deleted group chat': 'Chat grupal eliminado',
   'Group chat': 'Chat grupal',
   'Own chat': 'Chat individual',

@@ -21,15 +21,21 @@ export const DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and
 export function deleteBotOutcome(call) {
   if (call?.isError === true) return { deleted: false }
   const meta = call?.meta
-  const matched = DELETE_BOT_OK.exec(contentText(call?.content))
+  const text = contentText(call?.content)
+  const matched = DELETE_BOT_OK.exec(text)
   if (meta !== null && typeof meta === 'object') {
     if (meta.deleted === false) return { deleted: false }
     if (meta.deleted === true) {
       const name = typeof meta.name === 'string' ? meta.name : matched?.[1]
-      return name === undefined ? { deleted: true } : { deleted: true, name }
+      const persisted = meta.persisted === false ? { persisted: false } : {}
+      return { deleted: true, ...(name === undefined ? {} : { name }), ...persisted }
     }
   }
-  return matched === null ? { deleted: false } : { deleted: true, name: matched[1] }
+  if (matched === null) return { deleted: false }
+  // Legacy events without meta still carry the save-failure sentence when the
+  // deletion stayed in memory only.
+  const persisted = /, but state\.json could not be saved:/.test(text) ? { persisted: false } : {}
+  return { deleted: true, name: matched[1], ...persisted }
 }
 const REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i
 export const isCua = n => n === 'cua' || n === 'cua_run_code' || n?.startsWith('cua_driver_native__') === true

@@ -686,16 +686,17 @@ const activityParts = line => line.split('`').map((part, index) => (index % 2 ==
 
 const eventText = text => h('div', { className: 'bt-event' }, text)
 
-function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
+function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false, suffix }) {
+  const note = suffix ? h('span', { className: 'bt-event-note' }, suffix) : null
   if (whole && bots.length === 1) {
     // A whole line without an onOpen target (the deleted Bot no longer exists) is plain
     // text: a focusable button that does nothing on click or Enter would read as
     // interactive to keyboards and screen readers.
     const line = h('span', null, prefix), mark = h(BotMark, { bot: bots[0], size: 16 }), name = h('span', { className: 'bt-event-name' }, bots[0].name)
-    if (!onOpen) return h('div', { className: 'bt-event' }, line, mark, name)
+    if (!onOpen) return h('div', { className: 'bt-event' }, line, mark, name, note)
     return h('div', { className: 'bt-event' },
       h('button', { type: 'button', className: 'bt-event-whole', title: bots[0].name, onClick: () => onOpen?.(bots[0]) },
-        line, mark, name))
+        line, mark, name, note))
   }
   const parts = []
   parts.push(h('span', { key: 'p' }, prefix))
@@ -704,6 +705,7 @@ function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
     parts.push(h('button', { key: bot.id ?? index, type: 'button', onClick: () => onOpen?.(bot) },
       h(BotMark, { bot, size: 16 }), bot.name))
   })
+  if (note) parts.push(note)
   return eventText(parts)
 }
 
@@ -2401,7 +2403,12 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       if (!done) return h(CellEmpty)
       const outcome = deleteBotOutcome(call)
       if (!outcome.deleted) return h('div', { className: 'bt-event' }, t("Couldn't delete the Bot"))
-      return h(EventLine, { prefix: t('Deleted'), bots: [{ name: outcome.name ?? arg('bot') ?? '…', color: 'gray' }], whole: true })
+      return h(EventLine, {
+        prefix: t('Deleted'),
+        bots: [{ name: outcome.name ?? arg('bot') ?? '…', color: 'gray' }],
+        whole: true,
+        ...(outcome.persisted === false ? { suffix: t('Not saved yet') } : {}),
+      })
     }
     case 'update_bot': {
       if (!done) return h(CellEmpty)

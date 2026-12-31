@@ -1903,6 +1903,7 @@ export const KO = {
   'Cache hit': '캐시 적중',
   'Deleted Bot': '삭제된 Bot',
   Deleted: '삭제됨',
+  'Not saved yet': '아직 저장되지 않음',
   'Deleted group chat': '삭제된 그룹 채팅',
   'Group chat': '그룹 채팅',
   'Own chat': '개인 대화',

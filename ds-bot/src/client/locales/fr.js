@@ -1877,6 +1877,7 @@ export const FR = {
   "Cache hit": "Cache atteint",
   "Deleted Bot": "Bot supprimé",
   "Deleted": "Supprimé",
+  "Not saved yet": "Pas encore enregistré",
   "Deleted group chat": "Discussion de groupe supprimée",
   "Group chat": "Discussion de groupe",
   "Own chat": "Discussion privée",

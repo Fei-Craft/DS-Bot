@@ -621,6 +621,9 @@ export function install(rt) {
   // Retry budgets and timers are per deleted Bot: one id exhausting its backoff must
   // not cut a later deletion's retries short while the earlier one is still parked.
   const afterDeleteRetryState = new Map()
+  // Entries of `botAfterDeleteHooks` that already succeeded for an id, so a retry for
+  // a different failing hook does not run the succeeded ones a second time.
+  const afterDeleteHookDone = new Map()
   let disposedAfterDelete = false
   const clearAfterDeleteRetry = (id) => {
     const state = afterDeleteRetryState.get(id)
@@ -631,10 +634,12 @@ export function install(rt) {
   const forgetAfterDeleteRetry = (id) => {
     clearAfterDeleteRetry(id)
     afterDeleteRetryState.delete(id)
+    afterDeleteHookDone.delete(id)
   }
   const clearAllAfterDeleteRetries = () => {
     for (const id of afterDeleteRetryState.keys()) clearAfterDeleteRetry(id)
     afterDeleteRetryState.clear()
+    afterDeleteHookDone.clear()
   }
   const scheduleAfterDeleteRetry = (id) => {
     if (disposedAfterDelete) return
@@ -2543,7 +2548,10 @@ export function install(rt) {
       rt.forgetBotTasks?.(bot)
       rt.forgetBotPermissions?.(id)
       // Before the Bot and its group Sessions leave the state, which the archive reads.
-      const archived = rt.archiveBotMemory(id)
+      const archived = Promise.resolve(rt.archiveBotMemory(id)).then(
+        path => ({ path }),
+        error => ({ error }),
+      )
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
       const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts])
@@ -2632,11 +2640,26 @@ export function install(rt) {
           noteCleanups.push(rt.dropGroupSession(room, id))
           touched.push(room)
         }
+        // Auxiliary cleanup must not abort the delete after the Bot already left memory:
+        // a non-lock failure here that escaped would skip the save and the stop/archive
+        // of its Sessions, and the next unrelated save would persist the deletion with
+        // those Sessions still armed. Lock loss still tears the transaction down before
+        // the irreversible secrets purge and commit.
+        const noteCleanupFailure = (what, error) => {
+          if (error?.code === 'ELOCKLOST' || rt.readOnly() !== undefined) throw error
+          rt.warn?.('ds-bot: %s cleanup for deleted Bot %s failed: %s', what, bot.name, error?.message ?? error)
+        }
         await Promise.allSettled(noteCleanups)
         await rt.forgetBotRoomReports?.(id, touched)
           .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
-        await followMemberNames(touched)
-        const archivePath = await archived
+        try {
+          await followMemberNames(touched)
+        } catch (error) {
+          noteCleanupFailure('group title', error)
+        }
+        const archiveResult = await archived
+        const archivePath = archiveResult.path
+        if ('error' in archiveResult) noteCleanupFailure('memory archive', archiveResult.error)
         if (closedArchive !== undefined) {
           // No path means nothing was moved: a memory that stayed in place is a region already.
           if (archivePath !== undefined) closedArchive.archivePath = archivePath
@@ -2645,18 +2668,32 @@ export function install(rt) {
         // Re-assert the lease before the last irreversible cleanup and the commit, so a
         // lock lost during the awaits above skips the secrets purge as well.
         if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
-        await rt.forgetBotSecrets(id)
+        try {
+          await rt.forgetBotSecrets(id)
+        } catch (error) {
+          noteCleanupFailure('secrets', error)
+        }
         // A transient failure here leaves the deletion in memory for a later save to
         // persist, and the id waits in pendingAfterDelete until that save's flush.
         const failed = await saveForDelete(writeLease)
-        for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+        for (const room of touched) {
+          try {
+            await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+          } catch (error) {
+            noteCleanupFailure('group Session selection', error)
+          }
+        }
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
         // Past parts are archived too: a part move can leave tasks on the old Session,
         // which otherwise stays armed and invisible. Already-archived ids are a no-op.
         for (const part of parts) {
           await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
             .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
-          rt.releaseSession?.(part, { reason: 'bot-deleted' })
+          try {
+            rt.releaseSession?.(part, { reason: 'bot-deleted' })
+          } catch (error) {
+            noteCleanupFailure('Session release', error)
+          }
         }
         if (failed !== undefined) {
           // The Bot is already gone from memory and stopped; only the state.json commit
@@ -2739,10 +2776,17 @@ export function install(rt) {
                 forgetAfterDeleteRetry(id)
                 continue
               }
+              let done = afterDeleteHookDone.get(id)
+              if (done === undefined) {
+                done = new Set()
+                afterDeleteHookDone.set(id, done)
+              }
               let failed = false
               for (const entry of [...botAfterDeleteHooks]) {
+                if (done.has(entry)) continue
                 try {
                   await entry.hook(id)
+                  done.add(entry)
                 } catch (error) {
                   failed = true
                   rt.warn?.('ds-bot: onBotDelete hook failed for %s: %s', id, error?.message ?? error)

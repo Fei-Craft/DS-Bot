@@ -1749,14 +1749,16 @@ test('a transient schedules cleanup failure is retried by the next save instead 
   assert.equal(created.ok, true)
   const storePath = join(home, SCRIPT_SCHEDULES_FILE)
   const validStore = readFileSync(storePath, 'utf8')
-  // Runs after the schedules cleanup hook for the same id, so the second run proves
-  // the parked id was retried and the retry's store write has landed.
+  // Runs after the schedules cleanup hook for the same id and fails with the first
+  // attempt, so the second run proves the parked id was retried and the retry's store
+  // write has landed (a hook that succeeded is not run again on retry).
   const retried = Promise.withResolvers()
   let cleanupRuns = 0
   const offHook = rt.onBotDelete((id) => {
     if (id !== 'w1') return
     cleanupRuns += 1
-    if (cleanupRuns >= 2) retried.resolve()
+    if (cleanupRuns < 2) throw new Error('observer waiting for the cleanup retry')
+    retried.resolve()
   }, { after: true })
 
   // An unreadable store makes the cleanup's mutateStore fail transiently; the error
@@ -1799,7 +1801,8 @@ test('a failed after-delete hook is retried on a short backoff without waiting f
   const offHook = rt.onBotDelete((id) => {
     if (id !== 'w1') return
     cleanupRuns += 1
-    if (cleanupRuns >= 2) retried.resolve()
+    if (cleanupRuns < 2) throw new Error('observer waiting for the cleanup retry')
+    retried.resolve()
   }, { after: true })
   try {
     writeFileSync(storePath, 'not json')
@@ -1836,7 +1839,10 @@ test('after-delete hook retries are bounded and the exhausted state is warned on
   setAfterDeleteRetryDelaysForTest([20, 20])
   let cleanupRuns = 0
   const offHook = rt.onBotDelete((id) => {
-    if (id === 'w1') cleanupRuns += 1
+    if (id === 'w1') {
+      cleanupRuns += 1
+      throw new Error('probe cleanup failed')
+    }
   }, { after: true })
   const warnings = []
   const origWarn = rt.warn
@@ -1937,22 +1943,27 @@ test('overlapping after-delete retry timers both drain and keep each Bot\'s full
     },
   }
   const { rt } = setupHost(t, { team })
-  const delay = 300
+  // Mock timers let both retry timers fire in one tick, so the overlap does not
+  // depend on how long the second delete's save and archive take on a slow host.
+  const realSetTimeout = globalThis.setTimeout
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const delay = 50
   setAfterDeleteRetryDelaysForTest([delay, delay])
   const runs = { w1: 0, w2: 0 }
   const cleaned = new Set()
-  let setupDone = false
-  let blockedOnce = false
   const w1RetryStarted = Promise.withResolvers()
   const gate = Promise.withResolvers()
   const done = Promise.withResolvers()
+  const within = (promise, ms) => Promise.race([
+    promise.then(() => true),
+    new Promise(resolve => realSetTimeout(() => resolve(false), ms)),
+  ])
   const offHook = rt.onBotDelete(async (id) => {
     runs[id] += 1
-    // The second delete's own full flush re-runs the first parked Bot; the timer
-    // retry is the first run after both deletes returned. Hold that scoped flush
-    // busy past the other Bot's timer deadline so its timer fires mid-flush.
-    if (id === 'w1' && setupDone && !blockedOnce) {
-      blockedOnce = true
+    // The second delete's own full flush re-runs the first parked Bot; the first
+    // timer tick's scoped retry is w1's third run. Hold that flush open while w2's
+    // timer fires in the same tick.
+    if (id === 'w1' && runs.w1 === 3) {
       w1RetryStarted.resolve()
       await gate.promise
     }
@@ -1963,19 +1974,17 @@ test('overlapping after-delete retry timers both drain and keep each Bot\'s full
   try {
     await rt.deleteBot('w1')
     await rt.deleteBot('w2')
-    setupDone = true
-    const w2ArmedAt = Date.now()
-    const retryStarted = await Promise.race([
-      w1RetryStarted.promise.then(() => true),
-      new Promise(resolve => setTimeout(() => resolve(false), 3000)),
-    ])
+    assert.equal(runs.w1, 2, 'w1 ran once on its delete and once on w2\'s save flush')
+    assert.equal(runs.w2, 1, 'w2 ran once on its delete')
+    t.mock.timers.tick(delay)
+    const retryStarted = await within(w1RetryStarted.promise, 2000)
     assert.equal(retryStarted, true, 'w1\'s retry timer must start its own scoped flush')
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, w2ArmedAt + delay + 100 - Date.now())))
+    assert.equal(runs.w2, 1, 'w2\'s overlapping timer joins the busy flush instead of running concurrently')
     gate.resolve()
-    const bothCleaned = await Promise.race([
-      done.promise.then(() => true),
-      new Promise(resolve => setTimeout(() => resolve(false), 3000)),
-    ])
+    // Let the flush finish its pass and arm the next retry timers.
+    await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.tick(delay)
+    const bothCleaned = await within(done.promise, 2000)
     assert.equal(bothCleaned, true, 'both Bots must be cleaned after their retry timers overlap')
     assert.equal(runs.w2, 3, 'w2 keeps its retry budget instead of losing the retry to w1\'s flush')
     assert.equal(runs.w1, 4, 'w1 gets both bounded retries after the overlapping timer')
@@ -2030,8 +2039,9 @@ test('deleteBot waits for its after-delete hook when it joins a flush scoped to 
     await w1RetryStarted.promise
     const deleting2 = rt.deleteBot('w2')
     await w2Saved.promise
-    // Give deleteBot('w2') time to reach its awaited flush while w1's retry is blocked.
-    await new Promise(resolve => setTimeout(resolve, 30))
+    // Drain the microtasks after w2's save so deleteBot('w2') reaches its awaited
+    // flush while w1's retry is still blocked.
+    await new Promise(resolve => setImmediate(resolve))
     gate.resolve()
     await deleting2
     assert.equal(runs.w2, 1, 'deleteBot must not return before the joined flush ran w2\'s hook')
@@ -2039,6 +2049,28 @@ test('deleteBot waits for its after-delete hook when it joins a flush scoped to 
     gate.resolve()
     offHook()
     rt.save = origSave
+    setAfterDeleteRetryDelaysForTest(undefined)
+  }
+})
+
+test('an after-delete retry runs only the hooks that have not succeeded yet', async (t) => {
+  const { rt } = setupHost(t, { team: { ...TEAM, rooms: {} } })
+  setAfterDeleteRetryDelaysForTest([10, 10])
+  let firstRuns = 0
+  let secondRuns = 0
+  const offFirst = rt.onBotDelete(() => { firstRuns += 1 }, { after: true })
+  const offSecond = rt.onBotDelete(() => {
+    secondRuns += 1
+    if (secondRuns < 2) throw new Error('second cleanup hook failed once')
+  }, { after: true })
+  try {
+    await rt.deleteBot('w1')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(firstRuns, 1, 'a hook that already succeeded must not run again on retry')
+    assert.equal(secondRuns, 2, 'the failed hook is retried once and succeeds')
+  } finally {
+    offFirst()
+    offSecond()
     setAfterDeleteRetryDelaysForTest(undefined)
   }
 })

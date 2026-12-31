@@ -1903,6 +1903,7 @@ export const DE = {
   'Cache hit': 'Cache-Treffer',
   'Deleted Bot': 'Gelöschter Bot',
   Deleted: 'Gelöscht',
+  'Not saved yet': 'Noch nicht gespeichert',
   'Deleted group chat': 'Gelöschter Gruppenchat',
   'Group chat': 'Gruppenchat',
   'Own chat': 'Einzelchat',

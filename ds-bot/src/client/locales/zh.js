@@ -1970,6 +1970,7 @@ export const ZH = {
   'Cache hit': '缓存命中',
   'Deleted Bot': '已删除的 Bot',
   Deleted: '已删除',
+  'Not saved yet': '尚未保存',
   'Deleted group chat': '已删除的群聊',
   'Group chat': '群聊',
   'Own chat': '单聊',

@@ -207,6 +207,7 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
             const deletedName = outcome.name ?? arg('bot') ?? t('a Bot')
             addBot({ name: deletedName, color: 'gray' })
             preview = joinLabel(t('Deleted'), deletedName)
+            if (outcome.persisted === false) preview += ` · ${t('Not saved yet')}`
             break
           }
           case 'create_group':

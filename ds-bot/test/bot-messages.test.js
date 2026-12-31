@@ -898,6 +898,57 @@ test('deleteBot skips the secrets purge and marks the state torn when the lease 
   }
 })
 
+test('deleteBot finishes the stop and archive lifecycle when a pre-save cleanup fails with a non-lock error', async (t) => {
+  const { ctx, home, rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  const archivedParts = []
+  const origArchiveSession = ctx.workspaceRegistry.archiveSession
+  ctx.workspaceRegistry.archiveSession = async (sessionId, options) => {
+    archivedParts.push([sessionId, options])
+    return origArchiveSession?.(sessionId, options)
+  }
+  const origSelectRoom = rt.selectRoomSession
+  if (typeof origSelectRoom === 'function') {
+    rt.selectRoomSession = async (...args) => origSelectRoom(...args)
+  }
+  const origReleaseSession = rt.releaseSession
+  const releasedParts = []
+  if (typeof origReleaseSession === 'function') {
+    rt.releaseSession = (sessionId, ...rest) => {
+      releasedParts.push(sessionId)
+      return origReleaseSession(sessionId, ...rest)
+    }
+  }
+  rt.archiveBotMemory = async () => { throw new Error('EIO: memory archive write failed') }
+  rt.forgetBotSecrets = async () => { throw new Error('EIO: secrets store write failed') }
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+    assert.equal(out.deleted, true, 'the committed deletion is still reported as done')
+    assert.equal(rt.botOf('b'), undefined, 'the Bot is gone from memory')
+    assert.equal(archivedParts.some(([sessionId, options]) => sessionId === 'b' && options?.stopActivity === true), true,
+      'the Session must still be archived with stopActivity even when a pre-save cleanup failed')
+    if (typeof origReleaseSession === 'function') {
+      assert.equal(releasedParts.includes('b'), true, 'the Session must still be released')
+    }
+    const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(Object.hasOwn(saved.bots, 'b'), false, 'the deletion must be persisted instead of left for the next unrelated save')
+    assert.equal(warnings.some(line => line.includes('EIO: memory archive write failed')), true, 'the memory archive failure is warned')
+    assert.equal(warnings.some(line => line.includes('EIO: secrets store write failed')), true, 'the secrets cleanup failure is warned')
+  } finally {
+    rt.warn = origWarn
+    ctx.workspaceRegistry.archiveSession = origArchiveSession
+    if (typeof origSelectRoom === 'function') rt.selectRoomSession = origSelectRoom
+    if (typeof origReleaseSession === 'function') rt.releaseSession = origReleaseSession
+  }
+})
+
 test('delete_bot changes nothing when the team write lease is lost', async (t) => {
   const { rt, tool, stop } = await start(team({ group: true }))
   t.after(stop)
