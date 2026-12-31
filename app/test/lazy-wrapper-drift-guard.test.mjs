@@ -1,10 +1,11 @@
 // Regression guard preventing helper duplication and behavioral drift across the
 // six refactored desktop lazy wrappers under `app/ui/src/lazy-client/`.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, posix, resolve } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, posix, resolve } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import * as acorn from 'acorn'
 import { build } from 'esbuild'
@@ -1257,118 +1258,129 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
   }
 })
 
-test('classic-lazy loadClassicFeedbackState clears cache on malformed module with descriptive error and falls back from attempt 0 to attempt 1', async () => {
+test('classic-lazy loadClassicFeedbackState validates inside real createChunkLoader, busts cache even after resource-timing eviction, and recovers across retries', async () => {
   const { createSessionFeedbackController } = await import('../ui/src/classic-feedback-state.js')
   const React = await import('react')
-  const ReactDOM = await import('react-dom')
   const { createRoot } = await import('react-dom/client')
   const { installMiniDom } = await import('./mini-dom.mjs')
   installMiniDom()
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-  const attempts = []
-  const errorMessages = []
-  const { outputFiles } = await build({
-    stdin: {
-      contents: `export { useSessionFeedback } from './app/ui/src/lazy-client/classic-lazy.js'`,
-      resolveDir: repoDir,
-      loader: 'js',
-    },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'stub-feedback-chunk',
-      setup(bundler) {
-        bundler.onResolve({ filter: /retryable-lazy\.js$/ }, () => ({ path: 'retryable-lazy', namespace: 'stub' }))
-        bundler.onLoad({ filter: /^retryable-lazy$/, namespace: 'stub' }, () => ({
-          contents: `
-            export const createChunkLoader = (_load, name) => (attempt = 0) => globalThis.__loadChunk(name, attempt)
-            export const createLazyGate = () => () => null
-            export const createLazyPass = () => () => null
-            export const createRetryableLazy = () => () => null
-          `,
-          loader: 'js',
-        }))
-        const lazyRe = /(?:^|\/)(?:classic-feedback-state|classic-sidebar|classic-controls|classic-questions|classic-session-ui|classic-feedback|classic-goal-island|subagent-viewer|browser-computer-tool-views)\.js$/
-        bundler.onResolve({ filter: lazyRe }, args => ({ path: args.path, namespace: 'stub-lazy' }))
-        bundler.onLoad({ filter: /.*/, namespace: 'stub-lazy' }, () => ({ contents: 'export default {}', loader: 'js' }))
-      },
-    }],
-  })
+  const classicLazySrc = readFileSync(resolve(repoDir, 'app/ui/src/lazy-client/classic-lazy.js'), 'utf8')
+  assert.match(classicLazySrc, /classic-feedback-state missing createSessionFeedbackController/)
 
-  const mod = { exports: {} }
-  const sandbox = {
-    module: mod,
-    exports: mod.exports,
-    console,
-    setTimeout,
-    clearTimeout,
-    Error: function TrackedError(message) {
-      errorMessages.push(message)
-      return new Error(message)
-    },
-    require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
-    __loadChunk: (name, attempt) => {
-      if (name !== 'classic-feedback-state') return Promise.resolve({})
-      attempts.push(attempt)
-      // Call 1 (attempt 0): resolves with a malformed module missing createSessionFeedbackController,
-      // which must immediately trigger cache-busting attempt 1.
-      if (attempts.length === 1) return Promise.resolve({})
-      // Call 2 (attempt 1): also resolves malformed to verify attempt 1 is validated and clears the cache.
-      if (attempts.length === 2) return Promise.resolve({})
-      // Call 3 (attempt 2 on retry): rejects to exercise the attempt 2 -> attempt 3 rejection fallback.
-      if (attempts.length === 3) return Promise.reject(new Error('transient chunk 2 failure'))
-      // Call 4 (attempt 3 on retry): resolves with a valid controller factory.
-      return Promise.resolve({
-        createSessionFeedbackController: (sid, onUpdate) => createSessionFeedbackController(sid, onUpdate, {
-          listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
-          submitSessionFeedbackRpc: async (_sid, mid, payload) => ({
-            ok: true,
-            item: { messageId: mid, rating: payload.rating, version: 1 },
-          }),
-          retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
-        }),
-      })
-    },
-  }
-  sandbox.globalThis = sandbox
-  runInNewContext(outputFiles[0].text, sandbox)
+  const tmpDir = mkdtempSync(join(tmpdir(), 'classic-lazy-chunk-'))
+  const chunkFile = join(tmpDir, 'classic-feedback-state-abc123.js')
+  const chunkUrl = pathToFileURL(chunkFile).href
+  const bundleFile = join(tmpDir, 'classic-lazy-bundle.mjs')
+  const loadedUrls = []
+  let resourceEntriesAvailable = true
+  let resourceLookups = 0
 
-  let latest = null
-  function Harness() {
-    latest = mod.exports.useSessionFeedback('s-malformed', true)
-    return null
+  writeFileSync(join(tmpDir, 'package.json'), '{"type":"module"}\n')
+  writeFileSync(chunkFile, `
+    const state = globalThis.__feedbackChunkRealTest
+    state.loadedUrls.push(import.meta.url)
+    const call = state.loadedUrls.length
+    if (call === 3) {
+      throw new Error('transient chunk 2 failure')
+    }
+    export const createSessionFeedbackController = call === 4 ? state.factory : undefined
+  `)
+
+  const origGetEntriesByType = globalThis.performance.getEntriesByType
+  const origTestState = globalThis.__feedbackChunkRealTest
+  globalThis.__feedbackChunkRealTest = {
+    loadedUrls,
+    factory: (sid, onUpdate) => createSessionFeedbackController(sid, onUpdate, {
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (_sid, mid, payload) => ({
+        ok: true,
+        item: { messageId: mid, rating: payload.rating, version: 1 },
+      }),
+      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+    }),
   }
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+
+  // Provide the chunk URL in resource timing ONLY for the first lookup (inside createChunkLoader's
+  // attempt-0 catch), then evict all resource timing entries so attempt 1+ must rely on lastFailedUrl.
+  globalThis.performance.getEntriesByType = (type) => {
+    if (type !== 'resource') return origGetEntriesByType.call(globalThis.performance, type)
+    resourceLookups += 1
+    if (!resourceEntriesAvailable) return []
+    resourceEntriesAvailable = false
+    return [{ name: chunkUrl }]
+  }
+
   try {
-    await React.act(async () => { root.render(React.createElement(Harness)) })
-    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
-    assert.deepEqual(attempts, [0, 1])
-    assert.ok(
-      errorMessages.some(msg => typeof msg === 'string' && msg.includes('createSessionFeedbackController')),
-      `malformed chunk must throw a descriptive error, got: ${JSON.stringify(errorMessages)}`,
-    )
-    assert.equal(latest.available, false)
-
-    let submitRes
-    await React.act(async () => {
-      submitRes = await latest.submit('m-recover', { rating: 'up' })
-      await new Promise(r => setTimeout(r, 20))
+    const reactUrl = import.meta.resolve('react')
+    await build({
+      stdin: {
+        contents: `export { useSessionFeedback } from './app/ui/src/lazy-client/classic-lazy.js'`,
+        resolveDir: repoDir,
+        loader: 'js',
+      },
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      outfile: bundleFile,
+      logLevel: 'silent',
+      nodePaths: [`${appDir}/node_modules`],
+      plugins: [{
+        name: 'real-chunk-loader-integration',
+        setup(bundler) {
+          bundler.onResolve({ filter: /^react$/ }, () => ({ path: reactUrl, external: true }))
+          bundler.onResolve({ filter: /(?:^|\/)classic-feedback-state\.js$/ }, () => ({ path: chunkUrl, external: true }))
+          const otherLazyRe = /(?:^|\/)(?:classic-sidebar|classic-controls|classic-questions|classic-session-ui|classic-feedback|classic-goal-island|subagent-viewer|browser-computer-tool-views)\.js$/
+          bundler.onResolve({ filter: otherLazyRe }, args => ({ path: args.path, namespace: 'stub-lazy' }))
+          bundler.onLoad({ filter: /.*/, namespace: 'stub-lazy' }, () => ({ contents: 'export default {}', loader: 'js' }))
+        },
+      }],
     })
-    assert.deepEqual(attempts, [0, 1, 2, 3])
-    assert.equal(submitRes.ok, true)
-    assert.equal(latest.available, true)
-    assert.equal(latest.items.get('m-recover')?.version, 1)
+
+    const { useSessionFeedback } = await import(pathToFileURL(bundleFile).href)
+
+    let latest = null
+    function Harness() {
+      latest = useSessionFeedback('s-malformed-real', true)
+      return null
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      await React.act(async () => { root.render(React.createElement(Harness)) })
+      await React.act(async () => { await new Promise(r => setTimeout(r, 30)) })
+      assert.deepEqual(loadedUrls, [
+        chunkUrl,
+        `${chunkUrl}?retry=1`,
+      ])
+      assert.ok(resourceLookups >= 1, 'createChunkLoader catch must consult performance resource timing on malformed attempt 0')
+      assert.equal(latest.available, false)
+
+      let submitRes
+      await React.act(async () => {
+        submitRes = await latest.submit('m-recover-real', { rating: 'up' })
+        await new Promise(r => setTimeout(r, 30))
+      })
+      assert.deepEqual(loadedUrls, [
+        chunkUrl,
+        `${chunkUrl}?retry=1`,
+        `${chunkUrl}?retry=2`,
+        `${chunkUrl}?retry=3`,
+      ])
+      assert.equal(submitRes.ok, true)
+      assert.equal(latest.available, true)
+      assert.equal(latest.items.get('m-recover-real')?.version, 1)
+    } finally {
+      await React.act(async () => { root.unmount() })
+      container.remove()
+    }
   } finally {
-    await React.act(async () => { root.unmount() })
-    container.remove()
+    globalThis.performance.getEntriesByType = origGetEntriesByType
+    if (origTestState === undefined) delete globalThis.__feedbackChunkRealTest
+    else globalThis.__feedbackChunkRealTest = origTestState
+    rmSync(tmpDir, { recursive: true, force: true })
   }
 })
 

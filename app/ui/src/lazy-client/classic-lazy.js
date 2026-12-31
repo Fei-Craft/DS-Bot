@@ -9,17 +9,16 @@ import { createChunkLoader, createLazyGate, createLazyPass, createRetryableLazy 
 export { isComputerToolName, resolveSubagentCatalog, useClassicTab } from '../classic-model.js'
 
 const loadClassicFeedbackStateChunk = createChunkLoader(
-  () => import('../classic-feedback-state.js'),
+  ({ importBusted }) => (importBusted() || import('../classic-feedback-state.js')).then((mod) => {
+    if (typeof mod?.createSessionFeedbackController === 'function') return mod
+    throw new Error('classic-feedback-state missing createSessionFeedbackController')
+  }),
   'classic-feedback-state',
 )
-const loadFeedbackAttempt = n => loadClassicFeedbackStateChunk(n).then((mod) => {
-  if (typeof mod?.createSessionFeedbackController === 'function') return mod
-  throw new Error('classic-feedback-state missing createSessionFeedbackController')
-})
 let feedbackStateMod = null
 let feedbackAttempt = 0
-const loadClassicFeedbackState = () => (feedbackStateMod ??= loadFeedbackAttempt(feedbackAttempt)
-  .catch(() => loadFeedbackAttempt(feedbackAttempt + 1))
+const loadClassicFeedbackState = () => (feedbackStateMod ??= loadClassicFeedbackStateChunk(feedbackAttempt)
+  .catch(() => loadClassicFeedbackStateChunk(feedbackAttempt + 1))
   .catch((err) => { feedbackStateMod = null; feedbackAttempt += 2; throw err }))
 
 export function useSessionFeedback(sessionId, enabled) {
