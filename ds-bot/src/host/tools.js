@@ -3499,6 +3499,22 @@ export function install(rt) {
   const matchesConnectorPrefix = (name, prefixes) =>
     typeof name === 'string' && prefixes.some(prefix => prefix && name.startsWith(prefix))
   const isConnectorDeniedTool = (botId, name) => matchesConnectorPrefix(name, connectorPrefixesFor(botId))
+  // A Router must hide run_code, but that may be the PTC root's only
+  // entry. Observe just this synchronous lookup through our own host
+  // filter. An empty list alone (including another host's policy) proves
+  // nothing about the root and must never trigger a replacement.
+  let routerLookup
+  const routerHasPtcRoot = (tools, agent) => {
+    const previous = routerLookup
+    const lookup = { agent, masked: false }
+    routerLookup = lookup
+    try {
+      const entries = tools.getAll(agent)
+      return isPtcToolRoot(entries) || (lookup.masked && entries.length === 0)
+    } finally {
+      routerLookup = previous
+    }
+  }
   if (typeof ctx.tools.setHosts === 'function') {
     const denied = (scope, name) => {
       const id = scope?.session?.id ?? scope?.id
@@ -3513,7 +3529,12 @@ export function install(rt) {
         }
 
         getAll(scope) {
-          return super.getAll(scope).filter(tool => !denied(scope, tool.name))
+          const entries = super.getAll(scope)
+          const visible = entries.filter(tool => !denied(scope, tool.name))
+          if (routerLookup && routerLookup.agent === scope) {
+            routerLookup.masked = visible.length === 0 && isPtcToolRoot(entries)
+          }
+          return visible
         }
       }())
       if (typeof dispose === 'function') disposeToolHosts = dispose
@@ -4184,7 +4205,7 @@ export function install(rt) {
           const tools = agent.ctx?.tools
           let ptcRoot = false
           if (typeof tools?.setRoot === 'function') {
-            try { ptcRoot = isPtcToolRoot(tools.getAll(agent)) } catch {}
+            try { ptcRoot = routerHasPtcRoot(tools, agent) } catch {}
           }
           if (ptcRoot) {
             const key = dshScopeOf(agent.ctx)

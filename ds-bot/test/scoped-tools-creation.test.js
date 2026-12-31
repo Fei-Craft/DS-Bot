@@ -720,6 +720,32 @@ test('Worker execution refuses hidden global tools even for nested calls', async
 })
 
 test('a modern DSH PTC root serves a Router native Worker calls while other sessions retain PTC', async t => {
+  await runPtcRouter(t, 'a', false)
+})
+
+for (const id of ['a', 'b']) {
+  test(`cold ${id === 'a' ? 'Main' : 'regular'} Router restores native calls when its host masks the PTC root (#4981)`, async t => {
+    await runPtcRouter(t, id, true)
+  })
+}
+
+test('a cold Router does not replace a genuinely empty tool root (#4981)', async t => {
+  const team = structuredClone(TEAM)
+  Object.assign(team.bots.a, { workMode: 'router', agentPreset: 'ptc' })
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  const agent = host.agentOf('a')
+  let reads = 0
+  let replacements = 0
+  agent.ctx.tools.getAll = () => { reads++; return [] }
+  agent.ctx.tools.setRoot = () => { replacements++ }
+  rt.hideBotUnusedTools(agent)
+  assert.ok(reads > 0)
+  assert.equal(replacements, 0)
+})
+
+async function runPtcRouter(t, id, filter) {
   const root = new Context()
   t.after(() => root.fiber.dispose())
   class TestRuntime extends PtcRuntime {
@@ -733,8 +759,8 @@ test('a modern DSH PTC root serves a Router native Worker calls while other sess
   await mountAgentLoopTestDependencies(root, { tools: { mode: 'ptc' } })
   if (typeof root.tools.setRoot !== 'function') return t.skip('legacy PTC executor is covered in code-mode.test.js')
   const team = structuredClone(TEAM)
-  Object.assign(team.bots.a, { workMode: 'router', agentPreset: 'ptc' })
-  const host = start(team)
+  Object.assign(team.bots[id], { workMode: 'router', agentPreset: 'ptc' })
+  const host = start(team, filter ? { setToolHosts: registry => root.tools.setHosts(registry) } : {})
   t.after(host.stop)
   await host.call('state', {})
   host.ctx.tools.schemas = scope => root.tools.getAll(scope)
@@ -753,17 +779,23 @@ test('a modern DSH PTC root serves a Router native Worker calls while other sess
   root.llm.registerAdapter(['ptc-router'], new Adapter())
   await mountAgentLoopTestHarness(root)
   attachHostBuiltinFilters(root, host)
-  const agent = await createTestAgent(root, SessionId('a'), { provider: 'ptc-router', model: 'test' })
-  assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name), ['run_code'])
+  const agent = await createTestAgent(root, SessionId(id), { provider: 'ptc-router', model: 'test' })
+  assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name), filter ? [] : ['run_code'])
   rt.hideBotUnusedTools(agent)
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'List work' }] }))
   await agent.whenIdle()
   assert.ok(seen[0]?.includes('worker_start'))
+  assert.ok(seen[0].includes('list_bots'))
+  if (id === 'b') assert.ok(!seen[0].includes('create_bot') && !seen[0].includes('create_group'))
   assert.ok(seen.every(names => names.includes('worker_list') && !names.includes('run_code')))
   const result = agent.session.snapshotEvents().find(e => e.type === 'tool/result')
   assert.ok(result && !result.data.message.isError)
   assert.deepEqual(root.tools.getAll(undefined).map(tool => tool.name), ['run_code'])
-})
+  rt.workerOwners.set('ws', { id: 'w', sessionId: 'ws', botId: id, status: 'running', model: 'ptc-router/test' })
+  const worker = await createTestAgent(root, SessionId('ws'), { provider: 'ptc-router', model: 'test' })
+  rt.hideBotUnusedTools(worker)
+  assert.deepEqual(root.tools.getAll(worker).map(tool => tool.name), ['run_code'])
+}
 
 for (const surface of [['run_code'], ['run_code', 'wait_for_script', 'tool_search']]) {
   test(`a Router masks non-enumerable ${surface.join('/')} tools without changing Direct or Worker scopes`, async t => {
