@@ -2278,6 +2278,8 @@ export interface HostRuntime {
   yieldToolTurn: any
 
   // Documented external / host / test injection seams
+  /** @externalHook test timing override in roster.js */
+  afterDeleteRetryDelaysMs?: any
   /** @externalHook test concurrency override in capabilities.js */
   capabilityConcurrency?: any
   /** @externalHook test timing override in capabilities.js and delivery.js */
