@@ -276,6 +276,9 @@ export function install(rt) {
       await replaceFile(temp, file)
       temp = undefined
       written = true
+      // The intent is on disk from here: register it so in-memory queues and the
+      // reported outcome stay aligned with what recovery would do.
+      unresolvedRollbackIntents.set(row.id, file)
       await syncDir(archiveRollbacksDir)
       assertWriteLease(lease, 'memory/archive/rollback-intent')
       return file
@@ -287,6 +290,7 @@ export function install(rt) {
         try {
           await unlink(file).catch(cleanupError => { if (cleanupError?.code !== 'ENOENT') throw cleanupError })
           await syncDir(archiveRollbacksDir).catch(() => {})
+          unresolvedRollbackIntents.delete(row.id)
           rt.warn('ds-bot: archive rollback intent for %s not kept: %s', row.id, error)
           return undefined
         } catch (cleanupError) {
@@ -2218,15 +2222,31 @@ export function install(rt) {
             mainCache.delete(dir)
             recallCache.delete(dir)
             tailsRead.delete(join(dir, 'journal.jsonl'))
-            let queueCleared = false
+            let dirsSynced = true
             try {
               assertWriteLease(lease, 'memory/archive/rollback')
-              queueCleared = await removePendingArchiveRowFromDisk(archiveRow)
-            } catch {
-              queueCleared = false
+              await syncDir(dirname(dir))
+              if (dirname(archivePath) !== dirname(dir)) {
+                assertWriteLease(lease, 'memory/archive/rollback')
+                await syncDir(dirname(archivePath))
+              }
+            } catch (syncError) {
+              dirsSynced = false
+              rt.warn('ds-bot: archive rollback of the memory of %s not synced: %s', bot?.name ?? botId, syncError)
             }
-            if (queueCleared) await discardArchiveRollbackIntent(archiveRow.id, lease)
-            else rt.warn('ds-bot: archive rollback of the memory of %s left its queue row for recovery', bot?.name ?? botId)
+            if (dirsSynced) {
+              let queueCleared = false
+              try {
+                assertWriteLease(lease, 'memory/archive/rollback')
+                queueCleared = await removePendingArchiveRowFromDisk(archiveRow)
+              } catch {
+                queueCleared = false
+              }
+              if (queueCleared) await discardArchiveRollbackIntent(archiveRow.id, lease)
+              else rt.warn('ds-bot: archive rollback of the memory of %s left its queue row for recovery', bot?.name ?? botId)
+            } else {
+              rt.warn('ds-bot: archive rollback of the memory of %s left its intent for recovery', bot?.name ?? botId)
+            }
             rt.warn('ds-bot: archive of the memory of %s not logged and the cutoff row could not be saved; the memory stays in place: %s', bot?.name ?? botId, error)
             return
           }

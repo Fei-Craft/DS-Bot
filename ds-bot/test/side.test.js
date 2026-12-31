@@ -906,3 +906,29 @@ test('a scoped side-chat clear whose delete fails puts the chats back and retrie
   assert.equal(chatsOf(rt, 'b1').length, 0)
   assert.equal(existsSync(file), false, 'the retry removes the old chat file left on disk')
 })
+
+test('a scoped side-chat clear reads the disk file even while the Bot clear guard is held', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'chat-old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  // A Bot unknown to this host's cache (e.g. created on the previous writer) whose
+  // file exists on disk while the clear guard is active.
+  rt.state.bots.b2 = { id: 'b2', sessionId: 's-b2', name: 'Second', capabilities: [], color: 'deepseek', createdAt: 2 }
+  writeFileSync(join(home, 'side', 'b2.json'), JSON.stringify([
+    { id: 'chat-old', botId: 'b2', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] },
+  ]))
+  const realClearing = rt.isClearingBot
+  rt.isClearingBot = (botId) => botId === 'b2' || realClearing?.(botId) === true
+  try {
+    const ok = await rt.clearBotSideChats('b2', ['s-old'])
+    assert.equal(ok, true)
+  } finally {
+    rt.isClearingBot = realClearing
+  }
+  assert.equal(existsSync(join(home, 'side', 'b2.json')), false, 'the on-disk side chats are removed despite the clearing guard')
+  assert.equal(chatsOf(rt, 'b2').length, 0)
+})

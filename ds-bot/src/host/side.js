@@ -104,6 +104,22 @@ export function install(rt) {
     await rt.save()
   }
 
+  // Reads a Bot's saved chat list from disk without touching the cache or the
+  // clearing guard; clearBotSideChats needs it even while it holds the Bot's clear.
+  async function readBotFile(botId) {
+    let list = []
+    if (sideDir !== undefined) {
+      try {
+        const parsed = JSON.parse(await readFile(botFile(botId), 'utf8'))
+        if (Array.isArray(parsed)) list = parsed.filter(chat => chat !== null && typeof chat === 'object' && !Array.isArray(chat))
+      } catch (error) {
+        if (error?.code !== 'ENOENT') rt.warn('ds-bot: unreadable side chats %s: %s', botFile(botId), error?.code ?? error)
+      }
+    }
+    for (const chat of list) if (!Array.isArray(chat.entries)) chat.entries = []
+    return list
+  }
+
   // A Bot's chat list, reading its file once. The owning host records the
   // restart a previous process left behind: an 'answering' entry that is not
   // one of this process's flights failed with it, and the file is written
@@ -115,16 +131,7 @@ export function install(rt) {
     const pending = reading.get(botId)
     if (pending !== undefined) return pending
     const job = (async () => {
-      let list = []
-      if (sideDir !== undefined) {
-        try {
-          const parsed = JSON.parse(await readFile(botFile(botId), 'utf8'))
-          if (Array.isArray(parsed)) list = parsed.filter(chat => chat !== null && typeof chat === 'object' && !Array.isArray(chat))
-        } catch (error) {
-          if (error?.code !== 'ENOENT') rt.warn('ds-bot: unreadable side chats %s: %s', botFile(botId), error?.code ?? error)
-        }
-      }
-      for (const chat of list) if (!Array.isArray(chat.entries)) chat.entries = []
+      const list = await readBotFile(botId)
       if (writes()) {
         const now = Date.now()
         let touched = false
@@ -160,7 +167,7 @@ export function install(rt) {
     // Taking over a team the other host closed makes this one the writer:
     // re-read the loaded Bots so a leftover 'answering' is recorded now.
     if (!tookOver) return
-    for (const botId of [...chats.keys()]) {
+    for (const botId of new Set([...Object.keys(state.bots ?? {}), ...chats.keys()])) {
       chats.delete(botId)
       await readBot(botId)
     }
@@ -466,7 +473,9 @@ export function install(rt) {
     const pendingRead = reading.get(botId)
     if (pendingRead !== undefined) await pendingRead.catch(() => {})
     let list = chats.get(botId)
-    if (list === undefined && sideDir !== undefined && writes()) list = await readBot(botId).catch(() => [])
+    // The Bot's clear holds isClearingBot, which makes readBot() return an empty list;
+    // read the saved file directly so the on-disk chats are still filtered and removed.
+    if (list === undefined && sideDir !== undefined) list = await readBotFile(botId)
     if (!Array.isArray(list)) return true
     const removedEntries = []
     for (const chat of list) {

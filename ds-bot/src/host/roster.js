@@ -1048,6 +1048,9 @@ export function install(rt) {
     if (patch.private !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can make ${bot.name} private or open`)
     }
+    if (patch.private !== undefined && rt.isClearingBot?.(id) === true) {
+      throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+    }
     // The preset belongs to the user alone: no Bot may choose it for itself or another
     // one through update_bot.
     if (patch.agentPreset !== undefined && actorId !== undefined) {

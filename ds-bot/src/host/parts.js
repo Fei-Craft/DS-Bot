@@ -12564,7 +12564,10 @@ export function install(rt) {
               onCutoffLost: (_row, reason) => { cutoffLost = true; cutoffLostReason = reason },
             })
             moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
-            if (moved && archivePrivate) {
+            // A Bot flipped private while the archive ran must still register the moved
+            // folder so the privacy guard keeps treating it as its region.
+            const nowPrivate = archivePrivate || archiveOwner()?.private === true || rt.isPrivate?.(bot.id) === true
+            if (moved && nowPrivate) {
               const owner = archiveOwner()
               if (owner === undefined) {
                 registrationSaved = false

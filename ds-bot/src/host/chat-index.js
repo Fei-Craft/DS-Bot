@@ -2033,39 +2033,49 @@ export function install(rt) {
   // persisted beside the ids so the next retry rebuilds even though the rows are gone.
   let pendingRebuild = false
   const validPendingIds = value => (Array.isArray(value) ? value.filter(id => typeof id === 'string' && id !== '') : [])
-  function readPendingPurgesSync() {
-    if (pendingPurges !== undefined) return pendingPurges
+  // Reads the pending purge file without using the cache; another host sharing this
+  // home may have written ids or a rebuild request since this process last looked.
+  const readPendingPurgeFileSync = () => {
     try {
       const parsed = JSON.parse(readFileSync(pendingPurgePath, 'utf8'))
-      if (Array.isArray(parsed)) {
-        pendingPurges = new Set(validPendingIds(parsed))
-        pendingRebuild = false
-      } else {
-        pendingPurges = new Set(validPendingIds(parsed?.ids))
-        pendingRebuild = parsed?.rebuild === true
-      }
+      if (Array.isArray(parsed)) return { ids: validPendingIds(parsed), rebuild: false }
+      return { ids: validPendingIds(parsed?.ids), rebuild: parsed?.rebuild === true }
     } catch {
-      pendingPurges = new Set()
-      pendingRebuild = false
+      return { ids: [], rebuild: false }
     }
-    return pendingPurges
+  }
+  const mergePendingPurgesFromDisk = () => {
+    pendingPurges ??= new Set()
+    const disk = readPendingPurgeFileSync()
+    for (const id of disk.ids) pendingPurges.add(id)
+    if (disk.rebuild) pendingRebuild = true
+    return disk
   }
   let pendingPurgeWrites = Promise.resolve()
+  // What this process last wrote to the purge file, so a concurrent host's additions
+  // can be told apart from this process's own earlier snapshot.
+  let lastWrittenPendingIds = new Set()
+  let lastWrittenRebuild = false
   function writePendingPurges() {
     const write = async () => {
       const ids = [...(pendingPurges ?? [])]
+      const rebuild = pendingRebuild
       let temp
       try {
-        if (ids.length === 0 && !pendingRebuild) {
+        if (ids.length === 0 && !rebuild) {
           await rm(pendingPurgePath, { force: true })
+          lastWrittenPendingIds = new Set()
+          lastWrittenRebuild = false
           return
         }
         await mkdir(home, { recursive: true })
         temp = `${pendingPurgePath}.${process.pid}.${randomUUID()}.tmp`
-        const payload = pendingRebuild ? { ids, rebuild: true } : ids
+        const payload = rebuild ? { ids, rebuild: true } : ids
         await writeFile(temp, JSON.stringify(payload), 'utf8')
         await replaceFile(temp, pendingPurgePath)
         temp = undefined
+        lastWrittenPendingIds = new Set(ids)
+        lastWrittenRebuild = rebuild
       } catch (error) {
         if (temp !== undefined) await rm(temp, { force: true }).catch(() => {})
         rt.warn('ds-bot: pending chat index purges not saved: %s', error)
@@ -2078,7 +2088,8 @@ export function install(rt) {
 
   async function purgeChatIndexSessions(sessionIds) {
     const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : [sessionIds]).filter(id => typeof id === 'string' && id !== ''))]
-    const pending = readPendingPurgesSync()
+    mergePendingPurgesFromDisk()
+    const pending = pendingPurges
     for (const id of ids) pending.add(id)
     if (pending.size === 0 && !pendingRebuild) return []
     for (const id of pending) {
@@ -2138,6 +2149,7 @@ export function install(rt) {
         }
       })
     }
+    let rebuiltHere = false
     if (disposed || index !== chatIndex) {
       for (const id of targets) failed.add(id)
     } else if (deletedRows > 0 || pendingRebuild) {
@@ -2149,6 +2161,7 @@ export function install(rt) {
         index.db.exec("INSERT INTO lines(lines) VALUES('optimize')")
         index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('optimize')")
         pendingRebuild = false
+        rebuiltHere = true
       } catch (error) {
         pendingRebuild = true
         for (const id of targets) failed.add(id)
@@ -2156,6 +2169,14 @@ export function install(rt) {
       }
     }
     for (const id of targets) if (!failed.has(id)) pending.delete(id)
+    // Keep ids or a rebuild request another host wrote while this purge ran, without
+    // re-adding the targets this pass just finished removing.
+    const diskAfter = readPendingPurgeFileSync()
+    const targetSet = new Set(targets)
+    for (const id of diskAfter.ids) {
+      if (!lastWrittenPendingIds.has(id) && !targetSet.has(id)) pending.add(id)
+    }
+    if (!rebuiltHere && diskAfter.rebuild && !lastWrittenRebuild) pendingRebuild = true
     const left = pending.size > 0
     await writePendingPurges()
     if (left) rt.warn('ds-bot: %d cleared part(s) keep index rows pending retry: %s', pending.size, [...pending].join(', '))

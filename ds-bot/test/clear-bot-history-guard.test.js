@@ -900,3 +900,59 @@ test('an unrecoverable rollback intent does not suppress the still-active cutoff
   const journalRows = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
   assert.equal(journalRows.some(row => row.id === 'arc-fail'), true, 'the cutoff row lands in the log')
 })
+
+test('a public Bot cannot flip private while its chat is being cleared', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_PUBLIC_FLIP Keep me')
+  assert.notEqual(rt.state.bots.b1.private, true)
+  let releaseArchive
+  const archiveGate = new Promise(resolve => { releaseArchive = resolve })
+  let enteredArchive
+  const archiveStarted = new Promise(resolve => { enteredArchive = resolve })
+  const origArchive = rt.archiveBotMemory
+  rt.archiveBotMemory = async (...args) => {
+    enteredArchive()
+    await archiveGate
+    return origArchive.apply(rt, args)
+  }
+  const clearing = rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  await archiveStarted
+  const flip = await rt.updateBot('b1', { private: true }).then(() => null, error => error)
+  assert.equal(flip?.code, 'bot/busy', 'the privacy flip is refused during the clear')
+  assert.notEqual(rt.state.bots.b1.private, true)
+  releaseArchive()
+  const reply = await clearing
+  rt.archiveBotMemory = origArchive
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true)
+  assert.equal(rt.state.bots.b1.private, undefined)
+  assert.equal(existsSync(join(home, 'memory', 'bots', 'b1')), false)
+})
+
+test('an archive for a Bot flipped private during the move still registers its archive path', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_DIRECT_FLIP Keep me')
+  assert.notEqual(rt.state.bots.b1.private, true)
+  const movedPath = join(home, 'memory', 'archive', 'b1-flipped')
+  const origArchive = rt.archiveBotMemory
+  rt.archiveBotMemory = async () => {
+    mkdirSync(join(home, 'memory', 'bots', 'b1'), { recursive: true })
+    writeFileSync(join(home, 'memory', 'bots', 'b1', 'MEMORY.md'), '# Memory\n')
+    mkdirSync(movedPath, { recursive: true })
+    rt.state.bots.b1.private = true
+    return movedPath
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  rt.archiveBotMemory = origArchive
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.memoryCleared, true)
+  assert.equal(rt.state.bots.b1.private, true)
+  assert.equal(rt.state.bots.b1.archivePath, movedPath, 'the moved path is registered on the now-private Bot')
+  assert.ok(rt.state.bots.b1.archivePaths.includes(movedPath))
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(disk.bots.b1.archivePath, movedPath)
+})

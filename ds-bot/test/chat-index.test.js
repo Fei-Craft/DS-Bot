@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -1075,4 +1075,24 @@ test('overviewOwnChat drops counts and note preview for a session purged while n
   assert.equal(after.parts[0].messages, 0, 'the purged part counts as empty')
   assert.equal(after.parts[0].tools, 0)
   assert.equal(after.parts[0].errors, 0)
+})
+
+test('pending purge rewrites merge entries another host wrote to chat-index-purge.json', async (t) => {
+  const { rt } = runtime(t)
+  rt.warn = () => {}
+  await rt.purgeChatIndexSessions([])
+  const purgePath = join(rt.home, 'chat-index-purge.json')
+  writeFileSync(purgePath, JSON.stringify({ ids: ['s-other'], rebuild: true }), 'utf8')
+  const realReadOnly = rt.readOnly
+  rt.readOnly = () => 'locked for the test'
+  let pending
+  try {
+    pending = await rt.purgeChatIndexSessions(['s-mine'])
+  } finally {
+    rt.readOnly = realReadOnly
+  }
+  assert.ok(pending.includes('s-other') && pending.includes('s-mine'), `both hosts' ids stay pending: ${JSON.stringify(pending)}`)
+  const saved = JSON.parse(readFileSync(purgePath, 'utf8'))
+  assert.deepEqual([...saved.ids].sort(), ['s-mine', 's-other'])
+  assert.equal(saved.rebuild, true, 'the other host rebuild request is kept')
 })
