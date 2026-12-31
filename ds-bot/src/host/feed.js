@@ -147,10 +147,19 @@ export function install(rt) {
     }
     for (const client of clients) send(client, chunk)
   }
+  // Stream-only subscribers (the IM reply-stream bridge) see nothing but
+  // stream events and are deliberately not counted by listening().
+  const publishStreamTaps = (event, data) => {
+    if (event !== 'stream') return
+    for (const tap of streamTaps) {
+      try { tap(event, data) } catch { /* taps are isolated from the feed */ }
+    }
+  }
   const publish = (event, data) => {
     for (const tap of taps) {
       try { tap(event, data) } catch { /* taps are isolated from the feed */ }
     }
+    publishStreamTaps(event, data)
     publishLocal(event, data)
   }
 
@@ -310,9 +319,14 @@ export function install(rt) {
   // Non-SSE listeners (the phone link) get every event through a tap; a tap is
   // isolated so a slow or throwing listener never hurts SSE clients.
   const taps = new Set()
+  // Stream-only listeners: they receive only `stream` events (replayed and
+  // live), are not part of listening(), and therefore never push session/event
+  // updates through the displayItems hot path when no SSE client is watching.
+  const streamTaps = new Set()
   rt.feedTap = (listener) => { taps.add(listener); return () => taps.delete(listener) }
   // Remote subscribers (such as `dsBot/feed`) open at `hello` and then track every live event.
-  rt.subscribeFeed = (listener) => {
+  // `{ streamsOnly: true }` subscribes to the reply `stream` events alone (the IM typing bridge).
+  rt.subscribeFeed = (listener, { streamsOnly = false } = {}) => {
     // Evict stalled attempts before this subscriber is attached: the `end` frames eviction
     // publishes belong to the subscribers that already had the attempt, and `hello` stays
     // this one's first frame.
@@ -322,11 +336,33 @@ export function install(rt) {
     const attempts = snapshot()
     const held = []
     let open = false
-    const untap = rt.feedTap((event, data) => {
+    const push = (event, data) => {
+      if (streamsOnly && event !== 'stream') return
       if (open) listener(event, data)
       else held.push([event, data])
-    })
-    try { replay(listener, attempts) } catch { /* isolate subscriber errors */ }
+    }
+    let untap
+    if (streamsOnly) {
+      const tap = (event, data) => {
+        if (event === 'stream') push(event, data)
+      }
+      streamTaps.add(tap)
+      untap = () => streamTaps.delete(tap)
+    } else {
+      untap = rt.feedTap(push)
+    }
+    try {
+      if (streamsOnly) {
+        // Only stream frames are meaningful to a stream-only listener: no
+        // hello/revision/message replay and no non-stream live events.
+        for (const { attemptId, target, meta, text } of attempts) {
+          listener('stream', { ...target, attemptId, phase: 'start', ...meta })
+          if (text !== '') listener('stream', { ...target, attemptId, text })
+        }
+      } else {
+        replay(listener, attempts)
+      }
+    } catch { /* isolate subscriber errors */ }
     // Drain buffered events before flipping `open = true` so a synchronous publish inside a
     // listener appends to `held` and preserves strict FIFO ordering.
     while (held.length > 0) {
@@ -357,7 +393,12 @@ export function install(rt) {
   })
   rt.publishFeed = (event, data) => {
     if (listening()) publish(event, data)
-    else if (lastLocalLeftAt > 0) invalidateReplay()
+    else {
+      // A stream-only subscriber must still see reply stream events even when
+      // no SSE client or full tap keeps listening() true.
+      publishStreamTaps(event, data)
+      if (lastLocalLeftAt > 0) invalidateReplay()
+    }
   }
   // Computer-local SSE only (never fans out to paired phones, browsers, or remote RPC taps).
   const localListeners = new Set()

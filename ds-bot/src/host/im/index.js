@@ -102,6 +102,21 @@ export function capSentStore(sent) {
 
 const secretField = key => key.replace(/[A-Z]/g, char => `_${char}`).toUpperCase()
 
+// Insert/refresh one reply-stream ledger entry and bound the ledger. Re-setting
+// an existing key refreshes its LRU position so an active session's attempt
+// restart cannot evict itself; an overflow evicts the oldest other entry and
+// lets the caller finish that bubble before the entry is forgotten.
+export function recordStreamTyping(streamTyping, sessionId, entry, { max = 200, onEvict } = {}) {
+  streamTyping.delete(sessionId)
+  streamTyping.set(sessionId, entry)
+  while (streamTyping.size > max) {
+    const victimId = streamTyping.keys().next().value
+    const victim = streamTyping.get(victimId)
+    streamTyping.delete(victimId)
+    try { onEvict?.(victimId, victim) } catch { /* isolate eviction closure */ }
+  }
+}
+
 export function install(rt) {
   const { ctx, state } = rt
   const imDir = join(rt.home, 'im')
@@ -2458,30 +2473,44 @@ export function install(rt) {
   // onReplyStream.
   const streamTyping = new Map() // sessionId → { attemptId, text, connId?, chatKey? }
   const STREAM_TYPING_MAX = 200
-  const finishPendingTyping = (held, sessionId) => {
+  const finishPendingTyping = (held, sessionId, { blank = false } = {}) => {
     if (held === undefined || held.connId === undefined || held.chatKey === undefined) return
     // If a later attempt produced no text, close with the last non-empty text this
     // turn actually streamed instead of blanking the bubble with an empty string.
-    const text = held.text !== '' ? held.text : (held.closedText ?? '')
+    // blank=true is for an origin that no longer owns the chat: close the bubble
+    // without leaking the buffered reply text into it.
+    const text = blank ? '' : (held.text !== '' ? held.text : (held.closedText ?? ''))
     try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, text, sessionId) } catch { /* isolate adapter faults */ }
   }
   const closeTypingStream = (sessionId) => {
     const held = streamTyping.get(sessionId)
     if (held === undefined) return
     streamTyping.delete(sessionId)
-    // Pairing revoked, chat rebound or connection gone: drop rather than finish on
-    // a stale chat (the buffered text must not reach a chat that no longer owns it).
-    if (originOf(sessionId) === undefined) return
+    // Pairing revoked, chat rebound or connection gone: the buffered text must
+    // not reach a chat that no longer owns it, but the bubble this session
+    // already opened still has to be finished (empty text closes it without
+    // leaking the buffered reply). The origin snapshot names the old chat.
+    if (originOf(sessionId) === undefined) {
+      finishPendingTyping(held, sessionId, { blank: true })
+      return
+    }
     finishPendingTyping(held, sessionId)
+  }
+  // An origin only earns a typing ledger when its adapter actually exposes
+  // onReplyStream: other IM platforms must not occupy the 200-entry cap.
+  const streamingOriginOf = (sessionId) => {
+    const origin = originOf(sessionId)
+    if (origin === undefined) return undefined
+    return typeof runners.get(origin.conn.id)?.handle?.onReplyStream === 'function' ? origin : undefined
   }
   const replyStreamTap = (event, data) => {
     if (event !== 'stream' || data === undefined) return
     const { sessionId, attemptId, phase } = data
     if (sessionId === undefined) return
-    // Accumulate only for sessions that actually started from an IM chat: a
-    // desktop/API turn with the same bot streams nothing, and capturing it
-    // would only fill the ledger.
-    const origin = originOf(sessionId)
+    // Accumulate only for sessions that actually started from a streaming IM
+    // chat: a desktop/API turn with the same bot streams nothing, and capturing
+    // it would only fill the ledger.
+    const origin = streamingOriginOf(sessionId)
     if (origin === undefined) {
       if (phase === 'start') streamTyping.delete(sessionId)
       return
@@ -2494,14 +2523,23 @@ export function install(rt) {
         // Keep the last streamed text and the origin snapshot across a tool-call
         // attempt restart: a cancelled/errored later attempt must still be able to
         // close the bubble that an earlier attempt opened.
-        streamTyping.set(sessionId, {
+        const entry = {
           attemptId,
           text: '',
           closedText: previous?.text || previous?.closedText || '',
           connId: origin.conn.id,
           chatKey: origin.chatKey,
+        }
+        // Refresh insertion order before re-setting so an active session's
+        // attempt restart cannot evict itself as the oldest key. Evicting a
+        // still-active bubble finishes it first: dropping the entry silently
+        // would leave the chat's bubble hanging forever.
+        recordStreamTyping(streamTyping, sessionId, entry, {
+          max: STREAM_TYPING_MAX,
+          onEvict: (victimId, victim) => {
+            if (originOf(victimId) !== undefined) finishPendingTyping(victim, victimId)
+          },
         })
-        while (streamTyping.size >= STREAM_TYPING_MAX) streamTyping.delete(streamTyping.keys().next().value)
       }
       return
     }
@@ -2520,13 +2558,14 @@ export function install(rt) {
     try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk', sessionId) } catch { /* isolate adapter faults */ }
   }
   // The feed tap exists only while a running adapter can actually stream
-  // replies: feed.listening() stays false for deployments without such an IM
-  // runner, so ordinary sessions pay nothing for the hook.
+  // replies and subscribes to stream events only: it must not make
+  // feed.listening() permanently true or drag every session/event through the
+  // displayItems hot path when no SSE client is watching.
   let offReplyStream
   const syncReplyStreamTap = () => {
     const needed = [...runners.values()].some(runner => typeof runner.handle?.onReplyStream === 'function')
     if (needed && offReplyStream === undefined) {
-      offReplyStream = rt.subscribeFeed?.(replyStreamTap)
+      offReplyStream = rt.subscribeFeed?.(replyStreamTap, { streamsOnly: true })
     } else if (!needed && offReplyStream !== undefined) {
       offReplyStream()
       offReplyStream = undefined
@@ -4855,7 +4894,9 @@ export function install(rt) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-        return false
+        // Same acceptance semantics as answerQuestionCard: a durably consumed
+        // answer is accepted even if the question itself has already left state.
+        return consumed === 'answered'
       }
       const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
@@ -4863,6 +4904,7 @@ export function install(rt) {
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
+      if (answered !== false && answered !== 'stale' && typeof found?.sessionId === 'string') action.sessionId = found.sessionId
       return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('v:') && cut > 2) {
@@ -4872,13 +4914,20 @@ export function install(rt) {
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
+      if (answered !== false && answered !== 'stale') {
+        const viewFound = viewById(cardKey.slice(2))
+        if (typeof viewFound?.sessionId === 'string') action.sessionId = viewFound.sessionId
+      }
       return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
         const entry = rt.approvalsView?.().find(item => `a:${item.id}` === cardKey)
         const answered = await answerApprovalCard(conn, chat, cardKey, choice, actionEpoch, actionRunner)
-        if (answered === 'answered' && shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
+        if (answered === 'answered') {
+          if (typeof entry?.sessionId === 'string') action.sessionId = entry.sessionId
+          if (shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
+        }
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
         return answered === 'answered'
       }

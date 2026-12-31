@@ -51,6 +51,8 @@ const STREAM_EMPTY_COPY = 'Done.'
 const STREAM_THROTTLE_MS = 2000
 const STREAM_MIN_DELTA = 30
 const STREAM_CONTENT_MAX = 20480
+// Bounded memory for turn-boundary detached prefixes (one per chat+session).
+const STREAM_TYPING_DETACHED_MAX = 64
 // The empty-submit hint rides the event's passive channel; it is copy, not a
 // data payload, so it lives with the other wire-facing strings here.
 const EMPTY_PICK_HINT = '未选择任何选项，请先勾选后再提交'
@@ -68,6 +70,12 @@ const byteTruncate = (text, maxBytes) => {
 }
 const LAST_REQ_ID_MAX = 1000
 const LAST_EVENT_ID_MAX = 1000
+const LAST_INBOUND_MSGID_MAX = 1000
+// Approval card text cleanup, shared by the approvalPath dedupe so the short
+// path/command and the card body are normalised the same way.
+const approvalPlain = (value) => String(value ?? '').replace(/[#*>|`]/g, '').replace(/\s+/g, ' ').trim()
+const normalizeApprovalPath = (value) => String(value ?? '').replace(/\\/g, '/').replace(/^["'“‘]+|["'”’]+$/g, '')
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // A callback req_id dies with the socket session that issued it, and the passive
 // reply window itself is short-lived. Past it, aibot_respond_msg goes nowhere —
 // the chat falls back to an active aibot_send_msg instead. A send near the edge
@@ -410,7 +418,7 @@ export default {
       })
     }
 
-    const onCallback = async (headers, body, session = {}) => {
+    const processCallback = async (headers, body, session = {}) => {
       if (stopped) return
       // Only the two documented chat types are dispatched. A callback with a
       // missing or unknown chattype would otherwise fall through as a "group"
@@ -505,6 +513,31 @@ export default {
         quote: quotedOf(body.quote),
       })
     }
+    // The gateway replays a message callback whose receipt timed out (same
+    // msgid). A replay must not run the turn boundary again: that would drop
+    // the bubble the original message opened without closing it. Replays are
+    // ignored before any typing state is touched; the core still keeps its own
+    // messageId dedupe for replays that reach it another way.
+    const seenInboundMsgIds = new Map()
+    const inboundMsgInFlight = new Set()
+    const onCallback = async (headers, body, session = {}) => {
+      if (stopped) return
+      if (body.chattype !== 'single' && body.chattype !== 'group') return
+      const inboundId = String(body.msgid ?? '')
+      if (inboundId !== '') {
+        if (seenInboundMsgIds.has(inboundId) || inboundMsgInFlight.has(inboundId)) return
+        inboundMsgInFlight.add(inboundId)
+      }
+      try {
+        await processCallback(headers, body, session)
+        if (inboundId !== '') {
+          seenInboundMsgIds.set(inboundId, Date.now())
+          while (seenInboundMsgIds.size > LAST_INBOUND_MSGID_MAX) seenInboundMsgIds.delete(seenInboundMsgIds.keys().next().value)
+        }
+      } finally {
+        if (inboundId !== '') inboundMsgInFlight.delete(inboundId)
+      }
+    }
 
     // The gateway replays card events after timeouts (the 12-06 upgrade hit a
     // replay regression on the send side): a replayed event must not run the
@@ -583,13 +616,14 @@ export default {
       // carries no userids in groups) and locked in a stranger's pick even
       // when the core then rejected the action. The core's answer path is
       // in-memory work, well inside WeCom's 5-second update window.
-      const accepted = await handlers.onAction({
+      const action = {
         chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
         sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
         data: actionData,
         id: eventMsgId,
         messageId: eventMsgId,
-      }) === true
+      }
+      const accepted = await handlers.onAction(action) === true
       // A reconnect while the core was handling the action: the old socket's
       // req_id cannot be answered on the new one, so leave the event unhandled
       // for the gateway's replay instead of greying out into the void.
@@ -675,7 +709,7 @@ export default {
       // instead of being dropped by the dedupe ledger.
       if (greyed) {
         rememberEvent(eventMsgId)
-        openEventStream(key, eventReqId)
+        openEventStream(key, eventReqId, typeof action.sessionId === 'string' && action.sessionId !== '' ? action.sessionId : undefined)
       }
     }
 
@@ -832,7 +866,7 @@ export default {
             terminateSocket(next, 4000, 'disconnected_event')
             return
           }
-          const key = chatKeyOf(body, body.event?.template_card_event ?? body.template_card_event ?? {})
+          const key = chatKeyOf(body, body.event?.template_card_event ?? body.template_card_event ?? body.event ?? {})
           // Pin the socket session the event arrived on: a reconnect while the
           // core handles the action must not send the old req_id on the new socket.
           const session = {
@@ -897,12 +931,52 @@ export default {
     const typingThrottled = new Set()
     const typingConfig = {
       enabled: env.config?.streamTypingEnabled !== false,
-      throttleMs: Number(env.config?.streamThrottleMs) > 0 ? Number(env.config.streamThrottleMs) : STREAM_THROTTLE_MS,
+      // Bounded like the socket timeouts: 0, negative, Infinity or a value past
+      // setTimeout's 32-bit range fall back to the default instead of arming a
+      // timer that fires immediately or never.
+      throttleMs: parseBoundedTimeout(env.config?.streamThrottleMs, STREAM_THROTTLE_MS),
+    }
+    // Recent typing bubbles closed by a new-message turn boundary keep their
+    // owner and prefix so the old turn's residual chunks cannot open a second
+    // bubble on the new callback's req_id while the new turn is running.
+    const detachedTyping = new Map() // `${chatKey}\0${turnKey}` → { prefix }
+    const detachedKeyOf = (chatKey, turnKey) => turnKey === undefined ? undefined : `${chatKey}\0${turnKey}`
+    const rememberDetached = (chatKey, turnKey, prefix) => {
+      const key = detachedKeyOf(chatKey, turnKey)
+      if (key === undefined || prefix === '') return
+      detachedTyping.delete(key)
+      detachedTyping.set(key, prefix)
+      while (detachedTyping.size > STREAM_TYPING_DETACHED_MAX) detachedTyping.delete(detachedTyping.keys().next().value)
+    }
+    const detachedPrefixOf = (chatKey, turnKey) => {
+      const key = detachedKeyOf(chatKey, turnKey)
+      return key === undefined ? undefined : detachedTyping.get(key)
+    }
+    // Whether the req_id a typing bubble was opened on is still usable. A
+    // passive bubble must still own the chat's current passive window (a long
+    // turn past the 4.5-minute window or a reconnect clears it); an event
+    // bubble lives on its event req_id until the socket session changes or the
+    // reply window passes. Anything else must not receive a finish frame: the
+    // gateway has forgotten that req_id and the reply falls back to an active
+    // aibot_send_msg instead.
+    const streamReqIdValid = (chatKey, held) => {
+      if (held.reqId === undefined || retiredReqIds.has(held.reqId)) return undefined
+      if (held.reqSource === 'event') {
+        if (held.socketGen !== generation || !subscribed) return undefined
+        if (held.expiresAt !== undefined && Date.now() >= held.expiresAt) return undefined
+        return held.reqId
+      }
+      const current = passiveReqId(chatKey)
+      if (current === undefined || current !== held.reqId) return undefined
+      return current
     }
     const finishTyping = async (chatKey, held, content) => {
-      // The stream is bound to the reqId it was opened on (a card submission's
-      // event req_id): the passive-window lookup alone cannot see it.
-      const reqId = held.reqId ?? passiveReqId(chatKey)
+      // The stream is bound to the reqId it was opened on. Re-resolve the
+      // channel now: a long turn can outlive the passive window, or a reconnect
+      // can clear every req_id. In that case do NOT finish on the dead req_id
+      // (the gateway drops it and the answer is lost) — return false so send()
+      // falls back to the chunk loop / active aibot_send_msg.
+      const reqId = streamReqIdValid(chatKey, held)
       if (reqId === undefined) return false
       if (Buffer.byteLength(content, 'utf8') > STREAM_CONTENT_MAX) {
         // The full reply overflows the stream cap: close the open bubble with
@@ -913,9 +987,8 @@ export default {
         if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
         await serializePassive(reqId, () => {
           // Re-check under the lock: the queue may have waited a while.
-          if (stopped || stopping.signal.aborted || retiredReqIds.has(reqId) || (held.reqId ?? passiveReqId(chatKey)) !== reqId) {
-            return Promise.reject(new Error('typing stream closed before finish'))
-          }
+          if (stopped || stopping.signal.aborted) return Promise.reject(new Error('typing stream closed before finish'))
+          if (streamReqIdValid(chatKey, held) !== reqId) return Promise.reject(Object.assign(new Error('typing window closed before finish'), { staleWindow: true }))
           return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
         })
         return false
@@ -931,10 +1004,9 @@ export default {
         // Re-check under the lock: the queue may have waited a while. Note
         // held.closed is NOT checked here — send() closes the entry before
         // calling finishTyping, and this frame IS the closing action; only a
-        // dead connection or a moved passive window may abort it.
-        if (stopped || stopping.signal.aborted || retiredReqIds.has(reqId) || (held.reqId ?? passiveReqId(chatKey)) !== reqId) {
-          return Promise.reject(new Error('typing stream closed before finish'))
-        }
+        // dead connection or an expired/moved real req_id window may abort it.
+        if (stopped || stopping.signal.aborted) return Promise.reject(new Error('typing stream closed before finish'))
+        if (streamReqIdValid(chatKey, held) !== reqId) return Promise.reject(Object.assign(new Error('typing window closed before finish'), { staleWindow: true }))
         return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
       })
       return true
@@ -956,19 +1028,27 @@ export default {
       // arriving while the bot is still generating would truncate the visible
       // answer mid-sentence (the tail is partial text). The bubble stays at
       // its partial state; the follow-up turn's reply arrives as a separate
-      // complete message via the chunk loop.
+      // complete message via the chunk loop. Remember the detached owner's
+      // prefix so its residual chunks cannot open a new bubble on the next
+      // message's req_id.
+      rememberDetached(chatKey, held.owner, held.text)
       stopTyping(chatKey)
     }
     const closePlaceholder = (chatKey, held) => {
       // A card-submission placeholder has no text yet; stopping it must close
-      // it explicitly or WeCom shows the placeholder forever.
-      if (held?.state !== 'OPEN' || held.reqId === undefined || stopped || stopping.signal.aborted) return
+      // it explicitly or WeCom shows the placeholder forever. Only when the
+      // placeholder frame actually landed (opened) and its window is still
+      // valid: a failed/queued placeholder must not get a phantom Done. frame.
+      if (held?.state !== 'OPEN' || held.opened !== true || held.reqId === undefined || stopped || stopping.signal.aborted) return
       if (retiredReqIds.has(held.reqId)) return
+      const reqId = streamReqIdValid(chatKey, held)
+      if (reqId === undefined) return
       const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content: STREAM_EMPTY_COPY } }
       if (body.msgtype !== 'stream') return
-      void serializePassive(held.reqId, () => {
-        if (stopped || stopping.signal.aborted || retiredReqIds.has(held.reqId)) return Promise.resolve()
-        return request('aibot_respond_msg', body, held.reqId, { retireOnAmbiguous: true })
+      void serializePassive(reqId, () => {
+        if (stopped || stopping.signal.aborted) return Promise.resolve()
+        if (streamReqIdValid(chatKey, held) !== reqId) return Promise.resolve()
+        return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
       }).catch(() => {})
     }
     const stopTyping = (chatKey) => {
@@ -992,13 +1072,17 @@ export default {
       if (held === undefined || held.closed) return
       // Another session's turn ending must not close the bubble this one owns.
       if (turnKey !== undefined && held.owner !== undefined && held.owner !== turnKey) return
+      // A placeholder whose owner is still unknown must not be closed by a
+      // session-less turn/end notification before the submitting session's
+      // first chunk or send claims it.
+      if (held.owner === undefined && held.state === 'OPEN' && turnKey === undefined) return
       held.closed = true
       if (held.timer !== undefined) clearTimeout(held.timer)
       typing.delete(chatKey)
-      // Resolve the channel once: the stream was opened on this req_id (a
-      // message callback's or a card event's). Re-reading passiveReqId later
-      // could pick up the next turn's message req_id.
-      const reqId = held.reqId ?? passiveReqId(chatKey)
+      // Re-resolve the real req_id window once: a long turn or reconnect may
+      // have made a passive/event req_id unusable, in which case sending a
+      // finish frame to it would be lost. Never fall back to a fresh req_id.
+      const reqId = streamReqIdValid(chatKey, held)
       if (reqId === undefined) return
       void (async () => {
         try {
@@ -1006,8 +1090,8 @@ export default {
           const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content: byteTruncate(content, STREAM_CONTENT_MAX) } }
           if (body.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
           await serializePassive(reqId, () => {
-            if (stopped || stopping.signal.aborted || retiredReqIds.has(reqId)) return Promise.resolve()
-            if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
+            if (stopped || stopping.signal.aborted) return Promise.resolve()
+            if (streamReqIdValid(chatKey, held) !== reqId) return Promise.resolve()
             return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
           })
         } catch { /* best effort: the bubble just stays partial */ }
@@ -1018,7 +1102,7 @@ export default {
     // reply. The placeholder rides the event's req_id (serialized behind the
     // grey-out update, which the 5-second window makes urgent). A failure
     // drops the stream at once; the answer falls back to the ordinary loop.
-    const openEventStream = (chatKey, reqId) => {
+    const openEventStream = (chatKey, reqId, owner) => {
       if (!typingConfig.enabled || stopped || stopping.signal.aborted) return
       // A turn is already streaming text into this chat: a card submission
       // must not tear its bubble down for a placeholder.
@@ -1030,24 +1114,89 @@ export default {
       // can open a fresh stream.
       stopTyping(chatKey)
       if (typingThrottled.has(chatKey)) return
-      const held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId, owner: undefined, state: 'OPEN', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false }
+      const held = {
+        id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        reqId, reqSource: 'event', socketGen: generation,
+        expiresAt: Date.now() + PASSIVE_REPLY_TTL_MS - PASSIVE_REPLY_MARGIN_MS,
+        owner: owner ?? undefined, state: 'OPEN', text: '', lastAt: 0, lastLen: 0,
+        timer: undefined, closed: false, opened: false,
+      }
       typing.set(chatKey, held)
       void (async () => {
         try {
           const frame = { msgtype: 'stream', stream: { id: held.id, finish: false, content: STREAM_PLACEHOLDER } }
           if (frame.msgtype !== 'stream') throw new Error('wire msgtype assert failed')
-          await serializePassive(reqId, () => request('aibot_respond_msg', frame, reqId, { retireOnAmbiguous: true }))
-        } catch {
+          await serializePassive(reqId, () => {
+            // Re-check under the lock: the queue may have waited behind a
+            // previous frame while a new message closed this placeholder or the
+            // connection stopped. No frame may leave for a dead entry.
+            if (held.closed || typing.get(chatKey) !== held || stopped || stopping.signal.aborted || retiredReqIds.has(reqId)) {
+              return Promise.reject(Object.assign(new Error('typing placeholder closed before open'), { superseded: true }))
+            }
+            if (streamReqIdValid(chatKey, held) !== reqId) {
+              return Promise.reject(Object.assign(new Error('typing placeholder window closed'), { staleWindow: true }))
+            }
+            return request('aibot_respond_msg', frame, reqId, { retireOnAmbiguous: true })
+          })
+          // Only a placeholder frame that actually reached the wire has a
+          // bubble to close later: closePlaceholder checks this flag.
+          held.opened = true
+          if (held.closed || typing.get(chatKey) !== held) closePlaceholder(chatKey, held)
+        } catch (error) {
           // Only tear down this stream: a newer stream may have replaced the entry.
-          if (typing.get(chatKey) === held) stopTyping(chatKey)
+          if (typing.get(chatKey) === held) {
+            if (error?.permanent === true) retireReqId(reqId)
+            if (!stopped && !stopping.signal.aborted) typingThrottled.add(chatKey)
+            // Nothing was opened, so drop the entry WITHOUT closePlaceholder:
+            // sending a finish:true "Done." frame after a refused/failed
+            // placeholder would be a phantom reply the user never asked for.
+            held.closed = true
+            if (held.timer !== undefined) clearTimeout(held.timer)
+            typing.delete(chatKey)
+          }
         }
       })()
     }
+    // One last attempt to close a bubble that a refused finish left open. Only
+    // on the same still-valid req_id; if the window is gone this gives up and
+    // send() falls back to the ordinary chunk loop.
+    const finishTypingBestEffort = async (chatKey, held, content) => {
+      if (held.lastAt === 0 && held.opened !== true) return false
+      const reqId = streamReqIdValid(chatKey, held)
+      if (reqId === undefined) return false
+      const body = { msgtype: 'stream', stream: { id: held.id, finish: true, content: byteTruncate(content, STREAM_CONTENT_MAX) } }
+      try {
+        let sent = false
+        await serializePassive(reqId, () => {
+          if (stopped || stopping.signal.aborted) return Promise.resolve()
+          if (streamReqIdValid(chatKey, held) !== reqId) return Promise.resolve()
+          return request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true }).then(() => { sent = true })
+        })
+        return sent
+      } catch {
+        return false
+      }
+    }
     const onReplyStream = (chatKey, text, phase, turnKey) => {
       const nextText = String(text ?? '')
+      let held = typing.get(chatKey)
+      // A held stream whose real req_id window has expired (long turn,
+      // reconnect) can no longer send typing frames: stop it here so the final
+      // send() falls back to the active chunk path instead of stalling 15s on
+      // a dead passive req_id.
+      if (held !== undefined && held.closed === false && streamReqIdValid(chatKey, held) === undefined) {
+        // The owner's text still needs to leave: keep the typed prefix's
+        // detached marker out of the way here — stopTyping just drops it.
+        stopTyping(chatKey)
+        held = undefined
+      }
+      // Residual chunks of a turn closed by a new-message boundary must not
+      // open a second bubble on the new callback's req_id.
+      const detachedPrefix = detachedPrefixOf(chatKey, turnKey)
+      if (detachedPrefix !== undefined && nextText.startsWith(detachedPrefix)
+        && (held === undefined || !held.text.startsWith(detachedPrefix))) return
       const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : (typing.get(chatKey)?.reqId ?? passiveReqId(chatKey)) === undefined ? 'no-reqid' : undefined)
       if (reason) return
-      let held = typing.get(chatKey)
       if (held?.closed === true) return
       if (held !== undefined) {
         // A second session streaming into the same chat (a group with more
@@ -1058,7 +1207,7 @@ export default {
       }
       if (held === undefined) {
         if (phase === 'end') return
-        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), owner: turnKey, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), reqSource: 'passive', owner: turnKey, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
         typing.set(chatKey, held)
       }
       // A new attempt after a tool call restarts the accumulator from zero:
@@ -1084,8 +1233,8 @@ export default {
         // this flush belongs to a dead stream and must not send or re-arm.
         if (typing.get(chatKey) !== held) return
         if (held.text === '' && held.lastLen === 0) return
-        const reqId = held.reqId ?? passiveReqId(chatKey)
-        if (reqId === undefined) { stopTyping(chatKey); return }
+        const reqId = held.reqId
+        if (reqId === undefined || streamReqIdValid(chatKey, held) !== reqId) { stopTyping(chatKey); return }
         // The first frame goes out whatever its size (the chat should see the
         // stream start right away); later frames wait for a worthwhile delta
         // inside an open throttle window.
@@ -1108,7 +1257,7 @@ export default {
           // during the previous round trip are coalesced into one latest frame.
           await serializePassive(reqId, () => {
             if (held.closed || typing.get(chatKey) !== held || stopped || stopping.signal.aborted) return Promise.resolve()
-            if ((held.reqId ?? passiveReqId(chatKey)) !== reqId) return Promise.resolve()
+            if (streamReqIdValid(chatKey, held) !== reqId) return Promise.resolve()
             const content = held.text
             // Deltas that arrived while the lock was held may have pushed the
             // text past the cap: stop typing, keep the entry for send()'s
@@ -1132,13 +1281,14 @@ export default {
               return result
             })
           })
-        } catch {
+        } catch (error) {
           // Rate limit, retired req_id, lost socket: stop typing for this chat
           // at once — the reply itself still goes out through the ordinary loop.
           // Only when this entry still owns the chat: a failure of a superseded
           // stream must not tear down the newer turn's bubble.
           if (typing.get(chatKey) === held) {
-            typingThrottled.add(chatKey)
+            if (error?.permanent === true) retireReqId(reqId)
+            if (error?.staleWindow !== true && !stopped && !stopping.signal.aborted) typingThrottled.add(chatKey)
             stopTyping(chatKey)
           }
           held.inFlight = false
@@ -1225,6 +1375,7 @@ export default {
       let cardDesc = ''
       let descTruncated = false
       let pathShortened = false
+      let rawCommandDetail = false
       const headAt = plain.search(/[:：]/)
       if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
       if (isApproval) {
@@ -1244,16 +1395,36 @@ export default {
         // repeated arguments like `cp data1 data1`, and the escalation
         // strip above already removes the phrase it was guarding.
         const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
-        // Only an exact token equal to the short path is dropped from the rest
-        // of the desc — never a longer path/URL that happens to share its tail.
-        // When the original path was shortened, the untouched full text must
-        // still go out as the detail message so the approver sees the real
-        // parent path before approving.
+        // approvalPath has two shapes: a shortened pure path ('prod/config.yaml'
+        // from approval-path.js) and a whole command line kept verbatim because
+        // whitespace makes truncation unsafe. They need different dedupe:
+        // - path: compare/list token-by-token with separators normalised
+        //   (\ → /) and surrounding quotes stripped, so Windows paths and
+        //   quoted JSON values still match the displayed short path; only an
+        //   exact token is dropped (a longer path sharing its tail stays).
+        // - command: normalise it with the same markdown cleanup as `plain`
+        //   (strip # * > | ` and collapse whitespace) before removing the
+        //   cleaned copy from the body, so the command is shown only once as
+        //   the desc prefix and does not push tool/reason out of the budget.
+        const approvalIsCommand = shortPath !== '' && /\s/.test(shortPath)
+        rawCommandDetail = approvalIsCommand && /[\n\r]|\s{2,}/.test(shortPath)
         let descBody = packed
         if (shortPath !== '') {
-          const escaped = shortPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          pathShortened = chunk.split(/[\s，。；;,|｜()（）]+/).some(token => token.length > shortPath.length && token.endsWith(shortPath))
-          descBody = packed.replace(new RegExp(`(^|\\s)${escaped}(?=\\s|$)`, 'g'), '$1').replace(/\s+/g, ' ').trim()
+          if (approvalIsCommand) {
+            const normalized = approvalPlain(shortPath)
+            if (normalized !== '') {
+              const pattern = escapeRegex(normalized)
+              descBody = packed.replace(new RegExp(`(^|\\s)${pattern}(?=\\s|$)`, 'g'), '$1').replace(/\s+/g, ' ').trim()
+            }
+          } else {
+            const normalized = normalizeApprovalPath(shortPath)
+            pathShortened = chunk.split(/[\s，。；;,|｜()（）]+/).some(token => {
+              const candidate = normalizeApprovalPath(token)
+              return candidate.length > normalized.length && candidate.endsWith(normalized)
+            })
+            const pattern = normalized.split('/').map(escapeRegex).join('[/\\\\]')
+            descBody = packed.replace(new RegExp(`(^|\\s)["'“‘]?${pattern}["'”’]?(?=\\s|$)`, 'g'), '$1').replace(/\s+/g, ' ').trim()
+          }
         }
         cardDesc = [shortPath, ...descBody.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
         const descPoints = Array.from(cardDesc)
@@ -1301,7 +1472,7 @@ export default {
           || descTruncated
           || detailLines.some(l => l.trim().length > CARD_DETAIL_LINE_CHARS)
           || detailLines.some(l => /^\d+\.\s.*\s—\s.+/.test(l.trim())))
-        : (descTruncated || plain.length > 120 || shellSensitive || pathShortened))
+        : (descTruncated || plain.length > 120 || shellSensitive || pathShortened || rawCommandDetail))
       if (needDetail) {
         try { await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chatKey }) } catch { /* best effort */ }
       }
@@ -1400,9 +1571,22 @@ export default {
           : ''
         // Only the session that owns the bubble (matching replyOfSession) may
         // close it: cards, notices and other sessions' replies leave it alone.
+        // A card-submission placeholder whose owner was not resolvable at
+        // creation is likewise not closed by a session-less send (a notice or
+        // card) while it is still OPEN — only a reply or the first chunk claims it.
+        const placeholderUnowned = typingHeld !== undefined && typingHeld.closed === false
+          && typingHeld.owner === undefined && typingHeld.state === 'OPEN' && replySession === ''
         const foreignStream = typingHeld !== undefined && typingHeld.closed === false
-          && typingHeld.owner !== undefined && (replySession === '' || typingHeld.owner !== replySession)
-        if (!foreignStream) typingThrottled.delete(chat.key)
+          && ((typingHeld.owner !== undefined && (replySession === '' || typingHeld.owner !== replySession))
+            || placeholderUnowned)
+        if (!foreignStream) {
+          if (typingHeld !== undefined && typingHeld.closed === false && typingHeld.owner === undefined && replySession !== '') {
+            // The core could not name the submitting session at creation: the
+            // first reply carrying replyOfSession adopts the placeholder.
+            typingHeld.owner = replySession
+          }
+          typingThrottled.delete(chat.key)
+        }
         const chunks = chunkMarkdown(fullText, TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
@@ -1455,7 +1639,12 @@ export default {
               // duplicated); the ledger above keeps an explicit retry a no-op.
               throw error
             }
-            finished = false
+            // Non-ambiguous refusal (rate limit, retired req_id, socket gone):
+            // if a bubble was already opened, try one best-effort finish on
+            // the still-valid req_id so the partial bubble does not hang; if
+            // that fails too, fall through to the chunk loop (whose active
+            // fallback still delivers the whole answer).
+            finished = await finishTypingBestEffort(chat.key, typingHeld, fullText)
           }
           typing.delete(chat.key)
           if (finished) {
@@ -1514,8 +1703,11 @@ export default {
         typingThrottled.clear()
         // Deleting the current entry while a Map iterates is safe.
         for (const chatKey of typing.keys()) stopTyping(chatKey)
+        detachedTyping.clear()
         seenEventIds.clear()
         eventInFlight.clear()
+        seenInboundMsgIds.clear()
+        inboundMsgInFlight.clear()
         // An interrupted send is indistinguishable from a socket close: its frame
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a

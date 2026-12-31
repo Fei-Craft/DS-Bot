@@ -39,7 +39,7 @@ function start({ pages = {}, services = {}, team = TEAM } = {}) {
     routes[options.path] = options
     return register(options)
   }
-  apply(ctx, { home })
+  const rt = apply(ctx, { home })
   const call = async (endpoint, payload) => {
     const response = await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -48,8 +48,46 @@ function start({ pages = {}, services = {}, team = TEAM } = {}) {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, call, stop, routes }
+  return { ctx, call, stop, routes, rt }
 }
+
+// 2026-12-31 review round: a streamsOnly subscriber (the IM reply-stream
+// bridge) sees reply stream events only and must not keep listening() true —
+// session/event traffic must not run the displayItems hot path for it.
+test('a streamsOnly subscriber sees only stream events and does not arm the displayItems hot path', async (t) => {
+  const { ctx, stop, rt } = start()
+  t.after(stop)
+  let displayCalls = 0
+  const originalDisplay = rt.displayItems
+  rt.displayItems = (...args) => {
+    displayCalls += 1
+    return originalDisplay(...args)
+  }
+  const seen = []
+  const off = rt.subscribeFeed((event, data) => { seen.push({ event, data }) }, { streamsOnly: true })
+  try {
+    emitStream(ctx, { agent: { id: 'm1c' }, frame: { type: 'start', attemptId: 'streams-only', turn: 1 } })
+    emitStream(ctx, { agent: { id: 'm1c' }, frame: { type: 'chunk', attemptId: 'streams-only', chunk: { type: 'text-delta', text: 'hello stream' } } })
+    assert.deepEqual(seen.map(item => item.event), ['stream', 'stream'])
+    assert.equal(seen[0].data.phase, 'start')
+    assert.equal(seen[1].data.text, 'hello stream')
+    // Non-stream publications never reach the stream-only subscriber.
+    rt.publishFeed('revision', { revision: 4 })
+    rt.publishFeed('message', { botId: 'm1', sessionId: 'm1c', item: { kind: 'bot' } })
+    rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1c', attemptId: 'streams-only', text: 'via publishFeed' })
+    assert.deepEqual(seen.map(item => item.event), ['stream', 'stream', 'stream'])
+    assert.equal(seen.at(-1).data.text, 'via publishFeed')
+    // A chat-owned session/event must not call displayItems: the stream-only
+    // tap does not keep listening() true.
+    emitSessionEvent(ctx, { id: 'm1c' }, userMessage('hi', 1))
+    assert.equal(displayCalls, 0, 'the stream-only subscriber did not arm the session/event displayItems path')
+    assert.equal(seen.every(item => item.event === 'stream'), true, 'only stream events reached the subscriber')
+  } finally {
+    off()
+  }
+  emitStream(ctx, { agent: { id: 'm1c' }, frame: { type: 'chunk', attemptId: 'streams-only', chunk: { type: 'text-delta', text: 'after off' } } })
+  assert.equal(seen.some(item => item.data?.text === 'after off'), false, 'unsubscribing stopped delivery')
+})
 
 // Fires one assistant-stream frame at every registered plain listener, as a real
 // emit does. Picking just the last listener (`.at(-1)`) breaks when a later module

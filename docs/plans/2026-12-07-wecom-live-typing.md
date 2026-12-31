@@ -1,6 +1,7 @@
 # WeCom live typing (real streaming into the chat window)
 
-Date: 2026-12-07 · Status: implemented on feat/wecom-live-typing · Author area: perrypeng-peng
+- Date: 2026-12-07
+- Related: PR #3418
 
 ## Goal
 
@@ -38,6 +39,15 @@ byte-identical when typing is off or fails.
   stream). The card still rides its own `template_card` frame, built by the
   shared `buildCardFrame` so the typing and non-typing paths stay
   byte-identical.
+- Over-cap replies: `STREAM_CONTENT_MAX` is 20480 UTF-8 bytes (the gateway's
+  stream-frame content cap). A reply over that cap closes the open bubble with
+  a safely truncated `finish:true` prefix, then re-sends the complete reply as
+  the ordinary markdown chunks. A finish frame refused by the gateway (or a
+  `req_id` whose passive reply window expired / was cleared by reconnect) is
+  not retried on a dead `req_id`: the reply falls back to the chunk loop
+  (`aibot_send_msg` once the passive window is gone). An already-opened bubble
+  gets one best-effort finish first; if the gateway still refuses, the bubble
+  may stay partial while the full answer still arrives as chunks.
 - Degradation: no passive window, rate limits (45009/45011), a retired req_id
   or a lost socket stop typing for that chat at once — the next `send()`
   re-opens the window — and the reply takes the ordinary loop, which is
@@ -50,11 +60,14 @@ byte-identical when typing is off or fails.
 
 ## Hard acceptance line (user requirement)
 
-With typing off, or after any degradation, the wire frame sequence is
-byte-identical to the previous release. Tests compare card and approval
-frames byte-for-byte across typing on/off (only the random `task_id`
-excluded), plus throttling, accumulation, finish, silent degradation without
-a passive channel and under rate limiting.
+With typing off, or when typing degrades before any stream frame is sent, the
+wire frame sequence is byte-identical to the previous release. Once a
+streaming frame has been acknowledged, degradation follows the fallback rules
+above and is not expected to be byte-identical (the open bubble and the
+fallback chunks are visible). Tests compare card and approval frames
+byte-for-byte across typing on/off (only the random `task_id` excluded), plus
+throttling, accumulation, finish, silent degradation without a passive channel
+and under rate limiting.
 
 ## Out of scope
 
