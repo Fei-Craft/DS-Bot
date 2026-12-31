@@ -24,9 +24,10 @@ const QUOTE_LINE_COLUMN0 = /^>[ \t]?/
 // split their language token at whitespace.
 const BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/
 const TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/
-// Registered interactive/visual card fences (both built-in Deep View and third-party dsh-ui).
+// Keep card fences intact for Markdown. GenUI registers `ui` separately from `dsh-ui`.
 const UI_FENCE_LANGUAGES = new Set([
   'dsh-ui',
+  'ui',
   ...DEEP_VIEW_FENCE_LANGUAGES,
   ...DEEP_VIEW_HTML_FENCE_LANGUAGES,
 ])
