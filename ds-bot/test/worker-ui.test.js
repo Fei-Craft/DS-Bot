@@ -75,7 +75,7 @@ test("a group's dispatch line reads as a sentence in every language", async () =
     })
     try {
       const line = render(RelayEvent, { reply: { kind: 'worker', workerId: 'w', text: 'Draft' }, bot: { name: 'Chief' }, roster: { byId: {}, roomsById: {} }, sessionId: 'room', actions })
-      assert.equal(line.replace(/<[^>]+>/g, '').replace(/\s+/g, ''), words.replace('{name}', 'Chief').replace('{worker}', 'Draft').replace(/\s+/g, ''), id)
+      assert.equal(line.replace(/<[^>]+>/g, ''), words.replace('{name}', 'Chief').replace('{worker}', 'Draft'), id)
     } finally { restore() }
   }
 })

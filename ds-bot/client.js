@@ -9980,7 +9980,7 @@ var init_ko = __esm({
       "Started Worker Session": "작업 세션 시작",
       "{name} started the Worker Session “{text}”": '{name}이(가) 작업 세션 "{text}"을(를) 시작했습니다',
       "Started {count} Worker Sessions": "작업 세션 {count}개 시작",
-      "{name} started Worker Session {worker}": "{name}이(가) 작업 세션 {worker} 시작",
+      "{name} started Worker Session {worker}": "{name}이(가) 작업 세션 {worker}을(를) 시작했습니다",
       "{name} started {count} Worker Sessions: {text}": "{name}이(가) 작업 세션 {count}개를 시작했습니다: {text}",
       "Couldn't start the Worker Session": "작업 세션을 시작하지 못했습니다",
       "Worker profiles": "작업 프로필",
