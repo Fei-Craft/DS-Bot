@@ -750,15 +750,16 @@ export function createApiAuth(rt) {
     const cleanBots = uniqueIds(botIds)
     const cleanRooms = uniqueIds(roomIds)
     const cleanPrivate = uniqueIds(privateBotIds)
+    const cleanPrivateSet = new Set(cleanPrivate)
     // Any private Bot passed in botIds must be explicitly listed in privateBotIds with confirmation.
     const hiddenInBots = cleanBots.filter(id => rt_.botOf(id)?.private === true)
-    if (hiddenInBots.length > 0 && confirmPrivate !== true) {
+    if (hiddenInBots.some(id => !cleanPrivateSet.has(id))) {
       throw invalid('Authorizing a private Bot requires explicit confirmation')
     }
     if (cleanPrivate.length > 0 && confirmPrivate !== true) {
       throw invalid('Authorizing a private Bot requires explicit confirmation')
     }
-    const finalPrivate = [...new Set([...cleanPrivate, ...hiddenInBots])].filter(id => rt_.botOf(id)?.private === true)
+    const finalPrivate = cleanPrivate.filter(id => rt_.botOf(id)?.private === true)
     const finalPublicBots = cleanBots.filter(id => rt_.botOf(id)?.private !== true)
     return { targetScope: scope, botIds: finalPublicBots, roomIds: cleanRooms, privateBotIds: finalPrivate }
   }
@@ -864,12 +865,20 @@ export function createApiAuth(rt) {
       updates.scopes = scopes
     }
     if (patch.targetScope !== undefined || patch.botIds !== undefined || patch.roomIds !== undefined || patch.privateBotIds !== undefined) {
-      const existingPrivate = new Set(entry.privateBotIds ?? [])
+      const existingPrivate = new Set(uniqueIds(entry.privateBotIds))
       const requestedPrivate = uniqueIds(patch.privateBotIds ?? entry.privateBotIds)
-      const addedPrivate = requestedPrivate.some(id => !existingPrivate.has(id))
+      // When `botIds` is omitted (undefined or null), strip Bots that have since
+      // turned private from the stored `entry.botIds` so editing unrelated target
+      // fields (such as `roomIds` or `targetScope`) keeps them revoked instead of
+      // re-authorizing or rejecting an unrelated edit.
+      const requestedBots = patch.botIds != null
+        ? uniqueIds(patch.botIds)
+        : uniqueIds(entry.botIds).filter(id => rt.botOf(id)?.private !== true)
+      const hiddenPrivateInBots = requestedBots.filter(id => rt.botOf(id)?.private === true)
+      const addedPrivate = [...requestedPrivate, ...hiddenPrivateInBots].some(id => !existingPrivate.has(id))
       const targets = validateTargets(rt, {
         targetScope: patch.targetScope ?? entry.targetScope,
-        botIds: patch.botIds ?? entry.botIds,
+        botIds: requestedBots,
         roomIds: patch.roomIds ?? entry.roomIds,
         privateBotIds: requestedPrivate,
         confirmPrivate: patch.confirmPrivate === true || !addedPrivate,
@@ -937,7 +946,7 @@ export function createApiAuth(rt) {
       prefix: entry.prefix ?? `${TOKEN_PREFIX}${entry.keyId}`,
       scopes: normalizeTokenScopes(entry.scopes),
       targetScope: entry.targetScope === 'all_public' ? 'all_public' : 'selected',
-      botIds: Array.isArray(entry.botIds) ? entry.botIds : [],
+      botIds: Array.isArray(entry.botIds) ? entry.botIds.filter(id => rt.botOf?.(id)?.private !== true) : [],
       roomIds: Array.isArray(entry.roomIds) ? entry.roomIds : [],
       privateBotIds: Array.isArray(entry.privateBotIds) ? entry.privateBotIds : [],
       createdAt: entry.createdAt ?? 0,

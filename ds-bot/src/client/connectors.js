@@ -40,10 +40,10 @@ export function cliSetupText(setup) {
   if (!setup) return null
   if (setup.phase === 'downloading') {
     return typeof setup.progress === 'number'
-      ? t('Downloading Grok CLI… {percent}%', { percent: setup.progress })
-      : t('Downloading Grok CLI…')
+      ? t('Downloading Grok Build… {percent}%', { percent: setup.progress })
+      : t('Downloading Grok Build…')
   }
-  if (setup.phase === 'verifying') return t('Setting up Grok CLI…')
+  if (setup.phase === 'verifying') return t('Setting up Grok Build…')
   return null
 }
 
@@ -369,7 +369,7 @@ function EditPanel({ connector, actions, run, onDone, disabled = false }) {
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: locked || !ready, onClick: save }, t('Save changes'))))
 }
 
-const X_MODES = [['cli', 'Grok CLI'], ['api', 'X Platform API']]
+const X_MODES = [['cli', 'Grok Build'], ['api', 'X Platform API']]
 const X_CONSOLE_URL = 'https://console.x.com'
 const X_DEFAULT_REDIRECT_URI = 'http://127.0.0.1:56122/callback'
 
@@ -412,7 +412,7 @@ function CliPanel({ connector, actions, run, onCliConnect, readOnly, busy = fals
       showPath ? h('div', { className: 'bt-connector-form-row' },
         h('input', {
           className: 'bt-input',
-          'aria-label': t('Grok CLI path'),
+          'aria-label': t('Grok Build path'),
           placeholder: 'grok',
           value: command,
           spellCheck: false,
@@ -434,9 +434,9 @@ function CliPanel({ connector, actions, run, onCliConnect, readOnly, busy = fals
 
   if (readOnly) return null
 
-  const canInstallManaged = Boolean(cli.command) && cli.installed === false
+  const canInstallManaged = (Boolean(cli.command) && cli.installed === false) || (cli.installed === true && cli.socketIsolated === false)
   const consoleUrl = connector.consoleUrl || X_CONSOLE_URL
-  const cliSummary = t('Auto-installs Grok CLI and signs in with SpaceXSI')
+  const cliSummary = t('Auto-installs Grok Build and signs in with SpaceXSI')
   const cliHint = t('Uses your SpaceXSI plan — no X API credits required')
   const apiHint = t('console.x.com → Keys and tokens → Bearer Token')
   const cliActionLabel = busy
@@ -530,7 +530,7 @@ function CliPanel({ connector, actions, run, onCliConnect, readOnly, busy = fals
             h('div', { key: 'path', className: 'bt-x-path-row' },
               h('input', {
                 className: 'bt-input',
-                'aria-label': t('Grok CLI path'),
+                'aria-label': t('Grok Build path'),
                 placeholder: 'grok',
                 value: command,
                 spellCheck: false,
@@ -560,7 +560,7 @@ function CliPanel({ connector, actions, run, onCliConnect, readOnly, busy = fals
         xMode === 'api'
           ? h('button', { type: 'button', className: 'bt-connector-link', onClick: () => openPage(consoleUrl) }, t('Open X Developer Console'))
           : [
-            canInstallManaged ? h('button', { key: 'install', type: 'button', className: 'bt-connector-link', disabled: busy, onClick: () => void run(actions.connectorConnect(connector.id, { mode: 'cli', install: true }), null, null, true) }, t('Install Grok CLI')) : null,
+            canInstallManaged ? h('button', { key: 'install', type: 'button', className: 'bt-connector-link', disabled: busy, onClick: () => void run(actions.connectorConnect(connector.id, { mode: 'cli', install: true }), null, null, true) }, t('Install Grok Build')) : null,
             !showPath ? h('button', { key: 'path', type: 'button', className: 'bt-connector-link', onClick: () => setShowPath(true) }, t('Custom CLI path')) : null,
           ]),
       xMode === 'api'

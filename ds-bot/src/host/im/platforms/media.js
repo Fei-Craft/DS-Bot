@@ -5,6 +5,7 @@
 
 export const IMAGE_LIMIT = 20 * 1024 * 1024
 export const FILE_LIMIT = 50 * 1024 * 1024
+export const JSON_LIMIT = 4 * 1024 * 1024
 export const MEDIA_TIMEOUT_MS = 20_000
 
 export function mediaSignal(signal, timeoutMs = MEDIA_TIMEOUT_MS) {
@@ -95,19 +96,52 @@ export async function fetchWithDeadline(fetchImpl, url, init, consume, timeoutMs
   }
 }
 
-// Reads and parses a JSON response body while keeping transport/abort/timeout
-// errors distinct from JSON syntax errors: a TimeoutError or AbortError from a
-// stalled body read is NEVER swallowed into `{}` even when `allowInvalid` is
-// true (e.g. for HTML 502 error pages).
-export async function readJson(response, { allowInvalid = false, signal } = {}) {
-  const raw = typeof response.text === 'function'
-    ? await raceSignal(response.text(), signal)
-    : undefined
-  if (signal?.aborted) throw signal.reason
+const utf8Decoder = new TextDecoder('utf-8')
+
+function jsonOverLimitError(limit) {
+  return Object.assign(new Error(`JSON response exceeded ${limit} byte cap`), { overLimit: true })
+}
+
+// Reads and parses a JSON response body while bounding memory via
+// `readCappedBytes` (default `JSON_LIMIT = 4 MiB`) and keeping
+// transport/abort/timeout/over-limit errors distinct from JSON syntax errors:
+// none of those are ever swallowed into `{}` even when `allowInvalid` is true.
+export async function readJson(response, { allowInvalid = false, signal, limit = JSON_LIMIT } = {}) {
+  if (signal?.aborted) {
+    await discardBody(response)
+    throw signal.reason
+  }
+  let raw
+  if (response.body && typeof response.body.getReader === 'function') {
+    const got = await readCappedBytes(response, limit, signal)
+    if (got.overLimit) throw jsonOverLimitError(limit)
+    raw = utf8Decoder.decode(got.bytes)
+  } else {
+    const declared = Number(response.headers?.get?.('content-length'))
+    if (Number.isFinite(declared) && declared > limit) {
+      await discardBody(response)
+      throw jsonOverLimitError(limit)
+    }
+    if (typeof response.text === 'function') {
+      raw = await raceSignal(response.text(), signal)
+      if (signal?.aborted) throw signal.reason
+      if (Buffer.byteLength(raw, 'utf8') > limit) throw jsonOverLimitError(limit)
+    } else if (typeof response.arrayBuffer === 'function') {
+      const got = await readCappedBytes(response, limit, signal)
+      if (got.overLimit) throw jsonOverLimitError(limit)
+      raw = utf8Decoder.decode(got.bytes)
+    }
+  }
   if (raw === undefined) {
     try {
       const value = await raceSignal(response.json(), signal)
       if (signal?.aborted) throw signal.reason
+      if (value !== undefined) {
+        const serialized = JSON.stringify(value)
+        if (serialized !== undefined && Buffer.byteLength(serialized, 'utf8') > limit) {
+          throw jsonOverLimitError(limit)
+        }
+      }
       return { ok: true, value }
     } catch (error) {
       if (signal?.aborted) throw signal.reason
@@ -147,6 +181,108 @@ export function isHttpUrl(raw) {
   } catch {
     return false
   }
+}
+
+// Enforces a single SSRF boundary for server-supplied webhook and media URLs:
+// rejects non-HTTP(S) schemes before origin comparison (so `blob:https://...`
+// cannot inherit inner origin trust), rejects embedded URL userinfo, allows
+// exact origin matches against explicitly configured custom bases, and
+// otherwise requires default-port HTTPS on a known official host suffix.
+export function isTrustedUrl(raw, { hosts, customBases = [] } = {}) {
+  let parsed
+  try {
+    parsed = raw instanceof URL ? raw : new URL(String(raw ?? '').trim())
+  } catch {
+    return undefined
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+  if (parsed.username !== '' || parsed.password !== '') return undefined
+  for (const base of customBases) {
+    if (base === undefined || base === null || base === '') continue
+    try {
+      const candidate = base instanceof URL ? base : new URL(String(base).trim())
+      if ((candidate.protocol === 'http:' || candidate.protocol === 'https:')
+        && candidate.username === '' && candidate.password === ''
+        && candidate.origin === parsed.origin) {
+        return parsed
+      }
+    } catch { /* ignore malformed configured base */ }
+  }
+  if (parsed.protocol === 'https:'
+    && (parsed.port === '' || parsed.port === '443')
+    && hosts?.test(parsed.hostname) === true) {
+    return parsed
+  }
+  return undefined
+}
+
+const SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization'])
+
+function stripSensitiveHeaders(headers) {
+  if (headers === undefined || headers === null) return undefined
+  const cleaned = {}
+  const entries = headers instanceof Headers
+    ? headers.entries()
+    : Array.isArray(headers)
+      ? headers
+      : Object.entries(headers)
+  for (const [key, value] of entries) {
+    if (!SENSITIVE_REDIRECT_HEADERS.has(String(key).toLowerCase())) cleaned[key] = value
+  }
+  return cleaned
+}
+
+function resolveTrustedCandidate(candidate, isTrusted) {
+  const result = isTrusted?.(candidate)
+  if (result instanceof URL) return result
+  if (result === true) {
+    try { return candidate instanceof URL ? candidate : new URL(String(candidate)) } catch { return undefined }
+  }
+  return undefined
+}
+
+// Fetches server-supplied media URLs with manual hop-by-hop redirect validation
+// so a trusted host cannot 3xx-redirect the download onto loopback, LAN, cloud
+// metadata, userinfo-smuggled, or downgraded URLs. Strips sensitive headers once
+// a redirect leaves the initial origin.
+export async function fetchTrustedMedia(rawUrl, {
+  fetch: fetchImpl = (...args) => globalThis.fetch(...args),
+  signal,
+  isTrusted,
+  maxRedirects = 3,
+  headers,
+} = {}) {
+  let currentUrl = resolveTrustedCandidate(rawUrl, isTrusted)
+  if (currentUrl === undefined) return { rejected: 'untrusted' }
+  let sameOrigin = true
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    if (signal?.aborted) throw signal.reason
+    const reqHeaders = sameOrigin ? headers : stripSensitiveHeaders(headers)
+    const response = await fetchImpl(currentUrl.href, {
+      redirect: 'manual',
+      ...(reqHeaders !== undefined ? { headers: reqHeaders } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers?.get?.('location')
+      await discardBody(response)
+      if (!location) return { rejected: 'redirect', status: response.status }
+      if (hop === maxRedirects) return { rejected: 'too-many-redirects', status: response.status }
+      let nextUrl
+      try {
+        nextUrl = new URL(location, currentUrl)
+      } catch {
+        return { rejected: 'untrusted-redirect', status: response.status }
+      }
+      const trusted = resolveTrustedCandidate(nextUrl, isTrusted)
+      if (trusted === undefined) return { rejected: 'untrusted-redirect', status: response.status, url: nextUrl.href }
+      if (trusted.origin !== currentUrl.origin) sameOrigin = false
+      currentUrl = trusted
+      continue
+    }
+    return { response, url: currentUrl }
+  }
+  return { rejected: 'too-many-redirects' }
 }
 
 export function fileExtension(name) {
