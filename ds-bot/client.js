@@ -105218,7 +105218,7 @@ init_i18n();
 function KeptPrivateSection({ roster, actions, run: run2, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
   const deletedIds = new Set((roster.deletedBots ?? []).map((entry) => entry.id));
-  const kept = (roster.privateArchives ?? []).filter((entry) => !deletedIds.has(entry.id));
+  const kept = (roster.privateArchives ?? []).filter((entry) => !deletedIds.has(entry.id) && entry.purging !== true);
   const [confirming, setConfirming] = (0, import_react98.useState)(null);
   (0, import_react98.useEffect)(() => {
     if (confirming === null) return void 0;

@@ -7850,10 +7850,12 @@ export function install(rt) {
   // user opens them again, one Bot at a time. The files stay where they are.
   async function releaseArchive(id) {
     if (rt.deletingBots?.has(id)
-      || rt.purgingBots?.has(id)
-      || (state.deletedBots ?? []).some(entry => entry.id === id)
-      || (state.pendingPurges ?? []).some(entry => entry?.id === id)) {
+      || (state.deletedBots ?? []).some(entry => entry.id === id)) {
       throw new Error('This Bot is still in Recently deleted; restore it or delete it forever first')
+    }
+    if (rt.purgingBots?.has(id)
+      || (state.pendingPurges ?? []).some(entry => entry?.id === id)) {
+      throw new Error('This Bot is finishing permanent deletion in the background; try again in a moment')
     }
     const kept = state.privateArchives ?? []
     if (!kept.some(entry => entry.id === id)) throw new Error('Nothing kept closed for this Bot')
@@ -7864,16 +7866,19 @@ export function install(rt) {
   // What the settings list shows. Session ids stay on the host.
   const archivesView = () => {
     const deletedById = new Map(deletedPrivateBots().map(entry => [entry.id, entry]))
+    const pendingPurgeIds = new Set((state.pendingPurges ?? []).map(entry => entry?.id).filter(Boolean))
     return (state.privateArchives ?? []).map(({ id, name, workDir, extraDirs }) => {
       const mergedExtraDirs = [...new Set([
         ...(Array.isArray(extraDirs) ? extraDirs : []),
         ...(Array.isArray(deletedById.get(id)?.extraDirs) ? deletedById.get(id).extraDirs : []),
       ].filter(dir => typeof dir === 'string' && dir !== ''))]
+      const purging = rt.purgingBots?.has(id) === true || pendingPurgeIds.has(id)
       return {
         id,
         name,
         ...(workDir === undefined ? {} : { workDir }),
         ...(mergedExtraDirs.length > 0 ? { extraDirs: mergedExtraDirs } : {}),
+        ...(purging ? { purging: true } : {}),
       }
     })
   }

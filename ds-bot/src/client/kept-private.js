@@ -6,7 +6,7 @@ import { t } from './i18n.js'
 export function KeptPrivateSection({ roster, actions, run, Section, Row }) {
   const readOnly = Boolean(roster?.readOnly)
   const deletedIds = new Set((roster.deletedBots ?? []).map(entry => entry.id))
-  const kept = (roster.privateArchives ?? []).filter(entry => !deletedIds.has(entry.id))
+  const kept = (roster.privateArchives ?? []).filter(entry => !deletedIds.has(entry.id) && entry.purging !== true)
   const [confirming, setConfirming] = useState(null)
   useEffect(() => {
     if (confirming === null) return undefined

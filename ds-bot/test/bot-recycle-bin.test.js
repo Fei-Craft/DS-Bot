@@ -1403,7 +1403,7 @@ test('releaseArchive is blocked while purgeDeletedBot is saving and rollback kee
       try {
         await host.rt.releaseArchive('secret')
       } catch (error) {
-        releaseRejected = /Recently deleted/i.test(error?.message ?? '')
+        releaseRejected = /finishing permanent deletion in the background/i.test(error?.message ?? '')
       }
       throw new Error('simulated save failure during purge')
     }
@@ -5054,17 +5054,59 @@ test('releaseArchive blocks releasing a private Bot while it is still in state.p
   host.rt.state.pendingPurges = [{ id: 'vault', archivePath: deleted.archivePath, deletedAt: deleted.deletedAt }]
   await host.rt.save()
 
+  // archivesView keeps the entry (so client context-collector still protects its folder)
+  // while marking purging: true so KeptPrivateSection hides it until background cleanup finishes.
+  const pendingArchivesView = host.rt.archivesView()
+  const pendingViewEntry = pendingArchivesView.find(item => item.id === 'vault')
+  assert.equal(pendingViewEntry?.purging, true, 'archivesView must mark pendingPurges entries as purging: true')
+
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { createElement: h } = await import('react')
+  const Section = ({ title, children }) => h('section', { 'data-title': title }, children)
+  const Row = ({ label, hint, children }) => h('div', { 'data-row': label, 'data-hint': hint }, children)
+  const htmlWhilePurging = renderToStaticMarkup(h(KeptPrivateSection, {
+    roster: { deletedBots: [], privateArchives: pendingArchivesView },
+    actions: { releasePrivate: async () => {} },
+    run: p => p,
+    Section,
+    Row,
+  }))
+  assert.equal(htmlWhilePurging, '', 'KeptPrivateSection must hide private Bots still in state.pendingPurges')
+
+  const secretFile = join(workDir, 'secret.txt')
+  const ctxWhilePurging = collectWorkspaceContext({
+    ui: { activeFile: secretFile },
+    roster: {
+      bots: [{ id: 'chief', name: 'Chief' }],
+      deletedBots: [],
+      privateArchives: pendingArchivesView,
+    },
+    sessionId: 'chief',
+    panelVisible: true,
+  })
+  assert.equal(ctxWhilePurging?.activeFile, undefined, 'context-collector must still hide files in a pendingPurges private Bot workDir')
+
   await assert.rejects(
     () => host.rt.releaseArchive('vault'),
-    /Recently deleted/,
-    'releaseArchive must reject while Bot still has an incomplete pendingPurge',
+    /finishing permanent deletion in the background/,
+    'releaseArchive must reject with a distinct background-cleanup message while Bot has an incomplete pendingPurge',
   )
   assert.equal(host.rt.state.privateArchives.some(item => item.id === 'vault'), true, 'privateArchives must stay protected until pendingPurge drains')
 
-  // Once purgeExpiredDeletedBots drains pendingPurges, releaseArchive succeeds.
+  // Once purgeExpiredDeletedBots drains pendingPurges, archivesView clears purging, KeptPrivateSection shows it, and releaseArchive succeeds.
   await host.rt.purgeExpiredDeletedBots()
   assert.equal(existsSync(deleted.archivePath), false, 'drainPendingPurges should remove archived memory on disk')
   assert.equal((host.rt.state.pendingPurges ?? []).length, 0)
+  const settledArchivesView = host.rt.archivesView()
+  assert.equal(settledArchivesView.find(item => item.id === 'vault')?.purging, undefined, 'archivesView should omit purging once pendingPurge drains')
+  const htmlAfterDrain = renderToStaticMarkup(h(KeptPrivateSection, {
+    roster: { deletedBots: [], privateArchives: settledArchivesView },
+    actions: { releasePrivate: async () => {} },
+    run: p => p,
+    Section,
+    Row,
+  }))
+  assert.equal(htmlAfterDrain.includes('data-row="Vault"'), true, 'KeptPrivateSection should show Vault once pendingPurge drains')
   await host.rt.releaseArchive('vault')
   assert.equal(host.rt.state.privateArchives.some(item => item.id === 'vault'), false, 'releaseArchive should succeed after pendingPurge finishes')
 })
