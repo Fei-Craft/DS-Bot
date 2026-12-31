@@ -487,7 +487,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
 // A plain `start` opens the create form for that Bot or group chat; the
 // `bot:<id>`/`room:<id>` form asks for just that owner's tasks, which is how a
 // Bot's own view gets here.
-export function SchedulesPage({ roster, actions, start }) {
+export function SchedulesPage({ roster, actions, start, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const { view, error: loadError, retry } = useSchedulesState(actions)
   // "Show all" lifts the owner filter here: Settings keeps one Scheduled tasks page per
@@ -497,6 +497,11 @@ export function SchedulesPage({ roster, actions, start }) {
   // filter; the form only ever gets a plain id, so a lifted filter leaves it unset.
   const filter = start?.startsWith('bot:') || start?.startsWith('room:')
   const [adding, setAdding] = useState(Boolean(start) && !filter && !readOnly)
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('schedules', adding)
+    return () => onLocalSubview('schedules', false)
+  }, [onLocalSubview, adding])
   if (view === null) {
     if (loadError) {
       return h('div', { className: 'bt-set-card bt-task-off' },
@@ -518,7 +523,7 @@ export function SchedulesPage({ roster, actions, start }) {
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner))
   const canCreate = view.available === true || view.scriptAvailable === true
   const addBar = adding ? null : h('div', { className: 'bt-actions' },
-    canCreate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('New task')) : null,
+    canCreate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', disabled: readOnly, onClick: () => { if (!readOnly) { onDismissTour?.(); setAdding(true) } } }, h(PlusIcon), t('New task')) : null,
     owner !== null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setOwner(null) }, t('Show all')) : null)
   return [
     !view.available && !adding ? h(AutomationOff, { key: 'off', view, actions, readOnly, onEnabled: publish, onRetry: retry }) : null,
@@ -638,7 +643,7 @@ export const SCHEDULE_CSS = `
 .bt-task-remove svg{width:14px;height:14px}
 .bt-task-remove[data-confirm]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-task-head{display:flex;align-items:center;gap:6px}
-.bt-task-form{animation:bt-q-in .4s cubic-bezier(.22,1,.36,1),bt-veil-in .2s ease-out}
+.bt-task-form{animation:bt-q-in var(--bt-spring-shape),bt-veil-in .2s ease-out}
 .bt-task-form .bt-bs-input:not(.bt-bs-area){flex:0 1 320px;max-width:58%}
 .bt-sel.bt-task-bot{width:auto;min-width:min(220px,58%);max-width:58%}
 .bt-task-when{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:4px}

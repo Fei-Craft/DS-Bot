@@ -322,6 +322,21 @@ export function install(rt) {
         set.delete(rpcId)
         if (set.size === 0) admittedRpcIds.delete(sessionId)
       }
+      const durability = sessionRpcDurability.get(sessionId)
+      if (durability !== undefined) {
+        const entry = durability.get(rpcId)
+        if (entry !== undefined && entry.userMessage !== true) {
+          durability.delete(rpcId)
+          if (durability.size === 0) sessionRpcDurability.delete(sessionId)
+        }
+      }
+    } else {
+      for (const [sid, durability] of sessionRpcDurability) {
+        const entry = durability.get(rpcId)
+        if (entry === undefined || entry.userMessage === true) continue
+        durability.delete(rpcId)
+        if (durability.size === 0) sessionRpcDurability.delete(sid)
+      }
     }
     for (const [ownerKey, logical] of admittedLogicalRpcIds) {
       if (!logical.has(rpcId)) continue
@@ -2007,7 +2022,7 @@ export function install(rt) {
     rt.forgetSessionTurn?.(id)
     rt.forgetSessionModel?.(id)
     rt.releaseSession?.(id, { reason: 'task-pruned' })
-    return Promise.all([rt.deleteSegmentNotes?.([id]), rt.deleteResolvedViews?.([id])]).then(() => {})
+    return Promise.all([rt.deleteSegmentNotes?.([id]), rt.deleteRestNote?.(id), rt.deleteResolvedViews?.([id])]).then(() => {})
   }
   const sessionBusy = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)

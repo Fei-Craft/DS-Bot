@@ -11,8 +11,9 @@ import { noteScrollTop, reducedMotion } from '../../../ds-bot/src/client/motion.
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
+import { NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK } from './empty-hooks.js'
 import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
-import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers, sendIdOf } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { useTailEase } from './use-tail-ease.js'
@@ -277,12 +278,6 @@ function isAnchorVisibleInViewport(node, anchor, checkSavedOffset = false) {
   return true
 }
 
-const EMPTY_OBJ = {}
-const EMPTY_WORK = { bots: {}, approvals: [] }
-const EMPTY_SESSIONS = { ids: [], byId: {} }
-const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
-const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
-const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
 const MemoChatRows = memo(ChatRows)
 
 function watchMessageCenter(node, row, onStop) {
@@ -424,6 +419,7 @@ export function adaptRoomItem(item) {
         code: item.code,
         ...(item.status !== undefined ? { status: item.status } : {}),
         ...(item.requestId ? { requestId: item.requestId } : {}),
+        ...(item.workerId ? { workerId: item.workerId } : {}),
         time: item.time,
       },
     }
@@ -755,9 +751,11 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
         const initial = !hasLoaded.current
         hasLoaded.current = true
         const freshUsers = []
-        for (const item of pagePendingInbox.length > 0 ? [...pageItems, ...pagePendingInbox] : pageItems) {
+        // Inbox rows are not in the conversation yet: a sent message keeps its row until it is.
+        for (const item of pagePendingInbox.length > 0 ? [...pageItems, ...pagePendingInbox.map(row => ({ ...row, fromQueue: true }))] : pageItems) {
           if (item.kind !== 'user') continue
-          const key = userItemKey(item)
+          // Seen in the inbox is not seen in the conversation.
+          const key = `${item.fromQueue ? 'inbox:' : ''}${userItemKey(item)}`
           const alreadySeen = knownUserIds.current.has(key)
           const newlyDurable = item.durable === true && !knownDurableUserIds.current.has(key)
           if (alreadySeen && !newlyDurable) continue
@@ -901,21 +899,6 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   return { view, load, refreshing }
 }
 
-const PendingUserRows = memo(function PendingUserRows({ items, sessionId, classic = false, reconnecting = false }) {
-  if (!items || items.length === 0) return null
-  const meta = h('div', { className: 'dsb-pending-meta', 'data-reconnecting': reconnecting || undefined },
-    h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
-    h('span', null, reconnecting ? t('Waiting to confirm…') : t('Sending…')))
-  const rowCls = classic ? 'dsb-dsh-user' : 'bt-umsg'
-  const stackCls = classic ? 'dsb-dsh-user-stack' : 'bt-ustack'
-  const bodyCls = classic ? 'dsb-dsh-user-bubble' : 'bt-ubody'
-  return h('div', { className: 'dsb-pending' }, items.map((entry, index) => h('div', { key: `${entry.time}:${index}`, className: rowCls },
-    h('div', { className: stackCls },
-      entry.attachments?.length ? h(UserAttachments, { attachments: entry.attachments, sessionId }) : null,
-      entry.text !== '' ? h('div', { className: bodyCls }, h(UserMessageText, { text: entry.text, interactive: false })) : null,
-      meta))))
-})
-
 const NON_RETRYABLE_CLASSIC_CODES = new Set([
   'INPUT_CONTENT_BLOCKED',
   'CONTENT_POLICY',
@@ -975,7 +958,7 @@ export const Transcript = memo(function Transcript({
   name,
   readOnly,
   pending,
-  transcriptPending,
+  transcriptPending = EMPTY_PENDING_INBOX,
   tail = null,
   scrollerRef,
   transcriptRef,
@@ -1523,21 +1506,23 @@ export const Transcript = memo(function Transcript({
   }, [activeSessionId, contentLoading, contentMatches, locateAnchorInLoaded])
   const restorePositionRef = useRef(restorePosition)
   restorePositionRef.current = restorePosition
+  // Only a message newly sent from this window moves the view; the rest of `pending` changes quietly.
+  const lastSent = pending?.findLast(entry => !entry.adopted)?.time ?? 0
   useLayoutEffect(() => {
     const prev = tailActivityRef.current
-    const sessionOrSendChanged = prev !== null && (
+    const newlySent = prev !== null && lastSent > prev.lastSent
+    const sessionOrSendChanged = newlySent || (prev !== null && (
       prev.activeSessionId !== activeSessionId
       || prev.viewedSessionId !== viewedSessionId
-      || (prev.pending !== pending && (pending?.length ?? 0) > 0)
-    )
-    if (prev !== null && prev.pending !== pending && (pending?.length ?? 0) > 0) clearPendingRestore({ syncViewport: false })
+    ))
+    if (newlySent) clearPendingRestore({ syncViewport: false })
     const disclosureActive = Date.now() < localDisclosureUntilRef.current
     const tailActivityChanged = sessionOrSendChanged || (prev !== null && !disclosureActive && (
       prev.contentRevision !== contentRevision
       || (!prev.running && running)
       || (prev.question !== question && Boolean(question))
     ))
-    tailActivityRef.current = { activeSessionId, viewedSessionId, contentRevision, pending, running, question }
+    tailActivityRef.current = { activeSessionId, viewedSessionId, contentRevision, lastSent, running, question }
     if (tailActivityChanged) {
       localInteractUntilRef.current = 0
       compactRevealRef.current = null
@@ -2382,7 +2367,7 @@ export const Transcript = memo(function Transcript({
       ...(Array.isArray(row.fileRefs) ? row.fileRefs.map(ref => ({ type: 'file', attachment: ref })) : []),
     ]
     if (blocks.length === 0) return null
-    return h(UserAttachments, { attachments: blocks, sessionId: row.sessionId ?? activeSessionId })
+    return h(UserAttachments, { attachments: blocks, sessionId: row.sessionId ?? activeSessionId, sending: row.text === '' ? row.sending : undefined, sentKey: row.requestId })
   }, [activeSessionId])
 
   const scopeRoomTarget = (target, extra) => (typeof target === 'string'
@@ -2481,8 +2466,9 @@ export const Transcript = memo(function Transcript({
   }, [isRoom, deferRoomHead, roomHydrated, rawRoomMounted, room?.id, roomMounted, roomTotal])
   const visibleRoomItems = useMemo(() => {
     const base = deferRoomHead ? roomChat.view.items.slice(-roomMounted) : roomChat.view.items
-    const pendingInbox = roomChat.view.pendingInbox
-    if (!Array.isArray(pendingInbox) || pendingInbox.length === 0) return base
+    const pendingInbox = roomChat.view.pendingInbox ?? []
+    const sends = isRoom ? transcriptPending : []
+    if (pendingInbox.length === 0 && sends.length === 0) return base
     const committedRids = new Set()
     for (const item of roomChat.view.items) {
       if (item?.kind === 'user' && typeof item.requestId === 'string' && item.requestId.trim() !== '') {
@@ -2494,8 +2480,26 @@ export const Transcript = memo(function Transcript({
       && item.requestId.trim() !== ''
       && committedRids.has(item.requestId.trim())
     ))
+    for (const item of tail) if (item?.requestId) committedRids.add(item.requestId)
+    // Sent messages the room does not have yet take the same row they will keep.
+    for (const entry of sends) {
+      const requestId = sendIdOf(entry)
+      if (committedRids.has(requestId)) continue
+      const refs = type => (entry.attachments ?? []).filter(block => block.type === type).map(block => block.attachment)
+      tail.push({
+        id: `send:${requestId}`,
+        kind: 'user',
+        sessionId,
+        text: entry.text,
+        time: entry.time,
+        requestId,
+        imageRefs: refs('image'),
+        fileRefs: refs('file'),
+        ...(entry.settled || entry.seen ? {} : { sending: feedDisconnected ? 'waiting' : 'sending' }),
+      })
+    }
     return tail.length > 0 ? [...base, ...tail] : base
-  }, [deferRoomHead, roomChat.view.items, roomChat.view.pendingInbox, roomMounted])
+  }, [isRoom, deferRoomHead, roomChat.view.items, roomChat.view.pendingInbox, roomMounted, transcriptPending, feedDisconnected, sessionId])
 
   return h(Fragment, null,
     viewingSubagent ? h(SubagentLineageBar, {
@@ -2579,8 +2583,9 @@ export const Transcript = memo(function Transcript({
               earlierRestoreRef: earlierCtrlRef,
               onEarlierState,
               registry,
+              pendingSends: subagentReadOnly ? undefined : transcriptPending,
+              reconnecting: feedDisconnected,
             }),
-          !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,
           tail,
           // The Bot views' activity row (from the header pill) draws itself in here.
           !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null))),

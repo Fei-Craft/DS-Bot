@@ -925,6 +925,47 @@ test('R3 goal remembers the earlier job owner after a second busy check', async 
   assert.match(text(check), /^\[Goal check\]$/)
 })
 
+test('#3456 clean part discards only quarantined goal relays and delivers a later claim once', async (t) => {
+  const { rt, ctx, agentOf, say } = await start(t)
+  const old = agentOf('r1')
+  const relay = id => ({
+    ...say(id), id,
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal: 'nudge', exchangeId: id, roomId: 'r1' },
+  })
+  old.inbox.nextTurn.push(relay('blocked'))
+  const restored = []
+  const preStep = ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
+  Object.assign(old, {
+    id: 'r1', status: 'idle', whenIdle: async () => {},
+    send(message, target, wake) {
+      restored.push([message.id, target, wake])
+      old.inbox.nextTurn.push(message)
+    },
+    async runMaintenance(fn) {
+      // A turn claims the second relay after the switch has frozen the blocked inbox.
+      const signal = AbortSignal.timeout(5_000)
+      await preStep({ agent: old, messages: [relay('later')], step: 1, signal }, async () => assert.fail('claim escaped the switch'))
+      return fn(signal)
+    },
+  })
+  Object.assign(old.session, { seq: 0, deriveMessages: () => [], toolHistory: () => [] })
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  const get = ctx.get
+  ctx.get = name => name === 'agents' ? { get: id => id === old.id ? old : undefined } : get(name)
+  const botOf = rt.botOf
+  rt.botOf = id => id === 'recovery' ? { failures: { r1: { code: 'INPUT_CONTENT_BLOCKED' } } } : botOf(id)
+  const discarded = []
+  const stopped = []
+  rt.roomRelayDiscarded = (source, id, options) => discarded.push([source.exchangeId, id, options])
+  rt.stopBlockedPartRuns = messages => stopped.push(...messages.map(m => m.id))
+  await rt.recoverNewPart('recovery', old.id)
+  await rt.heldBack()
+  assert.deepEqual(discarded, [['blocked', 'r1', { cleanPart: true }]])
+  assert.deepEqual(stopped, ['blocked'])
+  assert.deepEqual(restored, [['later', 'next-turn', false]])
+  assert.deepEqual(agentOf(rt.roomOf('r1').sessionId).calls.map(m => m.source.exchangeId), ['later'])
+})
+
 for (const cleanPart of [true, false]) {
   test(`R3 goal refunds a discarded check once via ${cleanPart ? 'the room clean-part boundary' : 'the inbox event'}`, async (t) => {
     const host = await start(t)

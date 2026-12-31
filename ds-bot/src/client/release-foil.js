@@ -1,59 +1,29 @@
-import { createElement as h, memo, useId } from 'react'
+import { createElement as h } from 'react'
 import { MAIN_LOOK } from '../shared/characters.js'
-import { FOIL, releaseFoil } from '../shared/release-foil.js'
 import { BotMark } from './mark.js'
+import { memo } from './memo.js'
 
-function gradient(id, colors, attrs) {
-  return h('linearGradient', { id, ...attrs }, colors.map((color, i) => h('stop', {
-    key: color, offset: i / (colors.length - 1), stopColor: color,
-  })))
-}
+const pad = value => String(value).padStart(2, '0')
+const rosette = Array.from({ length: 1153 }, (_, i) => {
+  const angle = i * Math.PI / 576
+  const radius = 40 + 8 * Math.sin(36 * angle)
+  return (i ? 'L' : 'M') + (50 + radius * Math.cos(angle)).toFixed(2) + ' ' + (50 + radius * Math.sin(angle)).toFixed(2)
+}).join('')
 
-const extensions = [
-  { shape: 'cloud', color: 'blue' },
-  { shape: 'sprout', color: 'green' },
-  { shape: 'spark', color: 'orange' },
-]
-const star = { shape: 'star', color: 'yellow' }
-
-// A separate print layer lets the reflected light move independently of the
-// engraving and keeps motion away from the controls and type.
-function Foil({ preview }) {
-  const id = useId()
-  const { colors, waves, stars } = releaseFoil(preview)
-  const ink = name => `url(#${id}-${name})`
-  const group = preview === 'extensions-hub'
-  const look = preview === 'alpha-channel' ? star : MAIN_LOOK
-  return h('div', { className: 'bt-rn-print', 'aria-hidden': true },
-    h('svg', { viewBox: '0 0 400 248', preserveAspectRatio: 'xMidYMid slice' },
-      h('defs', null,
-        gradient(id + '-sky', colors, { x1: 0, y1: 0, x2: 0.15, y2: 1 }),
-        gradient(id + '-metal', FOIL.gold),
-        gradient(id + '-prism', FOIL.spectrum, { x1: 0, y1: 0, x2: 0.9, y2: 0.3 }),
-        h('radialGradient', { id: id + '-sun', cx: '40%', cy: '28%', r: '74%' },
-          h('stop', { stopColor: FOIL.sun }), h('stop', { offset: 0.55, stopColor: FOIL.gold[3] }),
-          h('stop', { offset: 1, stopColor: colors[2] }))),
-      h('rect', { width: 400, height: 248, fill: ink('sky') }),
-      h('g', { fill: FOIL.glint },
-        h('path', { d: stars }),
-        Array.from({ length: 52 }, (_, i) => h('circle', {
-          key: i, cx: (i * 137.51) % 400, cy: (i * i * 13.72) % 166, r: i % 4 ? 0.65 : 1, opacity: 0.42 + i % 5 * 0.12,
-        }))),
-      h('g', { transform: 'translate(200 108)', stroke: ink('metal'), fill: 'none' },
-        h('circle', { r: 79, strokeWidth: 0.7 }),
-        h('circle', { r: 75, strokeDasharray: '1 4.89', strokeWidth: 1.5 }),
-        h('circle', { r: 66, fill: ink('sun'), strokeWidth: 1.6 }),
-        h('ellipse', { rx: 121, ry: 39, transform: 'rotate(-21)', strokeWidth: 1.1 }),
-        h('circle', { cx: -113, cy: 43, r: 4, fill: FOIL.glint }),
-        h('circle', { cx: 94, cy: -55, r: 2.5, fill: FOIL.glint })),
-      h('path', { d: waves[0] + 'V250H-8Z', fill: ink('sky'), opacity: 0.33 }),
-      h('g', { fill: 'none' }, waves.map((d, i) => h('path', {
-        key: i, d, stroke: ink(i % 6 === 0 ? 'metal' : 'prism'), opacity: i % 6 === 0 ? 1 : 0.7, strokeWidth: i % 6 === 0 ? 1.5 : 0.8,
-      })))),
-    h('div', { className: 'bt-rn-cast' }, group
-      ? extensions.map(item => h(BotMark, { key: item.shape, look: item, size: 66 }))
-      : h(BotMark, { look, size: look === star ? 92 : 114 })),
-    h('div', { className: 'bt-rn-shine' }))
-}
-
-export const ReleaseFoil = typeof memo === 'function' ? memo(Foil) : Foil
+export const ReleaseFoil = memo(function ReleaseFoil({ number, total, version }) {
+  const bars = []
+  for (let n = 0, y = 0; y < 154; n += 1) {
+    const width = [1, 2, 1, 3, 1, 1, 4, 1, 2][(n * 5 + number + Math.floor(n / 6)) % 9]
+    bars.push(`M0 ${y}h67v${width}H0Z`)
+    y += width + 1 + (n * n + number) % 3
+  }
+  return h('div', { className: 'bt-rn-stub', 'aria-hidden': true },
+    h('span', { className: 'bt-rn-number' }, h('b', null, pad(number)), ' / ', pad(total)),
+    h('span', { className: 'bt-rn-seal' },
+      h('svg', { viewBox: '0 0 100 100', fill: 'none', stroke: 'currentColor', strokeWidth: .52 },
+        [0, 3, 6].map(angle => h('path', { key: angle, d: rosette, transform: `rotate(${angle} 50 50)` }))),
+      h(BotMark, { look: MAIN_LOOK, size: 18 })),
+    h('span', { className: 'bt-rn-serial' },
+      h('svg', { viewBox: '0 0 67 155', preserveAspectRatio: 'none', fill: 'currentColor' }, h('path', { d: bars.join('') })),
+      'DS–', version.split('-')[0].replaceAll('.', ''), '–', pad(number)))
+})
