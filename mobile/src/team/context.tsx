@@ -88,14 +88,15 @@ function createAccountTracker(storageKey: string): AccountTracker {
           hydrated = true
           if (stored === UNKNOWN_ACCOUNT) {
             if (persistSeq === 0) persistedValue = UNKNOWN_ACCOUNT
-            expiredOrUnknown = true
+            if (persistSeq === 0 && key === undefined) expiredOrUnknown = true
           } else if (typeof stored === 'string' && stored !== '') {
             if (persistSeq === 0) persistedValue = stored
             if (key === undefined) key = stored
           }
         })
         .catch(() => {
-          hydrated = true
+          // Leave `hydrated = false` so a transient SecureStore read failure on
+          // startup can be retried on a subsequent hydrate() call.
         })
         .finally(() => {
           hydratePromise = undefined

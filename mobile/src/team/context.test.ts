@@ -46,6 +46,7 @@ interface RenderRuntime {
   cloudAuthListeners: Set<() => void>
   dshAuthListeners: Set<() => void>
   storage: Map<string, string>
+  getItemOverride?: (key: string) => Promise<string | null>
   useRef: (initial: unknown) => { current: unknown }
   useMemo: (fn: () => unknown, deps?: unknown[]) => unknown
   useEffect: (fn: () => (() => void) | void, deps?: unknown[]) => void
@@ -241,7 +242,11 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 0
-            export const getItemAsync = async (key) => globalThis.__teamCtxTest.storage.get(key) ?? null
+            export const getItemAsync = async (key) => (
+              globalThis.__teamCtxTest.getItemOverride
+                ? globalThis.__teamCtxTest.getItemOverride(key)
+                : (globalThis.__teamCtxTest.storage.get(key) ?? null)
+            )
             export const setItemAsync = async (key, value) => { globalThis.__teamCtxTest.storage.set(key, value) }
             export const deleteItemAsync = async (key) => { globalThis.__teamCtxTest.storage.delete(key) }
           `,
@@ -1729,6 +1734,113 @@ test('TeamProvider reconciles stale persisted cloud and DSH account keys against
     assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), 'https://auth.dsbot.app|user-a')
   } finally {
     unsubAtt()
+    unsubClear()
+    unmountRuntime(runtime)
+    resetCloudAccountTrackingFn()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+    clearAllChatDrafts()
+    clearAllDraftText()
+  }
+})
+
+test('TeamProvider retries SecureStore hydration after transient startup read failure and guards UNKNOWN_ACCOUNT against stale overwrites', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const host: SavedComputer = {
+    server: 'https://relay.dsbot.app',
+    hostDeviceId: 'host-hydrate-retry',
+    hostKey: 'k-hr',
+    name: 'Hydrate Retry Mac',
+  }
+  const chatKey = `${host.hostDeviceId}:bot:chief`
+  let latestHooks: TeamLinkHooks | undefined
+
+  const runtime = createRuntime((_computer, _identity, h) => {
+    latestHooks = h
+    return {
+      team: null,
+      online: true,
+      linked: true,
+      error: null,
+      authError: null,
+      call: async () => ({}),
+      callBinary: undefined,
+      supportsBinary: false,
+      refresh: () => {},
+      hello: null,
+      onFeed: () => () => {},
+    }
+  })
+
+  // Scenario 1: SecureStore transiently fails on startup while no session is loaded;
+  // subsequent auth event must retry hydrate() and discover persisted Account A.
+  runtime.storage.set('dsbot.lastCloudAccount', 'https://auth.dsbot.app|user-a')
+  runtime.cloudSession = null
+  let failCloudReads = 1
+  runtime.getItemOverride = async (k) => {
+    if (k === 'dsbot.lastCloudAccount' && failCloudReads > 0) {
+      failCloudReads -= 1
+      throw new Error('transient SecureStore read failure')
+    }
+    return runtime.storage.get(k) ?? null
+  }
+
+  keepDraftText(chatKey, 'account-a-draft')
+  let clearOutboxCalls = 0
+  const unsubClear = onClearAllDraftAttachments(() => { clearOutboxCalls += 1 })
+  try {
+    ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+    runtime.index = 0
+    TeamProviderFn({ computer: host, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 25))
+    assert.equal(failCloudReads, 0, 'mount should have attempted initial SecureStore read')
+    assert.equal(draftTextOf(chatKey), 'account-a-draft')
+
+    // Now Account B signs in and SecureStore is healthy again: hydrate() must retry and wipe A's draft.
+    runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'user-b' } }
+    await latestHooks?.onBeforeClose?.(host.hostDeviceId, async () => ({}), 'cloud-auth', { usesCloudAuth: true, authSource: 'cloud' })
+    assert.equal(clearOutboxCalls, 1, 'retried hydrate() must detect persisted Account A and wipe on Account B login')
+    assert.equal(draftTextOf(chatKey), '')
+    assert.equal(runtime.storage.get('dsbot.lastCloudAccount'), 'https://auth.dsbot.app|user-b')
+
+    // Scenario 2: Transient read failure on startup when Account B is already active sets key & persistSeq > 0.
+    // A subsequent retry reading stale '__unknown__' must NOT clobber expiredOrUnknown back to true.
+    unmountRuntime(runtime)
+    resetCloudAccountTrackingFn()
+    runtime.slots = []
+    runtime.index = 0
+    runtime.pendingEffects = []
+    runtime.storage.set('dsbot.lastCloudAccount', '__unknown__')
+    runtime.cloudSession = { issuer: 'https://auth.dsbot.app', user: { id: 'user-b' } }
+    let readCount = 0
+    runtime.getItemOverride = async (k) => {
+      if (k === 'dsbot.lastCloudAccount') {
+        readCount += 1
+        if (readCount === 1) throw new Error('transient SecureStore read failure')
+        return '__unknown__'
+      }
+      return runtime.storage.get(k) ?? null
+    }
+
+    TeamProviderFn({ computer: host, identity, children: null })
+    commitEffects(runtime)
+    await new Promise<void>(resolve => setTimeout(resolve, 25))
+    assert.equal(readCount, 1)
+
+    keepDraftText(chatKey, 'account-b-live-draft')
+    const wipesBefore = clearOutboxCalls
+    await latestHooks?.onBeforeClose?.(host.hostDeviceId, async () => ({}), 'cloud-auth', { usesCloudAuth: true, authSource: 'cloud' })
+    assert.equal(readCount, 2, 'subsequent hydrate() should retry after initial read failure')
+    assert.equal(clearOutboxCalls, wipesBefore, 'stale __unknown__ read after active session reconcile must not trigger false wipe')
+    assert.equal(draftTextOf(chatKey), 'account-b-live-draft')
+  } finally {
     unsubClear()
     unmountRuntime(runtime)
     resetCloudAccountTrackingFn()
