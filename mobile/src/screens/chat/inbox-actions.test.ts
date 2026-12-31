@@ -1818,6 +1818,7 @@ test('BlockedBody and FailureBody disable Pick another model in readOnly mode an
   failureTail.unmount()
 
   const chatSrc = read('../Chat.tsx')
+  assert.match(chatSrc, /useEffect\(\(\) => \{\s*if \(team\?\.readOnly\) setModelPickerOpen\(false\)\s*\}, \[team\?\.readOnly\]\)/)
   assert.match(chatSrc, /onOpenBotDetails=\{\(\) => \{\s*if \(bot !== undefined && !team\?\.readOnly\) setModelPickerOpen\(true\)\s*\}\}/)
   assert.match(chatSrc, /<ModelSheet visible=\{modelPickerOpen && bot !== undefined && !team\?\.readOnly\}/)
 
@@ -1825,6 +1826,9 @@ test('BlockedBody and FailureBody disable Pick another model in readOnly mode an
   assert.match(modelMenuSrc, /const readOnly = bot !== undefined && Boolean\(team\?\.readOnly\)/)
   assert.match(modelMenuSrc, /if \(bot === undefined \|\| readOnly \|\| savingLockRef\.current\)/)
   assert.match(modelMenuSrc, /if \(bot === undefined \|\| readOnly \|\| pending === null \|\| savingLockRef\.current\) return/)
+  assert.match(modelMenuSrc, /const readOnly = content\.bot !== undefined && Boolean\(team\?\.readOnly\)/)
+  assert.match(modelMenuSrc, /if \(visible && readOnly\) onClose\(\)/)
+  assert.match(modelMenuSrc, /<BottomSheet visible=\{visible && !readOnly\} locked=\{busy\} onClose=\{onClose\}>/)
 })
 
 test('QuestionBody.send guards in-flight double-tap and mountedRef prevents post-unmount setState', async () => {

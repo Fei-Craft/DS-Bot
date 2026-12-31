@@ -752,9 +752,14 @@ function ModelSheetContent({ bot, current, fallback, onPick, onManage, onClose, 
 
 // The sheet itself: held open while a switch is being written.
 export function ModelSheet({ visible, onClose, ...content }: Omit<React.ComponentProps<typeof ModelSheetContent>, 'onBusyChange'> & { visible: boolean }) {
+  const { team } = useTeam()
+  const readOnly = content.bot !== undefined && Boolean(team?.readOnly)
   const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (visible && readOnly) onClose()
+  }, [visible, readOnly, onClose])
   return (
-    <BottomSheet visible={visible} locked={busy} onClose={onClose}>
+    <BottomSheet visible={visible && !readOnly} locked={busy} onClose={onClose}>
       <ModelSheetContent {...content} onBusyChange={setBusy} onClose={onClose} />
     </BottomSheet>
   )

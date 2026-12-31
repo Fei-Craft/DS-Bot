@@ -469,6 +469,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const [menuText, setMenuText] = useState<string | null>(null)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   useEffect(() => { setModelPickerOpen(false) }, [chatKey])
+  useEffect(() => { if (team?.readOnly) setModelPickerOpen(false) }, [team?.readOnly])
   const [readerText, setReaderText] = useState<string | null>(null)
   const [readerTitle, setReaderTitle] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
