@@ -727,10 +727,6 @@ export const Composer = memo(function Composer({
   const restoredFailedSnapshotsRef = useRef(undefined)
   if (restoredFailedSnapshotsRef.current === undefined) restoredFailedSnapshotsRef.current = new Map()
   const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
   const draftScopeIdRef = useRef(draftScopeId)
   draftScopeIdRef.current = draftScopeId
   const chatKeyRef = useRef(chatKey)
@@ -745,38 +741,58 @@ export const Composer = memo(function Composer({
   quotesRef.current = quotes
   const textRef = useRef(text)
   textRef.current = text
+  const persistPendingBotDraft = useCallback((pending) => {
+    const rd = pending?.restoreDraft
+    if (!rd?.chatId
+      || draftEditSeqRef.current !== rd.editSeq
+      || textRef.current !== rd.clearedText) {
+      return false
+    }
+    writeDraft({
+      chatId: rd.chatId,
+      part: (chatKeyRef.current === rd.chatKey ? sessionIdRef.current : null) ?? rd.sessionId,
+      text: rd.text,
+      quotes: quotesRef.current ?? [],
+      files: (attachmentsRef.current ?? []).map(item => ({
+        kind: item.isImage ? 'image' : 'file',
+        file: item.file,
+        ...(item.pastedText ? { pastedText: item.pastedText } : {}),
+      })),
+    })
+    return true
+  }, [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      const pending = pendingBotPickerRef.current
+      pendingBotPickerRef.current = null
+      if (pending) persistPendingBotDraft(pending)
+    }
+  }, [persistPendingBotDraft])
   const restorePendingBotPicker = useCallback((pending) => {
     if (!pending || !mountedRef.current) return
     const rd = pending.restoreDraft
     if (rd
       && draftEditSeqRef.current === rd.editSeq
       && textRef.current === rd.clearedText) {
+      persistPendingBotDraft(pending)
       textRef.current = rd.text
       setText(rd.text)
       setCaret(rd.caret)
-      if (rd.chatId) {
-        writeDraft({
-          chatId: rd.chatId,
-          part: sessionIdRef.current ?? rd.sessionId,
-          text: rd.text,
-          quotes: quotesRef.current ?? [],
-          files: (attachmentsRef.current ?? []).map(item => ({
-            kind: item.isImage ? 'image' : 'file',
-            file: item.file,
-            ...(item.pastedText ? { pastedText: item.pastedText } : {}),
-          })),
-        })
-      }
     }
     setError(t('Couldn’t run command'))
-  }, [])
+  }, [persistPendingBotDraft])
   useEffect(() => {
     const pending = pendingBotPickerRef.current
     pendingBotPickerRef.current = null
-    if (pending && !showBotFooter && pending.restoreDraft?.chatKey === chatKeyRef.current) {
+    if (!pending) return
+    if (!showBotFooter && pending.restoreDraft?.chatKey === chatKeyRef.current) {
       restorePendingBotPicker(pending)
+    } else {
+      persistPendingBotDraft(pending)
     }
-  }, [botId, showBotFooter, restorePendingBotPicker])
+  }, [botId, showBotFooter, restorePendingBotPicker, persistPendingBotDraft])
   const noteTextEdit = useCallback(() => {
     draftEditSeqRef.current += 1
     textEditSeqRef.current += 1

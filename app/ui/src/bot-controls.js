@@ -49,9 +49,8 @@ export function BotControls({
     const { onReady: readyCb, disabled: ctrlDisabled, modelDisabled: mdlDisabled } = flushStateRef.current
     readyCb?.()
     const pending = pendingPickerRef?.current
-    if (!pending) return
+    if (!pending || pending.botId !== bot.id) return
     pendingPickerRef.current = null
-    if (pending.botId !== bot.id) return
     const { kind } = pending
     if (kind === 'model') {
       if (!mdlDisabled) openModelRef?.current?.()

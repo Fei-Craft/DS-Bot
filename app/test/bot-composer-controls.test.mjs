@@ -2190,7 +2190,10 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
   let rejectChunk = null
   const { outputFiles: deferredFiles } = await build({
     stdin: {
-      contents: `export { Composer } from './ui/src/composer-area.js'`,
+      contents: `
+        export { Composer } from './ui/src/composer-area.js'
+        export { readDraftText } from '../ds-bot/src/client/draft-keep.js'
+      `,
       resolveDir: fileURLToPath(new URL('..', import.meta.url)),
       loader: 'js',
     },
@@ -2225,6 +2228,14 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
     }],
   })
 
+  const storageMap = new Map()
+  const localStorageShim = {
+    getItem: key => (storageMap.has(String(key)) ? storageMap.get(String(key)) : null),
+    setItem: (key, val) => { storageMap.set(String(key), String(val)) },
+    removeItem: key => { storageMap.delete(String(key)) },
+    clear: () => { storageMap.clear() },
+  }
+
   const localMod = { exports: {} }
   const localSandbox = {
     module: localMod,
@@ -2233,7 +2244,7 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
     document: doc,
     Element: doc.body.constructor.__proto__,
     navigator: globalThis.navigator,
-    localStorage: globalThis.localStorage,
+    localStorage: localStorageShim,
     console: { ...console, error: () => {}, warn: () => {} },
     setTimeout,
     clearTimeout,
@@ -2244,9 +2255,11 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
     require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
     __importBotControls: () => new Promise((_, reject) => { rejectChunk = reject }),
   }
+  win.localStorage = localStorageShim
   localSandbox.globalThis = localSandbox
   runInNewContext(deferredFiles[0].text, localSandbox)
-  const { Composer: LazyComposer } = localMod.exports
+  const { Composer: LazyComposer, readDraftText } = localMod.exports
+  const readPersistedDraft = chatId => readDraftText(chatId)
 
   const roster = makeRoster()
   roster.byId['bot-other'] = {
@@ -2258,7 +2271,7 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
   let sentCount = 0
   const host = doc.createElement('div')
   doc.body.appendChild(host)
-  const root = createRoot(host)
+  let root = createRoot(host)
   const origConsoleError = console.error
   console.error = () => {}
   try {
@@ -2275,24 +2288,25 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
       useSessions: sel => sel({}),
     }
 
-    // 1. Bare `/folder` submitted while bot-controls chunk is still suspended -> chunk rejects -> draft restored + error shown
+    // 1. Bare `/folder` submitted while bot-controls chunk is still suspended -> chunk rejects -> draft restored, persisted, + error shown
     await React.act(async () => {
       root.render(React.createElement(LazyComposer, baseProps))
     })
     assert.equal(host.querySelector('[data-bot-controls]'), null, 'BotControls is still suspended')
     assert.equal(typeof rejectChunk, 'function', 'chunk import is in flight')
 
-    const textarea = host.querySelector('textarea')
+    const getTextarea = () => host.querySelector('textarea')
     const getProps = el => el[Object.keys(el).find(k => k.startsWith('__reactProps$'))]
     await React.act(async () => {
-      getProps(textarea).onChange({ target: { value: '/folder', selectionStart: 7 } })
+      getProps(getTextarea()).onChange({ target: { value: '/folder', selectionStart: 7 } })
     })
     const sendBtn = host.querySelector('.dsb-send')
     await React.act(async () => {
       await getProps(sendBtn).onClick()
       await new Promise(resolve => setTimeout(resolve, 0))
     })
-    assert.equal(textarea.value, '', 'draft cleared immediately while picker is queued')
+    assert.equal(getTextarea().value, '', 'draft cleared immediately while picker is queued')
+    assert.equal(readPersistedDraft('bot-research'), '', 'persisted draft cleared while picker is queued')
     assert.equal(sentCount, 0, 'queued /folder does not send a chat message')
 
     const failFirst = rejectChunk
@@ -2302,17 +2316,43 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
       await Promise.resolve()
       await Promise.resolve()
     })
-    assert.equal(textarea.value, '/folder', 'original /folder draft is restored when suspended chunk rejects')
+    assert.equal(getTextarea().value, '/folder', 'original /folder draft is restored when suspended chunk rejects')
+    assert.equal(readPersistedDraft('bot-research'), '/folder', 'writeDraft persists restored /folder draft')
     const errAlert1 = host.querySelector('.dsb-composer-error')
     assert.ok(errAlert1 && errAlert1.getAttribute('role') === 'alert' && errAlert1.textContent.includes('Couldn’t run command'), 'surfaces Couldn’t run command error when queued chunk fails')
 
-    // 2. Slash menu `/model` queued while chunk is suspended on another Bot, then user types new text before chunk rejects
+    // 2. Bare `/permission` submitted while bot-controls chunk is suspended -> chunk rejects -> draft restored, persisted, + error shown
     await React.act(async () => {
       root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
     })
     assert.equal(typeof rejectChunk, 'function', 'chunk import retried on Bot switch')
     await React.act(async () => {
-      getProps(textarea).onChange({ target: { value: '/model', selectionStart: 6 } })
+      getProps(getTextarea()).onChange({ target: { value: '/permission', selectionStart: 11 } })
+    })
+    await React.act(async () => {
+      await getProps(host.querySelector('.dsb-send')).onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    assert.equal(getTextarea().value, '', 'draft cleared immediately while /permission is queued')
+    const failPerm = rejectChunk
+    rejectChunk = null
+    await React.act(async () => {
+      failPerm(new Error('ChunkLoadError: 502 Bad Gateway'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(getTextarea().value, '/permission', 'original /permission draft is restored when suspended chunk rejects')
+    assert.equal(readPersistedDraft('bot-other'), '/permission', 'writeDraft persists restored /permission draft')
+    const errAlertPerm = host.querySelector('.dsb-composer-error')
+    assert.ok(errAlertPerm && errAlertPerm.textContent.includes('Couldn’t run command'), 'surfaces Couldn’t run command for failed /permission')
+
+    // 3. Slash menu `/model` queued while chunk is suspended, then user types new text before chunk rejects
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
+    assert.equal(typeof rejectChunk, 'function', 'chunk import retried when switching back')
+    await React.act(async () => {
+      getProps(getTextarea()).onChange({ target: { value: '/model', selectionStart: 6 } })
     })
     await React.act(async () => { await Promise.resolve() })
     const modelOpt = Array.from(host.querySelectorAll('[role="option"]'))
@@ -2322,32 +2362,99 @@ test('cold-start queued /model, /permission, /folder restore draft and surface e
       getProps(modelOpt).onClick()
       await Promise.resolve()
     })
-    assert.equal(textarea.value, '', 'slash menu selection clears /model token while picker is queued')
+    assert.equal(getTextarea().value, '', 'slash menu selection clears /model token while picker is queued')
 
     // User starts typing a new message before the chunk rejects
     await React.act(async () => {
-      getProps(textarea).onChange({ target: { value: 'keep my new draft', selectionStart: 17 } })
+      getProps(getTextarea()).onChange({ target: { value: 'keep my new draft', selectionStart: 17 } })
     })
-    const failSecond = rejectChunk
+    const failModel = rejectChunk
     rejectChunk = null
     await React.act(async () => {
-      failSecond(new Error('ChunkLoadError: 502 Bad Gateway'))
+      failModel(new Error('ChunkLoadError: 502 Bad Gateway'))
       await Promise.resolve()
       await Promise.resolve()
     })
-    assert.equal(textarea.value, 'keep my new draft', 'chunk failure must not clobber text typed after queuing')
+    assert.equal(getTextarea().value, 'keep my new draft', 'chunk failure must not clobber text typed after queuing')
     const errAlert2 = host.querySelector('.dsb-composer-error')
     assert.ok(errAlert2 && errAlert2.textContent.includes('Couldn’t run command'), 'still surfaces Couldn’t run command error even when draft was edited')
 
-    // 3. Chunk rejects with NO queued command -> stays silent (no error banner)
+    // 4. showBotFooter flips true -> false on the same chatKey while /folder is queued -> restores draft + persists + shows error
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
+    })
+    await React.act(async () => {
+      getProps(getTextarea()).onChange({ target: { value: '/folder', selectionStart: 7 } })
+    })
+    await React.act(async () => {
+      await getProps(host.querySelector('.dsb-send')).onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    assert.equal(getTextarea().value, '', '/folder cleared while queued on bot-other')
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, {
+        ...baseProps,
+        sessionId: 'bot-other',
+        placeholder: 'Message Other Bot',
+        isSubagent: true,
+      }))
+    })
+    assert.equal(getTextarea().value, '/folder', 'showBotFooter true -> false restores queued /folder draft on same chatKey')
+    assert.equal(readPersistedDraft('bot-other'), '/folder', 'showBotFooter true -> false persists restored draft via writeDraft')
+    const errAlertSub = host.querySelector('.dsb-composer-error')
+    assert.ok(errAlertSub && errAlertSub.textContent.includes('Couldn’t run command'), 'showBotFooter true -> false surfaces Couldn’t run command')
+
+    // 5. Switching Bot while Composer stays mounted (showBotFooter remains true) persists original Bot draft without touching new Bot
+    localStorageShim.clear()
     await React.act(async () => {
       root.render(React.createElement(LazyComposer, baseProps))
     })
-    assert.equal(typeof rejectChunk, 'function', 'chunk import retried when switching back')
-    const failThird = rejectChunk
+    await React.act(async () => {
+      getProps(getTextarea()).onChange({ target: { value: '/folder', selectionStart: 7 } })
+    })
+    await React.act(async () => {
+      await getProps(host.querySelector('.dsb-send')).onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    assert.equal(readPersistedDraft('bot-research'), '', 'persisted draft cleared while queued on bot-research')
+    // Switch from bot-research to bot-other before chunk settles (showBotFooter stays true)
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
+    })
+    assert.equal(readPersistedDraft('bot-research'), '/folder', 'switching Bot while mounted persists queued /folder back to bot-research draft')
+    assert.equal(getTextarea().value, '', 'new Bot textarea is not clobbered by previous Bot draft')
+    assert.equal(host.querySelector('.dsb-composer-error'), null, 'new Bot does not display previous Bot error')
+    // Switching back to bot-research hydrates the persisted /folder draft
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
+    assert.equal(getTextarea().value, '/folder', 'returning to bot-research hydrates restored /folder draft')
+
+    // 6. Unmounting Composer while chunk is still loading persists queued /folder back to original Bot draft
+    localStorageShim.clear()
+    await React.act(async () => {
+      getProps(getTextarea()).onChange({ target: { value: '/folder', selectionStart: 7 } })
+    })
+    await React.act(async () => {
+      await getProps(host.querySelector('.dsb-send')).onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    assert.equal(readPersistedDraft('bot-research'), '', 'persisted draft cleared while queued before unmount')
+    await React.act(async () => { root.unmount() })
+    assert.equal(readPersistedDraft('bot-research'), '/folder', 'unmounting Composer persists queued /folder back to bot-research draft')
+
+    // Remounting a fresh Composer for bot-research hydrates /folder from persisted draft
+    root = createRoot(host)
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
+    assert.equal(getTextarea().value, '/folder', 'remounting bot-research Composer hydrates persisted /folder draft')
+
+    // 7. Chunk rejects with NO queued command -> stays silent (no error banner)
+    const failSilent = rejectChunk
     rejectChunk = null
     await React.act(async () => {
-      failThird(new Error('ChunkLoadError: 502 Bad Gateway'))
+      failSilent(new Error('ChunkLoadError: 502 Bad Gateway'))
       await Promise.resolve()
       await Promise.resolve()
     })
