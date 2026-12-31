@@ -125,6 +125,7 @@ export const Composer = memo(function Composer({
       lastSubmitAt: 0,
       submittingSide: false,
       submittingNewPart: false,
+      submittingSlash: null,
       execNewPart: null,
     }
   }

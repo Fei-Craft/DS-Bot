@@ -24,6 +24,7 @@ function clearUntouchedCommandDraft(ctx, originChatId, originChatKey, originSess
       ownedUrlsRef.current.delete(item.previewUrl)
       revokeUrl?.(item.previewUrl)
     }
+    if (dr[12]) dr[12].current += 1
     dr[2].current = ''
     if (items.length > 0) {
       att[1].current = []

@@ -65,6 +65,9 @@ export async function executeNewPartStage(ctx, effectiveLine) {
   const [rt, , originChatId, , originChatKey, , , , , setError, dr] = ctx
   const submitEditSeq = dr[12]?.current
   const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
+  const slashKey = `${originChatKey}\0${submitEditSeq}`
+  if (rt.submittingNewPart || rt.submittingSlash === slashKey) return true
+  rt.submittingSlash = slashKey
   try {
     const mod = await ensureSubmitSlash()
     if (!isUntouchedLive(rt, dr, originChatKey, submitEditSeq)) return true
@@ -74,6 +77,8 @@ export async function executeNewPartStage(ctx, effectiveLine) {
       setError(hostText(failure?.message ?? String(failure)))
     }
     return true
+  } finally {
+    if (rt.submittingSlash === slashKey) rt.submittingSlash = null
   }
 }
 
@@ -132,6 +137,7 @@ function clearComposerOptimistically(ctx, snap, identity) {
   }
   if (previous) draftSends.delete(originChatKey)
   rt.lastSubmitAt = Date.now()
+  if (dr[12]) dr[12].current += 1
   dr[2].current = ''
   dr[5].current = []
   att[1].current = []
@@ -374,18 +380,23 @@ export async function runComposerSubmit(ctx, options = {}) {
   if (rawValue.startsWith('/')) {
     const submitEditSeq = dr[12]?.current
     const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
-    let mod
+    const slashKey = `${originChatKey}\0${submitEditSeq}`
+    if (rt.submittingSlash === slashKey) return
+    rt.submittingSlash = slashKey
+    let handled = false
     try {
-      mod = await ensureSubmitSlash()
+      const mod = await ensureSubmitSlash()
+      if (!isUntouchedLive(rt, dr, originChatKey, submitEditSeq)) return
+      handled = await mod.runSlashCommandStages(ctx, snap, revokeUrl, submitEditSeq, startDraftRev)
     } catch (failure) {
       if (rt.mounted && rt.chatKey === originChatKey) {
         setError(hostText(failure?.message ?? String(failure)))
       }
       return
+    } finally {
+      if (rt.submittingSlash === slashKey) rt.submittingSlash = null
     }
-    if (!isUntouchedLive(rt, dr, originChatKey, submitEditSeq)) return
-    if (await mod.runSlashCommandStages(ctx, snap, revokeUrl, submitEditSeq, startDraftRev)) return
-    if (!isUntouchedLive(rt, dr, originChatKey, submitEditSeq)) return
+    if (handled || !isUntouchedLive(rt, dr, originChatKey, submitEditSeq)) return
   }
 
   // Stage 5: Idempotent send dispatch & optimistic clear

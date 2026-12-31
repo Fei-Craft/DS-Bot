@@ -149,7 +149,11 @@ async function loadRealSlashModule() {
         bundler.onResolve({ filter: /^\.\/composer-menus\.js$/ }, () => ({ path: 'composer-menus.js', namespace: 'menus-stub' }))
         bundler.onLoad({ filter: /.*/, namespace: 'menus-stub' }, () => ({
           contents: `
-            export const loadComposerMenus = async () => ({ buildSlashCommands: () => [] })
+            export const loadComposerMenus = async () => {
+              const state = globalThis.__realSlashState
+              if (typeof state.delayMenus === 'function') await state.delayMenus()
+              return { buildSlashCommands: () => state.bareCommands ?? [] }
+            }
             export const resolveClassicCommand = (token, commands) => (commands ?? []).find(c => c.name === token) ?? null
           `,
           loader: 'js',
@@ -158,7 +162,7 @@ async function loadRealSlashModule() {
     }],
   })
 
-  const realSlashState = { sideSubmits: [] }
+  const realSlashState = { sideSubmits: [], delayMenus: null, bareCommands: [] }
   const module = { exports: {} }
   const sandbox = {
     module,
@@ -824,4 +828,107 @@ test('real Composer hooks wire dr/att/fs/cl tuples end-to-end into runComposerSu
   assert.equal(sentPayloads.includes('unexpected'), false)
   releaseUpload?.()
   attInst.unmount()
+
+  // 4. Rapid double submit (Enter + Send click before React re-render) on `/` text must send only once.
+  const rapidPayloads = []
+  const rapidInst = mount(Composer, baseProps({
+    sessionId: 'sess-rapid-1',
+    onSend: async (value, files, options) => {
+      rapidPayloads.push({ text: value, requestId: options?.request?.requestId })
+    },
+  }))
+  tree = rapidInst.render()
+  const rapidTextarea = () => findNodes(tree, n => n.type === 'textarea')[0]
+  rapidTextarea().props.onChange({ target: { value: '/etc/hosts', selectionStart: 10 } })
+  tree = rapidInst.render()
+  const sendBtn = findNodes(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+  assert.ok(sendBtn, 'real Composer renders send button')
+  rapidTextarea().props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+  sendBtn.props.onClick()
+  await flush()
+  tree = rapidInst.render()
+  assert.equal(rapidPayloads.length, 1, 'rapid Enter + click on /etc/hosts must dispatch onSend only once')
+  assert.equal(rapidPayloads[0].text, '/etc/hosts')
+  assert.equal(rapidTextarea().props.value, '')
+  rapidInst.unmount()
+})
+
+test('runComposerSubmit drops rapid re-entrant slash submits during ensureSubmitSlash and increments draftEditSeqRef on clear', async () => {
+  const { runComposerSubmit, slashStubState } = await loadComposerSubmitWithSlashStub()
+  let releaseImport
+  slashStubState.delayImport = () => new Promise((resolve) => { releaseImport = resolve })
+  slashStubState.onSlashStages = async () => false
+
+  const sent = []
+  const ctx = makeSubmitCtx({
+    text: '/etc/hosts',
+    onSend: async (value, _items, options) => {
+      sent.push({ value, requestId: options?.request?.requestId })
+    },
+    setError: () => {},
+  })
+
+  const first = runComposerSubmit(ctx)
+  const second = runComposerSubmit(ctx)
+  releaseImport()
+  await Promise.all([first, second])
+
+  assert.equal(sent.length, 1, 'rapid double submit on /etc/hosts must only send once')
+  assert.equal(sent[0].value, '/etc/hosts')
+  assert.equal(slashStubState.slashCalls.length, 1)
+  assert.equal(ctx[10][12].current, 2, 'clearComposerOptimistically must increment dr[12].current')
+  assert.equal(ctx[0].submittingSlash, null, 'rt.submittingSlash must be cleared after submit finishes')
+})
+
+test('concurrent runSlashCommandStages calls execute Classic local commands and Bot bare slash commands only once', async () => {
+  const { runSlashCommandStages, realSlashState } = await loadRealSlashModule()
+
+  // Classic local /terminal command: first clearUntouchedCommandDraft increments dr[12].current so second call aborts.
+  let terminalOpens = 0
+  const classicCtx = makeSubmitCtx({
+    text: '/terminal',
+    isAgentChat: true,
+    actions: {
+      canOpenTerminal: () => true,
+      newTerminal: () => { terminalOpens += 1 },
+    },
+    onSend: async () => {},
+    setError: () => {},
+  })
+  const classicSnap = ['/terminal', '/terminal', [], '/terminal', [], 'chat-1', 'chat-1', 'chat-1', 'sess-1']
+  const [r1, r2] = await Promise.all([
+    runSlashCommandStages(classicCtx, classicSnap, () => {}, 1, 0),
+    runSlashCommandStages(classicCtx, classicSnap, () => {}, 1, 0),
+  ])
+  assert.equal(r1, true)
+  assert.equal(r2, true)
+  assert.equal(terminalOpens, 1, 'Classic /terminal must execute only once')
+  assert.equal(classicCtx[10][12].current, 2, 'clearUntouchedCommandDraft must increment dr[12].current')
+
+  // Bot bare /details command across async loadComposerMenus(): second call sees incremented dr[12].current and aborts.
+  let releaseMenus
+  let detailsRuns = 0
+  realSlashState.delayMenus = () => new Promise((resolve) => {
+    if (!releaseMenus) {
+      const p = new Promise(r => { releaseMenus = r })
+      realSlashState._menusPromise = p
+    }
+    realSlashState._menusPromise.then(resolve)
+  })
+  realSlashState.bareCommands = [{ name: '/details', kind: 'action', run: async () => { detailsRuns += 1 } }]
+  const botCtx = makeSubmitCtx({
+    text: '/details',
+    isAgentChat: false,
+    onSend: async () => {},
+    setError: () => {},
+  })
+  const botSnap = ['/details', '/details', [], '/details', [], 'chat-1', 'chat-1', 'chat-1', 'sess-1']
+  const p1 = runSlashCommandStages(botCtx, botSnap, () => {}, 1, 0)
+  const p2 = runSlashCommandStages(botCtx, botSnap, () => {}, 1, 0)
+  releaseMenus()
+  const [b1, b2] = await Promise.all([p1, p2])
+  assert.equal(b1, true)
+  assert.equal(b2, true)
+  assert.equal(detailsRuns, 1, 'Bot bare /details must execute only once')
+  assert.equal(botCtx[10][12].current, 2, 'clearUntouchedCommandDraft must increment dr[12].current')
 })
