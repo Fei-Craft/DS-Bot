@@ -236,3 +236,34 @@ test('api-key fallback stays cached for its TTL after live credits expire', asyn
   assert.equal(retried.stale, true)
   assert.equal(calls, 3)
 })
+
+test('zero or capped credits stay non-stale past 60s and keep passive and 429 cooldowns', async () => {
+  for (const fields of [{ credits: { ...paid, hasCredits: false } }, { credits: paid, spendControlReached: true }]) {
+    let time = start
+    const probes = new QuotaProbes(() => time)
+    const tracker = new QuotaCooldownTracker({ now: () => time })
+    await probes.read(route, { probe: () => parse({ ...exhausted, ...fields }) })
+    assert.equal(probes.creditsAt(route), undefined)
+    time += QUOTA_TTL_MS + 1
+    const view = probes.peek(route)
+    assert.notEqual(view.stale, true)
+    assert.equal(view.creditsAvailable, false)
+    assert.equal(tracker.cooldownOf(route, { quotaView: view })?.cooldownUntil, primary.resetsAt * 1000)
+    assert.equal(tracker.markExhausted(route, { quotaView: view }).cooldownUntil, primary.resetsAt * 1000)
+  }
+
+  let time = start
+  const probes = new QuotaProbes(() => time)
+  const tracker = new QuotaCooldownTracker({ now: () => time })
+  probes.ingestLive(route, parse(exhausted).groups[0].windows, { creditsAvailable: true })
+  assert.equal(probes.creditsAt(route), start)
+  time += 1_000
+  probes.ingestLive(route, [], { creditsAvailable: false })
+  assert.equal(probes.creditsAt(route), undefined)
+  time += QUOTA_TTL_MS + 1
+  const view = probes.peek(route)
+  assert.notEqual(view.stale, true)
+  assert.equal(view.creditsAvailable, false)
+  assert.equal(tracker.cooldownOf(route, { quotaView: view })?.cooldownUntil, primary.resetsAt * 1000)
+  assert.equal(tracker.markExhausted(route, { quotaView: view }).cooldownUntil, primary.resetsAt * 1000)
+})

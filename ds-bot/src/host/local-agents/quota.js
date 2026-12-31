@@ -2884,8 +2884,8 @@ export class QuotaProbes {
   // Returns the latest cached snapshot without starting a probe.
   peek(route) {
     const view = this.cache.get(route)?.view ?? null
-    // Expired credits and their associated meters are no longer evidence of exhaustion.
-    if (typeof view?.creditsAvailable === 'boolean' && !view.stale && this.now() >= this.creditsAt(route) + QUOTA_TTL_MS) {
+    // Expired positive credits and their associated meters are no longer evidence of exhaustion.
+    if (view?.creditsAvailable === true && !view.stale && this.now() >= this.creditsAt(route) + QUOTA_TTL_MS) {
       return { ...view, stale: true, staleError: null }
     }
     return view
@@ -2896,7 +2896,7 @@ export class QuotaProbes {
   }
 
   cacheGood(route, good, checkedAt, ttl = QUOTA_TTL_MS) {
-    const expires = good.creditsAt === undefined ? Infinity : good.creditsAt + QUOTA_TTL_MS
+    const expires = good.creditsAvailable === true && good.creditsAt !== undefined ? good.creditsAt + QUOTA_TTL_MS : Infinity
     const view = quotaView({ ...good, status: 'ok' }, good.fetchedAt, { stale: checkedAt >= expires })
     const retryAt = checkedAt < expires ? Math.min(checkedAt + ttl, expires) : checkedAt + ttl
     this.cache.set(route, { checkedAt, retryAt, view })
@@ -2925,9 +2925,9 @@ export class QuotaProbes {
     }
     if (hasCredits) {
       good.creditsAvailable = creditsAvailable
-      good.creditsAt = checkedAt
-    } else if (prev?.creditsAt !== undefined && checkedAt < prev.creditsAt + QUOTA_TTL_MS) {
-      good.creditsAvailable = prev.creditsAvailable
+      if (creditsAvailable) good.creditsAt = checkedAt
+    } else if (prev?.creditsAvailable === true && prev.creditsAt !== undefined && checkedAt < prev.creditsAt + QUOTA_TTL_MS) {
+      good.creditsAvailable = true
       good.creditsAt = prev.creditsAt
     }
     this.lastGood.set(route, good)
@@ -2967,7 +2967,7 @@ export class QuotaProbes {
           }
           if (typeof result.creditsAvailable === 'boolean') {
             good.creditsAvailable = result.creditsAvailable
-            good.creditsAt = checkedAt
+            if (result.creditsAvailable) good.creditsAt = checkedAt
           }
           this.lastGood.set(route, good)
           return this.cacheGood(route, good, checkedAt)
