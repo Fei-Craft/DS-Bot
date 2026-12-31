@@ -2094,4 +2094,136 @@ test('TeamProvider defers per-server DSH SecureStore persistence until initial h
   }
 })
 
+test('TeamProvider mount with user-less cloud session or unidentified DSH session does not wipe drafts across restarts', async () => {
+  resetCloudAccountTrackingFn()
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  clearAllChatDrafts()
+  clearAllDraftText()
+
+  const identity: PhoneIdentity = { deviceId: 'phone-1', publicKey: 'pk', privateKey: 'sk', accessToken: 'tok' }
+  const hostA: SavedComputer = { server: 'wss://relay.example', hostDeviceId: 'host-userless-cloud', hostKey: 'k-a', name: 'A' }
+  const dshHost: SavedComputer = {
+    protocol: 'dsh-remote',
+    server: 'https://corp.dsh.example',
+    hostDeviceId: 'host-userless-dsh',
+    hostKey: 'k-dsh',
+    name: 'Corp DSH',
+  }
+  const chatLan = 'host-lan:bot:chief'
+
+  const mount = (
+    computer: SavedComputer,
+    cloudSession: { issuer?: string; user?: { id: string } | null } | null,
+    storage: Map<string, string>,
+    dshSessions?: Record<string, { serverUrl: string; account?: string | null } | null>,
+  ) => {
+    let latestHooks: TeamLinkHooks | undefined
+    const runtime = createRuntime((_computer, _identity, h) => {
+      latestHooks = h
+      return {
+        team: null,
+        online: true,
+        linked: true,
+        error: null,
+        authError: null,
+        call: async () => ({}),
+        callBinary: undefined,
+        supportsBinary: false,
+        refresh: () => {},
+        hello: null,
+        onFeed: () => () => {},
+      }
+    })
+    runtime.cloudSession = cloudSession
+    runtime.storage = storage
+    if (dshSessions !== undefined) runtime.dshSessions = dshSessions
+    ;(globalThis as Record<string, unknown>).__teamCtxTest = runtime
+    runtime.index = 0
+    TeamProviderFn({ computer, identity, children: null })
+    commitEffects(runtime)
+    return { runtime, getHooks: () => latestHooks }
+  }
+
+  let clearOutboxCalls = 0
+  const unsubClear = onClearAllDraftAttachments(() => { clearOutboxCalls += 1 })
+  try {
+    // Case 1: Persisted __unknown__ + user: null cloud session across repeated app startups must NOT wipe drafts.
+    const cloudStorage = new Map<string, string>([['dsbot.lastCloudAccount', '__unknown__']])
+    keepDraftText(chatLan, 'keep me across restarts')
+    draftsForChat(chatLan).set('question:s1:q1/custom', 'card draft')
+
+    const first = mount(hostA, { issuer: 'https://auth.a.example', user: null }, cloudStorage)
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+    assert.equal(clearOutboxCalls, 0, 'mount with user: null and persisted __unknown__ must not wipe outbox')
+    assert.equal(draftTextOf(chatLan), 'keep me across restarts')
+    assert.equal(hasChatDrafts(chatLan), true)
+    assert.equal(cloudStorage.get('dsbot.lastCloudAccount'), '__unknown__')
+    unmountRuntime(first.runtime)
+
+    // Simulate second cold start with the same user: null session.
+    resetCloudAccountTrackingFn()
+    const second = mount(hostA, { issuer: 'https://auth.a.example', user: null }, cloudStorage)
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+    assert.equal(clearOutboxCalls, 0, 'repeated mount with user: null must still not wipe outbox')
+    assert.equal(draftTextOf(chatLan), 'keep me across restarts')
+    assert.equal(hasChatDrafts(chatLan), true)
+
+    // A subsequent real auth-change login MUST still conservatively wipe because prior identity was unknown.
+    second.runtime.cloudSession = { issuer: 'https://auth.a.example', user: { id: 'u2' } }
+    await second.getHooks()?.onBeforeClose?.(hostA.hostDeviceId, undefined, 'cloud-auth')
+    assert.equal(clearOutboxCalls, 1, 'real auth-change sign-in after unidentified session must conservatively wipe')
+    assert.equal(draftTextOf(chatLan), '')
+    assert.equal(hasChatDrafts(chatLan), false)
+    assert.equal(cloudStorage.get('dsbot.lastCloudAccount'), 'https://auth.a.example|u2')
+    unmountRuntime(second.runtime)
+
+    // Case 2: Persisted known account + user: null cloud session on mount must NOT wipe on mount.
+    resetCloudAccountTrackingFn()
+    const knownStorage = new Map<string, string>([['dsbot.lastCloudAccount', 'https://auth.a.example|u1']])
+    keepDraftText(chatLan, 'preserve with known stored key')
+    draftsForChat(chatLan).set('question:s1:q2/custom', 'card draft 2')
+    const third = mount(hostA, { issuer: 'https://auth.a.example', user: null }, knownStorage)
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+    assert.equal(clearOutboxCalls, 1, 'mount with user: null and prior persisted key must not wipe on startup')
+    assert.equal(draftTextOf(chatLan), 'preserve with known stored key')
+    assert.equal(hasChatDrafts(chatLan), true)
+    assert.equal(knownStorage.get('dsbot.lastCloudAccount'), 'https://auth.a.example|u1')
+    unmountRuntime(third.runtime)
+
+    // Case 3: Unidentified DSH session on mount with persisted __unknown__ must NOT wipe on startup,
+    // while a subsequent DSH auth-change sign-in still conservatively wipes.
+    resetCloudAccountTrackingFn()
+    const dshStorage = new Map<string, string>([
+      ['dsbot.lastDshAccount', JSON.stringify({ 'https://corp.dsh.example': '__unknown__' })],
+    ])
+    keepDraftText(chatLan, 'preserve dsh draft')
+    draftsForChat(chatLan).set('question:s1:q3/custom', 'card draft 3')
+    const fourth = mount(
+      dshHost,
+      null,
+      dshStorage,
+      { 'https://corp.dsh.example': { serverUrl: 'https://corp.dsh.example', account: '' } },
+    )
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+    assert.equal(clearOutboxCalls, 1, 'mount with unidentified DSH session must not wipe on startup')
+    assert.equal(draftTextOf(chatLan), 'preserve dsh draft')
+    assert.equal(hasChatDrafts(chatLan), true)
+
+    fourth.runtime.dshSessions = { 'https://corp.dsh.example': { serverUrl: 'https://corp.dsh.example', account: 'alice@corp.example' } }
+    await fourth.getHooks()?.onBeforeClose?.(dshHost.hostDeviceId, async () => ({}), 'cloud-auth', { usesCloudAuth: false, authSource: 'dsh' })
+    assert.equal(clearOutboxCalls, 2, 'real DSH auth-change sign-in after unidentified session must conservatively wipe')
+    assert.equal(draftTextOf(chatLan), '')
+    assert.equal(hasChatDrafts(chatLan), false)
+    unmountRuntime(fourth.runtime)
+  } finally {
+    unsubClear()
+    resetCloudAccountTrackingFn()
+    await clearAllDraftAttachments()
+    clearPendingHostAborts()
+    clearAllChatDrafts()
+    clearAllDraftText()
+  }
+})
+
 

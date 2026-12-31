@@ -364,7 +364,15 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
   useEffect(() => {
     void cloudAccountTracker.hydrate().then(() => loadCloudSession()).then(session => {
       if (session === null) return
-      if (cloudAccountTracker.reconcileActiveSession(cloudAccountKey(session))) {
+      const key = cloudAccountKey(session)
+      if (key === undefined) {
+        // A legacy or user-less session has no verifiable user.id: mark unknown/expired
+        // without wiping on mount so repeated startups do not clear drafts, while any
+        // subsequent auth-change sign-in still reconciles conservatively.
+        cloudAccountTracker.markExpired()
+        return
+      }
+      if (cloudAccountTracker.reconcileActiveSession(key)) {
         void wipeAllDraftsAndOutbox()
       }
     }).catch(() => {})
@@ -374,7 +382,12 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     const tracker = dshAccountTrackers.forServer(dshServer)
     void tracker.hydrate().then(() => loadDshSession(dshServer)).then(session => {
       if (session === null) return
-      if (tracker.reconcileActiveSession(dshAccountKey(session))) {
+      const key = dshAccountKey(session)
+      if (key === undefined) {
+        tracker.markExpired()
+        return
+      }
+      if (tracker.reconcileActiveSession(key)) {
         void wipeAllDraftsAndOutbox()
       }
     }).catch(() => {})
