@@ -1843,6 +1843,22 @@ test('#3259 R4: a stable Bot id finds its current pause after rollover', () => {
   assert.equal(partSwitchPauses(roster, 'other-task').length, 0)
 })
 
+test('#3259 R7: a rolled-over group chat finds its member pauses by room sessionId', () => {
+  const failure = { code: 'TURN_PAUSED_PART_SWITCH', message: 'paused', at: 1 }
+  const bot = { id: 'b', name: 'Writer', failures: { 'member-part': failure } }
+  const roster = {
+    byId: { b: bot },
+    roomsById: { room: { id: 'room', sessionId: 'room-2', members: ['b'], parts: ['member-part'] } },
+  }
+  for (const id of ['room', 'room-2']) {
+    const pauses = partSwitchPauses(roster, id)
+    assert.equal(pauses.length, 1, id)
+    assert.equal(pauses[0].partId, 'member-part', id)
+    assert.equal(pauses[0].owner, bot, id)
+  }
+  assert.equal(partSwitchPauses(roster, 'other-room').length, 0)
+})
+
 test('#3259: the Dynamic Island shows only the selected private part pause', async () => {
   const failure = { code: 'TURN_PAUSED_PART_SWITCH', message: 'persisted part pause', at: 1 }
   const resumed = []

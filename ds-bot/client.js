@@ -33837,15 +33837,15 @@ function ownerOfSession(roster, sessionId) {
   return Object.values(roster.byId ?? {}).find((bot) => (bot.sessionId ?? bot.id) === sessionId) ?? Object.values(roster.roomsById ?? {}).find((room2) => (room2.sessionId ?? room2.id) === sessionId);
 }
 function partSwitchPauses(roster, sessionId) {
-  const room2 = roster.roomsById?.[sessionId];
+  const found = ownerOfSession(roster, sessionId);
+  const room2 = found?.members !== void 0 ? found : void 0;
   const pauses = [];
-  const add = (owner, partId) => {
-    const failure = owner.failures?.[partId];
-    if (failure?.code === "TURN_PAUSED_PART_SWITCH") pauses.push({ owner, partId, failure });
+  const add = (entry, partId) => {
+    const failure = entry.failures?.[partId];
+    if (failure?.code === "TURN_PAUSED_PART_SWITCH") pauses.push({ owner: entry, partId, failure });
   };
   if (room2 === void 0) {
-    const bot = ownerOfSession(roster, sessionId);
-    if (bot !== void 0) add(bot, sessionId === bot.id ? bot.sessionId ?? bot.id : sessionId);
+    if (found !== void 0) add(found, sessionId === found.id ? found.sessionId ?? found.id : sessionId);
   } else {
     room2.members?.forEach((id) => {
       const member = roster.byId?.[id];
