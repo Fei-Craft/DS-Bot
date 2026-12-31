@@ -7000,6 +7000,7 @@ export function install(rt) {
 
   const flushingOrphanedExchanges = new Set()
   const flushOrphanedHandoffExchanges = async (roomId, botId) => {
+    if (disposed) return 0
     let settled = 0
     for (const [exchangeId, record] of [...orphanedHandoffExchanges]) {
       if (roomId !== undefined && record.roomId !== undefined && record.roomId !== roomId) continue

@@ -5671,7 +5671,7 @@ export function install(rt) {
     const promisedOnly = !wroteCall && failure === undefined && reason?.kind === 'completed'
       && snap.toolCount === 0 && snap.lastCalled !== true && info?.role === 'room' && !info.resultRef
       && promisesWork(snap.lastText) && !rt.callsRoomMember?.(id, info, snap.lastText)
-    const retry = !suppressed && (wroteCall || promisedOnly) && info?.retried !== true && !(info?.role === 'room' && stoppedRoomTurns.has(info.exchangeId))
+    const retry = !suppressed && (wroteCall || promisedOnly) && info?.retried !== true && !isNoticeOrHandoff(info) && !(info?.role === 'room' && stoppedRoomTurns.has(info.exchangeId))
     const carryRoomSteps = retry && snap.localRoom && info?.exchangeId !== undefined
     const held = isGroupMemberSession(id, info) && !carryRoomSteps ? rt.takeRoomSteps?.(id) ?? '' : ''
     const byUser = saidByUser({ userInput, info })
@@ -6351,7 +6351,7 @@ export function install(rt) {
     const handler = sessionEventHandlers[event.type]
     if (handler !== undefined) handler({ session, event, id, entry, ownerComposer, groupOwner })
     // Waiter settlement and deferred deliveries must register before cleanup.
-    if (groupOwner && event.type === 'turn/end') flushHandoffs(groupOwner)
+    if (groupOwner && event.type === 'turn/end' && event.data?.reason?.reason?.kind !== 'disposed') flushHandoffs(groupOwner)
     if (event.type === 'turn/end' && !switchedEnd && !rt.isBotSession(id) && !rt.roomOf(id)) forgetIdleTurn(id, entry)
   })
 

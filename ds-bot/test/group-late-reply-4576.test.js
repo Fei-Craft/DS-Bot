@@ -1699,3 +1699,31 @@ test('R10: reload adoption does not mark a work-continuing standalone notice as 
   assert.ok(line, 'the notice reply must reach the room')
   assert.ok(line.presented?.some(file => file.path === path), 'presented files must stay with the notice reply')
 })
+
+// R11: findings from the 02:49 Auto-Review.
+
+test('R11: a disposed turn/end does not flush orphaned handoff exchanges into active room work', async t => {
+  const { host, bare, work } = await switchedCall(t)
+  const { rt } = host
+  assert.equal(rt.noteOrphanedHandoffExchange('gb-2', bare), true)
+  host.beginWithSource('gb-2', bare)
+  host.finish('gb-2', undefined, { kind: 'aborted', reason: { kind: 'disposed' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+})
+
+for (const mode of ['bare', 'handoffNotice']) {
+  test('R11: a ' + mode + ' turn that writes a tool call as text is not retried into the active room work', async t => {
+    const { host, bare, work } = await switchedCall(t)
+    const { rt } = host
+    host.beginWithSource('gb-2', mode === 'bare' ? bare : { ...bare, handoffNotice: true, handoff: undefined })
+    const deliveries = []
+    const deliver = rt.deliver
+    rt.deliver = args => { deliveries.push(args); return deliver(args) }
+    host.finish('gb-2', 'Let me check that. <tool_call>{"name":"read"}</tool_call>')
+    await new Promise(resolve => setImmediate(resolve))
+    rt.deliver = deliver
+    assert.equal(deliveries.some(d => d.retried === true), false, 'a handoff/notice turn must not be retried as an ordinary room reply')
+    assert.notEqual(rt.coordDb.getWork(work.workId).status, 'done')
+  })
+}
