@@ -308,7 +308,7 @@ describe('paragraph and row marks (review 1)', () => {
     const { blocks } = docxRead(Package.open(out))
     assert.equal(blocks.length, 6) // p5 merged into the field paragraph
     const merged = blocks.find(b => /Final closing/.test(b.text))
-    assert.match(merged.text, /Final closing paragraph\. PAGE/)
+    assert.equal(merged.text, 'Final closing paragraph.1')
     assert.ok(!merged.deletedParagraphMark)
   })
   test('reject drops the deleted paragraph mark and keeps both paragraphs', () => {
@@ -317,7 +317,7 @@ describe('paragraph and row marks (review 1)', () => {
     cli('docx', 'edit', fixture('sample.docx'), '-o', out, '--ops', JSON.stringify([{ reject_changes: {} }]))
     const { blocks } = docxRead(Package.open(out))
     assert.ok(blocks.some(b => b.text === 'Final closing paragraph.' && !b.deletedParagraphMark))
-    assert.ok(blocks.some(b => / PAGE /.test(b.text)))
+    assert.ok(blocks.some(b => b.text === '1'))
   })
 })
 

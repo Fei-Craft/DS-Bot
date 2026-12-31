@@ -4,39 +4,108 @@ import { childrenOf, elementsOf, firstOf, textOf, parseXml } from './xml.js'
 
 
 const RUN_MARKS = { 'w:tab': '\t', 'w:br': '\n', 'w:cr': '\n' }
+const TEXT_ELEMENTS = new Set(['w:t', 'm:t', 'a:t'])
+const MC_NS = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+
+const isMc = (el, local) =>
+  el.tagName === `mc:${local}` || (el.namespaceURI === MC_NS && el.localName === local)
+
+// OOXML Markup Compatibility (ECMA-376 Part 3 §10.2.1): an mc:AlternateContent
+// element holds equivalent representations of the same object (e.g. a Word
+// DrawingML wps shape in mc:Choice and a legacy VML pict in mc:Fallback). Pick
+// at most one branch — the first mc:Choice if present, otherwise mc:Fallback —
+// so text is never duplicated across branches.
+function alternateBranch(node) {
+  let fallback
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType !== 1) continue
+    if (isMc(child, 'Choice')) return child
+    if (!fallback && isMc(child, 'Fallback')) fallback = child
+  }
+  return fallback
+}
+
+// Character data (Text + CDATA) directly inside a text-bearing OOXML element.
+function elementText(el) {
+  let out = ''
+  for (let child = el.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 3 || child.nodeType === 4) out += child.data
+  }
+  return out
+}
+
+const isRunChild = (node) => {
+  let p = node.parentNode
+  while (p && (isMc(p, 'Choice') || isMc(p, 'Fallback') || isMc(p, 'AlternateContent'))) p = p.parentNode
+  return p?.tagName === 'w:r'
+}
+
+// Top-level paragraphs under `root` in reading order, resolving mc:AlternateContent
+// to its chosen branch and not re-listing nested w:p elements (e.g. inside
+// w:txbxContent) that blockText() already walks as part of their enclosing paragraph.
+function paragraphsOf(root) {
+  const found = []
+  const walk = (node) => {
+    if (node.nodeType !== 1) return
+    if (isMc(node, 'AlternateContent')) {
+      const branch = alternateBranch(node)
+      if (branch) walk(branch)
+      return
+    }
+    if (node.tagName === 'w:p') {
+      found.push(node)
+      return
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) walk(child)
+  }
+  walk(root)
+  return found
+}
 
 const parts = (pkg) => [...pkg.parts.keys()].filter(name =>
   name === 'word/document.xml' || /^word\/(header|footer)\d+\.xml$/.test(name)
   || /^word\/(footnotes|endnotes|comments)\.xml$/.test(name))
 
 // The paragraph/table texts a Bot reads, with tracked changes resolved one way.
+// Collects only explicit OOXML text elements (w:t, m:t, a:t, plus w:delText inside
+// w:del/w:moveFrom when `changes` is true) and RUN_MARKS — skipping field codes
+// (w:instrText, w:delInstrText), drawing metadata (e.g. wp:posOffset), and
+// inter-element pretty-print whitespace while selecting one mc:AlternateContent branch.
 function blockText(el, changes = false) {
   let out = ''
   const walk = (node, inside) => {
-    if (node.nodeType === 3 || node.nodeType === 4) { if (!inside.del) out += node.data; return }
     if (node.nodeType !== 1) return
     const tag = node.tagName
-    if (tag in RUN_MARKS) { if (node.parentNode?.tagName === 'w:r') out += RUN_MARKS[tag]; return }
+    if (isMc(node, 'AlternateContent')) {
+      const branch = alternateBranch(node)
+      if (branch) walk(branch, inside)
+      return
+    }
+    if (tag === 'w:instrText' || tag === 'w:delInstrText') return
+    if (TEXT_ELEMENTS.has(tag)) { out += elementText(node); return }
+    if (tag === 'w:delText') {
+      if (changes && inside.del) out += elementText(node)
+      return
+    }
+    if (tag in RUN_MARKS) { if (isRunChild(node)) out += RUN_MARKS[tag]; return }
     if (!changes) {
-      for (const child of Array.from(node.childNodes)) {
-        if (tag === 'w:del' || tag === 'w:moveFrom') continue
-        walk(child, inside)
-      }
+      if (tag === 'w:del' || tag === 'w:moveFrom' || tag === 'w:rPrChange' || tag === 'w:pPrChange') return
+      for (let child = node.firstChild; child; child = child.nextSibling) walk(child, inside)
       return
     }
     let mark = inside
     let pre = '', post = ''
     const author = node.getAttribute?.('w:author') ?? ''
-    if (tag === 'w:ins') { pre = `{+`; post = ` (${author})+}`; mark = { ...inside, del: false } }
-    else if (tag === 'w:del') { pre = `{-`; post = ` (${author})-}`; mark = { ...inside, del: false } }
-    else if (tag === 'w:moveFrom') { pre = `{<`; post = ` (${author})<}`; mark = { ...inside, del: false } }
-    else if (tag === 'w:moveTo') { pre = `{>`; post = ` (${author})>}`; mark = { ...inside, del: false } }
+    if (tag === 'w:ins') { pre = `{+`; post = ` (${author})+}` }
+    else if (tag === 'w:del') { pre = `{-`; post = ` (${author})-}`; mark = { ...inside, del: true } }
+    else if (tag === 'w:moveFrom') { pre = `{<`; post = ` (${author})<}`; mark = { ...inside, del: true } }
+    else if (tag === 'w:moveTo') { pre = `{>`; post = ` (${author})>}` }
     else if (tag === 'w:rPrChange' || tag === 'w:pPrChange') { out += '{~fmt~}'; return }
     else if (tag === 'w:moveFromRangeStart') { out += `{<move ${node.getAttribute('w:name') ?? ''}>`; return }
     else if (tag === 'w:moveToRangeStart') { out += `{>move ${node.getAttribute('w:name') ?? ''}>`; return }
     else if (tag === 'w:moveFromRangeEnd' || tag === 'w:moveToRangeEnd') { out += '{end}'; return }
     out += pre
-    for (const child of Array.from(node.childNodes)) walk(child, mark)
+    for (let child = node.firstChild; child; child = child.nextSibling) walk(child, mark)
     out += post
   }
   walk(el, { del: false })
@@ -83,7 +152,7 @@ export function docxRead(pkg, { changes = false } = {}) {
     sections.push({
       kind: ref.tagName === 'w:headerReference' ? 'header' : 'footer',
       type: ref.getAttribute('w:type'), part: target,
-      text: elementsOf(part.documentElement, 'w:p').map(p => blockText(p, changes)).filter(Boolean).join('\n'),
+      text: paragraphsOf(part.documentElement).map(p => blockText(p, changes)).filter(Boolean).join('\n'),
     })
   }
   const notes = []
@@ -92,7 +161,7 @@ export function docxRead(pkg, { changes = false } = {}) {
     for (const note of elementsOf(pkg.xml(part).documentElement, `w:${kind}`)) {
       const id = note.getAttribute('w:id')
       if (id === '-1' || id === '0') continue
-      notes.push({ kind, id, text: elementsOf(note, 'w:p').map(p => blockText(p, changes)).join(' ') })
+      notes.push({ kind, id, text: paragraphsOf(note).map(p => blockText(p, changes)).join(' ') })
     }
   }
   return { blocks, sections, notes, comments: commentsList(pkg, changes) }
@@ -121,7 +190,7 @@ function commentsList(pkg, changes) {
   const anchors = commentAnchors(pkg)
   return elementsOf(commentsDoc.documentElement, 'w:comment').map(c => ({
     id: c.getAttribute('w:id'), author: c.getAttribute('w:author'), initials: c.getAttribute('w:initials'),
-    date: c.getAttribute('w:date'), text: elementsOf(c, 'w:p').map(p => blockText(p, changes)).join(' '),
+    date: c.getAttribute('w:date'), text: paragraphsOf(c).map(p => blockText(p, changes)).join(' '),
     anchorsTo: anchors.get(c.getAttribute('w:id')),
   }))
 }
@@ -145,7 +214,7 @@ function tableRows(tbl, changes) {
       const gridSpan = firstOf(firstOf(tc, 'w:tcPr') ?? tc, 'w:gridSpan')?.getAttribute('w:val')
       const vMerge = firstOf(firstOf(tc, 'w:tcPr') ?? tc, 'w:vMerge')
       return {
-        text: elementsOf(tc, 'w:p').map(p => blockText(p, changes)).join(' '),
+        text: paragraphsOf(tc).map(p => blockText(p, changes)).join(' '),
         ...(gridSpan ? { gridSpan: Number(gridSpan) } : {}),
         ...(vMerge ? { vMerge: vMerge.getAttribute('w:val') ?? 'continue' } : {}),
       }
