@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { cancelJumpToMountedMessage, createEarlierContinuation, findMessageRow, hasInlineEarlierParts, jumpToMountedMessage, jumpToMessageThroughHistory, messageAnchor, messageJumpTarget, sessionHistoryPaging } from '../src/client/message-jump.js'
+import { cancelJumpToMountedMessage, createEarlierContinuation, findMessageRow, hasInlineEarlierParts, jumpToMessageThroughHistory, messageAnchor, messageJumpTarget, sessionHistoryPaging } from '../src/client/message-jump.js'
 import { teamActions } from '../src/client/team-core/actions.js'
 import { stackReplies } from '../src/shared/group-replies.js'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
@@ -106,7 +106,7 @@ test('stackReplies collects all roomSeqs across stacked posts from the same Bot'
 })
 
 
-test('jumpToMountedMessage cancels a prior jump and its cancel stops later DOM queries', (t) => {
+test('jumpToMessageThroughHistory cancels a prior jump and its cancel stops later DOM queries', (t) => {
   const origSetTimeout = globalThis.setTimeout
   const origClearTimeout = globalThis.clearTimeout
   const timers = new Map()
@@ -130,9 +130,9 @@ test('jumpToMountedMessage cancels a prior jump and its cancel stops later DOM q
   let queries = 0
   const root = { querySelectorAll: () => { queries += 1; return [] } }
   const target = messageJumpTarget('session', { turn: 6, snippet: 'hello' })
-  const first = jumpToMountedMessage(root, target, () => 'session', () => true)
+  const first = jumpToMessageThroughHistory(root, target, () => 'session', () => true, null)
   assert.equal(timers.size, 1)
-  const second = jumpToMountedMessage(root, target, () => 'session', () => true)
+  const second = jumpToMessageThroughHistory(root, target, () => 'session', () => true, null)
   assert.equal(timers.size, 1, 'the newer jump cancels the older one before either polls')
 
   const [id] = timers.keys()
@@ -143,14 +143,14 @@ test('jumpToMountedMessage cancels a prior jump and its cancel stops later DOM q
   assert.equal(timers.size, 0, 'the returned cancel clears the next poll')
   assert.equal(queries, 1, 'no detached DOM query runs after cancellation')
 
-  jumpToMountedMessage(root, target, () => 'session', () => true)
+  jumpToMessageThroughHistory(root, target, () => 'session', () => true, null)
   assert.equal(timers.size, 1)
   cancelJumpToMountedMessage(root)
   assert.equal(timers.size, 0, 'the root-level cancel path clears the in-flight jump')
 
   let cancelDuringQuery
   const cancellingRoot = { querySelectorAll: () => { cancelDuringQuery?.(); return [] } }
-  cancelDuringQuery = jumpToMountedMessage(cancellingRoot, target, () => 'session', () => true)
+  cancelDuringQuery = jumpToMessageThroughHistory(cancellingRoot, target, () => 'session', () => true, null)
   assert.equal(timers.size, 1)
   const [cancelId] = timers.keys()
   fire(cancelId)

@@ -67,7 +67,7 @@ export function mergeLiveRosterDelta(value, base) {
   return next
 }
 
-export function collectRemovedChatIds(prevRoster, nextRoster) {
+function collectRemovedChatIds(prevRoster, nextRoster) {
   if (!prevRoster?.ready) return []
   const removed = []
   for (const [id, bot] of Object.entries(prevRoster.byId ?? {})) {

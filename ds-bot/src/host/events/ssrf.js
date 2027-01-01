@@ -20,7 +20,7 @@ import {
   stripIpBrackets,
 } from '../net-safety.js'
 
-export { isLoopbackHost, isLoopbackIp, isPrivateIp }
+export { isPrivateIp }
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 export const PROXY_LOCAL_DNS_TIMEOUT_MS = 1_000

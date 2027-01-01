@@ -90,8 +90,6 @@ export const CATALOG = [
   { id: 'mail', name: 'Mailbox', category: 'mail', about: 'Read and send email over IMAP and SMTP', auth: { kind: 'none' } },
 ]
 
-export const CATEGORIES = ['dev', 'docs', 'work', 'design', 'data', 'commerce', 'search', 'mail']
-
 // Retired catalog OAuth connectors that older releases could connect via a
 // manual or allowlisted client. Existing installations with saved credentials
 // or state migrate in-place to Custom OAuth rows preserving their ID, tool

@@ -244,11 +244,6 @@ export function matchesPushFilter(match, event) {
   return true
 }
 
-export function matchesSubscription(sub, event) {
-  const match = sub?.match ?? sub?.config?.match ?? sub?.config ?? {}
-  return matchesPushFilter(match, event)
-}
-
 // The Bot that set it for what it takes care of by itself: it stops when that does (initiative.js),
 // also once it is the user's because they gave it a secret, but not once it wakes somebody else.
 const dutyOf = (duty, target) => (typeof duty === 'string' && duty !== '' && target?.kind === 'bot' && target.botId === duty ? { duty } : {})

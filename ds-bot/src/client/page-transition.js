@@ -7,7 +7,6 @@ import { PAGE_LOADING, reducedMotion } from './effects.js'
 // says which way the change goes (styles.js).
 export const PAGE_MOVING = 'bt-page-move'
 export const PAGE_MOVE = 'data-bt-page-move'
-export { PAGE_LOADING }
 // The longest the old page holds the screen while the new one mounts.
 const LAND_MS = 300
 

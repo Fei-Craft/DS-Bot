@@ -350,21 +350,6 @@ export function formatBindingCaps(binding, mac = isMacPlatform()) {
   return caps
 }
 
-/**
- * Formats a binding for the `aria-keyshortcuts` attribute.
- */
-export function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return undefined
-  const mods = resolveModifiers(binding, mac)
-  const parts = []
-  if (mods.ctrl) parts.push('Control')
-  if (mods.alt) parts.push('Alt')
-  if (mods.shift) parts.push('Shift')
-  if (mods.meta) parts.push('Meta')
-  parts.push(codeLabel(binding.code))
-  return parts.join('+')
-}
-
 export function isCommandAvailable(def, {
   hasSurface = true,
   hasBrowser = true,
@@ -828,10 +813,6 @@ export function resolveMouseShortcutEvent(event, {
     return { id: def.id, matchedId: def.id, bound: true, binding }
   }
   return { id: null, matchedId: null, bound: false, binding }
-}
-
-export function matchMouseShortcutEvent(event, options = {}) {
-  return resolveMouseShortcutEvent(event, options).id
 }
 
 /**

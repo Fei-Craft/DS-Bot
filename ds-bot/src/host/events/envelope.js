@@ -8,7 +8,6 @@ const MAX_CHAIN_ITEMS = 32
 export const MAX_CAUSAL_HOPS = 6
 
 export const INTERNAL_SOURCE_KINDS = new Set(['session', 'work', 'room', 'watchdog', 'host', 'team'])
-export const EXTERNAL_SOURCE_KINDS = new Set(['github', 'http', 'folder', 'mail', 'push', 'api', 'external'])
 
 export function normalizeTrust(trust, sourceKind) {
   if (trust === 'internal' || trust === 'external_untrusted') return trust

@@ -814,14 +814,6 @@ export function settleSentRequests(sessionId, through) {
   return defaultPrefixTracker.settleSentRequests(sessionId, through)
 }
 
-export function clearPendingSentRequests(sessionId) {
-  return defaultPrefixTracker.clearPendingSentRequests(sessionId)
-}
-
-export function clearPendingSentRequestsByOwner(owner) {
-  return defaultPrefixTracker.clearPendingSentRequestsByOwner(owner)
-}
-
 export function releaseSentRequests(sessionId) {
   return defaultPrefixTracker.releaseSentRequests(sessionId)
 }

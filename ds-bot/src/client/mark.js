@@ -17,7 +17,7 @@ export { colorOf, lookOf } from '../shared/characters.js'
 
 // Mark states (mark-states.js, shared with the phone app): what the Bot is doing picks
 // the motion.
-export { avatarBadge, botState, isBrowserHandoff, isComputerHandoff, toolState }
+export { botState, toolState }
 // The newest turn a part's live outline lists, or undefined while the list holds none.
 export const latestTurnOf = (list, part) => {
   const outline = turnOutlineOf(list, part)

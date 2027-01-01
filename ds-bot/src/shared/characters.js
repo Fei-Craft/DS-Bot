@@ -52,7 +52,6 @@ export const SHAPE_ALIASES = Object.freeze({
 // one of the friendliest non-whale shapes; the whale stays the Main Bot's.
 // Slots keep the surviving shapes at their original indices so existing Bots stay stable.
 export const PICKER_SHAPES = Object.keys(CHARACTERS).filter(id => !LEGACY_SHAPES.has(id))
-export const PICKER_COLUMNS = 5
 export const DEFAULT_SHAPES = ['star', 'moon', 'cloud', 'octopus', 'spark', 'bear', 'puppy', 'sprout', 'bloom', 'squircle', 'gumdrop', 'peanut', 'bunny', 'kitty', 'acorn']
 export const FALLBACK_SHAPE = 'gumdrop'
 // The team's first Main Bot, and the plugin's own mark in the sidebar.

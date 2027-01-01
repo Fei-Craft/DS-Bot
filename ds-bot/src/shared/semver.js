@@ -52,8 +52,3 @@ export function compareSemver(a, b) {
   }
   return 0
 }
-
-/** True when `candidate` is strictly newer than `current` by SemVer. */
-export function isNewerRelease(candidate, current) {
-  return parseSemver(candidate) !== null && parseSemver(current) !== null && compareSemver(candidate, current) > 0
-}

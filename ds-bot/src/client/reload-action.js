@@ -71,15 +71,6 @@ export function getUnsentReloadRisk() {
   return { hasRisk: attachments || unpersistedText, attachments, unpersistedText }
 }
 
-/**
- * Whether any chat in this window holds unsent in-memory state — either
- * staged in the composer (`hasKeptDraftFiles`) or reported by a registered guard.
- * @returns {boolean}
- */
-export function hasUnsentReloadRisk() {
-  return getUnsentReloadRisk().hasRisk
-}
-
 export function reloadRiskWarning(risk = getUnsentReloadRisk()) {
   if (risk.attachments && risk.unpersistedText) {
     return t('Unsent messages and attachments could not be saved and will be removed.')

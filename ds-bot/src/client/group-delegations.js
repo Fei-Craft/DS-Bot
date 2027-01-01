@@ -25,8 +25,6 @@ const STATUS_KEY = {
   stopped: 'Stopped',
 }
 
-export const isTerminalDelegation = status => TERMINAL_STATUSES.has(status)
-
 export const delegationDurationText = (entry) => {
   if (!Number.isFinite(entry?.startedAt) || !Number.isFinite(entry?.finishedAt)) return null
   return elapsedLabel(Math.max(1000, entry.finishedAt - entry.startedAt))

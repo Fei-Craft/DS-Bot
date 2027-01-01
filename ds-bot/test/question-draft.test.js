@@ -41,7 +41,7 @@ const bundle = await build({
       "export { createQuestionDrafts, mergeRescuedDraft } from './src/client/question-draft.js'",
       "export { keepDraft, takeDraft, forgetKeptFiles } from './src/client/draft-keep.js'",
       "export { createSource, indexRoster } from './src/client/sources.js'",
-      "export { teamActions } from './src/client/team-actions.js'",
+      "export { teamActions } from './src/client/team-core/actions.js'",
     ].join('\n'),
     resolveDir: PLUGIN_DIR,
   },

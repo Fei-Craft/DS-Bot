@@ -6,7 +6,7 @@ import { Switch } from './bot-settings.js'
 import { t } from './i18n.js'
 import { NotificationWatcher, changeNotify, isMuted, toggleMuted, useNotifyPrefs } from './notification-watcher.js'
 
-export { NotificationWatcher, changeNotify, isMuted, toggleMuted, useNotifyPrefs }
+export { NotificationWatcher, isMuted, toggleMuted }
 
 const bridge = () => (typeof window === 'undefined' ? undefined : window.dsBotApp)
 

@@ -101,14 +101,6 @@ export function tailCards(cards, turn, turns) {
   return (Array.isArray(cards) ? cards : []).filter(card => sameTurn(owningTurn(card, turns), turn))
 }
 
-export function sessionCards(roster, sessionId) {
-  if (!roster?.ready || roster.roomsById?.[sessionId]) return []
-  const bot = roster.byId?.[sessionId]
-  if (!bot) return []
-  const cards = roster.btwCards?.[bot.id]
-  return (Array.isArray(cards) ? cards : []).filter(card => card?.partId === sessionId)
-}
-
 function partChain(bot) {
   return [...(bot?.parts ?? []), bot?.sessionId].filter(id => typeof id === 'string' && id !== '')
 }

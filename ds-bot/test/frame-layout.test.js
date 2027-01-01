@@ -5,7 +5,7 @@ import {
   frameLayout, dragColumn, toggledPref, trackRoom, nextCollapsedWidth, measuredLeftInset, userSidebarToggle, readSidebar, writeSidebar,
 } from '../src/client/frame-layout.js'
 import { createSource } from '../src/client/sources.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 
 // The window, the shell sidebar's track width and what is open decide which left
 // column shows and how the Bot panel sits; the chat keeps MIN_CHAT.

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { billedLength, bytesOf, createSpeechPlayer, playClip, replyVoice, settleSpeech, splitSpeech } from '../src/client/speech-playback.js'
 import { createSource } from '../src/client/sources.js'
-import { teamActions } from '../src/client/team-actions.js'
+import { teamActions } from '../src/client/team-core/actions.js'
 
 // An audio element stub: play() does not end on its own, so the test drives
 // ended/failed/abort in the order it wants.

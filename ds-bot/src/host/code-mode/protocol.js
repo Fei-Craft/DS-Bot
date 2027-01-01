@@ -2,7 +2,6 @@ export const PROTOCOL_VERSION = 1
 export const SLOT_BYTES = 16384
 export const MAX_HEADER_BYTES = 32 * 1024 * 1024
 export const MAX_SLOTS_BYTES = 32 * 1024 * 1024
-export const MAX_INFLIGHT_CALLS = 128
 export const DEFAULT_MAX_PENDING_CALLS = 1024
 export const WIRE_INFLIGHT_WINDOW = 64
 export const MAX_INFLIGHT_INPUT_BYTES = 1024 * 1024

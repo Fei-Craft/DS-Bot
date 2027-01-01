@@ -5,14 +5,13 @@ import {
   answerKeepsCard,
   failedAnswers,
   failedAnswersVersion,
-  failedLearningProposalsForBot,
   notifyFailedAnswers,
   subscribeFailedAnswers,
 } from '../shared/learning-answer.js'
 import { lruGet, lruSet } from '../shared/lru.js'
 import { currentPart } from './text.js'
 
-export { failedAnswers, failedAnswersVersion, failedLearningProposalsForBot, subscribeFailedAnswers }
+export { failedAnswers, subscribeFailedAnswers }
 const MAX_FAILED_ANSWERS = 128
 
 export const recordFailedAnswer = (proposal, failure) => {

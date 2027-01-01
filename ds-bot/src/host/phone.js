@@ -91,7 +91,7 @@ const RELAY_DIAG_COOLDOWN_MS = 5 * 60_000
 const DEFAULT_DSH_POLL_INTERVAL_MS = 2_000
 export const LEGACY_OFFICIAL_RELAY = `wss://relay.dsbot.app${LINK_PATH}`
 export const DEFAULT_SERVER = DEFAULT_DSH_SERVER
-export { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, canSendCloudTokenToRelay, isRelayTrustedForIssuer, relayAuthInfoUrl }
+export { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, canSendCloudTokenToRelay }
 
 async function fetchIssuerTrustedRelays(authIssuer, { fetchFn = fetch, cache, now = () => Date.now() } = {}) {
   const key = `trusted:${authIssuer}`

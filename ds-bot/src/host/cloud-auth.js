@@ -13,7 +13,7 @@ import { replaceFileSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { DEFAULT_CLOUD_AUTH_ISSUER, normalizeStrictIssuer } from '../shared/cloud-auth-issuer.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from './oauth-callback-page.js'
 
-export { DEFAULT_CLOUD_AUTH_ISSUER, normalizeStrictIssuer }
+export { DEFAULT_CLOUD_AUTH_ISSUER }
 export const CLOUD_AUTH_PROVIDERS = Object.freeze(['google', 'github', 'zhihu'])
 
 const FILE = 'cloud-auth.json'

@@ -3,7 +3,7 @@ import { beforeEach, test } from 'node:test'
 import { STORAGE } from '../src/client/storage.js'
 import { forgetKeptFiles, keepDraft } from '../src/client/draft-keep.js'
 import {
-  hasUnsentReloadRisk,
+  getUnsentReloadRisk,
   registerReloadConfirmHost,
   registerReloadGuard,
   requestWindowReload,
@@ -18,10 +18,10 @@ test('registerReloadGuard composes external checks with hasKeptDraftFiles and su
   const off = registerReloadGuard(() => externalRisk)
   const offNoop = registerReloadGuard(null)
   try {
-    assert.equal(hasUnsentReloadRisk(), false)
+    assert.equal(getUnsentReloadRisk().hasRisk, false)
 
     externalRisk = true
-    assert.equal(hasUnsentReloadRisk(), true)
+    assert.equal(getUnsentReloadRisk().hasRisk, true)
 
     let reloaded = 0
     let confirmReq = null
@@ -59,7 +59,7 @@ test('registerReloadGuard composes external checks with hasKeptDraftFiles and su
     // Unregistering clears the guard and allows direct reload again.
     off()
     offNoop()
-    assert.equal(hasUnsentReloadRisk(), false)
+    assert.equal(getUnsentReloadRisk().hasRisk, false)
     assert.equal(requestWindowReload({ reload: () => { reloaded += 1 } }), 'reloaded')
     assert.equal(reloaded, 2)
   } finally {
@@ -67,12 +67,12 @@ test('registerReloadGuard composes external checks with hasKeptDraftFiles and su
   }
 })
 
-test('hasUnsentReloadRisk fails closed when a registered guard throws', () => {
+test('getUnsentReloadRisk fails closed when a registered guard throws', () => {
   const offThrow = registerReloadGuard(() => { throw new Error('boom') })
   const offClean = registerReloadGuard(() => false)
   try {
     // Unknown state from a throwing guard must require confirmation rather than silently reloading.
-    assert.equal(hasUnsentReloadRisk(), true)
+    assert.equal(getUnsentReloadRisk().hasRisk, true)
 
     let reloaded = 0
     let confirmReq = null
@@ -88,7 +88,7 @@ test('hasUnsentReloadRisk fails closed when a registered guard throws', () => {
 
     // Removing the throwing guard restores direct reload while clean guards return false.
     offThrow()
-    assert.equal(hasUnsentReloadRisk(), false)
+    assert.equal(getUnsentReloadRisk().hasRisk, false)
 
     keepDraft({
       chatId: 'bot-1',
@@ -96,7 +96,7 @@ test('hasUnsentReloadRisk fails closed when a registered guard throws', () => {
       text: '',
       files: [{ kind: 'file', file: { name: 'a.txt' } }],
     }, { getItem: () => null, setItem() {}, removeItem() {} })
-    assert.equal(hasUnsentReloadRisk(), true)
+    assert.equal(getUnsentReloadRisk().hasRisk, true)
   } finally {
     offThrow()
     offClean()
