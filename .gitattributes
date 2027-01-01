@@ -1,5 +1,6 @@
 # Shell scripts are copied into the Docker image as they are; CRLF breaks them.
 *.sh text eol=lf
+.githooks/* text eol=lf
 
 # Double-click wrappers: cmd.exe needs CRLF in .cmd, macOS and POSIX shells break on it.
 *.cmd text eol=crlf

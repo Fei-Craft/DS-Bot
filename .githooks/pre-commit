@@ -1,0 +1,86 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+# Fast-exit when nothing is staged (ignoring intent-to-add entries).
+# Capture outside `if` so a non-zero `git diff` exit aborts under `set -eu`.
+STAGED_FILES="$(git -c core.quotepath=false diff --cached --name-only --no-color --no-ext-diff --no-textconv --ita-invisible-in-index)"
+if [ -z "$STAGED_FILES" ]; then
+  exit 0
+fi
+
+echo "pre-commit: checking .editorconfig formatting on staged files..."
+node scripts/check-format.mjs --staged
+
+echo "pre-commit: running leak scan on staged files..."
+TMPBASE="${TMPDIR:-/tmp}"
+TMPBASE="${TMPBASE%/}"
+WORK="$(mktemp -d "${TMPBASE:-/tmp}/ds-bot-precommit.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK"; exit 130' INT
+trap 'rm -rf "$WORK"; exit 143' TERM
+
+mkdir -p "$WORK/tree"
+SCAN_DIR="$WORK/tree"
+SYMLINKS_FILE="$WORK/symlinks.json"
+if command -v cygpath >/dev/null 2>&1; then
+  SCAN_DIR="$(cygpath -m "$WORK/tree")"
+  SYMLINKS_FILE="$(cygpath -m "$WORK/symlinks.json")"
+fi
+
+# Export only staged added/copied/modified/renamed/typechanged regular files
+# (plus the root/package metadata files that scripts/scan.mjs requires) into
+# $SCAN_DIR, and pass staged symlink (120000) paths and target blobs separately
+# via --symlinks-file so scripts/scan.mjs validates FORBIDDEN_FILES and
+# TEXT_RULES on symlinks without materializing or following them on disk
+# (consistent across POSIX and Windows core.symlinks=false, while keeping
+# metadata symlinks like LICENSE from satisfying required regular-file checks).
+# Write the NUL-delimited path lists sequentially to temp files (no pipes) so
+# any failure in staged-file enumeration or `git ls-files` aborts under `set -eu`.
+# Heavy working-tree checks (oxlint, bundle --check) remain in dev/check.sh and CI.
+PATHS_FILE="$WORK/paths.z"
+node --input-type=module -e '
+  import { execFileSync } from "node:child_process";
+  import { writeFileSync } from "node:fs";
+  import { getStagedEntries } from "./scripts/check-format.mjs";
+  const symlinksFile = process.argv[1];
+  const symlinks = [];
+  for (const { path, sha, symlink } of getStagedEntries(process.cwd(), { includeSymlinks: true })) {
+    if (symlink) {
+      const target = execFileSync("git", ["cat-file", "blob", sha], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+      symlinks.push({ path, target });
+    } else {
+      process.stdout.write(path + "\0");
+    }
+  }
+  writeFileSync(symlinksFile, JSON.stringify(symlinks), "utf8");
+  const rawMeta = execFileSync("git", [
+    "-c", "core.quotepath=false",
+    "ls-files", "--stage", "-z", "--",
+    "LICENSE",
+    "ds-bot/package.json",
+    "ds-bot/LICENSE",
+    "README.md",
+    "README.zh.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "AGENTS.md",
+    ".gitignore",
+  ], { cwd: process.cwd(), encoding: "utf8" });
+  for (const rec of rawMeta.split("\0")) {
+    if (!rec) continue;
+    const tab = rec.indexOf("\t");
+    if (tab === -1) continue;
+    const mode = rec.slice(0, rec.indexOf(" "));
+    if (mode === "120000" || mode === "160000") continue;
+    process.stdout.write(rec.slice(tab + 1) + "\0");
+  }
+' "$SYMLINKS_FILE" > "$PATHS_FILE"
+git -c core.autocrlf=false checkout-index --force --prefix="$SCAN_DIR/" -z --stdin < "$PATHS_FILE"
+
+node scripts/scan.mjs "$SCAN_DIR" --symlinks-file "$SYMLINKS_FILE"

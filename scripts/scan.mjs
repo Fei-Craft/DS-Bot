@@ -11,7 +11,7 @@
 // Git). They hold markers that must not appear in this repository and must not be named in it
 // either, such as a maintainer's machine or account names.
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -32,12 +32,32 @@ const LEGACY_FILES = /(^|\/)(src\/client\/storage\.js|src\/legacy\.mjs|test\/leg
 const LOWER_BOUND_PEER = /^>=\s*\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u
 
 const args = process.argv.slice(2)
-const root = args.find(a => !a.startsWith('--') && args[args.indexOf(a) - 1] !== '--json')
+const root = args.find((a, idx) => !a.startsWith('--') && args[idx - 1] !== '--json' && args[idx - 1] !== '--symlinks-file')
 if (!root) {
-  console.error('usage: node scripts/scan.mjs <dir> [--json <file>] [--all]')
+  console.error('usage: node scripts/scan.mjs <dir> [--json <file>] [--symlinks-file <file>] [--all]')
   process.exit(2)
 }
 const jsonOut = args.includes('--json') ? args[args.indexOf('--json') + 1] : null
+const symlinksFileIdx = args.indexOf('--symlinks-file')
+let parsedSymlinks = null
+if (symlinksFileIdx !== -1) {
+  const symlinksFile = args[symlinksFileIdx + 1]
+  if (!symlinksFile || symlinksFile.startsWith('--')) {
+    console.error('scan.mjs: --symlinks-file requires a file path')
+    process.exit(2)
+  }
+  try {
+    const raw = readFileSync(symlinksFile, 'utf8')
+    const data = JSON.parse(raw)
+    if (!Array.isArray(data) || !data.every(item => item && typeof item.path === 'string' && typeof item.target === 'string')) {
+      throw new Error('expected JSON array of { path, target } objects')
+    }
+    parsedSymlinks = data
+  } catch (err) {
+    console.error(`scan.mjs: failed to read --symlinks-file "${symlinksFile}": ${err.message}`)
+    process.exit(2)
+  }
+}
 const showAll = args.includes('--all')
 
 const scanExtraAllowed = isAllowedLocalScanExtra(root)
@@ -89,25 +109,53 @@ const FORBIDDEN_FILES = [
 ]
 
 const findings = []
-const files = walk(root).map(path => relative(root, path).split('\\').join('/')).sort()
+const walkedEntries = walk(root)
+  .map(({ path, symlink, target }) => ({ file: relative(root, path).split('\\').join('/'), symlink, target }))
+if (parsedSymlinks !== null) {
+  const seen = new Set(walkedEntries.map(e => e.file))
+  for (const { path: rawPath, target } of parsedSymlinks) {
+    if (!rawPath) continue
+    const file = rawPath.split('\\').join('/')
+    if (seen.has(file)) continue
+    seen.add(file)
+    walkedEntries.push({ file, symlink: true, target })
+  }
+}
+const entries = walkedEntries
+  .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+const files = entries.filter(e => !e.symlink).map(e => e.file)
 
-for (const file of files) {
+for (const { file, symlink, target } of entries) {
   for (const rule of FORBIDDEN_FILES) {
-    if (rule.re.test(file) && (file !== '.scan-extra' || !scanExtraAllowed)) add(MUST, 'forbidden-file', file, 0, rule.why)
+    const matchesPath = rule.re.test(file) || (symlink && rule.re.test(`${file}/`))
+    if (matchesPath && (file !== '.scan-extra' || !scanExtraAllowed || symlink)) add(MUST, 'forbidden-file', file, 0, rule.why)
   }
   // The scanner and an allowed local pattern file name the patterns they look for.
-  if (file === SELF || (file === '.scan-extra' && scanExtraAllowed)) continue
+  if (!symlink && (file === SELF || (file === '.scan-extra' && scanExtraAllowed))) continue
   const isScanExtraFile = /(^|\/)\.scan-extra$/.test(file)
-  const data = readFileSync(join(root, file))
-  if (data.includes(0)) continue
-  const lines = data.toString('utf8').split('\n')
-  lines.forEach((line, index) => {
+  let text
+  if (symlink) {
+    if (target === null || target.includes('\0')) continue
+    text = target
+  } else {
+    const data = readFileSync(join(root, file))
+    if (data.includes(0)) continue
+    text = data.toString('utf8')
+  }
+  const lines = text.split('\n')
+  lines.forEach((rawLine, index) => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    // On Windows, NTFS normalizes symlink targets to backslashes (e.g. `\home\alice\notes.md`,
+    // `..\spec\internal.md`), so also scan the slash-normalized form for symlink targets without
+    // duplicating overlapping matches.
+    const altLine = symlink && line.includes('\\') ? line.replaceAll('\\', '/') : null
+    const variants = altLine !== null ? [line, altLine] : [line]
     let lineExtra = null
-    const getExtra = () => (lineExtra ??= extraMatchInfo(line))
+    const getExtra = () => (lineExtra ??= extraMatchInfo(line, altLine))
     for (const rule of TEXT_RULES) {
       if (rule.files && !rule.files.test(file)) continue
       if (rule.notFiles && rule.notFiles.test(file)) continue
-      if (rule.unless && rule.unless.test(line)) continue
+      if (rule.unless && variants.some(v => rule.unless.test(v))) continue
       const legacy = LEGACY_FILES.test(file) || /legacy|旧版/i.test(line)
       if (rule.legacyOk && legacy) continue
       if (rule.onlyLegacy && !legacy) continue
@@ -121,20 +169,25 @@ for (const file of files) {
         }
         continue
       }
-      rule.re.lastIndex = 0
-      for (const match of line.matchAll(rule.re)) {
-        if (rule.secret && PLACEHOLDER.test(match[0])) continue
-        const mStart = match.index
-        const mEnd = mStart + match[0].length
-        const extraInfo = extra.length > 0 ? getExtra() : { ranges: [], zeroWidthCount: 0 }
-        const redactLine = extraInfo.zeroWidthCount > 0
-        const overlapsExtra = redactLine || hasRangeOverlap(extraInfo.ranges, mStart, mEnd)
-        const shown = (rule.redact || isScanExtraFile || redactLine || (rule.secret && overlapsExtra))
-          ? `<redacted> (${match[0].length} chars)`
-          : rule.secret
-            ? `${match[0].slice(0, 6)}… (${match[0].length} chars)`
-            : snippet(line, mStart, match[0].length, extraInfo.ranges)
-        add(rule.level, rule.id, file, index + 1, shown, rule.summary)
+      const matchedRanges = []
+      for (const variant of variants) {
+        rule.re.lastIndex = 0
+        for (const match of variant.matchAll(rule.re)) {
+          if (rule.secret && PLACEHOLDER.test(match[0])) continue
+          const mStart = match.index
+          const mEnd = mStart + match[0].length
+          if (hasRangeOverlap(matchedRanges, mStart, mEnd)) continue
+          matchedRanges.push([mStart, mEnd])
+          const extraInfo = extra.length > 0 ? getExtra() : { ranges: [], zeroWidthCount: 0 }
+          const redactLine = extraInfo.zeroWidthCount > 0
+          const overlapsExtra = redactLine || hasRangeOverlap(extraInfo.ranges, mStart, mEnd)
+          const shown = (rule.redact || isScanExtraFile || redactLine || (rule.secret && overlapsExtra))
+            ? `<redacted> (${match[0].length} chars)`
+            : rule.secret
+              ? `${match[0].slice(0, 6)}… (${match[0].length} chars)`
+              : snippet(variant, mStart, match[0].length, extraInfo.ranges)
+          add(rule.level, rule.id, file, index + 1, shown, rule.summary)
+        }
       }
     }
   })
@@ -244,16 +297,23 @@ function report() {
   process.exit(byLevel(MUST).length > 0 ? 1 : 0)
 }
 
-function extraMatchInfo(line) {
+function extraMatchInfo(line, altLine = null) {
   if (!extra.length) return { ranges: [], zeroWidthCount: 0 }
   const raw = []
   let zeroWidthCount = 0
+  const candidates = altLine !== null ? [line, altLine] : [line]
   for (const re of extra) {
-    re.lastIndex = 0
-    for (const m of line.matchAll(re)) {
-      if (m[0].length === 0) zeroWidthCount += 1
-      else raw.push([m.index, m.index + m[0].length])
+    let reZeroWidth = 0
+    for (const candidate of candidates) {
+      re.lastIndex = 0
+      let candidateZeroWidth = 0
+      for (const m of candidate.matchAll(re)) {
+        if (m[0].length === 0) candidateZeroWidth += 1
+        else raw.push([m.index, m.index + m[0].length])
+      }
+      if (candidateZeroWidth > reZeroWidth) reZeroWidth = candidateZeroWidth
     }
+    zeroWidthCount += reZeroWidth
   }
   if (raw.length <= 1) return { ranges: raw, zeroWidthCount }
   raw.sort((a, b) => a[0] - b[0] || b[1] - a[1])
@@ -294,6 +354,8 @@ function snippet(line, at, length, ranges = extraMatchInfo(line).ranges) {
 function walk(dir) {
   return readdirSync(dir).flatMap(name => {
     const path = join(dir, name)
-    return statSync(path).isDirectory() ? walk(path) : [path]
+    const st = lstatSync(path)
+    if (st.isSymbolicLink()) return [{ path, symlink: true, target: readlinkSync(path, 'utf8') }]
+    return st.isDirectory() ? walk(path) : [{ path, symlink: false, target: null }]
   })
 }

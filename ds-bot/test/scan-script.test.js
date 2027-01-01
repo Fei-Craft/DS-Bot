@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -306,4 +306,138 @@ test('the package scan accepts a lower-bounded peer range and still flags a pinn
   assert.deepEqual(peerFindings('>=0.2.2-rc.5'), [], 'a lower bound leaves the host free to upgrade')
   assert.equal(peerFindings('0.2.2-rc.5').length, 1, 'an exact pin still shows up')
   assert.equal(peerFindings('^0.2.2-rc.5').length, 1, 'a caret range pins the host as well')
+})
+
+test('scan.mjs flags symlinks matching FORBIDDEN_FILES without following symlink targets', (t) => {
+  const { work, repo } = initMinimalGitRepo()
+  const exported = join(work, 'symlink-export')
+  writeMinimalRepo(exported)
+
+  const outsideSecret = join(work, 'outside-secret.txt')
+  writeFileSync(outsideSecret, `token = ${syntheticToken()}\n`)
+
+  try {
+    mkdirSync(join(exported, 'docs'), { recursive: true })
+    symlinkSync('nonexistent-target', join(exported, '.env'))
+    symlinkSync('nonexistent-target', join(exported, 'spec'))
+    symlinkSync('nonexistent-target', join(exported, 'node_modules'))
+    symlinkSync('../outside-secret.txt', join(exported, 'benign-link.txt'))
+    symlinkSync(['', 'home', 'alice', 'notes.md'].join('/'), join(exported, 'docs', 'notes.md'))
+    symlinkSync('../spec/internal.md', join(exported, 'docs', 'internal.md'))
+  } catch (err) {
+    if (process.platform === 'win32' && err?.code === 'EPERM') {
+      t.skip('symlink creation requires elevated privileges on this Windows host')
+      return
+    }
+    throw err
+  }
+
+  const res = runScan(join(repo, 'scripts', 'scan.mjs'), exported)
+  assert.equal(res.status, 1)
+  assert.doesNotMatch(res.stderr, /ENOENT/)
+  assert.ok(mustFixIds(res.findings, '.env').includes('forbidden-file'), 'symlink .env must be flagged as forbidden-file')
+  assert.ok(mustFixIds(res.findings, 'spec').includes('forbidden-file'), 'symlink spec must be flagged as forbidden-file')
+  assert.ok(mustFixIds(res.findings, 'node_modules').includes('forbidden-file'), 'symlink node_modules must be flagged as forbidden-file')
+  assert.deepEqual(mustFixIds(res.findings, 'benign-link.txt'), [], 'symlinks must not follow targets when reading content')
+  assert.ok(mustFixIds(res.findings, 'docs/notes.md').includes('personal-path'), 'symlink target personal path must be flagged')
+  assert.ok(mustFixIds(res.findings, 'docs/internal.md').includes('not-public-path-in-docs'), 'symlink target non-public path in docs must be flagged')
+
+  // Replacing a required root metadata file with a symlink must still fail the required-file check without ENOENT.
+  rmSync(join(exported, 'LICENSE'))
+  symlinkSync('nonexistent-license', join(exported, 'LICENSE'))
+  const licenseRes = runScan(join(repo, 'scripts', 'scan.mjs'), exported)
+  assert.equal(licenseRes.status, 1)
+  assert.doesNotMatch(licenseRes.stderr, /ENOENT/)
+  assert.ok(mustFixIds(licenseRes.findings, 'LICENSE').includes('license'), 'symlink LICENSE must not satisfy required regular LICENSE file')
+})
+
+test('scan.mjs --symlinks-file flags forbidden symlink paths and target text without requiring symlinks on disk', () => {
+  const { work, repo } = initMinimalGitRepo()
+  const exported = join(work, 'symlinks-file-export')
+  writeMinimalRepo(exported)
+  rmSync(join(exported, 'LICENSE'))
+
+  const symlinksFile = join(work, 'symlinks.json')
+  writeFileSync(symlinksFile, JSON.stringify([
+    { path: '.env', target: 'nonexistent-target' },
+    { path: 'spec', target: 'nonexistent-target' },
+    { path: 'node_modules', target: 'nonexistent-target' },
+    { path: '.scan-extra', target: 'nonexistent-target' },
+    { path: 'LICENSE', target: 'nonexistent-license' },
+    { path: 'scripts/run', target: 'nonexistent-target' },
+    { path: 'docs/notes.md', target: ['', 'home', 'alice', 'notes.md'].join('/') },
+    { path: 'docs/internal.md', target: '../spec/internal.md' },
+    { path: 'docs/win-notes.md', target: ['', 'home', 'alice', 'notes.md'].join('\\') },
+    { path: 'docs/win-internal.md', target: ['..', 'spec', 'internal.md'].join('\\') },
+    { path: 'docs/win-users.md', target: ['C:', 'Users', 'alice', 'notes.md'].join('\\') },
+    { path: 'docs/win-users-bare.md', target: ['C:', 'Users', 'alice'].join('\\') },
+  ]))
+
+  const outDir = tempDir('ds-bot-scan-out-')
+  const jsonPath = join(outDir, 'findings.json')
+  const res = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file', symlinksFile, '--json', jsonPath],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(res.status, 1)
+  const findings = JSON.parse(readFileSync(jsonPath, 'utf8'))
+  for (const name of ['.env', 'spec', 'node_modules', '.scan-extra']) {
+    assert.ok(mustFixIds(findings, name).includes('forbidden-file'), `expected forbidden-file for ${name}`)
+  }
+  assert.ok(mustFixIds(findings, 'LICENSE').includes('license'), 'symlink LICENSE in --symlinks-file must not satisfy required regular LICENSE')
+  assert.deepEqual(mustFixIds(findings, 'scripts/run'), [], 'benign symlink path must not trigger findings')
+  assert.ok(mustFixIds(findings, 'docs/notes.md').includes('personal-path'), 'symlink target personal path in --symlinks-file must be flagged')
+  assert.ok(mustFixIds(findings, 'docs/internal.md').includes('not-public-path-in-docs'), 'symlink target non-public path in --symlinks-file must be flagged')
+  assert.deepEqual(mustFixIds(findings, 'docs/win-notes.md'), ['personal-path'], 'Windows backslash-normalized POSIX personal path target must be flagged once')
+  assert.deepEqual(mustFixIds(findings, 'docs/win-internal.md'), ['not-public-path-in-docs'], 'Windows backslash-normalized non-public path target in docs must be flagged once')
+  assert.deepEqual(mustFixIds(findings, 'docs/win-users.md'), ['personal-path'], 'Windows C:\\Users\\... symlink target must be flagged once without duplication')
+  assert.deepEqual(mustFixIds(findings, 'docs/win-users-bare.md'), ['personal-path'], 'Windows C:\\Users\\alice symlink target without trailing slash must be flagged once')
+
+  // Missing argument value, invalid JSON, or nonexistent --symlinks-file must fail closed with exit code 2.
+  const badJsonFile = join(work, 'bad-symlinks.json')
+  writeFileSync(badJsonFile, 'not-json')
+  const badJson = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file', badJsonFile],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(badJson.status, 2, 'malformed --symlinks-file JSON must exit 2')
+  assert.match(badJson.stderr, /--symlinks-file/)
+  const missingArg = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file'],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(missingArg.status, 2, 'missing --symlinks-file value must exit 2')
+  assert.match(missingArg.stderr, /--symlinks-file/)
+
+  const flagAsArg = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file', '--all'],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(flagAsArg.status, 2, 'flag passed as --symlinks-file value must exit 2')
+  assert.match(flagAsArg.stderr, /--symlinks-file/)
+
+  const nonexistent = spawnSync(
+    process.execPath,
+    [join(repo, 'scripts', 'scan.mjs'), exported, '--symlinks-file', join(work, 'does-not-exist.z')],
+    { encoding: 'utf8', env: { ...process.env, SCAN_EXTRA_PATTERNS: '' } },
+  )
+  assert.equal(nonexistent.status, 2, 'nonexistent --symlinks-file must exit 2')
+  assert.match(nonexistent.stderr, /--symlinks-file/)
+})
+
+test('scan.mjs matches $-anchored extra patterns on CRLF files', () => {
+  const { work, repo } = initMinimalGitRepo()
+  const exported = join(work, 'crlf-anchor-export')
+  writeMinimalRepo(exported)
+  writeFileSync(join(exported, 'start.cmd'), '@echo off\r\necho LOCAL_END_SECRET\r\n')
+
+  const res = runScan(join(repo, 'scripts', 'scan.mjs'), exported, {
+    SCAN_EXTRA_PATTERNS: 'LOCAL_END_SECRET$\n',
+  })
+  assert.equal(res.status, 1)
+  assert.ok(mustFixIds(res.findings, 'start.cmd').includes('extra-pattern'), 'expected $-anchored extra pattern to match CRLF line')
 })
