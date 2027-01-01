@@ -2647,7 +2647,8 @@ export function install(rt) {
           // The clear markers were checked once at entry; uploads and capability waits
           // can outlast a whole clear. A retired part must not take a prompt at the
           // last moment.
-          if (rt.isClearingSession?.(sessionId) === true || retiredByClear(sessionId)) {
+          if (rt.isClearingSession?.(sessionId) === true || retiredByClear(sessionId)
+            || (clearingBotId !== undefined && rt.isClearingBot?.(clearingBotId) === true)) {
             throw Object.assign(new Error('This chat was just cleared. Send the message again after it finishes.'), { code: 'bot/busy' })
           }
           beforePrompt?.()
