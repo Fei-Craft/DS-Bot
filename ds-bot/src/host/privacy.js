@@ -747,7 +747,8 @@ const isDotDotSegment = seg => seg === '..' || /(?:^|[{,$])\.\.(?:$|[},])/.test(
 const segCanMatchDot = seg => seg === '.' || globSegmentCouldMatch(seg, '.')
 const segCanExplicitlyMatchDot = seg => seg === '.' || ((seg.startsWith('.') || seg.startsWith('[')) && seg !== '..' && globSegmentCouldMatch(seg, '.'))
 const segCanExplicitlyMatchDotDot = seg => isDotDotSegment(seg)
-  || ((seg.startsWith('.') || seg.startsWith('[')) && !seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+  || (seg.startsWith('.') && !seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+  || (seg.startsWith('[') && (seg.includes('{') ? bracketSegmentCouldMatchDotDot(seg) : globSegmentCouldMatch(seg, '..')))
 const isExplicitDotDotGlob = seg => !isDotDotSegment(seg) && segCanExplicitlyMatchDotDot(seg)
 const segCanMatchDotDot = seg => isDotDotSegment(seg) || (!seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
 const findLastDotDotIndex = (segs) => {
@@ -1758,25 +1759,391 @@ function expandSearchBracePatterns(input) {
 
 const hasEmptyBraceAlternative = raw => /(?:\{\s*,|,\s*,|,\s*\}|\{\s*\})/.test(raw)
 
-// Only return false (allowing relative `**` on brace overflow) when it is provably
-// impossible for any brace expansion to introduce a variable, drive, tilde, root `/`,
-// or `..` segment.
-const searchPatternCanEscapeBase = (raw) => {
-  if (/[$%:~]/.test(raw) || raw.startsWith('/') || raw.includes('..')) return true
-  if (raw.toLowerCase().split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)) return true
-  if (hasEmptyBraceAlternative(raw)) return true
-  let depth = 0
-  for (let i = 0; i < raw.length; i += 1) {
+const MAX_OVERFLOW_BRACE_DEPTH = 32
+const MAX_OVERFLOW_SAFE_PREFIX = 32
+const IDENTITY_MASK3 = 0x111
+const IDENTITY_MASK4 = 0x8421
+const IDENTITY_DOTDOT = Uint8Array.from([1, 2, 4, 8, 16, 32, 64, 128])
+
+function composeMask(a, b, states) {
+  const rowMask = (1 << states) - 1
+  let out = 0
+  for (let s = 0; s < states; s += 1) {
+    const mid = (a >>> (s * states)) & rowMask
+    let dst = 0
+    for (let m = 0; m < states; m += 1) {
+      if (mid & (1 << m)) dst |= (b >>> (m * states)) & rowMask
+    }
+    out |= dst << (s * states)
+  }
+  return out
+}
+
+function composeDotDot(a, b) {
+  const out = new Uint8Array(8)
+  for (let s = 0; s < 8; s += 1) {
+    const mid = a[s]
+    let dst = 0
+    for (let m = 0; m < 8; m += 1) {
+      if (mid & (1 << m)) dst |= b[m]
+    }
+    out[s] = dst
+  }
+  return out
+}
+
+function unionDotDot(a, b) {
+  const out = new Uint8Array(8)
+  for (let s = 0; s < 8; s += 1) out[s] = a[s] | b[s]
+  return out
+}
+
+// 4-state DFA for `^[A-Za-z][A-Za-z0-9_.-]*:` (Windows drive / PowerShell provider).
+// States: 0=START, 1=IN_NAME, 2=ACCEPT, 3=DEAD.
+const DRIVE_LETTER_MASK = 0x8422
+const DRIVE_CONT_MASK = 0x8428
+const DRIVE_COLON_MASK = 0x8448
+const DRIVE_OTHER_MASK = 0x8488
+// Unexpanded `{`/`}` can act as Zsh BRACE_CCL (e.g. `{c}:/`), so keep START/IN_NAME open.
+const DRIVE_BRACE_MASK = 0x8423
+
+// 3-state DFA for `%[A-Za-z_0-9~*%]` (Windows/batch env vars, excluding benign `"12.5%"`).
+// States: 0=NORMAL, 1=SAW_PCT, 2=ACCEPT.
+const PCT_SIGN_MASK = (1 << 1) | (1 << (3 + 2)) | (1 << (6 + 2))
+const PCT_IDENT_MASK = (1 << 0) | (1 << (3 + 2)) | (1 << (6 + 2))
+const PCT_OTHER_MASK = (1 << 0) | (1 << (3 + 0)) | (1 << (6 + 2))
+
+// 3-state DFA for `~` at token start or after `=`/`:`.
+// States: 0=AT_START, 1=MID, 2=ACCEPT.
+const TILDE_CHAR_MASK = (1 << 2) | (1 << (3 + 1)) | (1 << (6 + 2))
+const TILDE_BOUNDARY_MASK = (1 << 0) | (1 << (3 + 0)) | (1 << (6 + 2))
+const TILDE_OTHER_MASK = (1 << 1) | (1 << (3 + 1)) | (1 << (6 + 2))
+const TILDE_BRACE_MASK = ((1 << 0) | (1 << 1)) | (1 << (3 + 1)) | (1 << (6 + 2))
+
+// 8-state NFA for any path segment matching `..` (including globs `.?`, `.*`, `*.`, `[.][.]`,
+// POSIX `[]a.][!x]`, and Zsh BRACE_CCL).
+// States: 0=P0, 1=P0_STAR, 2=P1, 3=P2, 4=B0, 5=B1, 6=DEAD, 7=ACCEPT.
+const DD_SLASH = Uint8Array.from([1, 1, 1, 128, 1, 1, 1, 128])
+const DD_DOT = Uint8Array.from([4, 4 | 8, 8, 64, 16, 32, 64, 128])
+const DD_STAR = Uint8Array.from([2, 2, 4 | 8, 8, 16, 32, 64, 128])
+const DD_OPEN = Uint8Array.from([16, 16 | 32, 32, 64, 16, 32, 64, 128])
+const DD_CLOSE = Uint8Array.from([64, 64, 64, 64, 4 | 16, 8 | 32, 64, 128])
+const DD_OTHER = Uint8Array.from([64, 64, 64, 64, 16, 32, 64, 128])
+
+const EMPTY_BRACE_SUMMARY = {
+  canBeEmpty: true,
+  canStartSlash: false,
+  driveMask: IDENTITY_MASK4,
+  pctMask: IDENTITY_MASK3,
+  tildeMask: IDENTITY_MASK3,
+  dotDot: IDENTITY_DOTDOT,
+  safePrefix: '',
+  exactSafeLit: true,
+}
+
+const UNEXPANDED_OPEN_BRACE_SUMMARY = {
+  canBeEmpty: false,
+  canStartSlash: false,
+  driveMask: DRIVE_BRACE_MASK,
+  pctMask: PCT_OTHER_MASK,
+  tildeMask: TILDE_BRACE_MASK,
+  dotDot: DD_OPEN,
+  safePrefix: '',
+  exactSafeLit: false,
+}
+
+const UNEXPANDED_CLOSE_BRACE_SUMMARY = {
+  canBeEmpty: false,
+  canStartSlash: false,
+  driveMask: DRIVE_BRACE_MASK,
+  pctMask: PCT_OTHER_MASK,
+  tildeMask: TILDE_OTHER_MASK,
+  dotDot: DD_CLOSE,
+  safePrefix: '',
+  exactSafeLit: false,
+}
+
+function isSafeOverflowPrefixChar(ch) {
+  return ch !== '\0' && !/[*?[\]{}`$~/\\:.%]/.test(ch)
+}
+
+function commonPrefix(a, b) {
+  const limit = Math.min(a.length, b.length)
+  let i = 0
+  while (i < limit && a.charCodeAt(i) === b.charCodeAt(i)) i += 1
+  return i === a.length ? a : a.slice(0, i)
+}
+
+function catBraceSummary(a, b) {
+  if (a === EMPTY_BRACE_SUMMARY) return b
+  if (b === EMPTY_BRACE_SUMMARY) return a
+  let safePrefix = a.safePrefix
+  let exactSafeLit = false
+  if (a.exactSafeLit) {
+    if (safePrefix.length < MAX_OVERFLOW_SAFE_PREFIX) {
+      safePrefix = (safePrefix + b.safePrefix).slice(0, MAX_OVERFLOW_SAFE_PREFIX)
+    }
+    exactSafeLit = b.exactSafeLit && (a.safePrefix.length + b.safePrefix.length <= MAX_OVERFLOW_SAFE_PREFIX)
+  }
+  return {
+    canBeEmpty: a.canBeEmpty && b.canBeEmpty,
+    canStartSlash: a.canStartSlash || (a.canBeEmpty && b.canStartSlash),
+    driveMask: composeMask(a.driveMask, b.driveMask, 4),
+    pctMask: composeMask(a.pctMask, b.pctMask, 3),
+    tildeMask: composeMask(a.tildeMask, b.tildeMask, 3),
+    dotDot: composeDotDot(a.dotDot, b.dotDot),
+    safePrefix,
+    exactSafeLit,
+  }
+}
+
+function altBraceSummary(a, b) {
+  return {
+    canBeEmpty: a.canBeEmpty || b.canBeEmpty,
+    canStartSlash: a.canStartSlash || b.canStartSlash,
+    driveMask: a.driveMask | b.driveMask,
+    pctMask: a.pctMask | b.pctMask,
+    tildeMask: a.tildeMask | b.tildeMask,
+    dotDot: unionDotDot(a.dotDot, b.dotDot),
+    safePrefix: commonPrefix(a.safePrefix, b.safePrefix),
+    exactSafeLit: false,
+  }
+}
+
+function evalBraceLiteral(raw, start, end) {
+  if (start >= end) return EMPTY_BRACE_SUMMARY
+  let driveMask = IDENTITY_MASK4
+  let pctMask = IDENTITY_MASK3
+  let tildeMask = IDENTITY_MASK3
+  let dotDot = IDENTITY_DOTDOT
+  let safePrefix = ''
+  let prefixOpen = true
+  let exactSafeLit = true
+  for (let i = start; i < end; i += 1) {
     const ch = raw[i]
-    if (ch === '{') depth += 1
-    else if (ch === '}') {
-      if (depth === 0) return true
-      depth -= 1
-    } else if (depth > 0 && (ch === '/' || ch === '.')) {
-      return true
+    if (prefixOpen) {
+      if (isSafeOverflowPrefixChar(ch)) {
+        if (safePrefix.length < MAX_OVERFLOW_SAFE_PREFIX) safePrefix += ch
+        else exactSafeLit = false
+      } else {
+        prefixOpen = false
+        exactSafeLit = false
+      }
+    }
+    const driveStep = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+      ? DRIVE_LETTER_MASK
+      : ((ch >= '0' && ch <= '9') || ch === '_' || ch === '.' || ch === '-'
+        ? DRIVE_CONT_MASK
+        : (ch === ':' ? DRIVE_COLON_MASK : DRIVE_OTHER_MASK))
+    driveMask = composeMask(driveMask, driveStep, 4)
+
+    const pctStep = ch === '%'
+      ? PCT_SIGN_MASK
+      : ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_' || ch === '~' || ch === '*'
+        ? PCT_IDENT_MASK
+        : PCT_OTHER_MASK)
+    pctMask = composeMask(pctMask, pctStep, 3)
+
+    const tildeStep = ch === '~'
+      ? TILDE_CHAR_MASK
+      : (ch === '=' || ch === ':' ? TILDE_BOUNDARY_MASK : TILDE_OTHER_MASK)
+    tildeMask = composeMask(tildeMask, tildeStep, 3)
+
+    const ddStep = ch === '/'
+      ? DD_SLASH
+      : (ch === '.' || ch === '?'
+        ? DD_DOT
+        : (ch === '*'
+          ? DD_STAR
+          : (ch === '[' ? DD_OPEN : (ch === ']' ? DD_CLOSE : DD_OTHER))))
+    dotDot = composeDotDot(dotDot, ddStep)
+  }
+  return {
+    canBeEmpty: false,
+    canStartSlash: raw[start] === '/',
+    driveMask,
+    pctMask,
+    tildeMask,
+    dotDot,
+    safePrefix,
+    exactSafeLit,
+  }
+}
+
+function unexpandedBraceCanProduceSpecial(raw, start, end) {
+  for (let k = start; k < end; k += 1) {
+    const ch = raw[k]
+    if (ch === '/') return true
+    if (ch === '.' && k + 1 < end && raw[k + 1] === '.') return true
+    if (ch === '-' && k > start && k + 1 < end) {
+      const lo = raw.charCodeAt(k - 1)
+      const hi = raw.charCodeAt(k + 1)
+      if (lo <= hi) {
+        // Zsh BRACE_CCL range lo..hi covering `$`, `%`, `.`, `/`, `:`, `]`, `` ` ``, or `~`.
+        for (const code of [36, 37, 46, 47, 58, 93, 96, 126]) {
+          if (lo <= code && code <= hi) return true
+        }
+      }
     }
   }
-  return depth !== 0
+  return false
+}
+
+// Sound check for `[`-prefixed segments containing `{` (e.g. JSON arrays `[{"a":1}]`
+// or split pieces `[{"a":1` vs real dot-dot globs `[.]{foo}` / `[{a,b}][.]`),
+// avoiding `globSegmentCouldMatch`'s empty static-prefix false positive on `..`.
+function bracketSegmentCouldMatchDotDot(seg) {
+  if (/[$`,]/.test(seg) || seg.includes('..')) return true
+  const stack = []
+  for (let i = 0; i < seg.length; i += 1) {
+    if (seg[i] === '{') stack.push(i)
+    else if (seg[i] === '}') {
+      if (stack.length === 0) return true
+      const open = stack.pop()
+      if (unexpandedBraceCanProduceSpecial(seg, open + 1, i)) return true
+    }
+  }
+  let states = 1
+  for (let i = 0; i < seg.length; i += 1) {
+    const ch = seg[i]
+    const step = ch === '/'
+      ? DD_SLASH
+      : (ch === '.' || ch === '?'
+        ? DD_DOT
+        : (ch === '*'
+          ? DD_STAR
+          : (ch === '[' || ch === '{' ? DD_OPEN : (ch === ']' || ch === '}' ? DD_CLOSE : DD_OTHER))))
+    let next = 0
+    for (let s = 0; s < 8; s += 1) {
+      if (states & (1 << s)) next |= step[s]
+    }
+    states = next
+  }
+  return (states & ((1 << 3) | (1 << 7))) !== 0
+}
+
+// Sound summary for a Zsh BRACE_CCL unexpanded `{start..end}` that may expand to
+// any single character inside it (e.g. `c{!:}/x` -> `c:/x`, `{!~}/x` -> `~/x`).
+function evalUnexpandedBraceSingleChars(raw, start, end) {
+  let driveMask = 0
+  let pctMask = 0
+  let tildeMask = 0
+  const dotDot = new Uint8Array(8)
+  for (let i = start; i < end; i += 1) {
+    const ch = raw[i]
+    driveMask |= (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+      ? DRIVE_LETTER_MASK
+      : ((ch >= '0' && ch <= '9') || ch === '_' || ch === '.' || ch === '-'
+        ? DRIVE_CONT_MASK
+        : (ch === ':' ? DRIVE_COLON_MASK : DRIVE_OTHER_MASK))
+    pctMask |= ch === '%'
+      ? PCT_SIGN_MASK
+      : ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_' || ch === '~' || ch === '*'
+        ? PCT_IDENT_MASK
+        : PCT_OTHER_MASK)
+    tildeMask |= ch === '~'
+      ? TILDE_CHAR_MASK
+      : (ch === '=' || ch === ':' ? TILDE_BOUNDARY_MASK : TILDE_OTHER_MASK)
+    const ddStep = ch === '.' || ch === '?'
+      ? DD_DOT
+      : (ch === '*'
+        ? DD_STAR
+        : (ch === '[' || ch === '{' ? DD_OPEN : (ch === ']' || ch === '}' ? DD_CLOSE : DD_OTHER)))
+    for (let s = 0; s < 8; s += 1) dotDot[s] |= ddStep[s]
+  }
+  return {
+    canBeEmpty: false,
+    canStartSlash: false,
+    driveMask,
+    pctMask,
+    tildeMask,
+    dotDot,
+    safePrefix: '',
+    exactSafeLit: false,
+  }
+}
+
+// Strict O(N) sound over-approximation for brace expressions that overflow
+// MAX_SEARCH_BRACE_VARIANTS. Returns `/**` whenever ANY expansion could escape
+// baseDir (root `/`, drive/provider `:`, `~`, `$`/`` ` ``/`%VAR%`, `..` or a
+// dot-dot glob, unexpanded `{a..b}`/`{a/b}`/Zsh range, or unbalanced/deeply nested braces);
+// otherwise returns a strictly relative wildcard (`${safePrefix}*/**` or `**`).
+function overflowBraceWildcard(raw) {
+  if (/[$`\\]/.test(raw)) return '/**'
+  const len = raw.length
+  const closeOf = new Int32Array(len).fill(-1)
+  const stack = []
+  for (let i = 0; i < len; i += 1) {
+    const ch = raw[i]
+    if (ch === '{') {
+      if (stack.length >= MAX_OVERFLOW_BRACE_DEPTH) return '/**'
+      stack.push(i)
+    } else if (ch === '}') {
+      if (stack.length === 0) return '/**'
+      closeOf[stack.pop()] = i
+    }
+  }
+  if (stack.length !== 0) return '/**'
+
+  const evalRange = (start, end) => {
+    let acc = EMPTY_BRACE_SUMMARY
+    let litStart = start
+    let i = start
+    while (i < end) {
+      if (raw[i] !== '{') {
+        i += 1
+        continue
+      }
+      if (i > litStart) acc = catBraceSummary(acc, evalBraceLiteral(raw, litStart, i))
+      const close = closeOf[i]
+      const parts = []
+      let partStart = i + 1
+      for (let j = i + 1; j < close; j += 1) {
+        if (raw[j] === '{') {
+          j = closeOf[j]
+        } else if (raw[j] === ',') {
+          parts.push([partStart, j])
+          partStart = j + 1
+        }
+      }
+      if (parts.length > 0) {
+        parts.push([partStart, close])
+        let alt = null
+        for (const [ps, pe] of parts) {
+          const branch = evalRange(ps, pe)
+          if (branch === null) return null
+          alt = alt === null ? branch : altBraceSummary(alt, branch)
+        }
+        acc = catBraceSummary(acc, alt)
+      } else {
+        if (unexpandedBraceCanProduceSpecial(raw, i + 1, close)) return null
+        const inner = evalRange(i + 1, close)
+        if (inner === null) return null
+        const bashLiteral = catBraceSummary(UNEXPANDED_OPEN_BRACE_SUMMARY, catBraceSummary(inner, UNEXPANDED_CLOSE_BRACE_SUMMARY))
+        const combined = i + 1 < close
+          ? altBraceSummary(bashLiteral, evalUnexpandedBraceSingleChars(raw, i + 1, close))
+          : bashLiteral
+        acc = catBraceSummary(acc, combined)
+      }
+      i = close + 1
+      litStart = i
+    }
+    if (end > litStart) acc = catBraceSummary(acc, evalBraceLiteral(raw, litStart, end))
+    return acc
+  }
+
+  const root = evalRange(0, len)
+  if (root === null) return '/**'
+  if (
+    root.canStartSlash
+    || ((root.driveMask & 0xf) & (1 << 2)) !== 0
+    || ((root.pctMask & 0x7) & (1 << 2)) !== 0
+    || ((root.tildeMask & 0x7) & (1 << 2)) !== 0
+    || (root.dotDot[0] & ((1 << 3) | (1 << 7))) !== 0
+  ) {
+    return '/**'
+  }
+  return root.safePrefix !== '' ? `${root.safePrefix}*/**` : '**'
 }
 
 function buildSearchContext(target, base, cache) {
@@ -1789,20 +2156,30 @@ function buildSearchContext(target, base, cache) {
     for (const raw of rawPatterns) {
       const normalizedRaw = raw.replace(/\\/g, '/')
       const brace = expandSearchBracePatterns(normalizedRaw)
-      const overflowWildcard = brace.indeterminate
-        ? (searchPatternCanEscapeBase(normalizedRaw) ? '/**' : '**')
-        : undefined
+      if (brace.indeterminate) {
+        const overflowWildcard = overflowBraceWildcard(normalizedRaw)
+        const key = `${searchBase}\0${overflowWildcard}`
+        if (!seenIndeterminate.has(key)) {
+          seenIndeterminate.add(key)
+          const isRooted = overflowWildcard === '/**'
+          patterns.push({
+            raw,
+            searchBase,
+            normalizedPat: overflowWildcard,
+            patMeta: { values: [overflowWildcard], indeterminate: true, indeterminateWildcard: overflowWildcard },
+            expandedPat: overflowWildcard,
+            isGlob: true,
+            prefix: overflowWildcard.replace(/[*?[{`$].*$/, ''),
+            hasTraversal: isRooted,
+            isRooted,
+          })
+        }
+        continue
+      }
       for (const normalizedPat of brace.values) {
         const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
         let isIndeterminate = patMeta.indeterminate
         let indeterminateWildcard = patMeta.indeterminateWildcard
-        if (brace.indeterminate) {
-          isIndeterminate = true
-          // Never downgrade a stricter `/**` produced by shell/tilde expansion to `**`.
-          if (overflowWildcard === '/**' || indeterminateWildcard === undefined) {
-            indeterminateWildcard = overflowWildcard
-          }
-        }
         if (isIndeterminate) {
           const key = `${searchBase}\0${indeterminateWildcard ?? '/**'}`
           if (seenIndeterminate.has(key)) {
@@ -6230,8 +6607,7 @@ export function install(rt) {
     if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
       const brace = expandSearchBracePatterns(normalized)
       if (brace.indeterminate) {
-        const overflowBot = await ownerOfSingleShellGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', { self, base, search, memo, bots })
-        if (overflowBot) return overflowBot
+        return await ownerOfSingleShellGlob(overflowBraceWildcard(normalized), { self, base, search, memo, bots })
       }
       for (const branch of brace.values) {
         const hit = branch !== normalized && !SHELL_GLOB_RE.test(branch)
@@ -6981,7 +7357,7 @@ export function install(rt) {
     if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
       const brace = expandSearchBracePatterns(normalized)
       if (brace.indeterminate) {
-        if (await matchesProtectedSingleGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', baseDir, protectedSet, memo, { search })) return true
+        return await matchesProtectedSingleGlob(overflowBraceWildcard(normalized), baseDir, protectedSet, memo, { search })
       }
       for (const branch of brace.values) {
         if (branch !== normalized && !SHELL_GLOB_RE.test(branch)) {
