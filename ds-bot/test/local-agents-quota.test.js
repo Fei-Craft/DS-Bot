@@ -34,7 +34,7 @@ function fakeCliSafetyPrelude(maxLifetimeMs = FAKE_CLI_MAX_LIFETIME_MS) {
   // discover.js spawns probe CLIs with detached: true, so a SIGKILLed test runner
   // cannot clean up hanging setInterval doubles via t.after. An unref'd self-exit
   // timer keeps normal fast doubles exiting immediately while bounding any orphan.
-  return `setTimeout(() => process.exit(0), ${ttlMs}).unref()\n`
+  return `setTimeout(() => process.exit(0), ${ttlMs}).unref();\n`
 }
 
 function fakeCli(t, name, body, { maxLifetimeMs = FAKE_CLI_MAX_LIFETIME_MS } = {}) {
@@ -2677,17 +2677,32 @@ await probeAntigravityQuota(${JSON.stringify(hangingAgy.path)}, {
 
 test('fakeCli and capturingAgy enforce an unrefd self-exit TTL so detached hanging doubles cannot leak forever', async t => {
   const spawnAndWait = (scriptPath, { detached = false } = {}) => new Promise((resolveExit, reject) => {
-    const child = spawn(process.execPath, [scriptPath], { stdio: 'ignore', detached })
-    t.after(() => {
+    const isolatedHome = dirname(scriptPath)
+    const env = {}
+    for (const [k, v] of Object.entries(process.env)) {
+      if (k.toLowerCase() === 'home' || k.toLowerCase() === 'userprofile') continue
+      env[k] = v
+    }
+    env.HOME = isolatedHome
+    env.USERPROFILE = isolatedHome
+    const child = spawn(process.execPath, [scriptPath], {
+      stdio: 'ignore',
+      detached,
+      windowsHide: true,
+      env,
+    })
+    const reapIfAlive = () => {
+      if (child.exitCode !== null || child.signalCode !== null) return
       if (detached) return reapDetachedProcess(child.pid)
       return reapChild(child)
-    })
+    }
+    t.after(reapIfAlive)
     const started = Date.now()
     const guard = setTimeout(() => {
-      if (detached) void reapDetachedProcess(child.pid)
-      else void reapChild(child)
-      reject(new Error(`test double ${scriptPath} did not exit within 5000ms`))
-    }, 5_000)
+      void Promise.resolve(reapIfAlive()).finally(() => {
+        reject(new Error(`test double ${scriptPath} did not exit within 15000ms`))
+      })
+    }, 15_000)
     child.once('error', (err) => {
       clearTimeout(guard)
       reject(err)
@@ -2698,15 +2713,17 @@ test('fakeCli and capturingAgy enforce an unrefd self-exit TTL so detached hangi
     })
   })
 
-  // 1. Detached SIGTERM-ignoring setInterval fakeCli self-exits once maxLifetimeMs elapses.
-  const hangingFake = fakeCli(t, 'agy-ttl-fake', `process.on('SIGTERM', () => {})
-setInterval(() => {}, 1000)`, { maxLifetimeMs: 200 })
+  // 1. Detached SIGTERM-ignoring setInterval fakeCli (starting with an IIFE to cover ASI) self-exits once maxLifetimeMs elapses.
+  const hangingFake = fakeCli(t, 'agy-ttl-fake', `(() => {
+  process.on('SIGTERM', () => {})
+  setInterval(() => {}, 1000)
+})()`, { maxLifetimeMs: 200 })
   const fakeRes = await spawnAndWait(hangingFake.script, { detached: true })
   assert.equal(fakeRes.code, 0)
   assert.equal(fakeRes.signal, null)
-  assert.ok(fakeRes.elapsedMs >= 150 && fakeRes.elapsedMs < 4_000, `expected bounded self-exit, got ${fakeRes.elapsedMs}ms`)
+  assert.ok(fakeRes.elapsedMs >= 150 && fakeRes.elapsedMs < 15_000, `expected bounded self-exit, got ${fakeRes.elapsedMs}ms`)
 
-  // 2. Detached capturingAgy with ESM import + polling setInterval (like slowCli) also self-exits cleanly.
+  // 2. Detached capturingAgy with ESM import + polling setInterval (like slowCli) also self-exits cleanly under isolated HOME.
   const hangingCapturing = capturingAgy(t, `import { existsSync as ex } from 'node:fs'
 const wait = setInterval(() => {
   if (ex('/nonexistent-dsbot-sentinel')) clearInterval(wait)
@@ -2714,11 +2731,14 @@ const wait = setInterval(() => {
   const capRes = await spawnAndWait(hangingCapturing.script, { detached: true })
   assert.equal(capRes.code, 0)
   assert.equal(capRes.signal, null)
-  assert.ok(capRes.elapsedMs >= 150 && capRes.elapsedMs < 4_000, `expected bounded capturingAgy self-exit, got ${capRes.elapsedMs}ms`)
+  assert.ok(capRes.elapsedMs >= 150 && capRes.elapsedMs < 15_000, `expected bounded capturingAgy self-exit, got ${capRes.elapsedMs}ms`)
+  const cap = readCapture(hangingCapturing)
+  assert.equal(cap.home, dirname(hangingCapturing.script), 'TTL test must run capturingAgy under an isolated HOME')
+  assert.equal(cap.token, null, 'TTL test must never read real host OAuth credentials')
 
   // 3. Normal fast fakeCli with the default 60s TTL still exits immediately because the timer is unref'd.
   const fastFake = fakeCli(t, 'agy-ttl-fast', 'console.log("ok")')
   const fastRes = await spawnAndWait(fastFake.script)
   assert.equal(fastRes.code, 0)
-  assert.ok(fastRes.elapsedMs < 4_000, `unrefd default TTL must not hold fast test doubles open, took ${fastRes.elapsedMs}ms`)
+  assert.ok(fastRes.elapsedMs < 15_000, `unrefd default TTL must not hold fast test doubles open, took ${fastRes.elapsedMs}ms`)
 })

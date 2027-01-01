@@ -41,7 +41,7 @@ function makeStubbornScript(dir, name, { pidFile, sigFile, stdout, grandchildScr
   const pidTmp = `${pidFile}.tmp`
   const lines = [
     "const { openSync, renameSync, writeFileSync, writeSync } = require('node:fs')",
-    `setTimeout(() => process.exit(0), ${ttlMs}).unref()`,
+    `setTimeout(() => process.exit(0), ${ttlMs}).unref();`,
     `const sigFd = openSync(${JSON.stringify(sigFile)}, 'a')`,
     "const sigBuf = Buffer.from('SIGTERM\\n')",
     "process.on('SIGTERM', () => { writeSync(sigFd, sigBuf) })",
@@ -246,7 +246,7 @@ test('runProbeCommand force-kills SIGTERM-ignoring child and grandchild processe
 
   // Output overflow terminates noisy probe cleanly and stops accumulating smaller trailing chunks.
   const noisy = makeNodeScript(root, 'noisy.mjs', `
-    setTimeout(() => process.exit(0), ${TEST_CHILD_MAX_LIFETIME_MS}).unref()
+    setTimeout(() => process.exit(0), ${TEST_CHILD_MAX_LIFETIME_MS}).unref();
     process.stdout.write('FIRST_CHUNK\\n')
     setTimeout(() => {
       process.stdout.write('x'.repeat(2048))
@@ -417,6 +417,7 @@ test('ACP model probe injects MISE_OFFLINE=1 while live session keeps cleanEnv, 
   const acpScript = join(root, 'epoch-acp.mjs')
   writeFileSync(acpScript, `
     import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+    setTimeout(() => process.exit(0), ${TEST_CHILD_MAX_LIFETIME_MS}).unref();
     const mode = process.argv[2] ?? 'refresh'
     const isProbe = process.env.MISE_OFFLINE === '1'
     appendFileSync(${JSON.stringify(envLog)}, JSON.stringify({ mode, mise: process.env.MISE_OFFLINE ?? null }) + '\\n')
@@ -550,6 +551,7 @@ test('ACP model probe injects MISE_OFFLINE=1 while live session keeps cleanEnv, 
   const codexGate = join(root, 'codex-probe-release')
   const codexScript = makeNodeScript(root, 'fake-codex-probe.mjs', `
     import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+    setTimeout(() => process.exit(0), ${TEST_CHILD_MAX_LIFETIME_MS}).unref();
     const isProbe = process.env.MISE_OFFLINE === '1'
     appendFileSync(${JSON.stringify(codexEnvLog)}, JSON.stringify({ mise: process.env.MISE_OFFLINE ?? null }) + '\\n')
     let buf = ''
