@@ -19,14 +19,15 @@ import { matchCallApprovals } from './approval-match.js'
 import { t } from './i18n.js'
 import { callOf, sameIdKey } from './repeated-calls.js'
 import { CARD_TOOLS, EVENT_TOOLS, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
-import { GroupReplies, MemoryEvent } from './transcript-grouping.js'
-import { useRosterPick } from './memo.js'
+import { GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
+import { memo, useRosterPick } from './memo.js'
 import { safeRenderCard } from './error-boundary.js'
 import { EarlierUser, EventLine, GroupEvent, GroupMessage, Shimmer, eventText, toolActivity, useLiveNote, workPhrase } from './cells-parts.js'
 
 export const TOOL_ROSTER_FIELDS = ['ready', 'bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'closedCardSeqs', 'resolvedViews', 'resolvedViewsRev', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
 
 const DRAWN = new Set([...EVENT_TOOLS, ...CARD_TOOLS])
+const MemoRelayEvent = memo(RelayEvent, undefined, 'RelayEvent')
 
 let groupReplyParts = null
 const getGroupReplyParts = () => (groupReplyParts ??= { GroupMessage, EarlierUser, Shimmer, workPhrase })
@@ -86,6 +87,9 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
+    case 'worker_start':
+    case 'worker_batch':
+      return done ? h(MemoRelayEvent, { reply: { kind: 'worker', call }, roster, sessionId, actions }) : h(CellEmpty)
     case 'create_bot': {
       const created = findBot(arg('name'))
       if (!done || created === undefined) return h(CellEmpty)
