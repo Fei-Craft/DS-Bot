@@ -323,6 +323,48 @@ test('ensureLocale does not collide zh with zh-tw/zh-tw-runtime chunks, rejects 
       { chunkKey: 'zh-tw-runtime', attempt: 2, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-runtime-XyZ98765.js?retry=2' },
     ])
 
+    // 3c. After zh-TW succeeds via leaf fallback, stale `zh` retry URLs recorded during zh-TW
+    // retries are cleared so a subsequent standalone `zh` load does not reuse them.
+    calls.length = 0
+    perfEntries = []
+    let failZhOnce = true
+    i18nMod.setLocaleTestHooks({
+      resetLangs: ['zh', 'zh-TW'],
+      retryDelayMs: 1,
+      retries: 2,
+      importChunk: async (chunkKey, defaultImport, attempt, bustedUrl) => {
+        calls.push({ chunkKey, attempt, bustedUrl })
+        if (chunkKey === 'zh-tw') {
+          throw new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/zh-StaleOld1.js')
+        }
+        if (chunkKey === 'zh' && bustedUrl === 'http://127.0.0.1:4123/assets/zh-StaleOld1.js?retry=2') {
+          return {}
+        }
+        return defaultImport()
+      },
+    })
+    await ensureLocale('zh-TW')
+    assert.equal(isLocaleLoaded('zh-TW'), true)
+    calls.length = 0
+    i18nMod.setLocaleTestHooks({
+      retryDelayMs: 1,
+      retries: 1,
+      importChunk: async (chunkKey, defaultImport, attempt, bustedUrl) => {
+        calls.push({ chunkKey, attempt, bustedUrl })
+        if (chunkKey === 'zh' && failZhOnce) {
+          failZhOnce = false
+          throw new TypeError('transient network error')
+        }
+        return defaultImport()
+      },
+    })
+    await ensureLocale('zh')
+    assert.equal(isLocaleLoaded('zh'), true)
+    assert.deepEqual(calls, [
+      { chunkKey: 'zh', attempt: 0, bustedUrl: null },
+      { chunkKey: 'zh', attempt: 1, bustedUrl: null },
+    ])
+
     // 4. A resolved chunk missing its expected dictionary export must throw and retry instead of silently succeeding.
     calls.length = 0
     let returnBadMod = true

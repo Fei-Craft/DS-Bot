@@ -113,8 +113,10 @@ const clearChunkRetryState = (langId) => {
   lastFailedChunkUrls.delete(key)
   rejectedChunkUrls.delete(key)
   if (langId === 'zh-TW') {
-    lastFailedChunkUrls.delete('zh-tw-runtime')
-    rejectedChunkUrls.delete('zh-tw-runtime')
+    for (const sub of ['zh', 'zh-tw-runtime']) {
+      lastFailedChunkUrls.delete(sub)
+      rejectedChunkUrls.delete(sub)
+    }
   }
 }
 

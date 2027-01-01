@@ -31352,8 +31352,10 @@ var init_i18n = __esm({
       lastFailedChunkUrls.delete(key);
       rejectedChunkUrls.delete(key);
       if (langId === "zh-TW") {
-        lastFailedChunkUrls.delete("zh-tw-runtime");
-        rejectedChunkUrls.delete("zh-tw-runtime");
+        for (const sub2 of ["zh", "zh-tw-runtime"]) {
+          lastFailedChunkUrls.delete(sub2);
+          rejectedChunkUrls.delete(sub2);
+        }
       }
     };
     LOCALE_LOADERS = {
