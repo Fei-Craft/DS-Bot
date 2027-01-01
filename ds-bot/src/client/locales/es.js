@@ -1,6 +1,21 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  'Sessions': 'Sesiones',
+  'Session status': 'Estado de la sesión',
+  'Unknown month': 'Mes desconocido',
+  'No grouping': 'Sin agrupar',
+  'Month updated': 'Mes de actualización',
+  'Last updated': 'Última actualización',
+  'Last prompt': 'Último mensaje del usuario',
+  'Manual order': 'Orden manual',
+  'No working folder': 'Sin carpeta de trabajo',
+  'List options': 'Opciones de lista',
+  'Group by': 'Agrupar por',
+  'Sort by': 'Ordenar por',
+  'Archived only': 'Solo archivadas',
+  'Move up': 'Subir',
+  'Move down': 'Bajar',
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} bytes, {lines} líneas no vacías, {distinct} distintas.",
   "Profile id": "ID del perfil",
   "When should Router pick this profile?": 'Cuándo usarlo',

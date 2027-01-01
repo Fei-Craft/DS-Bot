@@ -1,6 +1,21 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'Sessions': 'セッション',
+  'Session status': 'セッションの状態',
+  'Unknown month': '月不明',
+  'No grouping': 'グループ化なし',
+  'Month updated': '更新月',
+  'Last updated': '最終更新',
+  'Last prompt': '最後のプロンプト',
+  'Manual order': '手動順',
+  'No working folder': '作業フォルダ未設定',
+  'List options': '一覧のオプション',
+  'Group by': 'グループ化',
+  'Sort by': '並べ替え',
+  'Archived only': 'アーカイブ済みのみ',
+  'Move up': '上へ移動',
+  'Move down': '下へ移動',
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
   "Profile id": "プロファイル ID",
   "When should Router pick this profile?": '使う場面',

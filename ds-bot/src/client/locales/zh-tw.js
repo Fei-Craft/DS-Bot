@@ -76,6 +76,21 @@ const CHAR_MAP = new Map()
 for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i])
 
 const DICT_OVERRIDES = {
+  'Sessions': '會話',
+  'Session status': '會話狀態',
+  'Unknown month': '月份未知',
+  'No grouping': '不分組',
+  'Month updated': '更新月份',
+  'Last updated': '最近更新',
+  'Last prompt': '最近提問',
+  'Manual order': '手動排序',
+  'No working folder': '未設定工作資料夾',
+  'List options': '列表選項',
+  'Group by': '分組方式',
+  'Sort by': '排序方式',
+  'Archived only': '僅封存',
+  'Move up': '上移',
+  'Move down': '下移',
   // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
   Revoke: '撤銷',
   'Preview after': '預覽門檻',

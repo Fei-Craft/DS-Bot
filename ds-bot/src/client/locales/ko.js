@@ -1,6 +1,21 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Sessions': '세션',
+  'Session status': '세션 상태',
+  'Unknown month': '월 미상',
+  'No grouping': '그룹 없음',
+  'Month updated': '업데이트 월',
+  'Last updated': '최근 업데이트',
+  'Last prompt': '최근 프롬프트',
+  'Manual order': '수동 순서',
+  'No working folder': '작업 폴더 없음',
+  'List options': '목록 옵션',
+  'Group by': '그룹 기준',
+  'Sort by': '정렬 기준',
+  'Archived only': '보관한 항목만',
+  'Move up': '위로 이동',
+  'Move down': '아래로 이동',
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes}바이트, 빈 줄 제외 {lines}줄, 중복 제외 {distinct}줄.",
   "Profile id": "프로필 ID",
   "When should Router pick this profile?": '사용할 때',

@@ -198,6 +198,7 @@ const SCOPED_LAZY_ALIASES = new Map([
 const UI_LAZY_ALIASES = new Map([
   ['approval-tail.js', lazyTarget('approval-tail-lazy.js')],
   ['classic-adapter.js', lazyTarget('classic-adapter-lazy.js')],
+  ['classic-list-model.js', lazyTarget('classic-adapter-lazy.js')],
   ['classic-controls.js', lazyTarget('classic-lazy.js')],
   ['classic-feedback.js', lazyTarget('classic-lazy.js')],
   ['classic-goal-island.js', lazyTarget('classic-lazy.js')],

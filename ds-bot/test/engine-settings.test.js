@@ -308,8 +308,8 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
     async list() {
       return {
         items: [
-          { sessionId: 's-classic-1', updatedAt: 1700000100000, running: false, blank: false, projections: { values: { title: 'Debug build' } } },
-          { sessionId: 's-archived-1', updatedAt: 1700000000000, running: false, blank: false, cwd: '/work', projections: { values: { title: 'Old analysis' } } },
+          { sessionId: 's-classic-1', updatedAt: 1700000100000, running: false, blank: false, cwd: '/project', projections: { values: { title: 'Debug build', sessionListMetadata: { lastPromptAt: 1700000000001 } } } },
+          { sessionId: 's-archived-1', updatedAt: 1700000000000, running: false, blank: false, cwd: '/work', projections: { values: { title: 'Old analysis', sessionListMetadata: { lastPromptAt: 1699999999999 } } } },
         ],
       }
     },
@@ -375,6 +375,8 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
   assert.deepEqual(classic.value.sessions, [{
     id: 's-classic-1',
     title: 'Debug build',
+    lastPromptAt: 1700000000001,
+    cwd: '/project',
     updatedAt: 1700000100000,
     running: false,
     blank: false,
@@ -385,12 +387,32 @@ test('engine-plugins, engine-presets, engine-archived, and engine-classic-sessio
   assert.equal(archList.ok, true)
   assert.equal(archList.value.sessions[0].id, 's-archived-1')
   assert.equal(archList.value.sessions[0].title, 'Old analysis')
+  assert.equal(archList.value.sessions[0].lastPromptAt, 1699999999999)
 
   const restored = await rt.channelCall('engine-archived-unarchive', { sessionId: 's-archived-1' })
   assert.equal(restored.ok, true)
   assert.equal(restored.value.restored, true)
   assert.equal(restored.value.adoptedAgentId, 'a1')
   assert.deepEqual(adopted, [{ agentId: 'a1', sessionId: 's-archived-1' }])
+})
+
+test('a failed sidebar adoption keeps the session available for another restore', async () => {
+  const archived = new Set(['saved'])
+  const { rt } = makeHarness({
+    agents: { a: { id: 'a', sessions: [] } },
+    workspaceRegistry: {
+      get archivedSessionIds() { return [...archived] },
+      async unarchiveSession(id) { archived.delete(id) },
+      async archiveSession(id) { archived.add(id) },
+    },
+  })
+  rt.adoptAgentSession = async () => { throw new Error('Missing session header') }
+  const strict = await rt.channelCall('engine-archived-unarchive', { sessionId: 'saved', requireAgent: true })
+  assert.equal(strict.ok, false)
+  assert.ok(archived.has('saved'))
+  const settings = await rt.channelCall('engine-archived-unarchive', { sessionId: 'saved' })
+  assert.equal(settings.value.restored, true)
+  assert.equal(archived.size, 0)
 })
 
 test('Classic inactivity preview is off by default and filters out active, uncertain, and protected sessions', async () => {

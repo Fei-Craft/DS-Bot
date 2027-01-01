@@ -292,6 +292,7 @@ export function install(rt) {
             id,
             title: titleFromItem(item),
             updatedAt,
+            ...(Number.isFinite(lastPromptAt) && lastPromptAt > 0 ? { lastPromptAt } : {}),
             ...(Number.isFinite(lastPromptAt) && lastPromptAt > 0 && updatedAt >= lastPromptAt
               ? { activityHintAt: updatedAt } : {}),
             running: item.running === true,
@@ -383,6 +384,22 @@ export function install(rt) {
   const archivedIds = () => Array.isArray(ctx.workspaceRegistry?.archivedSessionIds)
     ? ctx.workspaceRegistry.archivedSessionIds
     : []
+
+  async function rollbackClassicRestore(sessionId, cause) {
+    // Retry a transient registry write only if nobody claimed the session meanwhile.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (archivedIds().includes(sessionId) || rt.agentOf?.(sessionId) || ownedByTeam(sessionId)) return
+      try {
+        await ctx.workspaceRegistry.archiveSession(sessionId)
+        return
+      } catch (rollbackError) {
+        if (attempt === 1 && !archivedIds().includes(sessionId)) {
+          throw new AggregateError([cause, rollbackError],
+            `Could not restore the session or return it to the archive: ${cause?.message ?? String(cause)}`, { cause })
+        }
+      }
+    }
+  }
 
   function hasBlockedWork(id) {
     const agent = safeService('agents')?.get?.(id)
@@ -1456,6 +1473,7 @@ export function install(rt) {
             id,
             title: meta?.title || '',
             updatedAt: meta?.updatedAt ?? 0,
+            ...(meta?.lastPromptAt ? { lastPromptAt: meta.lastPromptAt } : {}),
             kind: 'classic',
             ...(meta?.cwd ? { cwd: meta.cwd } : {}),
           }
@@ -1469,17 +1487,26 @@ export function install(rt) {
         if (sessionId === '') throw invalid('A session id is required')
         if (!archivedIds().includes(sessionId)) throw notFound('This session is not archived')
         if (ownedByTeam(sessionId)) throw refused('Bot and group conversation segments cannot be restored into Classic mode')
+        const owner = rt.agentOf?.(sessionId)
+        const agent = Object.values(state.agents ?? {})[0]
+        const canAdopt = agent && body.adopt !== false && typeof rt.adoptAgentSession === 'function'
+        // The Classic sidebar only lists the first Agent's sessions. Settings
+        // can also restore a standalone session, so require membership only on request.
+        if (body.requireAgent && (owner ? owner.id !== agent?.id : !canAdopt)) {
+          throw refused('This session cannot be restored into the Classic sidebar')
+        }
         await ctx.workspaceRegistry.unarchiveSession(sessionId)
         dropPassiveCache()
         let adoptedAgentId = null
-        const ownedByAgent = rt.agentOf?.(sessionId) !== undefined
-        if (!ownedByAgent && body.adopt !== false) {
-          const agent = Object.values(state.agents ?? {})[0]
-          if (agent !== undefined && typeof rt.adoptAgentSession === 'function') {
-            try {
-              await rt.adoptAgentSession(agent.id, sessionId)
-              adoptedAgentId = agent.id
-            } catch { /* keep unarchived even if adoption declines */ }
+        if (!owner && canAdopt) {
+          try {
+            await rt.adoptAgentSession(agent.id, sessionId)
+            adoptedAgentId = agent.id
+          } catch (error) {
+            if (body.requireAgent) {
+              await rollbackClassicRestore(sessionId, error)
+              throw error
+            }
           }
         }
         return { sessionId, restored: true, ...(adoptedAgentId ? { adoptedAgentId } : {}) }
@@ -1627,6 +1654,8 @@ export function install(rt) {
             id,
             title: meta?.title ?? '',
             updatedAt: meta?.updatedAt ?? 0,
+            ...(meta?.lastPromptAt ? { lastPromptAt: meta.lastPromptAt } : {}),
+            ...(meta?.cwd ? { cwd: meta.cwd } : {}),
             running: meta?.running === true,
             blank: meta?.blank === true,
             ...(wsBySession.has(id) ? { workspaceId: wsBySession.get(id) } : {}),

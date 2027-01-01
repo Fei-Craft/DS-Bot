@@ -3,6 +3,8 @@
 // calls behind a dedicated interface that W8 (#2515) can extend cleanly.
 import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { writeMode } from '../../../ds-bot/src/client/surface.js'
+import { readListView, saveListView } from './classic-list-model.js'
+export { navigateClassicShortcuts } from './classic-list-model.js'
 import { pruneRemovedChatDrafts } from '../../../ds-bot/src/client/team-core/index.js'
 import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 
@@ -80,8 +82,10 @@ export function createClassicAdapter({
             title: item.title || prev.title || '',
             displayTitle: item.title || prev.displayTitle || '',
             updatedAt: mergeActivityTime(prev.updatedAt, item.updatedAt),
+            lastPromptAt: mergeActivityTime(prev.lastPromptAt, item.lastPromptAt),
             running: item.running === true,
             blank: item.blank === true,
+            ...(item.cwd ? { cwd: item.cwd } : {}),
             ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
           }
         }
@@ -203,13 +207,9 @@ export function createClassicAdapter({
       if (agent) {
         const latest = latestAgentSession(agent.id)
         if (latest) { actions.openAgentSession(latest); return }
-        if (!snap.readOnly) {
-          try { await actions.newAgentSession(agent.id) } catch (error) { actions.reportError?.(error, 'agent-session') }
-        }
-        return
       }
       if (!snap.readOnly) {
-        try { await actions.addAgent() } catch (error) { actions.reportError?.(error, 'agent-session') }
+        try { await actions.createClassicSession() } catch (error) { actions.reportError?.(error, 'agent-session') }
       }
       return
     }
@@ -219,12 +219,18 @@ export function createClassicAdapter({
     if (targetTeam) actions.openSession(targetTeam)
   }
 
-  const addAgent = async (options = {}) => {
+  // Creation can also start from the Bot sidebar or palette, bypassing createClassicSession.
+  const openCreatedSession = sessionId => {
     const actions = getActions()
+    if ((ui.getSnapshot().classicListView ?? readListView()).archived) actions.setClassicListView({ archived: false })
+    actions.openAgentSession(sessionId)
+  }
+
+  const addAgent = async (options = {}) => {
     const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
     const agent = await after(call('add-agent', agentPreset ? { agentPreset } : {}))
     await fetchClassicSessions()
-    if (agent?.sessions?.[0] !== undefined) actions.openAgentSession(agent.sessions[0])
+    if (agent?.sessions?.[0] !== undefined) openCreatedSession(agent.sessions[0])
     return agent
   }
 
@@ -239,7 +245,6 @@ export function createClassicAdapter({
   }
 
   const newAgentSession = async (agentId, options = {}) => {
-    const actions = getActions()
     const agent = roster.getSnapshot().agentsById?.[agentId]
     if (agent === undefined) return undefined
     const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
@@ -257,7 +262,7 @@ export function createClassicAdapter({
         const candidateLatest = pending !== undefined && !agentHasPending && pendingRow?.blank === true ? pending : latest
         const reuse = agentSessionToReuse(list, candidateLatest, pendingAgentSession.get(agentId))
         if (reuse !== undefined) {
-          actions.openAgentSession(reuse)
+          openCreatedSession(reuse)
           return reuse
         }
       }
@@ -273,7 +278,7 @@ export function createClassicAdapter({
         pendingAgentSession.set(agentId, sessionId)
       }
       editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
-      actions.openAgentSession(sessionId)
+      openCreatedSession(sessionId)
       void fetchClassicSessions()
       return sessionId
     })
@@ -305,7 +310,6 @@ export function createClassicAdapter({
   }
 
   const forkSession = async (sessionId, options = {}) => {
-    const actions = getActions()
     if (!sessionId) return undefined
     const res = await after(call('session-fork', {
       sessionId,
@@ -314,7 +318,7 @@ export function createClassicAdapter({
     const forkedId = res?.sessionId
     if (typeof forkedId === 'string' && forkedId !== '') {
       editRow(forkedId, row => ({ ...row, id: forkedId, updatedAt: Date.now(), blank: false }))
-      actions.openAgentSession(forkedId)
+      openCreatedSession(forkedId)
       void fetchClassicSessions()
     }
     return forkedId
@@ -333,7 +337,7 @@ export function createClassicAdapter({
       workDir: typeof path === 'string' ? path : '',
     }))
     editRow(nextId, row => ({ ...row, id: nextId, updatedAt: Date.now(), blank: true }))
-    actions.openAgentSession(nextId)
+    openCreatedSession(nextId)
     if (wasBlank && sessionId && sessionId !== nextId) {
       void actions.archiveAgentSession(agentId, sessionId).catch(() => {})
     }
@@ -395,6 +399,11 @@ export function createClassicAdapter({
   }
 
   const sessionControlActions = {
+    setClassicListView: patch => {
+      const view = { ...(ui.getSnapshot().classicListView ?? readListView()), ...patch }
+      ui.set(state => ({ ...state, classicListView: view }))
+      saveListView(view)
+    },
     stopAgent,
     stopSubagent,
     setClassicWorkDir,
