@@ -1225,6 +1225,25 @@ test('SettingsTour scrolls off-screen targets into view before clipping, tracks 
   })
 })
 
+const PHONE_BUNDLE_ENTRY = "export { PhonePage, appDownloadUrl } from './src/client/phone-page.js'"
+
+test('Android download points to the running release, including alpha releases', async () => {
+  const code = await loadBundle(PHONE_BUNDLE_ENTRY)
+  const mod = { exports: {} }
+  const { React } = makeStatefulReact()
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : React
+  ))
+  const { appDownloadUrl } = mod.exports
+  const releases = 'https://github.com/Fei-Craft/DS-Bot/releases'
+  assert.equal(appDownloadUrl('0.5.0-alpha.3'), `${releases}/tag/v0.5.0-alpha.3`)
+  assert.equal(appDownloadUrl('0.4.15'), `${releases}/tag/v0.4.15`)
+  assert.equal(appDownloadUrl('  v0.5.0-alpha.3  '), `${releases}/tag/v0.5.0-alpha.3`)
+  for (const version of [undefined, null, '', '  ', 'not-a-version']) {
+    assert.equal(appDownloadUrl(version), `${releases}/latest`)
+  }
+})
+
 test('SettingsTour keeps spotlight stable across stacked-domain mountedPages, dismisses on drill-down, and resolves account-dsh & filtered connectors', async () => {
   const code = await loadBundle(`${SETTINGS_BUNDLE_ENTRY}\nexport { ConnectorsPage } from './src/client/connectors-page.js'`)
   await withGlobals(async () => {
@@ -1539,7 +1558,7 @@ test('SettingsTour keeps spotlight stable across stacked-domain mountedPages, di
 })
 
 test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay/Tailscale/SSH controls', async () => {
-  const code = await loadBundle("export { PhonePage } from './src/client/phone-page.js'")
+  const code = await loadBundle(PHONE_BUNDLE_ENTRY)
   await withGlobals(async () => {
     const harness = makeStatefulReact()
     const mod = { exports: {} }
@@ -1575,12 +1594,18 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
       phones: [],
       pairing: null,
     }
+    let currentVersion
+    const useUpdate = select => select({ current: currentVersion })
     const draw = () => harness.render(harness.React.createElement(PhonePage, {
-      roster: { phone }, actions, Section, Row,
+      roster: { phone }, actions, useUpdate, Section, Row,
     }))
 
     let tree = draw()
     assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Download').length, 1)
+    currentVersion = '0.5.0-alpha.3'
+    tree = draw()
+    assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Download')[0].props.href, 'https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.5.0-alpha.3')
+    currentVersion = undefined
     // Official mode keeps custom relay input hidden and renders dsh.r2049.cn + Sign in action.
     assert.equal(findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server').length, 0)
     assert.match(textOf(tree), /dsh\.r2049\.cn/)

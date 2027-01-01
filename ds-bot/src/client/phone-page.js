@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import qrcode from 'qrcode-generator'
+import { cleanSemver } from '../shared/semver.js'
 import { Segmented, Switch } from './ui/controls.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { browserPairingUrl } from './phone-browser.js'
@@ -125,10 +126,16 @@ function tailscaleHint(probe, probing) {
 }
 
 // The phone app ships with each DS Bot release, as the release's Android APK.
-const APP_DOWNLOAD = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
+const APP_RELEASES = 'https://github.com/Fei-Craft/DS-Bot/releases'
+
+export function appDownloadUrl(version) {
+  const normalized = cleanSemver(version)
+  return normalized === null ? `${APP_RELEASES}/latest` : `${APP_RELEASES}/tag/v${normalized}`
+}
 
 // Settings → Connect → Phone: official/custom relay, Tailscale mesh, or SSH tunnel.
-export function PhonePage({ roster, actions, Section, Row }) {
+export function PhonePage({ roster, actions, useUpdate, Section, Row }) {
+  const currentVersion = useUpdate?.(update => update?.current)
   const readOnly = Boolean(roster?.readOnly)
   const phone = roster.phone ?? OFF
   const mode = effectiveMode(phone)
@@ -779,7 +786,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
             onClick: startPair,
           }, online ? t('Show QR code') : officialNeedsSignIn ? t('Show QR code') : phone.on ? t('Connecting…') : t('Turn on & pair'))),
       h(Row, { key: 'app', label: t('Android beta') },
-        h('a', { className: 'bt-soft bt-soft-sm', href: APP_DOWNLOAD, target: '_blank', rel: 'noopener noreferrer' }, t('Download')))),
+        h('a', { className: 'bt-soft bt-soft-sm', href: appDownloadUrl(roster?.update?.current ?? currentVersion), target: '_blank', rel: 'noopener noreferrer' }, t('Download')))),
 
     h(Section, { title: t('Paired devices'), settingId: 'phone-devices' }, phone.phones.length === 0
       ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No phones yet')))
