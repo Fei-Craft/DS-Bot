@@ -13,13 +13,14 @@ import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
 import { isAccent } from '../shared/inks.js'
 import { presentedFileName } from '../shared/group-replies.js'
+import { sanitizeSessionQueues } from '../shared/queue.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
 import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
 import { diagnosticsRoutes } from './diagnostics.js'
-import { phoneRoutes } from './phone.js'
+import { isRemoteQueueSession, phoneRoutes } from './phone.js'
 import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
 import { announcementRoutes } from './announcements.js'
@@ -819,20 +820,29 @@ export function install(rt) {
     return hasData ? [[bot.id, entry]] : []
   }))
 
-  const buildWorkBase = (approvals) => ({
-    bots: rt.workView(),
-    agents: rt.agentWorkView?.() ?? {},
-    rooms: rt.roomWorkView(),
-    workers: rt.workerWorkView?.() ?? {},
-    delegations: rt.roomDelegationsView?.() ?? {},
-    activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id),
-    approvals,
-    waiting: rt.waitingView?.() ?? {},
-    paused: rt.pausedWorksView?.() ?? [],
-    turns: rt.turnsView?.() ?? {},
-    steered: rt.steeredView?.() ?? {},
-    canBackground: rt.canBackgroundView?.() ?? {},
-  })
+  const buildWorkBase = (approvals) => {
+    const turns = rt.turnsView?.() ?? {}
+    const hiddenTurns = Object.fromEntries(
+      Object.keys(turns)
+        .filter(id => isHiddenPeerTurnFor(rt, id))
+        .map(id => [id, true]),
+    )
+    return {
+      bots: rt.workView(),
+      agents: rt.agentWorkView?.() ?? {},
+      rooms: rt.roomWorkView(),
+      workers: rt.workerWorkView?.() ?? {},
+      delegations: rt.roomDelegationsView?.() ?? {},
+      activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id),
+      approvals,
+      waiting: rt.waitingView?.() ?? {},
+      paused: rt.pausedWorksView?.() ?? [],
+      turns,
+      hiddenTurns,
+      steered: rt.steeredView?.() ?? {},
+      canBackground: rt.canBackgroundView?.() ?? {},
+    }
+  }
 
   const DOMAIN_BUILDERS = {
     secretStore: () => rt.secretStoreStatus(),
@@ -898,6 +908,14 @@ export function install(rt) {
 
   const redactDomainValue = (domain, value, remote) => {
     if (!remote) return value
+    if (domain === 'sessionQueues') {
+      const sanitized = sanitizeSessionQueues(value)
+      const out = {}
+      for (const [sid, rows] of Object.entries(sanitized)) {
+        if (isRemoteQueueSession(rt, sid)) out[sid] = rows
+      }
+      return out
+    }
     if (domain === 'work' && Array.isArray(value?.approvals)) {
       return {
         ...value,
@@ -1077,6 +1095,26 @@ export function install(rt) {
   registerChannelRoutes('initiative', initiativeRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  const REMOTE_QUEUE_ACTIONS = new Set(['remove', 'edit', 'steer', 'send'])
+  registerChannelRoutes('bot-queue', {
+    'bot-queue-update': {
+      handler: async ({ body, signal }) => {
+        if (typeof rt.sessionControlsEndpoint !== 'function') {
+          throw Object.assign(new Error('Queue actions are unavailable on this host'), { code: 'bot/refused' })
+        }
+        await rt.load()
+        const sid = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
+        const kind = typeof body?.action?.kind === 'string' ? body.action.kind : ''
+        if (!REMOTE_QUEUE_ACTIONS.has(kind)) {
+          throw Object.assign(new Error('That queue action is only available on the computer'), { code: 'bot/refused' })
+        }
+        if (!isRemoteQueueSession(rt, sid)) {
+          throw Object.assign(new Error('Queue actions are only available for active foreground chats'), { code: 'bot/refused' })
+        }
+        return await rt.sessionControlsEndpoint('queue-update', { ...body, sessionId: sid }, signal)
+      },
+    },
+  })
   const liveVoiceLifetime = new AbortController()
   const liveVoiceRelay = createLiveRealtimeWsRelay(rt, { signal: liveVoiceLifetime.signal })
   liveVoiceRelay.register()

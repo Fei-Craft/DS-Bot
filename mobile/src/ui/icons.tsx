@@ -17,6 +17,45 @@ export function ChevronRightIcon({ size = 20, color }: IconProps) {
   return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
     h(Path, { d: 'M7.5 4.5L13 10l-5.5 5.5' }))
 }
+export function ChevronUpIcon({ size = 16, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink3), strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M5 12.5L10 7.5l5 5' }))
+}
+export function ChevronDownIcon({ size = 16, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink3), strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M5 7.5L10 12.5L15 7.5' }))
+}
+export function QueueIcon({ size = 16, color }: IconProps) {
+  const { p } = useTheme()
+  const c = use(color, p.ink3)
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M4 6h12' }),
+    h(Path, { d: 'M4 10h12' }),
+    h(Path, { d: 'M4 14h8' }),
+    h(Path, { d: 'M14 12.5l2 1.5-2 1.5' }))
+}
+export function PencilIcon({ size = 16, color }: IconProps) {
+  const { p } = useTheme()
+  const c = use(color, p.ink2)
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M9 4H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-3' }),
+    h(Path, { d: 'M14.3 3.7a1.6 1.6 0 0 1 2.3 2.3L10.5 12l-3 .8.8-3z' }))
+}
+export function WithdrawIcon({ size = 16, color }: IconProps) {
+  const { p } = useTheme()
+  const c = use(color, p.ink2)
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M7.5 6.5L4 10l3.5 3.5' }),
+    h(Path, { d: 'M4.5 10h7a4 4 0 0 1 0 8H9' }))
+}
+export function SteerIcon({ size = 16, color }: IconProps) {
+  const { p } = useTheme()
+  const c = use(color, p.accent)
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: c, strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Path, { d: 'M11.2 3.2L5.5 10.8h4.7l-1.4 6 5.7-7.6h-4.7l1.4-6z' }))
+}
 // Android's own way back: a full arrow, where iOS and the desktop use the chevron.
 export function ArrowBackIcon({ size = 20, color }: IconProps) {
   const { p } = useTheme()

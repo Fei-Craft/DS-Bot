@@ -11,6 +11,7 @@ import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarn
 import { createRuntime } from '../index.js'
 import { install as installSteer } from '../src/host/steer.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { OWN_QUEUE_KINDS } from '../src/shared/queue.js'
 import { fakeContext } from './fake-ctx.js'
 
 const textOf = message => (message?.content ?? []).map(block => block.text ?? '').join('\n')
@@ -953,4 +954,35 @@ test('real DSH ReactLoopAgent: liveRunningSteer awaits ensureCapabilities({ visi
   rig.callGates.get(1).resolve()
   await rig.agent.whenIdle()
   assert.deepEqual(committedUserTexts(rig.agent), ['TURN_ONE', 'FALLBACK_QUEUE'])
+})
+
+test('steerQueued with OWN_QUEUE_KINDS folds and re-pins schedule cutAnchorId during active STEER_CUT', async (t) => {
+  const rig = await createSteerLoopRig(t, { holdCallNumbers: new Set([1]), holdAbortCalls: new Set([1]) })
+  rig.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'BASE' }], source: { kind: 'user' } }))
+  await rig.callStarted.get(1).promise
+
+  // Queue a schedule row and an unsteered user row, then trigger STEER_CUT with a user steer.
+  const schedMsg = createUserMessage({ content: [{ type: 'text', text: 'SCHED_ROW' }], source: { kind: 'schedule' } })
+  const keepMsg = createUserMessage({ content: [{ type: 'text', text: 'KEEP_QUEUED' }], source: { kind: 'user' } })
+  rig.agent.followup(schedMsg)
+  rig.agent.followup(keepMsg)
+  await rig.sessionController.prompt({ sessionId: 'dm-a', requestId: 's-cut-sched', mode: 'steer', content: [{ type: 'text', text: 'STEER_1' }] })
+  await rig.abortStarted.get(1).promise
+
+  // Steer the schedule row into the active STEER_CUT batch (making it the new cutAnchorId).
+  assert.deepEqual(rig.rt.steerQueued('dm-a', [schedMsg.id], { kinds: OWN_QUEUE_KINDS }), { steered: 1 })
+  assert.equal(rig.agent.inbox.nextTurn[0]?.id, schedMsg.id)
+
+  // Re-steering the active schedule cutAnchorId via updateQueue during wakingAfterAbort
+  // must re-pin it at next-turn[0] ahead of unsteered KEEP_QUEUED.
+  await rig.sessionController.updateQueue({ sessionId: 'dm-a', itemId: schedMsg.id, action: { kind: 'steer' } })
+  assert.equal(rig.agent.inbox.nextTurn[0]?.id, schedMsg.id)
+
+  rig.abortGates.get(1).resolve()
+  await rig.agent.whenIdle()
+
+  const committedOwn = rig.agent.session.snapshotEvents()
+    .filter(event => event.type === 'user/message' && OWN_QUEUE_KINDS.has(event.data?.source?.kind))
+    .map(event => textOf(event.data))
+  assert.deepEqual(committedOwn, ['BASE', 'STEER_1', 'SCHED_ROW', 'KEEP_QUEUED'])
 })

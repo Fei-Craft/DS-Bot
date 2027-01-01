@@ -852,7 +852,7 @@ test('dsBot Remote RPC refuses Always allow and subagent parent image reads, str
   await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
 })
 
-test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone transport fields', async (t) => {
+test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone transport fields and sanitize sessionQueues', async (t) => {
   const root = new Context()
   await startGatewayHost(root)
   t.after(async () => { await root.fiber.dispose() })
@@ -898,10 +898,16 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   }
   const livePayload = {
     revision: 7,
+    bots: [{ id: 'm1', sessionId: 's1' }],
     cloudAuth: sensitiveCloudAuth,
     phone: sensitivePhone,
     userQuestions: [{ id: 'uq-1' }],
-    sessionQueues: { s1: [{ id: 'q-1' }] },
+    sessionQueues: {
+      s1: [
+        { id: 'u1', content: [{ type: 'text', text: 'user queued' }], source: { kind: 'user', rpcId: 'r1' }, extra: 'strip' },
+        { id: 'bot-1', content: [{ type: 'text', text: 'internal relay' }], source: { kind: 'bot' } },
+      ],
+    },
     api: { on: true, tokens: [{ id: 't1' }] },
     work: { approvals: [{ id: 'ap-1', botId: 'm1', alwaysAllow: { kind: 'all' } }] },
   }
@@ -926,7 +932,9 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   const assertSanitized = (view, label) => {
     assert.equal(Object.hasOwn(view, 'cloudAuth'), false, `${label}: cloudAuth must be stripped`)
     assert.equal(Object.hasOwn(view, 'userQuestions'), false, `${label}: userQuestions must be stripped`)
-    assert.equal(Object.hasOwn(view, 'sessionQueues'), false, `${label}: sessionQueues must be stripped`)
+    assert.deepEqual(view.sessionQueues, {
+      s1: [{ id: 'u1', content: [{ type: 'text', text: 'user queued' }], source: { kind: 'user', rpcId: 'r1' } }],
+    }, `${label}: sessionQueues must expose only sanitized OWN_QUEUE_KINDS rows`)
     assert.equal(Object.hasOwn(view, 'api'), false, `${label}: api must be stripped`)
     assert.ok(view.phone && typeof view.phone === 'object', `${label}: public phone summary kept`)
     for (const secretField of ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']) {
@@ -942,7 +950,7 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   }
 
   // 1. `dsBot/call('state')` and view-returning mutations (`set-main`, `delete-bot`, `delete-room`, `pin-order`)
-  //    all strip sensitive cloudAuth and phone transport fields.
+  //    all strip sensitive cloudAuth and phone transport fields and sanitize sessionQueues.
   for (const endpoint of ['state', 'set-main', 'delete-bot', 'delete-room', 'pin-order']) {
     const viewReply = await gateway.dispatchRpc(
       `${RPC_NAMESPACE}/call`,
@@ -966,6 +974,76 @@ test('dsBot Remote RPC state and live feed strip cloudAuth and sensitive phone t
   assertSanitized(liveEvent.value.data, 'dsBot/feed(live)')
   assert.equal(livePayload.cloudAuth.pending.userCode, 'ABCD-1234', 'source payload must not be mutated')
   assert.equal(livePayload.phone.ssh.identityFile, '~/.ssh/id_ed25519', 'source phone.ssh must not be mutated')
+
+  ctrl.abort()
+  await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')
+})
+
+test('dsBot Remote RPC state and live deltas pass isQueueSession guard to strip non-foreground sessionQueues even without bots/rooms', async (t) => {
+  const root = new Context()
+  await startGatewayHost(root)
+  t.after(async () => { await root.fiber.dispose() })
+
+  const feedListeners = new Set()
+  const rawQueues = {
+    'bot-head': [{ id: 'q-bot', content: [{ type: 'text', text: 'foreground bot' }], source: { kind: 'user', rpcId: 'r-bot' } }],
+    'room-head': [{ id: 'q-room', content: [{ type: 'text', text: 'foreground room' }], source: { kind: 'user', rpcId: 'r-room' } }],
+    'classic-1': [{ id: 'q-classic', content: [{ type: 'text', text: 'classic agent' }], source: { kind: 'user', rpcId: 'r-classic' } }],
+    'member-1': [{ id: 'q-member', content: [{ type: 'text', text: 'group member' }], source: { kind: 'user' } }],
+    'task-1': [{ id: 'q-task', content: [{ type: 'text', text: 'background task' }], source: { kind: 'user' } }],
+    'past-1': [{ id: 'q-past', content: [{ type: 'text', text: 'retired part' }], source: { kind: 'user' } }],
+    'unadopted-1': [{ id: 'q-unadopted', content: [{ type: 'text', text: 'standalone' }], source: { kind: 'user' } }],
+  }
+  const rt = {
+    botOf: (id) => (id === 'bot-1' ? { id: 'bot-1' } : undefined),
+    roomOf: (id) => (id === 'room-1' ? { id: 'room-1', sessionId: 'room-head' } : undefined),
+    chatOf: (botId) => (botId === 'bot-1' ? 'bot-head' : undefined),
+    sessionOfRoom: (room) => room?.sessionId ?? room?.id,
+    chatOwners: new Map([['bot-head', 'bot-1']]),
+    roomOwners: new Map([['room-head', 'room-1']]),
+    groupOwners: new Map([['member-1', 'room-1']]),
+    taskOwners: new Map([['task-1', 'bot-1']]),
+    pastOwners: new Map([['past-1', 'bot-1']]),
+    agentOf: (id) => (id === 'classic-1' ? { id: 'agent-1', sessions: ['classic-1'] } : undefined),
+    async channelCall(endpoint) {
+      if (endpoint === 'state') {
+        return { ok: true, value: { revision: 3, sessionQueues: structuredClone(rawQueues) } }
+      }
+      return { ok: true, value: true }
+    },
+    subscribeFeed(listener) {
+      feedListeners.add(listener)
+      listener('hello', { revision: 3 })
+      return () => feedListeners.delete(listener)
+    },
+  }
+  await root.plugin((sub) => { installRemote({ ...rt, ctx: sub }) })
+  await tick()
+
+  const gateway = root.typertGateway
+
+  // 1. State RPC without bots/rooms still strips non-foreground sessionQueues via isQueueSession.
+  const stateReply = await gateway.dispatchRpc(
+    `${RPC_NAMESPACE}/call`,
+    { args: { endpoint: 'state', payload: {} } },
+    new AbortController().signal,
+    ownerPeer(),
+  )
+  assert.equal(stateReply.ok, true)
+  assert.equal(stateReply.value.ok, true)
+  assert.deepEqual(Object.keys(stateReply.value.value.sessionQueues).sort(), ['bot-head', 'classic-1', 'room-head'])
+
+  // 2. Live delta without bots/rooms strips non-foreground sessionQueues via isQueueSession.
+  const ctrl = new AbortController()
+  const stream = await gateway.openWireStream(`${RPC_NAMESPACE}/feed`, { args: {} }, undefined, ownerPeer(), ctrl.signal, ctrl, undefined)
+  const iter = stream[Symbol.asyncIterator]()
+  assert.equal((await iter.next()).value.event, 'hello')
+  for (const listener of feedListeners) {
+    listener('live', { revision: 4, sessionQueues: structuredClone(rawQueues) })
+  }
+  const liveEvent = await iter.next()
+  assert.equal(liveEvent.value.event, 'live')
+  assert.deepEqual(Object.keys(liveEvent.value.data.sessionQueues).sort(), ['bot-head', 'classic-1', 'room-head'])
 
   ctrl.abort()
   await assert.rejects(() => iter.next(), error => error?.code === 'gateway/cancelled')

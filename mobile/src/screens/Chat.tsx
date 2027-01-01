@@ -35,6 +35,9 @@ import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
+import { draftTextOf, keepDraftText } from './chat/draft-text.ts'
+import type { QueueUpdateAction, QueueUpdateOutcome } from './chat/queued-messages.tsx'
+import { dedupeClaimedQueueRows, filterQueuedPendingInboxItems, filterUserQueueRows, hasMovingQueueRows, isQueueSessionRunning, isQueueSessionSteerable, markObservedQueuedOutbox, mergeWithdrawnDraft, pruneDroppedRoomPendingInbox, prunePendingInboxItem, reconcileQueuedOutbox, resolveQueueSessionId, retireDroppedQueuedOutbox } from './chat/queued-messages-model.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -209,10 +212,15 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   // read now and at most one more after it.
   const reading = useRef(false)
   const again = useRef(false)
+  const refreshWaiters = useRef<Array<() => void>>([])
   const checkOutboxHistory = useMemo(createOutboxHistory, [chatKey])
   const refresh = useCallback(async (gen: number): Promise<void> => {
     if (id === '' || generation.current !== gen) return
-    if (reading.current) { again.current = true; return }
+    if (reading.current) {
+      again.current = true
+      await new Promise<void>(resolve => { refreshWaiters.current.push(resolve) })
+      return
+    }
     reading.current = true
     try {
       const early = reads.get(chatKey)
@@ -290,8 +298,17 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       else if (code !== 'link/offline') setLoadError(failure instanceof Error ? failure.message : String(failure))
     } finally {
       reading.current = false
+      const waiters = refreshWaiters.current
+      if (waiters.length > 0) refreshWaiters.current = []
       // The latest refresh, not this closure's: the chat may have changed meanwhile.
-      if (again.current) { again.current = false; void latest.current(generation.current) }
+      if (again.current) {
+        again.current = false
+        void latest.current(generation.current).finally(() => {
+          for (const done of waiters) done()
+        })
+      } else if (waiters.length > 0) {
+        for (const done of waiters) done()
+      }
     }
   }, [call, id, kind, chatKey, checkOutboxHistory])
   const latest = useRef(refresh)
@@ -615,7 +632,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   // pre-staged ids or stream over chunked binary RPC, then `send` names them. It stays
   // until the chat shows it back.
   const pending = useSyncExternalStore(subscribeOutbox, () => outboxOf(chatKey))
-  const deliver = useCallback(async (key: string, entry: Outgoing) => {
+  const deliver = useCallback(async (key: string, entry: Outgoing, options?: { fresh?: boolean }) => {
     const localId = entry.item.localId!
     const mark = (local: ChatItem['local']) => setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, item: { ...o.item, local } } : o))
     mark('sending')
@@ -670,11 +687,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         sessionId: target,
         text: entry.item.text ?? '',
         requestId: localId,
+        mode: entry.mode ?? 'queue',
+        ...(options?.fresh === true ? { fresh: true } : {}),
         ...(images.length > 0 ? { images } : {}),
         ...(files.length > 0 ? { files } : {}),
       })
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
+      refreshTeam?.()
       if (key === latestKey.current) void latest.current(generation.current)
     }
     try {
@@ -702,7 +722,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       mark('failed')
       if (key === latestKey.current) setLoadError(failure instanceof Error ? failure.message : String(failure))
     }
-  }, [call, callBinary, canChunkUpload, hostId, kind, id])
+  }, [call, callBinary, canChunkUpload, hostId, kind, id, refreshTeam])
   const latestKey = useRef(chatKey)
   latestKey.current = chatKey
   const startedPart = useRef<{ key: string; sessionId: string } | null>(null)
@@ -714,13 +734,19 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       || pageArchived(startedPart.current.sessionId, bot?.sessionId, bot?.parts)
     )
   ) startedPart.current = null
-  const sendSessionId = () => sendPart({ started: startedPart.current?.sessionId, shown: page?.sessionId, current: bot?.sessionId, parts: bot?.parts, fallback: sessionId })
+  const sendSessionId = () => sendPart({
+    started: startedPart.current?.key === chatKey ? startedPart.current.sessionId : undefined,
+    shown: page?.sessionId,
+    current: bot?.sessionId,
+    parts: bot?.parts,
+    fallback: sessionId,
+  })
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  const send = async (text: string, attachments: DraftAttachment[]) => {
+  const send = async (text: string, attachments: DraftAttachment[], mode: 'queue' | 'steer' = 'queue') => {
     const localId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
     const localImages = attachments.filter(a => a.item.kind === 'image' && a.item.previewUri !== undefined).map(a => a.item.previewUri!)
     const pendingFiles = attachments.filter(a => a.item.kind === 'file').map(a => ({ name: a.item.name, bytes: a.item.size }))
@@ -737,12 +763,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       },
       attachments,
       sessionId: sendSessionId(),
+      mode,
       ...(agent !== undefined ? { agentId: agent.id } : {}),
     }
     setOutbox(chatKey, list => [...list, entry])
     // Once the new row is laid out, bring the latest messages into view.
     setTimeout(() => list.current?.scrollToOffset({ offset: 0, animated: true }), 60)
-    void deliver(chatKey, entry)
+    void deliver(chatKey, entry, { fresh: true })
   }
   const retry = useCallback((localId: string, discard?: boolean) => {
     const entry = outboxOf(chatKey).find(o => o.item.localId === localId)
@@ -761,7 +788,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       return
     }
     setLoadError(null)
-    void deliver(chatKey, entry)
+    void deliver(chatKey, entry, { fresh: false })
   }, [call, chatKey, deliver])
   const startingPart = useRef(new Set<string>())
   const [commandError, setCommandError] = useState<{ key: string; text: string } | null>(null)
@@ -831,11 +858,126 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
 
   // Chronological rows (oldest first) with stable keys.
   const items = useMemo(() => [...older, ...(page?.items ?? [])], [page, older])
+  const queueSessionId = resolveQueueSessionId({
+    kind,
+    sessionId,
+    pageSessionId: page?.sessionId,
+    startedPartSessionId: startedPart.current?.key === chatKey ? startedPart.current.sessionId : undefined,
+    botSessionId: bot?.sessionId,
+    botParts: bot?.parts,
+    roomId: room?.id,
+    roomSessionId: room?.sessionId,
+    pageTipSessionId: page?.tip?.sessionId,
+  })
+  const sessionQueueRows = queueSessionId !== undefined ? team?.sessionQueues?.[queueSessionId] : undefined
+  const rawQueueRows = useMemo(
+    () => filterUserQueueRows(sessionQueueRows),
+    [sessionQueueRows],
+  )
+  const queueMoving = hasMovingQueueRows(sessionQueueRows)
+  const queueRows = useMemo(
+    () => dedupeClaimedQueueRows(rawQueueRows, items),
+    [rawQueueRows, items],
+  )
+  const canQueueUpdate = queueSessionId !== undefined && !team?.readOnly && canCallEndpoint('bot-queue-update', Platform.OS)
+  const canSendIdleQueue = kind === 'agent' || (kind === 'bot' && bot !== undefined && (bot.sessionId ?? bot.id) === queueSessionId)
+  const queueRunning = isQueueSessionRunning(queueSessionId, team?.work?.turns)
+  const canSteerQueueSession = isQueueSessionSteerable(queueSessionId, team?.work)
+  const handleQueueUpdate = useCallback(async (itemId: string, action: QueueUpdateAction): Promise<QueueUpdateOutcome> => {
+    if (queueSessionId === undefined) return { accepted: false, code: 'session/queue-item-not-found' }
+    const gen = generation.current
+    const targetRpcId = rawQueueRows.find(row => row.id === itemId)?.source?.rpcId
+    const result = await call('bot-queue-update', {
+      sessionId: queueSessionId,
+      itemId,
+      action,
+    }) as QueueUpdateOutcome | undefined
+    const accepted = result?.accepted !== false
+    const removeRacingNotFound = action.kind === 'remove' && result?.code === 'session/queue-item-not-found'
+    const retireLocalOutbox = () => {
+      if (typeof targetRpcId !== 'string' || targetRpcId === '') return
+      setOutbox(chatKey, list => {
+        const next = list.filter(entry => entry.item.localId !== targetRpcId)
+        if (next.length === list.length) return list
+        cleanupSettled(list, next)
+        return next
+      })
+    }
+    if (action.kind === 'remove' && accepted) {
+      // Retire the local outbox entry when the user deletes or withdraws the queued row
+      // so it does not resurface as a ghost local bubble after leaving `sessionQueues`.
+      retireLocalOutbox()
+      // In group rooms, `room-chat` embeds pending `nextTurn` rows as `live: true`
+      // `inbox:*` items in `page.items`. Optimistically prune the removed row so it
+      // cannot resurface as a ghost transcript bubble if `refreshTeam` lands before
+      // `room-chat` completes.
+      if (kind === 'room') {
+        const prunePage = (prev: { key: string; page: ChatPage | null; older: ChatItem[]; cursor: unknown }) => {
+          if (prev.key !== chatKey || prev.page === null) return prev
+          const pruned = prunePendingInboxItem(prev.page.items, itemId, targetRpcId)
+          return pruned === prev.page.items ? prev : { ...prev, page: { ...prev.page, items: pruned } }
+        }
+        pageStateRef.current = prunePage(pageStateRef.current)
+        setPageState(prunePage)
+      }
+    } else if (action.kind === 'edit' && accepted && typeof targetRpcId === 'string' && targetRpcId !== '') {
+      setOutbox(chatKey, list => {
+        let changed = false
+        const next = list.map(entry => {
+          if (entry.item.localId !== targetRpcId) return entry
+          changed = true
+          return { ...entry, item: { ...entry.item, text: action.text } }
+        })
+        return changed ? next : list
+      })
+    }
+    const needsTranscriptRefresh = (
+      ((action.kind === 'steer' || action.kind === 'send') && accepted)
+      || (kind === 'room' && (action.kind === 'remove' || action.kind === 'edit') && accepted)
+      || removeRacingNotFound
+    )
+    if (needsTranscriptRefresh) {
+      // Refresh the chat transcript before team state so steered/sent/racing items
+      // appear in the transcript before leaving `sessionQueues`, and group-room
+      // `inbox:*` items stay synced with `room-chat`. For `removeRacingNotFound`,
+      // leave local outbox retirement to `reconcileOutbox` (on echo) or
+      // `retireDroppedQueuedOutbox` (on idle `page.read` advancement) so a
+      // `next-step` item or failed/superseded refresh never drops the bubble early.
+      try {
+        await latest.current(gen)
+      } finally {
+        refreshTeam?.()
+      }
+    } else {
+      refreshTeam?.()
+    }
+    return result ?? { accepted: true }
+  }, [call, chatKey, kind, queueSessionId, rawQueueRows, refreshTeam])
+  const handleQueueWithdraw = useCallback((text: string) => {
+    keepDraftText(chatKey, mergeWithdrawnDraft(draftTextOf(chatKey), text))
+  }, [chatKey])
+  const handleQueueError = useCallback((message: string) => {
+    setCommandError({ key: chatKey, text: message })
+  }, [chatKey])
+
   // Render a new echo in the same frame that removes its local bubble.
+  // Keep outbox entries persisted until the transcript confirms `user/message`
+  // so steering a queued row into `next-step` never makes it vanish before commit,
+  // while retiring entries that were observed in `sessionQueues` and then dropped
+  // while idle (e.g. deleted from another device).
+  const pageQueueSessionId = kind === 'room' ? (page?.tip?.sessionId ?? room?.id) : page?.sessionId
+  const queuePageAligned = queueSessionId !== undefined && pageQueueSessionId === queueSessionId
   const visiblePending = useMemo(() => {
-    if (pending.length === 0 || page === null) return pending
-    return reconcileOutbox(pending, page.items, pageWindow(kind, page))
-  }, [pending, page, kind])
+    if (pending.length === 0) return pending
+    const afterEcho = page === null ? pending : reconcileOutbox(pending, page.items, pageWindow(kind, page))
+    const marked = markObservedQueuedOutbox(afterEcho, rawQueueRows)
+    if (page === null || team?.sessionQueues === undefined) return marked
+    return retireDroppedQueuedOutbox(marked, rawQueueRows, queueRunning || running || queueMoving, {
+      pageRead: page.read,
+      currentRead: lastRead,
+      pageAligned: queuePageAligned,
+    })
+  }, [pending, page, kind, rawQueueRows, team?.sessionQueues, queueRunning, running, queueMoving, queuePageAligned])
   useEffect(() => {
     if (visiblePending !== pending) {
       setOutbox(chatKey, list => {
@@ -845,8 +987,56 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       })
     }
   }, [chatKey, pending, visiblePending])
+  const droppedQueueProbeRef = useRef<number | null>(null)
+  useEffect(() => { droppedQueueProbeRef.current = null }, [chatKey])
+  useEffect(() => {
+    const maxDroppedAt = visiblePending.reduce(
+      (max, entry) => (entry.droppedFromQueueAtRead !== undefined ? Math.max(max, entry.droppedFromQueueAtRead) : max),
+      -1,
+    )
+    if (maxDroppedAt < 0) {
+      droppedQueueProbeRef.current = null
+      return
+    }
+    if (droppedQueueProbeRef.current === maxDroppedAt) return
+    droppedQueueProbeRef.current = maxDroppedAt
+    void latest.current(generation.current)
+  }, [visiblePending])
+  const prevRoomQueueRef = useRef<{ key: string; rows: typeof rawQueueRows }>({ key: chatKey, rows: [] })
+  useEffect(() => {
+    if (kind !== 'room') {
+      prevRoomQueueRef.current = { key: chatKey, rows: [] }
+      return
+    }
+    if (prevRoomQueueRef.current.key !== chatKey) {
+      prevRoomQueueRef.current = { key: chatKey, rows: rawQueueRows }
+      return
+    }
+    // During a room part rollover, `filterUserQueueRows` hides `moving: true` rows
+    // so they stay in the transcript (`inbox:*`); do not mistake that handover for
+    // a cross-device deletion and prune their pending inbox bubbles.
+    if (queueMoving) return
+    const prevRows = prevRoomQueueRef.current.rows
+    prevRoomQueueRef.current = { key: chatKey, rows: rawQueueRows }
+    const currentPage = pageStateRef.current.key === chatKey ? pageStateRef.current.page : null
+    if (currentPage === null) return
+    if (pruneDroppedRoomPendingInbox(currentPage.items, prevRows, rawQueueRows) !== currentPage.items) {
+      const prunePage = (state: { key: string; page: ChatPage | null; older: ChatItem[]; cursor: unknown }) => {
+        if (state.key !== chatKey || state.page === null) return state
+        const pruned = pruneDroppedRoomPendingInbox(state.page.items, prevRows, rawQueueRows)
+        return pruned === state.page.items ? state : { ...state, page: { ...state.page, items: pruned } }
+      }
+      pageStateRef.current = prunePage(pageStateRef.current)
+      setPageState(prunePage)
+      void latest.current(generation.current)
+    }
+  }, [kind, chatKey, rawQueueRows, queueMoving])
   const messageRows = useMemo<Row[]>(() => {
-    const base = [...items, ...visiblePending.map(o => o.item)]
+    // Hide local bubbles at render time while the same `rpcId` is shown in `queueRows`;
+    // if steered out of `next-turn` into `next-step`, the local bubble reappears until committed.
+    const renderItems = filterQueuedPendingInboxItems(items, queueRows)
+    const renderPending = reconcileQueuedOutbox(visiblePending, queueRows)
+    const base = [...renderItems, ...renderPending.map(o => o.item)]
     const baseKeys = keysOf(base)
     const baseRows = base.map((item, index) => ({ item, key: baseKeys[index] }))
     const inlineByKey = splitChatViews(baseRows, shownViews).inlineByKey
@@ -862,7 +1052,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const keys = keysOf(all)
     // Inverted list: index 0 sits at the bottom, so the newest row comes first.
     return all.map((item, index) => ({ item, key: keys[index] })).reverse()
-  }, [items, visiblePending, shownViews])
+  }, [items, visiblePending, queueRows, shownViews])
 
   const { inline: inlineViews, tail: tailViews, inlineByKey } = useMemo(
     () => splitChatViews(messageRows, shownViews),
@@ -943,8 +1133,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       sessionId: entry.sessionId,
     })),
     btw,
+    queued: queueRows,
+    ...(queueSessionId !== undefined ? { queueSessionId } : {}),
     sessionId,
-  }), [botBlocked, bot, providerName, chatFailure, failureProviderName, computerAsks, computerHold, learning, approvals, questions, secrets, connectorRequests, mailRequests, browserHold, tailViews, jumpEntries, btw, sessionId])
+  }), [botBlocked, bot, providerName, chatFailure, failureProviderName, computerAsks, computerHold, learning, approvals, questions, secrets, connectorRequests, mailRequests, browserHold, tailViews, jumpEntries, btw, queueRows, queueSessionId, sessionId])
 
   // FlatList data: index 0 is the screen bottom. The tail rows lead reversed, then
   // the streaming seam, then the newest-first messages — the visual seam between the
@@ -1045,7 +1237,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     return () => clearTimeout(timer)
   }, [chatKey, focus, focusToken, inlineViewEntries, tailFocusRows, jumpToRowKey])
   const inlineViewSig = inlineViews.map(entry => `${entry.rowKey}:${entry.view.id ?? ''}`).join('|')
-  const listExtraData = useMemo(() => ({ openSteps, inlineViewSig }), [openSteps, inlineViewSig])
+  const listExtraData = useMemo(
+    () => ({ openSteps, inlineViewSig, queueRunning, canSteerQueueSession, canSendIdleQueue, canQueueUpdate }),
+    [openSteps, inlineViewSig, queueRunning, canSteerQueueSession, canSendIdleQueue, canQueueUpdate],
+  )
   // Group rows show each member's name, color and mark; a team refresh that changes
   // none of these keeps the same map, so the rows are not drawn again.
   const memberKey = JSON.stringify((team?.bots ?? []).map(entry => [entry.id, entry.name, entry.color, entry.avatar?.shape, entry.avatar?.imageRef ?? entry.avatar?.image?.length]))
@@ -1065,7 +1260,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             onJumpToRow={jumpToRowKey}
             onOpenProviders={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
             onOpenBotDetails={() => { if (bot !== undefined) setModelPickerOpen(true) }}
-            onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')} />
+            onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')}
+            queueRunning={queueRunning}
+            canSteerQueue={canSteerQueueSession}
+            canSendIdleQueue={canSendIdleQueue}
+            canQueueUpdate={canQueueUpdate}
+            onQueueUpdate={handleQueueUpdate}
+            onQueueWithdraw={handleQueueWithdraw}
+            onQueueError={handleQueueError} />
         </ErrorBoundary>
       )
     }
@@ -1082,7 +1284,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
       </ErrorBoundary>
     )
-  }, [inRoom, flat, p, rowP, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
+  }, [inRoom, flat, p, rowP, call, handleViewSettled, jumpToRowKey, navigation, bot, queueRunning, canSteerQueueSession, canSendIdleQueue, canQueueUpdate, handleQueueUpdate, handleQueueWithdraw, handleQueueError, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
 
   const empty = emptyOf(page !== null, messageRows.length, tailSpecs.length, streamActive)
   return (
@@ -1197,6 +1399,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         name={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''}
         running={running}
         canStop={canStop}
+        canSteer={(kind === 'bot' || kind === 'agent') && canSteerQueueSession}
         canAttachImages={canAttachImages}
         canAttachFiles={canAttachFiles}
         canChunkUpload={canChunkUpload}

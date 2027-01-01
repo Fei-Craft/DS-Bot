@@ -772,11 +772,18 @@ test('queued rows say when their chat is moving to a new part', async (t) => {
   assert.equal((await row()).moving, true)
 })
 
-test('remote state strips userQuestions and sessionQueues across channel, phone, and remote browser paths', async (t) => {
+test('remote state strips userQuestions and exposes sanitized sessionQueues (hiding Classic Agent queues from browsers)', async (t) => {
   const h = makeHarness({
     ownWindow: true,
     inboxBySession: {
-      'classic-1': [{ id: 'q-secret', content: [{ type: 'text', text: 'private draft queue' }], source: { kind: 'user' } }],
+      'classic-1': [
+        { id: 'q-secret', content: [{ type: 'text', text: 'private draft queue' }], source: { kind: 'user' } },
+        { id: 'q-relay', content: [{ type: 'text', text: 'internal peer relay' }], source: { kind: 'bot' } },
+      ],
+      m1: [
+        { id: 'q-bot-user', content: [{ type: 'text', text: 'bot follow up' }], source: { kind: 'user' } },
+        { id: 'q-bot-relay', content: [{ type: 'text', text: 'internal peer relay' }], source: { kind: 'bot' } },
+      ],
     },
     continued: [{
       callId: 'call-private',
@@ -789,23 +796,30 @@ test('remote state strips userQuestions and sessionQueues across channel, phone,
 
   const localState = (await h.call('state', {})).body.value
   assert.equal(localState.userQuestions.length, 1)
-  assert.equal(localState.sessionQueues['classic-1'].length, 1)
+  assert.deepEqual(localState.sessionQueues['classic-1'].map(r => r.id), ['q-secret'])
+  assert.deepEqual(localState.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
 
   // 1. channelCall(..., remote = true) used by phoneServe:
   const channelRemote = (await h.rt.channelCall('state', {}, undefined, true)).value
   assert.equal('userQuestions' in channelRemote, false, 'channel remote state must omit userQuestions')
-  assert.equal('sessionQueues' in channelRemote, false, 'channel remote state must omit sessionQueues')
+  assert.deepEqual(channelRemote.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
 
   // 2. phone.js remoteState():
   const phoneView = remoteState(localState)
   assert.equal('userQuestions' in phoneView, false, 'phone remoteState must omit userQuestions')
-  assert.equal('sessionQueues' in phoneView, false, 'phone remoteState must omit sessionQueues')
+  assert.deepEqual(phoneView.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
+  assert.deepEqual(phoneView.sessionQueues['classic-1'].map(r => r.id), ['q-secret'])
 
-  // 3. remote.js DsBotRemote.call('state') used by remote browser:
+  const browserView = remoteState(localState, { browser: true, isAgentSession: sid => sid === 'classic-1' })
+  assert.equal('userQuestions' in browserView, false, 'browser remoteState must omit userQuestions')
+  assert.deepEqual(browserView.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
+  assert.equal(Object.hasOwn(browserView.sessionQueues, 'classic-1'), false, 'browser remoteState must omit Classic Agent queues')
+
+  // 3. remote.js DsBotRemote.call('state'):
   const RemoteClass = createRemoteService(h.rt)
   const browserRemote = (await RemoteClass.prototype.call.call({}, 'state', {})).value
-  assert.equal('userQuestions' in browserRemote, false, 'remote browser state must omit userQuestions')
-  assert.equal('sessionQueues' in browserRemote, false, 'remote browser state must omit sessionQueues')
+  assert.equal('userQuestions' in browserRemote, false, 'remote state must omit userQuestions')
+  assert.deepEqual(browserRemote.sessionQueues.m1.map(r => r.id), ['q-bot-user'])
 })
 
 test('continued (timed-out) questions appear for both live and cold sessions and enforce ownership checks', async (t) => {
@@ -1665,6 +1679,243 @@ test('session-queue-update send and send-all wake idle sessions, preserve FIFO/u
   assert.equal(failed.body.ok, false)
   assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1', 'u5', 'u6'], 'throw during wake restores all unclaimed rows in FIFO order')
   botAgent.send = origSend
+})
+
+test('session-queue-update throws non-silent error when inbox projection snapshot throws and fails closed on unretained/bot rows', async (t) => {
+  const h = makeHarness({
+    inboxBySession: {
+      'classic-1': [
+        { id: 'c-bot', content: [{ type: 'text', text: 'internal relay' }], source: { kind: 'bot' } },
+      ],
+    },
+  })
+  t.after(h.stop)
+
+  // 1. steerOne fallback must never steer internal peer-Bot relay items (`kind: 'bot'`).
+  const beforeBotSteer = h.updateQueueCalls.length
+  const steerBotRow = await h.call('session-queue-update', {
+    sessionId: 'classic-1',
+    itemId: 'c-bot',
+    action: { kind: 'steer' },
+  })
+  assert.equal(steerBotRow.body.ok, true)
+  assert.deepEqual(steerBotRow.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  assert.equal(h.updateQueueCalls.length, beforeBotSteer, 'steerOne fallback must not call controller.updateQueue for kind: bot rows')
+
+  // 2. Unretained cold session (neither live in agents nor in sessions.list()) fails closed without calling controller.updateQueue.
+  h.liveAgents.delete('m1')
+  h.liveAgents.delete('classic-1')
+  h.ctx.get('sessions').list = () => []
+  const beforeCold = h.updateQueueCalls.length
+  for (const action of [{ kind: 'remove' }, { kind: 'edit', text: 'edited' }, { kind: 'steer' }]) {
+    const res = await h.call('session-queue-update', {
+      sessionId: 'classic-1',
+      itemId: 'q-cold-missing',
+      action,
+    })
+    assert.equal(res.body.ok, true)
+    assert.deepEqual(res.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  }
+  assert.equal(h.updateQueueCalls.length, beforeCold, 'unretained cold sessions must fail closed without calling controller.updateQueue')
+
+  // 3. When sessionProjections.snapshot throws, remove/edit/steer fail with a non-silent error instead of queue-item-not-found.
+  h.ctx.get('sessions').list = () => [{ id: 'classic-1' }]
+  h.ctx.get('sessionProjections').snapshot = () => {
+    throw new Error('corrupt projection snapshot')
+  }
+  const beforeCalls = h.updateQueueCalls.length
+
+  for (const action of [{ kind: 'remove' }, { kind: 'edit', text: 'new text' }, { kind: 'steer' }]) {
+    const res = await h.call('session-queue-update', {
+      sessionId: 'classic-1',
+      itemId: 'q-any',
+      action,
+    })
+    assert.equal(res.body.ok, false)
+    assert.notEqual(res.body.error.code, 'session/queue-item-not-found')
+  }
+  assert.equal(h.updateQueueCalls.length, beforeCalls, 'controller.updateQueue must not be called when projection snapshot fails')
+})
+
+test('sessionQueuesView filters cancelled room inbox rows and dedupes by rpcId', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  h.liveAgents.set('r1', {
+    id: 'r1',
+    session: { id: 'r1' },
+    inbox: {
+      nextTurn: [
+        { id: 'rq-bot-same-rpc', content: [{ type: 'text', text: 'bot relay' }], source: { kind: 'bot', rpcId: 'rpc-k' } },
+        { id: 'rq-cancelled', content: [{ type: 'text', text: 'cancelled' }], source: { kind: 'user', rpcId: 'rpc-c' } },
+        { id: 'rq-keep-1', content: [{ type: 'text', text: 'keep' }], source: { kind: 'user', rpcId: 'rpc-k' } },
+        { id: 'rq-keep-dup', content: [{ type: 'text', text: 'keep dup' }], source: { kind: 'user', rpcId: 'rpc-k' } },
+      ],
+    },
+  })
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOwners.set('r1', 'r1')
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+  h.rt.isRoomIdentityCancelled = (roomId, { inboxId, rpcId }) => roomId === 'r1' && (inboxId === 'rq-cancelled' || rpcId === 'rpc-c')
+
+  // Non-OWN_QUEUE_KINDS (`kind: 'bot'`) rows sharing rpcId must not shadow the user row.
+  const queues = h.rt.sessionQueuesView()
+  assert.deepEqual((queues.r1 ?? []).map(row => row.id), ['rq-keep-1'])
+
+  // Racing edit/remove/steer against a cancelled room inbox row must be rejected with queue-item-not-found.
+  const beforeCalls = h.updateQueueCalls.length
+  for (const action of [{ kind: 'remove' }, { kind: 'edit', text: 'edited' }, { kind: 'steer' }]) {
+    const res = await h.call('bot-queue-update', {
+      sessionId: 'r1',
+      itemId: 'rq-cancelled',
+      action,
+    })
+    assert.equal(res.body.ok, true)
+    assert.deepEqual(res.body.value, { accepted: false, code: 'session/queue-item-not-found' })
+  }
+  assert.equal(h.updateQueueCalls.length, beforeCalls, 'cancelled room inbox rows must not reach controller.updateQueue')
+})
+
+test('rolled group chat session (room.sessionId !== room.id) is owned in sessionQueuesView and bot-queue-update', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  h.liveAgents.set('r1-p2', {
+    id: 'r1-p2',
+    session: { id: 'r1-p2' },
+    inbox: {
+      nextTurn: [
+        { id: 'rq-p2', content: [{ type: 'text', text: 'rolled room queued' }], source: { kind: 'user', rpcId: 'rpc-p2' } },
+      ],
+    },
+  })
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1-p2', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOwners.set('r1-p2', 'r1')
+  // rt.roomOf only resolves by room.id ('r1'), not the rolled part session id ('r1-p2').
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+
+  const queues = h.rt.sessionQueuesView()
+  assert.deepEqual((queues['r1-p2'] ?? []).map(row => row.id), ['rq-p2'])
+
+  const editRes = await h.call('bot-queue-update', {
+    sessionId: 'r1-p2',
+    itemId: 'rq-p2',
+    action: { kind: 'edit', text: 'updated rolled room queued' },
+  })
+  assert.equal(editRes.body.ok, true)
+  assert.equal(editRes.body.value.accepted, true)
+})
+
+test('bot-queue-update channel route restricts remote calls to single-item actions on active foreground chats', async (t) => {
+  const h = makeHarness({
+    inboxBySession: {
+      m1: [{ id: 'q1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }],
+      'r1-m1': [{ id: 'gm1', content: [{ type: 'text', text: 'member' }], source: { kind: 'user' } }],
+      'task-1': [{ id: 't1', content: [{ type: 'text', text: 'task' }], source: { kind: 'user' } }],
+      'm1-old': [{ id: 'p1', content: [{ type: 'text', text: 'past' }], source: { kind: 'user' } }],
+    },
+  })
+  t.after(h.stop)
+  h.rt.groupOwners.set('r1-m1', { roomId: 'r1', botId: 'm1' })
+  h.rt.taskOwners.set('task-1', { botId: 'm1', taskId: 't1' })
+  h.rt.pastOwners.set('m1-old', { botId: 'm1' })
+  h.rt.chatOwners.set('task-1', 'm1')
+
+  // Batch actions (`steer-all`, `send-all`) are refused on `bot-queue-update`.
+  for (const kind of ['steer-all', 'send-all']) {
+    const batch = await h.call('bot-queue-update', { sessionId: 'm1', action: { kind } })
+    assert.equal(batch.body.ok, false)
+    assert.equal(batch.body.error.code, 'bot/refused')
+  }
+
+  // Hidden group member, background task, and retired past part sessions are refused.
+  for (const sid of ['r1-m1', 'task-1', 'm1-old']) {
+    const hidden = await h.call('bot-queue-update', { sessionId: sid, itemId: 'x', action: { kind: 'remove' } })
+    assert.equal(hidden.body.ok, false)
+    assert.equal(hidden.body.error.code, 'bot/refused')
+  }
+
+  // Remote state `sessionQueues` matches `isRemoteQueueSession` write scope (omits groupOwners, taskOwners, pastOwners).
+  const remoteState = (await h.rt.channelCall('state', {}, undefined, true)).value
+  assert.deepEqual(Object.keys(remoteState.sessionQueues), ['m1'])
+
+  // Active foreground Bot DM single-item action succeeds.
+  const okRes = await h.call('bot-queue-update', { sessionId: 'm1', itemId: 'q1', action: { kind: 'remove' } })
+  assert.equal(okRes.body.ok, true)
+  assert.equal(okRes.body.value.accepted, true)
+})
+
+test('running group room action.kind send falls through to steerOne while idle room returns steer-unavailable', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  const roomAgent = {
+    id: 'r1',
+    session: { id: 'r1' },
+    status: 'running',
+    inbox: {
+      nextTurn: [
+        { id: 'rq-1', content: [{ type: 'text', text: 'steer room' }], source: { kind: 'user', rpcId: 'rpc-1' } },
+      ],
+    },
+  }
+  h.liveAgents.set('r1', roomAgent)
+  h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1', members: ['m1'], sessions: { m1: 'r1-m1' } }
+  h.rt.roomOwners.set('r1', 'r1')
+  h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
+
+  // While running, `action.kind: 'send'` falls through to `steerOne`.
+  const runningRes = await h.call('bot-queue-update', {
+    sessionId: 'r1',
+    itemId: 'rq-1',
+    action: { kind: 'send' },
+  })
+  assert.equal(runningRes.body.ok, true)
+  assert.deepEqual(runningRes.body.value, { accepted: true })
+  assert.equal(h.updateQueueCalls.at(-1)?.action?.kind, 'steer')
+
+  // While idle, `action.kind: 'send'` is still rejected with `session/steer-unavailable`.
+  roomAgent.status = 'idle'
+  const idleRes = await h.call('bot-queue-update', {
+    sessionId: 'r1',
+    itemId: 'rq-1',
+    action: { kind: 'send' },
+  })
+  assert.equal(idleRes.body.ok, true)
+  assert.deepEqual(idleRes.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+})
+
+test('running non-foreground sessions (groupOwners, taskOwners, pastOwners) do not fall through on send or send-all', async (t) => {
+  const h = makeHarness()
+  t.after(h.stop)
+  await h.rt.load()
+  const makeRunning = (id, itemId) => ({
+    id,
+    session: { id },
+    status: 'running',
+    inbox: {
+      nextTurn: [
+        { id: itemId, content: [{ type: 'text', text: 'queued' }], source: { kind: 'user', rpcId: `rpc-${itemId}` } },
+      ],
+    },
+  })
+  h.liveAgents.set('r1-m1', makeRunning('r1-m1', 'gm-1'))
+  h.rt.chatOwners.set('r1-m1', 'm1')
+  h.rt.groupOwners.set('r1-m1', 'r1')
+
+  h.liveAgents.set('task-1', makeRunning('task-1', 'tk-1'))
+  h.rt.chatOwners.set('task-1', 'm1')
+  h.rt.taskOwners.set('task-1', 'm1')
+
+  h.liveAgents.set('m1-old', makeRunning('m1-old', 'pt-1'))
+  h.rt.chatOwners.set('m1-old', 'm1')
+  h.rt.pastOwners.set('m1-old', { botId: 'm1' })
+
+  const beforeCalls = h.updateQueueCalls.length
+  for (const [sessionId, itemId] of [['r1-m1', 'gm-1'], ['task-1', 'tk-1'], ['m1-old', 'pt-1']]) {
+    const sendRes = await h.rt.sessionControlsEndpoint('queue-update', { sessionId, itemId, action: { kind: 'send' } })
+    assert.deepEqual(sendRes, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+    const sendAllRes = await h.rt.sessionControlsEndpoint('queue-update', { sessionId, action: { kind: 'send-all' } })
+    assert.deepEqual(sendAllRes, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  }
+  assert.equal(h.updateQueueCalls.length, beforeCalls)
 })
 
 test('session-skills deduplicates repeated, case-variant, leading-slash, and blank skills (#4950)', async (t) => {

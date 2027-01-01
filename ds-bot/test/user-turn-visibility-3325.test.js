@@ -556,3 +556,28 @@ test('#3690 review (Devin #2): an internal-work reply (non-foreground work ident
   assert.deepEqual(botTexts, ['核对完了。'],
     'an internal-work reply still hides pre-human rows — only the post-human reply renders')
 })
+
+test('channel state exposes work.hiddenTurns for active hidden peer turns and clears it when the turn ends', async (t) => {
+  const { home, ctx, emit } = mockCtx()
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    try { await ctx.dispose() } finally { rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
+  })
+  await rt.load?.()
+
+  await emit('dm-chief', 'turn/start', { turn: 1 }, 1)
+  await emit('dm-chief', 'user/message', {
+    turn: 1,
+    content: [{ type: 'text', text: '[Work #W10 from Worker]\ncheck' }],
+    source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'worker', exchangeId: 'x-hidden', senderName: 'Worker' },
+  }, 2)
+
+  const during = (await rt.channelCall('state', {})).value
+  assert.equal(typeof during.work.turns['dm-chief'], 'number')
+  assert.equal(during.work.hiddenTurns['dm-chief'], true)
+
+  await emit('dm-chief', 'turn/end', { turn: 1, reason: { kind: 'completed' } }, 3)
+  const after = (await rt.channelCall('state', {})).value
+  assert.equal(after.work.hiddenTurns['dm-chief'], undefined)
+})
+

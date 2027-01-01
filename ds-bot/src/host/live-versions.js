@@ -48,7 +48,6 @@ export const REMOTE_EXCLUDED_LIVE_DOMAINS = new Set([
   'releaseNotes',
   'announcements',
   'userQuestions',
-  'sessionQueues',
   'sideAppOpens',
   'corruptSessions',
   'resolvedViewsRev',

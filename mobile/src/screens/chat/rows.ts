@@ -132,8 +132,11 @@ export interface Outgoing {
   attachments: DraftAttachment[]
   sessionId: string
   agentId?: string
+  mode?: 'queue' | 'steer'
   attempt?: ReturnType<typeof sendBaseline>
   confirmedAfter?: number
+  observedInQueue?: boolean
+  droppedFromQueueAtRead?: number
 }
 
 // Older hosts can omit the send requestId. An identical unmarked message

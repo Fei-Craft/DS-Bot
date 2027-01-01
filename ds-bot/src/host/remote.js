@@ -9,7 +9,7 @@
 // their `@Remote` markers (its source mode): simple parameter names, JSON values.
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
-import { STATE_VIEW_ENDPOINTS, remoteState } from './phone.js'
+import { STATE_VIEW_ENDPOINTS, isRemoteQueueSession, remoteState } from './phone.js'
 
 export const RPC_NAMESPACE = 'dsBot'
 const RPC_ENDPOINTS = Object.freeze({ call: `${RPC_NAMESPACE}/call`, feed: `${RPC_NAMESPACE}/feed` })
@@ -139,6 +139,11 @@ export async function* feedEvents(subscribe, signal, stopSignal) {
 }
 
 export function createRemoteService(rt) {
+  const hasOwnershipIndex = () => typeof rt?.botOf === 'function' && typeof rt?.roomOf === 'function'
+  const remoteStateOpts = () => (
+    hasOwnershipIndex() ? { isQueueSession: (id) => isRemoteQueueSession(rt, id) } : {}
+  )
+
   class DsBotRemote extends TypertRemoteService {
     constructor(ctx) {
       super(ctx, RPC_NAMESPACE)
@@ -169,7 +174,7 @@ export function createRemoteService(rt) {
       }
       const answer = plain(await rt.channelCall(name, payload ?? {}, signal, true))
       if (STATE_VIEW_ENDPOINTS.has(name) && answer?.ok === true && answer.value && typeof answer.value === 'object' && !Array.isArray(answer.value)) {
-        return { ...answer, value: remoteState(answer.value) }
+        return { ...answer, value: remoteState(answer.value, remoteStateOpts()) }
       }
       if (name === 'folders' && answer?.ok === true && answer.value && typeof answer.value === 'object' && Object.hasOwn(answer.value, 'data')) {
         const value = { ...answer.value }
@@ -182,7 +187,7 @@ export function createRemoteService(rt) {
     feed(signal) {
       return feedEvents((listener) => rt.subscribeFeed((event, data) => {
         if (event === 'terminal' || event === 'terminal-exit' || event === 'jobs' || event === 'workspace-changed') return
-        listener(event, event === 'live' ? remoteState(data) : data)
+        listener(event, event === 'live' ? remoteState(data, remoteStateOpts()) : data)
       }), signal, this[STOP])
     }
   }

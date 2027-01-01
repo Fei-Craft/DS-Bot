@@ -175,6 +175,24 @@ export interface CapabilityItem {
 // The team's DSH Agent (agents.js): plain DSH Sessions, newest last, not a Bot.
 export interface Agent { id: string; name?: string; sessions: string[]; createdAt?: number }
 
+export interface QueuedMessageAttachment {
+  attachmentId?: string
+  name?: string
+  bytes?: number
+  mimeType?: string
+}
+
+export type QueuedContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image' | 'file'; attachment?: QueuedMessageAttachment }
+
+export interface QueuedMessage {
+  id: string
+  content: QueuedContentBlock[]
+  source?: { kind?: string; rpcId?: string; callId?: string }
+  moving?: boolean
+}
+
 export interface TeamState {
   revision: number
   unchanged?: boolean
@@ -217,11 +235,14 @@ export interface TeamState {
     approvals?: Approval[]
     waiting?: Record<string, { bots?: string[]; rooms?: string[] }>
     turns?: Record<string, number>
+    hiddenTurns?: Record<string, boolean>
   }
   // One word per Bot from turns.js activityView (thinking, searching, working, sending, orbit, waiting, alert).
   activity?: Record<string, string>
   // Per-Bot own-chat tail updates carried on live() for unchanged-revision polls.
   botTails?: Record<string, { lastAt?: number; lastBotAt?: number; latestTurn?: number; preview?: string }>
+  // User-authored queued messages per active Session (`next-turn` inbox).
+  sessionQueues?: Record<string, QueuedMessage[]>
   exchangeTurns?: Record<string, number[]>
   imageLimits?: {
     maxImageBytes?: number

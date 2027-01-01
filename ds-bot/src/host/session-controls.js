@@ -12,6 +12,9 @@ import { serviceOf } from './services.js'
 import { recoverZeroContextPressure } from './run-stats.js'
 import { splitRef } from './text.js'
 import { windowError } from './session-follow.js'
+import { OWN_QUEUE_KINDS, sanitizeSessionQueues, serializeQueueRows } from '../shared/queue.js'
+
+export { OWN_QUEUE_KINDS, sanitizeSessionQueues, serializeQueueRows }
 
 const SESSION_ID = /^[\w-]{1,128}$/
 const LIST_FILES_SKIP_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.cache', '__pycache__'])
@@ -174,7 +177,6 @@ async function listSafeWorkspaceFiles(rt, realRoot, query, signal, {
   }
   return matches
 }
-const OWN_QUEUE_KINDS = new Set(['user', 'schedule', 'user-question-reply'])
 const CONTROL_EVENTS = new Set([
   'agent/inbox/spliced',
   'plan/mode',
@@ -308,45 +310,6 @@ function requireSessionId(raw) {
   return id
 }
 
-function serializeContent(content) {
-  if (!Array.isArray(content)) return []
-  const out = []
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue
-    if (block.type === 'text' && typeof block.text === 'string') {
-      out.push({ type: 'text', text: block.text })
-    } else if ((block.type === 'image' || block.type === 'file') && block.attachment !== undefined) {
-      out.push({ type: block.type, attachment: block.attachment })
-    }
-  }
-  return out
-}
-
-function serializeSource(source) {
-  if (!source || typeof source !== 'object') return { kind: 'unknown' }
-  return {
-    kind: typeof source.kind === 'string' ? source.kind : 'unknown',
-    ...(typeof source.rpcId === 'string' ? { rpcId: source.rpcId } : {}),
-    ...(typeof source.callId === 'string' ? { callId: source.callId } : {}),
-  }
-}
-
-function serializeQueueRows(nextTurn, project = message => message) {
-  if (!Array.isArray(nextTurn) || nextTurn.length === 0) return []
-  const out = []
-  for (const queued of nextTurn) {
-    if (!queued || typeof queued !== 'object' || typeof queued.id !== 'string') continue
-    if (!OWN_QUEUE_KINDS.has(queued.source?.kind)) continue
-    const message = project(queued)
-    out.push({
-      id: message.id,
-      content: serializeContent(message.content),
-      source: serializeSource(message.source),
-    })
-  }
-  return out
-}
-
 function normalizeQuestionItem(item) {
   if (!item || typeof item !== 'object') return null
   const id = typeof item.id === 'string' ? item.id : ''
@@ -418,6 +381,17 @@ export function install(rt) {
       && !rt.taskOwners?.has?.(sessionId)
       && !rt.pastOwners?.has?.(sessionId)
   }
+  const isActiveRoomHeadSession = (sessionId) => {
+    if (rt.groupOwners?.has?.(sessionId) || rt.taskOwners?.has?.(sessionId) || rt.pastOwners?.has?.(sessionId)) return false
+    const roomId = rt.roomOwners?.get?.(sessionId)
+    if (roomId !== undefined) {
+      const room = rt.roomOf?.(roomId)
+      if (room !== undefined) return typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(room) === sessionId
+      return typeof rt.roomOf !== 'function'
+    }
+    const directRoom = rt.roomOf?.(sessionId)
+    return directRoom !== undefined && (typeof rt.sessionOfRoom !== 'function' || rt.sessionOfRoom(directRoom) === sessionId)
+  }
   // Only Classic Agent sessions and active foreground Bot chats render `ClassicQuestionDock`
   // / `ClassicPlanReviewDock` in `app/ui/src/chat.js`. Group rooms, group member sessions,
   // background tasks, and retired past segments have no dock and must pass through to `next()`.
@@ -425,6 +399,7 @@ export function install(rt) {
   const isOwnedSession = sessionId => isOwnedClassic(sessionId)
     || rt.selfOf?.(sessionId) !== undefined
     || rt.chatOwners?.has?.(sessionId) === true
+    || rt.roomOwners?.has?.(sessionId) === true
     || rt.roomOf?.(sessionId) !== undefined
     || rt.botOf?.(sessionId) !== undefined
 
@@ -746,10 +721,42 @@ export function install(rt) {
     return list
   }
 
+  const roomIdOf = id => rt.roomOwners?.get?.(id) ?? rt.pastOwners?.get?.(id)?.roomId ?? rt.roomOf?.(id)?.id
+
+  const isRoomCancelledRow = (roomId, row) => {
+    if (roomId === undefined || !row || typeof row !== 'object') return false
+    const inboxId = typeof row.id === 'string' && row.id !== '' ? row.id : undefined
+    const rpcId = typeof row.source?.rpcId === 'string' && row.source.rpcId.trim() !== '' ? row.source.rpcId.trim() : undefined
+    return rt.isRoomIdentityCancelled?.(roomId, { inboxId, rpcId }) === true
+  }
+
+  const filterRoomCancelledRows = (id, rows) => {
+    if (!Array.isArray(rows) || rows.length === 0) return rows
+    const roomId = roomIdOf(id)
+    if (roomId === undefined) return rows
+    const out = []
+    const seenRpcIds = new Set()
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue
+      if (!OWN_QUEUE_KINDS.has(row.source?.kind)) continue
+      if (isRoomCancelledRow(roomId, row)) continue
+      const rpcId = typeof row.source?.rpcId === 'string' && row.source.rpcId.trim() !== '' ? row.source.rpcId.trim() : undefined
+      if (rpcId !== undefined) {
+        if (seenRpcIds.has(rpcId)) continue
+        seenRpcIds.add(rpcId)
+      }
+      out.push(row)
+    }
+    return out
+  }
+
   // While its chat moves to a new part, queued input only waits to be handed over; clients
   // keep a sent message in the conversation instead of showing it as queued again.
   const queueView = (id, nextTurn) => {
-    const rows = serializeQueueRows(nextTurn, message => rt.projectPendingMessage(id, message))
+    const rows = serializeQueueRows(
+      filterRoomCancelledRows(id, nextTurn),
+      message => rt.projectPendingMessage(id, message),
+    )
     return rt.isSwitchingPart?.(id) === true ? rows.map(row => ({ ...row, moving: true })) : rows
   }
 
@@ -1344,7 +1351,7 @@ export function install(rt) {
         }
       }
       const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      const userRows = serializeQueueRows(liveAgent?.inbox?.nextTurn).filter(row => row.source?.kind === 'user')
+      const userRows = serializeQueueRows(filterRoomCancelledRows(sessionId, liveAgent?.inbox?.nextTurn)).filter(row => row.source?.kind === 'user')
       const wanted = ids ? userRows.filter(row => ids.includes(row.id)) : userRows
       let steered = 0
       for (const row of wanted) {
@@ -1360,6 +1367,42 @@ export function install(rt) {
       return { accepted: steered > 0, steered }
     }
 
+    const findExistingRow = (targetItemId) => {
+      const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+      if (liveAgent !== undefined) {
+        const liveRow = liveAgent.inbox?.nextTurn?.find?.(row => row?.id === targetItemId)
+        return { row: liveRow, state: liveRow !== undefined ? 'found' : 'missing' }
+      }
+      const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
+      const projections = serviceOf(ctx, 'sessionProjections')
+      if (typeof projections?.snapshot !== 'function') {
+        return { row: undefined, state: 'unreadable' }
+      }
+      if (!retained) {
+        return { row: undefined, state: 'missing' }
+      }
+      try {
+        const row = projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn']?.find?.(item => item?.id === targetItemId)
+        return { row, state: row !== undefined ? 'found' : 'missing' }
+      } catch (error) {
+        return { row: undefined, state: 'unreadable', error }
+      }
+    }
+
+    const requireOwnedQueueRow = (targetItemId) => {
+      const lookup = findExistingRow(targetItemId)
+      if (lookup.state === 'unreadable') {
+        throw windowError(lookup.error ?? new Error('Could not read the queued message list'))
+      }
+      if (lookup.state !== 'found'
+        || !OWN_QUEUE_KINDS.has(lookup.row?.source?.kind)
+        || isRoomCancelledRow(roomIdOf(sessionId), lookup.row)) {
+        notify()
+        return null
+      }
+      return lookup.row
+    }
+
     const steerOne = async (itemId) => {
       if (isForegroundBotSession(sessionId) && typeof rt.steerQueued === 'function') {
         const outcome = rt.steerQueued(sessionId, [itemId], { kinds: OWN_QUEUE_KINDS })
@@ -1367,13 +1410,20 @@ export function install(rt) {
           notify()
           const steered = outcome?.steered ?? 0
           if (steered > 0) return { accepted: true, steered }
-          const stillQueued = (serviceOf(ctx, 'agents')?.get?.(sessionId)?.inbox?.nextTurn ?? []).some(row => row?.id === itemId)
+          const stillQueued = (serviceOf(ctx, 'agents')?.get?.(sessionId)?.inbox?.nextTurn ?? []).some(
+            row => row?.id === itemId && OWN_QUEUE_KINDS.has(row?.source?.kind),
+          )
           return {
             accepted: false,
             steered: 0,
             code: stillQueued ? 'session/steer-unavailable' : 'session/queue-item-not-found',
           }
         }
+      }
+      // Never allow queue controls to steer internal peer-Bot relay items (`kind: 'bot'`)
+      // or unverified cold-session rows via the raw controller fallback.
+      if (requireOwnedQueueRow(itemId) === null) {
+        return { accepted: false, code: 'session/queue-item-not-found' }
       }
       try {
         await controller.updateQueue({ sessionId, itemId, action: { kind: 'steer' } })
@@ -1390,11 +1440,19 @@ export function install(rt) {
 
     // Wake an idle (or cold/maintenance) session to run queued `next-turn` item(s) immediately,
     // preserving FIFO order and leaving unselected rows untouched in `next-turn`.
-    // Restricted to foreground Bot DMs and owned Classic sessions so group rooms, room members,
-    // background tasks, and retired past parts never bypass room stop-guards or ledger drains.
+    // Idle wakes are restricted to foreground Bot DMs and owned Classic sessions so group rooms,
+    // room members, background tasks, and retired past parts never bypass room stop-guards or
+    // ledger drains; running foreground Bot DMs, owned Classic sessions, and active group room
+    // heads return `null` so `updateQueue` falls through to `steerOne`/`steerAll`.
     const sendQueuedIdle = async (ids, kinds) => {
       if (Array.isArray(ids) && ids.length === 0) return { accepted: false, sent: 0 }
-      if (!isOwnedClassic(sessionId) && !isForegroundBotSession(sessionId)) {
+      const canWakeIdle = isOwnedClassic(sessionId) || isForegroundBotSession(sessionId)
+      const canFallThroughRunning = canWakeIdle || isActiveRoomHeadSession(sessionId)
+      if (!canFallThroughRunning) {
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      if (serviceOf(ctx, 'agents')?.get?.(sessionId)?.status === 'running') return null
+      if (!canWakeIdle) {
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }
       let agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
@@ -1528,6 +1586,11 @@ export function install(rt) {
     }
 
     if (action.kind === 'remove') {
+      // Never allow queue controls to drop internal peer-Bot relay items (`kind: 'bot'`)
+      // or unverified cold-session rows; throw when the inbox projection is unreadable.
+      if (requireOwnedQueueRow(itemId) === null) {
+        return { accepted: false, code: 'session/queue-item-not-found' }
+      }
       try {
         await controller.updateQueue({ sessionId, itemId, action: { kind: 'remove' } })
         notify()
@@ -1544,20 +1607,13 @@ export function install(rt) {
     if (action.kind === 'edit') {
       const text = typeof action.text === 'string' ? action.text : ''
       if (text.trim() === '') throw invalid('Message text is required')
-      // Defense in depth: reject editing queued rows that contain non-text blocks so attachments are never dropped.
-      const liveAgent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      const existingRow = liveAgent?.inbox?.nextTurn?.find?.(row => row?.id === itemId)
-        ?? (() => {
-          const retained = serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
-          const projections = serviceOf(ctx, 'sessionProjections')
-          if (!retained || typeof projections?.snapshot !== 'function') return undefined
-          try {
-            return projections.snapshot(retained, ['inbox']).values?.inbox?.['next-turn']?.find?.(row => row?.id === itemId)
-          } catch {
-            return undefined
-          }
-        })()
-      if (Array.isArray(existingRow?.content) && existingRow.content.some(block => block?.type !== 'text')) {
+      // Defense in depth: reject editing internal relay items, unverified cold-session rows,
+      // or queued rows with non-text blocks; throw when the inbox projection is unreadable.
+      const existingRow = requireOwnedQueueRow(itemId)
+      if (existingRow === null) {
+        return { accepted: false, code: 'session/queue-item-not-found' }
+      }
+      if (Array.isArray(existingRow.content) && existingRow.content.some(block => block?.type !== 'text')) {
         throw invalid('Queued messages with non-text content cannot be edited')
       }
       try {

@@ -174,3 +174,37 @@ test('a tail landing is provisional for views: the inline upgrade may jump once 
   assert.equal(focusSettled(inlineJump, 'view:s1:v1', 'tail'), true)
   assert.equal(focusSettled(undefined, 'view:s1:v1', 'inline'), false)
 })
+
+test('queued messages render as the bottom-most tail card directly above the composer and scope their key to sessionId', () => {
+  const cards = buildTailCards({
+    sessionId: 's1',
+    approvals: [{ id: 'a1' } as never],
+    queued: [{ id: 'q1', content: [{ type: 'text', text: 'follow up' }], source: { kind: 'user' } }],
+  })
+  assert.deepEqual(cards.map(card => card.kind), ['approval', 'queued'])
+  const rows = buildChatRows(messages, cards, true, 's1')
+  assert.deepEqual(rows.map(row => row.key), ['tail:queued:s1', 'tail:approval:a1', 'stream:s1', 'msg:bot-3', 'msg:user-2'])
+
+  const otherCards = buildTailCards({
+    sessionId: 's2',
+    queued: [{ id: 'q2', content: [{ type: 'text', text: 'other chat' }], source: { kind: 'user' } }],
+  })
+  assert.equal(otherCards[0]?.id, 'queued:s2')
+  assert.notEqual(cards[1]?.id, otherCards[0]?.id)
+
+  // During a /new-part transition, queueSessionId ('s2') already points at the new part
+  // while sessionId ('s1') lags behind until the page refreshes; the card key stays stable.
+  const preRefreshCards = buildTailCards({
+    sessionId: 's1',
+    queueSessionId: 's2',
+    queued: [{ id: 'q2', content: [{ type: 'text', text: 'new part queued' }], source: { kind: 'user' } }],
+  })
+  const postRefreshCards = buildTailCards({
+    sessionId: 's2',
+    queueSessionId: 's2',
+    queued: [{ id: 'q2', content: [{ type: 'text', text: 'new part queued' }], source: { kind: 'user' } }],
+  })
+  assert.equal(preRefreshCards[0]?.id, 'queued:s2')
+  assert.equal(postRefreshCards[0]?.id, 'queued:s2')
+})
+

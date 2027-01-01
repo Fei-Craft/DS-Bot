@@ -58,6 +58,9 @@ function makeChannelHarness({ readOnly = undefined, speech = false, telemetryPro
   let activityState = { 'bot-a': 'working' }
   let approvalsState = [{ id: 'ap-1', botId: 'bot-a', tool: 'bash', alwaysAllow: true, answerable: true, at: 10 }]
   let botTailState = { 'bot-a': { lastAt: 1000, preview: 'Hello world', latestTurn: 1 } }
+  let sessionQueuesState = {
+    'bot-a': [{ id: 'q-1', content: [{ type: 'text', text: 'queued' }], source: { kind: 'user' } }],
+  }
   let catalogState = [
     { ref: 'deepseek/v4', label: 'DeepSeek V4', needsKey: false },
     { ref: 'openai/gpt-5', label: 'GPT-5', needsKey: true },
@@ -171,7 +174,7 @@ function makeChannelHarness({ readOnly = undefined, speech = false, telemetryPro
     inboxView: () => { bumpCount('inbox'); return { count: 1, items: [{ id: 'approval:ap-1', kind: 'approval', group: 'decide', ref: 'ap-1', botId: 'bot-a' }] } },
     pluginsSummary: () => { bumpCount('plugins'); return { installed: 2, active: 2 } },
     userQuestionsView: () => { bumpCount('userQuestions'); return [{ id: 'q-1', sessionId: 'bot-a' }] },
-    sessionQueuesView: () => { bumpCount('sessionQueues'); return { 'bot-a': [{ text: 'queued' }] } },
+    sessionQueuesView: () => { bumpCount('sessionQueues'); return sessionQueuesState },
     telemetry: { shouldPromptNotice: () => shouldPrompt },
     currentReleaseVersion: () => '0.4.14',
     releaseNotesView: () => { bumpCount('releaseNotes'); return { current: '0.4.14', lastSeenVersion: '0.4.14', pending: [] } },
@@ -210,6 +213,7 @@ function makeChannelHarness({ readOnly = undefined, speech = false, telemetryPro
     setTelemetryPrompt: v => { shouldPrompt = v },
     setWork: (next) => { workState = next; rt.bumpLive('work') },
     setBotTail: (botId, tail) => { botTailState[botId] = tail; rt.bumpLive('botTails') },
+    setSessionQueues: (next) => { sessionQueuesState = next; rt.bumpLive('sessionQueues') },
     setApprovals: (next) => { approvalsState = next; for (const fn of approvalListeners) fn() },
     setCatalog: (nextCatalog, nextDefault = defaultModelState) => { catalogState = nextCatalog; defaultModelState = nextDefault },
     dispose: () => { for (const d of disposers) d() },
@@ -332,9 +336,16 @@ test('remote redaction excludes local domains and strips alwaysAllow on delta pa
     assert.equal(excluded in initial.value.liveVersions, false, `initial remote liveVersions must exclude ${excluded}`)
   }
   assert.equal('alwaysAllow' in initial.value.work.approvals[0], false)
+  assert.equal('sessionQueues' in initial.value, true)
+  assert.equal('sessionQueues' in initial.value.liveVersions, true)
+  assert.deepEqual(initial.value.sessionQueues['bot-a'].map(r => r.id), ['q-1'])
 
-  // Bump both a local-only domain and work approvals with alwaysAllow: true.
-  harness.rt.bumpLive('api', 'telemetryPrompt', 'releaseNotes', 'userQuestions', 'sessionQueues', 'sideAppOpens', 'corruptSessions')
+  // Bumping only remote-excluded domains must not advance remoteSeq.
+  const remoteSeqBeforeExcluded = harness.rt.liveVersions.seq({ remote: true })
+  harness.rt.bumpLive('api', 'telemetryPrompt', 'releaseNotes', 'userQuestions', 'sideAppOpens', 'corruptSessions')
+  assert.equal(harness.rt.liveVersions.seq({ remote: true }), remoteSeqBeforeExcluded, 'local-only bumps must not advance remoteSeq')
+
+  // Bump work approvals with alwaysAllow: true and verify remote delta excludes local domains and strips alwaysAllow.
   harness.setApprovals([{ id: 'ap-2', botId: 'bot-a', tool: 'write', alwaysAllow: true, answerable: true, at: 20 }])
 
   const delta = await harness.rt.channelCall('state', {
@@ -348,8 +359,38 @@ test('remote redaction excludes local domains and strips alwaysAllow on delta pa
     assert.equal(excluded in delta.value, false, `remote delta must exclude ${excluded}`)
     assert.equal(excluded in delta.value.liveVersions, false, `remote delta liveVersions must exclude ${excluded}`)
   }
+  assert.equal('sessionQueues' in delta.value, false, 'unchanged sessionQueues must be omitted from unrelated remote delta')
   assert.equal(delta.value.work.approvals[0].id, 'ap-2')
   assert.equal('alwaysAllow' in delta.value.work.approvals[0], false, 'remote delta must strip alwaysAllow')
+
+  // Bumping sessionQueues must advance remoteSeq and emit remote-filtered sessionQueues in the delta.
+  const remoteVersions = { ...initial.value.liveVersions, ...delta.value.liveVersions }
+  const remoteSeqBeforeQueue = harness.rt.liveVersions.seq({ remote: true })
+  harness.setSessionQueues({
+    'bot-a': [
+      { id: 'q-2', content: [{ type: 'text', text: 'follow-up' }], source: { kind: 'user' } },
+      { id: 'q-relay', content: [{ type: 'text', text: 'internal relay' }], source: { kind: 'bot' } },
+    ],
+    'unowned-session': [
+      { id: 'q-hidden', content: [{ type: 'text', text: 'hidden' }], source: { kind: 'user' } },
+    ],
+  })
+  assert.equal(
+    harness.rt.liveVersions.seq({ remote: true }),
+    remoteSeqBeforeQueue + 1,
+    'bumping sessionQueues must advance remoteSeq',
+  )
+
+  const queueDelta = await harness.rt.channelCall('state', {
+    since: initial.value.revision,
+    models: initial.value.modelsKey,
+    liveVersions: remoteVersions,
+  }, undefined, true)
+  assert.equal(queueDelta.ok, true)
+  assert.equal(queueDelta.value.liveDelta, true)
+  assert.deepEqual(Object.keys(queueDelta.value.liveVersions), ['sessionQueues'])
+  assert.deepEqual(Object.keys(queueDelta.value.sessionQueues), ['bot-a'])
+  assert.deepEqual(queueDelta.value.sessionQueues['bot-a'].map(r => r.id), ['q-2'])
 })
 
 test('readOnly lock transitions and speech flag toggles update immediately without stale cache', async (t) => {

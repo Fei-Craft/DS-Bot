@@ -10,7 +10,7 @@ import { startRelayServer } from '../../link/server/server.ts'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { PNG } from 'pngjs'
 import { makeFakeTailscale, rejectServeWrites } from './fake-tailscale.js'
-import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, remoteAccessError, resolveRelayCloudIssuer, sanitizeUsageForBrowser } from '../src/host/phone.js'
+import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED, DEFAULT_SERVER, STATE_VIEW_ENDPOINTS, install as installPhone, isDesktopAppHost, isRemoteQueueSession, remoteAccessError, remoteState, resolveRelayCloudIssuer, sanitizeUsageForBrowser } from '../src/host/phone.js'
 import { COMPUTER_ONLY_ENDPOINTS, COMPUTER_ONLY_PREFIXES, TEAM_COMPUTER_PREFIX_EXCEPTIONS, TEAM_ENDPOINTS, isClassifiedEndpoint, isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
 const TEAM = {
@@ -198,7 +198,6 @@ test('remote state and live polls never disclose pairing offers, including attac
       assert.equal(Object.hasOwn(view, 'telemetryPrompt'), false)
       assert.equal(Object.hasOwn(view, 'releaseNotes'), false)
       assert.equal(Object.hasOwn(view, 'userQuestions'), false)
-      assert.equal(Object.hasOwn(view, 'sessionQueues'), false)
       assert.ok(view.phone)
       assert.equal(Object.hasOwn(view.phone, 'pairing'), false)
       for (const uri of [opened.uri, opened.browserUri]) {
@@ -1230,6 +1229,243 @@ test('resolveRelayCloudIssuer caches HTTP 404 responses for /v1/auth-info', asyn
   assert.equal(hits, 1, '404 auth-info response should be cached across reconnects')
 })
 
+test('remoteState exposes sanitized sessionQueues (OWN_QUEUE_KINDS only) and strips Classic Agent queues for browsers', () => {
+  const raw = {
+    revision: 3,
+    bots: [{ id: 'm1', sessionId: 'm1' }],
+    agents: [{ id: 'a1', sessions: ['classic-1'] }],
+    work: {
+      turns: { m1: 100, 'classic-1': 200 },
+      hiddenTurns: { m1: true, 'classic-1': true },
+    },
+    sessionQueues: {
+      m1: [
+        {
+          id: 'q-user',
+          content: [
+            { type: 'text', text: 'follow up' },
+            { type: 'image', attachment: null },
+            { type: 'file', attachment: 'bad' },
+            {
+              type: 'file',
+              attachment: {
+                attachmentId: 'a1',
+                name: 'spec.md',
+                bytes: 42,
+                mimeType: 'text/markdown',
+                localPath: '/var/tmp/host-only/spec.md',
+                internal: { hostOnly: true },
+              },
+            },
+          ],
+          source: { kind: 'user', rpcId: 'r1' },
+        },
+        { id: 'q-sched', content: [{ type: 'text', text: 'cron tick' }], source: { kind: 'schedule' } },
+        { id: 'q-reply', content: [{ type: 'text', text: 'yes' }], source: { kind: 'user-question-reply', callId: 'c1' } },
+        { id: 'q-bot', content: [{ type: 'text', text: 'internal peer relay' }], source: { kind: 'bot' } },
+      ],
+      'classic-1': [
+        { id: 'c-user', content: [{ type: 'text', text: 'agent follow up' }], source: { kind: 'user' } },
+        { id: 'c-bot', content: [{ type: 'text', text: 'agent internal' }], source: { kind: 'bot' } },
+      ],
+      'only-bot': [
+        { id: 'b1', content: [{ type: 'text', text: 'relay only' }], source: { kind: 'bot' } },
+      ],
+    },
+  }
+
+  const forPhone = remoteState(raw, { browser: false })
+  assert.deepEqual(forPhone.sessionQueues.m1.map(r => r.id), ['q-user', 'q-sched', 'q-reply'])
+  assert.deepEqual(forPhone.sessionQueues.m1[0].content, [
+    { type: 'text', text: 'follow up' },
+    { type: 'file', attachment: { attachmentId: 'a1', name: 'spec.md', bytes: 42, mimeType: 'text/markdown' } },
+  ])
+  assert.deepEqual(forPhone.sessionQueues['classic-1'].map(r => r.id), ['c-user'])
+  assert.equal(Object.hasOwn(forPhone.sessionQueues, 'only-bot'), false)
+  assert.deepEqual(forPhone.work.hiddenTurns, { m1: true, 'classic-1': true })
+
+  const forBrowser = remoteState(raw, { browser: true })
+  assert.deepEqual(forBrowser.sessionQueues.m1.map(r => r.id), ['q-user', 'q-sched', 'q-reply'])
+  assert.equal(Object.hasOwn(forBrowser.sessionQueues, 'classic-1'), false, 'browser must not receive Classic Agent session queues')
+  assert.equal(Object.hasOwn(forBrowser.sessionQueues, 'only-bot'), false)
+  assert.deepEqual(forBrowser.work.hiddenTurns, { m1: true })
+
+  // Unchanged-revision live polls omit `agents` and `bots`/`rooms`:
+  // - Without `isQueueSession` or `bots`/`rooms`, `remoteState` fails closed (`{}`).
+  // - With `isQueueSession` + `isAgentSession`, browsers still strip Classic Agent queues.
+  const unchangedLive = {
+    revision: 3,
+    unchanged: true,
+    sessionQueues: {
+      m1: [{ id: 'q-user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }],
+      'classic-1': [{ id: 'c-user', content: [{ type: 'text', text: 'secret' }], source: { kind: 'user' } }],
+    },
+  }
+  assert.deepEqual(remoteState(unchangedLive, { browser: false }).sessionQueues, {})
+  assert.deepEqual(remoteState(unchangedLive, { browser: true, isAgentSession: sid => sid === 'classic-1' }).sessionQueues, {})
+  const forBrowserLive = remoteState(unchangedLive, {
+    browser: true,
+    isAgentSession: sid => sid === 'classic-1',
+    isQueueSession: sid => sid === 'm1' || sid === 'classic-1',
+  })
+  assert.deepEqual(Object.keys(forBrowserLive.sessionQueues), ['m1'])
+
+  // Full state snapshots (e.g. STATE_VIEW_ENDPOINTS) with bots/rooms must strip
+  // non-foreground team sessions (past parts, tasks, group member sessions) from
+  // sessionQueues for both phones and browsers.
+  const fullView = {
+    revision: 4,
+    bots: [{ id: 'm1', sessionId: 'm1-p2', parts: ['m1-p1'], tasks: [{ sessionId: 'task-1' }] }],
+    rooms: [{ id: 'r1', sessionId: 'r1-p2', ownParts: ['r1-p1'], parts: ['g-m1', 'r1-p1'], memberSessions: { m1: 'g-m1' } }],
+    agents: [{ id: 'a1', sessions: ['classic-1'] }],
+    sessionQueues: {
+      'm1-p2': [{ id: 'q-fg-bot', content: [{ type: 'text', text: 'fg bot' }], source: { kind: 'user' } }],
+      'm1-p1': [{ id: 'q-past-bot', content: [{ type: 'text', text: 'past bot' }], source: { kind: 'user' } }],
+      'task-1': [{ id: 'q-task', content: [{ type: 'text', text: 'task' }], source: { kind: 'user' } }],
+      'r1-p2': [{ id: 'q-fg-room', content: [{ type: 'text', text: 'fg room' }], source: { kind: 'user' } }],
+      'r1-p1': [{ id: 'q-past-room', content: [{ type: 'text', text: 'past room' }], source: { kind: 'user' } }],
+      'g-m1': [{ id: 'q-member', content: [{ type: 'text', text: 'member' }], source: { kind: 'user' } }],
+      'classic-1': [{ id: 'q-classic', content: [{ type: 'text', text: 'classic' }], source: { kind: 'user' } }],
+    },
+  }
+  const phoneFull = remoteState(fullView, { browser: false })
+  assert.deepEqual(Object.keys(phoneFull.sessionQueues).sort(), ['classic-1', 'm1-p2', 'r1-p2'])
+  const browserFull = remoteState(fullView, { browser: true })
+  assert.deepEqual(Object.keys(browserFull.sessionQueues).sort(), ['m1-p2', 'r1-p2'])
+})
+
+test('paired phone and browser enforce bot-queue-update remote boundary and Classic Agent browser guard', async (t) => {
+  assert.equal(TEAM_ENDPOINTS.has('bot-queue-update'), true)
+  assert.equal(BROWSER_ALLOWED.has('bot-queue-update'), true)
+  assert.equal(BROWSER_ALLOWED.has('bot-steer-queue'), false)
+  assert.equal(isComputerOnlyEndpoint('session-queue-update'), true)
+  assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'session-queue-update')?.code, 'bot/refused')
+  assert.equal(remoteAccessError({ deviceId: 'x', kind: 'phone' }, 'bot-queue-update'), undefined)
+
+  const home = mkdtempSync(join(tmpdir(), 'dsb-queue-remote-'))
+  const ctx = fakeContext()
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 0 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    botOf: id => (id === 'm1' ? { id: 'm1' } : undefined),
+    chatOwners: new Map([['m1', 'm1'], ['task-1', 'm1']]),
+    chatOf: id => (id === 'm1' ? 'm1' : undefined),
+    taskOwners: new Map([['task-1', 'm1']]),
+    pastOwners: new Map([['m1-old', { botId: 'm1' }]]),
+    groupOwners: new Map([['g-m1', { roomId: 'r1', botId: 'm1' }]]),
+    roomOf: () => undefined,
+    agentOf: id => (id === 'classic-1' ? { id: 'a1' } : undefined),
+  }
+  installPhone(rt)
+  const calls = []
+  rt.phoneServe(async (endpoint, payload) => {
+    calls.push({ endpoint, payload })
+    if (endpoint === 'pin-order' || endpoint === 'state') {
+      return {
+        ok: true,
+        value: {
+          revision: 1,
+          sessionQueues: {
+            m1: [{ id: 'q1', content: [{ type: 'text', text: 'fg' }], source: { kind: 'user' } }],
+            'task-1': [{ id: 'qt', content: [{ type: 'text', text: 'task' }], source: { kind: 'user' } }],
+            'm1-old': [{ id: 'qp', content: [{ type: 'text', text: 'past' }], source: { kind: 'user' } }],
+            'g-m1': [{ id: 'qg', content: [{ type: 'text', text: 'group' }], source: { kind: 'user' } }],
+            'classic-1': [{ id: 'qc', content: [{ type: 'text', text: 'classic' }], source: { kind: 'user' } }],
+          },
+        },
+      }
+    }
+    return { ok: true, value: { accepted: true } }
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+  await until(async () => rt.phoneView(), view => view.status === 'online')
+
+  const browserPair = await rt.phoneEndpoint('phone-pair', {})
+  const browserOffer = parsePairingUri(browserPair.pairing.browserUri)
+  const browserPeer = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Web' })
+  await browserPeer.client.connect()
+
+  // Browser may update a Bot session queue, but must be refused on Classic Agent
+  // and unadopted standalone DSH sessions (exercising BROWSER_SESSION_ENDPOINTS).
+  const botUpdate = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: 'm1', itemId: 'q1', action: { kind: 'remove' } },
+  })
+  assert.equal(botUpdate.ok, true)
+
+  const unadoptedUpdate = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: 'unadopted-dsh-session', itemId: 'u1', action: { kind: 'remove' } },
+  })
+  assert.equal(unadoptedUpdate.ok, false)
+  assert.equal(unadoptedUpdate.error.code, 'bot/refused')
+  assert.equal(calls.length, 1, 'refused browser calls must not reach phoneServe')
+
+  const agentUpdate = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: 'classic-1', itemId: 'c1', action: { kind: 'remove' } },
+  })
+  assert.equal(agentUpdate.ok, false)
+  assert.equal(agentUpdate.error.code, 'bot/refused')
+
+  const agentSteer = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-steer-queue',
+    payload: { sessionId: 'classic-1', ids: ['c1'] },
+  })
+  assert.equal(agentSteer.ok, false)
+  assert.equal(agentSteer.error.code, 'bot/refused')
+
+  // Leading/trailing whitespace around a Classic Agent sessionId or parent must not bypass the browser guard.
+  const paddedAgentUpdate = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: ' classic-1 ', action: { kind: 'send-all' } },
+  })
+  assert.equal(paddedAgentUpdate.ok, false)
+  assert.equal(paddedAgentUpdate.error.code, 'bot/refused')
+
+  const paddedAgentParent = await browserPeer.client.rpc('bot', {
+    endpoint: 'bot-steer-queue',
+    payload: { parent: ' classic-1 ', ids: ['c1'] },
+  })
+  assert.equal(paddedAgentParent.ok, false)
+  assert.equal(paddedAgentParent.error.code, 'bot/refused')
+
+  // session-queue-update stays computer-only even for paired phones.
+  const phonePair = await rt.phoneEndpoint('phone-pair', {})
+  const phoneOffer = parsePairingUri(phonePair.pairing.uri)
+  const phonePeer = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Android' })
+  await phonePeer.client.connect()
+  const refusedSessionQueue = await phonePeer.client.rpc('bot', {
+    endpoint: 'session-queue-update',
+    payload: { sessionId: 'm1', itemId: 'q1', action: { kind: 'remove' } },
+  })
+  assert.equal(refusedSessionQueue.ok, false)
+  assert.equal(refusedSessionQueue.error.code, 'bot/refused')
+
+  const phoneAgentQueue = await phonePeer.client.rpc('bot', {
+    endpoint: 'bot-queue-update',
+    payload: { sessionId: 'classic-1', itemId: 'c1', action: { kind: 'remove' } },
+  })
+  assert.equal(phoneAgentQueue.ok, true)
+
+  // STATE_VIEW_ENDPOINTS (e.g. pin-order for phone, state for browser) must strip non-foreground
+  // team session queues via remoteStateOpts(browser).isQueueSession.
+  const phonePinOrder = await phonePeer.client.rpc('bot', { endpoint: 'pin-order', payload: {} })
+  assert.equal(phonePinOrder.ok, true)
+  assert.deepEqual(Object.keys(phonePinOrder.value.sessionQueues).sort(), ['classic-1', 'm1'])
+  const browserState = await browserPeer.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(browserState.ok, true)
+  assert.deepEqual(Object.keys(browserState.value.sessionQueues), ['m1'])
+
+  await browserPeer.client.close()
+  await phonePeer.client.close()
+})
+
 test('paired browsers are isolated from Classic DSH Agent send, cards, state, and feed while phones and Bot chats still work', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-browser-agent-iso-'))
   const agentSessionId = 'agent-s1'
@@ -2050,7 +2286,7 @@ test('set-main, delete-bot, and delete-room sanitize state views for browser and
     assert.equal(view.views?.[agentSessionId], undefined, `${label}: Classic Agent view must be stripped`)
     assert.equal(view.resolvedViews?.[agentSessionId], undefined, `${label}: Classic Agent resolvedView must be stripped`)
     assert.equal(view.closedCards?.[agentSessionId], undefined, `${label}: Classic Agent closedCards must be stripped`)
-    for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+    for (const localField of ['api', 'cloudAuth', 'userQuestions']) {
       assert.equal(Object.hasOwn(view, localField), false, `${label}: ${localField} must be stripped`)
     }
     assert.equal(Object.hasOwn(view.phone ?? {}, 'pairing'), false, `${label}: phone.pairing must be stripped`)
@@ -2077,7 +2313,7 @@ test('set-main, delete-bot, and delete-room sanitize state views for browser and
   const phoneSetMain = await phoneLink.client.rpc('bot', { endpoint: 'set-main', payload: { id: 'm1', main: true } })
   assert.equal(phoneSetMain.ok, true)
   assert.equal(phoneSetMain.value.agents.length, 1, 'phone set-main keeps agents')
-  for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+  for (const localField of ['api', 'cloudAuth', 'userQuestions']) {
     assert.equal(Object.hasOwn(phoneSetMain.value, localField), false, `phone set-main must strip ${localField}`)
   }
   assert.equal(Object.hasOwn(phoneSetMain.value.phone ?? {}, 'pairing'), false, 'phone set-main must strip phone.pairing')
@@ -2085,7 +2321,7 @@ test('set-main, delete-bot, and delete-room sanitize state views for browser and
   const phonePinOrder = await phoneLink.client.rpc('bot', { endpoint: 'pin-order', payload: { ids: ['m1'], sectionId: null } })
   assert.equal(phonePinOrder.ok, true)
   assert.equal(phonePinOrder.value.agents.length, 1, 'phone pin-order keeps agents')
-  for (const localField of ['api', 'cloudAuth', 'userQuestions', 'sessionQueues']) {
+  for (const localField of ['api', 'cloudAuth', 'userQuestions']) {
     assert.equal(Object.hasOwn(phonePinOrder.value, localField), false, `phone pin-order must strip ${localField}`)
   }
   assert.equal(Object.hasOwn(phonePinOrder.value.phone ?? {}, 'pairing'), false, 'phone pin-order must strip phone.pairing')
@@ -3069,4 +3305,46 @@ test('P2-18: plugin-mode paired browsers filter Classic DSH Agent owners and row
     assert.deepEqual({ ...res.value.dailyTotals }, { '2026-06-01': 700, '2026-11-15': 500 })
     await browserLink.client.close()
   }
+})
+
+test('shared isRemoteQueueSession enforces unified foreground scope across phone.js and channel.js', () => {
+  const rt = {
+    state: {
+      agents: {
+        a1: { id: 'a1', sessions: ['agent-state-only'] },
+      },
+    },
+    groupOwners: new Set(['group-member-1']),
+    taskOwners: new Set(['task-1']),
+    pastOwners: new Set(['past-1']),
+    chatOwners: new Map([['bot-chat-1', 'm1'], ['bot-old-chat', 'm1']]),
+    roomOwners: new Map([['room-active-1', 'g1'], ['room-old-1', 'g1']]),
+    agentOf: (sid) => (sid === 'agent-direct-1' ? { id: 'a0' } : undefined),
+    botOf: (sid) => (sid === 'bot-direct-only' ? { id: 'm2' } : undefined),
+    chatOf: (botId) => (botId === 'm1' ? 'bot-chat-1' : botId === 'm2' ? 'bot-direct-only' : undefined),
+    roomOf: (id) => (id === 'g1' || id === 'room-direct-1' ? { id, sessionId: id === 'g1' ? 'room-active-1' : 'room-direct-1' } : undefined),
+    sessionOfRoom: (room) => room.sessionId,
+  }
+
+  // Trims whitespace and rejects non-strings / empty strings.
+  assert.equal(isRemoteQueueSession(rt, ''), false)
+  assert.equal(isRemoteQueueSession(rt, '   '), false)
+  assert.equal(isRemoteQueueSession(rt, null), false)
+  assert.equal(isRemoteQueueSession(rt, ['bot-chat-1']), false)
+  assert.equal(isRemoteQueueSession(rt, '  bot-chat-1  '), true)
+
+  // Allows foreground Bot (via chatOwners or botOf), foreground room, and Classic Agents (via agentOf or state.agents).
+  assert.equal(isRemoteQueueSession(rt, 'bot-direct-only'), true)
+  assert.equal(isRemoteQueueSession(rt, 'room-active-1'), true)
+  assert.equal(isRemoteQueueSession(rt, 'room-direct-1'), true)
+  assert.equal(isRemoteQueueSession(rt, 'agent-direct-1'), true)
+  assert.equal(isRemoteQueueSession(rt, 'agent-state-only'), true)
+
+  // Refuses non-foreground sessions (groupOwners, taskOwners, pastOwners, stale bot/room parts, unknown).
+  assert.equal(isRemoteQueueSession(rt, 'group-member-1'), false)
+  assert.equal(isRemoteQueueSession(rt, 'task-1'), false)
+  assert.equal(isRemoteQueueSession(rt, 'past-1'), false)
+  assert.equal(isRemoteQueueSession(rt, 'bot-old-chat'), false)
+  assert.equal(isRemoteQueueSession(rt, 'room-old-1'), false)
+  assert.equal(isRemoteQueueSession(rt, 'unknown-session'), false)
 })
