@@ -4909,3 +4909,245 @@ test('first composer submit sends fresh:true, normalizes raw session observation
     inst.unmount()
   }
 })
+
+test('PR #4285: island-lazy isolates chunk load failures in local compact ChatErrorBoundary with working Retry reset and pill fallback', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath: toPath } = await import('node:url')
+  const islandLazySrc = readFileSync(toPath(new URL('../ui/src/lazy-client/island-lazy.js', import.meta.url)), 'utf8')
+  let loadCalls = 0
+  let failFirst = true
+  const stubbed = islandLazySrc.replace(
+    /const loadIsland = \(\) => import\([^)]+\)/,
+    'const loadIsland = () => { globalThis.__islandLoadCalls++; if (globalThis.__islandFailFirst) return Promise.reject(new Error("IslandChunkError")); return Promise.resolve({ DynamicIsland: () => null, IslandPod: () => null, IslandNotice: () => null }) }',
+  )
+  const bundled = await build({
+    stdin: {
+      contents: stubbed,
+      resolveDir: toPath(new URL('../ui/src/lazy-client/', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'island-lazy-stubs',
+      setup(bundler) {
+        bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
+        bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
+        bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
+          const name = args.path.split('/').pop()
+          return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'stub' }
+        })
+        bundler.onResolve({ filter: /^\.\/(cells|widget-cell|model-menu)\.js$/ }, (args) => {
+          if (!args.resolveDir.replace(/\\/g, '/').endsWith('/ds-bot/src/client')) return null
+          return { path: args.path.slice(2), namespace: 'stub' }
+        })
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
+      },
+    }],
+  })
+  const lazyReact = {
+    ...React,
+    Suspense: Symbol('Suspense'),
+    lazy: factory => ({ _factory: factory }),
+  }
+  const modObj = { exports: {} }
+  const ctx = {
+    module: modObj,
+    exports: modObj.exports,
+    Promise,
+    Error,
+    setTimeout,
+    clearTimeout,
+    console,
+    get __islandLoadCalls() { return loadCalls },
+    set __islandLoadCalls(v) { loadCalls = v },
+    get __islandFailFirst() { return failFirst },
+    set __islandFailFirst(v) { failFirst = v },
+    require: (name) => {
+      if (name === 'react') return lazyReact
+      if (name === 'react-dom') return { createPortal: n => n }
+      throw new Error(`unexpected require: ${name}`)
+    },
+  }
+  ctx.globalThis = ctx
+  runInNewContext(bundled.outputFiles[0].text, ctx)
+  const { DynamicIsland, IslandPod, IslandNotice } = modObj.exports
+
+  const callWithHooks = (fn, props, slots = []) => {
+    const prev = current
+    current = { fiber: { index: 0, slots }, effects: [] }
+    try {
+      return fn(props)
+    } finally {
+      current = prev
+    }
+  }
+
+  // Hidden IslandNotice must not trigger chunk load.
+  assert.equal(callWithHooks(IslandNotice, { shown: false }), null)
+  assert.equal(loadCalls, 0)
+
+  // DynamicIsland wraps LazyDynamicIsland inside compact ChatErrorBoundary with pill fallback and onRetry -> reset.
+  const pillEl = React.createElement('button', { className: 'bt-pill' }, 'Team')
+  const slots = []
+  const el = callWithHooks(DynamicIsland, { pill: pillEl, pods: [] }, slots)
+  assert.equal(el.props.name, 'dynamic-island')
+  assert.equal(el.props.variant, 'compact')
+  assert.equal(el.props.fallback, pillEl)
+  assert.equal(typeof el.props.onRetry, 'function')
+
+  // Simulate first chunk load failure, then invoke ChatErrorBoundary.retry() -> second load succeeds.
+  const suspenseNode = el.props.children[0]
+  assert.equal(suspenseNode.props.fallback, pillEl)
+  const retryableEl = suspenseNode.props.children[0]
+  const lazyEl1 = retryableEl.type(retryableEl.props)
+  await assert.rejects(() => lazyEl1.type._factory(), /IslandChunkError/)
+  assert.equal(loadCalls, 1)
+
+  failFirst = false
+  const boundary = new el.type(el.props)
+  boundary.state = { ...boundary.state, failed: true }
+  boundary.setState = (next) => {
+    const patch = typeof next === 'function' ? next(boundary.state) : next
+    if (patch) boundary.state = { ...boundary.state, ...patch }
+  }
+  boundary.retry()
+  assert.equal(boundary.state.failed, false)
+  assert.equal(boundary.state.remountNonce, 1)
+
+  const elAfterRetry = callWithHooks(DynamicIsland, { pill: pillEl, pods: [] }, slots)
+  const retryableEl2 = elAfterRetry.props.children[0].props.children[0]
+  const lazyEl2 = retryableEl2.type(retryableEl2.props)
+  assert.notEqual(lazyEl2.type, lazyEl1.type, 'Retry must create a fresh React.lazy wrapper instead of reusing rejected one')
+  const loaded = await lazyEl2.type._factory()
+  assert.equal(typeof loaded.default, 'function')
+  assert.equal(loadCalls, 2, 'Retry must re-invoke chunk loader instead of reusing cached rejection')
+
+  // After DynamicIsland recovers via Retry, IslandNotice (still at its own attempt=0)
+  // must resolve from the shared chunk loader without issuing a fresh attempt-0 import.
+  const noticeElAfterRecovery = callWithHooks(IslandNotice, { shown: true, label: 'Memory updated' }, [])
+  const noticeRetryable = noticeElAfterRecovery.props.children[0].props.children[0]
+  const noticeLazy = noticeRetryable.type(noticeRetryable.props)
+  const loadedNotice = await noticeLazy.type._factory()
+  assert.equal(typeof loadedNotice.default, 'function')
+  assert.equal(loadCalls, 2, 'IslandNotice must reuse the shared recovered island module instead of requesting attempt-0 again')
+
+  // IslandPod and shown IslandNotice also wrap in local compact ChatErrorBoundary with onRetry.
+  const podEl = callWithHooks(IslandPod, { label: 'Status' }, [])
+  assert.equal(podEl.props.name, 'island-pod')
+  assert.equal(podEl.props.variant, 'compact')
+  assert.equal(typeof podEl.props.onRetry, 'function')
+
+  const noticeEl = callWithHooks(IslandNotice, { shown: true, label: 'Memory updated' }, [])
+  assert.equal(noticeEl.props.name, 'island-notice')
+  assert.equal(noticeEl.props.variant, 'compact')
+  assert.equal(noticeEl.props.silent, true)
+  assert.equal(typeof noticeEl.props.onRetry, 'function')
+  const noticeBoundary = new noticeEl.type(noticeEl.props)
+  noticeBoundary.state = { ...noticeBoundary.state, failed: true, error: new Error('IslandChunkError') }
+  assert.equal(noticeBoundary.render(), null, 'silent IslandNotice boundary degrades to null instead of clipping compact error bar inside 40px header pill')
+
+  // Preloading IslandNotice resolves its lazy component before first render so first
+  // desktop MemoryNotice inside an active DynamicIsland renders synchronously and morphs.
+  IslandNotice.reset()
+  assert.equal(typeof IslandNotice.preload, 'function', 'compact lazy wrapper exposes preload()')
+  const preloadedNotice = await IslandNotice.preload()
+  assert.equal(typeof preloadedNotice, 'function')
+  const syncNoticeEl = callWithHooks(IslandNotice, { shown: true, label: 'Memory updated' }, [])
+  const syncRetryable = syncNoticeEl.props.children[0].props.children[0]
+  const syncInner = syncRetryable.type(syncRetryable.props)
+  assert.equal(syncInner.type, preloadedNotice, 'preloaded IslandNotice renders resolved component synchronously without Suspense')
+
+  // Bundle and execute goal-lazy.js with stubbed goal.js and island-lazy.js modules
+  // to verify GoalIsland's lazy loader awaits IslandNotice.preload before resolving.
+  let goalLoadCalls = 0
+  let preloadCalls = 0
+  let resolvePreload = null
+  const goalBundled = await build({
+    entryPoints: [toPath(new URL('../ui/src/lazy-client/goal-lazy.js', import.meta.url))],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    logLevel: 'silent',
+    external: ['react'],
+    plugins: [{
+      name: 'stub-goal-and-island-lazy',
+      setup(bundler) {
+        bundler.onResolve({ filter: /ds-bot\/src\/client\/goal\.js$/ }, args => ({ path: args.path, namespace: 'stub-goal' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub-goal' }, () => ({
+          contents: `
+            globalThis.__goalLoadCalls += 1
+            export function GoalIsland() { return 'GoalIslandStub' }
+          `,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /ds-bot\/src\/client\/goal-model\.js$/ }, args => ({ path: args.path, namespace: 'stub-goal-model' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub-goal-model' }, () => ({
+          contents: `
+            export const canSetGoal = () => false
+            export const goalEventText = () => ''
+            export const goalView = () => null
+            export const hasGoalAdmin = () => false
+          `,
+          loader: 'js',
+        }))
+        bundler.onResolve({ filter: /^\.\/island-lazy\.js$/ }, args => ({ path: args.path, namespace: 'stub-island-lazy' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub-island-lazy' }, () => ({
+          contents: `
+            export const IslandNotice = {
+              preload() {
+                globalThis.__preloadCalls += 1
+                return globalThis.__makePreloadPromise()
+              },
+            }
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  const goalModObj = { exports: {} }
+  const goalCtx = {
+    module: goalModObj,
+    exports: goalModObj.exports,
+    Promise,
+    Error,
+    setTimeout,
+    clearTimeout,
+    console,
+    get __goalLoadCalls() { return goalLoadCalls },
+    set __goalLoadCalls(v) { goalLoadCalls = v },
+    get __preloadCalls() { return preloadCalls },
+    set __preloadCalls(v) { preloadCalls = v },
+    __makePreloadPromise: () => new Promise((resolve) => { resolvePreload = resolve }),
+    require: (name) => {
+      if (name === 'react') return lazyReact
+      throw new Error(`unexpected require: ${name}`)
+    },
+  }
+  goalCtx.globalThis = goalCtx
+  runInNewContext(goalBundled.outputFiles[0].text, goalCtx)
+  const { GoalIsland } = goalModObj.exports
+  const goalEl = callWithHooks(GoalIsland, { pill: pillEl }, [])
+  const goalRetryable = goalEl.props.children[0]
+  const goalLazyEl = goalRetryable.type(goalRetryable.props)
+  let goalSettled = false
+  const goalLoadPromise = goalLazyEl.type._factory().then((res) => {
+    goalSettled = true
+    return res
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(goalLoadCalls, 1, 'goal-lazy loads goal.js chunk')
+  assert.equal(preloadCalls, 1, 'goal-lazy invokes IslandNotice.preload before resolving')
+  assert.equal(goalSettled, false, 'goal-lazy must wait for IslandNotice.preload to finish before resolving')
+  assert.equal(typeof resolvePreload, 'function')
+  resolvePreload()
+  const resolvedGoal = await goalLoadPromise
+  assert.equal(resolvedGoal.default(), 'GoalIslandStub', 'goal-lazy resolves GoalIsland after IslandNotice.preload completes')
+})

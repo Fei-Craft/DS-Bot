@@ -137,6 +137,9 @@ export class ChatErrorBoundary extends Component {
     const message = this.state.reloadNotice ?? this.props?.message ?? defaultMessage
 
     if (variant === 'compact') {
+      if (this.props?.silent) {
+        return this.props?.fallback ?? null
+      }
       const compactBar = h('div', {
         className: 'dsb-card-error dsb-card-error-compact',
         role: 'alert',

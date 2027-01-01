@@ -1,4 +1,5 @@
-import { createElement as h, Fragment, useEffect, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 import { BotAvatar, BotMark } from './mark.js'
 import { CheckIcon, ChevronDownIcon } from './icons.js'
 import { SPRING_SHAPE, SPRING_TAP, spring } from './motion.js'
@@ -15,6 +16,26 @@ export { canSetGoal, goalEventText, goalView, hasGoalAdmin }
 
 const FACES_MAX = 4
 
+export const POD_PRIORITY = Object.freeze({
+  connection: 0,
+  approvals: 1,
+  'live-voice': 2,
+  goal: 3,
+  tasks: 4,
+  computer: 5,
+  learning: 6,
+  todo: 7,
+  'member-work': 8,
+})
+
+function rankPods(pods) {
+  return pods
+    .filter(Boolean)
+    .map((pod, index) => ({ pod, index, rank: POD_PRIORITY[pod.id] ?? 100 }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(entry => entry.pod)
+}
+
 // One mark says how far the goal is: a ring filled by the stages behind it (the
 // current one counts half), a check once it is reached. Its color is the state's.
 const RING = 2 * Math.PI * 6
@@ -28,18 +49,26 @@ function GoalRing({ view }) {
       share > 0 ? h('circle', { className: 'bt-goal-ring-arc', cx: 8, cy: 8, r: 6, strokeLinecap: 'round', strokeDasharray: `${share * RING} ${RING}`, transform: 'rotate(-90 8 8)' }) : null))
 }
 
-// The pod's one row: the ring, the state in words, the members at work right now
-// (the group's avatar above already shows everyone), and the chevron. Open, the
-// stage list below names the current stage, so the row keeps only the state.
+// The pod's one row: the ring, the goal title and stage/state in words, the
+// members at work right now (the group's avatar above already shows everyone),
+// the stage progress count, and the chevron. Open, the stage list below names
+// the current stage, so the detail switches to the state label.
 function GoalBar({ view, open, room, actions }) {
+  const hasTitle = Boolean(view.title)
+  const detailLabel = open ? view.stateLabel : view.barLabel
+  const primaryLabel = hasTitle ? view.title : detailLabel
+  const stageDetail = hasTitle && detailLabel && detailLabel !== view.title ? detailLabel : ''
   const busy = view.faces.filter(face => face.working)
   return h('button', { type: 'button', className: 'bt-goal-bar', 'aria-expanded': open, onClick: () => actions.toggleGoal(room.id) },
     h(GoalRing, { view }),
-    h('span', { className: 'bt-goal-label' }, open ? view.stateLabel : view.barLabel),
+    h('span', { className: 'bt-goal-label' },
+      primaryLabel ? h('span', { className: 'bt-goal-title' }, primaryLabel) : null,
+      stageDetail ? h('span', { className: 'bt-goal-stage' }, stageDetail) : null),
     busy.length > 0 ? h('span', { className: 'bt-goal-faces', 'aria-hidden': true },
       busy.slice(0, FACES_MAX).map(face => h('span', { key: face.bot.id, className: 'bt-goal-face' },
         h(BotMark, { bot: face.bot, size: 18, state: 'working' }))),
       busy.length > FACES_MAX ? h('span', { className: 'bt-goal-more' }, `+${busy.length - FACES_MAX}`) : null) : null,
+    view.number !== undefined ? h('span', { className: 'bt-goal-count' }, `${view.number}/${view.count}`) : null,
     h('span', { className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)))
 }
 
@@ -187,21 +216,127 @@ export function GoalIslandPod({ room, goal, view, open, composing, roomWork, ros
     panelSlot)
 }
 
+// Observe the collapsed .bt-island height and publish --bt-island-height so transcript
+// padding and top fade track the real island height without jumping when panels open.
+// Never stamp plain .bt-pill's 40px into inline CSS so body[data-bt-goal] fallbacks stay
+// active whenever the island first mounts expanded or while its lazy chunk is loading.
+function useIslandHeight({ headRef, sessionId, podRows, expanded, hasMemoryNotice }) {
+  const measuredSessionRef = useRef(null)
+  useIsomorphicLayoutEffect(() => {
+    if (typeof document === 'undefined' || typeof ResizeObserver !== 'function') return undefined
+    const head = headRef?.current
+    const body = document.body
+    if (!head || !body?.style) return undefined
+    const clearMeasured = () => {
+      measuredSessionRef.current = null
+      body.style.removeProperty('--bt-island-height')
+      if (body.dataset) delete body.dataset.btIslandMeasured
+    }
+    const targetOf = () => head.querySelector?.('.bt-island') ?? head
+    const measure = () => {
+      const island = head.querySelector?.('.bt-island')
+      if (!island) {
+        clearMeasured()
+        return
+      }
+      if (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]')) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured()
+        return
+      }
+      if (podRows > 0 && typeof island.querySelectorAll === 'function') {
+        const visiblePodItems = Array.from(island.querySelectorAll('.bt-island-pod-item:not([hidden])'))
+        if (visiblePodItems.length === 0 || visiblePodItems.some(item => item.childElementCount === 0 && !item.textContent)) {
+          if (measuredSessionRef.current !== sessionId) clearMeasured()
+          return
+        }
+      }
+      const targetHeight = island.getBoundingClientRect?.().height ?? 0
+      const height = Math.ceil(targetHeight)
+      if (height <= 0) {
+        if (measuredSessionRef.current !== sessionId) clearMeasured()
+        return
+      }
+      measuredSessionRef.current = sessionId
+      const next = `${height}px`
+      if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
+        body.style.setProperty('--bt-island-height', next)
+      }
+      if (body.dataset && body.dataset.btIslandMeasured !== '') {
+        body.dataset.btIslandMeasured = ''
+      }
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(head)
+    let observedTarget = targetOf()
+    if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
+    const syncTarget = () => {
+      const nextTarget = targetOf()
+      if (nextTarget !== observedTarget) {
+        if (observedTarget && observedTarget !== head) ro.unobserve(observedTarget)
+        observedTarget = nextTarget
+        if (observedTarget && observedTarget !== head) ro.observe(observedTarget)
+      }
+    }
+    const mo = typeof MutationObserver === 'function'
+      ? new MutationObserver(() => {
+        syncTarget()
+        measure()
+      })
+      : null
+    mo?.observe(head, {
+      attributes: true,
+      attributeFilter: ['data-open', 'data-morph', 'data-closing'],
+      childList: true,
+      subtree: true,
+    })
+    measure()
+    return () => {
+      ro.disconnect()
+      mo?.disconnect()
+    }
+  }, [headRef, sessionId, podRows, expanded, hasMemoryNotice])
+  useEffect(() => () => {
+    measuredSessionRef.current = null
+    if (typeof document === 'undefined') return
+    document.body?.style?.removeProperty?.('--bt-island-height')
+    if (document.body?.dataset) delete document.body.dataset.btIslandMeasured
+  }, [])
+}
 // Backward-compatible wrapper delegating to the single canonical `DynamicIsland` carrier.
-export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill }) {
+export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2, resetKey = null, headRef = null, sessionId = null, podRows = 0, hasMemoryNotice = false }) {
   const hasApprovals = approvalPod !== null
   const hasTasks = taskPod !== null
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen
   const taskExpanded = taskOpen && hasTasks && !apvExpanded && !extraOpen
   const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen
   const hasGoalRow = composing || view !== null
-  const pods = [
-    ...extraPods.filter(p => p && p.placement !== 'after'),
-    hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
-    hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
-    ...extraPods.filter(p => p && p.placement === 'after'),
-  ].filter(Boolean)
+  const goalAnnouncement = view
+    ? [view.title, view.barLabel && view.barLabel !== view.title ? view.barLabel : '', view.number !== undefined ? `${view.number}/${view.count}` : ''].filter(Boolean).join(' · ')
+    : ''
+  const pods = rankPods([
+    ...extraPods,
+    hasApprovals ? {
+      id: 'approvals',
+      node: approvalPod,
+      open: apvExpanded,
+      announcement: approvalsCount > 0 ? `${t('Waiting for your approval')} · ${approvalsCount}` : t('Waiting for your approval'),
+      live: 'polite',
+    } : null,
+    hasTasks ? {
+      id: 'tasks',
+      node: taskPod,
+      open: taskExpanded,
+      announcement: taskCount > 0 ? `${t('Tasks')} · ${taskCount}` : t('Tasks'),
+      live: 'polite',
+    } : null,
+    hasGoalRow ? {
+      id: 'goal',
+      node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }),
+      open: goalExpanded || composing,
+      announcement: goalAnnouncement,
+      live: 'polite',
+    } : null,
+  ])
   const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`
   const close = () => {
@@ -211,14 +346,19 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
     if (taskOpen) actions.closeTaskDeck?.()
     onCloseExtra?.()
   }
+  const expanded = goalExpanded || apvExpanded || taskExpanded || extraOpen
+  useIslandHeight({ headRef, sessionId, podRows, expanded, hasMemoryNotice })
   return h(DynamicIsland, {
     pill,
+    topActions,
     pods,
+    maxVisiblePods,
     compactBadge: taskBadge,
     hoverReveal: taskHoverReveal && hasTasks && !hasGoalRow && !hasApprovals && extraPods.length === 0,
     expanded: goalExpanded || apvExpanded || taskExpanded || extraOpen,
     dismissible: composing,
     morphKey,
+    resetKey,
     onClose: close,
     dataAttrs: {
       'data-goal': view?.status ?? (composing ? 'compose' : undefined),
@@ -235,42 +375,39 @@ export const GOAL_CSS = `
    atmospheric depth. Reshapes smoothly on SPRING_SHAPE. */
 .bt-island{position:relative;z-index:6;align-self:flex-start;display:flex;flex-direction:column;overflow:hidden;pointer-events:auto;width:min(380px,calc(100% - 120px));background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 93%,transparent) 0%,color-mix(in srgb,var(--bt-main) 86%,transparent) 54%,color-mix(in srgb,var(--bt-card) 90%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.02);backdrop-filter:blur(40px) saturate(185%) brightness(1.02);border:1px solid var(--bt-island-rim);border-radius:20px;box-shadow:var(--bt-island-shadow);color:var(--bt-ink);font-family:inherit;font-size:14px;line-height:20px;box-sizing:border-box;transition:${spring(SPRING_SHAPE, 'border-radius')}}
 .bt-island::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:var(--bt-island-sheen);z-index:0}
-.bt-island>*{position:relative;z-index:1}
+.bt-island>:not(.bt-sr){position:relative;z-index:1}
 body[data-ds-dark-theme] .bt-island{background:linear-gradient(168deg,color-mix(in srgb,var(--bt-card) 86%,transparent) 0%,color-mix(in srgb,var(--bt-main) 80%,transparent) 54%,color-mix(in srgb,var(--bt-card) 84%,transparent) 100%);-webkit-backdrop-filter:blur(40px) saturate(185%) brightness(1.05);backdrop-filter:blur(40px) saturate(185%) brightness(1.05)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island{background:var(--bt-card);-webkit-backdrop-filter:none;backdrop-filter:none;border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{display:none}
+.bt-island:has(.bt-pill-mem-btn,.bt-island-more){width:min(460px,calc(100% - 120px))}
+.bt-head:is([data-bt-head-width=sm],[data-bt-head-width=xs]) .bt-island:has(.bt-island-more) .bt-pill-mem-btn,.bt-head[data-bt-head-width=xs] .bt-island .bt-pill-mem-btn{width:28px;padding:0}
+.bt-head:is([data-bt-head-width=sm],[data-bt-head-width=xs]) .bt-island:has(.bt-island-more) .bt-pill-mem-lbl,.bt-head[data-bt-head-width=xs] .bt-island .bt-pill-mem-lbl{display:none}
+@media (max-width:560px){.bt-island:has(.bt-island-more) .bt-pill-mem-btn{width:28px;padding:0}.bt-island:has(.bt-island-more) .bt-pill-mem-lbl{display:none}}
+@media (max-width:420px){.bt-island .bt-pill-mem-btn{width:28px;padding:0}.bt-island .bt-pill-mem-lbl{display:none}}
 .bt-island[data-open]{width:min(560px,calc(100% - 48px));border-radius:22px}
 .bt-island[data-open][data-tasks-open]{width:min(450px,calc(100% - 48px))}
 .bt-island[data-compact]{width:auto;max-width:min(380px,calc(100% - 120px));border-radius:20px}
 .bt-island-top{flex:none;display:flex;align-items:center;min-width:0;height:40px;white-space:nowrap}
 .bt-island[data-morph]{overflow:hidden}
-.bt-island .bt-pill{width:100%;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px}
-.bt-island[data-compact] .bt-pill{width:auto;padding-right:10px}
+.bt-island .bt-pill{flex:1 1 auto;width:auto;max-width:none;overflow:hidden;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none;border-radius:20px}
+.bt-island[data-compact] .bt-pill{flex:0 1 auto;width:auto;border-radius:20px;padding-right:10px}
 .bt-island[data-compact] .bt-pill-go{display:none}
-.bt-island-chip{flex:none;display:inline-flex;align-items:center;gap:5px;height:24px;margin-right:8px;padding:0 9px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
+.bt-island-chip{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;height:28px;margin-right:6px;padding:0 10px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-island-chip:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 .bt-island-chip:active{scale:.94}
 .bt-island-chip[data-approval]{background:color-mix(in srgb,var(--bt-star) 16%,transparent);color:var(--bt-warn)}
 .bt-island-chip[data-approval]:hover{background:color-mix(in srgb,var(--bt-star) 25%,transparent)}
 .bt-island-chip-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
 .bt-island .bt-pill:active{transform:none}
-/* The swap area holds the goal title and the group name in one cell, so hover
-   only swaps the text and never resizes the pill. */
-.bt-pill-swap{flex:1 1 auto;min-width:0;display:grid;justify-items:start;text-align:left}
-.bt-pill-swap>*{grid-area:1/1;min-width:0;transition:opacity .18s ease,filter .18s ease}
-.bt-pill-goal{display:flex;align-items:center;gap:6px;min-width:0}
-.bt-pill-swap>.bt-pill-name{opacity:0;filter:blur(4px)}
-.bt-pill:hover .bt-pill-swap>.bt-pill-goal,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-goal,.bt-pill[aria-expanded=true] .bt-pill-swap>.bt-pill-goal{opacity:0;filter:blur(4px)}
-.bt-pill:hover .bt-pill-swap>.bt-pill-name,.bt-pill:focus-visible .bt-pill-swap>.bt-pill-name,.bt-pill[aria-expanded=true] .bt-pill-swap>.bt-pill-name{opacity:1;filter:none}
 .bt-pill-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .bt-pill-count{flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-pod{display:flex;flex-direction:column;min-width:0}
 /* Every row lights up as one capsule: 32px high, 4px in from the rim, on the rim's own
    center (20 - 4 = 16). So no row meets the rim's curve or a line between rows. */
-.bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}
+.bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]),>.bt-island-pod-item[data-last-visible]>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}
 .bt-island[data-no-pill] .bt-goal-pod{padding-top:4px}
 .bt-goal-pod>*+:not(.bt-island-slot){margin-top:2px}
-.bt-goal-pod>.bt-island-slot:not([data-closing]){margin-top:4px}
+.bt-goal-pod>.bt-island-slot:not([data-closing]),.bt-goal-pod>.bt-island-pod-item>.bt-island-slot:not([data-closing]){margin-top:4px}
 .bt-island .bt-pill{position:relative;z-index:0}
 :is(.bt-island .bt-pill,.bt-goal-bar,.bt-apv-bar,button.bt-island-pod-bar)::before{content:"";position:absolute;z-index:-1;inset:0 4px;border-radius:16px;pointer-events:none;transition:background-color .12s ease}
 .bt-island .bt-pill::before{inset:4px}
@@ -295,7 +432,11 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-island:is([data-goal=paused],[data-goal=stopped]) .bt-goal-ring{color:var(--bt-ink-3)}
 .bt-island[data-idle] .bt-goal-ring{color:var(--bt-star)}
 .bt-island[data-goal=complete] .bt-goal-ring{color:var(--bt-green)}
-.bt-goal-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-goal-label{flex:1 1 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap}
+.bt-goal-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink)}
+.bt-goal-label>.bt-goal-stage{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-3)}
+.bt-goal-label>.bt-goal-stage::before{content:"·";margin-right:6px}
+.bt-goal-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-faces{display:inline-flex;align-items:center;flex:none;margin-left:auto}
 .bt-goal-face{display:inline-flex;flex:none;border-radius:50%;background:var(--bt-main);box-shadow:0 0 0 2px var(--bt-main)}
 .bt-goal-face+.bt-goal-face{margin-left:-6px}
@@ -358,5 +499,5 @@ button.bt-goal-step:hover{background:var(--bt-hover)}
 .bt-goal-chint{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-goal-cbtns{display:flex;justify-content:flex-end;gap:6px}
 .bt-event .bt-event-ico{display:inline-flex;width:14px;height:14px;color:var(--bt-accent)}
-@media (prefers-reduced-motion:reduce){.bt-island,.bt-pill-swap>*,.bt-goal-chev svg,.bt-goal-ring-arc{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
+@media (prefers-reduced-motion:reduce){.bt-island,.bt-goal-chev svg,.bt-goal-ring-arc{transition:none!important}.bt-goal-panel,.bt-apv-panel{animation:none}}
 `

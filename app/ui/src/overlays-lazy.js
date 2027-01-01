@@ -179,6 +179,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
         LazyBotPanel.preload?.()
         LazyMemoryDialog.preload?.()
         workspacePreloadRef.current?.()
+      } else if (target.closest('.bt-pill-mem-btn')) {
+        LazyMemoryDialog.preload?.()
       } else if (target.closest('.bt-ib-trigger')) {
         LazyInboxPane.preload?.()
       } else if (target.closest('.bt-account, .bt-account-menu, .dsb-settings')) {

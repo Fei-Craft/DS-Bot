@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
@@ -12,7 +12,7 @@ import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
-import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
+import { hasActiveTodos, normalizeTodoItems, TodoIslandPod } from './todo-island.js'
 import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
@@ -29,31 +29,53 @@ import { t } from './i18n.js'
 // The pill's tail: a → that springs in on hover, flipping to ← while details are open.
 const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M-7 0H7M2 -5L7 0L2 5' }))
 
-// How long the pill says "Memory updated" after the change reaches this window.
+// How long the "Memory updated" action chip stays visible after a change reaches this window.
 const MEMORY_NOTICE_MS = 3_200
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 const noNews = select => select({})
 const noConn = () => null
 
 // True while the latest memory change of the Bots in this conversation is news.
-function useMemoryNotice(ids, useMemoryNews) {
+// Pauses expiry while the independent memory chip holds focus or hover so keyboard
+// users never lose focus mid-interaction.
+function useMemoryNotice(ids, useMemoryNews, paused = false) {
   const seen = useMemoryNews(map => Math.max(0, ...ids.map(id => map?.[id]?.seen ?? 0)))
   const [shown, setShown] = useState(false)
   useEffect(() => {
+    if (seen === 0) {
+      setShown(false)
+      return undefined
+    }
     const left = seen + MEMORY_NOTICE_MS - Date.now()
-    setShown(seen > 0 && left > 0)
-    if (seen === 0 || left <= 0) return undefined
-    const timer = setTimeout(() => setShown(false), left)
-    return () => clearTimeout(timer)
-  }, [seen])
+    if (left > 0) {
+      setShown(true)
+      if (paused) return undefined
+      const timer = setTimeout(() => setShown(false), left)
+      return () => clearTimeout(timer)
+    }
+    if (paused) return undefined
+    setShown(false)
+    return undefined
+  }, [seen, paused])
   return shown
 }
 
-// The notice the pill stretches to show via the canonical `IslandNotice` carrier.
-function MemoryNotice({ shown }) {
-  return h(IslandNotice, { shown, icon: h(MemoryIcon), label: t('Memory updated') })
+// Independent memory action chip rendered beside the primary conversation button.
+function MemoryNotice({ shown, targetName, onOpen, onFocus, onBlur, onMouseEnter, onMouseLeave }) {
+  return h(IslandNotice, {
+    shown,
+    icon: h(MemoryIcon),
+    label: t('Memory updated'),
+    ariaLabel: t('Memory updated. Open {name}\'s memory', { name: targetName }),
+    onClick: onOpen,
+    onFocus,
+    onBlur,
+    onMouseEnter,
+    onMouseLeave,
+  })
 }
 
-export function ConnectionIslandPod({ status, onReconnect }) {
+export function ConnectionIslandPod({ status, onReconnect, announce = true }) {
   if (!status || status === 'connected') return null
   const isError = status === 'error'
   return h(IslandPod, {
@@ -61,8 +83,10 @@ export function ConnectionIslandPod({ status, onReconnect }) {
     label: isError ? t('Live updates paused: message too large') : t('Reconnecting…'),
     expandable: false,
     barAttrs: {
-      role: isError ? 'alert' : 'status',
-      'aria-live': isError ? 'assertive' : 'polite',
+      ...(announce ? {
+        role: isError ? 'alert' : 'status',
+        'aria-live': isError ? 'assertive' : 'polite',
+      } : {}),
       'data-tone': isError ? 'error' : 'warn',
     },
     action: isError && typeof onReconnect === 'function'
@@ -472,14 +496,16 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     return []
   }, [room, bot, sessionId, roomApprovalsRaw, roomComputerAsksRaw, workApprovalsKey, drawnApprovalKeys, pendingApprovalKey, roster])
   const view = goal ? goalView(goal, { roster, roomWork }) : null
-  const goalShown = room !== undefined && !away && goal !== undefined
   const subjectId = bot?.id ?? room?.id ?? sessionId
   const detailsOpen = useUi(state => Boolean(state.details) && (state.details === sessionId || (roster.byId[state.details]?.id ?? roster.roomsById[state.details]?.id ?? state.details) === subjectId))
   const name = bot?.name ?? room?.name ?? ''
   const useNews = useMemoryNews ?? noNews
   const memoryIds = bot ? [bot.id] : room ? [room.id, ...room.members] : []
-  const notice = useMemoryNotice(memoryIds, useNews)
-  // While the notice shows, the pill opens the memory that changed: a Bot's, or the group's.
+  const [memoryHold, setMemoryHold] = useState({ sessionId: null, focused: false, hovered: false })
+  const memoryFocused = memoryHold.sessionId === sessionId && memoryHold.focused
+  const memoryHovered = memoryHold.sessionId === sessionId && memoryHold.hovered
+  const notice = useMemoryNotice(memoryIds, useNews, memoryFocused || memoryHovered)
+  // While the notice shows, the MemoryNotice chip opens the memory that changed: a Bot's, or the group's.
   const changed = useNews(map => latestMemoryChange(map, memoryIds))
   // The composer placeholder is not localizable per Session, so DSH plugin CSS reads it from here.
   // Desktop mode sets the native textarea placeholder attribute directly and skips mutating `document.body.style`.
@@ -538,11 +564,31 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const sessionTodos = useSessions(list => list.projectionsBySession?.[sessionId]?.values?.todos ?? list.byId?.[sessionId]?.projectionValues?.todos)
   const resolvedTodos = todos !== undefined ? todos : sessionTodos
   const showTodos = !away && room === undefined && hasActiveTodos(resolvedTodos)
+  const todoAnnouncement = useMemo(() => {
+    if (!showTodos) return ''
+    const items = normalizeTodoItems(resolvedTodos)
+    const activeItems = items.filter(item => item.status !== 'completed')
+    if (activeItems.length === 0) return ''
+    const doneCount = items.length - activeItems.length
+    const currentItem = items.find(item => item.status === 'in_progress') ?? activeItems[0]
+    return `${currentItem?.content || t('Tasks')} (${doneCount}/${items.length})`
+  }, [showTodos, resolvedTodos])
   const memberWorkItems = away ? 0 : memberWorkCount({ room, bot, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork, roster })
   const showMemberWork = memberWorkItems > 0
   const memberWorkExpandable = memberWorkItems > 1
-  const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
-  const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
+  const memberWorkAnnouncement = useMemo(() => {
+    if (!showMemberWork) return ''
+    if (room) {
+      const firstWorker = roomWork.find(entry => entry.speaking !== true)
+      const firstName = firstWorker ? roster.byId?.[firstWorker.botId]?.name : null
+      const summary = t('Members · {count}', { count: memberWorkItems })
+      return firstName ? `${firstName} · ${summary}` : summary
+    }
+    const firstRoom = botAwayWork[0]?.room?.name
+    return firstRoom ? t('in {name}', { name: firstRoom }) : t('Group chats · {count}', { count: memberWorkItems })
+  }, [showMemberWork, room, roomWork, roster, memberWorkItems, botAwayWork])
+  const computerLeaseCount = useComputer?.(live => computerLeasesOf(live).total) ?? 0
+  const showComputer = !away && !globalThis.dsBotApp?.computer && computerLeaseCount > 0
   const voiceTarget = useUi(state => state.voice)
   const liveVoiceSelected = isSameLiveTarget(roster, sessionId, voiceTarget)
   const showLiveVoice = !away && room === undefined && liveVoiceSelected
@@ -564,6 +610,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const workStatusId = useId()
   const pendingWorkers = !away && (room ? currentPart(room) : bot?.sessionId) === sessionId ? workerOwner?.workers?.filter(isWorkerPending).length ?? 0 : 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
+  const [islandResetSeq, setIslandResetSeq] = useState(0)
+  const closeExtraPodAndOverflow = () => {
+    setOpenExtraPod(null)
+    setIslandResetSeq(seq => seq + 1)
+  }
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
   useEffect(() => {
@@ -594,7 +645,13 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
   const extraPods = [
-    connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    connStatus ? {
+      id: 'connection',
+      node: h(ConnectionIslandPod, { status: connStatus, onReconnect, announce: false }),
+      open: false,
+      announcement: connStatus === 'error' ? t('Live updates paused: message too large') : t('Reconnecting…'),
+      live: connStatus === 'error' ? 'assertive' : 'polite',
+    } : null,
     showLiveVoice ? {
       id: 'live-voice',
       node: h(LiveVoicePod, {
@@ -613,6 +670,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         useSidebarPref,
       }),
       open: liveVoiceOpen,
+      announcement: t('Live voice'),
+      live: 'polite',
     } : null,
     showComputer ? {
       id: 'computer',
@@ -624,6 +683,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onToggle: () => toggleExtraPod('computer'),
       }),
       open: computerOpen,
+      announcement: `${t('Computer use')} · ${computerLeaseCount}`,
+      live: 'polite',
     } : null,
     showLearning ? {
       id: 'learning',
@@ -637,6 +698,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       }),
       open: learningOpen,
       count: learning.proposals.length,
+      announcement: `${t('Awaiting approval')} · ${learning.proposals.length}`,
+      live: 'polite',
     } : null,
     showTodos ? {
       id: 'todo',
@@ -646,10 +709,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onToggle: () => toggleExtraPod('todo'),
       }),
       open: todoOpen,
+      announcement: todoAnnouncement,
+      live: 'polite',
     } : null,
     showMemberWork ? {
       id: 'member-work',
-      placement: 'after',
       node: h(MemberWorkIslandPod, {
         sessionId,
         roster,
@@ -659,11 +723,24 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         botAwayWork,
         open: memberWorkOpen,
         onToggle: () => toggleExtraPod('member-work'),
-        onClose: () => setOpenExtraPod(null),
-        actions,
+        onClose: closeExtraPodAndOverflow,
+        actions: {
+          ...actions,
+          ...(typeof actions.openGroupActivity === 'function' ? {
+            openGroupActivity: (...args) => { closeExtraPodAndOverflow(); return actions.openGroupActivity(...args) },
+          } : null),
+          ...(typeof actions.showDetails === 'function' ? {
+            showDetails: (...args) => { closeExtraPodAndOverflow(); return actions.showDetails(...args) },
+          } : null),
+          ...(typeof actions.openSession === 'function' ? {
+            openSession: (...args) => { closeExtraPodAndOverflow(); return actions.openSession(...args) },
+          } : null),
+        },
       }),
       open: memberWorkOpen,
       count: memberWorkItems,
+      announcement: memberWorkAnnouncement,
+      live: 'polite',
     } : null,
   ].filter(Boolean)
   const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
@@ -674,34 +751,126 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     if (approvalOpen && !showApprovals) actions.closeApproval?.()
   }, [approvalOpen, showApprovals])
   const pods = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + extraPods.length
-  // The island pads the transcript so its pod does not cover the first message.
+  const podRows = Math.min(2, pods)
+  // Fallback body attribute before ResizeObserver publishes --bt-island-height.
   useEffect(() => {
-    if (pods <= 0) return undefined
-    document.body.dataset.btGoal = pods > 1 ? '2' : ''
+    if (podRows <= 0) return undefined
+    document.body.dataset.btGoal = podRows > 1 ? '2' : ''
     return () => { delete document.body.dataset.btGoal }
-  }, [pods])
+  }, [podRows])
+  const headRef = useRef(null)
+  const pillRef = useRef(null)
+  const restorePillFocusRef = useRef(false)
+  const setPillNode = useCallback((node) => {
+    pillRef.current = node
+    if (!node || !restorePillFocusRef.current) return
+    if (typeof document !== 'undefined') {
+      const active = document.activeElement
+      if (!active || active === document.body) {
+        node.focus?.()
+      } else if (active !== node) {
+        restorePillFocusRef.current = false
+        return
+      }
+    }
+    if (node.closest?.('.bt-island')) {
+      restorePillFocusRef.current = false
+    }
+  }, [])
+  // Clear memoryHold whenever the memory chip unmounts or remounts (notice clears,
+  // container switches between GoalIsland and .bt-pill-shell, or session changes)
+  // because onMouseLeave does not fire on unmount, and restore focus to the primary
+  // .bt-pill if the chip unmounted while holding keyboard focus.
+  const hasMemoryHold = memoryHold.focused || memoryHold.hovered
+  const prevMemoryFocusedRef = useRef(false)
+  const prevShowIslandRef = useRef(showIsland)
+  const prevSessionIdRef = useRef(sessionId)
+  useIsomorphicLayoutEffect(() => {
+    const wasFocused = prevMemoryFocusedRef.current
+    const containerChanged = prevShowIslandRef.current !== showIsland
+    const roomChanged = prevSessionIdRef.current !== sessionId
+    const sessionChanged = memoryHold.sessionId !== null && memoryHold.sessionId !== sessionId
+    prevShowIslandRef.current = showIsland
+    prevSessionIdRef.current = sessionId
+    prevMemoryFocusedRef.current = memoryNotice && !containerChanged && memoryFocused
+    if (!showIsland || roomChanged) {
+      restorePillFocusRef.current = false
+    }
+    if ((!memoryNotice || containerChanged || sessionChanged) && hasMemoryHold) {
+      setMemoryHold({ sessionId: null, focused: false, hovered: false })
+    }
+    if ((!memoryNotice || containerChanged) && wasFocused) {
+      if (typeof document !== 'undefined' && (!document.activeElement || document.activeElement === document.body)) {
+        pillRef.current?.focus?.()
+        if (showIsland && !headRef.current?.querySelector?.('.bt-island')) {
+          restorePillFocusRef.current = true
+        }
+      }
+    }
+  }, [sessionId, memoryNotice, memoryFocused, hasMemoryHold, memoryHold.sessionId, showIsland])
+  // Track narrow .bt-head inline widths only while MemoryNotice is visible so
+  // .bt-pill-mem-btn compacts to icon-only in narrow desktop panes without putting
+  // container-type:inline-size on .bt-head (which creates a stacking context that
+  // traps .bt-island underneath DSH's z-index:1 headerLeading).
+  useIsomorphicLayoutEffect(() => {
+    const head = headRef.current
+    if (!head?.dataset) return undefined
+    const clearWidth = () => { delete head.dataset.btHeadWidth }
+    if (!memoryNotice || typeof ResizeObserver !== 'function') {
+      clearWidth()
+      return undefined
+    }
+    const syncWidth = () => {
+      const width = head.getBoundingClientRect?.().width ?? 0
+      if (width <= 0) {
+        clearWidth()
+        return
+      }
+      const next = width <= 420 ? 'xs' : width <= 560 ? 'sm' : ''
+      if (next) {
+        if (head.dataset.btHeadWidth !== next) head.dataset.btHeadWidth = next
+      } else {
+        clearWidth()
+      }
+    }
+    const ro = new ResizeObserver(syncWidth)
+    ro.observe(head)
+    syncWidth()
+    return () => {
+      ro.disconnect()
+      clearWidth()
+    }
+  }, [memoryNotice])
   const pill = h('button', {
-    type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen, 'data-memory': memoryNotice ? 'updated' : undefined,
-    'aria-label': away ? t('Back to chat') : memoryNotice ? t('Memory updated. Open {name}\'s memory', { name: roster.byId[changed]?.name ?? name }) : t('View conversation details'),
+    ref: setPillNode,
+    type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen,
+    'aria-label': away ? t('Back to chat') : t('View conversation details'),
     'aria-describedby': pendingWorkers > 0 && !memoryNotice ? workStatusId : undefined,
     title: away ? name : undefined,
-    onClick: () => (away ? selectView('chat') : memoryNotice ? actions.openMemory(changed) : pendingWorkers > 0 ? actions.toggleDetails(sessionId, false, 'workers') : actions.toggleDetails(sessionId)),
+    onClick: () => (away ? selectView('chat') : pendingWorkers > 0 ? actions.toggleDetails(sessionId, false, 'workers') : actions.toggleDetails(sessionId)),
   },
     bot ? h(BotAvatar, { bot, size: 24, state: botMarkState, badge: false })
       : room ? h(RoomAvatar, { room, roster, size: 24 }) : null,
-    goalShown
-      ? h('span', { className: 'bt-pill-swap' },
-        h('span', { className: 'bt-pill-goal' }, h('span', { className: 'bt-pill-title' }, view.title)),
-        h('span', { className: 'bt-pill-name' }, name))
-      : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
-    goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
+    h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
     pendingWorkers > 0 && !memoryNotice ? h(WorkerPillStatus, { id: workStatusId, bot: workerOwner, useWork }) : null,
-    h(MemoryNotice, { shown: memoryNotice }),
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
+  const memoryAction = memoryNotice
+    ? h(MemoryNotice, {
+      shown: true,
+      targetName: roster.byId[changed]?.name ?? name,
+      onOpen: () => actions.openMemory(changed),
+      onFocus: () => setMemoryHold(prev => ({ sessionId, focused: true, hovered: prev.sessionId === sessionId && prev.hovered })),
+      onBlur: () => setMemoryHold(prev => ({ sessionId, focused: false, hovered: prev.sessionId === sessionId && prev.hovered })),
+      onMouseEnter: () => setMemoryHold(prev => ({ sessionId, focused: prev.sessionId === sessionId && prev.focused, hovered: true })),
+      onMouseLeave: () => setMemoryHold(prev => ({ sessionId, focused: prev.sessionId === sessionId && prev.focused, hovered: false })),
+    })
+    : null
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
-  const headRef = useRef(null)
+  const primaryHeader = showIsland
+    ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction, resetKey: islandResetSeq > 0 ? `${sessionId}:${islandResetSeq}` : sessionId, headRef, sessionId, podRows, hasMemoryNotice: memoryNotice })
+    : h('div', { className: 'bt-pill-shell' }, pill, memoryAction)
   return h('div', { ref: headRef, className: 'bt-head', 'data-bt-session': sessionId || undefined },
-    showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
+    primaryHeader,
     cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away

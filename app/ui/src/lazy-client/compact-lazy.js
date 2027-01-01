@@ -7,13 +7,15 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 export function createCompactLazy({
   name,
   load,
+  loadMod: sharedLoadMod = null,
   chunkPattern,
   pick,
+  silent = false,
   shouldRender = null,
   getFallback = null,
 }) {
   let loadFailed = false
-  const baseLoadMod = createChunkLoader(load, chunkPattern)
+  const baseLoadMod = sharedLoadMod ?? createChunkLoader(load, chunkPattern)
   const loadMod = (attempt = 0) => Promise.resolve()
     .then(() => baseLoadMod(attempt))
     .then(
@@ -40,10 +42,11 @@ export function createCompactLazy({
     const fallback = getFallback ? getFallback(props) : null
     return h(
       ChatErrorBoundary,
-      { name, variant: 'compact', onRetry: reset, ...(fallback ? { fallback } : {}) },
+      { name, variant: 'compact', ...(silent ? { silent: true } : {}), onRetry: reset, ...(fallback ? { fallback } : {}) },
       h(Suspense, { fallback }, h(LazyComponent, props)),
     )
   }
   CompactLazy.reset = reset
+  CompactLazy.preload = () => LazyComponent.preload()
   return CompactLazy
 }

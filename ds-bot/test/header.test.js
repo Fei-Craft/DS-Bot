@@ -77,7 +77,7 @@ test('a Bot in another Conversation View can return to chat without changing its
     selectView: view => { state.view = view },
   }
   const actions = { toggleDetails: () => { details += 1 } }
-  const pill = header(actions, navigation).children[0]
+  const pill = header(actions, navigation).children[0].children[0]
   assert.equal(pill.props['aria-label'], 'Back to chat')
   assert.equal(pill.props['aria-expanded'], undefined)
   assert.equal(pill.props.title, 'Chief')
@@ -85,7 +85,7 @@ test('a Bot in another Conversation View can return to chat without changing its
   assert.equal(state.view, 'chat')
   assert.equal(state.draft, 'Keep this draft')
   assert.equal(details, 0)
-  const restored = header(actions, navigation).children[0]
+  const restored = header(actions, navigation).children[0].children[0]
   assert.equal(restored.props['aria-label'], 'View conversation details')
   restored.props.onClick()
   assert.equal(details, 1)
@@ -94,10 +94,10 @@ test('a Bot in another Conversation View can return to chat without changing its
 test('a missing View or navigation face keeps the ordinary Bot header', () => {
   const views = [{ id: 'chat' }, { id: 'trajectory' }]
   for (const view of [null, 'chat', 'uninstalled-plugin']) {
-    const pill = header({}, { useStore: hook({ view }), useConversationViews: hook(views), selectView() {} }).children[0]
+    const pill = header({}, { useStore: hook({ view }), useConversationViews: hook(views), selectView() {} }).children[0].children[0]
     assert.equal(pill.props['aria-label'], 'View conversation details')
   }
-  assert.equal(header({}).children[0].props['aria-label'], 'View conversation details')
+  assert.equal(header({}).children[0].children[0].props['aria-label'], 'View conversation details')
 })
 
 test('stock DSH inlines clean-part history in the chat panel instead of mounting a button beside the header pill', () => {
@@ -939,3 +939,1431 @@ test('HeaderPill mounts MemberWorkIslandPod inside DynamicIsland for Bot away wo
   podBars[1].props.onClick()
   assert.deepEqual(calls, [['openGroupActivity', 'r1', 'b', 300, false]])
 })
+
+test('HeaderPill splits MemoryNotice into its own click target and keeps main pill opening details during MEMORY_NOTICE_MS', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const timeouts = new Set()
+  const intervals = new Set()
+  const trackTimeout = (fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn() }, ms); timeouts.add(id); return id }
+  const untrackTimeout = (id) => { timeouts.delete(id); clearTimeout(id) }
+  const trackInterval = (fn, ms) => { const id = setInterval(fn, ms); intervals.add(id); return id }
+  const untrackInterval = (id) => { intervals.delete(id); clearInterval(id) }
+  win.requestAnimationFrame = (fn) => trackTimeout(() => fn(performance.now()), 0)
+  win.cancelAnimationFrame = (id) => untrackTimeout(id)
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const id of timeouts) clearTimeout(id)
+    timeouts.clear()
+    for (const id of intervals) clearInterval(id)
+    intervals.clear()
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout: trackTimeout, clearTimeout: untrackTimeout, setInterval: trackInterval, clearInterval: untrackInterval, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { HeaderPill: RealHeaderPill } = localMod.exports
+  const calls = []
+  const now = Date.now()
+  const memRoster = {
+    byId: { a: { id: 'a', name: 'Chief', sessionId: 'a' } },
+    roomsById: {}, bots: [], exchangeTurns: {}, questions: {},
+  }
+  const actions = {
+    beginVisit() {}, endVisit() {}, clearLive() {},
+    toggleDetails: id => calls.push(['toggleDetails', id]),
+    openMemory: id => calls.push(['openMemory', id]),
+  }
+  const baseProps = (news) => ({
+    sessionId: 'a',
+    useRoster: hook(memRoster),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook(news),
+    useTurnClock: hook({}),
+    useUi: hook({}),
+    useLive: hook({}),
+    actions,
+  })
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({}))) })
+  const mainPill = document.querySelector('button.bt-pill')
+  assert.ok(mainPill, 'primary conversation button renders')
+  assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell stays unstyled before memory notice')
+  mainPill.focus()
+  assert.equal(document.activeElement, mainPill, 'primary pill holds focus before memory notice')
+
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: now, changed: now } }))) })
+  const pillDuringNotice = document.querySelector('button.bt-pill')
+  const memBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.equal(pillDuringNotice, mainPill, 'primary pill button is not remounted when memory notice appears')
+  assert.equal(document.activeElement, mainPill, 'primary pill keeps keyboard focus when memory notice appears')
+  assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell relies on :has(>.bt-pill-mem-btn) rather than data-memory attribute')
+  assert.ok(memBtn, 'independent Memory updated button renders')
+  assert.equal(mainPill.contains(memBtn), false, 'Memory updated button is not nested inside primary pill button')
+  assert.equal(mainPill.getAttribute('aria-label'), 'View conversation details')
+  assert.equal(memBtn.textContent, 'Memory updated')
+
+  await act(async () => { mainPill.click() })
+  await act(async () => { memBtn.click() })
+  assert.deepEqual(calls, [
+    ['toggleDetails', 'a'],
+    ['openMemory', 'a'],
+  ])
+
+  // Focusing the memory button pauses expiry so keyboard users never lose focus
+  // mid-interaction; blurring after expiry lets it dismiss cleanly.
+  const nearlyExpired = Date.now() - 3_140
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: nearlyExpired, changed: nearlyExpired } }))) })
+  const focusedMemBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(focusedMemBtn, 'memory button is rendered near expiry')
+  await act(async () => { focusedMemBtn.focus() })
+  assert.equal(document.activeElement, focusedMemBtn, 'memory button holds keyboard focus')
+  await act(async () => { await delay(100) })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), focusedMemBtn, 'focused memory button stays mounted past expiry')
+  assert.equal(document.activeElement, focusedMemBtn, 'keyboard focus stays on memory button past expiry')
+  await act(async () => { mainPill.focus() })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory button dismisses once blurred after expiry')
+  assert.equal(document.activeElement, mainPill, 'focus stays on newly focused element after blur')
+
+  // If the memory notice clears while the memory button still holds focus (e.g. memory disabled or navigating away),
+  // focus is handed back to the adjacent primary .bt-pill instead of dropping to document.body.
+  const freshNow = Date.now()
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: freshNow, changed: freshNow } }))) })
+  const awayMemBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(awayMemBtn, 'memory button renders for focus-restore check')
+  await act(async () => { awayMemBtn.focus() })
+  assert.equal(document.activeElement, awayMemBtn)
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...baseProps({ a: { seen: freshNow, changed: freshNow } }),
+      useRoster: hook({ ...memRoster, memory: false }),
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory button unmounts when memory notice clears')
+  assert.equal(document.activeElement, mainPill, 'focus restores to primary .bt-pill instead of dropping to body')
+
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({}))) })
+  assert.equal(document.querySelector('button.bt-pill'), mainPill, 'primary pill button is not remounted when memory notice disappears')
+  assert.equal(document.activeElement, mainPill, 'primary pill keeps keyboard focus when memory notice disappears')
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory chip unmounts after notice clears')
+  assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell has no data-memory after notice clears')
+
+  // Hovering (without focusing) pauses expiry, but unmounting via notice clear
+  // without firing mouseleave must reset hovered so subsequent notices in the
+  // same session still auto-dismiss.
+  const hoverUnmountedNow = Date.now()
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: hoverUnmountedNow, changed: hoverUnmountedNow } }))) })
+  const hoveredMemBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(hoveredMemBtn, 'memory button renders for hover-unmount check')
+  await act(async () => { hoveredMemBtn.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true })) })
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...baseProps({ a: { seen: hoverUnmountedNow, changed: hoverUnmountedNow } }),
+      useRoster: hook({ ...memRoster, memory: false }),
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'hovered memory button unmounts when notice clears')
+  const nextNearlyExpired = Date.now() - 3_140
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: nextNearlyExpired, changed: nextNearlyExpired } }))) })
+  assert.ok(document.querySelector('button.bt-pill-mem-btn'), 'subsequent memory notice renders')
+  await act(async () => { await delay(100) })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'subsequent memory notice auto-dismisses after hovered unmount')
+
+  // Switching showIsland (remounting between .bt-pill-shell and GoalIsland) while
+  // hovered without firing mouseleave must also clear hovered so expiry resumes.
+  const islandSwitchNow = Date.now() - 3_140
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: islandSwitchNow, changed: islandSwitchNow } }))) })
+  const shellHoverBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(shellHoverBtn, 'memory button renders in .bt-pill-shell')
+  await act(async () => { shellHoverBtn.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true })) })
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...baseProps({ a: { seen: islandSwitchNow, changed: islandSwitchNow } }),
+      useConnection: hook({ status: 'reconnecting' }),
+    }))
+  })
+  await act(async () => { await delay(100) })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory notice auto-dismisses after showIsland remount clears hovered')
+
+  // Switching sessions while hovered and returning to the original session must
+  // not retain stale hovered state.
+  const sessionHoverNow = Date.now()
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: sessionHoverNow, changed: sessionHoverNow } }))) })
+  const sessHoverBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(sessHoverBtn, 'memory button renders before session switch')
+  await act(async () => { sessHoverBtn.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true })) })
+  await act(async () => { root.render(h(RealHeaderPill, { ...baseProps({}), sessionId: 'b' })) })
+  const returnNearlyExpired = Date.now() - 3_140
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: returnNearlyExpired, changed: returnNearlyExpired } }))) })
+  assert.ok(document.querySelector('button.bt-pill-mem-btn'), 'memory notice renders on return to session a')
+  await act(async () => { await delay(100) })
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory notice auto-dismisses on return to session a')
+})
+
+test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with overflow tray, and publishes --bt-island-height via ResizeObserver ignoring open panels', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  const roInstances = []
+  win.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.targets = []; roInstances.push(this) }
+    observe(el) { this.targets.push(el) }
+    unobserve(el) { this.targets = this.targets.filter(t => t !== el) }
+    disconnect() { this.targets = [] }
+    trigger() {
+      if (this.targets.length === 0) return
+      this.cb(this.targets.map(target => ({
+        target,
+        borderBoxSize: [{ blockSize: target.getBoundingClientRect?.().height ?? 0, inlineSize: 380 }],
+      })))
+    }
+  }
+  const timeouts = new Set()
+  const intervals = new Set()
+  const trackTimeout = (fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn() }, ms); timeouts.add(id); return id }
+  const untrackTimeout = (id) => { timeouts.delete(id); clearTimeout(id) }
+  const trackInterval = (fn, ms) => { const id = setInterval(fn, ms); intervals.add(id); return id }
+  const untrackInterval = (id) => { intervals.delete(id); clearInterval(id) }
+  win.requestAnimationFrame = (fn) => trackTimeout(() => fn(performance.now()), 0)
+  win.cancelAnimationFrame = (id) => untrackTimeout(id)
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'PointerEvent', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, PointerEvent: win.MouseEvent, MutationObserver: win.MutationObserver,
+    ResizeObserver: win.ResizeObserver, requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const id of timeouts) clearTimeout(id)
+    timeouts.clear()
+    for (const id of intervals) clearInterval(id)
+    intervals.clear()
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    Event: win.Event, MouseEvent: win.MouseEvent, KeyboardEvent: win.KeyboardEvent,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout: trackTimeout, clearTimeout: untrackTimeout, setInterval: trackInterval, clearInterval: untrackInterval, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { HeaderPill: RealHeaderPill } = localMod.exports
+  const room = {
+    id: 'r1',
+    name: 'Product Launch Team',
+    members: ['a', 'b'],
+    admin: 'a',
+    goal: {
+      id: 'g1', status: 'active', title: 'Ship v2.4 Release', current: 1,
+      stages: [
+        { title: 'Build', status: 'passed', tasks: [] },
+        { title: 'Verify', status: 'active', tasks: [{ botId: 'a', task: 'check', status: 'working' }] },
+        { title: 'Release', status: 'pending', tasks: [] },
+      ],
+    },
+  }
+  const teamRoster = {
+    byId: { a: { id: 'a', name: 'Atlas', sessionId: 'a' }, b: { id: 'b', name: 'Nova', sessionId: 'b' } },
+    roomsById: { r1: room },
+    bots: [], exchangeTurns: {}, questions: {},
+    learning: {
+      pending: [{ id: 'lp1', sessionId: 'r1', botId: 'a', title: 'Remember release flow', body: 'Always tag rc first' }],
+    },
+  }
+  const closedCalls = []
+  const actions = {
+    beginVisit() {}, endVisit() {}, clearLive() {},
+    toggleDetails() {},
+    toggleApproval() {},
+    toggleGoal() {},
+    closeApproval: () => closedCalls.push('closeApproval'),
+    closeGoal: () => closedCalls.push('closeGoal'),
+  }
+  const props = (uiState = {}) => ({
+    sessionId: 'r1',
+    useRoster: hook(teamRoster),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook({}),
+    useTurnClock: hook({}),
+    useUi: hook(uiState),
+    useLive: hook({}),
+    useConnection: hook({ status: 'reconnecting' }),
+    useWork: hook({
+      bots: {},
+      rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+      approvals: [{ id: 'ap1', botId: 'a', roomId: 'r1', tool: 'bash', answerable: true, at: 100 }],
+    }),
+    useComputer: hook({
+      asks: {},
+      leases: [{ id: 'c1', botId: 'a', appName: 'Terminal' }],
+    }),
+    PendingLearning: () => null,
+    actions,
+  })
+
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: 'r1' }))) })
+
+  // 5 active room pods (connection, approvals, goal, computer, member-work):
+  // Top 2 urgency rows are connection (0) and approvals (1); remaining 3 sit in overflow (hidden in-place, never unmounted).
+  const island = document.querySelector('.bt-island')
+  assert.ok(island)
+  assert.equal(document.querySelector('.bt-pill-name')?.textContent, 'Product Launch Team')
+  const moreBtn = document.querySelector('button.bt-island-more')
+  assert.ok(moreBtn, 'overflow +N more button renders')
+  assert.equal(moreBtn.textContent, '+3 more')
+  assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null)
+  // Primary rows show connection alert and approval bar; overflow pods stay mounted but hidden.
+  assert.ok(document.querySelector('.bt-island-pod-item:not([hidden]) [data-tone="warn"]'), 'connection alert is rank 1')
+  assert.ok(document.querySelector('.bt-island-pod-item:not([hidden]) .bt-apv-bar'), 'approvals is rank 2')
+  const hiddenGoalItem = document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')
+  assert.ok(hiddenGoalItem, 'goal pod remains mounted in stable slot')
+  assert.equal(hiddenGoalItem.hidden, true, 'goal is hidden in overflow while connection + approvals are top 2')
+  // Production pods populate per-pod keyed live regions on DynamicIsland even while hidden in overflow.
+  const liveTextOf = podId => island.querySelector(`.bt-sr[data-pod-id="${podId}"][aria-live="polite"]`)?.textContent ?? ''
+  assert.match(liveTextOf('connection'), /Reconnecting…/, 'connection pod announces polite status')
+  assert.match(liveTextOf('approvals'), /Waiting for your approval · 1/, 'approvals pod announces pending count')
+  assert.match(liveTextOf('goal'), /Ship v2\.4 Release/, 'hidden overflow goal pod announces its title')
+  assert.match(liveTextOf('computer'), /Computer use · 1/, 'hidden overflow computer pod announces active leases')
+  assert.match(liveTextOf('member-work'), /Nova/, 'hidden overflow member-work pod announces member activity')
+  // ConnectionIslandPod omits duplicate role/aria-live on its bar inside HeaderPill so
+  // screen readers only hear DynamicIsland's persistent .bt-sr live region once.
+  const connBar = island.querySelector('[data-tone="warn"]')
+  assert.ok(connBar, 'connection bar renders')
+  assert.equal(connBar.getAttribute('role'), null, 'connection bar omits duplicate role inside DynamicIsland')
+  assert.equal(connBar.getAttribute('aria-live'), null, 'connection bar omits duplicate aria-live inside DynamicIsland')
+  assert.equal(island.querySelectorAll('.bt-sr[data-pod-id="connection"]').length, 1, 'only one live region exists for connection pod')
+
+  // Verify error connection state uses assertive .bt-sr without duplicating role="alert" on the bar,
+  // and that active workers render WorkerPillStatus in .bt-pill instead of an island pod.
+  const workerRoom = {
+    ...room,
+    workers: [
+      { id: 'w1', botId: 'a', roomId: 'r1', title: 'Run release checks', status: 'running', updatedAt: 100 },
+      { id: 'w2', botId: 'b', roomId: 'r1', title: 'Verify bundle diff', status: 'running', updatedAt: 200 },
+    ],
+  }
+  const workerRoster = { ...teamRoster, roomsById: { r1: workerRoom } }
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...props({}),
+      useRoster: hook(workerRoster),
+      useConnection: hook({ status: 'error' }),
+      useWork: hook({
+        bots: {},
+        rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+        approvals: [],
+      }),
+    }))
+  })
+  const errorBar = island.querySelector('[data-tone="error"]')
+  assert.ok(errorBar, 'error connection bar renders')
+  assert.equal(errorBar.getAttribute('role'), null, 'error connection bar omits duplicate alert role inside DynamicIsland')
+  assert.equal(errorBar.getAttribute('aria-live'), null, 'error connection bar omits duplicate assertive aria-live inside DynamicIsland')
+  assert.equal(island.querySelectorAll('[aria-live="assertive"]').length, 1, 'only one assertive live region exists in island')
+  assert.match(island.querySelector('.bt-sr[data-pod-id="connection"][aria-live="assertive"]')?.textContent ?? '', /Live updates paused: message too large/)
+  const pillWithWorkers = document.querySelector('button.bt-pill')
+  assert.ok(pillWithWorkers?.getAttribute('aria-describedby'), 'pill exposes aria-describedby for active WorkerPillStatus')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="workers"]'), null, 'workers are rendered in pill rather than as an island pod')
+
+  // Without connection/approvals, goal (rank 3) and computer (rank 5) take the top 2 primary slots
+  // ahead of member-work (rank 8).
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...props({}),
+      useRoster: hook(workerRoster),
+      useConnection: hook({ status: 'connected' }),
+      useWork: hook({
+        bots: {},
+        rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+        approvals: [],
+      }),
+    }))
+  })
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')?.hidden, false, 'goal stays in primary rows')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="computer"]')?.hidden, false, 'computer ranks ahead of member-work into primary rows')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="member-work"]')?.hidden, true, 'member-work overflows behind goal and computer')
+
+  // Opening computer pod sets data-open; if computer lease disappears while other pods remain,
+  // computerOpen must clear so data-open drops and height measurement resumes.
+  const computerBarBtn = document.querySelector('.bt-island-pod-item[data-pod-id="computer"] button')
+  assert.ok(computerBarBtn, 'computer pod toggle button renders')
+  await act(async () => { computerBarBtn.click() })
+  assert.equal(island.hasAttribute('data-open'), true, 'opening computer pod sets data-open on island')
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...props({}),
+      useRoster: hook(teamRoster),
+      useConnection: hook({ status: 'connected' }),
+      useComputer: hook({ asks: {}, leases: [] }),
+      useWork: hook({
+        bots: {},
+        rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+        approvals: [],
+      }),
+    }))
+  })
+  assert.equal(island.hasAttribute('data-open'), false, 'island clears data-open when computer lease disappears')
+  island.getBoundingClientRect = () => ({ height: 84 })
+  await act(async () => { roInstances.forEach(ro => ro.trigger()) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '84px', 'height measurement resumes after computer lease disappears')
+
+  // Restore original 5-pod state (connection + approvals + goal + computer + member-work) for overflow interaction checks.
+  await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: 'r1' }))) })
+
+  // Clicking +3 more closes open approval panel and reveals hidden pods in-place inside .bt-goal-pod.
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.deepEqual(closedCalls, ['closeApproval'])
+  // Re-render with approvalOpen cleared (as host UI store does when closeApproval fires).
+  await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: null }))) })
+  const overflowPod = document.querySelector('.bt-goal-pod[data-overflow-open]')
+  assert.ok(overflowPod, 'overflow tray opens in-place')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')?.hidden, false, 'goal pod becomes visible in overflow tray')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="member-work"]')?.hidden, false, 'member-work pod becomes visible in overflow tray')
+  assert.ok(overflowPod.querySelector('.bt-goal-bar'), 'goal pod renders inside overflow tray')
+  assert.ok(overflowPod.querySelector('.bt-mw-island-bar'), 'member-work pod renders inside overflow tray')
+
+  // Pressing Escape while focus is inside an overflow pod closes the tray and returns focus to +N more.
+  const overflowGoalBtn = document.querySelector('.bt-island-pod-item[data-pod-id="goal"] button')
+  assert.ok(overflowGoalBtn, 'overflow goal pod contains a focusable button')
+  overflowGoalBtn.focus()
+  assert.equal(document.activeElement, overflowGoalBtn, 'focus enters overflow pod button')
+  await act(async () => {
+    document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null, 'Escape closes overflow tray')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')?.hidden, true, 'goal pod returns to hidden state')
+  assert.equal(document.activeElement, document.querySelector('button.bt-island-more'), 'Escape returns focus to +N more trigger button')
+
+  // Clicking +N more to collapse while focus is inside an overflow pod also returns focus to +N more.
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.ok(document.querySelector('.bt-goal-pod[data-overflow-open]'))
+  overflowGoalBtn.focus()
+  assert.equal(document.activeElement, overflowGoalBtn)
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null, 'clicking +N more closes overflow tray')
+  assert.equal(document.activeElement, document.querySelector('button.bt-island-more'), 'toggleOverflow returns focus to +N more trigger button')
+
+  // Opening again and clicking outside closes the overflow tray without hijacking focus to +N more.
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.ok(document.querySelector('.bt-goal-pod[data-overflow-open]'))
+  overflowGoalBtn.focus()
+  await act(async () => {
+    document.body.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true }))
+  })
+  assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null, 'outside pointerdown closes overflow tray')
+  assert.notEqual(document.activeElement, document.querySelector('button.bt-island-more'), 'outside pointerdown does not steal focus back to +N more')
+
+  // ResizeObserver publishes --bt-island-height when collapsed, ignores taller .bt-head siblings,
+  // and ignores open expansions.
+  const head = document.querySelector('.bt-head')
+  let mockHeight = 108
+  head.getBoundingClientRect = () => ({ height: 180 })
+  island.getBoundingClientRect = () => ({ height: mockHeight })
+  await act(async () => { roInstances.forEach(ro => ro.trigger()) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'measures island height rather than inflated .bt-head height')
+
+  // Open the overflow tray (sets data-open) and grow mockHeight -> must NOT overwrite --bt-island-height.
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(island.hasAttribute('data-open'), true)
+  mockHeight = 420
+  await act(async () => { roInstances.forEach(ro => ro.trigger()) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'open panel height must not shift --bt-island-height')
+
+  // While closing (data-morph + [data-closing] slot), height changes are ignored;
+  // once data-open, data-morph, and [data-closing] clear, MutationObserver re-measures
+  // even without another ResizeObserver callback (since height:0 closing slots unmount silently).
+  mockHeight = 76
+  island.setAttribute('data-morph', '')
+  const closingSlot = document.createElement('div')
+  closingSlot.className = 'bt-island-slot'
+  closingSlot.setAttribute('data-closing', '')
+  island.appendChild(closingSlot)
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(island.hasAttribute('data-open'), false)
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'waits while data-morph and [data-closing] remain')
+  await act(async () => { island.removeAttribute('data-morph'); await delay(0) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'still waits while [data-closing] remains')
+  await act(async () => { closingSlot.remove(); await delay(0) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '76px', 're-measures collapsed height once exit markers clear')
+
+  // When GoalBar is open while higher-priority pods (connection + approvals) are present,
+  // connection and approvals remain visible in primary rows (not displaced) and the open
+  // GoalBar is revealed in-place via the overflow panel without remounting.
+  await act(async () => { root.render(h(RealHeaderPill, props({ goalOpen: 'r1' }))) })
+  const openGoalItem = document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')
+  assert.ok(document.querySelector('.bt-goal-pod[data-overflow-open]'), 'open overflow pod expands overflow area')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="connection"]')?.hidden, false, 'connection remains visible in primary rows')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="approvals"]')?.hidden, false, 'approvals remains visible in primary rows and is not displaced')
+  assert.ok(openGoalItem && openGoalItem.hidden === false, 'open GoalBar is visible in-place')
+  assert.ok(openGoalItem.querySelector('.bt-goal-bar'), 'open GoalBar remains mounted')
+
+  // GoalCompose draft text survives when connection + approvals arrive while typing.
+  const noGoalRoom = { ...room, goal: undefined }
+  const noGoalRoster = { ...teamRoster, roomsById: { r1: noGoalRoom } }
+  const composeProps = (withConn) => ({
+    ...props({ goalCompose: 'r1' }),
+    useRoster: hook(noGoalRoster),
+    useConnection: hook(withConn ? { status: 'reconnecting' } : { status: 'connected' }),
+  })
+  await act(async () => { root.render(h(RealHeaderPill, composeProps(false))) })
+  const briefBox = document.querySelector('#bt-goal-brief')
+  assert.ok(briefBox, 'GoalCompose textarea renders')
+  const propsKey = Object.keys(briefBox).find(k => k.startsWith('__reactProps$'))
+  assert.ok(propsKey, 'GoalCompose textarea has React props fiber')
+  await act(async () => {
+    briefBox[propsKey].onChange({ target: { value: 'Draft release plan' }, currentTarget: briefBox })
+  })
+  assert.equal(document.querySelector('#bt-goal-brief')?.value, 'Draft release plan')
+  assert.equal(document.querySelector('.bt-goal-compose button.bt-send')?.disabled, false, 'Start button enables when brief is non-empty')
+  await act(async () => { root.render(h(RealHeaderPill, composeProps(true))) })
+  const briefBoxAfter = document.querySelector('#bt-goal-brief')
+  assert.ok(briefBoxAfter === briefBox, 'GoalCompose textarea DOM node is not remounted when connection arrives')
+  assert.equal(briefBoxAfter.value, 'Draft release plan', 'GoalCompose draft text is preserved')
+  assert.equal(document.querySelector('.bt-goal-compose button.bt-send')?.disabled, false, 'Start button stays enabled with preserved draft')
+
+  // Transitioning from plain .bt-pill (no island) directly into an open island (goalCompose)
+  // must NOT leave stale 40px inline --bt-island-height or data-bt-island-measured overriding body[data-bt-goal].
+  const plainProps = {
+    ...props({}),
+    useRoster: hook({ ...noGoalRoster, learning: { pending: [] } }),
+    useConnection: hook({ status: 'connected' }),
+    useWork: hook({ bots: {}, rooms: {}, approvals: [] }),
+    useComputer: hook({ asks: {}, leases: [] }),
+  }
+  const roCountBeforePlain = roInstances.length
+  await act(async () => { root.render(h(RealHeaderPill, plainProps)) })
+  assert.ok(document.querySelector('.bt-island') === null, 'plain pill renders without .bt-island')
+  assert.equal(roInstances.length, roCountBeforePlain, 'no ResizeObserver created when showIsland is false')
+  assert.equal(roInstances.every(ro => ro.targets.length === 0), true, 'prior ResizeObservers are disconnected when showIsland is false')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'plain pill does not stamp inline --bt-island-height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'plain pill does not set data-bt-island-measured')
+  await act(async () => {
+    root.render(h(RealHeaderPill, { ...plainProps, useUi: hook({ goalCompose: 'r1' }) }))
+  })
+  assert.ok(document.querySelector('.bt-island[data-open]'), 'island mounts directly in open state')
+  assert.equal(document.body.hasAttribute('data-bt-goal'), true, 'body[data-bt-goal] fallback attribute is active')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'open-on-mount island leaves --bt-island-height unset so CSS fallback applies')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'open-on-mount island does not set data-bt-island-measured')
+
+  // Zero-height .bt-island transient rect must NOT fall back to 40px .bt-head height.
+  await act(async () => { root.render(h(RealHeaderPill, props({}))) })
+  const headForZero = document.querySelector('.bt-head')
+  const islandForZero = document.querySelector('.bt-island')
+  document.body.style.removeProperty('--bt-island-height')
+  delete document.body.dataset.btIslandMeasured
+  headForZero.getBoundingClientRect = () => ({ height: 40, width: 640 })
+  islandForZero.getBoundingClientRect = () => ({ height: 0, width: 380 })
+  roInstances.at(-1).trigger()
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', '0px island rect does not fall back to 40px .bt-head height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, '0px island rect does not stamp data-bt-island-measured')
+
+  // Empty visible .bt-island-pod-item (lazy pod chunk still suspended) must NOT stamp
+  // top-only 42px height; once its child mounts, MutationObserver re-measures real height.
+  const firstVisiblePodItem = islandForZero.querySelector('.bt-island-pod-item:not([hidden])')
+  const savedPodChildren = Array.from(firstVisiblePodItem.childNodes)
+  firstVisiblePodItem.replaceChildren()
+  islandForZero.getBoundingClientRect = () => ({ height: 42, width: 380 })
+  roInstances.at(-1).trigger()
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'empty suspended pod item does not stamp 42px partial height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'empty suspended pod item keeps body[data-bt-goal] fallback active')
+  islandForZero.getBoundingClientRect = () => ({ height: 74, width: 380 })
+  firstVisiblePodItem.replaceChildren(...savedPodChildren)
+  await act(async () => { await Promise.resolve() })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '74px', 're-measures real height once suspended pod child mounts')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), true, 'marks measured once pod child renders')
+
+  // While a panel is open, a background podRows change (1 -> 2) must keep the last measured
+  // --bt-island-height instead of clearing to body[data-bt-goal] fallback; once the panel
+  // closes, MutationObserver re-measures the new 2-row collapsed height.
+  const onePodProps = (uiState) => ({
+    ...props(uiState),
+    useConnection: hook({ status: 'connected' }),
+    useWork: hook({ bots: {}, rooms: {}, approvals: [] }),
+    useComputer: hook({ asks: {}, leases: [] }),
+  })
+  await act(async () => { root.render(h(RealHeaderPill, onePodProps({}))) })
+  const onePodIsland = document.querySelector('.bt-island')
+  let bgHeight = 76
+  onePodIsland.getBoundingClientRect = () => ({ height: bgHeight })
+  await act(async () => { roInstances.forEach(ro => ro.trigger()) })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '76px', 'measures 1-row collapsed height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), true)
+  // Open goal panel, then add a second pod (connection) in the background (podRows 1 -> 2).
+  await act(async () => { root.render(h(RealHeaderPill, onePodProps({ goalOpen: 'r1' }))) })
+  bgHeight = 360
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...onePodProps({ goalOpen: 'r1' }),
+      useConnection: hook({ status: 'reconnecting' }),
+    }))
+  })
+  assert.equal(onePodIsland.hasAttribute('data-open'), true, 'island remains open during background podRows change')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '76px', 'preserves last measured height while panel is open even when podRows changes')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), true, 'keeps data-bt-island-measured while panel is open')
+  // Close panel -> re-measures 2-row collapsed height without padding jump while open.
+  bgHeight = 108
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...onePodProps({}),
+      useConnection: hook({ status: 'reconnecting' }),
+    }))
+    await delay(0)
+  })
+  assert.equal(onePodIsland.hasAttribute('data-open'), false)
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 're-measures updated 2-row collapsed height once panel closes')
+
+  // Switching directly to a DIFFERENT session (r1 -> r2) where the destination island mounts
+  // already expanded (data-open) must clear session r1's stale 108px inline --bt-island-height
+  // so r2's body[data-bt-goal] fallback takes over cleanly until r2 collapses.
+  const room2Roster = {
+    ...teamRoster,
+    roomsById: {
+      ...teamRoster.roomsById,
+      r2: { ...room, id: 'r2', name: 'Launch Room 2' },
+    },
+  }
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...onePodProps({ goalOpen: 'r2' }),
+      sessionId: 'r2',
+      useRoster: hook(room2Roster),
+    }))
+  })
+  assert.ok(document.querySelector('.bt-island[data-open]'), 'destination session r2 mounts expanded')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'switching sessions into an expanded island clears previous session inline height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'switching sessions into an expanded island clears data-bt-island-measured')
+  // Once r2 collapses, it measures its own 1-row height cleanly.
+  const r2Island = document.querySelector('.bt-island')
+  r2Island.getBoundingClientRect = () => ({ height: 74 })
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...onePodProps({}),
+      sessionId: 'r2',
+      useRoster: hook(room2Roster),
+    }))
+    await delay(0)
+  })
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '74px', 'destination session r2 measures its own collapsed height after closing')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), true)
+
+  // Narrow .bt-head width tracking sets data-bt-head-width only while memoryNotice is active.
+  let headWidth = 520
+  headForZero.getBoundingClientRect = () => ({ height: 40, width: headWidth })
+  assert.equal(headForZero.dataset.btHeadWidth, undefined, 'no data-bt-head-width when memoryNotice is inactive')
+  await act(async () => {
+    root.render(h(RealHeaderPill, {
+      ...props({}),
+      useMemoryNews: hook({ a: { seen: Date.now() } }),
+    }))
+  })
+  assert.equal(headForZero.dataset.btHeadWidth, 'sm', '520px .bt-head sets data-bt-head-width=sm while MemoryNotice is active')
+  headWidth = 390
+  for (const ro of roInstances) if (ro.targets.includes(headForZero)) ro.trigger()
+  assert.equal(headForZero.dataset.btHeadWidth, 'xs', '390px .bt-head sets data-bt-head-width=xs')
+  headWidth = 720
+  for (const ro of roInstances) if (ro.targets.includes(headForZero)) ro.trigger()
+  assert.equal(headForZero.dataset.btHeadWidth, undefined, 'wide .bt-head clears data-bt-head-width')
+})
+
+test('DynamicIsland defaults to uncapped rows, preserves mounted pod instances across overflow transitions, springs width, and announces overflow pods via persistent live regions', async (t) => {
+  const islandBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/ui/island.js', import.meta.url))],
+    bundle: true, format: 'cjs', platform: 'node', write: false,
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  const animateCalls = []
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = function animate(keyframes, options) {
+    animateCalls.push({ target: this, keyframes, options })
+    return { cancel() {}, finished: Promise.resolve(), onfinish: null }
+  }
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver', 'ResizeObserver', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(islandBundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout, clearTimeout, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { DynamicIsland } = localMod.exports
+  let voiceMounts = 0
+  let voiceUnmounts = 0
+  function StatefulVoicePod() {
+    React.useEffect(() => {
+      voiceMounts += 1
+      return () => { voiceUnmounts += 1 }
+    }, [])
+    return h('div', { className: 'p-voice' }, 'Live voice')
+  }
+  const pods = [
+    { id: 'p1', node: h('div', { className: 'p1' }, 'Primary 1'), announcement: 'Primary status' },
+    { id: 'p2', node: h('div', { className: 'p2' }, 'Primary 2') },
+    { id: 'p3', node: h('div', { className: 'p3' }, 'Overflow 1'), announcement: 'Overflow polite update' },
+    { id: 'p4', node: h('div', { className: 'p4' }, 'Overflow 2'), announcement: 'Overflow critical alert', live: 'assertive' },
+  ]
+  root = createRoot(document.getElementById('mount'))
+  let islandWidth = 380
+
+  // 0. Default maxVisiblePods is 0 (uncapped) so Classic StandaloneIsland keeps all 3 pods visible.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: null,
+      pods: pods.slice(0, 3),
+      morphKey: 'classic',
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-island-more'), null, 'uncapped by default (no +N more chip)')
+  assert.equal(document.querySelectorAll('.bt-island-pod-item:not([hidden])').length, 3, 'all 3 pods visible by default')
+
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      pods: pods.slice(0, 2),
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+    }))
+  })
+  const island = document.querySelector('.bt-island')
+  Object.defineProperty(island, 'offsetWidth', { configurable: true, get: () => islandWidth })
+  Object.defineProperty(island, 'offsetHeight', { configurable: true, get: () => 104 })
+
+  // 1. Appearing topActions (e.g. Memory updated) triggers useMorph width spring.
+  animateCalls.length = 0
+  islandWidth = 460
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      topActions: h('button', { type: 'button', className: 'bt-pill-mem-btn' }, 'Memory updated'),
+      pods: pods.slice(0, 2),
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+    }))
+  })
+  assert.ok(animateCalls.length >= 1, 'topActions appearance triggers spring morph animation')
+
+  // 2. Disappearing topActions triggers useMorph width spring back to 380.
+  animateCalls.length = 0
+  islandWidth = 380
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      pods: pods.slice(0, 2),
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+    }))
+  })
+  assert.ok(animateCalls.length >= 1, 'topActions dismissal triggers spring morph animation')
+
+  // 3. Adding overflow pods triggers useMorph (380 -> 460), keeps overflow DOM mounted-but-hidden,
+  //    and announces overflow pods via persistent live regions.
+  animateCalls.length = 0
+  islandWidth = 460
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      pods,
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+    }))
+  })
+  assert.ok(animateCalls.length >= 1, 'hasOverflow change triggers spring morph animation')
+  const p3Slot = document.querySelector('.bt-island-pod-item[data-pod-id="p3"]')
+  assert.ok(p3Slot, 'overflow pod remains mounted in stable slot')
+  assert.equal(p3Slot.hidden, true, 'overflow pod is hidden while collapsed')
+  const politeLives = Array.from(island.querySelectorAll('.bt-sr[aria-live="polite"]'))
+  const assertiveLives = Array.from(island.querySelectorAll('.bt-sr[aria-live="assertive"]'))
+  assert.deepEqual(politeLives.map(el => el.dataset.podId), ['p1', 'p3'], 'each polite pod has its own keyed live region')
+  assert.deepEqual(politeLives.map(el => el.textContent), ['Primary status', 'Overflow polite update'])
+  assert.deepEqual(assertiveLives.map(el => el.dataset.podId), ['p4'])
+  assert.deepEqual(assertiveLives.map(el => el.textContent), ['Overflow critical alert'])
+  const p1LiveNode = politeLives[0]
+  const p3LiveNode = politeLives[1]
+  // Updating only p3 updates p3's live region without changing p1's live region node or text.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
+      pods: [pods[0], pods[1], { ...pods[2], announcement: 'Overflow polite updated' }, pods[3]],
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+    }))
+  })
+  assert.equal(island.querySelector('.bt-sr[data-pod-id="p1"]'), p1LiveNode, 'unrelated polite live region node is preserved')
+  assert.equal(p1LiveNode.textContent, 'Primary status', 'unrelated polite live region text is unchanged')
+  assert.equal(island.querySelector('.bt-sr[data-pod-id="p3"]'), p3LiveNode, 'updated polite live region node is preserved')
+  assert.equal(p3LiveNode.textContent, 'Overflow polite updated', 'updated polite live region reflects new announcement')
+
+  // 3b. Switching resetKey (e.g. sessionId) resets overflowOpen synchronously on the first commit
+  //     even while hasOverflow stays true (no 1-frame expanded flash).
+  const layoutOverflowStates = []
+  function LayoutProbe({ session }) {
+    React.useLayoutEffect(() => {
+      layoutOverflowStates.push({
+        session,
+        expanded: document.querySelector('button.bt-island-more')?.getAttribute('aria-expanded'),
+        overflowAttr: document.querySelector('.bt-goal-pod')?.hasAttribute('data-overflow-open'),
+      })
+    }, [session])
+    return h('div', { className: 'p1' }, `Primary ${session}`)
+  }
+  const keyedPods = (session) => [
+    { id: 'p1', node: h(LayoutProbe, { session }), announcement: 'Primary status' },
+    pods[1],
+    pods[2],
+    pods[3],
+  ]
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Session A'),
+      pods: keyedPods('session-a'),
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+      resetKey: 'session-a',
+    }))
+  })
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(document.querySelector('button.bt-island-more')?.getAttribute('aria-expanded'), 'true', 'overflow opened in session A')
+  layoutOverflowStates.length = 0
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Session B'),
+      pods: keyedPods('session-b'),
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+      resetKey: 'session-b',
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-island-more')?.getAttribute('aria-expanded'), 'false', 'overflow resets to collapsed on sessionId/resetKey switch')
+  assert.equal(layoutOverflowStates[0]?.session, 'session-b')
+  assert.equal(layoutOverflowStates[0]?.expanded, 'false', 'first layout commit of session B already has aria-expanded=false')
+  assert.equal(layoutOverflowStates[0]?.overflowAttr, false, 'first layout commit of session B does not flash data-overflow-open')
+
+  // 4. Stateful pod (e.g. LiveVoicePod) never unmounts when pushed into overflow, and
+  //    strict urgency order keeps higher-priority rows (e.g. connection + approvals) visible.
+  voiceMounts = 0
+  voiceUnmounts = 0
+  const voicePod = { id: 'live-voice', node: h(StatefulVoicePod), open: false }
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+      pods: [pods[1], voicePod],
+      maxVisiblePods: 2,
+      morphKey: 'voice',
+    }))
+  })
+  assert.equal(voiceMounts, 1)
+  assert.equal(voiceUnmounts, 0)
+  // Higher-priority pods (p1=connection, p2=approvals) arrive -> p1 and p2 stay visible,
+  // while live-voice hides in-place in overflow without unmounting or resetting its session.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+      pods: [pods[0], pods[1], voicePod],
+      maxVisiblePods: 2,
+      morphKey: 'voice',
+    }))
+  })
+  assert.equal(voiceMounts, 1, 'live-voice does not remount when moved to overflow')
+  assert.equal(voiceUnmounts, 0, 'live-voice does not unmount when moved to overflow')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p1"]')?.hidden, false, 'rank-1 pod stays visible')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p2"]')?.hidden, false, 'rank-2 pod (e.g. approvals) stays visible and is not displaced by live-voice')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="live-voice"]')?.hidden, true, 'live-voice hides in-place in overflow')
+  // Expanding +1 more reveals live-voice in-place without remounting.
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(voiceMounts, 1, 'revealing overflow pod does not remount it')
+  assert.equal(voiceUnmounts, 0, 'revealing overflow pod does not unmount it')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="live-voice"]')?.hidden, false, 'live-voice becomes visible when overflow opens')
+})
+
+test('ConnectionIslandPod retains ARIA live attrs by default and widened collapsed island preserves 120px side clearance', async () => {
+  const { ConnectionIslandPod } = module.exports
+  const warnPod = ConnectionIslandPod({ status: 'reconnecting' })
+  assert.equal(warnPod.props.barAttrs.role, 'status')
+  assert.equal(warnPod.props.barAttrs['aria-live'], 'polite')
+  const errPod = ConnectionIslandPod({ status: 'error' })
+  assert.equal(errPod.props.barAttrs.role, 'alert')
+  assert.equal(errPod.props.barAttrs['aria-live'], 'assertive')
+  const silentPod = ConnectionIslandPod({ status: 'error', announce: false })
+  assert.equal(silentPod.props.barAttrs.role, undefined)
+  assert.equal(silentPod.props.barAttrs['aria-live'], undefined)
+  assert.equal(silentPod.props.barAttrs['data-tone'], 'error')
+
+  const { GOAL_CSS, POD_PRIORITY } = await import('../src/client/goal.js')
+  const { ISLAND_CSS } = await import('../src/client/ui/island.js')
+  const { SHELL_CSS } = await import('../src/client/styles.js')
+  assert.ok(POD_PRIORITY.computer < POD_PRIORITY.todo, 'computer ranks ahead of todo')
+  assert.ok(POD_PRIORITY.todo < POD_PRIORITY['member-work'], 'todo ranks ahead of member-work')
+  assert.match(GOAL_CSS, /\.bt-island:has\(\.bt-pill-mem-btn,\.bt-island-more\)\{width:min\(460px,calc\(100% - 120px\)\)\}/)
+  assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage\{/, 'GoalBar .bt-goal-stage rule is scoped to .bt-goal-label')
+  assert.match(GOAL_CSS, /\.bt-goal-label>\.bt-goal-stage::before\{/, 'GoalBar .bt-goal-stage::before rule is scoped to .bt-goal-label')
+  assert.doesNotMatch(GOAL_CSS, /\n\.bt-goal-stage(?:\{|::before)/, 'no unscoped .bt-goal-stage rule collides with GoalPanel rows')
+  assert.doesNotMatch(SHELL_CSS, /\.bt-head\{[^}]*container-type:/, '.bt-head must not set container-type (would trap .bt-island underneath DSH headerLeading)')
+  assert.match(SHELL_CSS, /\.bt-pill-shell:has\(>\.bt-pill-mem-btn\)\{[^}]*overflow:hidden/, '.bt-pill-shell:has(>.bt-pill-mem-btn) clips overflow cleanly only when chip is mounted')
+  assert.doesNotMatch(SHELL_CSS, /\.bt-pill-shell\[data-memory\]/, '.bt-pill-shell chrome does not depend on data-memory before lazy IslandNotice mounts')
+  assert.match(SHELL_CSS, /\.bt-head\[data-bt-head-width=xs\] \.bt-pill-shell \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow header width compacts MemoryNotice chip inside .bt-pill-shell')
+  assert.match(SHELL_CSS, /@media \(max-width:420px\)\{\.bt-pill-shell \.bt-pill-mem-btn\{width:28px;padding:0\}\.bt-pill-shell \.bt-pill-mem-lbl\{display:none\}\}/, 'narrow viewport fallback compacts MemoryNotice chip inside .bt-pill-shell')
+  assert.match(GOAL_CSS, /\.bt-head:is\(\[data-bt-head-width=sm\],\[data-bt-head-width=xs\]\) \.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn/, 'narrow header width compacts MemoryNotice chip so +N more stays unclipped')
+  assert.match(GOAL_CSS, /@media \(max-width:560px\)\{\.bt-island:has\(\.bt-island-more\) \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'narrow viewport fallback compacts MemoryNotice chip when +N more is shown')
+  assert.match(GOAL_CSS, /@media \(max-width:420px\)\{\.bt-island \.bt-pill-mem-btn\{width:28px;padding:0\}/, 'very narrow viewport fallback compacts MemoryNotice chip')
+  assert.match(ISLAND_CSS, /:where\(\.bt-island-pod-item:has\(~ \.bt-island-pod-item:not\(\[hidden\]\)\)>\.bt-island-slot\[data-closing\]\)\{display:none\}/, 'closing slot hidden when followed by a visible sibling pod item')
+  assert.match(GOAL_CSS, /\.bt-goal-pod:not\(:has\(>\.bt-island-slot:last-child:not\(\[data-closing\]\),>\.bt-island-pod-item\[data-last-visible\]>\.bt-island-slot:last-child:not\(\[data-closing\]\)\)\)\{padding-bottom:4px\}/, 'GOAL_CSS drops padding-bottom when last visible pod item has an open slot')
+  assert.match(GOAL_CSS, /\.bt-goal-pod>\.bt-island-slot:not\(\[data-closing\]\),\.bt-goal-pod>\.bt-island-pod-item>\.bt-island-slot:not\(\[data-closing\]\)\{margin-top:4px\}/, 'GOAL_CSS keeps 4px margin-top for open slots inside .bt-island-pod-item')
+})
+
+test('DynamicIsland marks data-last-visible and GoalIsland useIslandStretch observes .bt-island-top', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  const roInstances = []
+  win.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.targets = []; roInstances.push(this) }
+    observe(el) { this.targets.push(el) }
+    unobserve(el) { this.targets = this.targets.filter(item => item !== el) }
+    disconnect() { this.targets = [] }
+    trigger() { this.cb(this.targets.map(target => ({ target }))) }
+  }
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'ResizeObserver', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    ResizeObserver: win.ResizeObserver, getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const islandBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/ui/island.js', import.meta.url))],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    external: ['react', 'react-dom'],
+  })
+  const islandMod = { exports: {} }
+  const ctx = {
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win), URL, URLSearchParams,
+    setTimeout, clearTimeout, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  }
+  runInNewContext(islandBundle.outputFiles[0].text, { ...ctx, module: islandMod, exports: islandMod.exports })
+  const { DynamicIsland } = islandMod.exports
+
+  root = createRoot(document.getElementById('mount'))
+  const pods = [
+    { id: 'p1', node: h('div', null, 'One') },
+    { id: 'p2', node: h('div', null, 'Two') },
+    { id: 'p3', node: h('div', null, 'Three') },
+  ]
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Room'),
+      pods,
+      maxVisiblePods: 2,
+      morphKey: 'closed',
+    }))
+  })
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p2"]')?.hasAttribute('data-last-visible'), true, 'second pod is marked data-last-visible when collapsed with overflow')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p3"]')?.hasAttribute('data-last-visible'), false, 'hidden overflow pod is not marked data-last-visible')
+  await act(async () => { document.querySelector('button.bt-island-more').click() })
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p2"]')?.hasAttribute('data-last-visible'), false, 'second pod clears data-last-visible when overflow expands')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p3"]')?.hasAttribute('data-last-visible'), true, 'last overflow pod gets data-last-visible when overflow expands')
+})
+
+test('HeaderPill restores focus to .bt-pill across lazy GoalIsland Suspense fallback-to-island swap', async (t) => {
+  let resolveGoal = null
+  const goalReady = new Promise((resolveFn) => { resolveGoal = resolveFn })
+  const lazyGoalPlugin = {
+    name: 'lazy-goal-stub',
+    setup(build) {
+      build.onResolve({ filter: /^\.\/goal\.js$/ }, () => ({ path: 'virtual:lazy-goal', namespace: 'lazy-goal' }))
+      build.onLoad({ filter: /.*/, namespace: 'lazy-goal' }, () => ({
+        contents: `
+          import { createElement as h, lazy, Suspense } from 'react'
+          export const goalView = () => null
+          const LazyInner = lazy(() => __testLazyGoalPromise)
+          export function GoalIsland(props) {
+            return h(Suspense, { fallback: props.pill ?? null }, h(LazyInner, props))
+          }
+        `,
+        loader: 'js',
+      }))
+    },
+  }
+  const lazyHeaderBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/header.js', import.meta.url))],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [lazyGoalPlugin],
+  })
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div><button id="other" type="button">Other</button></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const timeouts = new Set()
+  const trackTimeout = (fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn() }, ms); timeouts.add(id); return id }
+  const untrackTimeout = (id) => { timeouts.delete(id); clearTimeout(id) }
+  win.requestAnimationFrame = (fn) => trackTimeout(() => fn(performance.now()), 0)
+  win.cancelAnimationFrame = (id) => untrackTimeout(id)
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const id of timeouts) clearTimeout(id)
+    timeouts.clear()
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(lazyHeaderBundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), __testLazyGoalPromise: goalReady,
+    URL, URLSearchParams, setTimeout: trackTimeout, clearTimeout: untrackTimeout, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { HeaderPill: LazyHeaderPill } = localMod.exports
+  const now = Date.now()
+  const props = (conn) => ({
+    sessionId: 'a',
+    useRoster: hook({ byId: { a: { id: 'a', name: 'Chief', sessionId: 'a' } }, roomsById: {}, bots: [], exchangeTurns: {}, questions: {} }),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook({ a: { seen: now, changed: now } }),
+    useTurnClock: hook({}),
+    useUi: hook({}),
+    useLive: hook({}),
+    useConnection: hook(conn),
+    actions: { beginVisit() {}, endVisit() {}, clearLive() {}, toggleDetails() {}, openMemory() {} },
+  })
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => { root.render(h(LazyHeaderPill, props(null))) })
+  const memBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.ok(memBtn, 'memory button renders inside .bt-pill-shell')
+  await act(async () => { memBtn.focus() })
+  assert.equal(document.activeElement, memBtn)
+
+  // Pod arrives while GoalIsland lazy chunk is still suspended -> Suspense renders fallback pill.
+  await act(async () => { root.render(h(LazyHeaderPill, props({ status: 'reconnecting' }))) })
+  const fallbackPill = document.querySelector('button.bt-pill')
+  assert.ok(fallbackPill, 'Suspense fallback pill renders')
+  assert.equal(document.querySelector('.bt-island'), null, 'island is still suspended')
+  assert.equal(document.activeElement, fallbackPill, 'focus moves to fallback pill immediately')
+
+  // Lazy chunk resolves -> Suspense unmounts fallback pill and mounts .bt-island with new pill.
+  await act(async () => {
+    resolveGoal({
+      default: ({ pill, topActions }) => h('div', { className: 'bt-island' },
+        h('div', { className: 'bt-island-top' }, pill, topActions)),
+    })
+    await goalReady
+  })
+  const islandPill = document.querySelector('.bt-island button.bt-pill')
+  assert.ok(islandPill, 'resolved island renders new pill button')
+  assert.notEqual(islandPill, fallbackPill, 'resolved island mounted a distinct button element')
+  assert.equal(document.activeElement, islandPill, 'focus restores to resolved island .bt-pill instead of dropping to body')
+})
+
+test('HeaderPill collapses DynamicIsland overflow tray when clicking a single-action overflow pod and wraps untitled GoalBar detail in .bt-goal-title', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const timeouts = new Set()
+  const intervals = new Set()
+  const trackTimeout = (fn, ms) => { const id = setTimeout(() => { timeouts.delete(id); fn() }, ms); timeouts.add(id); return id }
+  const untrackTimeout = (id) => { timeouts.delete(id); clearTimeout(id) }
+  const trackInterval = (fn, ms) => { const id = setInterval(fn, ms); intervals.add(id); return id }
+  const untrackInterval = (id) => { intervals.delete(id); clearInterval(id) }
+  win.requestAnimationFrame = (fn) => trackTimeout(() => fn(performance.now()), 0)
+  win.cancelAnimationFrame = (id) => untrackTimeout(id)
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'PointerEvent', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, PointerEvent: win.MouseEvent, MutationObserver: win.MutationObserver,
+    ResizeObserver: win.ResizeObserver, requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const id of timeouts) clearTimeout(id)
+    timeouts.clear()
+    for (const id of intervals) clearInterval(id)
+    intervals.clear()
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(bundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    Event: win.Event, MouseEvent: win.MouseEvent, KeyboardEvent: win.KeyboardEvent,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout: trackTimeout, clearTimeout: untrackTimeout, setInterval: trackInterval, clearInterval: untrackInterval, queueMicrotask, performance, Promise, console,
+    require: (name) => {
+      if (name === 'react') return React
+      if (name === 'react-dom') return ReactDOM
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+      throw new Error(`unexpected module: ${name}`)
+    },
+  })
+  const { HeaderPill: RealHeaderPill } = localMod.exports
+  const openedActivities = []
+  const room = {
+    id: 'r1',
+    name: 'Product Launch Team',
+    members: ['a', 'b'],
+    admin: 'a',
+    workers: [{ id: 'w1', botId: 'a', roomId: 'r1', title: 'Audit release bundle', status: 'running', startedAt: Date.now() - 1000 }],
+    // Untitled goal verifies GoalBar wraps detailLabel in .bt-goal-title instead of a bare text node.
+    goal: {
+      id: 'g1', status: 'active', title: '', current: 0,
+      stages: [{ title: 'Verify all release artifacts before tagging', status: 'active', tasks: [] }],
+    },
+  }
+  const teamRoster = {
+    byId: { a: { id: 'a', name: 'Atlas', sessionId: 'a' }, b: { id: 'b', name: 'Nova', sessionId: 'b' } },
+    roomsById: { r1: room },
+    bots: [], exchangeTurns: {}, questions: {},
+  }
+  const actions = {
+    beginVisit() {}, endVisit() {}, clearLive() {},
+    toggleDetails() {},
+    toggleApproval() {},
+    toggleGoal() {},
+    openGroupActivity: (rid, botId) => openedActivities.push({ rid, botId }),
+  }
+  const props = {
+    sessionId: 'r1',
+    useRoster: hook(teamRoster),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook({}),
+    useTurnClock: hook({}),
+    useUi: hook({}),
+    useLive: hook({}),
+    useConnection: hook({ status: 'reconnecting' }),
+    useWork: hook({
+      bots: {},
+      workers: { w1: { tool: 'bash' } },
+      rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+      approvals: [{ id: 'ap1', botId: 'a', roomId: 'r1', tool: 'bash', answerable: true, at: 100 }],
+    }),
+    actions,
+  }
+
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => { root.render(h(RealHeaderPill, props)) })
+
+  // Open +N more overflow tray (goal and member-work are in overflow behind connection + approvals).
+  const moreBtn = document.querySelector('button.bt-island-more')
+  assert.ok(moreBtn, '+N more button renders when 4 pods are active')
+  await act(async () => { moreBtn.click() })
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'true', 'overflow tray opens on +N more click')
+
+  // Untitled GoalBar must wrap detailLabel inside .bt-goal-title span (no bare text node in .bt-goal-label).
+  const goalLabel = document.querySelector('.bt-goal-label')
+  assert.ok(goalLabel, 'GoalBar renders .bt-goal-label')
+  const bareTextNodes = Array.from(goalLabel.childNodes).filter(n => n.nodeType === win.Node.TEXT_NODE && n.textContent.trim().length > 0)
+  assert.equal(bareTextNodes.length, 0, 'untitled GoalBar must not place bare text nodes directly inside inline-flex .bt-goal-label')
+  const titleSpan = goalLabel.querySelector('.bt-goal-title')
+  assert.ok(titleSpan && titleSpan.textContent.includes('Verify all release artifacts'), 'untitled GoalBar wraps detailLabel in .bt-goal-title for ellipsis truncation')
+
+  // Click single-action MemberWorkIslandPod bar -> opens group activity and collapses overflow tray.
+  const memberWorkBar = document.querySelector('[data-pod-id="member-work"] button.bt-mw-island-bar')
+  assert.ok(memberWorkBar, 'single-action member-work overflow pod bar renders')
+  await act(async () => { memberWorkBar.click() })
+  assert.deepEqual(openedActivities, [{ rid: 'r1', botId: 'b' }])
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'false', 'overflow tray collapses after single-action member-work pod click')
+})
+
+test('DynamicIsland restores focus to +N more when a focused pod moves into hidden overflow and to .bt-pill when +N more unmounts', async (t) => {
+  const islandBundle = await build({
+    entryPoints: [fileURLToPath(new URL('../src/client/ui/island.js', import.meta.url))],
+    bundle: true, format: 'cjs', platform: 'node', write: false,
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'http://localhost/' })
+  const win = dom.window
+  const { document } = win
+  win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  win.Element.prototype.getAnimations = () => []
+  win.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), onfinish: null })
+  win.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  const globalKeys = ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver', 'ResizeObserver', 'getComputedStyle', 'IS_REACT_ACT_ENVIRONMENT']
+  const saved = new Map(globalKeys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, value] of Object.entries({
+    window: win, document, navigator: win.navigator, Element: win.Element, HTMLElement: win.HTMLElement,
+    SVGElement: win.SVGElement, Node: win.Node, Event: win.Event, MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent, MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win), IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value })
+  }
+  let root = null
+  t.after(async () => {
+    if (root) await act(async () => { root.unmount() })
+    for (const [k, desc] of saved) {
+      if (desc === undefined) delete globalThis[k]
+      else Object.defineProperty(globalThis, k, desc)
+    }
+    dom.window.close()
+  })
+  const localMod = { exports: {} }
+  runInNewContext(islandBundle.outputFiles[0].text, {
+    module: localMod, exports: localMod.exports, window: win, document, navigator: win.navigator,
+    Element: win.Element, HTMLElement: win.HTMLElement, SVGElement: win.SVGElement, Node: win.Node,
+    MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    URL, URLSearchParams, setTimeout, clearTimeout, queueMicrotask, performance, Promise, console,
+    require: (id) => {
+      if (id === 'react') return React
+      if (id === '@deepseek-ai/dsh-client-ui-primitives') return { useEscape: () => {} }
+      throw new Error(`unexpected require: ${id}`)
+    },
+  })
+  const { DynamicIsland } = localMod.exports
+  const { createRoot } = await import('react-dom/client')
+  root = createRoot(document.getElementById('mount'))
+
+  const pillEl = h('button', { type: 'button', className: 'bt-pill' }, 'Room')
+  const makePod = (id, label) => ({
+    id,
+    open: false,
+    node: h('button', { type: 'button', className: 'bt-island-pod-bar', 'data-pod-btn': id }, label),
+  })
+
+  // 1. Two visible pods (goal, todo) — user focuses todo button.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: pillEl,
+      maxVisiblePods: 2,
+      resetKey: 'room-1',
+      pods: [makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  const todoBtn = document.querySelector('button[data-pod-btn="todo"]')
+  assert.ok(todoBtn, 'todo button renders initially')
+  await act(async () => { todoBtn.focus() })
+  assert.equal(document.activeElement, todoBtn, 'todo button holds focus before overflow')
+
+  // 2. Higher-priority approvals pod arrives -> todo moves to hidden overflow; focus must move to +N more.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: pillEl,
+      maxVisiblePods: 2,
+      resetKey: 'room-1',
+      pods: [makePod('approvals', 'Approvals'), makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  const moreBtn = document.querySelector('button.bt-island-more')
+  assert.ok(moreBtn, '+N more button appears when 3rd pod arrives')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="todo"]')?.hidden, true, 'todo pod is hidden in overflow')
+  assert.equal(document.activeElement, moreBtn, 'focus moves to +N more instead of staying in hidden pod or dropping to body')
+
+  // 3. Approvals resolves while focus is on +N more -> +N more unmounts; focus must restore to .bt-pill.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: pillEl,
+      maxVisiblePods: 2,
+      resetKey: 'room-1',
+      pods: [makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-island-more'), null, '+N more unmounts when overflow clears')
+  assert.equal(document.activeElement, document.querySelector('button.bt-pill'), 'focus restores to .bt-pill when focused +N more unmounts')
+
+  // 4. Pill-less island: when focused +N more unmounts, focus falls back to the first visible pod button.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: null,
+      maxVisiblePods: 2,
+      resetKey: 'room-2',
+      pods: [makePod('approvals', 'Approvals'), makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  const pillLessMore = document.querySelector('button.bt-island-more')
+  assert.ok(pillLessMore)
+  await act(async () => { pillLessMore.focus() })
+  assert.equal(document.activeElement, pillLessMore)
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: null,
+      maxVisiblePods: 2,
+      resetKey: 'room-2',
+      pods: [makePod('goal', 'Goal'), makePod('todo', 'Todo')],
+    }))
+  })
+  assert.equal(document.activeElement, document.querySelector('button[data-pod-btn="goal"]'), 'pill-less island restores focus to first visible pod button when +N more unmounts')
+})
+
+test('pill-shell keeps focus-visible ring unclipped and DSH fallback heights match collapsed island geometry', async () => {
+  const { SHELL_CSS } = await import('../src/client/styles.js')
+  const { DSH_CONVERSATION_CSS } = await import('../src/client/styles-dsh.js')
+  assert.match(
+    SHELL_CSS,
+    /\.bt-pill-shell:has\(>\.bt-pill-mem-btn\) \.bt-pill\{[^}]*height:100%/,
+    '.bt-pill fills .bt-pill-shell height so inset focus ring is unclipped on all edges',
+  )
+  assert.match(
+    SHELL_CSS,
+    /\.bt-pill-shell:has\(>\.bt-pill-mem-btn\) \.bt-pill:focus-visible\{outline:2px solid var\(--bt-accent\);outline-offset:-2px\}/,
+    '.bt-pill inside overflow:hidden .bt-pill-shell uses inset outline-offset:-2px',
+  )
+  assert.match(DSH_CONVERSATION_CSS, /body\[data-bt-goal\]\{--bt-island-height:76px\}/)
+  assert.match(DSH_CONVERSATION_CSS, /body\[data-bt-goal="2"\]\{--bt-island-height:108px\}/)
+})
+
+
+

@@ -11,13 +11,44 @@ import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
 
 // Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
-// Measures its real scrollWidth so the capsule's spring runs between true widths.
-export function IslandNotice({ shown, icon = null, label, className = '' }) {
+// When `onClick` is provided, renders as an independent focusable button chip beside
+// the primary conversation button instead of hijacking its click target.
+export function IslandNotice({
+  shown,
+  icon = null,
+  label,
+  onClick = null,
+  ariaLabel = null,
+  className = '',
+  onFocus = null,
+  onBlur = null,
+  onMouseEnter = null,
+  onMouseLeave = null,
+}) {
   const inner = useRef(null)
   const [width, setWidth] = useState(0)
+  const interactive = typeof onClick === 'function'
   useLayoutEffect(() => {
-    if (shown) setWidth(inner.current?.scrollWidth ?? 0)
-  }, [label, shown])
+    if (!interactive && shown) setWidth(inner.current?.scrollWidth ?? 0)
+  }, [interactive, label, shown])
+  if (interactive) {
+    if (!shown) return null
+    return h(Fragment, null,
+      h('span', { className: 'bt-pill-mem-sep', 'aria-hidden': true }),
+      h('button', {
+        type: 'button',
+        className: className ? `bt-pill-mem-btn ${className}` : 'bt-pill-mem-btn',
+        'aria-label': ariaLabel || label,
+        title: ariaLabel || label,
+        onClick,
+        onFocus: onFocus || undefined,
+        onBlur: onBlur || undefined,
+        onMouseEnter: onMouseEnter || undefined,
+        onMouseLeave: onMouseLeave || undefined,
+      },
+      icon ? h('span', { className: 'bt-pill-mem-ico', 'aria-hidden': true }, icon) : null,
+      h('span', { className: 'bt-pill-mem-lbl' }, label)))
+  }
   return h('span', {
     className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
     'aria-hidden': true,
@@ -201,10 +232,10 @@ export function IslandPager({ count, index, onStep, onSelect = null, label = '',
 function IslandDismiss({ island, close }) {
   const closeRef = useRef(close)
   closeRef.current = close
-  useEscape(() => closeRef.current?.(), true, { priority: ESCAPE_PRIORITY.ISLAND })
+  useEscape(() => closeRef.current?.('escape'), true, { priority: ESCAPE_PRIORITY.ISLAND })
   useEffect(() => {
     const onDown = (event) => {
-      if (!island.current?.contains(event.target)) closeRef.current?.()
+      if (!island.current?.contains(event.target)) closeRef.current?.('outside')
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
@@ -213,34 +244,114 @@ function IslandDismiss({ island, close }) {
 }
 
 // The single canonical morphing top surface of DS Bot.
-// Accepts the primary `pill` plus an ordered list of active `pods`:
+// Accepts the primary `pill`, optional `topActions` (e.g. independent MemoryNotice button),
+// plus an ordered list of active `pods`:
 //   { id: string, node: ReactNode, open?: boolean, hoverOnly?: boolean }
+// When `maxVisiblePods > 0`, caps visible collapsed pod rows strictly to the first
+// `maxVisiblePods` pods in priority order and reveals remaining pods in-place without
+// unmounting or reparenting them when the `+N more` chip is toggled (or when an
+// overflow pod is open).
 export function DynamicIsland({
   pill,
+  topActions = null,
   pods = [],
+  maxVisiblePods = 0,
   compactBadge = null,
   hoverReveal = false,
   expanded = false,
   dismissible = false,
   morphKey = 'closed',
+  resetKey = null,
   onClose = null,
   className = '',
   dataAttrs = null,
 }) {
   const island = useRef(null)
+  const moreBtnRef = useRef(null)
+  const focusTrackRef = useRef(null)
+  const outsideDismissRef = useRef(false)
+  const prevHasOverflowRef = useRef(false)
+  const prevResetKeyRef = useRef(resetKey)
   const leaveTimer = useRef(null)
-  const [hovered, setHovered] = useState(false)
+  const [hoveredState, setHoveredState] = useState(null)
+  const [overflowState, setOverflowState] = useState(null)
+  const hovered = hoveredState?.key === resetKey && hoveredState.open === true
+  const overflowOpen = overflowState?.key === resetKey && overflowState.open === true
+  const setHovered = (open) => setHoveredState(open ? { key: resetKey, open: true } : null)
+  const setOverflowOpen = (open) => setOverflowState(open ? { key: resetKey, open: true } : null)
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
-  const hasPods = visiblePods.length > 0
-  const anyOpen = expanded || visiblePods.some(entry => entry.open === true)
-  const compact = hoverReveal && hasPods && !anyOpen && !hovered
-  const resolvedMorphKey = compact ? `compact:${morphKey}` : morphKey
+  const cap = Number.isInteger(maxVisiblePods) && maxVisiblePods > 0 ? maxVisiblePods : visiblePods.length
+  const primaryPods = visiblePods.slice(0, cap)
+  const overflowPods = visiblePods.slice(cap)
+  const hasPods = primaryPods.length > 0
+  const hasOverflow = overflowPods.length > 0
+  const primaryOpen = primaryPods.some(entry => entry.open === true)
+  const overflowPodOpen = overflowPods.some(entry => entry.open === true)
+  const showOverflowPanel = hasOverflow && !primaryOpen && (overflowOpen || overflowPodOpen)
+  const anyOpen = expanded || primaryOpen || showOverflowPanel
+  const compact = hoverReveal && hasPods && !anyOpen && !hovered && !hasOverflow
+  const hasTopActions = topActions !== null && topActions !== undefined && topActions !== false
+  const resolvedMorphKey = compact
+    ? `compact:${morphKey}:ta:${hasTopActions ? 1 : 0}`
+    : `${morphKey}:ta:${hasTopActions ? 1 : 0}:ho:${hasOverflow ? 1 : 0}:ov:${showOverflowPanel ? overflowPods.length : 0}`
+  const hiddenPodKey = showOverflowPanel
+    ? ''
+    : overflowPods.map((entry, idx) => String(entry.id ?? (cap + idx))).join('\0')
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE })
 
   useEffect(() => () => { if (leaveTimer.current) clearTimeout(leaveTimer.current) }, [])
   useEffect(() => {
-    if (!hoverReveal || !hasPods) setHovered(false)
-  }, [hoverReveal, hasPods])
+    if ((!hoverReveal || !hasPods) && hovered) setHoveredState(null)
+  }, [hoverReveal, hasPods, hovered])
+  useEffect(() => {
+    if (!hasOverflow && overflowOpen) setOverflowState(null)
+  }, [hasOverflow, overflowOpen])
+  useEffect(() => {
+    if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
+    if (overflowState !== null && overflowState.key !== resetKey) setOverflowState(null)
+    if (hoveredState !== null && hoveredState.key !== resetKey) setHoveredState(null)
+  }, [overflowState, hoveredState, resetKey])
+  const prevPrimaryOpen = useRef(primaryOpen)
+  useEffect(() => {
+    const wasOpen = prevPrimaryOpen.current
+    prevPrimaryOpen.current = primaryOpen
+    if (!wasOpen && primaryOpen && overflowOpen) setOverflowState(null)
+  }, [primaryOpen, overflowOpen])
+  // Restore keyboard focus when a focused pod is pushed into hidden overflow by a
+  // higher-priority pod or when a focused `+N more` chip unmounts as overflow clears.
+  useLayoutEffect(() => {
+    const wasOutsideDismiss = outsideDismissRef.current
+    outsideDismissRef.current = false
+    const sessionChanged = prevResetKeyRef.current !== resetKey
+    prevResetKeyRef.current = resetKey
+    const hadOverflow = prevHasOverflowRef.current
+    prevHasOverflowRef.current = hasOverflow
+    const root = island.current
+    const tracked = focusTrackRef.current
+    if (!root || !tracked || wasOutsideDismiss || sessionChanged || typeof document === 'undefined') {
+      if (sessionChanged) focusTrackRef.current = null
+      return
+    }
+    const active = document.activeElement
+    const focusDropped = !active || active === document.body
+    const findFallbackTarget = () => root.querySelector?.('.bt-pill')
+      ?? root.querySelector?.('.bt-island-pod-item:not([hidden]) button, .bt-island-pod-item:not([hidden]) [tabindex]:not([tabindex="-1"])')
+    if (tracked.kind === 'pod') {
+      const podNode = tracked.node
+      const becameHidden = Boolean(podNode?.hidden)
+      const activeInsideHidden = Boolean(active && podNode && podNode.contains?.(active) && podNode.hidden)
+      if (becameHidden && (focusDropped || activeInsideHidden)) {
+        focusTrackRef.current = null
+        const fallback = moreBtnRef.current ?? findFallbackTarget()
+        fallback?.focus?.()
+      }
+      return
+    }
+    if (tracked.kind === 'more' && hadOverflow && !hasOverflow && focusDropped) {
+      focusTrackRef.current = null
+      findFallbackTarget()?.focus?.()
+    }
+  }, [hasOverflow, hiddenPodKey, resetKey])
 
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
@@ -250,9 +361,74 @@ export function DynamicIsland({
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
     leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setHovered(false) }, 180)
   } : undefined
+  const onFocusCapture = (event) => {
+    outsideDismissRef.current = false
+    const target = event.target
+    if (target === moreBtnRef.current) {
+      focusTrackRef.current = { kind: 'more' }
+      return
+    }
+    const podItem = typeof target?.closest === 'function' ? target.closest('.bt-island-pod-item') : null
+    focusTrackRef.current = podItem ? { kind: 'pod', node: podItem } : null
+  }
+  const onBlurCapture = (event) => {
+    const next = event.relatedTarget
+    if (next && island.current?.contains?.(next)) return
+    const target = event.target
+    if (focusTrackRef.current?.kind === 'more' && !target?.isConnected) return
+    const podItem = typeof target?.closest === 'function' ? target.closest('.bt-island-pod-item') : null
+    if (podItem && (podItem.hidden || !podItem.isConnected)) return
+    focusTrackRef.current = null
+  }
 
-  const canDismiss = (anyOpen || dismissible) && typeof onClose === 'function'
-  const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
+  const restoreOverflowFocus = () => {
+    const root = island.current
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    if (!root || !active || active === moreBtnRef.current) return
+    const inOverflowPod = typeof active.closest === 'function'
+      ? Boolean(active.closest('.bt-island-pod-item[data-overflow]'))
+      : false
+    if (inOverflowPod && root.contains(active)) {
+      moreBtnRef.current?.focus?.()
+    }
+  }
+  const handleClose = (reason) => {
+    if (reason === 'outside' && showOverflowPanel) outsideDismissRef.current = true
+    if (reason === 'escape' && showOverflowPanel) restoreOverflowFocus()
+    setOverflowOpen(false)
+    onClose?.()
+  }
+  const toggleOverflow = () => {
+    outsideDismissRef.current = false
+    if (showOverflowPanel) {
+      restoreOverflowFocus()
+      setOverflowOpen(false)
+      if (overflowPodOpen) onClose?.()
+      return
+    }
+    if (expanded || primaryOpen || overflowPodOpen) onClose?.()
+    setOverflowOpen(true)
+  }
+
+  const overflowChip = hasOverflow
+    ? h('button', {
+      ref: moreBtnRef,
+      type: 'button',
+      className: 'bt-island-chip bt-island-more',
+      'aria-expanded': showOverflowPanel,
+      'aria-label': t('Show {count} more items', { count: overflowPods.length }),
+      'data-active': showOverflowPanel || undefined,
+      onClick: toggleOverflow,
+    }, t('+{count} more', { count: overflowPods.length }))
+    : null
+
+  const canDismiss = (anyOpen || dismissible) && (typeof onClose === 'function' || showOverflowPanel)
+  const hasTop = (pill !== null && pill !== undefined) || hasTopActions || Boolean(compact && compactBadge) || hasOverflow
+  // Publish pod-level live announcements from the persistent island shell using one
+  // keyed live region per pod so updating one pod does not re-read unrelated pods.
+  const announcedPods = visiblePods.filter(
+    entry => typeof entry.announcement === 'string' && entry.announcement.length > 0,
+  )
 
   return h('div', {
     ref: island,
@@ -262,14 +438,47 @@ export function DynamicIsland({
     'data-no-pill': hasTop ? undefined : '',
     onMouseEnter: onEnter,
     onMouseLeave: onLeave,
+    onFocusCapture,
+    onBlurCapture,
     ...dataAttrs,
   },
-  canDismiss ? h(IslandDismiss, { island, close: onClose }) : null,
-  hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null,
+  canDismiss ? h(IslandDismiss, { island, close: handleClose }) : null,
+  announcedPods.map((entry, idx) => {
+    const assertive = entry.live === 'assertive'
+    return h('span', {
+      key: `sr:${entry.id ?? idx}`,
+      className: 'bt-sr',
+      'data-pod-id': entry.id,
+      role: assertive ? 'alert' : 'status',
+      'aria-live': assertive ? 'assertive' : 'polite',
+      'aria-atomic': 'true',
+    }, entry.announcement)
+  }),
+  hasTop ? h('div', { className: 'bt-island-top' }, pill, topActions, compact ? compactBadge : null, overflowChip) : null,
   compact || !hasPods
     ? null
-    : h('div', { className: 'bt-goal-pod' },
-        visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx }, entry.node))))
+    : h('div', {
+      className: 'bt-goal-pod',
+      'data-overflow-open': showOverflowPanel || undefined,
+      role: showOverflowPanel ? 'region' : undefined,
+      'aria-label': showOverflowPanel ? t('More status items') : undefined,
+    },
+    (() => {
+      const lastVisibleIdx = showOverflowPanel ? visiblePods.length - 1 : Math.min(cap, visiblePods.length) - 1
+      return visiblePods.map((entry, idx) => {
+        const isOverflow = idx >= cap
+        const isHidden = isOverflow && !showOverflowPanel
+        return h('div', {
+          key: entry.id ?? idx,
+          className: 'bt-island-pod-item',
+          'data-pod-id': entry.id,
+          'data-overflow': isOverflow ? '' : undefined,
+          'data-last-visible': idx === lastVisibleIdx ? '' : undefined,
+          hidden: isHidden || undefined,
+          'aria-hidden': isHidden || undefined,
+        }, entry.node)
+      })
+    })()))
 }
 
 export const ISLAND_CSS = `
@@ -295,8 +504,16 @@ export const ISLAND_CSS = `
 :where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate var(--bt-spring-tap)}
 :where(.bt-island-slot[data-closing]){position:relative;z-index:0;flex:none;height:0;overflow:visible;pointer-events:none;opacity:0;translate:0 -4px}
 :where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
+:where(.bt-island-pod-item:has(~ .bt-island-pod-item:not([hidden]))>.bt-island-slot[data-closing]){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
 :where(.bt-island-panel-body){display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;max-height:min(60vh,520px);overflow:auto}
+:where(.bt-island-pod-item){display:flex;flex-direction:column;min-width:0}
+:where(.bt-island-pod-item[hidden]){display:none}
+:where(.bt-island-pod-item:not([hidden])~.bt-island-pod-item:not([hidden]))::before{content:"";flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
+:where(.bt-goal-pod[data-overflow-open]){max-height:min(60vh,520px);overflow-y:auto;overflow-x:hidden}
+:where(.bt-island-more){margin-left:auto}
+:where(.bt-island-more[data-active]){background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+:where(.bt-island-more:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
 :where(.bt-island-panel-foot){display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;padding:6px 12px;border-top:.5px solid var(--bt-line);box-sizing:border-box}
 :where(.bt-island-pager){display:inline-flex;align-items:center;gap:4px;flex:none}
 :where(.bt-island-page-btn){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, 'scale')}}
