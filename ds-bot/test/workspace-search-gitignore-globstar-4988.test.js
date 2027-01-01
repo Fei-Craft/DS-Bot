@@ -374,6 +374,10 @@ test('differential matrix matches real git check-ignore across bounded, non-boun
     writeFileSync(join(repo, '.gitignore'), tc.gitignore)
 
     for (const [rel, kind] of tc.entries) {
+      // Windows NTFS rejects wildcard/reserved filename characters such as `*`.
+      // `git check-ignore --no-index --stdin -z` still evaluates rule matching
+      // against literal paths in memory without requiring the file on disk.
+      if (process.platform === 'win32' && kind === 'file' && /[*?"<>|]/.test(rel)) continue
       const full = join(repo, rel)
       if (kind === 'dir') {
         mkdirSync(full, { recursive: true })
@@ -387,7 +391,13 @@ test('differential matrix matches real git check-ignore across bounded, non-boun
     for (const [rel, kind] of tc.entries) {
       let gitIgnored = false
       try {
-        execFileSync('git', ['check-ignore', '-q', '--no-index', rel], { cwd: repo, stdio: 'ignore' })
+        // Feed paths via NUL-delimited stdin so Git for Windows never applies
+        // MSYS2/MinGW argv wildcard expansion to literal `*` test entries.
+        execFileSync('git', ['check-ignore', '-q', '--no-index', '--stdin', '-z'], {
+          cwd: repo,
+          input: `${rel}\0`,
+          stdio: ['pipe', 'ignore', 'ignore'],
+        })
         gitIgnored = true
       } catch (err) {
         assert.equal(err.status, 1, `${tc.name}: unexpected git check-ignore exit code for ${rel}`)
