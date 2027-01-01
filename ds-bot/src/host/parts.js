@@ -12696,7 +12696,12 @@ export function install(rt) {
         botSweepOk = false
         cleanupFailed('segment notes', error)
       }
-      try { await rt.deleteResolvedViews?.(oldSids) } catch (error) { cleanupFailed('resolved views', error) }
+      try {
+        if ((await rt.deleteResolvedViews?.(oldSids)) === false) botSweepOk = false
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('resolved views', error)
+      }
       try {
         if ((await rt.clearBotChatCards?.(bot.id, oldSids)) === false) botSweepOk = false
       } catch (error) {

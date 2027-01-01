@@ -772,6 +772,22 @@ test('an inline cleanup failure leaves the retry marker unset so heldBack repeat
   assert.deepEqual(rt.state.switching, {})
 })
 
+test('a resolved-views cleanup failure reports cleanupPending', async (t) => {
+  const h = openClearingHost(t, { beforeApply: seedArtifacts })
+  const { rt, home } = h
+  await rt.load()
+  const origViews = rt.deleteResolvedViews
+  rt.deleteResolvedViews = async () => { throw new Error('views backend down') }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  rt.deleteResolvedViews = origViews
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.cleanupPending, true, 'the failed resolved-view cleanup is reported')
+  const disk = readJson(join(home, 'state.json'))
+  for (const record of Object.values(disk.switching)) {
+    assert.notEqual(record?.botCleanupDone, true, 'the failed sweep does not write the done marker')
+  }
+})
+
 test('a heldBack replay whose scoped sweep fails retries before archiving', async (t) => {
   const team = baseTeam({
     switching: { 'part-1': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 } },
