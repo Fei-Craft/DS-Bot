@@ -510,3 +510,24 @@ test('mouse side-button shortcuts integrate with validation, resolution, persist
   assert.deepEqual(reloaded.bindingOf('history-back'), altLeft)
   assert.deepEqual(reloaded.bindingOf('browser'), shiftBack)
 })
+
+test('loadShortcutOverrides, saveShortcutOverrides, and createShortcutStore survive throwing localStorage getters (opaque origins)', () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new DOMException('Access is denied for this document.', 'SecurityError')
+    },
+  })
+  try {
+    assert.deepEqual(loadShortcutOverrides(undefined, true), {})
+    assert.doesNotThrow(() => saveShortcutOverrides({ palette: { code: 'KeyP', mod: true } }, undefined, true))
+    const store = createShortcutStore({ mac: true })
+    assert.deepEqual(store.getSnapshot(), {})
+    assert.deepEqual(store.setBinding('palette', { code: 'KeyP', mod: true }), { ok: true })
+    assert.equal(store.bindingOf('palette')?.code, 'KeyP')
+  } finally {
+    if (prevDesc) Object.defineProperty(globalThis, 'localStorage', prevDesc)
+    else delete globalThis.localStorage
+  }
+})

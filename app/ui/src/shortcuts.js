@@ -2,6 +2,7 @@ import {
   isMacPlatform,
   matchShortcutEvent,
 } from '../../../ds-bot/src/client/shortcuts-model.js'
+import { hasBlockingModal } from '../../../ds-bot/src/client/session-history.js'
 
 export { isMacPlatform }
 
@@ -22,21 +23,6 @@ export function getLiveShortcutContext() {
   return liveShortcutContext ? liveShortcutContext() : {}
 }
 
-function hasBlockingDomModal(doc) {
-  if (!doc) return false
-  if (typeof doc.querySelectorAll === 'function') {
-    for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
-      if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
-      if (modal.classList?.contains('bt-ib-page') || (typeof modal.closest === 'function' && modal.closest('.bt-ib-pane'))) {
-        continue
-      }
-      return true
-    }
-    return false
-  }
-  return Boolean(typeof doc.querySelector === 'function' && doc.querySelector('[aria-modal="true"]'))
-}
-
 /**
  * Resolves the topmost active modal kind following actual z-index stacking
  * (75 shortcuts > 70 palette/groupSearch > 66 releaseNotes > 61 memory > 60 settings > dialogs > inbox).
@@ -51,7 +37,7 @@ export function resolveActiveModal(uiSnap, doc = typeof document === 'undefined'
   if (uiSnap.memory) return 'memory'
   if (uiSnap.settings) return 'settings'
   if (uiSnap.newChat || uiSnap.exchange || uiSnap.groupActivity || uiSnap.signIn) return 'dialog'
-  if (hasBlockingDomModal(doc)) return 'dialog'
+  if (hasBlockingModal(doc)) return 'dialog'
   if (uiSnap.inbox) return 'inbox'
   return null
 }
