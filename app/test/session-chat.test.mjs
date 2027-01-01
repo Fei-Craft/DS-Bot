@@ -924,7 +924,7 @@ test('useSessionFollow in read-only mode ignores hello { resumed: true }, reopen
   }
 })
 
-test('openSessionFollow stops reconnecting and surfaces a terminal error when a single SSE frame exceeds the buffer limit', async () => {
+test('openSessionFollow degrades through max 40->20->10->5 and never goes terminal when a single SSE frame exceeds the buffer limit', async () => {
   fetchCtrl.reset()
   recordedTimers.length = 0
   const events = []
@@ -938,7 +938,7 @@ test('openSessionFollow stops reconnecting and surfaces a terminal error when a 
           async read() {
             if (!sent) {
               sent = true
-              return { value: new TextEncoder().encode('data: ' + 'x'.repeat(8 * 1024 * 1024 + 64)), done: false }
+              return { value: new TextEncoder().encode('' + 'x'.repeat(8 * 1024 * 1024 + 64)), done: false }
             }
             return { value: undefined, done: true }
           },
@@ -947,13 +947,22 @@ test('openSessionFollow stops reconnecting and surfaces a terminal error when a 
       },
     },
   }))
-  const handle = openSessionFollow({ sessionId: 'b1' }, (event, data) => events.push([event, data]))
+  const handle = openSessionFollow({ sessionId: 'b1', max: 40 }, (event, data) => events.push([event, data]))
   try {
     await tick()
     await tick()
-    assert.equal(cancelled, true)
-    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [], 'oversized session SSE frame must not schedule a retry')
-    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow'), true)
+    assert.equal(cancelled, true, 'oversized SSE stream reader must be cancelled')
+    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow' && data?.fatal === true), false, 'stream overflow must not surface as a terminal error')
+    // Each overflow schedules a degrade retry that halves max until the lower bound: 40->20->10->5.
+    for (const [expectedMax, expectedCalls] of [[20, 2], [10, 3], [5, 4]]) {
+      assert.ok(recordedTimers.some(ms => ms <= 5_000), 'overflow must schedule a degrade retry')
+      await new Promise(resolve => setTimeout(resolve, 700))
+      assert.equal(fetchCtrl.calls.length, expectedCalls, 'degrade retry must reopen the stream')
+      assert.match(fetchCtrl.calls.at(-1).url, new RegExp('max=' + expectedMax), 'degrade retry must carry the halved max ' + expectedMax)
+      await tick()
+      await tick()
+    }
+    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow' && data?.fatal === true), false, 'overflow stays recoverable across the whole degrade sequence')
   } finally {
     handle.close()
     fetchCtrl.reset()

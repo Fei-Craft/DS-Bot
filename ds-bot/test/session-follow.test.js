@@ -1102,3 +1102,37 @@ test('aborting or disposing a wedged opening follow clears the opening timer and
   })
   assert.ok(Date.now() - startedAt < 10_000, 'child process without --test-force-exit must exit naturally once openingTimer is cleared')
 })
+// #5017 red test 1 (written before implementation, per review plan v2):
+// the opening snapshot must fit a byte budget. Newest records are kept; a single
+// record larger than the whole budget becomes a placeholder instead of passing through.
+test('the opening snapshot is byte-budgeted and an oversized single record becomes a placeholder', async (t) => {
+  const BUDGET = 2 * 1024 * 1024
+  const huge = 'x'.repeat(3 * 1024 * 1024)
+  const eventAt = seq => ({ type: 'event', seq, time: seq, data: {} })
+  const record = event => ({ type: 'event', event })
+  const oversized = record({ type: 'event', seq: 91, time: 91, data: { content: [{ type: 'text', text: huge }] } })
+  const opening = {
+    type: 'snapshot',
+    header: { id: 'session-main', cwd: '/bench' },
+    cursor: 100,
+    records: [...Array.from({ length: 30 }, (_, i) => record(eventAt(60 + i))), oversized, record(eventAt(99))],
+    hasMore: true,
+    projections: { asOfSeq: 100, values: {} },
+    assistantStream: { revision: 1 },
+  }
+  const follow = async function* () {
+    yield opening
+    yield { type: 'event', event: eventAt(101) }
+  }
+  const page = async () => ({ cursor: 100, records: [], hasMore: true })
+  const { open, stop } = start({ follow, page })
+  t.after(stop)
+  const got = await events(await open('id=session-main&max=40'))
+  const snap = got.find(({ event, data }) => event === 'frame' && data?.type === 'snapshot')?.data
+  assert.ok(snap, 'opening snapshot frame is emitted')
+  assert.ok(snap.snapshotTruncated?.budgetBytes === BUDGET, 'snapshotTruncated metadata must name the 2 MiB budget')
+  const serialized = JSON.stringify(snap)
+  assert.ok(serialized.length <= BUDGET, 'opening snapshot must fit the 2 MiB byte budget')
+  assert.ok(!serialized.includes(huge), 'the oversized record text must not pass through unmodified')
+  assert.ok(serialized.includes('omitted from the opening snapshot'), 'the oversized record must be replaced by a placeholder')
+});
