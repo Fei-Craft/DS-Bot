@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { cleanText, entryLine, install as installDiagnostics, reportMarkdown } from '../src/host/diagnostics.js'
+import { sanitizeSocketDiagnosticText } from '../link.js'
 import { BLOCKING_CODES, failureLine, install as installTurns, turnFailure } from '../src/host/turns.js'
 import { errorCode } from '../src/host/channel.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
@@ -1929,4 +1930,448 @@ test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts
   cleanText(`${'Cookie: a="x; b=1\n'.repeat(5_000)}`, { home: '' })
   const elapsed = performance.now() - started
   assert.ok(elapsed < 150, `quoted cookie cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
+})
+
+test('cleanText redacts nested quoted credential assignments with local gap safety and link parity', () => {
+  const sec = 'SUPER_SECRET_XYZ123'
+  const tok = 'ANOTHER_SECRET_999'
+  const b64 = 'Ym9iOnNlY3JldDE='
+  const skFake = ['sk', '1234567890abcdef123456'].join('-')
+  const aizaFake = ['AIza', '1234567890abcdefghij'].join('')
+  const kv = (k, q, v) => `${k}=${q}${v}${q}`
+  const jk = (k, v) => `"${k}":"${v}"`
+
+  const parityCases = [
+    // 1. Core nested quoted assignments & Bearer/Basic nested forms.
+    [`password: ${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: ${kv('token', "'", sec)}`, [sec], 'password: [hidden]'],
+    [`{"msg":"password: token=\\"${sec}\\""}`, [sec], '{"msg":"password: [hidden]"}'],
+    [`Authorization: Bearer ${kv('token', '"', sec)}`, [sec], 'Authorization: Bearer [hidden]'],
+    [`Bearer ${kv('key', '"', sec)}`, [sec], 'Bearer [hidden]'],
+    [`Bearer key: "${sec}"`, [sec], 'Bearer [hidden]'],
+    [`Bearer token:${sec}`, [sec], 'Bearer token:[hidden]'],
+    [`Bearer token: "${sec}"`, [sec], 'Bearer [hidden]'],
+    [`Bearer code: "${sec}"`, [sec], 'Bearer [hidden]'],
+    [`Bearer password:a="${sec}"`, [sec], 'Bearer password:[hidden]'],
+    [`Bearer mykey:"${sec}"`, [sec], 'Bearer [hidden]'],
+    [`password: env: ${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: bearer ${kv('token', '"', sec)}`, [sec], 'password: bearer [hidden]'],
+    [`password: ${kv('token', '"', b64)}`, [b64], 'password: [hidden]'],
+    [`Authorization: Bearer ${kv('token', '"', b64)}`, [b64], 'Authorization: Bearer [hidden]'],
+    ['password: token="prefix:"', ['prefix:'], 'password: [hidden]'],
+    ['password: token=",;"', [',;'], 'password: [hidden]'],
+    [`password: token=" ${sec}"`, [sec], 'password: [hidden]'],
+    [`password: token=",${sec}"`, [sec], 'password: [hidden]'],
+    [`password: token=" ${sec} " status=500`, [sec], 'password: [hidden] status=500'],
+    [`password: token=" ${sec} " msg="hello"`, [sec], 'password: [hidden] msg="hello"'],
+
+    // 2. Outer closing-quote & bridging-gap protection.
+    [`{${jk('msg', 'password: token=')},${jk('api_key', sec)}}`, [sec], '{"msg":"password: [hidden]","api_key":"[hidden]"}'],
+    [`[{"msg":"password: token="}, {${jk('api_key', sec)}}]`, [sec], '[{"msg":"password: [hidden]"}, {"api_key":"[hidden]"}]'],
+    ['{"msg":"password: token=", ""}', [], '{"msg":"password: [hidden]", ""}'],
+    [`{"msg": "password: token=""api_key": "${sec}"}`, [sec], '{"msg": "password: [hidden]""api_key": "[hidden]"}'],
+    [`Failed "Basic ${b64}" on "X-Api-Key: ${sec}"`, [b64, sec], 'Failed "Basic [hidden]" on "X-Api-Key: [hidden]"'],
+    [`Failed "Basic ${b64}" rejected with ("password: ${sec}")`, [b64, sec], 'Failed "Basic [hidden]" rejected with ("password: [hidden]")'],
+    [`Failed "Basic ${b64}" on " SECRET"`, [b64], 'Failed "Basic [hidden]" on " SECRET"'],
+    [`"Basic ${b64}"+"X-Api-Key: ${sec}"`, [b64, sec], '"Basic [hidden]"+"X-Api-Key: [hidden]"'],
+    [`...Basic ${b64}", 502, "api_key": "${sec}"}`, [b64, sec], '...Basic [hidden]", 502, "api_key": "[hidden]"}'],
+    [`...Authorization: Basic ${b64}" failed "api_key": "${sec}"`, [b64, sec], '...Authorization: Basic [hidden]" failed "api_key": "[hidden]"'],
+    [`msg="password: foo=" ${kv('api_key', '"', `!${sec}`)}`, [sec], 'msg="password: [hidden]" api_key="[hidden]"'],
+    [`{ msg: "password: foo=", ${kv('api_key', '"', `.${sec}`)} }`, [sec], '{ msg: "password: [hidden]", api_key="[hidden]" }'],
+    [`"password: foo=".then(${kv('api_key', '"', sec)})`, [sec], '"password: [hidden]".then(api_key="[hidden]")'],
+    [`<tag a="password: foo="><secret ${kv('token', '"', sec)}/>`, [sec], '<tag a="password: [hidden]"><secret token="[hidden]"/>'],
+    [`"Authorization: Basic ${b64}"+${kv('token', '"', sec)}`, [b64, sec], '"Authorization: Basic [hidden]"+token="[hidden]"'],
+    [`{"msg":"password: token='","raw":"api_key='${sec}'"}`, [sec], '{"msg":"password: [hidden]\'","raw":"api_key=\'[hidden]\'"}'],
+    ['{"msg": "password: token=\'", "other": "foo \'bar\'"}', [], '{"msg": "password: [hidden]\'", "other": "foo \'bar\'"}'],
+    [`...password: foo=" api_key: "${sec}"`, [sec], '...password: [hidden]" api_key: "[hidden]"'],
+    [`...password: token="secret="${sec}"`, [sec], '...password: [hidden]"secret="[hidden]"'],
+    [`password: a="unclosed --token="${sec}"`, [sec], 'password: [hidden] --token="[hidden]"'],
+    [`Basic ${b64} "password": "${sec}"`, [b64, sec], 'Basic [hidden] "password": "[hidden]"'],
+    [`Authorization: Bearer mytok= "password": "${sec}"`, ['mytok=', sec], 'Authorization: Bearer [hidden] "password": "[hidden]"'],
+    [`Authorization: Bearer mytok = "password": "${sec}"`, ['mytok', sec], 'Authorization: Bearer [hidden] = "password": "[hidden]"'],
+    [`password: foo = "token": "${sec}"`, [sec], 'password: [hidden] = "token": "[hidden]"'],
+    [`Authorization: Bearer "token": "${sec}"`, [sec], 'Authorization: [hidden] "token": "[hidden]"'],
+    [`Authorization: foo= "${sec}": "TAIL"`, [sec], 'Authorization: [hidden]: "TAIL"'],
+    [`password: foo= "${sec}": "TAIL"`, [sec], 'password: [hidden]: "TAIL"'],
+    [`password: ${kv('token', '"', sec)}: 401`, [sec], 'password: [hidden]: 401'],
+    [`Authorization: Bearer ${kv('token', '"', sec)}: 401`, [sec], 'Authorization: Bearer [hidden]: 401'],
+    [`password: ${kv('token', '"', sec)}.`, [sec], 'password: [hidden].'],
+    [`{"msg": "Bearer foo=\\"", "api_key": "${sec}"}`, [sec], '{"msg": "Bearer [hidden]\\"", "api_key": "[hidden]"}'],
+    [`{"msg": "Bearer foo=\\"unclosed", "api_key": "${sec}"}`, ['unclosed', sec], '{"msg": "Bearer [hidden]", "api_key": "[hidden]"}'],
+    [`Bearer aaaa="Bearer ${sec}"`, [sec], 'Bearer [hidden]'],
+    [`Bearer error: "Bearer ${sec}"`, [sec], 'Bearer error: "Bearer [hidden]"'],
+
+    // 3. Multi-param Bearer/Basic headers, standalone lists, and URL query forms.
+    [`Authorization: Bearer id="k1", sig="${sec}"`, ['k1', sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer id=k1, sig="${sec}"`, ['k1', sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Basic id=k1, sig="${sec}"`, ['k1', sec], 'Authorization: Basic [hidden]'],
+    [`Authorization: Bearer id=k1, sig="${sec}", extra="${tok}"`, ['k1', sec, tok], 'Authorization: Bearer [hidden]'],
+    [`token: Bearer uid="k1", sig="${sec}"`, ['k1', sec], 'token: Bearer [hidden]'],
+    [`Bearer id="k1", sig="${sec}"`, ['k1', sec], 'Bearer [hidden]'],
+    [`Bearer id=k1, sig="${sec}"`, ['k1', sec], 'Bearer [hidden]'],
+    [`Bearer mytok="${sec}", other="${tok}"`, [sec, tok], 'Bearer [hidden]'],
+    [`https://example.com/?authorization=Bearer id=k1, sig="${sec}"&ok=1`, ['k1', sec], 'https://example.com/?authorization=[hidden]&ok=1'],
+    [`https://example.com/?token=Bearer+mykey="${sec}"`, [sec], 'https://example.com/?token=[hidden]'],
+    [`https://example.com/?token=Bearer uid="k1", sig="${sec}"`, ['k1', sec], 'https://example.com/?token=[hidden]'],
+    [`https://example.com/?auth=Bearer mykey: "${sec}"&ok=1`, [sec], 'https://example.com/?auth=[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+a="1"+b="${sec}"&ok=1`, [sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+abcd=1234+b="${sec}"&ok=1`, ['1234', sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer%20abcd=1234%20b="${sec}"&ok=1`, ['1234', sec], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer%20key:%22${sec}%22&ok=1`, [sec], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+foo=+"token":+"${sec}"&ok=1`, [sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?authorization=Bearer+foo="bar"+${sec}&ok=1`, ['bar', sec], 'https://example.com/?authorization=[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+foo="bar"+${sec}&ok=1`, ['bar', sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+id=%22k1%22,+sig=%22${sec}%22&ok=1`, ['k1', sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+user="1"%2Cmac="${sec}"&ok=1`, [sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['Basic msg: "connection refused"', [], 'Basic msg: "connection refused"'],
+    ['Basic error: "connection refused"', [], 'Basic error: "connection refused"'],
+    [`Basic error: "Authorization: Bearer token='${sec}'"`, [sec], 'Basic error: "Authorization: Bearer [hidden]"'],
+
+    // 4. Glued tails & baseline zero-regression cases.
+    [`password: ${kv('token', '"', sec)}/tail`, [sec, 'tail'], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}-tail`, [sec, 'tail'], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}.tail`, [sec, 'tail'], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}${kv('api_key', '"', tok)}`, [sec, tok], 'password: [hidden]api_key="[hidden]"'],
+    ['password: token=",123456"x', ['123456'], 'password: [hidden]'],
+    ['Authorization: Digest realm=",123456"x', ['123456'], 'Authorization: Digest [hidden]'],
+    ['Authorization: Bearer foo=",123456"x', ['123456'], 'Authorization: Bearer [hidden]'],
+    [`Request failed: "Cookie: sid="${sec}""`, [sec], 'Request failed: "Cookie: [hidden]"'],
+    [`Request failed: "https://example.com/?token="${sec}""`, [sec], 'Request failed: "https://example.com/?token=[hidden]"'],
+    [`Request failed: "Authorization: Digest realm="x", response="${sec}""`, [sec], 'Request failed: "Authorization: Digest [hidden]"'],
+    [`Request failed: "password: ${kv('token', '"', sec)}"`, [sec], 'Request failed: "password: [hidden]"'],
+    [`Request failed: "password: ${kv('token', '"', b64)}"`, [b64], 'Request failed: "password: [hidden]"'],
+    [`found \\" in header: Authorization: Digest username=\\"alice\\", response=\\"${sec}\\"`, ['alice', sec], 'found \\" in header: Authorization: Digest [hidden]'],
+    [`msg='don't retry!' password: token='${sec}'`, [sec], "msg='don't retry!' password: [hidden]"],
+    [`msg='don't retry!' Cookie: sid='${sec}'`, [sec], "msg='don't retry!' Cookie: [hidden]"],
+
+    // 5. Dual-review follow-up guards: [hidden] suffix rewind, auth-param gap safety,
+    //    prose/prep gap precision, COLON_PREFIX quoted sensitive keys, encoded `:`/`%3A` Bearer,
+    //    glued standalone tails, and outer-closing-quote tail boundaries.
+    ['{"error": "Authorization: Basic alice:mySecretBase64="}', ['alice', 'mySecretBase64='], '{"error": "Authorization: Basic [hidden]"}'],
+    ['{"error": "token=ghp_1234567890abcdef:mySecretTail="}', ['ghp_1234567890abcdef', 'mySecretTail='], '{"error": "token=[hidden]"}'],
+    [`password: [hidden]${kv('token', '"', sec)}`, [sec], 'password: [hidden]token="[hidden]"'],
+    [`{"error": "token: Bearer id=", "api_key": "${sec}"}`, [sec], '{"error": "token: Bearer [hidden]", "api_key": "[hidden]"}'],
+    [`{"url": "https://example.com/?token=Bearer+id=", "secret": "${sec}"}`, [sec], '{"url": "https://example.com/?token=[hidden]", "secret": "[hidden]"}'],
+    [`{"url": "https://example.com/?token=Bearer%20user%20=", "secret": "${sec}"}`, [sec], '{"url": "https://example.com/?token=[hidden]", "secret": "[hidden]"}'],
+    [`Request failed: "password: token=" ${sec} " (HTTP 401)"`, [sec], 'Request failed: "password: [hidden] (HTTP 401)"'],
+    ['Request failed: "password: token=" mysecret " (HTTP 401)"', ['mysecret'], 'Request failed: "password: [hidden] (HTTP 401)"'],
+    [`Request failed: "password: token=";${sec};" (HTTP 401)"`, [sec], 'Request failed: "password: [hidden] (HTTP 401)"'],
+    [`password: token=" ${sec} "/tail msg="err"`, [sec, 'tail'], 'password: [hidden] msg="err"'],
+    [`password: token="',${sec}"`, [sec], 'password: [hidden]'],
+    [`password: token=" ${sec} "msg="hello"`, [sec], 'password: [hidden]msg="hello"'],
+    ['password: token=" mysecret "msg="hello"', ['mysecret'], 'password: [hidden]msg="hello"'],
+    [`Authorization: Bearer token=" ${sec} "msg="hello"`, [sec], 'Authorization: Bearer [hidden]msg="hello"'],
+    [`password: token=", ${sec} "status="500"`, [sec], 'password: [hidden]status="500"'],
+    ['password: token=" on " end', ['" on "'], 'password: [hidden] end'],
+    [`password: env: "token": "${sec}"`, [sec], 'password: [hidden] "token": "[hidden]"'],
+    [`password: err: "password": "${sec}"`, [sec], 'password: [hidden] "password": "[hidden]"'],
+    [`{"msg":"password: env: \\"token\\": \\"${sec}\\""}`, [sec], '{"msg":"password: [hidden] \\"token\\": \\"[hidden]\\""}'],
+    [`https://example.com/?x=Bearer%20mykey:%20%22${sec}%22&ok=1`, [sec], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    [`%3Ftoken%3DBearer%20mykey:%20%22${sec}%22%26ok%3D1`, [sec], '%3Ftoken%3D[hidden]%26ok%3D1'],
+    [`%3Ftoken%3DBearer%20foo%3A%20%22${sec}%22%26ok%3D1`, [sec], '%3Ftoken%3D[hidden]%26ok%3D1'],
+    [`https://example.com/?x=Bearer%20foo%3A%20%22${sec}%22&ok=1`, [sec], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['Bearer%20token%20:%20mySecret123', ['mySecret123'], 'Bearer%20[hidden]'],
+    ['https://example.com/?x=Bearer%20token:%22part1 SECRET2%22&ok=1', ['part1', 'SECRET2'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer%20token:%20%22part1 SECRET2%22&ok=1', ['part1', 'SECRET2'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer%20token:%20"part1 SECRET2"&ok=1', ['part1', 'SECRET2'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    [`{"msg": "%20token:%20", "api_key": "${sec}"}`, [sec], '{"msg": "%20token:[hidden]", "api_key": "[hidden]"}'],
+    ['Bearer foo=",123456"mySecretTail', ['123456', 'mySecretTail'], 'Bearer [hidden]'],
+    ['Bearer key1="part1"-mySecretTail', ['part1', 'mySecretTail'], 'Bearer [hidden]'],
+    ['{"error": "password: token=\'part1\'base64tail="}', ['part1', 'base64tail='], '{"error": "password: [hidden]"}'],
+    ['{"error": "Authorization: Digest realm=\'x\', response=\'part1\'secretTail="}', ['part1', 'secretTail='], '{"error": "Authorization: Digest [hidden]"}'],
+
+    // 6. Inter-record JSON key gaps, query-boundary Bearer colon guards, raw/form-encoded
+    //    Bearer+/Bearer%20, Base64 leading-space/punctuation tails, [hidden] glued rewind,
+    //    adjacent glued keys, and percent-encoded quote JSON boundaries.
+    [`{"error": "Authorization: Basic dXNlcjpwYXNz="} HTTP 401 {"api_key": "${sec}"}`, ['dXNlcjpwYXNz=', sec], '{"error": "Authorization: Basic [hidden]"} HTTP 401 {"api_key": "[hidden]"}'],
+    [`{"error": "token=YWJjZGVm="} HTTP 401 {"api_key": "${sec}"}`, ['YWJjZGVm=', sec], '{"error": "token=[hidden]"} HTTP 401 {"api_key": "[hidden]"}'],
+    [`{"msg": "token=YWJjZGVm="} -> {"password": "${sec}"}`, ['YWJjZGVm=', sec], '{"msg": "token=[hidden]"} -> {"password": "[hidden]"}'],
+    [`{"msg": "%20token:%20"} HTTP 401 {"api_key": "${sec}"}`, [sec], '{"msg": "%20token:[hidden]"} HTTP 401 {"api_key": "[hidden]"}'],
+    [`?token: Bearer mykey: "${sec}"`, ['mykey', sec], '?token: Bearer [hidden]'],
+    [`&token: Bearer mykey: "Bearer ${sec}"`, ['mykey', sec], '&token: Bearer [hidden]'],
+    [`#password: Bearer mykey: "Bearer ${sec}"`, ['mykey', sec], '#password: Bearer [hidden]'],
+    [`?key: Bearer mykey: "Bearer ${sec}"`, ['mykey', sec], '?key: Bearer [hidden]'],
+    ['https://example.com/?token=Bearer%20foo:%20"part1 SECRET2"&ok=1', ['part1', 'SECRET2'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['https://example.com/?token=Bearer+foo:+"part1 SECRET2"&ok=1', ['part1', 'SECRET2'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['https://example.com/?authorization=Bearer%20mykey%3A%20%22part1 SECRET2%22&ok=1', ['part1', 'SECRET2'], 'https://example.com/?authorization=[hidden]&ok=1'],
+    [`https://example.com/?authorization=Bearer+token:+"${sec}"&ok=1`, [sec], 'https://example.com/?authorization=[hidden]&ok=1'],
+    [`Bearer+token:+"${sec}"`, [sec], 'Bearer+[hidden]'],
+    [`Bearer+token=+"${sec}"`, [sec], 'Bearer+[hidden]'],
+    [`Basic+password:+"${sec}"`, [sec], 'Basic+[hidden]'],
+    [`https://example.com/?x=Bearer+token:+"${sec}"&ok=1`, [sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+api_key=+"${sec}"&ok=1`, [sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['Authorization: Bearer mykey=" MY_SECRET_BASE64="tail123', ['MY_SECRET_BASE64', 'tail123'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Digest realm="x", response=" MY_SECRET="tail123', ['MY_SECRET', 'tail123'], 'Authorization: Digest [hidden]'],
+    ['password: mykey=" MY_SECRET_BASE64="tail123', ['MY_SECRET_BASE64', 'tail123'], 'password: [hidden]'],
+    [`Authorization: Digest username="---"MY_SECRET_TAIL, response="${sec}"`, ['MY_SECRET_TAIL', sec], 'Authorization: Digest [hidden]'],
+    [`password: [hidden]${kv('token', '"', ` ${sec}`)}`, [sec], 'password: [hidden]token="[hidden]"'],
+    [`password: [hidden]${kv('token', '"', ` ${sec} `)}`, [sec], 'password: [hidden]token="[hidden]"'],
+    [`password: [hidden]token="${sec}`, [sec], 'password: [hidden]token="[hidden]'],
+    [`password: [hidden]token= "${sec}"`, [sec], 'password: [hidden]token= "[hidden]"'],
+    [`password: ghp_1234567890abcdef/${kv('token', '"', ` ${sec}`)}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]/token="[hidden]"'],
+    [`password: ghp_1234567890abcdef!${kv('token', '"', ` ${sec}`)}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]!token="[hidden]"'],
+    [`password: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig12345678/${kv('token', '"', ` ${sec}`)}`, ['eyJhbGciOiJIUzI1NiJ9', sec], 'password: [hidden]/token="[hidden]"'],
+    ['{"error": "Authorization: Basic alice:token="}', ['alice', 'token='], '{"error": "Authorization: Basic [hidden]"}'],
+    [`password: ${kv('token', '"', sec)}-${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]-token="[hidden]"'],
+    [`password: ${kv('token', '"', sec)}.${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden].token="[hidden]"'],
+    [`password: ${kv('token', '"', sec)}/${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]/token="[hidden]"'],
+    [`password: ${kv('token', '"', sec)}_${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}key: "${tok}"`, [sec, tok], 'password: [hidden]'],
+    [`Bearer foo="${sec}".key="${tok}"`, [sec, tok], 'Bearer [hidden]'],
+    [`password: ${kv('token', '"', sec)}a="${tok}"`, [sec], `password: [hidden]a="${tok}"`],
+    [`Bearer foo="${sec}"a="${tok}"`, [sec], `Bearer [hidden]a="${tok}"`],
+    [`password: ${kv('token', '"', sec)}a.b="hello"`, [sec], 'password: [hidden]a.b="hello"'],
+    ['{"url":"https://example.com/?x=Bearer%20foo%3D%22","note":"safe%22"}', [], '{"url":"https://example.com/?x=Bearer%20[hidden]","note":"safe%22"}'],
+    ['{"url":"https://example.com/?token=Bearer%20foo%3D%22","error":"ECONNREFUSED","detail":"bad%22"}', [], '{"url":"https://example.com/?token=[hidden]","error":"ECONNREFUSED","detail":"bad%22"}'],
+    [`{"msg":"Bearer%20id=%22","api_key":"${sec}","err":"bad%22"}`, [sec], '{"msg":"Bearer%20[hidden]","api_key":"[hidden]","err":"bad%22"}'],
+    ['{"msg":"%3Ftoken%3DBearer%20foo%3D%22","note":"safe%22"}', [], '{"msg":"%3Ftoken%3D[hidden]","note":"safe%22"}'],
+
+    // 7. No-deferUntil nested Bearer/Basic sweep, header boundaries, literal quotes inside %22/%27,
+    //    glued +/~/underscore/colon idempotency, empty-quoted query tails, and _/custom colon keys.
+    [`Authorization: Bearer host: "Bearer ${sec}"`, [sec], 'Authorization: [hidden] host: "Bearer [hidden]"'],
+    [`Authorization: Bearer X-Debug: "Bearer ${sec}"`, [sec], 'Authorization: [hidden] X-Debug: "Bearer [hidden]"'],
+    [`Authorization: Basic host: "Basic ${b64}"`, [b64], 'Authorization: [hidden] host: "Basic [hidden]"'],
+    [`Authorization: Bearer%20id=1,b="Bearer ${sec}"`, [sec], 'Authorization: [hidden]'],
+    [`Authorization: Bearer +abcd="Bearer ${sec}"`, [sec], 'Authorization: Bearer [hidden]'],
+    [`Cookie: a=Bearer id=1, b="Bearer ${sec}"`, [sec], 'Cookie: [hidden] id=1, b="Bearer [hidden]"'],
+    [`token=1&x=Bearer id=1, b="Bearer ${sec}"`, [sec], 'token=[hidden] id=1, b="Bearer [hidden]"'],
+    [`password=abc/Bearer mykey="Bearer ${sec}"`, [sec], 'password=[hidden] mykey="Bearer [hidden]"'],
+    [`https://example.com/?token=Bearer mykey="a&b=Bearer ${sec}"`, ['mykey', sec], 'https://example.com/?token=[hidden]&b=Bearer [hidden]"'],
+    [`https://example.com/?token=Bearer id=1, b="a&x=Bearer ${sec}"`, [sec], 'https://example.com/?token=[hidden]&x=Bearer [hidden]"'],
+    ['Bearer abcd=" token=\'x" y\'', ['abcd', 'x', 'y'], 'Bearer [hidden]" token=\'[hidden]\''],
+    ['{"url":"https://example.com/?token=%22pass\'wordSECRET_Q1%22&ok=1"}', ['SECRET_Q1'], '{"url":"https://example.com/?token=[hidden]&ok=1"}'],
+    ['https://example.com/?token=%22my\'SECRET_Q2%22&ok=1', ['SECRET_Q2'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['{"url":"https://example.com/?token=%22a\\"SECRET_ST36%22&ok=1"}', ['SECRET_ST36'], '{"url":"https://example.com/?token=[hidden]&ok=1"}'],
+    ['{"url":"https://example.com/?token=%27a\\"SECRET_Q3%27&ok=1"}', ['SECRET_Q3'], '{"url":"https://example.com/?token=[hidden]&ok=1"}'],
+    [`password: ${kv('token', '"', sec)}+${kv('api_key', '"', tok)}`, [sec, tok], 'password: [hidden]+api_key="[hidden]"'],
+    [`password: ${kv('token', '"', sec)}+${kv('password', '"', tok)}`, [sec, tok], 'password: [hidden]+password="[hidden]"'],
+    [`password: ${kv('token', '"', sec)}+api_key:"${tok}"`, [sec, tok], 'password: [hidden]+api_key:"[hidden]"'],
+    [`password: ${kv('token', '"', sec)}~${kv('api_key', '"', tok)}`, [sec, tok], 'password: [hidden]~api_key="[hidden]"'],
+    [`Authorization: Bearer foo="${sec}"+${kv('api_key', '"', tok)}`, [sec, tok], 'Authorization: Bearer [hidden]+api_key="[hidden]"'],
+    [`{"msg":"password: token=\\"${sec}\\"+api_key=\\"${tok}\\""}`, [sec, tok], '{"msg":"password: [hidden]+api_key=\\"[hidden]\\""}'],
+    [`password: [hidden]_${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]_x-api-key: "${tok}"`, [tok], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}_${kv('token', '"', tok)}_${kv('secret', '"', 'THIRD_SECRET_777')}`, [sec, tok, 'THIRD_SECRET_777'], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}bar: "${tok}"`, [sec], `password: [hidden]bar: "${tok}"`],
+    [`Authorization: Digest realm="x", response="${sec}"bar: "${tok}"`, [sec], `Authorization: Digest [hidden]bar: "${tok}"`],
+    [`%3Fauthorization%3DBearer%20foo%3D%22%2C%22%20${sec}%26ok%3D1`, [sec], '%3Fauthorization%3D[hidden]%26ok%3D1'],
+    [`%3Fauthorization%3DBearer%20foo%3D%22%22%20${sec}%26ok%3D1`, [sec], '%3Fauthorization%3D[hidden]%26ok%3D1'],
+    [`%3Fauthorization%3DBearer%20foo%3D%22%20%22%20${sec}%26ok%3D1`, [sec], '%3Fauthorization%3D[hidden]%26ok%3D1'],
+    [`%3Fauthorization%3DBearer%20foo%3D%22%2C%20%22%20${sec}%26ok%3D1`, [sec], '%3Fauthorization%3D[hidden]%26ok%3D1'],
+    [`%3Ftoken%3DBearer%20foo%3D%22%2C%22%20${sec}%26ok%3D1`, [sec], '%3Ftoken%3D[hidden]%26ok%3D1'],
+    [`Bearer%20foo%3D%22%22%20${sec}`, [sec], 'Bearer%20[hidden]'],
+    [`Bearer%20foo%3D%22,%22%20${sec}`, [sec], 'Bearer%20[hidden]'],
+    [`https://e.com/?authorization=Bearer foo="," ${sec}&ok=1`, [sec], 'https://e.com/?authorization=[hidden]&ok=1'],
+    ['Bearer foo="bar" secret', ['bar'], 'Bearer [hidden] secret'],
+    [`password: ${kv('token', '"', sec)} code=4000`, [sec], 'password: [hidden] code=4000'],
+    [`Bearer _${kv('token', '"', sec)}`, [sec], 'Bearer [hidden]'],
+    [`Bearer my_key: "${sec}"`, [sec], 'Bearer [hidden]'],
+    [`Bearer my-custom-key: "${sec}"`, [sec], 'Bearer [hidden]'],
+    [`Bearer x.y.z: "${sec}"`, [sec], 'Bearer [hidden]'],
+    [`password: foo:${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+
+    // 8. Base64 +...= & passphrase gaps, empty scheme/COLON_PREFIX/query JSON gaps,
+    //    ?/&/# glued [hidden] inline redaction, double-underscore/symbol/AIza/sk- glued tails.
+    ['Authorization: Hawk id="dh37fgj492je", ts="1353832234", mac="+AbCdEfGhIjKlMnOpQrStUvWxYz=" (HTTP 401)', ['dh37fgj492je', '+AbCdEfGhIjKlMnOpQrStUvWxYz='], 'Authorization: Hawk [hidden] (HTTP 401)'],
+    ['Authorization: OAuth oauth_consumer_key="ck", oauth_signature="+AbCdEfGhIjKlMnOpQrStUvWxYz=" (HTTP 401)', ['ck', '+AbCdEfGhIjKlMnOpQrStUvWxYz='], 'Authorization: OAuth [hidden] (HTTP 401)'],
+    ['Authorization: Digest realm="corp", response="+AbCdEfGhIjKlMnOpQrStUvWxYz=" (HTTP 401)', ['+AbCdEfGhIjKlMnOpQrStUvWxYz='], 'Authorization: Digest [hidden] (HTTP 401)'],
+    [`Authorization: Bearer ${kv('token', '"', '+AbCdEfGhIjKlMnOpQrStUvWxYz=')} status=401`, ['+AbCdEfGhIjKlMnOpQrStUvWxYz='], 'Authorization: Bearer [hidden] status=401'],
+    ['https://example.com/?authorization=Digest realm="corp", response="+AbCdEfGh=" foo&ok=1', ['+AbCdEfGh='], 'https://example.com/?authorization=[hidden] foo&ok=1'],
+    ['Authorization: Digest realm="corp", response=" my secret passphrase "x', ['my secret passphrase'], 'Authorization: Digest [hidden]'],
+    ['password: token=" correct horse battery staple "x', ['correct horse battery staple'], 'password: [hidden]'],
+    [`{"msg": "Authorization: Bearer ", "api_key": "${sec}"}`, [sec], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    [`{"msg": "Authorization: Digest ", "api_key": "${sec}"}`, [sec], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    [`{"msg": "Authorization: Basic ", "token": "${sec}"}`, [sec], '{"msg": "Authorization: [hidden] ", "token": "[hidden]"}'],
+    [`{"msg": "password: env: ", "api_key": "${sec}"}`, [sec], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    [`{"outer": "{\\"msg\\": \\"Authorization: Bearer \\", \\"api_key\\": \\"${sec}\\"}"}`, [sec], '{"outer": "{\\"msg\\": \\"Authorization: [hidden] \\", \\"api_key\\": \\"[hidden]\\"}"}'],
+    [`{"outer": "{\\"msg\\": \\"password: env: \\", \\"api_key\\": \\"${sec}\\"}"}`, [sec], '{"outer": "{\\"msg\\": \\"password: [hidden] \\", \\"api_key\\": \\"[hidden]\\"}"}'],
+    [`{'msg': 'Authorization: Bearer ', 'api_key': '${sec}'}`, [sec], "{'msg': 'Authorization: [hidden] ', 'api_key': '[hidden]'}"],
+    [`{'msg': 'password: env: ', 'api_key': '${sec}'}`, [sec], "{'msg': 'password: [hidden] ', 'api_key': '[hidden]'}"],
+    ['{"msg": "Authorization: Bearer ", "safe": "visible"}', [], '{"msg": "Authorization: [hidden] ", "safe": "visible"}'],
+    [`{"url": "https://example.com/?token=\\"", "api_key": "${sec}"}`, [sec], '{"url": "https://example.com/?token=\\"", "api_key": "[hidden]"}'],
+    [`{"outer": "{\\"url\\": \\"https://example.com/?token=\\\\\\"\\", \\"api_key\\": \\"${sec}\\"}"}`, [sec], '{"outer": "{\\"url\\": \\"https://example.com/?token=\\\\\\"\\", \\"api_key\\": \\"[hidden]\\"}"}'],
+    [`{"outer": "{\\"url\\": \\"https://example.com/?token=\\", \\"api_key\\": \\"${sec}\\"}"}`, [sec], '{"outer": "{\\"url\\": \\"https://example.com/?token=\\", \\"api_key\\": \\"[hidden]\\"}"}'],
+    [`{"msg":"password: hello token=", "api_key":"${sec}"}`, [sec], '{"msg":"password: [hidden] token=", "api_key":"[hidden]"}'],
+    [`{"msg":"hello token=", "api_key":"${sec}"}`, [sec], '{"msg":"hello token=", "api_key":"[hidden]"}'],
+    [`password: ghp_1234567890abcdef&token: "${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef?api_key: "${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef#secret: "${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef&foo?token: "${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: [hidden]&api_key: "${sec}"`, [sec], 'password: [hidden]'],
+    [`password: [hidden]?password: "${sec}"`, [sec], 'password: [hidden]'],
+    [`password: [hidden]__${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: token="1"__${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]+foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: token="1"+foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: [hidden].foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: [hidden]/foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef+foo="${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: [hidden]foo_${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: token="1":foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: ${skFake}_${kv('api_key', '"', sec)}`, [skFake, sec], 'password: [hidden]'],
+    [`password: ${aizaFake}_${kv('token', '"', sec)}`, [aizaFake, sec], 'password: [hidden]'],
+
+    // 9. Multi-plus Base64, leadQ & unclosed query quotes, trailing-underscore glued prefixes,
+    //    empty/space trailing secrets, embedded quoted Bearer, Bearer [hidden] tail, and ?/&#/%20 idempotency.
+    [`${kv('password', '"', '+AbCd+EfGhIjKlMn=')} status="401"`, ['+AbCd+EfGhIjKlMn='], 'password="[hidden]" status="401"'],
+    ['Authorization: Hawk id="dh37fgj492je", ts="1353832234", mac="+AbCd+EfGhIjKlMn=" error="invalid"', ['dh37fgj492je', '+AbCd+EfGhIjKlMn='], 'Authorization: Hawk [hidden] error="invalid"'],
+    [`https://example.com/?${kv('token', '"', '+AbCd+EfGhIjKlMn=')}&ok=1`, ['+AbCd+EfGhIjKlMn='], 'https://example.com/?token=[hidden]&ok=1'],
+    [`${kv('password', '"', `',${sec} `)}`, [sec], 'password="[hidden]"'],
+    [`https://example.com/?token="'${sec}&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
+    [`https://example.com/?token=",${sec}&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
+    [`password: ${kv('token', '"', sec)}._${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]'],
+    [`Authorization: Bearer foo="${sec}"/_${kv('api_key', '"', tok)}`, [sec, tok], 'Authorization: Bearer [hidden]'],
+    [`password: ${kv('token', '"', sec)}+_password: "${tok}"`, [sec, tok], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}._-${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]'],
+    [`password: token=""${sec}""`, [sec], 'password: [hidden]""'],
+    [`password: token=" "${sec}""`, [sec], 'password: [hidden]""'],
+    [`{"msg":"password: token=\\" \\"${sec}\\""}`, [sec], '{"msg":"password: [hidden]\\""}'],
+    [`Authorization: Bearer id="" ${sec}`, [sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer " " ${sec}`, [sec], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="" msg="hello"', [], 'Authorization: Bearer [hidden] msg="hello"'],
+    [`Authorization: Bearer "${kv('token', '', sec)}" msg="hello"`, [sec], 'Authorization: Bearer [hidden] msg="hello"'],
+    [`%3Ftoken%3D%22%22%20${sec}%26ok%3D1`, [sec], '%3Ftoken%3D[hidden]%26ok%3D1'],
+    [`{"url":"https://example.com/?token=%22%2C%22%20${sec}"}`, [sec], '{"url":"https://example.com/?token=[hidden]"}'],
+    [`token="Bearer "${sec}""`, [sec], 'token="Bearer [hidden]"'],
+    [`authorization="Bearer "${sec}""`, [sec], 'authorization="Bearer [hidden]"'],
+    [`token="Basic "${sec}""`, [sec], 'token="Basic [hidden]"'],
+    [`Bearer token=[hidden]${sec}`, [sec], 'Bearer [hidden]'],
+    ['Bearer token=[hidden] SECRET123', ['[hidden][hidden]'], 'Bearer [hidden] SECRET123'],
+    [`Bearer token=sk-[hidden]${sec}`, [sec], 'Bearer [hidden]'],
+    [`https://example.com/?token="a"%20"${sec}"&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
+    [`https://example.com/?token=%22a%22%20%22${sec}%22&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
+    ['password: token="1"&ok=1', [], 'password: [hidden]'],
+    ['password: token="1"#frag', [], 'password: [hidden]'],
+    ['password: token="1"?a=2', [], 'password: [hidden]'],
+    ['password: token="1"?', [], 'password: [hidden]?'],
+    [`password: [hidden]&token: "${sec}"`, [sec], 'password: [hidden]'],
+
+    // 10. Trailing-assign space/query guards, ?/&# glued [hidden] tails, embedded unclosed
+    //     direct-quoted assignments, raw/encoded empty/delim query tails, quoted Basic/Bearer
+    //     boundaries, and `!` glued prefixes.
+    [`${kv('token', '"', ' CustomScheme abcdef123=')} msg="ok"`, ['abcdef123'], 'token="[hidden]" msg="ok"'],
+    [`${kv('password', '"', ' my secret=')} msg="ok"`, ['my secret'], 'password="[hidden]" msg="ok"'],
+    [`${kv('password', '"', ' secret=')} msg="ok"`, ['secret='], 'password="[hidden]" msg="ok"'],
+    [`https://example.com/?${kv('token', '"', ' mySecret foo=')}&msg="ok"`, ['mySecret', 'foo'], 'https://example.com/?token=[hidden]&msg="ok"'],
+    ['Authorization: Digest realm="x", response=" mySecret foo=" msg="ok"', ['mySecret', 'foo'], 'Authorization: Digest [hidden] msg="ok"'],
+    ['Authorization: Bearer a="1", b=" x y=" msg="ok"', [' x y='], 'Authorization: Bearer [hidden] msg="ok"'],
+    [`msg="password: foo=" ${kv('api_key', '"', ` ${sec}=`)}`, [sec], 'msg="password: [hidden]" api_key="[hidden]"'],
+    [`password: ghp_1234567890abcdef?${sec}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef&${sec}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef#${sec}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: [hidden]?${sec}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]&${sec}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]#${sec}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]?x=1&${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: token="1"?a=2&${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef?foo="${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef?x=1&foo="${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    ['https://example.com/?token="1"&ok=1', [], 'https://example.com/?token=[hidden]&ok=1'],
+    [`${kv('password', '"', `foo ${kv('token', '"', sec)}`)}`, [sec], 'password="[hidden]"'],
+    [`${kv('password', '"', `old ${kv('password', '"', sec)}"`)}`, [sec], 'password="[hidden]"'],
+    [`{"password": "foo ${kv('token', '"', sec)}}`, [sec], '{"password": "[hidden]"}'],
+    [`{"password": "${kv('token', '"', sec)}}`, [sec], '{"password": "[hidden]"}'],
+    [`${kv('password', '"', kv('token', '"', sec))}`, [sec], 'password="[hidden]"'],
+    [`${kv('token', '"', `a ${kv('secret', '"', sec)}`)}`, [sec], 'token="[hidden]"'],
+    [`${kv('token', '"', `x ${kv('api_key', '"', sec)}`)}`, [sec], 'token="[hidden]"'],
+    [`${kv('api_key', '"', `a_b ${kv('token', '"', sec)}`)}`, [sec], 'api_key="[hidden]"'],
+    [`${kv('token', '"', `abc def ${kv('token', '"', sec)}`)}`, [sec], 'token="[hidden]"'],
+    [`{"password": "foo baz="${sec}"}`, [sec], '{"password": "[hidden]"}'],
+    [`{"password": "foo ${kv('token', '"', sec)}, "other": "ok"}`, [sec], '{"password": "[hidden]", "other": "ok"}'],
+    [`{"password": "foo ${kv('token', '"', sec)}", "other": "ok"}`, [sec], '{"password": "[hidden]", "other": "ok"}'],
+    [`{"password": "foo token="${sec}`, [sec], '{"password": "[hidden]'],
+    [`https://example.test/?token="{}"${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=""${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token="" ${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=" " ${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=%22%20%22${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=%22{}%22${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=%22,%22${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?x=Bearer%20token=%22{}%22${sec}&ok=1`, [sec], 'https://example.test/?x=Bearer%20[hidden]&ok=1'],
+    [`https://example.test/?x=Bearer%20token="{}"${sec}&ok=1`, [sec], 'https://example.test/?x=Bearer%20[hidden]&ok=1'],
+    [`${kv('password', '"', `{}${sec}`)}`, [sec], 'password="[hidden]"'],
+    [`${kv('password', '"', `()${sec}`)}`, [sec], 'password="[hidden]"'],
+    ['{"url": "https://example.com/?token=\\"", "safe": "visible"}', [], '{"url": "https://example.com/?token=\\"", "safe": "visible"}'],
+    ['["https://example.com/?token=", "bare_string"]', [], '["https://example.com/?token=", "bare_string"]'],
+    ['https://example.test/?token="" msg="ok"', [], 'https://example.test/?token=[hidden] msg="ok"'],
+    ['Failed "Basic Ym9iOnNlY3JldDE=" HTTP 401 "invalid_grant"', ['Ym9iOnNlY3JldDE='], 'Failed "Basic [hidden]" HTTP 401 "invalid_grant"'],
+    ['Failed "Basic Ym9iOnNlY3JldDE=" with error "unauthorized"', ['Ym9iOnNlY3JldDE='], 'Failed "Basic [hidden]" with error "unauthorized"'],
+    ['"Authorization: Basic Ym9iOnNlY3JldDE=" HTTP 401 "invalid_grant"', ['Ym9iOnNlY3JldDE='], '"Authorization: Basic [hidden]" HTTP 401 "invalid_grant"'],
+    [`password: ghp_1234567890abcdef!foo="${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    ['password: [hidden]!a="ok"', [], 'password: [hidden]'],
+    [`password: token="1"!a="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef!${kv('token', '"', ` ${sec}`)}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]!token="[hidden]"'],
+    ['password: token="1"! next', [], 'password: [hidden]! next'],
+  ]
+
+  for (const [input, forbidden, expected] of parityCases) {
+    const out = cleanText(input, { home: '', maxLength: 4096 })
+    const linkOut = sanitizeSocketDiagnosticText(input, 4096)
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `cleanText leaked ${secret}: ${out}`)
+      assert.equal(linkOut.includes(secret), false, `link leaked ${secret}: ${linkOut}`)
+    }
+    assert.equal(out, expected, `cleanText mismatch for ${input}`)
+    assert.equal(linkOut, expected, `link parity mismatch for ${input}`)
+    assert.equal(cleanText(out, { home: '', maxLength: 4096 }), expected, `cleanText not idempotent for ${input}`)
+    assert.equal(sanitizeSocketDiagnosticText(linkOut, 4096), expected, `link not idempotent for ${input}`)
+  }
+
+  // Stray quote on an earlier line, sk- prefix [hidden] rewind, and link baseline multiline flattening.
+  const skGluedIn = `password: ${skFake}/${kv('token', '"', ` ${sec}`)}`
+  assert.equal(cleanText(skGluedIn, { home: '' }), 'password: sk-[hidden]/token="[hidden]"')
+  assert.equal(cleanText('password: sk-[hidden]/token="[hidden]"', { home: '' }), 'password: sk-[hidden]/token="[hidden]"')
+  assert.equal(sanitizeSocketDiagnosticText(skGluedIn, 512), 'password: [hidden]/token="[hidden]"')
+  const mlPreserved = cleanText('password: [hidden]token="part1\nnext=ok"', { home: '' })
+  assert.equal(mlPreserved, 'password: [hidden]token="[hidden]\nnext=ok"')
+  assert.equal(cleanText(mlPreserved, { home: '' }), mlPreserved)
+  const strayOut = cleanText(`Unexpected " in input\n{"password": " ${sec} "}`, { home: '' })
+  assert.equal(strayOut, 'Unexpected " in input\n{"password": "[hidden]"}')
+  assert.equal(cleanText(strayOut, { home: '' }), strayOut)
+  for (const [mlInput, mlForbidden, mlExpected] of [
+    [`Unexpected " in input\n{"password": " ${sec} "}`, sec, 'Unexpected " in input {"password": "[hidden]"}'],
+    [`password: [hidden]token="part1\n${sec}"`, sec, 'password: [hidden]token="[hidden]"'],
+    [`{"error": "token=YWJjZGVm="}\n{"api_key": "${sec}"}`, sec, '{"error": "token=[hidden]"} {"api_key": "[hidden]"}'],
+    [`{"password": "line1\n${sec}"}`, sec, '{"password": "[hidden]"}'],
+    [`Cookie: sid="p1\n${sec}"; csrf=tok456`, sec, 'Cookie: [hidden]'],
+    [`Authorization: Bearer\n  ${sec}`, sec, 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer\nHost: "Bearer ${sec}"`, sec, 'Authorization: [hidden] Host: "Bearer [hidden]"'],
+  ]) {
+    const lkOut = sanitizeSocketDiagnosticText(mlInput, 512)
+    assert.equal(lkOut.includes(mlForbidden), false, `link multiline leaked: ${lkOut}`)
+    assert.equal(lkOut, mlExpected)
+    assert.equal(sanitizeSocketDiagnosticText(lkOut, 512), mlExpected)
+  }
+
+  // Linear-time O(N) & ReDoS checks across all pathological inputs.
+  const stressStart = performance.now()
+  assert.equal(cleanText(`password: token=",${'1 '.repeat(10_000)}!"`, { home: '', maxLength: 30_000 }), 'password: [hidden]')
+  cleanText(`password="${'x\n'.repeat(80_000)}`, { home: '', maxLength: 300_000 })
+  cleanText(`${'x'.repeat(50_000)}${'Bearer abcd=1, b="Bearer xyzw=1, y=\\"2\\"", c="3" '.repeat(2_000)}`, { home: '', maxLength: 300_000 })
+  cleanText(`${'x'.repeat(40_000)}${'Cookie: a="1"; b="2" '.repeat(2_000)}`, { home: '', maxLength: 300_000 })
+  cleanText(`{"url":"https://x/?${"authorization=Bearer 'a&".repeat(4_000)}ok=1"}`, { home: '', maxLength: 300_000 })
+  cleanText(`password: a=",${' '.repeat(100_000)}x "`, { home: '', maxLength: 200_000 })
+  cleanText('a=Bearer%20ab=12%20'.repeat(4_000), { home: '', maxLength: 200_000 })
+  cleanText('a=Bearer+ab=12%20'.repeat(4_000), { home: '', maxLength: 200_000 })
+  cleanText('a=Bearer%20x=%22%22%20'.repeat(4_000), { home: '', maxLength: 200_000 })
+  cleanText('a=Bearer%20a=%22,%22%20'.repeat(4_000), { home: '', maxLength: 200_000 })
+  cleanText('a=Bearer%20ab%3d12%20'.repeat(4_000), { home: '', maxLength: 200_000 })
+  cleanText(`?${'a=Bearer ab=12, '.repeat(4_000)}`, { home: '', maxLength: 200_000 })
+  cleanText('Bearer+token:'.repeat(10_000), { home: '', maxLength: 200_000 })
+  cleanText('Bearer+secret:'.repeat(10_000), { home: '', maxLength: 200_000 })
+  cleanText('Basic+password:'.repeat(10_000), { home: '', maxLength: 200_000 })
+  const hiddenQueryStart = performance.now()
+  cleanText('password=[hidden]?x:'.repeat(6_000), { home: '', maxLength: 200_000 })
+  cleanText('password=[hidden]&x:'.repeat(6_000), { home: '', maxLength: 200_000 })
+  cleanText('password=[hidden]#x:'.repeat(6_000), { home: '', maxLength: 200_000 })
+  cleanText('password=[hidden]?x: '.repeat(6_000), { home: '', maxLength: 200_000 })
+  const hiddenQueryElapsed = performance.now() - hiddenQueryStart
+  assert.ok(hiddenQueryElapsed < 150, `glued [hidden]?/&# stress must stay O(N) (<150ms), took ${hiddenQueryElapsed.toFixed(1)}ms`)
+  const tokenColonStart = performance.now()
+  cleanText('token=x '.repeat(20_000), { home: '', maxLength: 200_000 })
+  cleanText('token=x" '.repeat(20_000), { home: '', maxLength: 200_000 })
+  const tokenColonElapsed = performance.now() - tokenColonStart
+  assert.ok(tokenColonElapsed < 250, `bounded colon scan stress must stay O(N) (<250ms), took ${tokenColonElapsed.toFixed(1)}ms`)
+  const stressElapsed = performance.now() - stressStart
+  assert.ok(stressElapsed < 1500, `nested-quote cleanText stress suite must finish in linear time (<1500ms), took ${stressElapsed.toFixed(1)}ms`)
 })
