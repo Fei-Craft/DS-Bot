@@ -80,6 +80,7 @@ function isLockStale(st, raw) {
 }
 
 function tryClearStaleLock() {
+  const reclaimContent = `${process.pid}:${randomBytes(6).toString('hex')}\n`
   let reclaimFd = null
   try {
     reclaimFd = openSync(RECLAIM_LOCK_PATH, 'wx')
@@ -88,7 +89,13 @@ function tryClearStaleLock() {
       try {
         const reclaimSt = statSync(RECLAIM_LOCK_PATH)
         if (Date.now() - reclaimSt.mtimeMs > RECLAIM_STALE_MS) {
-          unlinkSync(RECLAIM_LOCK_PATH)
+          const reclaimRaw = readFileSync(RECLAIM_LOCK_PATH, 'utf8')
+          if (
+            Date.now() - statSync(RECLAIM_LOCK_PATH).mtimeMs > RECLAIM_STALE_MS
+            && readFileSync(RECLAIM_LOCK_PATH, 'utf8') === reclaimRaw
+          ) {
+            unlinkSync(RECLAIM_LOCK_PATH)
+          }
         }
       } catch {
         // Another worker already released or removed the reclaim lock.
@@ -97,6 +104,7 @@ function tryClearStaleLock() {
     return
   }
   try {
+    writeSync(reclaimFd, reclaimContent)
     closeSync(reclaimFd)
     reclaimFd = null
     const st = statSync(LOCK_PATH)
@@ -110,7 +118,13 @@ function tryClearStaleLock() {
     if (reclaimFd !== null) {
       try { closeSync(reclaimFd) } catch {}
     }
-    try { unlinkSync(RECLAIM_LOCK_PATH) } catch {}
+    try {
+      if (readFileSync(RECLAIM_LOCK_PATH, 'utf8') === reclaimContent) {
+        unlinkSync(RECLAIM_LOCK_PATH)
+      }
+    } catch {
+      // Ignore if already removed.
+    }
   }
 }
 
