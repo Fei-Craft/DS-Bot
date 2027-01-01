@@ -75,7 +75,7 @@ function prefsSaver({ prefs, themes, mode, actions }) {
  * @returns {Map<string, any>}
  */
 export function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
-  const { proxy = null, notify = null, telemetry = null, updates = null } = device
+  const { proxy = null, loginItem = null, notify = null, telemetry = null, updates = null } = device
   const ownWindow = dsh?.ownWindow ?? (dsh === undefined)
   const prefs = roster.prefs ?? {}
   const look = readAppearance(prefs.appearance)
@@ -116,6 +116,16 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
 
   if (dsh?.language) {
     add('language', 'Language', 'General', { kind: 'choice', value: dsh.language.value, options: dsh.language.options, part: value => value, batch: { key: 'language', save: ([value]) => dsh.language.save(value) } })
+  }
+  if (loginItem) {
+    add('launch-at-login', 'Launch at login', 'General', {
+      kind: 'switch',
+      value: loginItem.value,
+      busy: loginItem.busy === true,
+      hint: loginItem.reason === 'requires-approval' ? t('Approve DS Bot in System Settings → Login Items to finish enabling.') : null,
+      part: value => value,
+      batch: { key: 'login-item', save: async ([on]) => loginItem.save(on) },
+    })
   }
   pref('enter-send', 'Enter sends message', 'General', { kind: 'switch', value: prefs.enterToSend !== false }, enterToSend => ({ enterToSend }))
   if (!(dsh?.items ?? []).some(item => item.id === 'composer-enter')) {
@@ -376,16 +386,21 @@ export async function saveChanges(changes) {
     batches.get(key).changes.push(change)
   }
   const saved = []
+  const pending = []
   const failed = []
   for (const batch of batches.values()) {
     try {
-      await batch.save(batch.changes.map(({ control, value }) => control.part(value)))
-      saved.push(...batch.changes)
+      const result = await batch.save(batch.changes.map(({ control, value }) => control.part(value)))
+      if (result && typeof result === 'object' && typeof result.pending === 'string' && result.pending !== '') {
+        pending.push(...batch.changes.map(change => ({ ...change, message: result.pending })))
+      } else {
+        saved.push(...batch.changes)
+      }
     } catch (error) {
       failed.push(...batch.changes.map(change => ({ ...change, message: error?.message ?? String(error) })))
     }
   }
-  return { saved, failed }
+  return { saved, pending, failed }
 }
 
 /** A value in words, for the line that says what a setting is now. */

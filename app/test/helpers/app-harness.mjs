@@ -36,6 +36,11 @@ export const startApp = async ({ packaged = true, saved = {}, acknowledged = tru
   // macOS asks GitHub Releases unless a feed is given, which a test must never fetch. Keep any
   // feed a test set itself, and answer with an empty release list otherwise.
   if (process.platform === 'darwin') process.env.DS_BOT_UPDATE_URL ??= 'data:application/json,%5B%5D'
+  // Isolate Linux XDG autostart writes from the developer's real ~/.config/autostart
+  // even if a test or shell environment modified XDG_CONFIG_HOME before startApp().
+  if (process.platform === 'linux' && !process.env.XDG_CONFIG_HOME?.startsWith(paths.root)) {
+    process.env.XDG_CONFIG_HOME = join(paths.root, 'xdg-config')
+  }
   await import('../../src/main.mjs')
   // The app is a packaged one, so that it has an updater. The flag comes after the start,
   // because a packaged app starts on the canonical path of its own.

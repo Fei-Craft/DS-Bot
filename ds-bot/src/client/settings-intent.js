@@ -26,6 +26,7 @@ import { Slider } from './ui/slider.js'
 import { ensureManagedStyle } from './managed-style.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { liveBlocks, LiveFold, LiveSettings, LiveThing, PlaceRow, SETTINGS_LIVE_CSS } from './settings-live.js'
+import { readLoginItemState, refreshLoginItem, setLoginItemEnabled, useLoginItem } from './settings-part.js'
 import { SETTINGS_LOOK_CSS } from './settings-look.js'
 import { holdsSecret, impliedChange, intentCatalog, intentModels, intentSpecs, namedRows, planRows, previewRows, proposedChanges, saveChanges, valueText } from './settings-intent-model.js'
 
@@ -47,6 +48,7 @@ const ROOMY = 780
 // stalled desktop bridge or registry fetch never swallows Enter.
 export const DEVICE_SETTLE_TIMEOUT_MS = 450
 const DEVICE_SETTING_IDS = new Set([
+  'launch-at-login',
   'network',
   'network-proxy-address',
   'network-proxy-bypass',
@@ -380,7 +382,7 @@ const proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? 'sy
  */
 function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   const bridge = globalThis.dsBotApp
-  // Read proxy & telemetry immediately on mount and refresh monotonically each time typing begins.
+  // Read proxy, login item & telemetry immediately on mount and refresh monotonically each time typing begins.
   const deviceEpoch = 1 + askEpoch
   const [proxy, setProxy, proxyRef, kickProxy] = useHeld(
     () => bridge?.proxy?.get().then(proxyOf),
@@ -388,6 +390,10 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     [bridge],
     sameFlat,
   )
+  const loginItem = useLoginItem()
+  useEffect(() => {
+    if (bridge?.loginItem?.get && askEpoch > 0) void refreshLoginItem()
+  }, [bridge, askEpoch])
   const [telemetry, setTelemetry, telemetryRef, kickTelemetry] = useHeld(
     () => actions.telemetryStatus?.(),
     typeof actions.telemetryStatus === 'function' ? deviceEpoch : 0,
@@ -401,13 +407,29 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   )
   const notify = useNotifyPrefs()
   const update = useUpdate?.(value => value)
-  const buildDevice = useCallback((p, tel, plg) => ({
+  const buildDevice = useCallback((p, li, tel, plg) => ({
     proxy: bridge?.proxy && p ? { value: p, save: async (patch) => {
       // On top of what is set by now, wherever that was changed.
       const next = { ...proxyOf(await bridge.proxy.get()), ...patch }
       setProxy(proxyOf(await bridge.proxy.set(next), next))
       onSaved()
     } } : null,
+    loginItem: bridge?.loginItem && li?.loaded && li.supported !== false ? {
+      value: li.enabled === true || li.reason === 'requires-approval',
+      busy: li.busy === true,
+      reason: li.reason ?? null,
+      save: async (enabled) => {
+        try {
+          const result = await setLoginItemEnabled(enabled)
+          if (enabled && result?.reason === 'requires-approval') {
+            return { pending: t('Approve DS Bot in System Settings → Login Items to finish enabling.') }
+          }
+          return undefined
+        } catch {
+          throw new Error(t('Could not update launch at login. Try again.'))
+        }
+      },
+    } : null,
     telemetry: tel && typeof actions.telemetryUpdate === 'function' ? { value: tel, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
     notify: ownWindow ? { on: notify.enabled === true, save: enabled => changeNotify({ enabled }) } : null,
     updates: update?.source === 'app' ? update.ownApp : null,
@@ -417,19 +439,21 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   buildDeviceRef.current = buildDevice
   const readDevice = useCallback(() => buildDeviceRef.current(
     proxyRef.current.value,
+    readLoginItemState(),
     telemetryRef.current.value,
     pluginsRef.current.value,
   ), [])
   const settle = useCallback(async (signal) => {
     const waits = []
     if (bridge?.proxy?.get) waits.push(kickProxy())
+    if (bridge?.loginItem?.get) waits.push(refreshLoginItem())
     if (typeof actions.telemetryStatus === 'function') waits.push(kickTelemetry())
     if (typeof actions.pluginsList === 'function') waits.push(kickPlugins())
     if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_TIMEOUT_MS)
     if (signal?.aborted) return null
     return readDevice()
   }, [bridge, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice])
-  const device = useMemo(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins])
+  const device = useMemo(() => buildDevice(proxy, loginItem, telemetry, plugins), [buildDevice, proxy, loginItem, telemetry, plugins])
   return { device, readDevice, settle }
 }
 
@@ -492,9 +516,10 @@ function ControlRow({ row, control, catalog, roster, actions, set, failure, disa
         control.bot ? h(BotAvatar, { bot: control.bot, size: 22, badge: false, live: false }) : h(RoomAvatar, { room: control.room, roster, size: 22 }),
         h('span', null, `${owner.name} · ${control.label}`))
     : control.label
+  const statusHint = control.hint ? h('span', { role: 'status' }, control.hint) : null
   const line = h(SettingRow, {
     label,
-    hint: failure ? h('span', { className: 'bt-danger', role: 'alert' }, failure) : now,
+    hint: failure ? h('span', { className: 'bt-danger', role: 'alert' }, failure) : (statusHint ?? now ?? null),
     className: `bt-intent-row${control.kind === 'model' ? ' bt-set-model' : ''}${now ? ' bt-intent-new' : ''}`,
     settingId: `intent:${order}`,
   }, control.themes ? null : h(ControlField, { control, value, models: catalog.models, roster, actions, set, disabled, planned: proposed }))
@@ -726,21 +751,29 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const commit = async (changes, after) => {
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph()
     const before = changes.map(({ control }) => ({ control, value: control.value }))
-    const { saved, failed } = await saveChanges(changes)
+    const { saved, pending, failed } = await saveChanges(changes)
     const kept = new Set(saved.map(({ control }) => control.id))
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])))
-    after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) })
+    after({ pending, failed, undo: before.filter(({ control }) => kept.has(control.id)) })
   }
   const apply = () => {
-    if (proposals.length === 0 || readOnly || phase !== 'plan') return
+    if (proposals.length === 0 || readOnly || phase !== 'plan' || proposals.some(({ control }) => control.busy === true)) return
+    if (proposals.some(({ control }) => control.id === 'launch-at-login') && readLoginItemState().busy) return
     setPhase('saving')
-    void commit(proposals, ({ failed, undo: saved }) => {
+    void commit(proposals, ({ pending, failed, undo: saved }) => {
       // A second try after a refusal is still the same round: Undo takes all of it back.
       const undo = [...(done?.undo ?? []), ...saved]
-      if (failed.length > 0) {
-        // Saved rows leave, with their Undo; what was refused stays with its reason.
+      if (failed.length > 0 || pending.length > 0) {
+        // Saved rows leave, with their Undo; failed rows stay proposed for retry;
+        // pending rows (e.g. macOS Login Items approval) converge to their live state
+        // with their non-error status hint and exit retry mode.
         const refused = new Set(failed.map(({ control }) => control.id))
-        setRows(list => list.filter(row => refused.has(row.id) || !('proposed' in row)))
+        const awaiting = new Set(pending.map(({ control }) => control.id))
+        setRows(list => list.flatMap((row) => {
+          if (refused.has(row.id) || !('proposed' in row)) return [row]
+          if (awaiting.has(row.id)) return [{ id: row.id, pending: true }]
+          return []
+        }))
         setDone(undo.length > 0 ? { count: undo.length, undo } : null)
         setPhase('plan')
         return
@@ -755,12 +788,26 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const undo = () => {
     const changes = done?.undo ?? []
     if ((phase !== 'done' && phase !== 'plan') || changes.length === 0) return
+    if (changes.some(({ control }) => control.id === 'launch-at-login') && readLoginItemState().busy) return
+    const pendingRows = rows.filter(row => row.pending === true)
     setPhase('saving')
-    void commit(changes, ({ failed }) => {
-      if (failed.length > 0) {
-        // What could not go back opens again, with its old value ready for another try.
-        setRows(failed.map(({ control, value }) => ({ id: control.id, proposed: value })))
-        setDone(null)
+    void commit(changes, ({ pending, failed }) => {
+      const handled = new Set([
+        ...failed.map(({ control }) => control.id),
+        ...pending.map(({ control }) => control.id),
+      ])
+      const nextPending = [
+        ...pendingRows.filter(row => !handled.has(row.id)),
+        ...pending.map(({ control }) => ({ id: control.id, pending: true })),
+      ]
+      if (failed.length > 0 || nextPending.length > 0) {
+        // What could not go back opens again, with its old value ready for another try;
+        // pending rows (e.g. macOS Login Items approval) stay visible in their live state with their status hint.
+        setRows([
+          ...failed.map(({ control, value }) => ({ id: control.id, proposed: value })),
+          ...nextPending,
+        ])
+        setDone(failed.length === 0 && pending.length === 0 ? { count: changes.length, undone: true, undo: [] } : null)
         setPhase('plan')
         return
       }
@@ -772,7 +819,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     })
   }
   const setValue = (row, control, value) => {
-    if (readOnly || value === control.value && !('proposed' in row)) return
+    if (readOnly || control.busy === true || (value === control.value && !('proposed' in row))) return
+    if (control.id === 'launch-at-login' && readLoginItemState().busy) return
     if ('proposed' in row) { setRows(list => list.map(item => (item.id === row.id ? { ...item, proposed: value } : item))); return }
     const implied = impliedChange({ control, value }, catalog)
     void commit(implied ? [{ control, value }, implied] : [{ control, value }], () => {})
@@ -869,7 +917,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     const { key, kind, hit, row } = block
     if (kind === 'control') {
       const control = catalog.controls.get(row.id)
-      return h(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === 'saving' || phase === 'thinking', order: row.id, set: value => setValue(row, control, value) })
+      return h(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === 'saving' || phase === 'thinking' || control.busy === true, order: row.id, set: value => setValue(row, control, value) })
     }
     if (kind === 'settings') return h(LiveSettings, { hits: block.hits, env })
     if (kind === 'thing') return h(LiveThing, { hit, env })
@@ -884,8 +932,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     h('span', { className: 'bt-intent-ok', 'aria-hidden': true }, h(CheckIcon)),
     h('span', null, doneText),
     done?.undo?.length > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: undo }, t('Undo')) : null)
-  // Some of a plan was refused: what was saved can still go back.
-  const undoable = phase === 'plan' && done?.undo?.length > 0
+  // Some of a plan was refused or awaits OS approval: show what was saved or changed back.
+  const undoable = phase === 'plan' && (done?.undo?.length > 0 || done?.undone === true)
   const round = (key, label, icon, rest) => h('button', { key, type: 'button', className: 'bt-round bt-intent-go', 'aria-label': label, title: label, ...rest }, h(icon))
   const send = () => h('button', { key: 'go', type: 'submit', className: 'bt-round bt-intent-go', 'data-kind': 'send', 'aria-label': t('Send') }, h(ArrowUpIcon))
 
@@ -917,7 +965,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       needsModel && !rows.some(row => row.id === 'add-provider') && catalog.places.has('add-provider') ? blockRow({ key: 'add-provider', kind: 'page', hit: catalog.places.get('add-provider') }, rows.length) : null),
     proposals.length > 0 || undoable ? h('div', { className: 'bt-intent-foot' },
       undoable ? h('span', { className: 'bt-intent-said', role: 'status' }, doneLine) : null,
-      proposals.length === 0 ? null : h('button', { type: 'button', className: 'bt-send bt-intent-apply', disabled: phase === 'saving' || readOnly, onClick: apply },
+      proposals.length === 0 ? null : h('button', { type: 'button', className: 'bt-send bt-intent-apply', disabled: phase === 'saving' || readOnly || proposals.some(({ control }) => control.busy === true), onClick: apply },
         proposals.length === 1 ? t('Apply') : t('Apply {count}', { count: proposals.length }))) : null) : null
 
   return h(Dialog, {

@@ -1511,6 +1511,251 @@ test('raceWith clears its timeout cleanly on fast settlement and abort', async (
   }
 })
 
+test('SettingsIntent ControlRow disables launch-at-login switch while loginItem save is in flight', async () => {
+  const prevApp = globalThis.dsBotApp
+  let setCalls = 0
+  let resolveSet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ enabled: false, supported: true, reason: null }),
+      set: (next) => new Promise((resolve) => {
+        setCalls++
+        resolveSet = () => resolve({ enabled: next, supported: true, reason: null })
+      }),
+    },
+  }
+  try {
+    const ui = await openCompact()
+    await ui.wait(10)
+    await ui.type('Launch at login')
+    await ui.enter()
+    await ui.wait(10)
+
+    const sw = ui.$('[data-setting="intent:launch-at-login"] [role="switch"]')
+    assert.ok(sw, 'launch-at-login ControlRow switch is rendered')
+    assert.equal(sw.disabled, false)
+    assert.equal(sw.getAttribute('aria-checked'), 'false')
+
+    // Click once: ControlRow switch immediately becomes disabled via shared store busy state.
+    await ui.click('[data-setting="intent:launch-at-login"] [role="switch"]')
+    assert.equal(setCalls, 1)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="switch"]').disabled, true)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="switch"]').getAttribute('aria-checked'), 'true')
+
+    // A second click while in-flight is ignored.
+    await ui.click('[data-setting="intent:launch-at-login"] [role="switch"]')
+    assert.equal(setCalls, 1)
+
+    // Once resolved, the ControlRow switch re-enables with the updated value.
+    await act(async () => { resolveSet(); await Promise.resolve() })
+    await ui.wait(10)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="switch"]').disabled, false)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="switch"]').getAttribute('aria-checked'), 'true')
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+})
+
+test('SettingsIntent exact-name Enter on Launch at login awaits loginItem.get() via settleDevice before rendering', async () => {
+  const prevApp = globalThis.dsBotApp
+  let resolveGet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: () => new Promise((resolve) => { resolveGet = resolve }),
+      set: async (next) => ({ enabled: next, supported: true, reason: null }),
+    },
+  }
+  try {
+    const ui = await openCompact()
+    // Immediately type exact setting name and press Enter before loginItem.get() resolves.
+    await ui.type('Launch at login')
+    await ui.enter()
+    // Must not short-circuit into a live GeneralPage fallback while loginItem.get() is still settling.
+    assert.equal(ui.$('.bt-live-page'), null, 'does not mount GeneralPage fallback while loginItem.get() is in flight')
+
+    await act(async () => {
+      resolveGet({ enabled: true, supported: true, reason: null })
+      await Promise.resolve()
+    })
+    await ui.wait(10)
+
+    const sw = ui.$('[data-setting="intent:launch-at-login"] [role="switch"]')
+    assert.ok(sw, 'ControlRow renders directly once settleDevice resolves loginItem.get()')
+    assert.equal(sw.getAttribute('aria-checked'), 'true')
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+})
+
+test('SettingsIntent surfaces macOS requires-approval guidance instead of reporting 1 setting changed', async () => {
+  const prevApp = globalThis.dsBotApp
+  let current = { enabled: false, supported: true, reason: null }
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ ...current }),
+      set: async (next) => {
+        current = next
+          ? { enabled: false, supported: true, reason: 'requires-approval' }
+          : { enabled: false, supported: true, reason: null }
+        return { ...current }
+      },
+    },
+  }
+  try {
+    const ui = await open({
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: true }] }),
+    })
+    await ui.wait(10)
+    await ui.type('turn on launch at login')
+    await ui.enter()
+    await ui.wait(10)
+
+    assert.equal(ui.$('.bt-intent').dataset.phase, 'plan')
+    await ui.click('.bt-intent-apply')
+    await ui.wait(10)
+
+    // Must not falsely transition to phase="done" ("1 setting changed") while OS approval is pending,
+    // and must render a non-error status hint (not a red bt-danger alert or stuck retry Apply button).
+    assert.equal(ui.$('.bt-intent').dataset.phase, 'plan')
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="alert"]'), null, 'must not render red error alert for pending OS approval')
+    assert.equal(ui.$('.bt-intent-apply'), null, 'must converge pending row to live state and hide Apply retry button')
+    const status = ui.$('[data-setting="intent:launch-at-login"] [role="status"]')
+    assert.ok(status, 'renders inline approval-pending status hint on launch-at-login row')
+    assert.match(status.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui.close()
+
+    // Re-opening and searching Launch at login while reason is already requires-approval shows the status hint immediately.
+    const ui2 = await openCompact()
+    await ui2.wait(10)
+    await ui2.type('Launch at login')
+    await ui2.enter()
+    await ui2.wait(10)
+    const row = ui2.$('[data-setting="intent:launch-at-login"]')
+    assert.ok(row)
+    assert.match(row.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui2.close()
+
+    // When a plan proposes turning Launch at login OFF while reason is requires-approval,
+    // the status hint takes precedence over "Now On", and Apply calls set(false) to unregister.
+    const ui3 = await open({
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: false }] }),
+    })
+    await ui3.wait(10)
+    await ui3.type('turn off launch at login')
+    await ui3.enter()
+    await ui3.wait(10)
+    const planStatus = ui3.$('[data-setting="intent:launch-at-login"] [role="status"]')
+    assert.ok(planStatus, 'status hint is not masked by "Now On" on a planned row')
+    assert.match(planStatus.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui3.click('.bt-intent-apply')
+    await ui3.wait(10)
+    assert.equal(ui3.$('.bt-intent').dataset.phase, 'done', 'turning off from requires-approval unregisters and completes')
+    assert.deepEqual(current, { enabled: false, supported: true, reason: null })
+    await ui3.close()
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+})
+
+test('SettingsIntent undo() handles macOS requires-approval pending state and localizes loginItem save errors', async () => {
+  const prevApp = globalThis.dsBotApp
+  let current = { enabled: true, supported: true, reason: null }
+  let failSet = false
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', movable: false }),
+    loginItem: {
+      get: async () => ({ ...current }),
+      set: async (next) => {
+        if (failSet) throw new Error('DS Bot: raw OS failure')
+        current = next
+          ? { enabled: false, supported: true, reason: 'requires-approval' }
+          : { enabled: false, supported: true, reason: null }
+        return { ...current }
+      },
+    },
+  }
+  try {
+    // 1. Disable launch at login -> done; then click Undo -> re-enabling returns requires-approval.
+    const ui = await openCompact({
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: false }] }),
+    })
+    await ui.wait(10)
+    await ui.type('turn off launch at login')
+    await ui.enter()
+    await ui.wait(10)
+    await ui.click('.bt-intent-apply')
+    await ui.wait(10)
+    assert.equal(ui.$('.bt-intent').dataset.phase, 'done')
+
+    await ui.click('.bt-intent-drop button')
+    await ui.wait(10)
+    assert.equal(ui.$('.bt-intent').dataset.phase, 'plan', 'undo returning requires-approval must stay in plan instead of jumping to done')
+    const status = ui.$('[data-setting="intent:launch-at-login"] [role="status"]')
+    assert.ok(status, 'undo returning requires-approval renders inline status hint')
+    assert.match(status.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui.close()
+
+    // 2. Underlying English exception from loginItem.set is replaced by the localized message.
+    failSet = true
+    current = { enabled: false, supported: true, reason: null }
+    const ui2 = await open({
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: true }] }),
+    })
+    await ui2.wait(10)
+    await ui2.type('turn on launch at login')
+    await ui2.enter()
+    await ui2.wait(10)
+    await ui2.click('.bt-intent-apply')
+    await ui2.wait(10)
+    const alert = ui2.$('[data-setting="intent:launch-at-login"] [role="alert"]')
+    assert.ok(alert, 'failed loginItem save renders inline alert')
+    assert.match(alert.textContent, /Could not update launch at login\. Try again\./)
+    assert.equal(alert.textContent.includes('raw OS failure'), false, 'must not leak raw English exception text')
+    await ui2.close()
+
+    // 3. Mixed batch (color-mode saved + launch-at-login pending macOS approval): clicking Undo
+    // reverts color-mode while keeping the still-pending launch-at-login approval hint row visible.
+    failSet = false
+    current = { enabled: false, supported: true, reason: null }
+    const ui3 = await openCompact({
+      plan: async () => ({
+        items: [
+          { id: 'color-mode', value: 'dark' },
+          { id: 'launch-at-login', value: true },
+        ],
+      }),
+    })
+    await ui3.wait(10)
+    await ui3.type('dark mode and launch at login')
+    await ui3.enter()
+    await ui3.wait(10)
+    await ui3.click('.bt-intent-apply')
+    await ui3.wait(10)
+    assert.equal(ui3.$('.bt-intent').dataset.phase, 'plan')
+    assert.equal(ui3.prefs().appearance.mode, 'dark')
+    assert.ok(ui3.$('[data-setting="intent:launch-at-login"] [role="status"]'))
+
+    await ui3.click('.bt-intent-said button')
+    await ui3.wait(10)
+    assert.equal(ui3.prefs().appearance.mode, 'light', 'Undo reverts the saved color-mode change')
+    assert.equal(ui3.$('.bt-intent').dataset.phase, 'plan', 'stays in plan while launch-at-login still awaits macOS approval')
+    const keptStatus = ui3.$('[data-setting="intent:launch-at-login"] [role="status"]')
+    assert.ok(keptStatus, 'Undo preserves the still-pending macOS approval row and its status hint')
+    assert.match(keptStatus.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    assert.match(ui3.text('.bt-intent-foot .bt-intent-said').join(), /Changed back/)
+    await ui3.close()
+  } finally {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+  }
+})
+
 test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu without leaking an unrelated browser slot error', async () => {
   const brokenPluginsView = {
     managerAvailable: true,

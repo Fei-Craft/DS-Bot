@@ -1190,6 +1190,13 @@ var init_zh = __esm({
       "Bubble width": "气泡宽度",
       "Text width": "正文宽度",
       "Show thinking": "显示思考过程",
+      "Launch at login": "开机自启动",
+      "Available in the installed desktop app.": "仅在已安装的桌面应用中可用。",
+      "Unavailable when running with an isolated data folder.": "使用独立数据目录运行时不可用。",
+      "Launch at login is not supported on this platform.": "当前系统不支持开机自启动。",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "请在系统设置 → 登录项中批准 DS Bot 以完成启用。",
+      "Could not update launch at login. Try again.": "无法更新开机自启动设置，请重试。",
+      "Could not check launch at login.": "无法检查开机自启动状态。",
       "Enter sends message": "回车发送消息",
       "Background work": "后台工作",
       "New part after a break (hours)": "久未对话后换新的一段（小时）",
@@ -6041,6 +6048,13 @@ var init_ja = __esm({
       "Bubble width": "バブルの幅",
       "Text width": "本文の幅",
       "Show thinking": "思考プロセスを表示",
+      "Launch at login": "ログイン時に起動",
+      "Available in the installed desktop app.": "インストール済みのデスクトップアプリで利用できます。",
+      "Unavailable when running with an isolated data folder.": "独立したデータフォルダで実行している場合は利用できません。",
+      "Launch at login is not supported on this platform.": "このプラットフォームではログイン時の自動起動はサポートされていません。",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "有効化を完了するには、システム設定 → ログイン項目で DS Bot を許可してください。",
+      "Could not update launch at login. Try again.": "ログイン時の起動設定を更新できませんでした。もう一度お試しください。",
+      "Could not check launch at login.": "ログイン時の起動状態を確認できませんでした。",
       "Enter sends message": "Enter キーでメッセージを送信",
       "Bring up related memory": "関連するメモリを自動的に参照",
       "Group memory size": "グループメモリの容量",
@@ -11220,6 +11234,13 @@ var init_ko = __esm({
       "Bubble width": "말풍선 너비",
       "Text width": "본문 너비",
       "Show thinking": "사고 과정 표시",
+      "Launch at login": "로그인 시 자동 실행",
+      "Available in the installed desktop app.": "설치된 데스크톱 앱에서 사용할 수 있습니다.",
+      "Unavailable when running with an isolated data folder.": "독립된 데이터 폴더로 실행 중일 때는 사용할 수 없습니다.",
+      "Launch at login is not supported on this platform.": "이 플랫폼에서는 로그인 시 자동 실행을 지원하지 않습니다.",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "활성화를 완료하려면 시스템 설정 → 로그인 항목에서 DS Bot을 허용해 주세요.",
+      "Could not update launch at login. Try again.": "로그인 시 자동 실행 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
+      "Could not check launch at login.": "로그인 시 자동 실행 상태를 확인할 수 없습니다.",
       "Enter sends message": "Enter 키로 메시지 전송",
       "Bring up related memory": "관련 메모리 자동으로 불러오기",
       "Group memory size": "그룹 메모리 용량",
@@ -16425,6 +16446,13 @@ var init_es = __esm({
       "Bubble width": "Ancho de burbuja",
       "Text width": "Ancho de texto",
       "Show thinking": "Mostrar razonamiento",
+      "Launch at login": "Iniciar al iniciar sesión",
+      "Available in the installed desktop app.": "Disponible en la aplicación de escritorio instalada.",
+      "Unavailable when running with an isolated data folder.": "No disponible al ejecutarse con una carpeta de datos aislada.",
+      "Launch at login is not supported on this platform.": "El inicio al iniciar sesión no es compatible con esta plataforma.",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "Aprueba DS Bot en Ajustes del Sistema → Ítems de inicio de sesión para completar la activación.",
+      "Could not update launch at login. Try again.": "No se pudo actualizar el inicio automático. Inténtalo de nuevo.",
+      "Could not check launch at login.": "No se pudo comprobar el inicio automático.",
       "Enter sends message": "Enter envía el mensaje",
       "Bring up related memory": "Traer memoria relacionada",
       "Group memory size": "Tamaño de memoria del grupo",
@@ -21611,6 +21639,13 @@ var init_fr = __esm({
       "Bubble width": "Largeur des bulles",
       "Text width": "Largeur du texte",
       "Show thinking": "Afficher la réflexion",
+      "Launch at login": "Lancer à la connexion",
+      "Available in the installed desktop app.": "Disponible dans l’application de bureau installée.",
+      "Unavailable when running with an isolated data folder.": "Indisponible lors de l’exécution avec un dossier de données isolé.",
+      "Launch at login is not supported on this platform.": "Le lancement à la connexion n’est pas pris en charge sur cette plateforme.",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "Autorisez DS Bot dans Réglages Système → Ouverture pour terminer l’activation.",
+      "Could not update launch at login. Try again.": "Impossible de mettre à jour le lancement à la connexion. Veuillez réessayer.",
+      "Could not check launch at login.": "Impossible de vérifier le lancement à la connexion.",
       "Enter sends message": "Entrée envoie le message",
       "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
       "Group memory size": "Capacité de mémoire du groupe",
@@ -26790,6 +26825,13 @@ var init_de = __esm({
       "Bubble width": "Blasenbreite",
       "Text width": "Textbreite",
       "Show thinking": "Denkprozess anzeigen",
+      "Launch at login": "Bei Anmeldung starten",
+      "Available in the installed desktop app.": "In der installierten Desktop-App verfügbar.",
+      "Unavailable when running with an isolated data folder.": "Bei Ausführung mit einem isolierten Datenordner nicht verfügbar.",
+      "Launch at login is not supported on this platform.": "Der Start bei der Anmeldung wird auf dieser Plattform nicht unterstützt.",
+      "Approve DS Bot in System Settings → Login Items to finish enabling.": "Genehmige DS Bot in den Systemeinstellungen → Anmeldeobjekte, um die Aktivierung abzuschließen.",
+      "Could not update launch at login. Try again.": "Die Autostart-Einstellung konnte nicht aktualisiert werden. Bitte erneut versuchen.",
+      "Could not check launch at login.": "Die Autostart-Einstellung konnte nicht geprüft werden.",
       "Enter sends message": "Enter sendet Nachricht",
       "Bring up related memory": "Verwandte Erinnerungen automatisch einbeziehen",
       "Group memory size": "Kapazität des Gruppengedächtnisses",
@@ -119523,6 +119565,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       SettingSection,
       { key: "basics", tour: "general-basics" },
       basicDsh.includes("language") ? dshItem(dsh, "language") : null,
+      (0, import_react119.createElement)(LaunchAtLoginRow, { key: "launch-at-login", readOnly }),
       (0, import_react119.createElement)(
         SettingRow,
         { label: t("Enter sends message"), settingId: "enter-send" },
@@ -119669,6 +119712,154 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       ] : null)
     )
   ];
+}
+var INITIAL_LOGIN_ITEM_STATE = {
+  api: null,
+  loaded: false,
+  enabled: false,
+  supported: true,
+  reason: null,
+  busy: false,
+  error: "",
+  seq: 0
+};
+var loginItemState = { ...INITIAL_LOGIN_ITEM_STATE };
+var loginItemRefresh = null;
+var loginItemSubscribers = /* @__PURE__ */ new Set();
+function notifyLoginItem() {
+  for (const run2 of loginItemSubscribers) run2();
+}
+function syncLoginItemApi(api) {
+  if (loginItemState.api === api) return;
+  loginItemState = { ...INITIAL_LOGIN_ITEM_STATE, api };
+  loginItemRefresh = null;
+}
+function applyLoginItemInfo(info) {
+  if (info && typeof info === "object") {
+    loginItemState = {
+      ...loginItemState,
+      enabled: info.enabled === true,
+      supported: info.supported !== false,
+      reason: typeof info.reason === "string" ? info.reason : null,
+      loaded: true,
+      error: ""
+    };
+  } else {
+    loginItemState = { ...loginItemState, loaded: true, error: "" };
+  }
+}
+function readLoginItemState() {
+  const api = globalThis.dsBotApp?.loginItem ?? null;
+  syncLoginItemApi(api);
+  return loginItemState;
+}
+function refreshLoginItem() {
+  const api = globalThis.dsBotApp?.loginItem ?? null;
+  syncLoginItemApi(api);
+  if (!api || typeof api.get !== "function" || loginItemState.busy) return Promise.resolve(loginItemState);
+  const startSeq = loginItemState.seq;
+  if (loginItemRefresh && loginItemRefresh.api === api && loginItemRefresh.seq === startSeq) {
+    return loginItemRefresh.promise;
+  }
+  let entry = null;
+  const promise = Promise.resolve(api.get()).then((info) => {
+    if (loginItemRefresh === entry) loginItemRefresh = null;
+    if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState;
+    applyLoginItemInfo(info);
+    notifyLoginItem();
+    return loginItemState;
+  }, () => {
+    if (loginItemRefresh === entry) loginItemRefresh = null;
+    if (loginItemState.api !== api || loginItemState.busy || loginItemState.seq !== startSeq) return loginItemState;
+    loginItemState = {
+      ...loginItemState,
+      error: loginItemState.loaded ? loginItemState.error : t("Could not check launch at login.")
+    };
+    notifyLoginItem();
+    return loginItemState;
+  });
+  entry = { api, seq: startSeq, promise };
+  loginItemRefresh = entry;
+  return promise;
+}
+function setLoginItemEnabled(next) {
+  const api = globalThis.dsBotApp?.loginItem ?? null;
+  syncLoginItemApi(api);
+  if (!api || typeof api.set !== "function") return Promise.resolve(loginItemState);
+  if (loginItemState.busy) {
+    return Promise.reject(new Error("DS Bot: loginItem update already in progress"));
+  }
+  const prev = loginItemState.enabled;
+  const prevReason = loginItemState.reason;
+  const seq = loginItemState.seq + 1;
+  loginItemRefresh = null;
+  loginItemState = { ...loginItemState, seq, enabled: next, reason: null, busy: true, error: "" };
+  notifyLoginItem();
+  return Promise.resolve(api.set(next)).then((result) => {
+    if (loginItemState.api !== api || loginItemState.seq !== seq) return result;
+    applyLoginItemInfo(result);
+    loginItemState = { ...loginItemState, seq: seq + 1, busy: false, error: "" };
+    notifyLoginItem();
+    return result;
+  }, (error) => {
+    if (loginItemState.api === api && loginItemState.seq === seq) {
+      loginItemState = {
+        ...loginItemState,
+        seq: seq + 1,
+        enabled: prev,
+        reason: prevReason,
+        busy: false,
+        error: t("Could not update launch at login. Try again.")
+      };
+      notifyLoginItem();
+    }
+    throw error;
+  });
+}
+function useLoginItem() {
+  const api = globalThis.dsBotApp?.loginItem ?? null;
+  syncLoginItemApi(api);
+  const [, bump] = (0, import_react119.useState)(0);
+  (0, import_react119.useEffect)(() => {
+    const run2 = () => bump((value) => value + 1);
+    loginItemSubscribers.add(run2);
+    return () => {
+      loginItemSubscribers.delete(run2);
+    };
+  }, []);
+  (0, import_react119.useEffect)(() => {
+    if (!api) return;
+    if (!loginItemState.busy) {
+      void refreshLoginItem();
+    }
+  }, [api]);
+  return loginItemState;
+}
+function LaunchAtLoginRow({ readOnly = false }) {
+  const { api, enabled, loaded, supported, reason, busy, error } = useLoginItem();
+  if (!api) return null;
+  const registered = enabled || reason === "requires-approval";
+  const toggle = (next) => {
+    if (busy || readOnly || !loaded || !supported) return;
+    void setLoginItemEnabled(next).catch(() => {
+    });
+  };
+  const statusHint2 = !supported ? reason === "unpackaged" ? t("Available in the installed desktop app.") : reason === "isolated" ? t("Unavailable when running with an isolated data folder.") : t("Launch at login is not supported on this platform.") : reason === "requires-approval" ? t("Approve DS Bot in System Settings → Login Items to finish enabling.") : void 0;
+  const hint = error ? (0, import_react119.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, error) : statusHint2;
+  return (0, import_react119.createElement)(
+    SettingRow,
+    {
+      label: t("Launch at login"),
+      hint,
+      settingId: "launch-at-login"
+    },
+    (0, import_react119.createElement)(Switch, {
+      label: t("Launch at login"),
+      on: registered,
+      disabled: readOnly || busy || !loaded || !supported,
+      onChange: toggle
+    })
+  );
 }
 function LocationsSection({ actions, run: run2, readOnly = false }) {
   const app = globalThis.dsBotApp;
@@ -122039,6 +122230,7 @@ var SEARCH_ENTRIES = [
   { id: "default-work-mode", label: "Work mode", group: "General", section: "Workers", page: "general", icon: "general", settingId: "default-work-mode", keywords: "work mode direct router default global all bots 工作模式 直接执行 路由模式 全局 默认" },
   { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
+  { id: "launch-at-login", label: "Launch at login", group: "General", section: "Basics", page: "general", icon: "general", settingId: "launch-at-login", requiresDesktopLoginItem: true, keywords: "launch login startup boot autostart auto start open at login 开机自启 开机启动 自动启动 登录启动 自启动" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
   { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional compact intent bar settings window default open 传统 完整 展开 设置页 默认 传统模式 新版 新版设置 简洁 输入框" },
@@ -122411,7 +122603,8 @@ function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => 
     }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+  const hasDesktopLoginItem = Boolean(globalThis.dsBotApp?.loginItem);
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresDesktopLoginItem || hasDesktopLoginItem) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
     const title = t(entry.label);
     const meta = settingMeta(entry);
     return {
@@ -122558,7 +122751,7 @@ function prefsSaver({ prefs, themes, mode, actions }) {
   };
 }
 function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
-  const { proxy = null, notify: notify3 = null, telemetry = null, updates = null } = device;
+  const { proxy = null, loginItem = null, notify: notify3 = null, telemetry = null, updates = null } = device;
   const ownWindow = dsh?.ownWindow ?? dsh === void 0;
   const prefs = roster.prefs ?? {};
   const look = readAppearance(prefs.appearance);
@@ -122600,6 +122793,16 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   pref("bot-animation", "Bot animation", "Appearance", { kind: "choice", value: prefs.motion === "quiet" || prefs.motion === "lively" ? prefs.motion : "normal", options: [["quiet", t("Quiet")], ["normal", t("Normal")], ["lively", t("Lively")]] }, (motion) => ({ motion }));
   if (dsh?.language) {
     add("language", "Language", "General", { kind: "choice", value: dsh.language.value, options: dsh.language.options, part: (value) => value, batch: { key: "language", save: ([value]) => dsh.language.save(value) } });
+  }
+  if (loginItem) {
+    add("launch-at-login", "Launch at login", "General", {
+      kind: "switch",
+      value: loginItem.value,
+      busy: loginItem.busy === true,
+      hint: loginItem.reason === "requires-approval" ? t("Approve DS Bot in System Settings → Login Items to finish enabling.") : null,
+      part: (value) => value,
+      batch: { key: "login-item", save: async ([on2]) => loginItem.save(on2) }
+    });
   }
   pref("enter-send", "Enter sends message", "General", { kind: "switch", value: prefs.enterToSend !== false }, (enterToSend) => ({ enterToSend }));
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
@@ -122801,16 +123004,21 @@ async function saveChanges(changes) {
     batches2.get(key).changes.push(change);
   }
   const saved = [];
+  const pending = [];
   const failed = [];
   for (const batch of batches2.values()) {
     try {
-      await batch.save(batch.changes.map(({ control, value }) => control.part(value)));
-      saved.push(...batch.changes);
+      const result = await batch.save(batch.changes.map(({ control, value }) => control.part(value)));
+      if (result && typeof result === "object" && typeof result.pending === "string" && result.pending !== "") {
+        pending.push(...batch.changes.map((change) => ({ ...change, message: result.pending })));
+      } else {
+        saved.push(...batch.changes);
+      }
     } catch (error) {
       failed.push(...batch.changes.map((change) => ({ ...change, message: error?.message ?? String(error) })));
     }
   }
-  return { saved, failed };
+  return { saved, pending, failed };
 }
 function valueText(control, value, models2 = []) {
   if (value === null || value === void 0 || value === "") {
@@ -122843,6 +123051,7 @@ var NARROW = 620;
 var ROOMY = 780;
 var DEVICE_SETTLE_TIMEOUT_MS = 450;
 var DEVICE_SETTING_IDS = /* @__PURE__ */ new Set([
+  "launch-at-login",
   "network",
   "network-proxy-address",
   "network-proxy-bypass",
@@ -123167,6 +123376,10 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
     [bridge3],
     sameFlat
   );
+  const loginItem = useLoginItem();
+  (0, import_react123.useEffect)(() => {
+    if (bridge3?.loginItem?.get && askEpoch > 0) void refreshLoginItem();
+  }, [bridge3, askEpoch]);
   const [telemetry, setTelemetry, telemetryRef, kickTelemetry] = useHeld(
     () => actions.telemetryStatus?.(),
     typeof actions.telemetryStatus === "function" ? deviceEpoch : 0,
@@ -123180,12 +123393,28 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   );
   const notify3 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
-  const buildDevice = (0, import_react123.useCallback)((p, tel, plg) => ({
+  const buildDevice = (0, import_react123.useCallback)((p, li, tel, plg) => ({
     proxy: bridge3?.proxy && p ? { value: p, save: async (patch) => {
       const next = { ...proxyOf(await bridge3.proxy.get()), ...patch };
       setProxy(proxyOf(await bridge3.proxy.set(next), next));
       onSaved();
     } } : null,
+    loginItem: bridge3?.loginItem && li?.loaded && li.supported !== false ? {
+      value: li.enabled === true || li.reason === "requires-approval",
+      busy: li.busy === true,
+      reason: li.reason ?? null,
+      save: async (enabled) => {
+        try {
+          const result = await setLoginItemEnabled(enabled);
+          if (enabled && result?.reason === "requires-approval") {
+            return { pending: t("Approve DS Bot in System Settings → Login Items to finish enabling.") };
+          }
+          return void 0;
+        } catch {
+          throw new Error(t("Could not update launch at login. Try again."));
+        }
+      }
+    } : null,
     telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
       setTelemetry(await actions.telemetryUpdate(patch));
       onSaved();
@@ -123198,19 +123427,21 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   buildDeviceRef.current = buildDevice;
   const readDevice = (0, import_react123.useCallback)(() => buildDeviceRef.current(
     proxyRef.current.value,
+    readLoginItemState(),
     telemetryRef.current.value,
     pluginsRef.current.value
   ), []);
   const settle = (0, import_react123.useCallback)(async (signal) => {
     const waits = [];
     if (bridge3?.proxy?.get) waits.push(kickProxy());
+    if (bridge3?.loginItem?.get) waits.push(refreshLoginItem());
     if (typeof actions.telemetryStatus === "function") waits.push(kickTelemetry());
     if (typeof actions.pluginsList === "function") waits.push(kickPlugins());
     if (waits.length > 0) await raceWith(Promise.allSettled(waits), signal, DEVICE_SETTLE_TIMEOUT_MS);
     if (signal?.aborted) return null;
     return readDevice();
   }, [bridge3, actions.telemetryStatus, actions.pluginsList, kickProxy, kickTelemetry, kickPlugins, readDevice]);
-  const device = (0, import_react123.useMemo)(() => buildDevice(proxy, telemetry, plugins), [buildDevice, proxy, telemetry, plugins]);
+  const device = (0, import_react123.useMemo)(() => buildDevice(proxy, loginItem, telemetry, plugins), [buildDevice, proxy, loginItem, telemetry, plugins]);
   return { device, readDevice, settle };
 }
 function ColorWell({ value, label, disabled, set, delay }) {
@@ -123282,9 +123513,10 @@ function ControlRow({ row, control, catalog, roster, actions, set, failure, disa
     control.bot ? (0, import_react123.createElement)(BotAvatar, { bot: control.bot, size: 22, badge: false, live: false }) : (0, import_react123.createElement)(RoomAvatar, { room: control.room, roster, size: 22 }),
     (0, import_react123.createElement)("span", null, `${owner.name} · ${control.label}`)
   ) : control.label;
+  const statusHint2 = control.hint ? (0, import_react123.createElement)("span", { role: "status" }, control.hint) : null;
   const line = (0, import_react123.createElement)(SettingRow, {
     label,
-    hint: failure ? (0, import_react123.createElement)("span", { className: "bt-danger", role: "alert" }, failure) : now3,
+    hint: failure ? (0, import_react123.createElement)("span", { className: "bt-danger", role: "alert" }, failure) : statusHint2 ?? now3 ?? null,
     className: `bt-intent-row${control.kind === "model" ? " bt-set-model" : ""}${now3 ? " bt-intent-new" : ""}`,
     settingId: `intent:${order}`
   }, control.themes ? null : (0, import_react123.createElement)(ControlField, { control, value, models: catalog.models, roster, actions, set, disabled, planned: proposed }));
@@ -123493,19 +123725,25 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const commit = async (changes, after) => {
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph();
     const before = changes.map(({ control }) => ({ control, value: control.value }));
-    const { saved, failed } = await saveChanges(changes);
+    const { saved, pending, failed } = await saveChanges(changes);
     const kept = new Set(saved.map(({ control }) => control.id));
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])));
-    after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) });
+    after({ pending, failed, undo: before.filter(({ control }) => kept.has(control.id)) });
   };
   const apply2 = () => {
-    if (proposals.length === 0 || readOnly || phase !== "plan") return;
+    if (proposals.length === 0 || readOnly || phase !== "plan" || proposals.some(({ control }) => control.busy === true)) return;
+    if (proposals.some(({ control }) => control.id === "launch-at-login") && readLoginItemState().busy) return;
     setPhase("saving");
-    void commit(proposals, ({ failed, undo: saved }) => {
+    void commit(proposals, ({ pending, failed, undo: saved }) => {
       const undo2 = [...done?.undo ?? [], ...saved];
-      if (failed.length > 0) {
+      if (failed.length > 0 || pending.length > 0) {
         const refused = new Set(failed.map(({ control }) => control.id));
-        setRows((list2) => list2.filter((row) => refused.has(row.id) || !("proposed" in row)));
+        const awaiting = new Set(pending.map(({ control }) => control.id));
+        setRows((list2) => list2.flatMap((row) => {
+          if (refused.has(row.id) || !("proposed" in row)) return [row];
+          if (awaiting.has(row.id)) return [{ id: row.id, pending: true }];
+          return [];
+        }));
         setDone(undo2.length > 0 ? { count: undo2.length, undo: undo2 } : null);
         setPhase("plan");
         return;
@@ -123520,11 +123758,24 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const undo = () => {
     const changes = done?.undo ?? [];
     if (phase !== "done" && phase !== "plan" || changes.length === 0) return;
+    if (changes.some(({ control }) => control.id === "launch-at-login") && readLoginItemState().busy) return;
+    const pendingRows = rows2.filter((row) => row.pending === true);
     setPhase("saving");
-    void commit(changes, ({ failed }) => {
-      if (failed.length > 0) {
-        setRows(failed.map(({ control, value }) => ({ id: control.id, proposed: value })));
-        setDone(null);
+    void commit(changes, ({ pending, failed }) => {
+      const handled = /* @__PURE__ */ new Set([
+        ...failed.map(({ control }) => control.id),
+        ...pending.map(({ control }) => control.id)
+      ]);
+      const nextPending = [
+        ...pendingRows.filter((row) => !handled.has(row.id)),
+        ...pending.map(({ control }) => ({ id: control.id, pending: true }))
+      ];
+      if (failed.length > 0 || nextPending.length > 0) {
+        setRows([
+          ...failed.map(({ control, value }) => ({ id: control.id, proposed: value })),
+          ...nextPending
+        ]);
+        setDone(failed.length === 0 && pending.length === 0 ? { count: changes.length, undone: true, undo: [] } : null);
         setPhase("plan");
         return;
       }
@@ -123536,7 +123787,8 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     });
   };
   const setValue = (row, control, value) => {
-    if (readOnly || value === control.value && !("proposed" in row)) return;
+    if (readOnly || control.busy === true || value === control.value && !("proposed" in row)) return;
+    if (control.id === "launch-at-login" && readLoginItemState().busy) return;
     if ("proposed" in row) {
       setRows((list2) => list2.map((item) => item.id === row.id ? { ...item, proposed: value } : item));
       return;
@@ -123653,7 +123905,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     const { key, kind, hit, row } = block;
     if (kind === "control") {
       const control = catalog.controls.get(row.id);
-      return (0, import_react123.createElement)(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === "saving" || phase === "thinking", order: row.id, set: (value) => setValue(row, control, value) });
+      return (0, import_react123.createElement)(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === "saving" || phase === "thinking" || control.busy === true, order: row.id, set: (value) => setValue(row, control, value) });
     }
     if (kind === "settings") return (0, import_react123.createElement)(LiveSettings, { hits: block.hits, env });
     if (kind === "thing") return (0, import_react123.createElement)(LiveThing, { hit, env });
@@ -123670,7 +123922,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     (0, import_react123.createElement)("span", null, doneText),
     done?.undo?.length > 0 ? (0, import_react123.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: undo }, t("Undo")) : null
   );
-  const undoable = phase === "plan" && done?.undo?.length > 0;
+  const undoable = phase === "plan" && (done?.undo?.length > 0 || done?.undone === true);
   const round2 = (key, label, icon4, rest) => (0, import_react123.createElement)("button", { key, type: "button", className: "bt-round bt-intent-go", "aria-label": label, title: label, ...rest }, (0, import_react123.createElement)(icon4));
   const send = () => (0, import_react123.createElement)("button", { key: "go", type: "submit", className: "bt-round bt-intent-go", "data-kind": "send", "aria-label": t("Send") }, (0, import_react123.createElement)(ArrowUpIcon));
   const askBar = (0, import_react123.createElement)(
@@ -123724,7 +123976,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       undoable ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : null,
       proposals.length === 0 ? null : (0, import_react123.createElement)(
         "button",
-        { type: "button", className: "bt-send bt-intent-apply", disabled: phase === "saving" || readOnly, onClick: apply2 },
+        { type: "button", className: "bt-send bt-intent-apply", disabled: phase === "saving" || readOnly || proposals.some(({ control }) => control.busy === true), onClick: apply2 },
         proposals.length === 1 ? t("Apply") : t("Apply {count}", { count: proposals.length })
       )
     ) : null
