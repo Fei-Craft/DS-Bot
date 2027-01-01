@@ -1,5 +1,6 @@
 import { t } from './i18n.js'
 import { STORAGE } from './storage.js'
+import { compact, formatUsd } from '../shared/usage-data.js'
 
 // Notifications for a window the user is not looking at (#1504): which events deserve
 // one, what it may say, and the switches that keep it quiet. The shell decides whether
@@ -46,6 +47,24 @@ export function noticeText({ title, kind }) {
   const body = t(kind === 'question' ? 'Waiting for you' : 'A new reply is waiting')
   return { title: name === '' ? 'DS Bot' : name, body }
 }
+
+/**
+ * Formats a daily budget threshold warning notification.
+ * @param {{ unit?: 'usd' | 'tokens', used?: number, limit?: number, pct?: number }} alert
+ * @returns {{ title: string, body: string }}
+ */
+export function budgetNoticeText(alert) {
+  const pct = Math.max(0, Math.round(Number(alert?.pct) || 0))
+  const isTokens = alert?.unit === 'tokens'
+  const used = isTokens ? compact(Number(alert?.used) || 0) : formatUsd(Number(alert?.used) || 0)
+  const limit = isTokens ? compact(Number(alert?.limit) || 0) : formatUsd(Number(alert?.limit) || 0)
+  return {
+    title: t('Daily budget alert'),
+    body: t('{pct}% of your daily budget used ({used} / {limit})', { pct, used, limit }),
+  }
+}
+
+export { emitBudgetAlert, onBudgetAlert, emitUsageUpdated, onUsageUpdated } from './usage-events.js'
 
 /**
  * The switches as stored, with the defaults: on, nothing muted.

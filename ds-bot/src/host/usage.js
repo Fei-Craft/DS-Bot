@@ -15,11 +15,16 @@ import { statSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { availableParallelism, cpus } from 'node:os'
 import { join } from 'node:path'
-import { openSessions } from './threads.js'
+import { openSessions, taskSessionIds } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
+import { isOfficialPresetRoute, presetOf, providerMeta } from './provider-presets.js'
 import { hasSessionEventsReader, readSessionEventsPage, serviceOf } from './services.js'
 import { defaultPrefixTracker } from './cache-prefix.js'
+import { calculateTokenCost, isLocalBaseUrl, resolveModelPricing } from '../shared/usage-pricing.js'
 
+// Keep LEDGER_VERSION = 5 for zero-migration downgrade compatibility: existing pre-upgrade
+// marks whose `fold` JSON predates `turns`/`durationMs` are not destructively re-folded,
+// so older sealed conversations incrementally omit turns/duration until new events arrive.
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
 const PAGE_TIMEOUT_MS = 20_000
@@ -136,6 +141,9 @@ const tokensOf = (usage, calls) => ({
 // the cut drops the rows before it (`reset`).
 export function foldCalls(events, from = {}) {
   const state = { provider: from.provider ?? '', model: from.model ?? '', retry: from.retry ?? null }
+  if (count(from.turns) > 0) state.turns = count(from.turns)
+  if (count(from.durationMs) > 0) state.durationMs = count(from.durationMs)
+  if (Number.isFinite(from.openTurnStart)) state.openTurnStart = from.openTurnStart
   const rows = new Map()
   let reset = false
   for (const event of events) {
@@ -154,9 +162,27 @@ export function foldCalls(events, from = {}) {
           ? { ...state.retry, count: state.retry.count + 1 }
           : { turn: data.turn, step: data.step, count: 1 }
         break
+      case 'turn/start':
+        state.turns = (state.turns ?? 0) + 1
+        if (Number.isFinite(event.time)) state.openTurnStart = event.time
+        else delete state.openTurnStart
+        break
+      case 'turn/end': {
+        const dur = Number.isFinite(data.durationMs) && data.durationMs >= 0
+          ? Math.round(data.durationMs)
+          : (Number.isFinite(state.openTurnStart) && Number.isFinite(event.time) && event.time >= state.openTurnStart
+            ? Math.round(event.time - state.openTurnStart)
+            : 0)
+        if (dur > 0) state.durationMs = (state.durationMs ?? 0) + dur
+        delete state.openTurnStart
+        break
+      }
       case 'session/end-seed':
         if (data.inherited === true) {
           rows.clear()
+          delete state.turns
+          delete state.durationMs
+          delete state.openTurnStart
           reset = true
         }
         break
@@ -235,6 +261,7 @@ function memoryLedger() {
   const marks = new Map()
   const owners = new Map()
   const kinds = new Map()
+  const roomSessionsMap = new Map()
   return {
     mark: session => marks.get(session),
     marks: () => new Map(marks),
@@ -263,6 +290,18 @@ function memoryLedger() {
     setOwner: (session, owner) => owners.set(session, owner),
     kinds: () => new Map(kinds),
     setKind: (session, kind) => kinds.set(session, kind),
+    roomSessions: roomId => [...(roomSessionsMap.get(roomId) ?? [])],
+    saveRoomSessions(roomId, sessionIds) {
+      if (typeof roomId !== 'string' || roomId === '') return
+      let set = roomSessionsMap.get(roomId)
+      if (!set) {
+        set = new Set()
+        roomSessionsMap.set(roomId, set)
+      }
+      for (const id of sessionIds ?? []) {
+        if (typeof id === 'string' && id !== '') set.add(id)
+      }
+    },
     groups() {
       const groups = new Map()
       for (const row of calls.values()) addTo(groups, row)
@@ -315,6 +354,24 @@ function memoryLedger() {
       }
       return [...bySlot.entries()].map(([slot, total]) => ({ slot, total }))
     },
+    slotModelTotals(startSlot, filter) {
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (startSlot !== undefined && slot < startSlot) continue
+        if (filter?.sessions !== undefined && !filter.sessions.has(row.session)) continue
+        if (filter?.excludeSessions !== undefined && filter.excludeSessions.has(row.session)) continue
+        if (filter?.provider !== undefined && (row.provider !== filter.provider || row.model !== filter.model)) continue
+        const key = `${slot}\n${row.provider}\n${row.model}`
+        const acc = byKey.get(key) ?? { slot, provider: row.provider, model: row.model, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
+    },
     activeSlotsBefore(endSlot, filter) {
       const slots = new Set()
       for (const row of calls.values()) {
@@ -334,6 +391,40 @@ function memoryLedger() {
         if (slot < startSlot || slot >= endSlot) continue
         const key = `${row.session}\n${row.provider}`
         const acc = byKey.get(key) ?? { session: row.session, provider: row.provider, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        acc.calls += row.calls ?? 1
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
+    },
+    groupsInSlotsByModel(startSlot, endSlot, filter) {
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (slot < startSlot || slot >= endSlot) continue
+        if (filter?.excludeSessions !== undefined && filter.excludeSessions.has(row.session)) continue
+        const key = `${row.provider}\n${row.model}\n${slot}`
+        const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        acc.calls += row.calls ?? 1
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
+    },
+    groupsForSessions(sessions) {
+      const ids = sessions instanceof Set ? sessions : new Set(sessions)
+      if (ids.size === 0) return []
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        if (!ids.has(row.session)) continue
+        const key = `${row.provider}\n${row.model}`
+        const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
         acc.input += row.input
         acc.cacheRead += row.cacheRead
         acc.cacheWrite += row.cacheWrite
@@ -363,14 +454,16 @@ export function sqliteLedger(DatabaseSync, path) {
     const version = db.prepare('PRAGMA user_version').get().user_version
     const hasRevisionColumn = () => db.prepare('PRAGMA table_info(marks)').all().some(col => col.name === 'revision')
     const hasSlotIndex = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND tbl_name = 'call_slots' AND name = 'call_slots_slot'").get() !== undefined
-    if (version !== LEDGER_VERSION || !hasRevisionColumn() || !hasSlotIndex()) {
+    const hasRoomSessionsTable = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_sessions'").get() !== undefined
+    if (version !== LEDGER_VERSION || !hasRevisionColumn() || !hasSlotIndex() || !hasRoomSessionsTable()) {
       db.exec('BEGIN IMMEDIATE')
       try {
         const version = db.prepare('PRAGMA user_version').get().user_version
         if (version === LEDGER_VERSION) {
-          // Additive upgrades stay compatible with v5 readers (explicit column lists + optional index) so downgrades never drop metered calls.
+          // Additive upgrades stay compatible with v5 readers (explicit column lists + optional index/table) so downgrades never drop metered calls.
           if (!hasRevisionColumn()) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
-          if (!hasSlotIndex()) db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot)')
+          if (!hasSlotIndex()) db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot, provider, model)')
+          if (!hasRoomSessionsTable()) db.exec('CREATE TABLE IF NOT EXISTS room_sessions (room TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (room, session)) WITHOUT ROWID')
         } else {
           if (version === 2 || version === 3 || version === 4) {
             const markCols = db.prepare('PRAGMA table_info(marks)').all().map(col => col.name)
@@ -378,6 +471,7 @@ export function sqliteLedger(DatabaseSync, path) {
             if (!markCols.includes('revision')) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
             const cols = db.prepare('PRAGMA table_info(calls)').all().map(col => col.name)
             if (!cols.includes('calls')) db.exec('ALTER TABLE calls ADD COLUMN calls INTEGER NOT NULL DEFAULT 1')
+            db.exec('CREATE TABLE IF NOT EXISTS room_sessions (room TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (room, session)) WITHOUT ROWID')
           } else {
             db.exec(`
               DROP TABLE IF EXISTS calls;
@@ -385,11 +479,13 @@ export function sqliteLedger(DatabaseSync, path) {
               DROP TABLE IF EXISTS marks;
               DROP TABLE IF EXISTS owners;
               DROP TABLE IF EXISTS kinds;
+              DROP TABLE IF EXISTS room_sessions;
               CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 1);
               CREATE INDEX calls_session ON calls (session);
               CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL, listed INTEGER, revision TEXT);
               CREATE TABLE owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
-              CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);`)
+              CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);
+              CREATE TABLE room_sessions (room TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (room, session)) WITHOUT ROWID;`)
           }
           const add = `
             INSERT INTO call_slots VALUES (new.session, new.provider, new.model, new.kind, new.time / ${SLOT_MS}, new.input, new.cache_read, new.cache_write, new.output, new.calls)
@@ -407,7 +503,7 @@ export function sqliteLedger(DatabaseSync, path) {
             DROP TRIGGER IF EXISTS calls_replace;
             DROP TABLE IF EXISTS call_slots;
             CREATE TABLE call_slots (session TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, slot INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (session, provider, model, kind, slot)) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot);
+            CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot, provider, model);
             INSERT INTO call_slots SELECT session, provider, model, kind, time / ${SLOT_MS}, SUM(input), SUM(cache_read), SUM(cache_write), SUM(output), SUM(calls) FROM calls GROUP BY session, provider, model, kind, time / ${SLOT_MS};
             CREATE TRIGGER calls_insert AFTER INSERT ON calls BEGIN ${add} END;
             CREATE TRIGGER calls_delete AFTER DELETE ON calls BEGIN ${remove('old')} END;
@@ -422,6 +518,8 @@ export function sqliteLedger(DatabaseSync, path) {
         throw error
       }
     }
+    // Additive v5-compatible index so daily budget slot-range queries avoid full table scans.
+    db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot, provider, model)')
     const put = db.prepare('INSERT OR REPLACE INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output, calls) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const dropLogged = db.prepare('DELETE FROM calls WHERE session = ? AND live = 0')
     const getMark = db.prepare('SELECT through, fold, sealed, listed, revision FROM marks WHERE session = ?')
@@ -445,11 +543,20 @@ export function sqliteLedger(DatabaseSync, path) {
     const slotTotalsByModel = db.prepare('SELECT slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY slot')
     const slotTotalsBySession = db.prepare('SELECT session, slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE slot >= ? GROUP BY session, slot')
     const slotTotalsBySessionModel = db.prepare('SELECT session, slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY session, slot')
+    const slotModelTotalsAll = db.prepare('SELECT slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE slot >= ? GROUP BY slot, provider, model')
+    const slotModelTotalsByModel = db.prepare('SELECT slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY slot, provider, model')
+    const slotModelTotalsBySession = db.prepare('SELECT session, slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE slot >= ? GROUP BY session, slot, provider, model')
+    const slotModelTotalsBySessionModel = db.prepare('SELECT session, slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY session, slot, provider, model')
     const activeSlotsBeforeAll = db.prepare('SELECT DISTINCT slot FROM call_slots WHERE slot < ? AND (input + cache_read + cache_write + output) > 0')
     const activeSlotsBeforeModel = db.prepare('SELECT DISTINCT slot FROM call_slots WHERE provider = ? AND model = ? AND slot < ? AND (input + cache_read + cache_write + output) > 0')
     const activeSlotsBeforeSession = db.prepare('SELECT session, slot FROM call_slots WHERE slot < ? AND (input + cache_read + cache_write + output) > 0')
     const activeSlotsBeforeSessionModel = db.prepare('SELECT session, slot FROM call_slots WHERE provider = ? AND model = ? AND slot < ? AND (input + cache_read + cache_write + output) > 0')
     const groupedInSlots = db.prepare('SELECT session, provider, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider')
+    const groupedInSlotsByModel = db.prepare('SELECT provider, model, slot, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY provider, model, slot')
+    const groupedInSlotsBySessionModel = db.prepare('SELECT session, provider, model, slot, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider, model, slot')
+    const groupedForSession = db.prepare('SELECT provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE session = ? GROUP BY provider, model')
+    const getRoomSessions = db.prepare('SELECT session FROM room_sessions WHERE room = ?')
+    const putRoomSession = db.prepare('INSERT OR IGNORE INTO room_sessions (room, session) VALUES (?, ?)')
     const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, callCount(row.calls))
     const decodeMark = row => ({ through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null, revision: row.revision ?? null })
     const walPath = `${path}-wal`
@@ -521,6 +628,20 @@ export function sqliteLedger(DatabaseSync, path) {
       setOwner: (session, owner) => putOwner.run(session, owner.owner, owner.name),
       kinds: () => new Map(allKinds.all().map(row => [row.session, row.kind])),
       setKind: (session, kind) => putKind.run(session, kind),
+      roomSessions: roomId => (typeof roomId === 'string' && roomId !== '' ? getRoomSessions.all(roomId).map(row => row.session) : []),
+      saveRoomSessions(roomId, sessionIds) {
+        if (typeof roomId !== 'string' || roomId === '') return
+        const valid = (sessionIds ?? []).filter(id => typeof id === 'string' && id !== '')
+        if (valid.length === 0) return
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          for (const id of valid) putRoomSession.run(roomId, id)
+          db.exec('COMMIT')
+        } catch (error) {
+          try { db.exec('ROLLBACK') } catch { /* ignore if already rolled back */ }
+          throw error
+        }
+      },
       groups: () => grouped.all().map(row => ({ ...row, slot: Number(row.slot) })),
       groupsInRange(startSlot, endSlot, sessions) {
         if (sessions !== undefined && sessions.size === 0) return []
@@ -662,6 +783,60 @@ export function sqliteLedger(DatabaseSync, path) {
         }
         return slotTotalsAll.all(startSlot).map(row => ({ slot: Number(row.slot), total: Number(row.total) || 0 }))
       },
+      slotModelTotals(startSlot, filter) {
+        const hasModel = filter?.provider !== undefined
+        const mapRow = row => ({
+          slot: Number(row.slot),
+          provider: row.provider,
+          model: row.model,
+          input: Number(row.input) || 0,
+          cacheRead: Number(row.cacheRead) || 0,
+          cacheWrite: Number(row.cacheWrite) || 0,
+          output: Number(row.output) || 0,
+        })
+        const mergeRows = (rows, accept) => {
+          const byKey = new Map()
+          for (const row of rows) {
+            if (!accept(row)) continue
+            const slot = Number(row.slot)
+            const key = `${slot}\n${row.provider}\n${row.model}`
+            const acc = byKey.get(key) ?? { slot, provider: row.provider, model: row.model, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+            acc.input += Number(row.input) || 0
+            acc.cacheRead += Number(row.cacheRead) || 0
+            acc.cacheWrite += Number(row.cacheWrite) || 0
+            acc.output += Number(row.output) || 0
+            byKey.set(key, acc)
+          }
+          return [...byKey.values()]
+        }
+        const sessions = filter?.sessions !== undefined
+          ? (filter.excludeSessions?.size > 0
+            ? new Set([...filter.sessions].filter(id => !filter.excludeSessions.has(id)))
+            : filter.sessions)
+          : undefined
+        if (sessions !== undefined) {
+          if (sessions.size === 0) return []
+          if (sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...sessions]
+            const placeholders = list.map(() => '?').join(',')
+            const clauses = [`session IN (${placeholders})`, 'slot >= ?']
+            const params = [...list, startSlot]
+            if (hasModel) { clauses.push('provider = ?', 'model = ?'); params.push(filter.provider, filter.model) }
+            const stmt = db.prepare(`SELECT slot, provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output FROM call_slots WHERE ${clauses.join(' AND ')} GROUP BY slot, provider, model`)
+            return stmt.all(...params).map(mapRow)
+          }
+          const rows = hasModel ? slotModelTotalsBySessionModel.all(filter.provider, filter.model, startSlot) : slotModelTotalsBySession.all(startSlot)
+          return mergeRows(rows, row => sessions.has(row.session))
+        }
+        if (filter?.excludeSessions !== undefined) {
+          const rows = hasModel ? slotModelTotalsBySessionModel.all(filter.provider, filter.model, startSlot) : slotModelTotalsBySession.all(startSlot)
+          return mergeRows(rows, row => !filter.excludeSessions.has(row.session))
+        }
+        if (hasModel) {
+          return slotModelTotalsByModel.all(filter.provider, filter.model, startSlot).map(mapRow)
+        }
+        return slotModelTotalsAll.all(startSlot).map(mapRow)
+      },
       activeSlotsBefore(endSlot, filter) {
         const hasModel = filter?.provider !== undefined
         const sessions = filter?.sessions !== undefined
@@ -709,6 +884,68 @@ export function sqliteLedger(DatabaseSync, path) {
         output: Number(row.output) || 0,
         calls: Number(row.calls) || 0,
       })),
+      groupsInSlotsByModel(startSlot, endSlot, filter) {
+        if (filter?.excludeSessions?.size > 0) {
+          const byKey = new Map()
+          for (const row of groupedInSlotsBySessionModel.all(startSlot, endSlot)) {
+            if (filter.excludeSessions.has(row.session)) continue
+            const slot = Number(row.slot)
+            const key = `${row.provider}\n${row.model}\n${slot}`
+            const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+            acc.input += Number(row.input) || 0
+            acc.cacheRead += Number(row.cacheRead) || 0
+            acc.cacheWrite += Number(row.cacheWrite) || 0
+            acc.output += Number(row.output) || 0
+            acc.calls += Number(row.calls) || 0
+            byKey.set(key, acc)
+          }
+          return [...byKey.values()]
+        }
+        return groupedInSlotsByModel.all(startSlot, endSlot).map(row => ({
+          provider: row.provider,
+          model: row.model,
+          slot: Number(row.slot),
+          input: Number(row.input) || 0,
+          cacheRead: Number(row.cacheRead) || 0,
+          cacheWrite: Number(row.cacheWrite) || 0,
+          output: Number(row.output) || 0,
+          calls: Number(row.calls) || 0,
+        }))
+      },
+      groupsForSessions(sessions) {
+        const list = [...(sessions instanceof Set ? sessions : new Set(sessions))].filter(id => typeof id === 'string' && id !== '')
+        if (list.length === 0) return []
+        const mapRow = row => ({
+          provider: row.provider,
+          model: row.model,
+          input: Number(row.input) || 0,
+          cacheRead: Number(row.cacheRead) || 0,
+          cacheWrite: Number(row.cacheWrite) || 0,
+          output: Number(row.output) || 0,
+          calls: Number(row.calls) || 0,
+        })
+        if (list.length === 1) return groupedForSession.all(list[0]).map(mapRow)
+        if (list.length <= 500) {
+          const placeholders = list.map(() => '?').join(', ')
+          return db.prepare(`SELECT provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE session IN (${placeholders}) GROUP BY provider, model`).all(...list).map(mapRow)
+        }
+        const byKey = new Map()
+        for (let i = 0; i < list.length; i += 500) {
+          const chunk = list.slice(i, i + 500)
+          const placeholders = chunk.map(() => '?').join(', ')
+          for (const row of db.prepare(`SELECT provider, model, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE session IN (${placeholders}) GROUP BY provider, model`).all(...chunk)) {
+            const key = `${row.provider}\n${row.model}`
+            const acc = byKey.get(key) ?? { provider: row.provider, model: row.model, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+            acc.input += Number(row.input) || 0
+            acc.cacheRead += Number(row.cacheRead) || 0
+            acc.cacheWrite += Number(row.cacheWrite) || 0
+            acc.output += Number(row.output) || 0
+            acc.calls += Number(row.calls) || 0
+            byKey.set(key, acc)
+          }
+        }
+        return [...byKey.values()]
+      },
       checkpoint: opts => checkpointWal(db, { walPath, ...opts }),
       close: () => {
         checkpointWal(db, { closing: true })
@@ -782,13 +1019,15 @@ export function install(rt) {
   let opening
   let disposed = false
   let scanAbort
+  const inFlightSessionSyncs = new Map()
   // Metered calls that finish before the ledger opens.
   const early = []
   const TURN_SYNC_DELAY_MS = 250
   const turnSyncDelayMs = rt.config?.usageTurnSyncDelayMs ?? TURN_SYNC_DELAY_MS
   const turnSyncTimers = new Map()
   const turnSyncing = new Set()
-  const turnSyncPending = new Set()
+  const turnSyncPending = new Map()
+  const deferredTurnSyncs = new Map()
   let turnSyncAbort = new AbortController()
   // Active metered streams that already observed a usage chunk before finalizing.
   const activeMeters = new Set()
@@ -833,6 +1072,11 @@ export function install(rt) {
         return memoryLedger()
       }
       for (const row of early.splice(0)) opened.add(row)
+      if (rt.readOnly?.() === undefined && formerRoomSessions.size > 0) {
+        for (const [roomId, ids] of formerRoomSessions) {
+          try { opened.saveRoomSessions?.(roomId, [...ids]) } catch { /* non-blocking */ }
+        }
+      }
       return ledger = opened
     })
     return job
@@ -841,6 +1085,8 @@ export function install(rt) {
   const sendOwner = Symbol('ds-bot:usage-sends')
   const prefixTracker = rt.prefixTracker ?? defaultPrefixTracker
   const idleUnloadedSessions = new Set()
+  const deletedSessions = new Set()
+  const formerRoomSessions = new Map()
   const trackBounded = (set, id) => {
     if (set.has(id)) return
     if (set.size >= TRACKED_SESSION_IDS_MAX) {
@@ -865,23 +1111,33 @@ export function install(rt) {
       disposed = true
       for (const timer of turnSyncTimers.values()) clearTimeout(timer)
       turnSyncTimers.clear()
+      for (const timer of usageUpdatedTimers.values()) clearTimeout(timer)
+      usageUpdatedTimers.clear()
       turnSyncing.clear()
       turnSyncPending.clear()
+      deferredTurnSyncs.clear()
       turnSyncAbort.abort()
       scanAbort?.abort()
       scanAbort = undefined
+      for (const entry of inFlightSessionSyncs.values()) entry.abort.abort()
+      inFlightSessionSyncs.clear()
       const pending = opening
       opening = undefined
       ledger?.close()
       ledger = undefined
       early.length = 0
       listed = []
+      listPublishSeq = 0
       ownershipCache = undefined
       journaled.clear()
       unreadable.clear()
       corruptRevisions.clear()
+      sessionCommitGen.clear()
       prefixTracker.clearPendingSentRequestsByOwner(sendOwner)
       idleUnloadedSessions.clear()
+      deletedSessions.clear()
+      formerRoomSessions.clear()
+      offRoomMemberDropped?.()
       return pending?.then(() => {
         ledger?.close()
         ledger = undefined
@@ -893,9 +1149,43 @@ export function install(rt) {
   const UNREADABLE_MAX = 2_000
   let listed = []
   let listedVersion = 0
+  let listPublishSeq = 0
   let scanning
   let scannedAt = 0
   let ownershipCache
+
+  // Publish parentSessionId mappings from a completed session listing.
+  // When no other listing published while this one was in flight, replace `listed`
+  // cleanly so deleted sessions are pruned. When another listing published concurrently,
+  // merge any newly observed parent mappings instead of dropping or clobbering either
+  // snapshot, because direct listings read `liveSessions.list()` after `persistence.list()`
+  // and an earlier-started listing can finish with fresher live subagent mappings.
+  const publishListed = (items, startPublishSeq) => {
+    const incoming = []
+    const seenIncoming = new Set()
+    for (const item of items) {
+      if (!item?.sessionId || !item?.parentSessionId || seenIncoming.has(item.sessionId)) continue
+      if (item.agentAvailable === true) deletedSessions.delete(item.sessionId)
+      else if (deletedSessions.has(item.sessionId)) continue
+      seenIncoming.add(item.sessionId)
+      incoming.push({ sessionId: item.sessionId, parentSessionId: item.parentSessionId })
+    }
+    if (startPublishSeq === listPublishSeq) {
+      listed = incoming
+      listPublishSeq += 1
+      listedVersion += 1
+      ownershipCache = undefined
+      return true
+    }
+    const existingIds = new Set(listed.map(item => item.sessionId))
+    const additions = incoming.filter(item => !existingIds.has(item.sessionId))
+    if (additions.length === 0) return false
+    listed = [...listed, ...additions]
+    listPublishSeq += 1
+    listedVersion += 1
+    ownershipCache = undefined
+    return true
+  }
 
   const currentOwnershipRev = () => rt.ownershipRevision?.() ?? (state.revision ?? 0)
 
@@ -989,6 +1279,18 @@ export function install(rt) {
     if (corruptRevisions.has(sessionId)) corruptRevisions.delete(sessionId)
     else if (corruptRevisions.size >= UNREADABLE_MAX) corruptRevisions.delete(corruptRevisions.keys().next().value)
     corruptRevisions.set(sessionId, revision)
+  }
+  // Monotonic per-session commit version so concurrent `syncConversationSessions`,
+  // `scheduleTurnSync`, and background full `scan()` batches never roll back a newer
+  // session commit with a stale snapshot or mark.
+  const sessionCommitGen = new Map()
+  let totalCommitGen = 0
+  const sessionGenOf = sessionId => sessionCommitGen.get(sessionId) ?? 0
+  const bumpSessionGen = (sessionId) => {
+    totalCommitGen += 1
+    const next = (sessionCommitGen.get(sessionId) ?? 0) + 1
+    sessionCommitGen.set(sessionId, next)
+    return next
   }
 
   const optionalService = name => serviceOf(ctx, name)
@@ -1175,6 +1477,7 @@ export function install(rt) {
       const liveSessions = optionalService('sessions')
       const projectionCache = optionalService('sessionProjectionCache')
       const projectionRegistry = optionalService('sessionProjections')
+      let startPublishSeq = listPublishSeq
       let items = []
       let listSucceeded = false
       let persistedSnapshots = []
@@ -1236,6 +1539,7 @@ export function install(rt) {
           if (disposed || abort.signal.aborted) return
           if (typeof ctx.sessionController?.list === 'function') {
             try {
+              startPublishSeq = listPublishSeq
               const result = await ctx.sessionController.list({}, signal)
               items = result?.items ?? []
               listSucceeded = true
@@ -1268,13 +1572,7 @@ export function install(rt) {
         await Promise.all([listTask, persistenceTask])
       }
       if (disposed || book !== ledger) return
-      if (listSucceeded) {
-        listed = items
-          .filter(item => item?.parentSessionId)
-          .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
-        listedVersion += 1
-        ownershipCache = undefined
-      }
+      if (listSucceeded) publishListed(items, startPublishSeq)
       const persistedRevisions = new Map()
       const persistedIds = new Set()
       for (const snap of persistedSnapshots) {
@@ -1343,6 +1641,7 @@ export function install(rt) {
       }
 
       const existingMarks = book.marks()
+      const marksSnapshotGen = totalCommitGen
       if (!signal.aborted && listSucceeded && (typeof persistence?.list !== 'function' || persistenceSucceeded)) {
         const staleMarks = []
         for (const sessionId of existingMarks.keys()) {
@@ -1371,20 +1670,29 @@ export function install(rt) {
         if (address === undefined) continue
         const asOfSeq = listedCursor(item)
         const seal = sealOf(sessionId, item)
-        const mark = existingMarks.get(sessionId)
+        const gen = sessionGenOf(sessionId)
+        const mark = totalCommitGen === marksSnapshotGen ? existingMarks.get(sessionId) : book.mark(sessionId)
         const stateHit = cacheState(mark, asOfSeq, seal)
         if (stateHit === 'hit') continue
         if (stateHit === 'backfill') {
-          backfill.push([sessionId, { ...mark, ...sealFields(seal) }])
+          backfill.push([sessionId, { ...mark, ...sealFields(seal) }, gen])
           continue
         }
         if (seal?.revision !== null && seal?.revision !== undefined && corruptRevisions.get(sessionId) === seal.revision) {
           continue
         }
-        pending.push({ sessionId, address, asOfSeq, seal, mark })
+        pending.push({ sessionId, address, asOfSeq, seal, mark, gen })
       }
       if (disposed || book !== ledger) return
-      if (backfill.length > 0) book.backfillMarks(backfill)
+      if (backfill.length > 0) {
+        const freshBackfill = backfill
+          .filter(([sessionId, , gen]) => sessionGenOf(sessionId) === gen)
+          .map(([sessionId, mark]) => [sessionId, mark])
+        if (freshBackfill.length > 0) {
+          book.backfillMarks(freshBackfill)
+          for (const [sessionId] of freshBackfill) bumpSessionGen(sessionId)
+        }
+      }
 
       let cut = 0
       const failed = []
@@ -1392,8 +1700,20 @@ export function install(rt) {
       let lastFlushAt = performance.now()
       const flushCommits = () => {
         if (disposed || book !== ledger || pendingCommits.length === 0) return
-        const batch = pendingCommits.splice(0)
-        book.commitBatch(batch)
+        const raw = pendingCommits.splice(0)
+        const batch = []
+        const seen = new Set()
+        for (const entry of raw) {
+          if (seen.has(entry.session)) continue
+          if (sessionGenOf(entry.session) !== entry.expectedGen) continue
+          seen.add(entry.session)
+          batch.push(entry)
+        }
+        if (batch.length > 0) {
+          book.commitBatch(batch)
+          for (const entry of batch) bumpSessionGen(entry.session)
+          if (batch.some(entry => entry.rows?.length > 0)) scheduleBudgetEvaluation()
+        }
         lastFlushAt = performance.now()
       }
       const enqueueCommit = (entry) => {
@@ -1405,14 +1725,17 @@ export function install(rt) {
         }
       }
       try {
-        await eachLimited(pending, scanParallel, async ({ sessionId, address, asOfSeq, seal, mark }) => {
+        await eachLimited(pending, scanParallel, async ({ sessionId, address, asOfSeq, seal, mark, gen }) => {
           if (disposed || book !== ledger) return
+          if (sessionGenOf(sessionId) !== gen) return
           if (signal.aborted) {
             cut += 1
             return
           }
           try {
-            await scanSession(book, address, asOfSeq, seal, signal, mark, enqueueCommit)
+            await scanSession(book, address, asOfSeq, seal, signal, mark, (entry) => {
+              enqueueCommit({ ...entry, expectedGen: gen })
+            })
             if (disposed || book !== ledger) return
             unreadable.delete(sessionId)
             corruptRevisions.delete(sessionId)
@@ -1425,7 +1748,10 @@ export function install(rt) {
               return
             }
             if (isNotFoundError(error)) {
-              book.deleteMark(sessionId)
+              if (sessionGenOf(sessionId) === gen) {
+                book.deleteMark(sessionId)
+                bumpSessionGen(sessionId)
+              }
               unreadable.delete(sessionId)
               corruptRevisions.delete(sessionId)
               return
@@ -1455,6 +1781,13 @@ export function install(rt) {
       if (!disposed) scannedAt = Date.now()
       if (scanAbort === abort) scanAbort = undefined
       scanning = undefined
+      if (!disposed && rt.readOnly?.() === undefined && deferredTurnSyncs.size > 0) {
+        const deferred = [...deferredTurnSyncs.entries()]
+        deferredTurnSyncs.clear()
+        for (const [sessionId, address] of deferred) {
+          scheduleTurnSync(sessionId, address)
+        }
+      }
     })
     scanning = job
     return job
@@ -1528,6 +1861,7 @@ export function install(rt) {
       return { sessions, name }
     }
     const catalog = rt.cachedCatalog()
+    const baseUrls = providerBaseUrls()
     const models = []
     const modelIndex = new Map()
     const modelOf = (provider, model) => {
@@ -1535,7 +1869,18 @@ export function install(rt) {
       if (!modelIndex.has(key)) {
         modelIndex.set(key, models.length)
         const entry = catalog.find(item => item.ref === key)
-        models.push({ key, provider, model, name: entry?.name ?? model, ...(entry?.providerName ? { providerName: entry.providerName } : {}) })
+        const pMeta = providerMetaOf(provider, baseUrls)
+        models.push({
+          key,
+          provider,
+          model,
+          name: entry?.name ?? model,
+          ...(entry?.providerName ? { providerName: entry.providerName } : {}),
+          ...(pMeta.billing ? { billing: pMeta.billing } : {}),
+          ...(pMeta.isLocalAgent ? { isLocalAgent: true } : {}),
+          ...(pMeta.customRoute ? { customRoute: true } : {}),
+          ...(pMeta.local ? { local: true } : {}),
+        })
       }
       return modelIndex.get(key)
     }
@@ -1595,6 +1940,12 @@ export function install(rt) {
       rows: [...buckets.values()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
       now,
       scanning: scanning !== undefined,
+      dailyBudget: computeDailyBudget(book, {
+        timeZone,
+        emit: false,
+        baseUrls,
+        ...(excludeAgents ? { excludeSessions: agentSessions } : {}),
+      }),
     }
     if (includeMeta === true) {
       const mergeExcluded = (filter) => {
@@ -1640,8 +1991,20 @@ export function install(rt) {
       const heatStartMs = mondayMs - 52 * 7 * 86_400_000
       const heatFromDay = new Date(heatStartMs).toISOString().slice(0, 10)
       const heatStartSlot = Math.floor((heatStartMs - TZ_MARGIN_MS) / SLOT_MS)
+      const customPricing = state.prefs?.usagePricing ?? null
+      const resolvedPricingCache = new Map()
+      const pricingFor = (provider, model) => {
+        const key = `${provider}/${model}`
+        let resolved = resolvedPricingCache.get(key)
+        if (resolved === undefined) {
+          resolved = resolveModelPricing(key, customPricing, { provider, model, ...providerMetaOf(provider, baseUrls) })
+          resolvedPricingCache.set(key, resolved)
+        }
+        return resolved
+      }
       const collectMeta = (filter) => {
         const dailyTotals = Object.create(null)
+        const dailyCosts = Object.create(null)
         const activeDays = new Set()
         for (const { slot, total } of book.slotTotals(heatStartSlot, filter)) {
           if (!(total > 0)) continue
@@ -1649,10 +2012,32 @@ export function install(rt) {
           activeDays.add(day)
           if (day >= heatFromDay) dailyTotals[day] = (dailyTotals[day] ?? 0) + total
         }
+        if (typeof book.slotModelTotals === 'function') {
+          for (const row of book.slotModelTotals(heatStartSlot, filter)) {
+            const total = row.input + row.cacheRead + row.cacheWrite + row.output
+            if (!(total > 0)) continue
+            const day = hourOf(row.slot * SLOT_MS).slice(0, 10)
+            if (day < heatFromDay) continue
+            const entry = dailyCosts[day] ?? { tokens: 0, cost: 0, hasPriced: false, hasLocal: false, hasUnpriced: false }
+            entry.tokens += total
+            const resolved = pricingFor(row.provider, row.model)
+            const calc = calculateTokenCost(row, resolved)
+            if (calc.local) entry.hasLocal = true
+            if (resolved.subscription) entry.hasSubscription = true
+            if (resolved.localAgent) entry.hasLocalAgent = true
+            if (calc.cost !== null) {
+              entry.cost += calc.cost
+              if (!calc.local && !resolved.subscription && !resolved.localAgent) entry.hasPriced = true
+            } else {
+              entry.hasUnpriced = true
+            }
+            dailyCosts[day] = entry
+          }
+        }
         for (const slot of book.activeSlotsBefore(heatStartSlot, filter)) {
           activeDays.add(hourOf(slot * SLOT_MS).slice(0, 10))
         }
-        return { dailyTotals, activeDays }
+        return { dailyTotals, dailyCosts, activeDays }
       }
       let effectiveMetaFocus = null
       let meta
@@ -1675,10 +2060,927 @@ export function install(rt) {
         meta = collectMeta(baseMetaFilter)
       }
       view.dailyTotals = meta.dailyTotals
+      view.dailyCosts = meta.dailyCosts
       view.activeDays = [...meta.activeDays].sort()
       view.metaFocus = effectiveMetaFocus
     }
     return view
+  }
+
+  const usageUpdateDebounceMs = Number.isSafeInteger(rt.config?.usageUpdateDebounceMs) && rt.config.usageUpdateDebounceMs >= 0
+    ? rt.config.usageUpdateDebounceMs
+    : 300
+  const usageUpdatedTimers = new Map()
+  let lastBudgetAlertState = null
+  let lastBudgetAlert = null
+  let budgetCheckPending = false
+
+  const providerBaseUrls = () => {
+    const urls = new Map()
+    const nonEmptyUrl = value => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+    const launchEnv = ctx.get?.('launchEnvironment')
+    const readEnv = (name) => {
+      if (typeof name !== 'string' || name === '') return undefined
+      try {
+        const raw = typeof launchEnv?.get === 'function'
+          ? launchEnv.get(name)?.value
+          : process.env?.[name]
+        return nonEmptyUrl(raw)
+      } catch {
+        return undefined
+      }
+    }
+    const settings = ctx.get?.('settings')
+    let sectionMap
+    if (typeof settings?.describe === 'function') {
+      try {
+        const sections = settings.describe({ redactSecrets: true })
+        if (Array.isArray(sections)) sectionMap = new Map(sections.map(section => [section?.ns, section]))
+      } catch { /* settings unavailable */ }
+    }
+    if (typeof ctx.llm?.listConfigurableProviders === 'function') {
+      try {
+        for (const entry of ctx.llm.listConfigurableProviders() ?? []) {
+          if (typeof entry?.provider !== 'string' || entry.provider === '') continue
+          const profile = sectionMap !== undefined && Array.isArray(entry.settingsPath)
+            ? entry.settingsPath.reduce((value, key) => value?.[key], sectionMap.get(entry.settingsNs)?.value)
+            : undefined
+          const profileUrl = nonEmptyUrl(profile?.baseURL) ?? nonEmptyUrl(profile?.baseUrl)
+          const isDeepSeekEntry = entry.provider === 'deepseek'
+            || entry.provider === 'deepseek-official'
+            || entry.settingsNs === 'llm-deepseek'
+            || entry.settingsNs === 'llm-deepseek-api-key'
+          const envNames = [
+            ...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : []),
+            ...(isDeepSeekEntry ? ['DEEPSEEK_BASE_URL'] : []),
+          ]
+          const envUrl = envNames.map(readEnv).find(Boolean)
+          const defaultUrl = nonEmptyUrl(entry.defaultBaseURL) ?? nonEmptyUrl(entry.defaultBaseUrl)
+          const declaredUrl = profileUrl ?? envUrl
+          if (declaredUrl !== undefined) urls.set(entry.provider, { baseURL: declaredUrl, declared: true })
+          else if (defaultUrl !== undefined) urls.set(entry.provider, { baseURL: defaultUrl, declared: false })
+        }
+      } catch { /* llm catalog unavailable */ }
+    }
+    if (sectionMap !== undefined) {
+      const piProviders = sectionMap.get('llm-pi-ai')?.value?.providers
+      if (piProviders && typeof piProviders === 'object') {
+        for (const [id, profile] of Object.entries(piProviders)) {
+          if (urls.has(id)) continue
+          const url = nonEmptyUrl(profile?.baseURL) ?? nonEmptyUrl(profile?.baseUrl)
+          if (url !== undefined) urls.set(id, { baseURL: url, declared: true })
+        }
+      }
+      const deepseekUrl = nonEmptyUrl(sectionMap.get('llm-deepseek')?.value?.baseURL)
+        ?? nonEmptyUrl(sectionMap.get('llm-deepseek')?.value?.baseUrl)
+      if (!urls.has('deepseek') && deepseekUrl !== undefined) {
+        urls.set('deepseek', { baseURL: deepseekUrl, declared: true })
+      }
+      const deepseekOfficialUrl = nonEmptyUrl(sectionMap.get('llm-deepseek-api-key')?.value?.baseURL)
+        ?? nonEmptyUrl(sectionMap.get('llm-deepseek-api-key')?.value?.baseUrl)
+      if (!urls.has('deepseek-official') && deepseekOfficialUrl !== undefined) {
+        urls.set('deepseek-official', { baseURL: deepseekOfficialUrl, declared: true })
+      }
+    }
+    const deepseekEnvUrl = readEnv('DEEPSEEK_BASE_URL')
+    if (deepseekEnvUrl !== undefined) {
+      if (!urls.has('deepseek')) urls.set('deepseek', { baseURL: deepseekEnvUrl, declared: true })
+      if (!urls.has('deepseek-official')) urls.set('deepseek-official', { baseURL: deepseekEnvUrl, declared: true })
+    }
+    try {
+      const legacyProviders = ctx.config?.get?.('llm')?.providers
+      if (legacyProviders && typeof legacyProviders === 'object') {
+        for (const [id, profile] of Object.entries(legacyProviders)) {
+          if (urls.has(id)) continue
+          const url = nonEmptyUrl(profile?.baseURL) ?? nonEmptyUrl(profile?.baseUrl)
+          if (url !== undefined) urls.set(id, { baseURL: url, declared: true })
+        }
+      }
+    } catch { /* config unavailable */ }
+    return urls
+  }
+
+  const providerMetaOf = (provider, baseUrls) => {
+    if (typeof provider !== 'string' || provider === '') return {}
+    const isLocalAgent = rt.isLocalAgentRoute?.(provider) === true || isLocalAgentRoute(provider)
+    const entry = baseUrls instanceof Map ? baseUrls.get(provider) : providerBaseUrls().get(provider)
+    const baseURL = typeof entry === 'string' ? entry : entry?.baseURL
+    const declared = typeof entry === 'string' ? true : entry?.declared === true
+    const rawLocal = isLocalBaseUrl(baseURL)
+    const managedSubscriptionRelay = (provider === 'openai-chatgpt' || provider === 'xai-plan') && rawLocal
+    const preset = presetOf(provider)
+    const officialPreset = preset ? isOfficialPresetRoute(provider, { declared, baseURL }) : false
+    const customRoute = Boolean(declared && baseURL && !managedSubscriptionRelay && (preset ? !officialPreset : true))
+    const meta = providerMeta(provider, { declared, baseURL })
+    return {
+      ...(isLocalAgent ? { isLocalAgent: true } : {}),
+      ...(meta?.billing ? { billing: meta.billing } : {}),
+      ...(customRoute ? { customRoute: true } : {}),
+    }
+  }
+
+  const storedBudgetAlertState = () => {
+    const saved = state.prefs?.usageBudgetAlert
+    if (saved && typeof saved === 'object' && typeof saved.day === 'string' && (saved.level === 'warn' || saved.level === 'exceeded')) {
+      return saved
+    }
+    return lastBudgetAlertState
+  }
+
+  const resetBudgetAlert = ({ evaluate = false } = {}) => {
+    lastBudgetAlertState = null
+    lastBudgetAlert = null
+    if (state.prefs && typeof state.prefs === 'object') delete state.prefs.usageBudgetAlert
+    if (evaluate) scheduleBudgetEvaluation()
+  }
+
+  const currentBudgetAlert = () => {
+    const budget = state.prefs?.usageBudget
+    if (budget?.enabled !== true) return null
+    const tz = typeof budget?.timeZone === 'string' && budget.timeZone !== '' ? budget.timeZone : undefined
+    const todayKey = hourKeys(tz)(Date.now()).slice(0, 10)
+    const candidate = lastBudgetAlert ?? storedBudgetAlertState()
+    if (!candidate || candidate.day !== todayKey) return null
+    if (typeof candidate.unit === 'string' && Number.isFinite(candidate.limit)) return candidate
+    return {
+      day: candidate.day,
+      level: candidate.level,
+      unit: budget.unit === 'tokens' ? 'tokens' : 'usd',
+      used: Number.isFinite(candidate.used) ? candidate.used : 0,
+      limit: Number.isFinite(budget.limit) ? budget.limit : 0,
+      warnAt: Number.isInteger(budget.warnAt) ? budget.warnAt : 80,
+      pct: Number.isFinite(candidate.pct) ? candidate.pct : (candidate.level === 'exceeded' ? 100 : (budget.warnAt ?? 80)),
+      usedUsd: Number.isFinite(candidate.usedUsd) ? candidate.usedUsd : 0,
+      usedTokens: Number.isFinite(candidate.usedTokens) ? candidate.usedTokens : 0,
+      at: Number.isFinite(candidate.at) ? candidate.at : 0,
+    }
+  }
+
+  function computeDailyBudget(book, { timeZone, emit = false, baseUrls, excludeSessions } = {}) {
+    const budget = state.prefs?.usageBudget
+    const nowMs = Date.now()
+    const enabled = budget?.enabled === true && Number.isFinite(budget?.limit) && budget.limit > 0
+    const effectiveTz = typeof budget?.timeZone === 'string' && budget.timeZone !== ''
+      ? budget.timeZone
+      : (enabled ? undefined : (typeof timeZone === 'string' && timeZone !== '' ? timeZone : undefined))
+    const hourOf = hourKeys(effectiveTz)
+    const todayKey = hourOf(nowMs).slice(0, 10)
+    const unit = budget?.unit === 'tokens' ? 'tokens' : 'usd'
+    const limit = Number.isFinite(budget?.limit) ? budget.limit : 0
+    const warnAt = Number.isInteger(budget?.warnAt) && budget.warnAt >= 1 && budget.warnAt <= 100 ? budget.warnAt : 80
+    // Query a 28-hour window around now and filter by exact local calendar day so DST
+    // transitions and any timezone offset align strictly with local midnight.
+    const startSlot = Math.floor((nowMs - 26 * 3_600_000) / SLOT_MS)
+    const endSlot = Math.floor((nowMs + 2 * 3_600_000) / SLOT_MS) + 1
+    const customPricing = state.prefs?.usagePricing ?? null
+    const effectiveBaseUrls = baseUrls ?? providerBaseUrls()
+    const sessionFilter = excludeSessions?.size > 0 ? { excludeSessions } : undefined
+    let usedUsd = 0
+    let usedTokens = 0
+    let unpricedTokens = 0
+    const addStats = (provider, model, tokens) => {
+      const total = (tokens.input || 0) + (tokens.cacheRead || 0) + (tokens.cacheWrite || 0) + (tokens.output || 0)
+      usedTokens += total
+      const key = `${provider}/${model}`
+      const pricing = resolveModelPricing(key, customPricing, { provider, model, ...providerMetaOf(provider, effectiveBaseUrls) })
+      const calc = calculateTokenCost(tokens, pricing)
+      if (calc.cost !== null) usedUsd += calc.cost
+      else unpricedTokens += total
+    }
+    if (book && typeof book.groupsInSlotsByModel === 'function') {
+      for (const row of book.groupsInSlotsByModel(startSlot, endSlot, sessionFilter)) {
+        if (hourOf(row.slot * SLOT_MS).slice(0, 10) !== todayKey) continue
+        addStats(row.provider, row.model, row)
+      }
+    }
+    if (ledger === undefined && early.length > 0) {
+      for (const row of early) {
+        if (excludeSessions?.has(row.session)) continue
+        if (hourOf(row.time).slice(0, 10) !== todayKey) continue
+        addStats(row.provider, row.model, row)
+      }
+    }
+    const used = unit === 'usd' ? usedUsd : usedTokens
+    const rawPct = limit > 0 ? (used / limit) * 100 : 0
+    const pct = limit > 0 ? Math.floor(rawPct + 1e-9) : 0
+    const warned = enabled && limit > 0 && rawPct + 1e-9 >= warnAt
+    const exceeded = enabled && limit > 0 && (unit === 'tokens' ? used >= limit : used + 1e-9 >= limit)
+    const level = exceeded ? 'exceeded' : warned ? 'warn' : null
+    const prev = storedBudgetAlertState()
+    const prevSameDay = prev?.day === todayKey
+    const prevLevel = prevSameDay ? prev.level : null
+    const shouldEmit = emit && rt.readOnly?.() === undefined && excludeSessions === undefined && level !== null && (!prevSameDay || (level === 'exceeded' && prevLevel !== 'exceeded'))
+    if (shouldEmit) {
+      const alertPayload = {
+        day: todayKey,
+        level,
+        unit,
+        used,
+        limit,
+        warnAt,
+        pct,
+        usedUsd,
+        usedTokens,
+        at: nowMs,
+      }
+      lastBudgetAlertState = alertPayload
+      lastBudgetAlert = alertPayload
+      if (state.prefs && typeof state.prefs === 'object') {
+        state.prefs.usageBudgetAlert = alertPayload
+        try { void Promise.resolve(rt.save?.()).catch(() => {}) } catch { /* non-blocking */ }
+      }
+      try { rt.publishFeed?.('usage-budget-alert', alertPayload) } catch { /* non-blocking */ }
+    }
+    const activeAlert = excludeSessions === undefined ? storedBudgetAlertState() : null
+    const alertedToday = activeAlert?.day === todayKey
+    return {
+      day: todayKey,
+      enabled,
+      unit,
+      limit,
+      warnAt,
+      used,
+      usedUsd,
+      usedTokens,
+      unpricedTokens,
+      pct,
+      warned,
+      exceeded,
+      alertedToday,
+      alertLevel: alertedToday ? activeAlert.level : null,
+      ...(effectiveTz ? { timeZone: effectiveTz } : {}),
+    }
+  }
+
+  function resolveConversationOwnerSessionId(sessionId, fallbackParentId = undefined) {
+    if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    const liveSessions = optionalService('sessions')
+    const listedParents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
+    let cur = sessionId
+    const visited = new Set([cur])
+    for (let depth = 0; depth < 32; depth += 1) {
+      const liveParent = liveSessions?.get?.(cur)?.header?.parentSession
+      const parent = (typeof liveParent === 'string' && liveParent !== '')
+        ? liveParent
+        : listedParents.get(cur) ?? (cur === sessionId && typeof fallbackParentId === 'string' && fallbackParentId !== '' ? fallbackParentId : undefined)
+      if (!parent || visited.has(parent)) break
+      visited.add(parent)
+      cur = parent
+    }
+    for (const room of Object.values(state.rooms)) {
+      const roomIds = [
+        room.id,
+        rt.sessionOfRoom(room),
+        ...(room.parts ?? []).map(segment => segment.sessionId),
+        ...Object.values(room.sessions ?? {}),
+        ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
+        ...(formerRoomSessions.get(room.id) ?? []),
+        ...(ledger?.roomSessions?.(room.id) ?? []),
+      ].filter(Boolean)
+      if (roomIds.includes(cur)) return room.id
+    }
+    return cur !== sessionId ? cur : undefined
+  }
+
+  function scheduleUsageUpdated(sessionId, fallbackParentId = undefined) {
+    if (disposed || typeof sessionId !== 'string' || sessionId === '') return
+    const emitUpdate = () => {
+      const ownerSessionId = resolveConversationOwnerSessionId(sessionId, fallbackParentId)
+      const payload = ownerSessionId && ownerSessionId !== sessionId ? { sessionId, ownerSessionId } : { sessionId }
+      try { rt.publishFeed?.('usage-updated', payload) } catch { /* non-blocking */ }
+    }
+    if (usageUpdateDebounceMs === 0) {
+      emitUpdate()
+      return
+    }
+    if (usageUpdatedTimers.has(sessionId)) return
+    const timer = setTimeout(() => {
+      usageUpdatedTimers.delete(sessionId)
+      if (disposed) return
+      emitUpdate()
+    }, usageUpdateDebounceMs)
+    timer.unref?.()
+    usageUpdatedTimers.set(sessionId, timer)
+  }
+
+  function scheduleBudgetEvaluation() {
+    if (disposed || rt.readOnly?.() !== undefined) return
+    if (state.prefs?.usageBudget?.enabled !== true) return
+    if (budgetCheckPending) return
+    budgetCheckPending = true
+    queueMicrotask(() => {
+      budgetCheckPending = false
+      if (disposed || rt.readOnly?.() !== undefined) return
+      try {
+        if (ledger !== undefined) {
+          computeDailyBudget(ledger, { emit: true })
+          return
+        }
+        void openLedger().then((opened) => {
+          if (disposed || rt.readOnly?.() !== undefined || opened !== ledger) return
+          try { computeDailyBudget(opened, { emit: true }) } catch { /* non-blocking */ }
+        }, () => {})
+      } catch { /* never block or abort active model turns */ }
+    })
+  }
+
+  function scheduleBudgetCheck(sessionId, fallbackParentId = undefined) {
+    if (disposed) return
+    scheduleUsageUpdated(sessionId, fallbackParentId)
+    scheduleBudgetEvaluation()
+  }
+
+  // Resolve every session id that belongs to an active conversation (foreground direct chat + parts,
+  // an individual background task + its parts, group chat + member sessions + parts, and any
+  // subagent/forked child sessions). Foreground direct chat and background tasks stay isolated.
+  // `foreground` tracks only the top-level conversation parts (excluding nested subagents and
+  // concurrent room member sessions) so turn counts and wall-clock duration are not inflated.
+  function conversationSessionGroupsOf(sessionId, book = ledger) {
+    const ids = new Set()
+    const foreground = new Set()
+    if (typeof sessionId !== 'string' || sessionId === '') return { all: ids, foreground }
+    ids.add(sessionId)
+    foreground.add(sessionId)
+    for (const bot of Object.values(state.bots)) {
+      const foregroundIds = [bot.id, rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId)].filter(Boolean)
+      if (foregroundIds.includes(sessionId)) {
+        for (const id of foregroundIds) {
+          ids.add(id)
+          foreground.add(id)
+        }
+        break
+      }
+      let matchedTask = false
+      for (const task of bot.tasks ?? []) {
+        const taskIds = taskSessionIds(task)
+        if (taskIds.includes(sessionId)) {
+          for (const id of taskIds) {
+            ids.add(id)
+            foreground.add(id)
+          }
+          matchedTask = true
+          break
+        }
+      }
+      if (matchedTask) break
+    }
+    for (const room of Object.values(state.rooms)) {
+      const roomTopIds = [
+        room.id,
+        rt.sessionOfRoom(room),
+        ...(room.parts ?? []).map(segment => segment.sessionId),
+      ].filter(Boolean)
+      const roomIds = [
+        ...roomTopIds,
+        ...Object.values(room.sessions ?? {}),
+        ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
+        ...(formerRoomSessions.get(room.id) ?? []),
+        ...(book?.roomSessions?.(room.id) ?? []),
+      ].filter(Boolean)
+      if (roomIds.includes(sessionId)) {
+        for (const id of roomIds) ids.add(id)
+        if (roomTopIds.includes(sessionId)) {
+          for (const id of roomTopIds) foreground.add(id)
+        }
+        break
+      }
+    }
+    const parents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
+    for (const childId of parents.keys()) {
+      let cur = childId
+      for (let depth = 0; parents.has(cur) && depth < 32; depth += 1) {
+        cur = parents.get(cur)
+        if (ids.has(cur)) {
+          ids.add(childId)
+          break
+        }
+      }
+    }
+    return { all: ids, foreground }
+  }
+
+  function conversationSessionsOf(sessionId, book = ledger) {
+    return conversationSessionGroupsOf(sessionId, book).all
+  }
+
+  const endedSegments = () => {
+    const ended = new Set()
+    const longAgo = Date.now() - SEAL_AFTER_MS
+    for (const bot of Object.values(state.bots)) {
+      for (const segment of bot.segments ?? []) {
+        if (segment.endedAt < longAgo && rt.isRetiring?.(segment.sessionId) !== true) ended.add(segment.sessionId)
+      }
+    }
+    for (const room of Object.values(state.rooms)) {
+      for (const segments of Object.values(room.segments ?? {})) {
+        for (const segment of segments) {
+          if (segment.endedAt < longAgo) ended.add(segment.sessionId)
+        }
+      }
+    }
+    return ended
+  }
+
+  async function runSyncConversationSessions(book, sessionId, signal) {
+    if (disposed || book !== ledger) return false
+    if (signal.aborted) return true
+    const itemById = new Map()
+    const persistedRevisions = new Map()
+    const persistedHeaders = new Map()
+    const persistence = optionalService('sessionPersistence')
+    const liveSessions = optionalService('sessions')
+    const projectionCache = optionalService('sessionProjectionCache')
+    const projectionRegistry = optionalService('sessionProjections')
+    let startPublishSeq = listPublishSeq
+    let items = []
+    let listSucceeded = false
+    const recordSnapshots = (snaps) => {
+      for (const snap of Array.isArray(snaps) ? snaps : []) {
+        const header = snap?.header
+        const id = header?.id
+        if (typeof id !== 'string' || id === '') continue
+        persistedHeaders.set(id, header)
+        if (typeof snap.revision === 'string' && snap.revision !== '') persistedRevisions.set(id, snap.revision)
+      }
+    }
+    const canListDirectly = typeof persistence?.list === 'function' && typeof liveSessions?.list === 'function'
+    if (canListDirectly) {
+      try {
+        const snaps = await persistence.list({ signal })
+        const snapList = Array.isArray(snaps) ? snaps : []
+        recordSnapshots(snapList)
+        const byId = new Map()
+        for (const snap of snapList) {
+          const header = snap?.header
+          const id = header?.id
+          if (typeof id !== 'string' || id === '') continue
+          byId.set(id, {
+            sessionId: id,
+            agentAvailable: false,
+            ...(header.parentSession === undefined ? {} : { parentSessionId: header.parentSession }),
+            ...(header.origin === undefined ? {} : { origin: header.origin }),
+          })
+        }
+        for (const session of liveSessions.list() ?? []) {
+          const id = session?.id
+          if (typeof id !== 'string' || id === '') continue
+          const header = session.header
+          const asOfSeq = Number.isSafeInteger(session.seq) ? session.seq - 1 : undefined
+          byId.set(id, {
+            sessionId: id,
+            agentAvailable: true,
+            ...(header?.parentSession === undefined ? {} : { parentSessionId: header.parentSession }),
+            ...(header?.origin === undefined ? {} : { origin: header.origin }),
+            ...(asOfSeq !== undefined ? { projections: { kind: 'sequenced', asOfSeq, values: {} } } : {}),
+          })
+        }
+        items = [...byId.values()]
+        listSucceeded = true
+      } catch {
+        if (disposed || book !== ledger) return false
+        if (signal.aborted) return true
+        if (typeof ctx.sessionController?.list === 'function') {
+          try {
+            startPublishSeq = listPublishSeq
+            const result = await ctx.sessionController.list({}, signal)
+            items = result?.items ?? []
+            listSucceeded = true
+          } catch { /* best-effort */ }
+        }
+      }
+    } else if (typeof ctx.sessionController?.list === 'function') {
+      const listTask = ctx.sessionController.list({}, signal).then((result) => {
+        items = result?.items ?? []
+        listSucceeded = true
+      }, () => { /* best-effort */ })
+      const persistenceTask = typeof persistence?.list === 'function'
+        ? persistence.list({ signal }).then((snaps) => {
+            recordSnapshots(snaps)
+          }, () => { /* optional fast-path */ })
+        : Promise.resolve()
+      await Promise.all([listTask, persistenceTask])
+    }
+    if (disposed || book !== ledger) return false
+    if (signal.aborted) return true
+    if (listSucceeded) {
+      publishListed(items, startPublishSeq)
+      for (const item of items) {
+        if (item?.sessionId) itemById.set(item.sessionId, item)
+      }
+    }
+    if (rt.readOnly?.() !== undefined) return false
+    const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
+      || (typeof ctx.sessionController?.projections === 'function' && hasSessionEventsReader(ctx.sessionController))
+    if (!hasReader) return false
+
+    const ended = endedSegments()
+    const isLive = (item, id) => item?.agentAvailable === true
+      || item?.running === true
+      || liveSessions?.get?.(id) !== undefined
+    const listedCursor = item => (item?.projections?.kind === 'sequenced' && Number.isSafeInteger(item.projections.asOfSeq) ? item.projections.asOfSeq : undefined)
+    let summaryKeys
+    let summaryKeysLoaded = false
+    const coldProjectionFor = (id) => {
+      const header = persistedHeaders.get(id)
+      if (!header) return undefined
+      if (!summaryKeysLoaded) {
+        summaryKeysLoaded = true
+        try {
+          summaryKeys = typeof projectionRegistry?.summaryKeys === 'function' ? projectionRegistry.summaryKeys() : undefined
+        } catch { /* optional projection metadata */ }
+      }
+      let cached
+      if (typeof projectionRegistry?.getProjectionsFromCache === 'function') {
+        try { cached = projectionRegistry.getProjectionsFromCache(header, summaryKeys) } catch { /* ignore unready cache */ }
+      } else if (typeof projectionCache?.cachedSnapshot === 'function') {
+        try { cached = projectionCache.cachedSnapshot(header, summaryKeys) } catch { /* ignore unready cache */ }
+      }
+      if (cached !== undefined && Number.isSafeInteger(cached.asOfSeq) && Object.keys(cached.values ?? {}).length > 0) {
+        return { kind: 'cached', asOfSeq: cached.asOfSeq, values: cached.values }
+      }
+      return undefined
+    }
+    const coldWatermark = (item, id) => {
+      if (isLive(item, id)) return null
+      const projections = item?.projections ?? coldProjectionFor(id)
+      return projections?.kind === 'cached' && Number.isSafeInteger(projections.asOfSeq)
+        ? projections.asOfSeq
+        : null
+    }
+    const sealOf = (id, item) => {
+      if (isLive(item, id)) return undefined
+      const revision = persistedRevisions.get(id) ?? null
+      if (ended.has(id)) return { ended: true, listed: null, revision }
+      const listedSeq = coldWatermark(item, id)
+      return revision !== null || listedSeq !== null ? { listed: listedSeq, revision } : undefined
+    }
+
+    const sessionIds = conversationSessionsOf(sessionId, book)
+    const backfill = []
+    const pendingCommits = []
+    const targetsById = new Map()
+    let incomplete = false
+    const flushPending = () => {
+      if (disposed || book !== ledger) return []
+      if (backfill.length > 0) {
+        const freshBackfill = backfill
+          .splice(0)
+          .filter(([id, , gen]) => sessionGenOf(id) === gen)
+          .map(([id, nextMark]) => [id, nextMark])
+        if (freshBackfill.length > 0) {
+          book.backfillMarks(freshBackfill)
+          for (const [id] of freshBackfill) bumpSessionGen(id)
+        }
+      }
+      if (pendingCommits.length === 0) return []
+      const raw = pendingCommits.splice(0)
+      const batch = []
+      const conflictedIds = []
+      const seen = new Set()
+      for (const entry of raw) {
+        if (seen.has(entry.session)) continue
+        seen.add(entry.session)
+        if (sessionGenOf(entry.session) !== entry.expectedGen) {
+          conflictedIds.push(entry.session)
+          continue
+        }
+        batch.push(entry)
+      }
+      if (batch.length > 0) {
+        book.commitBatch(batch)
+        for (const entry of batch) bumpSessionGen(entry.session)
+        if (batch.some(entry => entry.rows?.length > 0)) scheduleBudgetEvaluation()
+      }
+      return conflictedIds
+    }
+
+    const scanTarget = async ({ id, address, asOfSeq, seal }, mark) => {
+      if (disposed || book !== ledger || signal.aborted) return
+      const gen = sessionGenOf(id)
+      const stateHit = cacheState(mark, asOfSeq, seal)
+      if (stateHit === 'hit') return
+      if (stateHit === 'backfill') {
+        backfill.push([id, { ...mark, ...sealFields(seal) }, gen])
+        return
+      }
+      if (seal?.revision !== null && seal?.revision !== undefined && corruptRevisions.get(id) === seal.revision) {
+        return
+      }
+      try {
+        await scanSession(book, address, asOfSeq, seal, signal, mark, (entry) => {
+          pendingCommits.push({ ...entry, expectedGen: gen })
+        })
+        if (disposed || book !== ledger) return
+        unreadable.delete(id)
+        corruptRevisions.delete(id)
+      } catch (error) {
+        if (disposed || book !== ledger || signal.aborted) return
+        if (isNotFoundError(error)) return
+        if (address.kind === 'subagent' && error?.code === 'subagent/catalog-diagnostic' && error.details?.reason === 'unsupported') return
+        incomplete = true
+      }
+    }
+
+    try {
+      for (const id of sessionIds) {
+        if (disposed || book !== ledger || signal.aborted) break
+        const item = itemById.get(id)
+        const address = item !== undefined ? addressOf(item) : { kind: 'session', sessionId: id }
+        if (address === undefined) continue
+        const asOfSeq = listedCursor(item)
+        const seal = sealOf(id, item)
+        const target = { id, address, asOfSeq, seal }
+        targetsById.set(id, target)
+        await scanTarget(target, book.mark(id))
+      }
+      const conflictedIds = flushPending()
+      if (conflictedIds.length > 0 && !disposed && book === ledger && !signal.aborted) {
+        for (const id of conflictedIds) {
+          if (disposed || book !== ledger || signal.aborted) break
+          const target = targetsById.get(id)
+          if (target) await scanTarget({ ...target, asOfSeq: undefined, seal: undefined }, book.mark(id))
+        }
+        const remainingConflicts = flushPending()
+        if (remainingConflicts.length > 0) incomplete = true
+      }
+    } finally {
+      const finallyConflicts = flushPending()
+      if (finallyConflicts.length > 0) incomplete = true
+    }
+    return incomplete || signal.aborted
+  }
+
+  async function syncConversationSessions(book, sessionId, externalSignal) {
+    if (disposed || book !== ledger) return false
+    if (externalSignal?.aborted) return true
+    let entry = inFlightSessionSyncs.get(sessionId)
+    if (entry && (entry.done || entry.abort.signal.aborted)) {
+      if (inFlightSessionSyncs.get(sessionId) === entry) inFlightSessionSyncs.delete(sessionId)
+      entry = undefined
+    }
+    if (!entry) {
+      const controller = new AbortController()
+      const syncSignal = AbortSignal.any([AbortSignal.timeout(viewWaitMs), controller.signal])
+      entry = { abort: controller, waiters: 0, done: false, promise: null }
+      // Catch any unexpected write/flush failure (e.g. SQLITE_BUSY in `finally`) so an
+      // aborted waiter winning `Promise.race` never leaves an unhandled rejection behind,
+      // and treat sync failure as `incomplete = true` so callers retry cleanly.
+      entry.promise = runSyncConversationSessions(book, sessionId, syncSignal)
+        .then(result => Boolean(result), () => true)
+        .finally(() => {
+          entry.done = true
+          if (inFlightSessionSyncs.get(sessionId) === entry) inFlightSessionSyncs.delete(sessionId)
+        })
+      inFlightSessionSyncs.set(sessionId, entry)
+    }
+    entry.waiters += 1
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      entry.waiters -= 1
+      if (!entry.done && entry.waiters <= 0) {
+        if (inFlightSessionSyncs.get(sessionId) === entry) inFlightSessionSyncs.delete(sessionId)
+        entry.abort.abort()
+      }
+    }
+    if (!(externalSignal instanceof AbortSignal)) {
+      try {
+        return Boolean(await entry.promise)
+      } finally {
+        release()
+      }
+    }
+    if (externalSignal.aborted) {
+      release()
+      return true
+    }
+    let onAbort
+    try {
+      const incomplete = await Promise.race([
+        entry.promise,
+        new Promise((resolve) => {
+          onAbort = () => {
+            release()
+            resolve(true)
+          }
+          externalSignal.addEventListener('abort', onAbort, { once: true })
+        }),
+      ])
+      return Boolean(incomplete || externalSignal.aborted)
+    } finally {
+      if (onAbort) externalSignal.removeEventListener('abort', onAbort)
+      release()
+    }
+  }
+
+  async function sessionUsage(sessionId, { timeZone, signal, excludeAgents = false } = {}) {
+    const baseUrls = providerBaseUrls()
+    const agentSessionsFor = (book) => {
+      if (!excludeAgents) return undefined
+      const excluded = new Set()
+      const snapshot = ownershipSnapshot()
+      const stored = book?.owners?.() ?? new Map()
+      const live = liveOwnersWithStored(snapshot, stored)
+      for (const [sid, entry] of live) {
+        if (typeof entry?.owner === 'string' && entry.owner.startsWith('agent:')) excluded.add(sid)
+      }
+      for (const [sid, entry] of stored) {
+        if (!live.has(sid) && typeof entry?.owner === 'string' && entry.owner.startsWith('agent:')) excluded.add(sid)
+      }
+      return excluded
+    }
+    const emptySummary = (ledgerBook = undefined, excludedSessions = undefined) => ({
+      sessionId: sessionId ?? '',
+      calls: 0,
+      turns: 0,
+      durationMs: 0,
+      totalTokens: 0,
+      localTokens: 0,
+      localShare: 0,
+      cloudSpend: 0,
+      avoidedCost: 0,
+      unpricedCount: 0,
+      unpricedTokens: 0,
+      models: [],
+      dailyBudget: computeDailyBudget(ledgerBook, {
+        timeZone,
+        emit: false,
+        baseUrls,
+        ...(excludeAgents ? { excludeSessions: excludedSessions ?? agentSessionsFor(ledgerBook) } : {}),
+      }),
+    })
+    if (disposed || typeof sessionId !== 'string' || sessionId === '' || signal?.aborted) {
+      return emptySummary()
+    }
+    if (scanning !== undefined) {
+      let timer
+      let onAbort
+      try {
+        await Promise.race([
+          scanning.catch(() => {}),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, viewWaitMs)
+            if (signal instanceof AbortSignal) {
+              onAbort = resolve
+              signal.addEventListener('abort', onAbort, { once: true })
+            }
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+        if (onAbort) signal.removeEventListener('abort', onAbort)
+      }
+      if (disposed || signal?.aborted) return emptySummary()
+    }
+    const opened = ledger !== undefined ? ledger : await openLedger().catch(() => memoryLedger())
+    if (disposed || signal?.aborted) return emptySummary()
+    const book = (disposed || opened !== ledger) ? memoryLedger() : opened
+    let excluded = excludeAgents ? agentSessionsFor(book) : undefined
+    if (excluded?.has(sessionId)) return emptySummary(book, excluded)
+    const syncIncomplete = await syncConversationSessions(book, sessionId, signal)
+    if (disposed || signal?.aborted) return emptySummary()
+    if (excludeAgents) {
+      // Recompute after syncConversationSessions refreshes `listed` parent mappings and commits rows,
+      // so newly spawned Classic DSH Agent subagents are isolated before aggregation and budget math.
+      excluded = agentSessionsFor(book)
+      if (excluded.has(sessionId)) return emptySummary(book, excluded)
+    }
+    const { all: sessionIds, foreground: foregroundSessionIds } = conversationSessionGroupsOf(sessionId, book)
+    if (excluded && excluded.size > 0) {
+      for (const id of excluded) {
+        sessionIds.delete(id)
+        foregroundSessionIds.delete(id)
+      }
+    }
+    const catalog = rt.cachedCatalog()
+    const customPricing = state.prefs?.usagePricing ?? null
+    const byModel = new Map()
+    const addModelRow = (row) => {
+      const key = `${row.provider}/${row.model}`
+      let entry = byModel.get(key)
+      if (!entry) {
+        const meta = catalog.find(item => item.ref === key)
+        entry = {
+          key,
+          provider: row.provider,
+          model: row.model,
+          name: meta?.name ?? row.model,
+          ...(meta?.providerName ? { providerName: meta.providerName } : {}),
+          input: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 0,
+          calls: 0,
+        }
+        byModel.set(key, entry)
+      }
+      entry.input += row.input
+      entry.cacheRead += row.cacheRead
+      entry.cacheWrite += row.cacheWrite
+      entry.output += row.output
+      entry.calls += row.calls ?? 1
+    }
+    for (const group of book.groupsForSessions(sessionIds)) addModelRow(group)
+    if (ledger === undefined && early.length > 0) {
+      for (const row of early) {
+        if (sessionIds.has(row.session)) addModelRow(row)
+      }
+    }
+    let calls = 0
+    let totalTokens = 0
+    let localTokens = 0
+    let cloudSpend = 0
+    let avoidedCost = 0
+    let unpricedCount = 0
+    let unpricedTokens = 0
+    const models = []
+    for (const entry of byModel.values()) {
+      const tokens = entry.input + entry.cacheRead + entry.cacheWrite + entry.output
+      const pricing = resolveModelPricing(entry.key, customPricing, { ...entry, ...providerMetaOf(entry.provider, baseUrls) })
+      const calc = calculateTokenCost(entry, pricing)
+      calls += entry.calls
+      totalTokens += tokens
+      if (calc.local) localTokens += tokens
+      if (calc.cost !== null) cloudSpend += calc.cost
+      else if (tokens > 0) {
+        unpricedCount += 1
+        unpricedTokens += tokens
+      }
+      avoidedCost += calc.avoidedCost
+      models.push({
+        key: entry.key,
+        provider: entry.provider,
+        model: entry.model,
+        name: entry.name,
+        ...(entry.providerName ? { providerName: entry.providerName } : {}),
+        calls: entry.calls,
+        tokens,
+        cost: calc.cost,
+        avoidedCost: calc.avoidedCost,
+        priced: calc.priced,
+        local: calc.local,
+        source: pricing.source,
+        updatedAt: pricing.updatedAt,
+      })
+    }
+    models.sort((a, b) => {
+      const costDiff = (b.cost ?? -1) - (a.cost ?? -1)
+      if (costDiff !== 0) return costDiff
+      const savedDiff = b.avoidedCost - a.avoidedCost
+      if (savedDiff !== 0) return savedDiff
+      return b.tokens - a.tokens
+    })
+    const localShare = totalTokens > 0 ? Math.round((localTokens / totalTokens) * 100) : 0
+    let turns = 0
+    let durationMs = 0
+    const nowMs = Date.now()
+    const liveAgents = optionalService('agents')
+    const isSessionRunning = (id) => (
+      liveAgents?.get?.(id)?.status === 'running'
+      || rt.live?.get?.(id)?.turn !== undefined
+    )
+    // Pre-upgrade v5 marks lack `fold.turns`/`fold.durationMs` (deliberate v5 compatibility);
+    // count() reads missing fields as 0 and HeaderSpendPopover omits zero turns/duration gracefully.
+    // Aggregate turns/duration only across foreground conversation parts so concurrent subagents
+    // and multi-Bot group members do not inflate conversation turn counts or wall-clock duration.
+    for (const id of foregroundSessionIds) {
+      const mark = book.mark(id)
+      const fold = mark?.fold
+      if (!fold || typeof fold !== 'object') continue
+      turns += count(fold.turns)
+      durationMs += count(fold.durationMs)
+      if (mark.sealed !== true && isSessionRunning(id) && Number.isFinite(fold.openTurnStart) && nowMs >= fold.openTurnStart) {
+        durationMs += Math.round(nowMs - fold.openTurnStart)
+      }
+    }
+    return {
+      sessionId,
+      calls,
+      turns,
+      durationMs,
+      totalTokens,
+      localTokens,
+      localShare,
+      cloudSpend,
+      avoidedCost,
+      unpricedCount,
+      unpricedTokens,
+      models,
+      dailyBudget: computeDailyBudget(book, {
+        timeZone,
+        emit: false,
+        baseUrls,
+        ...(excludeAgents ? { excludeSessions: excluded } : {}),
+      }),
+      ...(syncIncomplete ? { incomplete: true } : {}),
+    }
+  }
+
+  async function usageBudgetStatus({ timeZone } = {}) {
+    const opened = disposed ? memoryLedger() : await openLedger().catch(() => memoryLedger())
+    const book = (disposed || opened !== ledger) ? memoryLedger() : opened
+    return computeDailyBudget(book, { timeZone, emit: false })
   }
 
   // DS Bot tags the requests it makes outside a Session with the Session they serve.
@@ -1757,11 +3059,13 @@ export function install(rt) {
           liveWritesSinceCheckpoint = 0
           ledger.checkpoint?.()
         }
+        scheduleBudgetCheck(sessionId)
       } catch (error) { rt.warn('ds-bot: usage could not record a call: %s', error) }
       return
     }
     early.push(row)
     void openLedger().catch(() => {})
+    scheduleBudgetCheck(sessionId)
   }
 
   // A request listener that rewrites a request starts it over, so the same usage chunk
@@ -1833,39 +3137,82 @@ export function install(rt) {
 
   // Incrementally sync each completed turn into usage.sqlite so live views and
   // diagnostics are not skewed by real-time `memory` rows waiting on a manual scan.
-  const scheduleTurnSync = (sessionId) => {
+  const scheduleTurnSync = (sessionId, address = { kind: 'session', sessionId }) => {
     if (disposed || rt.readOnly?.() !== undefined || typeof sessionId !== 'string' || sessionId === '') return
     const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
       || (typeof ctx.sessionController?.projections === 'function' && hasSessionEventsReader(ctx.sessionController))
     if (!hasReader) return
     if (unreadable.has(sessionId)) return
+    if (scanning !== undefined) {
+      const existing = turnSyncTimers.get(sessionId)
+      if (existing !== undefined) {
+        clearTimeout(existing)
+        turnSyncTimers.delete(sessionId)
+      }
+      deferredTurnSyncs.set(sessionId, address)
+      return
+    }
     if (turnSyncing.has(sessionId)) {
-      turnSyncPending.add(sessionId)
+      turnSyncPending.set(sessionId, address)
       return
     }
     const existing = turnSyncTimers.get(sessionId)
     if (existing !== undefined) clearTimeout(existing)
     const run = async () => {
       turnSyncTimers.delete(sessionId)
-      if (disposed || rt.readOnly?.() !== undefined || scanning !== undefined || unreadable.has(sessionId)) return
+      if (disposed || rt.readOnly?.() !== undefined || unreadable.has(sessionId)) return
+      if (scanning !== undefined) {
+        deferredTurnSyncs.set(sessionId, address)
+        return
+      }
       if (turnSyncing.has(sessionId)) {
-        turnSyncPending.add(sessionId)
+        turnSyncPending.set(sessionId, address)
         return
       }
       turnSyncing.add(sessionId)
+      const abortSignal = turnSyncAbort.signal
       try {
         await rt.load()
-        if (disposed || rt.readOnly?.() !== undefined || scanning !== undefined) return
+        if (disposed || rt.readOnly?.() !== undefined) return
+        if (scanning !== undefined) {
+          deferredTurnSyncs.set(sessionId, address)
+          return
+        }
         const book = await openLedger().catch(() => undefined)
-        if (disposed || rt.readOnly?.() !== undefined || scanning !== undefined || book === undefined || book !== ledger) return
+        if (disposed || rt.readOnly?.() !== undefined || book === undefined || book !== ledger) return
+        if (scanning !== undefined) {
+          deferredTurnSyncs.set(sessionId, address)
+          return
+        }
         try { journal(book, sessionId) } catch { /* best-effort owner journaling */ }
-        const signal = AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT_MS), turnSyncAbort.signal])
-        await scanSession(book, { kind: 'session', sessionId }, undefined, undefined, signal)
+        const signal = AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT_MS), abortSignal])
+        const gen = sessionGenOf(sessionId)
+        let conflicted = false
+        await scanSession(book, address, undefined, undefined, signal, undefined, (entry) => {
+          if (disposed || book !== ledger) return
+          if (sessionGenOf(entry.session) !== gen) {
+            conflicted = true
+            return
+          }
+          book.commit(entry.session, entry)
+          bumpSessionGen(entry.session)
+        })
+        if (conflicted && !disposed) turnSyncPending.set(sessionId, address)
+        scheduleBudgetCheck(sessionId, address.kind === 'subagent' ? address.parentSessionId : undefined)
       } catch {
-        // Transient read/lock race while the session flushes; the next turn or full scan catches up.
+        // If scan() aborted this turn sync or is in flight, defer and replay once scan() finishes
+        // so new turn events, usage-updated notifications, and daily budget alerts are never dropped.
+        if (!disposed && rt.readOnly?.() === undefined && (abortSignal.aborted || scanning !== undefined)) {
+          deferredTurnSyncs.set(sessionId, address)
+        }
       } finally {
         turnSyncing.delete(sessionId)
-        if (!disposed && turnSyncPending.delete(sessionId)) scheduleTurnSync(sessionId)
+        const pendingAddress = turnSyncPending.get(sessionId)
+        if (!disposed && pendingAddress !== undefined) {
+          turnSyncPending.delete(sessionId)
+          if (scanning !== undefined) deferredTurnSyncs.set(sessionId, pendingAddress)
+          else scheduleTurnSync(sessionId, pendingAddress)
+        }
       }
     }
     const timer = setTimeout(() => { void run() }, turnSyncDelayMs)
@@ -1874,6 +3221,7 @@ export function install(rt) {
   }
   ctx.on?.('session/event', (session, event) => {
     if (typeof session?.id !== 'string' || session.id === '') return
+    deletedSessions.delete(session.id)
     // When a step or turn ends, every request it sent has either logged its answer
     // (the answer consumed its noted send) or settled without one; reclaim the
     // pending prefix digests of those failed requests at once instead of letting
@@ -1882,10 +3230,37 @@ export function install(rt) {
     // clock cannot strand a send stamped in the future.
     if (event?.type === 'step/end' || event?.type === 'turn/end') {
       prefixTracker.settleSentRequests(session.id, event.time)
+      const isSubagent = session.origin === 'subagent' || session.header?.origin === 'subagent'
+      if (isSubagent) {
+        const parentSessionId = (typeof session.header?.parentSession === 'string' && session.header.parentSession !== '')
+          ? session.header.parentSession
+          : (typeof session.parentSessionId === 'string' && session.parentSessionId !== '' ? session.parentSessionId : undefined)
+        if (parentSessionId !== undefined) {
+          scheduleTurnSync(session.id, { kind: 'subagent', parentSessionId, childSessionId: session.id, mode: 'unknown' })
+        }
+      } else {
+        scheduleTurnSync(session.id)
+      }
     }
-    if (event?.type !== 'turn/end') return
-    if (session.origin === 'subagent' || session.header?.origin === 'subagent') return
-    scheduleTurnSync(session.id)
+  })
+
+  const offRoomMemberDropped = rt.onRoomMemberDropped?.(({ roomId, sessionIds } = {}) => {
+    if (typeof roomId !== 'string' || roomId === '' || !Array.isArray(sessionIds) || sessionIds.length === 0) return
+    let set = formerRoomSessions.get(roomId)
+    if (!set) {
+      set = new Set()
+      formerRoomSessions.set(roomId, set)
+    }
+    const valid = []
+    for (const id of sessionIds) {
+      if (typeof id === 'string' && id !== '') {
+        trackBounded(set, id)
+        valid.push(id)
+      }
+    }
+    if (valid.length > 0 && ledger !== undefined && rt.readOnly?.() === undefined) {
+      try { ledger.saveRoomSessions?.(roomId, valid) } catch { /* non-blocking */ }
+    }
   })
 
   // Pending request digests leave with a Session that no longer answers in memory.
@@ -1904,6 +3279,16 @@ export function install(rt) {
     }
   })
   ctx.on?.('session-manager/session-deleted', ({ sessionId } = {}) => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      trackBounded(deletedSessions, sessionId)
+      const nextListed = listed.filter(item => item.sessionId !== sessionId)
+      if (nextListed.length !== listed.length) {
+        listed = nextListed
+        listPublishSeq += 1
+        listedVersion += 1
+        ownershipCache = undefined
+      }
+    }
     idleUnloadedSessions.delete(sessionId)
     prefixTracker.releaseSentRequests(sessionId)
   })
@@ -1965,5 +3350,17 @@ export function install(rt) {
   // A request DS Bot makes of a local agent CLI outside the model stream.
   const recordUsage = entry => record(entry)
   const checkpointUsageLedger = opts => (disposed ? undefined : ledger?.checkpoint?.(opts))
-  Object.assign(rt, { usageView, usageDayRows, tagUsage, carryUsageTag, ownRequest, recordUsage, checkpointUsageLedger })
+  Object.assign(rt, {
+    usageView,
+    sessionUsage,
+    usageBudgetStatus,
+    currentBudgetAlert,
+    resetBudgetAlert,
+    usageDayRows,
+    tagUsage,
+    carryUsageTag,
+    ownRequest,
+    recordUsage,
+    checkpointUsageLedger,
+  })
 }

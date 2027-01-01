@@ -1382,13 +1382,24 @@ function handleIpc() {
   // does not mean a reply in another conversation has been seen.
   const notifications = createNotifications({ Notification, systemPreferences, platform: process.platform, log: logs })
   ipcMain.handle(IPC.notifyStatus, (event) => (fromWindow(event) ? notifications.status() : 'unsupported'))
+  const VALID_SETTINGS_PAGES = new Set([
+    'overview', 'account', 'general', 'voice', 'shortcuts', 'appearance',
+    'models', 'local-agents', 'bot-models', 'deepseek-services',
+    'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api',
+    'computer', 'browser', 'web-search', 'capabilities', 'secrets',
+    'usage', 'about', 'privacy', 'feedback',
+    // Domain aliases accepted by settings-part.js (ALIASES).
+    'team', 'extensions', 'connect', 'tools', 'guide',
+  ])
   ipcMain.handle(IPC.notify, (event, notice) => {
     if (!fromWindow(event)) return false
     const sessionId = typeof notice?.sessionId === 'string' ? notice.sessionId : undefined
+    const settingsPage = typeof notice?.settingsPage === 'string' && VALID_SETTINGS_PAGES.has(notice.settingsPage) ? notice.settingsPage : undefined
     return notifications.show({ title: String(notice?.title ?? ''), body: String(notice?.body ?? '') }, {
       open: () => {
         toFront(mainWindow)
-        if (sessionId) deliverToMain(IPC.openSession, sessionId)
+        if (settingsPage) deliverToMain(IPC.openSettings, settingsPage)
+        else if (sessionId) deliverToMain(IPC.openSession, sessionId)
       },
     })
   })

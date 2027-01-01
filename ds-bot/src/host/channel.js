@@ -30,6 +30,7 @@ import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
+import { mergeUsagePricing, normalizeUsageBudget } from '../shared/usage-pricing.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
@@ -617,6 +618,7 @@ export function install(rt) {
     permissions: rt.permissionCatalog?.() ?? null,
     modelsKey: modelsKey(),
     prefs: state.prefs,
+    budgetAlert: rt.currentBudgetAlert?.() ?? null,
     imageLimits: (() => {
       const hostLimits = ctx.get?.('attachments')?.imageLimits
       const hostImageMax = hostLimits?.maxImageBytes
@@ -1181,6 +1183,7 @@ export function install(rt) {
         }
       }
     }
+    if (secretChanges.usageBudgetChanged) rt.resetBudgetAlert?.({ evaluate: true })
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
       rt.onSecretPrefsChanged?.({
         shellModeChanged: secretChanges.secretShellModeChanged,
@@ -1411,6 +1414,45 @@ export function install(rt) {
         throw invalid('Model colors must be an object')
       }
     }
+    let usagePricingChanged = false
+    if (body.usagePricing !== undefined) {
+      const prevPricingJson = JSON.stringify(state.prefs.usagePricing ?? null)
+      let merged
+      try {
+        merged = mergeUsagePricing(state.prefs.usagePricing, body.usagePricing)
+      } catch (error) {
+        throw invalid(error?.message ?? 'Invalid model pricing')
+      }
+      if (merged === null) delete state.prefs.usagePricing
+      else state.prefs.usagePricing = merged
+      usagePricingChanged = prevPricingJson !== JSON.stringify(state.prefs.usagePricing ?? null)
+    }
+    let usageBudgetChanged = false
+    if (body.usageBudget !== undefined) {
+      let prevCleaned = null
+      if (state.prefs.usageBudget !== undefined) {
+        try {
+          prevCleaned = normalizeUsageBudget(state.prefs.usageBudget)
+        } catch {
+          prevCleaned = state.prefs.usageBudget
+        }
+      }
+      let cleaned
+      try {
+        cleaned = normalizeUsageBudget(body.usageBudget)
+      } catch (error) {
+        throw invalid(error?.message ?? 'Invalid daily budget')
+      }
+      if (cleaned === null) delete state.prefs.usageBudget
+      else state.prefs.usageBudget = cleaned
+      usageBudgetChanged = JSON.stringify(prevCleaned) !== JSON.stringify(cleaned)
+      if (usageBudgetChanged) delete state.prefs.usageBudgetAlert
+    }
+    const effectiveBudgetUnit = state.prefs.usageBudget?.unit === 'tokens' ? 'tokens' : 'usd'
+    if (usagePricingChanged && effectiveBudgetUnit === 'usd' && (state.prefs.usageBudget !== undefined || state.prefs.usageBudgetAlert !== undefined)) {
+      usageBudgetChanged = true
+      delete state.prefs.usageBudgetAlert
+    }
     let secretShellModeChanged = false
     let secretProvidersChanged = false
     if (body.secretShellMode !== undefined) {
@@ -1465,7 +1507,7 @@ export function install(rt) {
       }
     }
     rt.appearancePrefs(body)
-    return { secretShellModeChanged, secretProvidersChanged, approvalModelChanged }
+    return { secretShellModeChanged, secretProvidersChanged, approvalModelChanged, usageBudgetChanged }
   }
 
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {

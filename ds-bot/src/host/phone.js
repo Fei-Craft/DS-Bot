@@ -496,6 +496,18 @@ export function remoteState(state, { browser = false, allowBrowserAgents = false
       next.phone = phone
     }
   }
+  if (browser && !allowBrowserAgents) {
+    if (Object.hasOwn(next, 'budgetAlert')) {
+      ensureCopy()
+      delete next.budgetAlert
+    }
+    if (next.prefs && typeof next.prefs === 'object' && Object.hasOwn(next.prefs, 'usageBudgetAlert')) {
+      ensureCopy()
+      const nextPrefs = { ...next.prefs }
+      delete nextPrefs.usageBudgetAlert
+      next.prefs = nextPrefs
+    }
+  }
   const agentSessionIds = new Set()
   const agentIds = new Set()
   if (browser && Array.isArray(next.agents)) {
@@ -751,7 +763,7 @@ export function sanitizeUsageForBrowser(view, { forceRecomputeMeta = false, agen
   // or model). Normal browser callers pass `excludeAgents: true` into `usageView` whenever
   // `!allowBrowserAgents()` so full 52-week non-agent metadata is filtered at the source.
   const recomputeMeta = strippedAgents || focusInvalid || forceRecomputeMeta
-  if (recomputeMeta && ('dailyTotals' in view || 'activeDays' in view || 'modelTotals' in view || 'firstHour' in view || 'metaFocus' in view)) {
+  if (recomputeMeta && ('dailyTotals' in view || 'dailyCosts' in view || 'dailyBudget' in view || 'activeDays' in view || 'modelTotals' in view || 'firstHour' in view || 'metaFocus' in view)) {
     let nextMetaFocus = view.metaFocus ?? null
     if (typeof nextMetaFocus === 'string') {
       if (nextMetaFocus.startsWith('owner:')) {
@@ -791,6 +803,8 @@ export function sanitizeUsageForBrowser(view, { forceRecomputeMeta = false, agen
       }
     }
     if ('dailyTotals' in view) sanitized.dailyTotals = dailyTotals
+    if ('dailyCosts' in view) delete sanitized.dailyCosts
+    if ('dailyBudget' in view) delete sanitized.dailyBudget
     if ('activeDays' in view) sanitized.activeDays = [...activeDays].sort()
     if ('modelTotals' in view) sanitized.modelTotals = modelTotals
     if ('firstHour' in view) sanitized.firstHour = firstHour
@@ -1153,6 +1167,7 @@ export function install(rt, {
   const browserFeedPayload = (event, payload) => {
     const agentsAllowed = allowBrowserAgents()
     if (event === 'live') return remoteState(payload, remoteStateOpts(true))
+    if (event === 'usage-budget-alert') return agentsAllowed ? payload : undefined
     if (event === 'hello') return sanitizeHelloForBrowser(payload)
     if (event === 'revision') return payload
     if (event === 'room') {

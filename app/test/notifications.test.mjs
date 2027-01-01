@@ -1,6 +1,8 @@
 // A window that is not in front says a Bot answered, without taking focus (#1504).
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { describe, test } from 'node:test'
 import { badgeCount, createNotifications } from '../src/notifications.mjs'
 
@@ -109,5 +111,29 @@ describe('notifications', () => {
     await new Promise(resolve => setTimeout(resolve, 70))
     notifications.clear()
     assert.equal(shown[4].closed, undefined, 'TTL-expired notification dropped without accumulating')
+  })
+
+  test('VALID_SETTINGS_PAGES in main.mjs and preload.cjs stays in sync with settings-part.js PAGES and ALIASES', () => {
+    const repoRoot = resolve(import.meta.dirname, '..', '..')
+    const settingsPartSrc = readFileSync(join(repoRoot, 'ds-bot', 'src', 'client', 'settings-part.js'), 'utf8')
+    const mainSrc = readFileSync(join(repoRoot, 'app', 'src', 'main.mjs'), 'utf8')
+    const preloadSrc = readFileSync(join(repoRoot, 'app', 'src', 'preload.cjs'), 'utf8')
+
+    const parseSet = (source, name) => {
+      const match = source.match(new RegExp(`const\\s+${name}\\s*=\\s*new Set\\(\\[([\\s\\S]*?)\\]\\)`))
+      assert.ok(match, `expected ${name} = new Set([...])`)
+      return [...match[1].matchAll(/'([^']+)'/g)].map(entry => entry[1])
+    }
+    const pages = parseSet(settingsPartSrc, 'PAGES')
+    const aliasMatch = settingsPartSrc.match(/const\s+ALIASES\s*=\s*\{([^}]*)\}/)
+    assert.ok(aliasMatch, 'expected ALIASES = { ... } in settings-part.js')
+    const aliases = [...aliasMatch[1].matchAll(/([a-z0-9-]+)\s*:/gi)].map(entry => entry[1])
+    const expected = [...new Set([...pages, ...aliases])].sort()
+    assert.ok(expected.length >= 25, 'expected non-empty settings page list')
+
+    const mainPages = [...new Set(parseSet(mainSrc, 'VALID_SETTINGS_PAGES'))].sort()
+    const preloadPages = [...new Set(parseSet(preloadSrc, 'VALID_SETTINGS_PAGES'))].sort()
+    assert.deepEqual(mainPages, expected, 'app/src/main.mjs VALID_SETTINGS_PAGES must match settings-part.js PAGES + ALIASES')
+    assert.deepEqual(preloadPages, expected, 'app/src/preload.cjs VALID_SETTINGS_PAGES must match settings-part.js PAGES + ALIASES')
   })
 })

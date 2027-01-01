@@ -484,6 +484,8 @@ export interface HostRuntime {
   createSession: any
   /** @owner index.js */
   ctx: any
+  /** @owner src/host/usage.js */
+  currentBudgetAlert: any
   /** @owner src/host/release-notes.js */
   currentReleaseVersion: any
   /** @owner src/host/session-recovery.js */
@@ -1674,6 +1676,8 @@ export interface HostRuntime {
   requestIdentity: any
   /** @owner src/host/handoffs.js */
   resetBotLoops: any
+  /** @owner src/host/usage.js */
+  resetBudgetAlert: any
   /** @owner src/host/handoffs.js */
   resetPairLoop: any
   /** @owner src/host/extra-folders.js */
@@ -1908,6 +1912,8 @@ export interface HostRuntime {
   sessionQueuesView: any
   /** @owner src/host/parts.js */
   sessionTokens: any
+  /** @owner src/host/usage.js */
+  sessionUsage: any
   /** @owner src/host/roster.js */
   setAllWorkMode: any
   /** @owner src/host/store.js */
@@ -2164,6 +2170,8 @@ export interface HostRuntime {
   upstreamOf: any
   /** @owner src/host/memory.js */
   usableWindowFor: any
+  /** @owner src/host/usage.js */
+  usageBudgetStatus: any
   /** @owner src/host/usage.js */
   usageDayRows: any
   /** @owner src/host/usage.js */

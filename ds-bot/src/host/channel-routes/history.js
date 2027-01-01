@@ -182,5 +182,20 @@ export function usageRoutes(rt) {
         })
       },
     },
+    'usage-session': {
+      readOnly: true,
+      handler: async ({ body, meta, signal }) => {
+        await rt.load()
+        const excludeAgents = meta?.browser === true && meta?.allowBrowserAgents !== true
+        return await rt.sessionUsage(
+          typeof body.sessionId === 'string' ? body.sessionId : '',
+          {
+            timeZone: typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined,
+            signal,
+            ...(excludeAgents ? { excludeAgents: true } : {}),
+          },
+        )
+      },
+    },
   }
 }

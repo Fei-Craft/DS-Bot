@@ -939,3 +939,232 @@ test('HeaderPill mounts MemberWorkIslandPod inside DynamicIsland for Bot away wo
   podBars[1].props.onClick()
   assert.deepEqual(calls, [['openGroupActivity', 'r1', 'b', 300, false]])
 })
+
+test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSpendPopover shows pricing source and date', async () => {
+  const { loadClientBundle, makeStatefulReact } = await import('./stateful-react.js')
+  const code = await loadClientBundle("export { HeaderSpendPill } from './src/client/header.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, (id) => {
+    if (id === 'react') return harness.React
+    if (id === 'react-dom') return { createPortal: el => el }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+    throw new Error(`unexpected require ${id}`)
+  })
+  const { HeaderSpendPill } = mod.exports
+  const findAll = (node, pred, out = []) => {
+    if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) findAll(child, pred, out)
+    return out
+  }
+  const textOf = node => (typeof node === 'string' || typeof node === 'number'
+    ? String(node)
+    : Array.isArray(node) ? node.map(textOf).join('') : (node?.children ?? []).map(textOf).join(''))
+
+  const sessionData = {
+    sessionId: 's-mix',
+    calls: 3,
+    totalTokens: 150000,
+    localTokens: 0,
+    localShare: 0,
+    cloudSpend: 1.42,
+    avoidedCost: 0,
+    unpricedCount: 1,
+    unpricedTokens: 50000,
+    models: [
+      { key: 'anthropic/claude-sonnet-4', provider: 'anthropic', model: 'claude-sonnet-4', name: 'Claude Sonnet 4', calls: 2, tokens: 100000, cost: 1.42, avoidedCost: 0, priced: true, local: false, source: 'default', updatedAt: '2026-06-01' },
+      { key: 'acme/custom-x', provider: 'acme', model: 'custom-x', name: 'Custom X', calls: 1, tokens: 50000, cost: null, avoidedCost: 0, priced: false, local: false, source: 'unpriced', updatedAt: null },
+    ],
+    dailyBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, used: 1.42, usedUsd: 1.42, unpricedTokens: 50000, pct: 14, warned: false, exceeded: false },
+  }
+  const actions = { sessionUsage: async () => sessionData, openSettings: () => {} }
+  const draw = () => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: 's-mix', roster: { prefs: {} }, actions }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  const pillBtn = findAll(tree, n => n.props?.className === 'bt-spend-pill')[0]
+  assert.ok(pillBtn)
+  assert.equal(pillBtn.props.title, '1 unpriced')
+  assert.equal(textOf(findAll(pillBtn, n => n.props?.className === 'bt-spend-text')[0]), '$1.42+')
+  assert.equal(findAll(pillBtn, n => n.props?.className === 'bt-spend-dot')[0].props['data-tone'], 'warn')
+
+  // Opening popover shows pricing source, updated date, '+' on Cloud spend tile, and '+' on daily budget used when unpriced tokens exist.
+  pillBtn.props.onClick()
+  tree = draw()
+  const summaryVals = findAll(tree, n => n.props?.className === 'bt-spend-val')
+  assert.equal(textOf(summaryVals[0]), '$1.42+')
+  const foot = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
+  assert.ok(foot)
+  assert.match(textOf(foot), /Daily budget: \$1\.42\+ \/ \$10\.00 \(14%\)/)
+  assert.match(textOf(foot), /Estimated from model pricing · Default \(2026-06-01\)/)
+
+  // Clicking the spend pill again closes the popover cleanly.
+  const openPillBtn = findAll(tree, n => n.props?.className === 'bt-spend-pill')[0]
+  assert.equal(openPillBtn.props['aria-expanded'], true)
+  openPillBtn.props.onClick()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-spend-foot').length, 0)
+
+  // All-unpriced USD daily budget renders explicit 'Unpriced' label instead of '$0.00+',
+  // and popover header displays turns and elapsed duration alongside calls.
+  const unpricedData = {
+    sessionId: 's-unpriced',
+    calls: 2,
+    turns: 2,
+    durationMs: 125_000,
+    totalTokens: 50000,
+    localTokens: 0,
+    localShare: 0,
+    cloudSpend: 0,
+    avoidedCost: 0,
+    unpricedCount: 1,
+    unpricedTokens: 50000,
+    models: [
+      { key: 'acme/custom-x', provider: 'acme', model: 'custom-x', name: 'Custom X', calls: 2, tokens: 50000, cost: null, avoidedCost: 0, priced: false, local: false, source: 'unpriced', updatedAt: null },
+    ],
+    dailyBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, used: 0, usedUsd: 0, unpricedTokens: 50000, pct: 0, warned: false, exceeded: false },
+  }
+  const actions2 = { sessionUsage: async () => unpricedData, openSettings: () => {} }
+  const draw2 = () => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: 's-unpriced', roster: { prefs: {} }, actions: actions2 }))
+  draw2()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw2()
+  const pill2 = findAll(tree, n => n.props?.className === 'bt-spend-pill')[0]
+  pill2.props.onClick()
+  tree = draw2()
+  const headMeta = findAll(tree, n => n.props?.className === 'bt-spend-calls')[0]
+  assert.equal(textOf(headMeta), '2 turns · 2m 5s · 2 calls')
+  const foot2 = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
+  assert.match(textOf(foot2), /Daily budget: Unpriced \/ \$10\.00(?! \(0%\))/)
+  assert.ok(!textOf(foot2).includes('(0%)'), 'all-unpriced daily budget footer must not render (0%)')
+
+  // Local-agent CLI models render distinct 'Local agent' label without '(Local)' suffix or local share inflation.
+  const cliData = {
+    sessionId: 's-cli',
+    calls: 1,
+    turns: 1,
+    durationMs: 3_000,
+    totalTokens: 20_000,
+    localTokens: 0,
+    localShare: 0,
+    cloudSpend: 0,
+    avoidedCost: 0,
+    unpricedCount: 0,
+    unpricedTokens: 0,
+    models: [
+      { key: 'local-claude-code/claude-sonnet-4', provider: 'local-claude-code', model: 'claude-sonnet-4', name: 'Claude Sonnet 4', calls: 1, tokens: 20_000, cost: 0, avoidedCost: 0, priced: true, local: false, source: 'local-agent', updatedAt: null },
+    ],
+    dailyBudget: null,
+  }
+  const actions3 = { sessionUsage: async () => cliData, openSettings: () => {} }
+  const draw3 = () => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: 's-cli', roster: { prefs: {} }, actions: actions3 }))
+  draw3()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw3()
+  const pill3 = findAll(tree, n => n.props?.className === 'bt-spend-pill')[0]
+  assert.doesNotMatch(textOf(pill3), /% local/)
+  pill3.props.onClick()
+  tree = draw3()
+  const cliRow = findAll(tree, n => n.props?.className === 'bt-spend-row')[0]
+  assert.match(textOf(cliRow), /Local agent/)
+  assert.doesNotMatch(textOf(cliRow), /\(Local\)/)
+  harness.unmount()
+})
+
+test('HeaderSpendPill filters unrelated usage-updated events, debounces bursts, passes AbortSignal, and retries incomplete syncs', async (t) => {
+  const { loadClientBundle, makeStatefulReact } = await import('./stateful-react.js')
+  const code = await loadClientBundle(`
+    export { HeaderSpendPill } from './src/client/header.js'
+    export { emitUsageUpdated } from './src/client/usage-events.js'
+  `)
+  const harness = makeStatefulReact()
+  t.after(() => harness.unmount())
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, (id) => {
+    if (id === 'react') return harness.React
+    if (id === 'react-dom') return { createPortal: el => el }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return { MarkdownText: () => null }
+    throw new Error(`unexpected require ${id}`)
+  })
+  const { HeaderSpendPill, emitUsageUpdated } = mod.exports
+
+  const calls = []
+  const signals = []
+  let nextIncomplete = false
+  const actions = {
+    sessionUsage: async (sid, signal) => {
+      calls.push(sid)
+      signals.push(signal)
+      const incomplete = nextIncomplete
+      nextIncomplete = false
+      return {
+        sessionId: sid,
+        calls: 1,
+        totalTokens: 1000,
+        localTokens: 0,
+        localShare: 0,
+        cloudSpend: 0.05,
+        avoidedCost: 0,
+        unpricedCount: 0,
+        unpricedTokens: 0,
+        models: [],
+        dailyBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80, used: 0, usedUsd: 0, unpricedTokens: 0, pct: 0, warned: false, exceeded: false },
+        ...(incomplete ? { incomplete: true } : {}),
+      }
+    },
+  }
+  const bot = { id: 'bot-a', sessionId: 'bot-a-p2', parts: ['bot-a-p1', 'bot-a-p2'] }
+  const testRoster = { byId: { 'bot-a': bot, 'bot-a-p1': bot, 'bot-a-p2': bot }, roomsById: {}, prefs: {} }
+  const draw = (sid = 'bot-a') => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: sid, roster: testRoster, actions }))
+
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 1)
+  assert.ok(signals[0] instanceof AbortSignal)
+  assert.equal(signals[0].aborted, false)
+
+  // Unrelated session update with budget disabled must NOT trigger a refetch.
+  emitUsageUpdated({ sessionId: 'other-bot' })
+  await new Promise(resolve => setTimeout(resolve, 320))
+  draw()
+  assert.equal(calls.length, 1)
+
+  // Subagent or former room-member session update carrying matching ownerSessionId MUST refresh.
+  emitUsageUpdated({ sessionId: 'bot-a-subagent-1', ownerSessionId: 'bot-a-p2' })
+  await new Promise(resolve => setTimeout(resolve, 320))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 2, 'subagent usage-updated with matching ownerSessionId should refresh header spend')
+
+  // Rapid burst of related session updates must debounce into a single refetch,
+  // even if a new roster snapshot arrives while the 250ms debounce timer is pending.
+  emitUsageUpdated({ sessionId: 'bot-a-p2' })
+  emitUsageUpdated({ sessionId: 'bot-a-p1' })
+  emitUsageUpdated({ sessionId: 'bot-a' })
+  harness.render(harness.React.createElement(HeaderSpendPill, {
+    sessionId: 'bot-a',
+    roster: { ...testRoster, byId: { ...testRoster.byId }, prefs: { ...testRoster.prefs } },
+    actions,
+  }))
+  await new Promise(resolve => setTimeout(resolve, 320))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 3)
+  assert.equal(signals[1].aborted, true, 'previous fetch AbortSignal should abort on re-fetch')
+
+  // When host returns `incomplete: true`, HeaderSpendPill schedules a follow-up refresh.
+  nextIncomplete = true
+  emitUsageUpdated({ sessionId: 'bot-a' })
+  await new Promise(resolve => setTimeout(resolve, 320))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 4)
+  await new Promise(resolve => setTimeout(resolve, 1600))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(calls.length, 5, 'incomplete: true should trigger an automatic follow-up refresh')
+})
+

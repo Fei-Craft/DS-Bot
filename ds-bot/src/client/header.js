@@ -17,11 +17,14 @@ import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
+import { HeaderSpendPill } from './header-spend-popover.js'
 import { WorkerPillStatus } from './worker-island.js'
 import { isWorkerPending } from './transcript-compaction.js'
 import { viewBottom } from './motion.js'
 import { botTintStyle } from '../shared/theme-palette.js'
 import { t } from './i18n.js'
+
+export { HeaderSpendPill }
 
 // -------------------------------------------------------------------------
 // Conversation header
@@ -710,6 +713,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onClick: () => actions.openGroupSearch(room.id),
       }, h(SearchIcon))
       : null,
+    !away ? h(HeaderSpendPill, { key: `spend:${sessionId}`, sessionId, running, roster, actions }) : null,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
     h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
 }

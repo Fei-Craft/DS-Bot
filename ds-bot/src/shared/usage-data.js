@@ -1,4 +1,35 @@
 // The Usage page's numbers: the host's hourly rows, summed by hour, day, week, or month.
+import {
+  CLOUD_REFERENCE_MODELS,
+  DEFAULT_BUDGET_WARN_AT,
+  DEFAULT_MODEL_PRICING,
+  DEFAULT_PRICING_UPDATED_AT,
+  ZERO_RATES,
+  calculateTokenCost,
+  formatUsd,
+  isLocalProvider,
+  matchDefaultPricing,
+  mergeUsagePricing,
+  normalizeUsageBudget,
+  normalizeUsagePricingEntry,
+  resolveModelPricing,
+} from './usage-pricing.js'
+
+export {
+  CLOUD_REFERENCE_MODELS,
+  DEFAULT_BUDGET_WARN_AT,
+  DEFAULT_MODEL_PRICING,
+  DEFAULT_PRICING_UPDATED_AT,
+  ZERO_RATES,
+  calculateTokenCost,
+  formatUsd,
+  isLocalProvider,
+  matchDefaultPricing,
+  mergeUsagePricing,
+  normalizeUsageBudget,
+  normalizeUsagePricingEntry,
+  resolveModelPricing,
+}
 
 // A view row: [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls].
 export const HOUR = 0
@@ -89,22 +120,63 @@ export function bucketsOf(range, now) {
 
 export const tokensOf = row => row[4] + row[5] + row[6] + row[7]
 const blank = () => ({ input: 0, cacheRead: 0, output: 0, calls: 0, total: 0 })
+const blankWithCost = () => ({
+  input: 0,
+  cacheRead: 0,
+  output: 0,
+  calls: 0,
+  total: 0,
+  cost: 0,
+  avoidedCost: 0,
+  localTokens: 0,
+  unpricedTokens: 0,
+  unpricedCalls: 0,
+  inputCost: 0,
+  cacheReadCost: 0,
+  outputCost: 0,
+})
 // Cache writes are billed as input, so they show as input.
-function addRow(sum, row) {
+function addRow(sum, row, costInfo) {
   sum.input += row[4] + row[6]
   sum.cacheRead += row[5]
   sum.output += row[7]
   sum.calls += row[8]
   sum.total += tokensOf(row)
+  if (costInfo !== undefined) {
+    if (costInfo.cost !== null) sum.cost += costInfo.cost
+    else {
+      sum.unpricedTokens += tokensOf(row)
+      sum.unpricedCalls += row[8]
+    }
+    sum.avoidedCost += costInfo.avoidedCost
+    if (costInfo.local) sum.localTokens += tokensOf(row)
+    sum.inputCost += costInfo.inputCost
+    sum.cacheReadCost += costInfo.cacheReadCost
+    sum.outputCost += costInfo.outputCost
+  }
   return sum
 }
-function addTo(map, key, row) {
-  map.set(key, addRow(map.get(key) ?? blank(), row))
+function addTo(map, key, row, costInfo, factory = blank) {
+  map.set(key, addRow(map.get(key) ?? factory(), row, costInfo))
+}
+
+export function rowCostOf(row, modelPricing) {
+  const pricing = modelPricing?.[row[MODEL]]
+  const result = calculateTokenCost({ input: row[4], cacheRead: row[5], cacheWrite: row[6], output: row[7] }, pricing)
+  if (result.priced && !result.local && pricing?.rates) {
+    return {
+      ...result,
+      inputCost: (row[4] * pricing.rates.input + row[6] * pricing.rates.cacheWrite) / 1_000_000,
+      cacheReadCost: (row[5] * pricing.rates.cacheRead) / 1_000_000,
+      outputCost: (row[7] * pricing.rates.output) / 1_000_000,
+    }
+  }
+  return { ...result, inputCost: 0, cacheReadCost: 0, outputCost: 0 }
 }
 
 // One range of the view, narrowed by `keep`. `seriesOf` names the stack a row joins in
 // its bucket's bar. `previous` is the total of the same span just before the range.
-export function summarize(view, range, keep = () => true, seriesOf = () => 'all') {
+export function summarize(view, range, keep = () => true, seriesOf = () => 'all', options = undefined) {
   const { buckets, from, to, before } = spanOf(range, view.now)
   const index = new Map(buckets.map((bucket, at) => [bucket.key, at]))
   const weeks = new Map()
@@ -117,25 +189,43 @@ export function summarize(view, range, keep = () => true, seriesOf = () => 'all'
     if (week === undefined) weeks.set(day, week = dayKey(mondayOf(hourMs(day))))
     return week
   }
-  const current = buckets.map(bucket => ({ ...bucket, sum: blank(), stacks: new Map() }))
-  const result = { buckets: current, total: blank(), previous: 0, owners: new Map(), models: new Map(), kinds: new Map() }
+  const withCost = options !== undefined && options !== null
+  const metric = withCost && options.metric === 'cost' ? 'cost' : 'tokens'
+  const factory = withCost ? blankWithCost : blank
+  const modelPricing = withCost
+    ? (view.models ?? []).map(model => resolveModelPricing(model.key, options.pricing, model))
+    : null
+  const current = buckets.map(bucket => ({ ...bucket, sum: factory(), stacks: new Map() }))
+  const result = {
+    buckets: current,
+    total: factory(),
+    previous: 0,
+    owners: new Map(),
+    models: new Map(),
+    kinds: new Map(),
+    ...(withCost ? { previousCost: 0, unpricedModels: new Set() } : {}),
+  }
   for (const row of view.rows) {
     const hour = row[HOUR]
     if (hour < before || hour > to || !keep(row)) continue
+    const costInfo = withCost ? rowCostOf(row, modelPricing) : undefined
     if (hour < from) {
       result.previous += tokensOf(row)
+      if (withCost && costInfo.cost !== null) result.previousCost += costInfo.cost
       continue
     }
     const at = index.get(keyOf(hour))
     if (at === undefined) continue
     const bucket = current[at]
-    addRow(bucket.sum, row)
-    addRow(result.total, row)
+    addRow(bucket.sum, row, costInfo)
+    addRow(result.total, row, costInfo)
+    if (withCost && !costInfo.priced && tokensOf(row) > 0) result.unpricedModels.add(row[MODEL])
     const series = seriesOf(row)
-    bucket.stacks.set(series, (bucket.stacks.get(series) ?? 0) + tokensOf(row))
-    addTo(result.owners, row[OWNER], row)
-    addTo(result.models, row[MODEL], row)
-    addTo(result.kinds, row[KIND], row)
+    const stackDelta = metric === 'cost' ? (costInfo?.cost ?? 0) : tokensOf(row)
+    bucket.stacks.set(series, (bucket.stacks.get(series) ?? 0) + stackDelta)
+    addTo(result.owners, row[OWNER], row, costInfo, factory)
+    addTo(result.models, row[MODEL], row, costInfo, factory)
+    addTo(result.kinds, row[KIND], row, costInfo, factory)
   }
   return result
 }

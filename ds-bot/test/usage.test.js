@@ -810,7 +810,7 @@ test('usage incrementally syncs a session on turn/end into usage.sqlite without 
 })
 
 // #2668: helper mounting realistic DSH sessionPersistence + sessionQuery.observeSession.
-function startWithPersistence(home, { sessions, config = {}, liveIds = new Set(), corruptIds = new Map(), missingIds = new Set(), observeDelayMs = 0, observeGate } = {}) {
+function startWithPersistence(home, { sessions, config = {}, liveIds = new Set(), corruptIds = new Map(), missingIds = new Set(), observeDelayMs = 0, observeGate, rooms = {}, rtExtra = {}, observeOverride } = {}) {
   home ??= mkdtempSync(join(tmpdir(), 'ds-bot-usage-inc-'))
   const warnings = []
   const observed = []
@@ -821,7 +821,13 @@ function startWithPersistence(home, { sessions, config = {}, liveIds = new Set()
   }
   const persistence = {
     list: async () => Object.entries(sessions).map(([id, entry]) => ({
-      header: { id, createdAt: entry.updatedAt ?? 1, cwd: '/workspace' },
+      header: {
+        id,
+        createdAt: entry.updatedAt ?? 1,
+        cwd: '/workspace',
+        ...(entry.parentSessionId ? { parentSession: entry.parentSessionId } : {}),
+        ...(entry.origin ? { origin: entry.origin } : {}),
+      },
       revision: entry.revision,
       sizeBytes: entry.sizeBytes ?? 1024,
     })),
@@ -847,28 +853,32 @@ function startWithPersistence(home, { sessions, config = {}, liveIds = new Set()
         throw err
       }
       observed.push(sessionId)
-      if (missingIds.has(sessionId) || !Object.hasOwn(sessions, sessionId)) {
-        const err = new Error(`session "${sessionId}" not found`)
-        err.code = 'SESSION_QUERY_SESSION_NOT_FOUND'
-        throw err
+      const defaultObserve = async () => {
+        if (missingIds.has(sessionId) || !Object.hasOwn(sessions, sessionId)) {
+          const err = new Error(`session "${sessionId}" not found`)
+          err.code = 'SESSION_QUERY_SESSION_NOT_FOUND'
+          throw err
+        }
+        if (corruptIds.has(sessionId)) {
+          const err = new Error(`stored session "${sessionId}" is corrupt: ${corruptIds.get(sessionId)}`)
+          err.code = 'SESSION_QUERY_CORRUPT_SESSION'
+          throw err
+        }
+        const entry = sessions[sessionId]
+        const events = entry.events.map((event, seq) => ({ ...event, seq }))
+        let disposed = false
+        return {
+          source: liveIds.has(sessionId) ? 'live' : 'prepared',
+          header: { id: sessionId, createdAt: entry.updatedAt ?? 1, cwd: '/workspace' },
+          events,
+          cursor: events.length - 1,
+          revision: liveIds.has(sessionId) ? undefined : entry.revision,
+          [Symbol.dispose]() { disposed = true },
+          get disposed() { return disposed },
+        }
       }
-      if (corruptIds.has(sessionId)) {
-        const err = new Error(`stored session "${sessionId}" is corrupt: ${corruptIds.get(sessionId)}`)
-        err.code = 'SESSION_QUERY_CORRUPT_SESSION'
-        throw err
-      }
-      const entry = sessions[sessionId]
-      const events = entry.events.map((event, seq) => ({ ...event, seq }))
-      let disposed = false
-      return {
-        source: liveIds.has(sessionId) ? 'live' : 'prepared',
-        header: { id: sessionId, createdAt: entry.updatedAt ?? 1, cwd: '/workspace' },
-        events,
-        cursor: events.length - 1,
-        revision: liveIds.has(sessionId) ? undefined : entry.revision,
-        [Symbol.dispose]() { disposed = true },
-        get disposed() { return disposed },
-      }
+      if (observeOverride) return observeOverride(sessionId, options, defaultObserve)
+      return defaultObserve()
     },
   }
   const ctx = fakeContext({
@@ -887,6 +897,8 @@ function startWithPersistence(home, { sessions, config = {}, liveIds = new Set()
         agentAvailable: liveIds.has(sessionId),
         running: false,
         blank: entry.blank === true,
+        ...(entry.parentSessionId ? { parentSessionId: entry.parentSessionId } : {}),
+        ...(entry.origin ? { origin: entry.origin } : {}),
         ...(entry.projections ? { projections: entry.projections } : {}),
       })),
     }),
@@ -897,16 +909,18 @@ function startWithPersistence(home, { sessions, config = {}, liveIds = new Set()
     ctx,
     home,
     config: { usageRescanAfterMs: 0, ...config },
-    state: { revision: 1, bots: {}, rooms: {}, agents: {} },
+    state: { revision: 1, bots: {}, rooms, agents: {} },
     load: async () => {},
     hasLoaded: () => true,
     readOnly: () => undefined,
     chatOf: id => id,
-    roomOf: () => undefined,
+    roomOf: id => rooms[id],
+    sessionOfRoom: room => room?.sessionId,
     botOf: () => undefined,
     own: (obj, key) => (obj && Object.hasOwn(obj, key) ? obj[key] : undefined),
     cachedCatalog: () => [],
     warn: (...args) => warnings.push(args),
+    ...rtExtra,
   }
   installUsage(rt)
   return {
@@ -1654,6 +1668,729 @@ test('legacy v5 ended mark without revision reconciles modified ended log once t
   await second.ctx.dispose()
 })
 
+test('sessionUsage aggregates conversation cloud spend, local avoided cost, and unpriced models without prior usageView and isolates background tasks', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-session-'))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(1_000_000, 100_000), now - 60_000),
+      ],
+    },
+    'bot-1-sub': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('ollama', 'qwen3:32b'),
+        message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+    'bot-1-seg0': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('acme', 'custom-unpriced'),
+        message(1, 0, usage(100_000, 20_000), now - 120_000),
+      ],
+    },
+    'bot-1-task': {
+      revision: '1:4:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('openai', 'gpt-4o'),
+        message(1, 0, usage(1_000_000, 100_000), now - 20_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  host.rt.state.bots = {
+    'bot-1': {
+      id: 'bot-1',
+      name: 'Ops',
+      sessionId: 'bot-1',
+      segments: [{ sessionId: 'bot-1-seg0', endedAt: now - 100_000 }],
+      tasks: [{ id: 't1', sessionId: 'bot-1-task', segments: [] }],
+    },
+  }
+  host.rt.botOf = id => host.rt.state.bots[id]
+  host.rt.state.prefs = {
+    usagePricing: {
+      'ollama/qwen3:32b': { local: true, referenceModel: 'anthropic/claude-3.7-sonnet' },
+    },
+  }
+  sessions['bot-1-sub'].parentSessionId = 'bot-1'
+
+  // Call sessionUsage directly WITHOUT opening usageView first: must still discover and scan
+  // subagent (`bot-1-sub`) and historical segment (`bot-1-seg0`), while isolating `bot-1-task`.
+  const summary = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.ok(summary)
+  assert.ok(Math.abs(summary.cloudSpend - 4.5) < 1e-6)
+  assert.ok(Math.abs(summary.avoidedCost - 4.5) < 1e-6)
+  assert.equal(summary.localTokens, 1_100_000)
+  assert.equal(summary.unpricedCount, 1)
+  assert.ok(summary.models.some(m => m.model === 'claude-sonnet-4' && m.priced))
+  assert.ok(summary.models.some(m => m.model === 'qwen3:32b' && m.local && Math.abs(m.avoidedCost - 4.5) < 1e-6))
+  assert.ok(summary.models.some(m => m.model === 'custom-unpriced' && !m.priced))
+  assert.ok(!summary.models.some(m => m.model === 'gpt-4o'), 'foreground chat must not include background task spend')
+
+  // Background task reports only its own spend ($3.50 for 1M in + 100K out on gpt-4o).
+  const taskSummary = await host.rt.sessionUsage('bot-1-task', { timeZone: 'UTC' })
+  assert.ok(Math.abs(taskSummary.cloudSpend - 3.5) < 1e-6)
+  assert.deepEqual(taskSummary.models.map(m => m.model), ['gpt-4o'])
+  await host.ctx.dispose()
+})
+
+test('providerMetaOf classifies custom non-preset local baseURLs as local while keeping cloud presets on cloud pricing', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-local-url-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-local': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('my-mac', 'qwen3-32b'),
+        message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+    'bot-proxy': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('openai', 'gpt-4o'),
+        message(1, 0, usage(1_000_000, 100_000), now - 25_000),
+      ],
+    },
+    'bot-custom-cloud-proxy': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('litellm', 'gpt-4o'),
+        message(1, 0, usage(1_000_000, 100_000), now - 20_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = (name) => {
+    if (name === 'settings') {
+      return {
+        describe: () => [
+          {
+            ns: 'llm-pi-ai',
+            value: {
+              providers: {
+                'my-mac': { baseURL: 'http://127.0.0.1:11434/v1' },
+                openai: { baseURL: 'http://127.0.0.1:4000/v1' },
+                litellm: { baseURL: 'http://127.0.0.1:4000/v1' },
+              },
+            },
+          },
+        ],
+      }
+    }
+    return origGet(name)
+  }
+
+  // Unknown provider ID on a loopback/LAN URL with an unlisted model stays unpriced (not silently $0 local)
+  // until the user explicitly marks it local or uses a known local inference engine name.
+  const localSummary = await host.rt.sessionUsage('bot-local', { timeZone: 'UTC' })
+  assert.equal(localSummary.cloudSpend, 0)
+  assert.equal(localSummary.localTokens, 0)
+  assert.equal(localSummary.unpricedCount, 1)
+  assert.equal(localSummary.models[0]?.local, false)
+  assert.equal(localSummary.models[0]?.priced, false)
+
+  // Known cloud preset routed via a loopback proxy must not silently become $0 local inference.
+  const proxySummary = await host.rt.sessionUsage('bot-proxy', { timeZone: 'UTC' })
+  assert.ok(proxySummary.cloudSpend > 0, 'loopback proxy under openai preset should keep cloud list pricing')
+  assert.equal(proxySummary.localTokens, 0)
+  assert.equal(proxySummary.models[0]?.local, false)
+
+  // Custom proxy ID calling a default cloud model must also match cloud list pricing unless marked local.
+  const customProxySummary = await host.rt.sessionUsage('bot-custom-cloud-proxy', { timeZone: 'UTC' })
+  assert.ok(customProxySummary.cloudSpend > 0, 'loopback custom proxy calling gpt-4o should keep cloud list pricing')
+  assert.equal(customProxySummary.localTokens, 0)
+  assert.equal(customProxySummary.models[0]?.local, false)
+
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  const localModel = view.models.find(m => m.key === 'my-mac/qwen3-32b')
+  assert.equal(localModel?.local, undefined)
+  assert.equal(localModel?.baseURL, undefined)
+  const proxyModel = view.models.find(m => m.key === 'openai/gpt-4o')
+  assert.equal(proxyModel?.local, undefined)
+  await host.ctx.dispose()
+})
+
+test('providerMetaOf detects custom local endpoints via launchEnvironment baseURLEnv without zeroing cloud preset proxies', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-env-local-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-env-local': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('home-box', 'qwen3-32b'),
+        message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+    'bot-ds-proxy': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        message(1, 0, usage(1_000_000, 100_000), now - 20_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  host.ctx.llm = {
+    listConfigurableProviders: () => [
+      {
+        provider: 'home-box',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'home-box'],
+        baseURLEnv: ['HOME_BOX_BASE_URL'],
+      },
+      {
+        provider: 'deepseek',
+        settingsNs: 'llm-deepseek',
+        settingsPath: [],
+      },
+    ],
+  }
+  const envMap = new Map([
+    ['HOME_BOX_BASE_URL', { value: 'http://127.0.0.1:11434/v1' }],
+    ['DEEPSEEK_BASE_URL', { value: 'http://localhost:8000/v1' }],
+  ])
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = (name) => {
+    if (name === 'launchEnvironment') return { get: key => envMap.get(key) }
+    if (name === 'settings') return { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { 'home-box': {} } } }] }
+    return origGet(name)
+  }
+
+  const localSummary = await host.rt.sessionUsage('bot-env-local', { timeZone: 'UTC' })
+  assert.equal(localSummary.cloudSpend, 0)
+  assert.equal(localSummary.localTokens, 0)
+  assert.equal(localSummary.unpricedCount, 1)
+  assert.equal(localSummary.models[0]?.local, false)
+  assert.equal(localSummary.models[0]?.priced, false)
+
+  const dsSummary = await host.rt.sessionUsage('bot-ds-proxy', { timeZone: 'UTC' })
+  assert.ok(dsSummary.cloudSpend > 0, 'loopback DEEPSEEK_BASE_URL proxy should keep cloud list pricing')
+  assert.equal(dsSummary.localTokens, 0)
+  assert.equal(dsSummary.models[0]?.local, false)
+
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  assert.equal(view.models.find(m => m.key === 'home-box/qwen3-32b')?.local, undefined)
+  assert.equal(view.models.find(m => m.key === 'home-box/qwen3-32b')?.baseURL, undefined)
+  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.local, undefined)
+
+  await host.ctx.dispose()
+})
+
+test('concurrent full scan does not roll back fresher sessionUsage sync commits', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-race-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-race': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(1_000_000, 100_000), now - 60_000),
+      ],
+    },
+    'bot-blocker': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now - 10_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(10_000, 1_000), now - 50_000),
+      ],
+    },
+  }
+  let releaseBlocker
+  const blockerGate = new Promise((resolve) => { releaseBlocker = resolve })
+  let blockerEntered
+  const blockerEnteredPromise = new Promise((resolve) => { blockerEntered = resolve })
+  const host = startWithPersistence(home, {
+    sessions,
+    config: { usageViewWaitMs: 30, usageScanParallel: 2, usageRescanAfterMs: 0 },
+  })
+  const origQuery = host.ctx.get('sessionQuery')
+  const origGet = host.ctx.get.bind(host.ctx)
+  const wrappedQuery = {
+    observeSession: async (sessionId, options) => {
+      if (sessionId === 'bot-blocker') {
+        blockerEntered()
+        await blockerGate
+      }
+      return await origQuery.observeSession(sessionId, options)
+    },
+  }
+  host.ctx.get = (name) => (name === 'sessionQuery' ? wrappedQuery : origGet(name))
+
+  // Start a full scan; `bot-race` is read at 1 call ($4.50) and queued in pendingCommits
+  // while `bot-blocker` keeps `scan()` in flight past `usageViewWaitMs`.
+  const viewPromise = host.rt.usageView({ timeZone: 'UTC' })
+  await blockerEnteredPromise
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  // While the full scan is still in flight, a second call is logged to `bot-race` ($9.00 total)
+  // and `sessionUsage` syncs it immediately after `usageViewWaitMs`.
+  sessions['bot-race'].revision = '1:1:200:2000:2000'
+  sessions['bot-race'].events.push(message(2, 1, usage(1_000_000, 100_000), now - 10_000))
+  const duringScan = await host.rt.sessionUsage('bot-race', { timeZone: 'UTC' })
+  assert.equal(duringScan.calls, 2)
+  assert.ok(Math.abs(duringScan.cloudSpend - 9.0) < 1e-6)
+
+  // Release the background full scan so its `commitBatch` flushes; it must NOT roll back `bot-race`.
+  releaseBlocker()
+  await viewPromise
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const afterScan = await host.rt.sessionUsage('bot-race', { timeZone: 'UTC' })
+  assert.equal(afterScan.calls, 2)
+  assert.ok(Math.abs(afterScan.cloudSpend - 9.0) < 1e-6)
+  await host.ctx.dispose()
+})
+
+test('newer full scan listing is not dropped when an earlier sessionUsage listing finishes first', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-listseq-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now - 60_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(100_000, 10_000), now - 60_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    config: { usageViewWaitMs: 500, usageRescanAfterMs: 60_000 },
+  })
+  host.rt.state.bots = {
+    'bot-1': {
+      id: 'bot-1',
+      name: 'Ops',
+      sessionId: 'bot-1',
+      segments: [],
+    },
+  }
+  host.rt.botOf = id => host.rt.state.bots[id]
+
+  const origPersistence = host.ctx.get('sessionPersistence')
+  const origLiveSessions = host.ctx.get('sessions')
+  const origGet = host.ctx.get.bind(host.ctx)
+  let listCall = 0
+  let releaseFirstList
+  const firstListGate = new Promise((resolve) => { releaseFirstList = resolve })
+  let firstListEntered
+  const firstListEnteredPromise = new Promise((resolve) => { firstListEntered = resolve })
+  let releaseSecondList
+  const secondListGate = new Promise((resolve) => { releaseSecondList = resolve })
+  let secondListEntered
+  const secondListEnteredPromise = new Promise((resolve) => { secondListEntered = resolve })
+
+  const wrappedPersistence = {
+    ...origPersistence,
+    list: async (options) => {
+      const callIndex = ++listCall
+      if (callIndex === 1) {
+        // Snapshot taken BEFORE `bot-1-sub` exists (initiated by `sessionUsage`)
+        const snaps = await origPersistence.list(options)
+        firstListEntered()
+        await firstListGate
+        return snaps
+      }
+      if (callIndex === 2) {
+        // Snapshot taken AFTER `bot-1-sub` exists (initiated by `usageView` / `scan()`)
+        secondListEntered()
+        await secondListGate
+        return await origPersistence.list(options)
+      }
+      return await origPersistence.list(options)
+    },
+  }
+  const wrappedLiveSessions = {
+    ...origLiveSessions,
+    list: () => [],
+  }
+  host.ctx.get = (name) => {
+    if (name === 'sessionPersistence') return wrappedPersistence
+    if (name === 'sessions') return wrappedLiveSessions
+    return origGet(name)
+  }
+
+  // 1. `sessionUsage` starts listing first (seq 1) before `bot-1-sub` is created.
+  const sessionUsagePromise = host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  await firstListEnteredPromise
+
+  // 2. Subagent `bot-1-sub` is created and logs usage under `bot-1`.
+  sessions['bot-1-sub'] = {
+    revision: '1:2:100:1000:1000',
+    updatedAt: now - 10_000,
+    parentSessionId: 'bot-1',
+    origin: 'subagent',
+    events: [
+      header('anthropic', 'claude-sonnet-4'),
+      message(1, 0, usage(200_000, 20_000), now - 10_000),
+    ],
+  }
+
+  // 3. `usageView` triggers full `scan()`, which starts listing second (seq 2).
+  const viewPromise = host.rt.usageView({ timeZone: 'UTC' })
+  await secondListEnteredPromise
+
+  // 4. Earlier `sessionUsage` listing (seq 1, without `bot-1-sub`) finishes FIRST and writes `listed`.
+  releaseFirstList()
+  await sessionUsagePromise
+
+  // 5. Newer `scan()` listing (seq 2, WITH `bot-1-sub`) finishes SECOND; it must NOT be dropped.
+  releaseSecondList()
+  const view = await viewPromise
+
+  // `bot-1-sub` must inherit owner `bot-1` instead of falling into `other`.
+  const otherOwner = view.owners.find(o => o.id === 'other')
+  const opsIndex = view.owners.findIndex(o => o.id === 'bot-1')
+  assert.equal(otherOwner, undefined, 'subagent usage must not fall into other')
+  assert.ok(opsIndex >= 0, 'bot-1 owner must exist')
+  assert.ok(view.rows.every(r => r[1] === opsIndex), 'all rows must belong to bot-1')
+  const totalInput = view.rows.reduce((sum, r) => sum + r[4], 0)
+  const totalCalls = view.rows.reduce((sum, r) => sum + r[8], 0)
+  assert.equal(totalInput, 300_000)
+  assert.equal(totalCalls, 2)
+
+  await host.ctx.dispose()
+})
+
+test('earlier-started listing finishing second merges newly observed live subagent parent mappings', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-listmerge-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now - 60_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(100_000, 10_000), now - 60_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    config: { usageViewWaitMs: 50, usageRescanAfterMs: 60_000 },
+  })
+  host.rt.state.bots = {
+    'bot-1': {
+      id: 'bot-1',
+      name: 'Ops',
+      sessionId: 'bot-1',
+      segments: [],
+    },
+  }
+  host.rt.botOf = id => host.rt.state.bots[id]
+
+  const origPersistence = host.ctx.get('sessionPersistence')
+  const origLiveSessions = host.ctx.get('sessions')
+  const origGet = host.ctx.get.bind(host.ctx)
+  const liveList = []
+  let listCall = 0
+  let releaseScanList
+  const scanListGate = new Promise((resolve) => { releaseScanList = resolve })
+  let scanListEntered
+  const scanListEnteredPromise = new Promise((resolve) => { scanListEntered = resolve })
+
+  const wrappedPersistence = {
+    ...origPersistence,
+    list: async (options) => {
+      const callIndex = ++listCall
+      if (callIndex === 1) {
+        // 1st call: `scan()` starts listing first and pauses on `persistence.list()`
+        const snaps = await origPersistence.list(options)
+        scanListEntered()
+        await scanListGate
+        return snaps
+      }
+      return await origPersistence.list(options)
+    },
+  }
+  const wrappedLiveSessions = {
+    ...origLiveSessions,
+    list: () => [...liveList],
+    get: id => liveList.find(item => item.id === id),
+  }
+  host.ctx.get = (name) => {
+    if (name === 'sessionPersistence') return wrappedPersistence
+    if (name === 'sessions') return wrappedLiveSessions
+    return origGet(name)
+  }
+
+  // 1. `usageView` starts `scan()` first; `scan()` blocks inside `persistence.list()`.
+  const firstViewPromise = host.rt.usageView({ timeZone: 'UTC' })
+  await scanListEnteredPromise
+
+  // 2. While `scan()` is blocked past `viewWaitMs`, `sessionUsage` starts second,
+  //    completes its listing BEFORE `bot-1-sub` exists, and publishes an empty parent list.
+  const earlySummary = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.equal(earlySummary.calls, 1)
+
+  // 3. `bot-1-sub` now appears in `liveSessions.list()` and produces usage.
+  sessions['bot-1-sub'] = {
+    revision: '1:2:100:1000:1000',
+    updatedAt: now - 10_000,
+    parentSessionId: 'bot-1',
+    origin: 'subagent',
+    events: [
+      header('anthropic', 'claude-sonnet-4'),
+      message(1, 0, usage(200_000, 20_000), now - 10_000),
+    ],
+  }
+  liveList.push({
+    id: 'bot-1-sub',
+    seq: 2,
+    header: { id: 'bot-1-sub', parentSession: 'bot-1', origin: 'subagent', createdAt: now - 10_000 },
+  })
+
+  // 4. Earlier-started `scan()` resumes, merges `liveSessions.list()` (seeing `bot-1-sub`),
+  //    and finishes AFTER `sessionUsage`. Its newly observed parent mapping must be merged.
+  releaseScanList()
+  await firstViewPromise
+  // Wait for the background `scan()` to settle before reading `usageView`.
+  let settled = false
+  for (let i = 0; i < 40; i += 1) {
+    const check = await host.rt.usageView({ timeZone: 'UTC' })
+    if (!check.scanning) {
+      settled = true
+      const otherOwner = check.owners.find(o => o.id === 'other')
+      const opsIndex = check.owners.findIndex(o => o.id === 'bot-1')
+      assert.equal(otherOwner, undefined, 'live subagent from earlier-started scan must not fall into other')
+      assert.ok(opsIndex >= 0, 'bot-1 owner must exist')
+      assert.ok(check.rows.every(r => r[1] === opsIndex), 'all rows must belong to bot-1')
+      assert.equal(check.rows.reduce((sum, r) => sum + r[4], 0), 300_000)
+      assert.equal(check.rows.reduce((sum, r) => sum + r[8], 0), 2)
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(settled, 'background scan must settle within timeout')
+
+  // 5. Symmetric case: earlier-started `sessionUsage` finishes after a later-started listing
+  //    and observes another newly appeared live subagent `bot-1-sub-2`.
+  let releaseSessionList
+  const sessionListGate = new Promise((resolve) => { releaseSessionList = resolve })
+  let sessionListEntered
+  const sessionListEnteredPromise = new Promise((resolve) => { sessionListEntered = resolve })
+  let phase2Calls = 0
+  wrappedPersistence.list = async (options) => {
+    const idx = ++phase2Calls
+    if (idx === 1) {
+      const snaps = await origPersistence.list(options)
+      sessionListEntered()
+      await sessionListGate
+      return snaps
+    }
+    return await origPersistence.list(options)
+  }
+
+  const slowSessionUsage = host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  await sessionListEnteredPromise
+  // A second `sessionUsage` for another session starts later and finishes first before `bot-1-sub-2` appears.
+  const fastSessionUsage = await host.rt.sessionUsage('bot-2', { timeZone: 'UTC' })
+  assert.equal(fastSessionUsage.calls, 0)
+
+  // `bot-1-sub-2` enters `liveSessions.list()` before the earlier-started `sessionUsage` resumes.
+  sessions['bot-1-sub-2'] = {
+    revision: '1:3:100:1000:1000',
+    updatedAt: now - 5_000,
+    parentSessionId: 'bot-1',
+    origin: 'subagent',
+    events: [
+      header('anthropic', 'claude-sonnet-4'),
+      message(1, 0, usage(50_000, 5_000), now - 5_000),
+    ],
+  }
+  liveList.push({
+    id: 'bot-1-sub-2',
+    seq: 2,
+    header: { id: 'bot-1-sub-2', parentSession: 'bot-1', origin: 'subagent', createdAt: now - 5_000 },
+  })
+
+  releaseSessionList()
+  const finalSummary = await slowSessionUsage
+  assert.equal(finalSummary.calls, 3, 'earlier-started sessionUsage must include newly observed live subagent')
+  assert.equal(finalSummary.totalTokens, 385_000)
+
+  await host.ctx.dispose()
+})
+
+test('daily budget alert emits once per local day when threshold is crossed and resets on budget update', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-'))
+  const host = startWithPersistence(home, { sessions: {} })
+  const alerts = []
+  host.rt.publishFeed = (type, payload) => {
+    if (type === 'usage-budget-alert') alerts.push(payload)
+  }
+  host.rt.state.prefs = {
+    usageBudget: { enabled: true, unit: 'usd', limit: 5, warnAt: 80, timeZone: 'UTC' },
+  }
+
+  // Record $4.50 of Claude Sonnet 4 usage (90% of $5 daily limit -> crosses 80% threshold)
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 1_000_000, outputTokens: 100_000 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  const status = await host.rt.usageBudgetStatus({ timeZone: 'UTC' })
+  assert.equal(status.enabled, true)
+  assert.equal(status.unit, 'usd')
+  assert.ok(status.used >= 4.49 && status.used <= 4.51)
+  assert.ok(status.pct >= 89 && status.pct <= 91)
+  assert.equal(status.warned, true)
+  assert.equal(status.alertedToday, true)
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].unit, 'usd')
+
+  // Recording more usage on the same day must NOT emit a duplicate alert
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 100_000, outputTokens: 10_000 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 1)
+
+  // Resetting alert state (e.g. after user edits budget settings) allows a fresh alert
+  host.rt.resetBudgetAlert()
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 100_000, outputTokens: 10_000 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 2)
+
+  // usageView includes dailyBudget
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  assert.ok(view.dailyBudget)
+  assert.equal(view.dailyBudget.enabled, true)
+  assert.equal(view.dailyBudget.warned, true)
+  await host.ctx.dispose()
+})
+
+test('sqliteLedger.groupsForSessions queries only requested session ids and aggregates by model', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-sessions-query-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const book = sqliteLedger(DatabaseSync, join(home, 'usage.sqlite'))
+  t.after(() => book.close())
+  const now = Date.now()
+  book.add({ key: 'k1', session: 's1', time: now, provider: 'anthropic', model: 'claude-sonnet-4', kind: 'chat', input: 100, cacheRead: 10, cacheWrite: 5, output: 50, calls: 1 })
+  book.add({ key: 'k2', session: 's1', time: now + 1000, provider: 'anthropic', model: 'claude-sonnet-4', kind: 'chat', input: 200, cacheRead: 20, cacheWrite: 0, output: 100, calls: 1 })
+  book.add({ key: 'k3', session: 's2', time: now, provider: 'ollama', model: 'qwen3:32b', kind: 'chat', input: 500, cacheRead: 0, cacheWrite: 0, output: 250, calls: 2 })
+  book.add({ key: 'k4', session: 'other-session', time: now, provider: 'openai', model: 'gpt-4o', kind: 'chat', input: 9999, cacheRead: 0, cacheWrite: 0, output: 9999, calls: 9 })
+
+  const single = book.groupsForSessions(new Set(['s1']))
+  assert.equal(single.length, 1)
+  assert.deepEqual(single[0], { provider: 'anthropic', model: 'claude-sonnet-4', input: 300, cacheRead: 30, cacheWrite: 5, output: 150, calls: 2 })
+
+  const multi = book.groupsForSessions(new Set(['s1', 's2']))
+  assert.equal(multi.length, 2)
+  assert.ok(multi.some(r => r.provider === 'anthropic' && r.input === 300))
+  assert.ok(multi.some(r => r.provider === 'ollama' && r.input === 500 && r.calls === 2))
+  assert.ok(!multi.some(r => r.provider === 'openai'))
+  assert.deepEqual(book.groupsForSessions(new Set()), [])
+
+  // Verify additive slot index exists on call_slots for daily budget range queries
+  const checkDb = new DatabaseSync(join(home, 'usage.sqlite'))
+  t.after(() => checkDb.close())
+  const indexes = checkDb.prepare("PRAGMA index_list('call_slots')").all()
+  assert.ok(indexes.some(idx => idx.name === 'call_slots_slot'))
+})
+
+test('daily budget alerts persist state and fire both warn (80%) and exceeded (100%) once per day', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-levels-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const host = startWithPersistence(home, { sessions: {} })
+  const alerts = []
+  host.rt.publishFeed = (event, payload) => {
+    if (event === 'usage-budget-alert') alerts.push(payload)
+  }
+  host.rt.state.prefs = {
+    usageBudget: { enabled: true, unit: 'usd', limit: 5, warnAt: 80, timeZone: 'UTC' },
+  }
+
+  // $4.50 = 90% (>= 80% warnAt, < 100% limit) -> emits 'warn'
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 1_000_000, outputTokens: 100_000 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].level, 'warn')
+  assert.equal(host.rt.state.prefs.usageBudgetAlert?.level, 'warn')
+
+  // Additional $0.15 -> $4.65 = 93% (still warn) -> deduplicated
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 50_000, outputTokens: 0 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 1)
+
+  // Additional $0.60 -> $5.25 = 105% (>= 100% limit) -> emits 'exceeded'
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 200_000, outputTokens: 0 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 2)
+  assert.equal(alerts[1].level, 'exceeded')
+  assert.equal(host.rt.state.prefs.usageBudgetAlert?.level, 'exceeded')
+
+  // Further usage after exceeded -> deduplicated
+  host.rt.recordUsage({
+    sessionId: 'bot-1',
+    kind: 'chat',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4',
+    usage: { inputTokens: 100_000, outputTokens: 0 },
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(alerts.length, 2)
+
+  await host.ctx.dispose()
+})
+
 test('bounded usageView with sinceMs, untilMs, ownerKey, focusKey, and includeMeta matches unfiltered results across time zones and DST', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-bounded-'))
   let env
@@ -2105,6 +2842,148 @@ test('deleted-parent child session resolves inherited owner via single-row looku
   }
 })
 
+test('sessionUsage coalesces concurrent calls, honors external AbortSignal, and skips unchanged cold sessions via seal', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-coalesce-'))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now - 60_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(1_000_000, 100_000), now - 60_000),
+      ],
+    },
+    'bot-1-sub': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now - 30_000,
+      parentSessionId: 'bot-1',
+      origin: 'subagent',
+      events: [
+        header('ollama', 'qwen3:32b'),
+        message(1, 0, usage(500_000, 50_000), now - 30_000),
+      ],
+    },
+    'bot-1-seg0': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now - 600_000,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        message(1, 0, usage(100_000, 10_000), now - 600_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions, config: { usageViewWaitMs: 5_000 } })
+  t.after(async () => {
+    await host.ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  host.rt.state.bots = {
+    'bot-1': {
+      id: 'bot-1',
+      name: 'Ops',
+      sessionId: 'bot-1',
+      segments: [{ sessionId: 'bot-1-seg0', endedAt: now - 600_000 }],
+    },
+  }
+  host.rt.botOf = id => host.rt.state.bots[id]
+
+  const origPersistence = host.ctx.get('sessionPersistence')
+  const origQuery = host.ctx.get('sessionQuery')
+  const origGet = host.ctx.get.bind(host.ctx)
+  let listCalls = 0
+  let observeCalls = 0
+  let listGate = null
+  let listEntered = null
+  let lastListSignal = null
+  const wrappedPersistence = {
+    ...origPersistence,
+    list: async (options) => {
+      listCalls += 1
+      lastListSignal = options?.signal ?? null
+      if (listEntered) {
+        const notify = listEntered
+        listEntered = null
+        notify()
+      }
+      if (listGate) await listGate
+      if (options?.signal?.aborted) throw new Error('aborted')
+      return await origPersistence.list(options)
+    },
+  }
+  const wrappedQuery = {
+    ...origQuery,
+    observeSession: async (id, options) => {
+      observeCalls += 1
+      return await origQuery.observeSession(id, options)
+    },
+  }
+  host.ctx.get = (name) => {
+    if (name === 'sessionPersistence') return wrappedPersistence
+    if (name === 'sessionQuery') return wrappedQuery
+    return origGet(name)
+  }
+
+  // 1. Pre-aborted signal returns immediately with zero listing or session reads.
+  const preAborted = new AbortController()
+  preAborted.abort()
+  const abortedRes = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC', signal: preAborted.signal })
+  assert.equal(abortedRes.calls, 0)
+  assert.equal(listCalls, 0)
+  assert.equal(observeCalls, 0)
+
+  // 2. Single caller aborting cancels the in-flight sync signal and skips scanning.
+  let releaseAbortGate
+  listGate = new Promise((resolve) => { releaseAbortGate = resolve })
+  const abortEntered = new Promise((resolve) => { listEntered = resolve })
+  const singleAbort = new AbortController()
+  const cancelledCall = host.rt.sessionUsage('bot-1', { timeZone: 'UTC', signal: singleAbort.signal })
+  await abortEntered
+  singleAbort.abort()
+  const cancelledRes = await cancelledCall
+  assert.equal(cancelledRes.calls, 0)
+  assert.equal(lastListSignal?.aborted, true, 'aborting sole caller must abort underlying sync signal')
+  releaseAbortGate()
+  listGate = null
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(observeCalls, 0, 'aborted listing must not proceed to observeSession')
+
+  // 3. Concurrent calls for the same sessionId coalesce into one listing/scan pass;
+  //    aborting one waiter does NOT abort the shared sync for remaining waiters.
+  listCalls = 0
+  observeCalls = 0
+  let releaseCoalesceGate
+  listGate = new Promise((resolve) => { releaseCoalesceGate = resolve })
+  const coalesceEntered = new Promise((resolve) => { listEntered = resolve })
+  const waiter1Abort = new AbortController()
+  const waiter2Abort = new AbortController()
+  const p1 = host.rt.sessionUsage('bot-1', { timeZone: 'UTC', signal: waiter1Abort.signal })
+  await coalesceEntered
+  const p2 = host.rt.sessionUsage('bot-1', { timeZone: 'UTC', signal: waiter2Abort.signal })
+  const p3 = host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+
+  waiter1Abort.abort()
+  const res1 = await p1
+  assert.equal(res1.calls, 0)
+  assert.equal(lastListSignal?.aborted, false, 'aborting one of multiple waiters must keep shared sync alive')
+
+  releaseCoalesceGate()
+  listGate = null
+  const [res2, res3] = await Promise.all([p2, p3])
+  assert.equal(listCalls, 1, 'concurrent same-sessionId calls must share one persistence.list()')
+  assert.equal(observeCalls, 3, 'each conversation session should be observed once')
+  assert.equal(res2.calls, 3)
+  assert.equal(res3.calls, 3)
+  assert.equal(res2.totalTokens, 1_760_000)
+
+  // 4. Subsequent call with unchanged cold sessions hits seal cache: zero observeSession calls.
+  observeCalls = 0
+  const cachedRes = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.equal(cachedRes.calls, 3)
+  assert.equal(cachedRes.totalTokens, 1_760_000)
+  assert.equal(observeCalls, 0, 'unchanged cold sessions must be skipped via persisted revision/ended seal')
+})
+
 test('usageView falls back to overview metadata with metaFocus null for unknown or zero-token focusKey', async (t) => {
   const { call, stop } = start()
   t.after(stop)
@@ -2156,6 +3035,169 @@ test('usageView scopes includeMeta (firstHour, modelTotals, dailyTotals, activeD
   assert.equal(usedModel.firstHour, '1970-01-01 00')
   assert.deepEqual(usedModel.modelTotals, { 'deepseek/v4-flash': 390, 'deepseek/v4-pro': 330 })
   assert.deepEqual(usedModel.activeDays, ['1970-01-01'])
+})
+
+test('usageView never leaks sensitive baseURL and marks custom gateways on subscription presets as non-subscription', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-sec-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-sec': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('stepfun-plan', 'step-3.5-flash'),
+        message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  t.after(() => host.ctx.dispose())
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = (name) => {
+    if (name === 'settings') {
+      return {
+        describe: () => [
+          {
+            ns: 'llm-pi-ai',
+            value: {
+              providers: {
+                'stepfun-plan': { baseURL: 'https://user:supersecret@proxy.internal.corp/v1?api_key=leakme' },
+              },
+            },
+          },
+        ],
+      }
+    }
+    return origGet(name)
+  }
+
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  assert.equal(JSON.stringify(view).includes('supersecret'), false)
+  assert.equal(JSON.stringify(view).includes('leakme'), false)
+  const model = view.models.find(m => m.key === 'stepfun-plan/step-3.5-flash')
+  assert.equal(model?.baseURL, undefined)
+  assert.equal(model?.billing, undefined)
+  assert.equal(model?.customRoute, true)
+
+  const summary = await host.rt.sessionUsage('bot-sec', { timeZone: 'UTC' })
+  assert.notEqual(summary.models[0]?.source, 'subscription')
+})
+
+test('currentBudgetAlert replays persisted alert across restart, respects saved timezone, and avoids premature 79.5% warn', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-edge-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  // anthropic/claude-sonnet-4: $3/M input, $15/M output -> 2,650,000 input = $7.95 (79.5% of $10)
+  const sessions = {
+    'bot-b': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        { type: 'turn/start', time: now - 10_000, data: {} },
+        message(1, 0, usage(2_650_000, 0), now - 5_000),
+        { type: 'turn/end', time: now - 4_000, data: { durationMs: 6_000 } },
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  t.after(() => host.ctx.dispose())
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' } }
+
+  const summary = await host.rt.sessionUsage('bot-b', { timeZone: 'Pacific/Honolulu' })
+  // Saved budget timezone ('UTC') takes precedence over request timezone.
+  assert.equal(summary.dailyBudget.timeZone, 'UTC')
+  // $7.95 of $10 is 79.5%: must floor to 79% and NOT trigger 80% warn prematurely.
+  assert.equal(summary.dailyBudget.pct, 79)
+  assert.equal(summary.dailyBudget.warned, false)
+  // sessionUsage reports turn count and cumulative turn duration from fold state.
+  assert.equal(summary.turns, 1)
+  assert.equal(summary.durationMs, 6_000)
+
+  // Simulate persisted alert from before restart: currentBudgetAlert() must replay it.
+  const todayUtc = new Date(now).toISOString().slice(0, 10)
+  host.rt.state.prefs.usageBudgetAlert = {
+    day: todayUtc,
+    level: 'warn',
+    unit: 'usd',
+    used: 8.5,
+    limit: 10,
+    warnAt: 80,
+    pct: 85,
+    usedUsd: 8.5,
+    usedTokens: 1_000_000,
+    at: now - 1_000,
+  }
+  const replayed = host.rt.currentBudgetAlert()
+  assert.equal(replayed?.day, todayUtc)
+  assert.equal(replayed?.level, 'warn')
+  assert.equal(replayed?.pct, 85)
+})
+
+test('scan batch commits trigger budget alert evaluation and deleted subagent is not resurrected by overlapping listing', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-scan-alert-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(3_000_000, 0), now - 5_000), // $9.00 >= 80% of $10
+      ],
+    },
+    'sub-del': {
+      parentSessionId: 'bot-1',
+      origin: 'subagent',
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(100_000, 0), now - 4_000),
+      ],
+    },
+  }
+  const alerts = []
+  const host = startWithPersistence(home, { sessions })
+  t.after(() => host.ctx.dispose())
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' } }
+  host.rt.publishFeed = (event, payload) => {
+    if (event === 'usage-budget-alert') alerts.push(payload)
+  }
+
+  // Triggering usageView runs scan() -> flushCommits() -> scheduleBudgetEvaluation().
+  await host.rt.usageView({ timeZone: 'UTC' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].level, 'warn')
+
+  // Delete subagent session: subsequent stale listing snapshot must not resurrect it in sessionUsage.
+  host.ctx.emit('session-manager/session-deleted', { sessionId: 'sub-del' })
+  const summary = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  assert.equal(summary.calls, 1)
+  assert.equal(summary.totalTokens, 3_000_000)
+})
+
+test('setPrefs rollback on invalid sibling pref does not wipe currentBudgetAlert', async (t) => {
+  const { call, stop } = start()
+  t.after(stop)
+
+  const okSet = await call('set-prefs', { usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' } })
+  assert.equal(okSet.ok, true)
+
+  // Combined set-prefs with valid usageBudget AND invalid secretShellMode must fail and roll back cleanly.
+  const bad = await call('set-prefs', {
+    usageBudget: { enabled: true, unit: 'usd', limit: 25, warnAt: 90, timeZone: 'UTC' },
+    secretShellMode: 'totally-invalid-mode',
+  })
+  assert.equal(bad.ok, false)
+
+  const view = await call('usage', { timeZone: 'UTC' })
+  assert.equal(view.ok, true)
+  assert.equal(view.value.dailyBudget.limit, 10)
+  assert.equal(view.value.dailyBudget.warnAt, 80)
 })
 
 test('usageView excludeAgents strips DSH agents from rows, dailyTotals, activeDays, modelTotals, firstHour, and metaFocus', async (t) => {
@@ -2300,6 +3342,977 @@ test('sqliteLedger applies excludeSessions even when sessions filter is also pro
   assert.deepEqual(ledger.modelTotals(combined), [{ provider: 'deepseek', model: 'chat', total: 400 }])
   assert.deepEqual(ledger.slotTotals(slotEarly, combined), [{ slot: slotMid, total: 150 }, { slot: slotLate, total: 250 }])
   assert.deepEqual(ledger.activeSlotsBefore(slotLate, combined), [slotMid])
+})
+
+test('former room member sessions persist in sqlite room_sessions across host restart without bumping user_version', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-room-persist-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'room-1-main': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(100_000, 10_000), now - 5_000)],
+    },
+    'room-1-bot-a': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(200_000, 20_000), now - 4_000)],
+    },
+  }
+  const dropListeners = []
+  const makeHost = (room) => {
+    const host = startWithPersistence(home, {
+      sessions,
+      rooms: { 'room-1': room },
+      rtExtra: {
+        onRoomMemberDropped: (fn) => { dropListeners.push(fn); return () => {} },
+      },
+    })
+    return host
+  }
+
+  // First host instance: bot-a is dropped from room-1.
+  const room1Before = { id: 'room-1', name: 'Ops', sessionId: 'room-1-main', sessions: { 'bot-a': 'room-1-bot-a' }, parts: [], segments: {} }
+  const host1 = makeHost(room1Before)
+  await host1.rt.sessionUsage('room-1', { timeZone: 'UTC' })
+  delete room1Before.sessions['bot-a']
+  for (const fn of dropListeners) fn({ roomId: 'room-1', sessionIds: ['room-1-bot-a'] })
+  await host1.ctx.dispose()
+
+  // Fresh host instance (simulated restart): room-1 no longer lists bot-a in state.rooms,
+  // but room_sessions in usage.sqlite preserves the dropped member's session attribution.
+  const room1After = { id: 'room-1', name: 'Ops', sessionId: 'room-1-main', sessions: {}, parts: [], segments: {} }
+  const host2 = makeHost(room1After)
+  t.after(() => host2.ctx.dispose())
+  const summary = await host2.rt.sessionUsage('room-1', { timeZone: 'UTC' })
+  assert.equal(summary.calls, 2)
+  assert.equal(summary.totalTokens, 330_000)
+
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5)
+  } finally {
+    db.close()
+  }
+})
+
+test('sessionUsage retries and recovers sessions that transiently failed during an earlier scan', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-transient-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  let failOnce = true
+  const events = [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(100_000, 20_000), now - 2_000)]
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-flaky': { revision: '1:1:100:1000:1000', updatedAt: now, events },
+    },
+    observeOverride: async (id, _opts, fallback) => {
+      if (id === 'bot-flaky' && failOnce) {
+        failOnce = false
+        throw new Error('EAGAIN transient read failure')
+      }
+      return fallback()
+    },
+  })
+  t.after(() => host.ctx.dispose())
+
+  // First full scan hits transient failure and marks bot-flaky unreadable for warning dedup.
+  await host.rt.usageView({ timeZone: 'UTC' })
+  assert.equal(failOnce, false)
+
+  // Subsequent sessionUsage must NOT skip bot-flaky permanently — it retries and recovers.
+  const summary = await host.rt.sessionUsage('bot-flaky', { timeZone: 'UTC' })
+  assert.equal(summary.calls, 1)
+  assert.equal(summary.totalTokens, 120_000)
+})
+
+test('sessionUsage reports incomplete: true when a non-abort read error occurs during targeted sync', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-incomplete-read-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  let shouldFail = true
+  const events = [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(100_000, 20_000), now - 2_000)]
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-transient': { revision: '1:1:100:1000:1000', updatedAt: now, events },
+    },
+    observeOverride: async (id, _opts, fallback) => {
+      if (id === 'bot-transient' && shouldFail) {
+        throw new Error('EIO transient storage hiccup')
+      }
+      return fallback()
+    },
+  })
+  t.after(() => host.ctx.dispose())
+
+  const first = await host.rt.sessionUsage('bot-transient', { timeZone: 'UTC' })
+  assert.equal(first.calls, 0)
+  assert.equal(first.incomplete, true, 'non-abort read failure must surface incomplete: true for client retry')
+
+  shouldFail = false
+  const second = await host.rt.sessionUsage('bot-transient', { timeZone: 'UTC' })
+  assert.equal(second.calls, 1)
+  assert.equal(second.totalTokens, 120_000)
+  assert.equal(second.incomplete, undefined, 'recovered sync should not report incomplete')
+})
+
+test('set-prefs with unchanged normalized usageBudget does not reset daily budget alert deduplication', async (t) => {
+  const { call, meter, stop } = start()
+  t.after(stop)
+  const initialBudget = { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' }
+  assert.equal((await call('set-prefs', { usageBudget: initialBudget })).ok, true)
+
+  // Emit a live call that crosses the 80% warn threshold ($9.00 on claude-sonnet-4: 3M input * $3/1M).
+  const stream = meter(
+    { sessionId: 's-b1', purpose: 'compaction', provider: 'anthropic', model: 'claude-sonnet-4', messages: [] },
+    async function* () {
+      yield { type: 'usage', usage: usage(3_000_000, 0) }
+    },
+  )
+  await drain(stream)
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  const before = await call('usage', { timeZone: 'UTC' })
+  assert.equal(before.ok, true)
+  assert.equal(before.value.dailyBudget.alertedToday, true)
+  assert.equal(before.value.dailyBudget.alertLevel, 'warn')
+
+  // Saving an equivalent normalized budget (10.00001 rounds to 10) must NOT reset today's alert dedup.
+  assert.equal((await call('set-prefs', { usageBudget: { ...initialBudget, limit: 10.00001 } })).ok, true)
+  const unchanged = await call('usage', { timeZone: 'UTC' })
+  assert.equal(unchanged.ok, true)
+  assert.equal(unchanged.value.dailyBudget.alertedToday, true, 'unchanged budget save must preserve alertedToday')
+  assert.equal(unchanged.value.dailyBudget.alertLevel, 'warn')
+
+  // Saving a genuinely modified budget limit MUST reset today's alert dedup.
+  assert.equal((await call('set-prefs', { usageBudget: { ...initialBudget, limit: 15 } })).ok, true)
+  const changed = await call('usage', { timeZone: 'UTC' })
+  assert.equal(changed.ok, true)
+  assert.equal(changed.value.dailyBudget.alertedToday, false, 'modified budget limit must reset alertedToday')
+  assert.equal(changed.value.dailyBudget.alertLevel, null)
+})
+
+test('plugin-mode browser isolation strips budgetAlert/usageBudgetAlert and excludes agent spend from dailyBudget', async (t) => {
+  const { remoteState } = await import('../src/host/phone.js')
+  const { usageRoutes } = await import('../src/host/channel-routes/history.js')
+  const rawState = {
+    agents: [{ id: 'agent-1', sessions: ['agent-s1'] }],
+    budgetAlert: { day: '2026-12-30', level: 'warn', usedUsd: 9, limit: 10 },
+    prefs: { usageBudget: { enabled: true, unit: 'usd', limit: 10 }, usageBudgetAlert: { day: '2026-12-30', level: 'warn', usedUsd: 9 } },
+  }
+  const isolatedBrowser = remoteState(rawState, { browser: true, allowBrowserAgents: false })
+  assert.equal(Object.hasOwn(isolatedBrowser, 'budgetAlert'), false, 'isolated browser remoteState must strip budgetAlert')
+  assert.equal(Object.hasOwn(isolatedBrowser.prefs, 'usageBudgetAlert'), false, 'isolated browser remoteState must strip prefs.usageBudgetAlert')
+  assert.deepEqual(isolatedBrowser.prefs.usageBudget, rawState.prefs.usageBudget)
+
+  const desktopBrowser = remoteState(rawState, { browser: true, allowBrowserAgents: true })
+  assert.deepEqual(desktopBrowser.budgetAlert, rawState.budgetAlert)
+  assert.deepEqual(desktopBrowser.prefs.usageBudgetAlert, rawState.prefs.usageBudgetAlert)
+
+  // Verify usageView, sessionUsage, and dailyCosts exclude isolated agent spend when excludeAgents is true,
+  // and that dailyCosts covers full-year days outside sinceMs.
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-browser-iso-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const oldMs = nowMs - 45 * DAY_MS
+  const oldDay = new Date(oldMs).toISOString().slice(0, 10)
+  const todayKey = new Date(nowMs).toISOString().slice(0, 10)
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-s1': {
+        revision: '1:2:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(1_000_000, 0), oldMs),
+          message(2, 0, usage(1_000_000, 0), nowMs - 1_000),
+        ],
+      },
+      'agent-s1': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(2_000_000, 0), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: { load: async () => {} },
+  })
+  host.rt.state.bots = { b1: { id: 'b1', name: 'Ops', sessionId: 'bot-s1' } }
+  host.rt.state.agents = { a1: { id: 'a1', name: 'Classic', sessions: ['agent-s1'] } }
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => host.ctx.dispose())
+  const routes = usageRoutes(host.rt)
+
+  const fullView = await routes.usage.handler({ body: { timeZone: 'UTC', includeMeta: true }, meta: {} })
+  assert.equal(fullView.dailyBudget.usedUsd, 9)
+
+  // Plugin-mode paired browser (`browser: true, allowBrowserAgents: false`) must see only bot spend ($3), not agent ($6).
+  const isolatedUsage = await routes.usage.handler({
+    body: { timeZone: 'UTC', sinceMs: nowMs - DAY_MS, includeMeta: true },
+    meta: { browser: true, allowBrowserAgents: false },
+  })
+  assert.equal(isolatedUsage.dailyBudget.usedUsd, 3, 'excludeAgents usageView dailyBudget must omit agent spend')
+  assert.equal(isolatedUsage.dailyBudget.alertedToday, false, 'excludeAgents dailyBudget must not leak host-wide alert state')
+  assert.equal(isolatedUsage.dailyCosts[todayKey].cost, 3, 'excludeAgents dailyCosts must omit agent spend')
+  assert.equal(isolatedUsage.dailyCosts[oldDay].cost, 3, 'full-year dailyCosts must include days outside sinceMs window')
+
+  const isolatedSession = await routes['usage-session'].handler({
+    body: { sessionId: 'bot-s1', timeZone: 'UTC' },
+    meta: { browser: true, allowBrowserAgents: false },
+  })
+  assert.equal(isolatedSession.dailyBudget.usedUsd, 3, 'excludeAgents sessionUsage dailyBudget must omit agent spend')
+  assert.equal(isolatedSession.dailyBudget.alertedToday, false)
+})
+
+test('usage-updated feed event includes ownerSessionId for subagents and former room members', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-owner-feed-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const published = []
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose())
+  const liveSessions = new Map([
+    ['sub-child-1', { id: 'sub-child-1', header: { id: 'sub-child-1', parentSession: 'bot-s1' } }],
+  ])
+  ctx.get = name => (name === 'sessions' ? { get: id => liveSessions.get(id), list: () => [...liveSessions.values()] } : undefined)
+  const state = {
+    bots: { b1: { id: 'b1', name: 'Ops', sessionId: 'bot-s1' } },
+    rooms: {
+      r1: { id: 'r1', name: 'Room 1', sessionId: 'room-s1', members: ['b1'], sessions: { b1: 'room-m1' } },
+    },
+    agents: {},
+    prefs: {},
+  }
+  let notifyRoomMemberDropped
+  const rt = {
+    ctx,
+    home,
+    state,
+    config: { usageUpdateDebounceMs: 0 },
+    chatOf: id => state.bots[id]?.sessionId ?? id,
+    sessionOfRoom: room => room.sessionId ?? room.id,
+    cachedCatalog: () => [],
+    readOnly: () => undefined,
+    load: async () => {},
+    warn: () => {},
+    onRoomMemberDropped: (fn) => {
+      notifyRoomMemberDropped = fn
+      return () => { notifyRoomMemberDropped = undefined }
+    },
+    publishFeed: (event, payload) => {
+      if (event === 'usage-updated') published.push(payload)
+    },
+  }
+  installUsage(rt)
+  const meter = ctx.listeners.get('llm/stream').at(-1)
+
+  // Live subagent records usage -> usage-updated carries ownerSessionId: 'bot-s1'.
+  await drain(meter({ sessionId: 'sub-child-1', purpose: 'compaction', provider: 'anthropic', model: 'claude-sonnet-4', messages: [] }, async function* () {
+    yield { type: 'usage', usage: usage(10_000, 5_000) }
+  }))
+  assert.ok(
+    published.some(item => item.sessionId === 'sub-child-1' && item.ownerSessionId === 'bot-s1'),
+    'subagent usage-updated must include ownerSessionId pointing to parent conversation',
+  )
+
+  // Remove member from room via onRoomMemberDropped, then record usage -> ownerSessionId: 'r1'.
+  notifyRoomMemberDropped?.({ roomId: 'r1', sessionIds: ['room-m1'] })
+  delete state.rooms.r1.sessions.b1
+  await drain(meter({ sessionId: 'room-m1', purpose: 'compaction', provider: 'anthropic', model: 'claude-sonnet-4', messages: [] }, async function* () {
+    yield { type: 'usage', usage: usage(10_000, 5_000) }
+  }))
+  assert.ok(
+    published.some(item => item.sessionId === 'room-m1' && item.ownerSessionId === 'r1'),
+    'former room member usage-updated must include ownerSessionId pointing to the room',
+  )
+})
+
+test('aborted sessionUsage handles flush failure without unhandledRejection and reports incomplete', async (t) => {
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => { process.off('unhandledRejection', onUnhandled) })
+
+  let releaseRead
+  const readStarted = new Promise((resolve) => { releaseRead = resolve })
+  let finishRead
+  const readGate = new Promise((resolve) => { finishRead = resolve })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-abort-reject-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const events = [header('anthropic', 'claude-sonnet-4'), message(1, 0, usage(10_000, 2_000), now - 2_000)]
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-abort': { revision: '1:1:100:1000:1000', updatedAt: now, events },
+    },
+    observeOverride: async (id, _opts, fallback) => {
+      if (id === 'bot-abort') {
+        releaseRead()
+        await readGate
+        // Throw a non-object / unexpected failure during sync after caller aborts.
+        throw Object.assign(new Error('SQLITE_BUSY'), { code: 'SQLITE_BUSY' })
+      }
+      return fallback()
+    },
+  })
+  t.after(() => host.ctx.dispose())
+
+  const ac = new AbortController()
+  const pending = host.rt.sessionUsage('bot-abort', { timeZone: 'UTC', signal: ac.signal })
+  await readStarted
+  ac.abort()
+  const result = await pending
+  assert.equal(result.calls, 0)
+  finishRead()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(unhandled.length, 0, 'aborting sessionUsage followed by sync failure must never emit unhandledRejection')
+})
+
+test('sessionUsage ignores unclosed openTurnStart on idle/sealed sessions, isolates agent sessionIds under excludeAgents, and upgrades v5 call_slots_slot to 3 columns', async (t) => {
+  // 1) Existing v5 usage.sqlite without call_slots_slot gets upgraded with the 3-column (slot, provider, model) index.
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-review-fixes-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const dbPath = join(home, 'usage.sqlite')
+  const { DatabaseSync } = await import('node:sqlite')
+  {
+    const legacy = new DatabaseSync(dbPath)
+    legacy.exec(`
+      CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 1);
+      CREATE INDEX calls_session ON calls (session);
+      CREATE TABLE call_slots (session TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, slot INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (session, provider, model, kind, slot)) WITHOUT ROWID;
+      CREATE TRIGGER calls_insert AFTER INSERT ON calls BEGIN
+        INSERT INTO call_slots VALUES (new.session, new.provider, new.model, new.kind, new.time / 900000, new.input, new.cache_read, new.cache_write, new.output, new.calls)
+        ON CONFLICT (session, provider, model, kind, slot) DO UPDATE SET
+          input = input + excluded.input, cache_read = cache_read + excluded.cache_read,
+          cache_write = cache_write + excluded.cache_write, output = output + excluded.output, calls = calls + excluded.calls;
+      END;
+      CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL, listed INTEGER);
+      CREATE TABLE owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
+      CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);
+      PRAGMA user_version = 5;
+    `)
+    legacy.close()
+  }
+
+  const nowMs = Date.now()
+  const staleStartMs = nowMs - 3_600_000 // 1 hour ago
+  const liveAgents = new Map()
+  const host = startWithPersistence(home, {
+    liveIds: new Set(['bot-running']),
+    sessions: {
+      'bot-idle': {
+        revision: '1:2:100:1000:1000',
+        updatedAt: nowMs - 3_600_000,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          { type: 'turn/start', time: staleStartMs, data: {} },
+          message(1, 0, usage(10_000, 1_000), staleStartMs + 500),
+        ],
+      },
+      'bot-running': {
+        revision: '1:2:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          { type: 'turn/start', time: nowMs - 5_000, data: {} },
+          message(1, 0, usage(10_000, 1_000), nowMs - 4_000),
+        ],
+      },
+      'agent-s1': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(200_000, 50_000), nowMs - 1_000),
+        ],
+      },
+      'agent-s1-sub': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        parentSessionId: 'agent-s1',
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(300_000, 60_000), nowMs - 500),
+        ],
+      },
+    },
+    rtExtra: { load: async () => {} },
+  })
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = name => (name === 'agents' ? { get: id => liveAgents.get(id) } : origGet(name))
+  host.rt.state.bots = {
+    b1: { id: 'b1', name: 'Ops', sessionId: 'bot-idle' },
+    b2: { id: 'b2', name: 'Live', sessionId: 'bot-running' },
+  }
+  host.rt.state.agents = { a1: { id: 'a1', name: 'Classic', sessions: ['agent-s1'] } }
+  t.after(() => host.ctx.dispose())
+
+  // 2a) Newly spawned Classic DSH Agent subagent (not yet in `listed` or `owners`) must be
+  // isolated after syncConversationSessions refreshes `listed` — both in summary and dailyBudget.
+  const subagentLeaked = await host.rt.sessionUsage('agent-s1-sub', { timeZone: 'UTC', excludeAgents: true })
+  assert.equal(subagentLeaked.calls, 0, 'excludeAgents must isolate newly discovered agent subagent sessionId')
+  assert.equal(subagentLeaked.totalTokens, 0)
+  assert.equal(subagentLeaked.models.length, 0)
+  assert.equal(subagentLeaked.dailyBudget.usedTokens, 0, 'newly discovered agent subagent must be excluded from dailyBudget')
+
+  // Idle/sealed session with unclosed turn/start must NOT inflate durationMs with wall-clock time.
+  const idleSummary = await host.rt.sessionUsage('bot-idle', { timeZone: 'UTC' })
+  assert.equal(idleSummary.calls, 1)
+  assert.equal(idleSummary.durationMs, 0, 'idle/sealed session with unclosed turn/start must not accumulate wall-clock durationMs')
+
+  // Unsealed idle session also ignores unclosed turn/start, while an actively running unsealed session counts it.
+  const unsealedIdle = await host.rt.sessionUsage('bot-running', { timeZone: 'UTC' })
+  assert.equal(unsealedIdle.durationMs, 0, 'non-running unsealed session must not accumulate wall-clock durationMs')
+  liveAgents.set('bot-running', { status: 'running' })
+  const runningSummary = await host.rt.sessionUsage('bot-running', { timeZone: 'UTC' })
+  assert.ok(runningSummary.durationMs >= 4_500, 'running unsealed session should include active turn elapsed durationMs')
+  liveAgents.delete('bot-running')
+
+  // 2) sessionUsage({ excludeAgents: true }) must return emptySummary for an isolated agent sessionId.
+  const agentLeaked = await host.rt.sessionUsage('agent-s1', { timeZone: 'UTC', excludeAgents: true })
+  assert.equal(agentLeaked.calls, 0, 'excludeAgents must isolate agent sessionId queries')
+  assert.equal(agentLeaked.totalTokens, 0)
+  assert.equal(agentLeaked.models.length, 0)
+
+  // Verify the upgraded v5 database created the 3-column (slot, provider, model) index.
+  {
+    const verifyDb = new DatabaseSync(dbPath, { readOnly: true })
+    const cols = verifyDb.prepare('PRAGMA index_info(call_slots_slot)').all().map(row => row.name)
+    verifyDb.close()
+    assert.deepEqual(cols, ['slot', 'provider', 'model'])
+  }
+})
+
+test('subagent turn/end incrementally syncs spend, emits usage-updated with ownerSessionId, and triggers daily budget alerts', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-subagent-sync-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const alerts = []
+  const updates = []
+  const host = startWithPersistence(home, {
+    sessions: {
+      'bot-parent': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [header('anthropic', 'claude-sonnet-4')],
+      },
+      'bot-sub-1': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        origin: 'subagent',
+        parentSessionId: 'bot-parent',
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          // 1M input ($3) + 200k output ($3) = $6 > $5 daily budget
+          message(1, 0, usage(1_000_000, 200_000), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: {
+      config: { usageTurnSyncDelayMs: 5, usageUpdateDebounceMs: 0 },
+      load: async () => {},
+      publishFeed: (event, payload) => {
+        if (event === 'usage-budget-alert') alerts.push(payload)
+        if (event === 'usage-updated') updates.push(payload)
+      },
+    },
+  })
+  host.rt.state.bots = { b1: { id: 'b1', name: 'Ops', sessionId: 'bot-parent' } }
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 5, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => host.ctx.dispose())
+
+  // Emit turn/end on the subagent without calling usageView() or sessionUsage() first.
+  const onEvent = host.ctx.listeners.get('session/event').at(-1)
+  assert.equal(typeof onEvent, 'function')
+  onEvent({
+    id: 'bot-sub-1',
+    origin: 'subagent',
+    header: { origin: 'subagent', parentSession: 'bot-parent' },
+  }, { type: 'turn/end', time: nowMs })
+
+  for (let i = 0; i < 40 && alerts.length === 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.equal(alerts.length, 1, 'subagent turn/end must trigger real-time daily budget alert')
+  assert.equal(alerts[0].level, 'exceeded')
+  assert.ok(alerts[0].usedUsd >= 5.9)
+  assert.ok(
+    updates.some(u => u.sessionId === 'bot-sub-1' && u.ownerSessionId === 'bot-parent'),
+    'subagent turn/end must emit usage-updated resolved to parent ownerSessionId',
+  )
+})
+
+test('sessionUsage excludeAgents inherits deleted Classic DSH Agent ownership from SQLite owners for unjournaled subagents', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-deleted-agent-sub-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const sessions = {
+    'agent-del-parent': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: nowMs - 2_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(100_000, 10_000), nowMs - 2_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    rtExtra: { load: async () => {} },
+  })
+  host.rt.state.agents = { a1: { id: 'a1', name: 'Removed', sessions: ['agent-del-parent'] } }
+  t.after(() => host.ctx.dispose())
+
+  // First usageView journals agent-del-parent as agent:a1 in SQLite owners.
+  await host.rt.usageView({ timeZone: 'UTC' })
+
+  // Remove the Classic DSH Agent from state.agents, and add an unjournaled subagent child in listed.
+  delete host.rt.state.agents.a1
+  sessions['agent-del-child'] = {
+    revision: '1:1:100:1000:1000',
+    updatedAt: nowMs,
+    origin: 'subagent',
+    parentSessionId: 'agent-del-parent',
+    events: [
+      header('anthropic', 'claude-sonnet-4'),
+      message(1, 0, usage(200_000, 20_000), nowMs - 500),
+    ],
+  }
+
+  const res = await host.rt.sessionUsage('agent-del-child', { timeZone: 'UTC', excludeAgents: true })
+  assert.equal(res.calls, 0, 'unjournaled subagent of deleted Classic DSH Agent must be excluded')
+  assert.equal(res.totalTokens, 0)
+  assert.equal(res.dailyBudget.usedTokens, 0, 'deleted agent parent and unjournaled child must be excluded from dailyBudget')
+})
+
+test('read-only host scan does not persist or broadcast usageBudgetAlert, and resetBudgetAlert({ evaluate: true }) re-evaluates existing spend', async (t) => {
+  // 1) Read-only host must not write usageBudgetAlert, call save, or broadcast alert on scan().
+  const roHome = mkdtempSync(join(tmpdir(), 'ds-bot-usage-ro-budget-'))
+  t.after(() => rmSync(roHome, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const roAlerts = []
+  let roSaves = 0
+  const roHost = startWithPersistence(roHome, {
+    sessions: {
+      'bot-ro': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(1_000_000, 200_000), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: {
+      readOnly: () => 'secondary',
+      save: async () => { roSaves += 1 },
+      publishFeed: (event, payload) => { if (event === 'usage-budget-alert') roAlerts.push(payload) },
+    },
+  })
+  roHost.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 4, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => roHost.ctx.dispose())
+
+  await roHost.rt.usageView({ timeZone: 'UTC' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(roAlerts.length, 0, 'read-only host must not broadcast usage-budget-alert')
+  assert.equal(roSaves, 0, 'read-only host must not call rt.save() for budget alerts')
+  assert.equal(roHost.rt.state.prefs.usageBudgetAlert, undefined, 'read-only host must not mutate usageBudgetAlert')
+
+  // 2) Lowering budget via resetBudgetAlert({ evaluate: true }) immediately evaluates today's existing spend.
+  const rwHome = mkdtempSync(join(tmpdir(), 'ds-bot-usage-reeval-budget-'))
+  t.after(() => rmSync(rwHome, { recursive: true, force: true, maxRetries: 5 }))
+  const rwAlerts = []
+  const rwHost = startWithPersistence(rwHome, {
+    sessions: {
+      'bot-rw': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          // $6 spend today
+          message(1, 0, usage(1_000_000, 200_000), nowMs - 1_000),
+        ],
+      },
+    },
+    rtExtra: {
+      publishFeed: (event, payload) => { if (event === 'usage-budget-alert') rwAlerts.push(payload) },
+    },
+  })
+  rwHost.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 20, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => rwHost.ctx.dispose())
+
+  await rwHost.rt.usageView({ timeZone: 'UTC' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(rwAlerts.length, 0, 'initial $20 budget should not alert for $6 spend')
+
+  // Lower daily budget to $4 and trigger resetBudgetAlert({ evaluate: true }) as setPrefs does.
+  rwHost.rt.state.prefs.usageBudget = { enabled: true, unit: 'usd', limit: 4, warnAt: 80, timeZone: 'UTC' }
+  rwHost.rt.resetBudgetAlert({ evaluate: true })
+  for (let i = 0; i < 30 && rwAlerts.length === 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(rwAlerts.length, 1, 'lowering budget below existing daily spend must emit alert immediately')
+  assert.equal(rwAlerts[0].level, 'exceeded')
+  assert.equal(rwAlerts[0].limit, 4)
+})
+
+test('managed subscription loopback relays (openai-chatgpt, xai-plan) resolve as subscription, not local/customRoute', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-sub-relay-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const sessions = {
+    's-sub-openai': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: nowMs,
+      events: [
+        header('openai-chatgpt', 'gpt-5'),
+        message(1, 0, usage(100_000, 20_000), nowMs - 2_000),
+      ],
+    },
+    's-sub-xai': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: nowMs,
+      events: [
+        header('xai-plan', 'grok-4'),
+        message(1, 0, usage(80_000, 10_000), nowMs - 1_500),
+      ],
+    },
+  }
+  const providerConfig = {
+    providers: {
+      'openai-chatgpt': { baseUrl: 'http://127.0.0.1:43210/v1', api: 'openai-responses' },
+      'xai-plan': { baseUrl: 'http://127.0.0.1:43211/v1', api: 'openai-completions' },
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    rtExtra: { load: async () => {} },
+  })
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = name => (name === 'settings'
+    ? { describe: () => [{ ns: 'llm-pi-ai', value: providerConfig }] }
+    : origGet(name))
+  t.after(() => host.ctx.dispose())
+
+  const openAiSummary = await host.rt.sessionUsage('s-sub-openai', { timeZone: 'UTC' })
+  assert.equal(openAiSummary.models.length, 1)
+  assert.equal(openAiSummary.models[0].source, 'subscription')
+  assert.equal(openAiSummary.models[0].local, false)
+  assert.equal(openAiSummary.localShare, 0)
+  assert.equal(openAiSummary.unpricedTokens, 0)
+
+  const xaiSummary = await host.rt.sessionUsage('s-sub-xai', { timeZone: 'UTC' })
+  assert.equal(xaiSummary.models.length, 1)
+  assert.equal(xaiSummary.models[0].source, 'subscription')
+  assert.equal(xaiSummary.models[0].local, false)
+  assert.equal(xaiSummary.localShare, 0)
+
+  const view = await host.rt.usageView({ timeZone: 'UTC', includeMeta: true })
+  const openAiModel = view.models.find(m => m.provider === 'openai-chatgpt')
+  const xaiModel = view.models.find(m => m.provider === 'xai-plan')
+  assert.ok(openAiModel && xaiModel)
+  assert.equal(Boolean(openAiModel.local), false)
+  assert.equal(Boolean(openAiModel.customRoute), false)
+  assert.equal(Boolean(xaiModel.local), false)
+  assert.equal(Boolean(xaiModel.customRoute), false)
+
+  // Non-loopback custom gateway on a subscription provider still counts as customRoute (not subscription).
+  providerConfig.providers['openai-chatgpt'] = { baseUrl: 'https://proxy.example.com/v1', api: 'openai-responses' }
+  const proxiedSummary = await host.rt.sessionUsage('s-sub-openai', { timeZone: 'UTC' })
+  assert.equal(proxiedSummary.models[0].source, 'unpriced')
+  assert.equal(proxiedSummary.unpricedTokens, 120_000)
+})
+
+test('enabled daily budget without explicit timeZone evaluates on host local day across usageView and alerts', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-tz-align-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowMs = Date.now()
+  const nowDate = new Date(nowMs)
+  const hostDayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), 0, 0, 0, 0).getTime()
+
+  // Pick a timezone whose current calendar day start differs from host local day start by at least 2 hours.
+  const startOfDayInTz = (tz) => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(nowDate)
+    const get = type => Number(parts.find(p => p.type === type)?.value ?? 0)
+    const msIntoDay = ((get('hour') * 60 + get('minute')) * 60 + get('second')) * 1000 + nowDate.getMilliseconds()
+    return nowMs - msIntoDay
+  }
+  const candidates = ['Pacific/Kiritimati', 'Pacific/Honolulu', 'UTC']
+  let otherTz = candidates[0]
+  let otherDayStart = startOfDayInTz(otherTz)
+  for (const tz of candidates.slice(1)) {
+    const start = startOfDayInTz(tz)
+    if (Math.abs(start - hostDayStart) > Math.abs(otherDayStart - hostDayStart)) {
+      otherTz = tz
+      otherDayStart = start
+    }
+  }
+  assert.ok(Math.abs(otherDayStart - hostDayStart) >= 2 * 3_600_000, 'expected a timezone offset from host local day')
+
+  // Place a $6 call in the symmetric difference between host local today and otherTz today.
+  const inHostOnly = hostDayStart < otherDayStart
+  const callTime = (inHostOnly ? hostDayStart : otherDayStart) + 60_000
+
+  const alerts = []
+  const host = startWithPersistence(home, {
+    sessions: {
+      's-tz': {
+        revision: '1:1:100:1000:1000',
+        updatedAt: nowMs,
+        events: [
+          header('anthropic', 'claude-sonnet-4'),
+          message(1, 0, usage(1_000_000, 200_000), callTime),
+        ],
+      },
+    },
+    rtExtra: {
+      load: async () => {},
+      publishFeed: (event, payload) => { if (event === 'usage-budget-alert') alerts.push(payload) },
+    },
+  })
+  // Budget enabled WITHOUT timeZone: background alerts evaluate on host local day.
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 4, warnAt: 80 } }
+  t.after(() => host.ctx.dispose())
+
+  const view = await host.rt.usageView({ timeZone: otherTz })
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  if (inHostOnly) {
+    assert.equal(alerts.length, 1, 'call in host local today must trigger alert')
+    assert.ok(view.dailyBudget.usedUsd >= 5.9, 'usageView must match host local day spend even when caller passes a different timeZone')
+    assert.equal(view.dailyBudget.exceeded, true)
+    assert.equal(view.dailyBudget.alertedToday, true)
+  } else {
+    assert.equal(alerts.length, 0, 'call outside host local today must not trigger alert')
+    assert.equal(view.dailyBudget.usedUsd, 0, 'usageView must match host local day (0 spend) even when caller timeZone includes the call')
+    assert.equal(view.dailyBudget.exceeded, false)
+  }
+})
+
+test('scheduleTurnSync defers and replays completed turns, usage-updated, and budget alerts while scan() is in flight', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-scan-turn-race-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const alerts = []
+  const updated = []
+  let coldStartedResolve
+  const coldStarted = new Promise(resolve => { coldStartedResolve = resolve })
+  let coldReleaseResolve
+  const coldGate = new Promise(resolve => { coldReleaseResolve = resolve })
+  const liveEvents = [header('anthropic', 'claude-sonnet-4')]
+  const sessions = {
+    'bot-live': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: liveEvents,
+    },
+    'cold-slow': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now - 60_000,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        message(1, 0, usage(1000, 100), now - 60_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    liveIds: new Set(['bot-live']),
+    config: { usageTurnSyncDelayMs: 10, usageUpdateDebounceMs: 0, scanParallel: 1, rescanAfterMs: 60_000, viewWaitMs: 5_000 },
+    observeOverride: async (id, _options, defaultObserve) => {
+      if (id === 'cold-slow') {
+        coldStartedResolve()
+        await coldGate
+      }
+      return defaultObserve()
+    },
+    rtExtra: {
+      load: async () => {},
+      publishFeed: (event, payload) => {
+        if (event === 'usage-budget-alert') alerts.push(payload)
+        if (event === 'usage-updated') updated.push(payload)
+      },
+    },
+  })
+  host.rt.state.bots = { 'bot-live': { id: 'bot-live', name: 'Live', sessionId: 'bot-live' } }
+  host.rt.state.prefs = { usageBudget: { enabled: true, unit: 'usd', limit: 4, warnAt: 80, timeZone: 'UTC' } }
+  t.after(() => host.ctx.dispose())
+
+  // 1. Start full scan() via usageView(); it scans live target 'bot-live' first (0 calls), then blocks on 'cold-slow'.
+  const viewPromise = host.rt.usageView({ timeZone: 'UTC' })
+  await coldStarted
+
+  // 2. While scan() is still in flight on 'cold-slow', 'bot-live' completes a $6 turn and emits turn/end.
+  liveEvents.push(message(1, 0, usage(1_000_000, 200_000), now))
+  const onEvent = host.ctx.listeners.get('session/event').at(-1)
+  onEvent({ id: 'bot-live' }, { type: 'turn/end', time: now })
+
+  // 3. Let scan() finish; deferred turn sync for 'bot-live' must replay automatically.
+  coldReleaseResolve()
+  await viewPromise
+  await new Promise(resolve => setTimeout(resolve, 80))
+
+  assert.ok(updated.some(entry => entry.sessionId === 'bot-live'), 'deferred turn sync must emit usage-updated after scan() finishes')
+  assert.equal(alerts.length, 1, 'deferred turn sync must trigger daily budget alert after scan() finishes')
+  assert.equal(alerts[0].level, 'exceeded')
+
+  const session = await host.rt.sessionUsage('bot-live', { timeZone: 'UTC' })
+  assert.equal(session.calls, 1)
+  assert.ok(session.cloudSpend >= 5.9)
+})
+
+test('set-prefs usagePricing update re-evaluates daily USD budget and clears stale usageBudgetAlert', async (t) => {
+  const { call, meter, stop } = start()
+  t.after(stop)
+  const initialBudget = { enabled: true, unit: 'usd', limit: 5, warnAt: 80, timeZone: 'UTC' }
+  assert.equal((await call('set-prefs', { usageBudget: initialBudget })).ok, true)
+
+  // Emit a live call on an initially unpriced model (1M input tokens).
+  const stream = meter(
+    { sessionId: 's-pricing', purpose: 'compaction', provider: 'acme', model: 'mystery-v1', messages: [] },
+    async function* () {
+      yield { type: 'usage', usage: usage(1_000_000, 0) }
+    },
+  )
+  await drain(stream)
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  const before = await call('usage', { timeZone: 'UTC' })
+  assert.equal(before.ok, true)
+  assert.equal(before.value.dailyBudget.usedUsd, 0)
+  assert.equal(before.value.dailyBudget.alertedToday, false)
+
+  // 1. Pricing the previously unpriced model at $10/1M pushes today's spend to $10 (> $5) and triggers exceeded alert.
+  assert.equal((await call('set-prefs', {
+    usagePricing: { 'acme/mystery-v1': { input: 10, output: 20, local: false } },
+  })).ok, true)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const afterPricing = await call('usage', { timeZone: 'UTC' })
+  assert.equal(afterPricing.ok, true)
+  assert.ok(afterPricing.value.dailyBudget.usedUsd >= 9.9)
+  assert.equal(afterPricing.value.dailyBudget.exceeded, true)
+  assert.equal(afterPricing.value.dailyBudget.alertedToday, true)
+  assert.equal(afterPricing.value.dailyBudget.alertLevel, 'exceeded')
+
+  // 2. Marking the model local: true drops spend to $0 and immediately clears the stale exceeded alert.
+  assert.equal((await call('set-prefs', {
+    usagePricing: { 'acme/mystery-v1': { input: 0, output: 0, local: true } },
+  })).ok, true)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const afterLocal = await call('usage', { timeZone: 'UTC' })
+  assert.equal(afterLocal.ok, true)
+  assert.equal(afterLocal.value.dailyBudget.usedUsd, 0)
+  assert.equal(afterLocal.value.dailyBudget.exceeded, false)
+  assert.equal(afterLocal.value.dailyBudget.alertedToday, false, 'stale usageBudgetAlert must be cleared when model is marked local')
+  assert.equal(afterLocal.value.dailyBudget.alertLevel, null)
+})
+
+test('sessionUsage computes turns and durationMs from foreground conversation parts only (excluding subagents and room members)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-fg-turns-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-main': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 10_000 },
+        message(1, 0, usage(100_000, 10_000), now - 7_000),
+        { type: 'turn/end', time: now - 4_000, data: { durationMs: 6_000 } },
+      ],
+    },
+    'bot-sub-1': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      parentSessionId: 'bot-main',
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 9_000 },
+        message(1, 0, usage(200_000, 20_000), now - 6_000),
+        { type: 'turn/end', time: now - 5_000, data: { durationMs: 4_000 } },
+      ],
+    },
+    'bot-sub-2': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      parentSessionId: 'bot-main',
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 9_000 },
+        message(1, 0, usage(300_000, 30_000), now - 6_000),
+        { type: 'turn/end', time: now - 5_000, data: { durationMs: 4_000 } },
+      ],
+    },
+    'room-top': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 12_000 },
+        { type: 'turn/end', time: now - 7_000, data: { durationMs: 5_000 } },
+      ],
+    },
+    'room-mem-a': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 11_000 },
+        message(1, 0, usage(50_000, 5_000), now - 9_000),
+        { type: 'turn/end', time: now - 8_000, data: { durationMs: 3_000 } },
+      ],
+    },
+    'room-mem-b': {
+      revision: '1:3:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        { type: 'turn/start', time: now - 11_000 },
+        message(1, 0, usage(50_000, 5_000), now - 9_000),
+        { type: 'turn/end', time: now - 8_000, data: { durationMs: 3_000 } },
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    rooms: {
+      'room-1': {
+        id: 'room-1',
+        name: 'Team',
+        sessionId: 'room-top',
+        sessions: { a: 'room-mem-a', b: 'room-mem-b' },
+      },
+    },
+  })
+  host.rt.state.bots['bot-main'] = { id: 'bot-main', name: 'Main' }
+  t.after(() => host.ctx.dispose())
+
+  const botSummary = await host.rt.sessionUsage('bot-main', { timeZone: 'UTC' })
+  assert.equal(botSummary.calls, 3, 'subagent calls must still be aggregated')
+  assert.equal(botSummary.totalTokens, 660_000, 'subagent tokens must still be aggregated')
+  assert.equal(botSummary.turns, 1, 'turns must count only foreground bot session, not nested subagents')
+  assert.equal(botSummary.durationMs, 6_000, 'durationMs must reflect foreground bot session only')
+
+  const roomSummary = await host.rt.sessionUsage('room-top', { timeZone: 'UTC' })
+  assert.equal(roomSummary.calls, 2, 'group member calls must still be aggregated')
+  assert.equal(roomSummary.totalTokens, 110_000, 'group member tokens must still be aggregated')
+  assert.equal(roomSummary.turns, 1, 'room turns must count top-level room session only, not concurrent members')
+  assert.equal(roomSummary.durationMs, 5_000, 'room durationMs must not sum parallel member durations')
 })
 
 
