@@ -136,9 +136,13 @@ const DSH_PRIMITIVES_SHIMMED_IMPORTS = new Set([
 // later, `first-load-bundle.test.mjs` and `frontend-perf-optimizations.test.mjs` catch any
 // chunk leak or eager-bundle budget regression.
 const EAGER_IMPORTERS = new Set([
+  'ds-bot/src/client/appearance.js',
   'ds-bot/src/client/mark.js',
   'ds-bot/src/client/cells.js',
+  'ds-bot/src/client/cells-parts.js',
+  'ds-bot/src/client/tool-cell.js',
   'ds-bot/src/client/composer.js',
+  'ds-bot/src/client/composer-dictation.js',
   'ds-bot/src/client/header.js',
   'ds-bot/src/client/sidebar.js',
   'ds-bot/src/client/turn-error.js',
@@ -161,11 +165,14 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/team.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
+  ['appearance-pictures.js', lazyTarget('appearance-pictures-lazy.js')],
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
   ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
   ['btw.js', lazyTarget('btw-lazy.js')],
   ['changes-card.js', lazyTarget('changes-card-lazy.js')],
+  ['composer-dictation.js', lazyTarget('composer-dictation-lazy.js')],
+  ['computer-bridge.js', lazyTarget('computer-bridge-lazy.js')],
   ['handoff-card.js', lazyTarget('handoff-card-lazy.js')],
   ['overlays.js', toVitePath(resolve(here, 'ui/src/overlays-shell.js'))],
   ['deep-view-blueprint.js', lazyTarget('deep-view-lazy.js')],
@@ -183,8 +190,11 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['member-status.js', lazyTarget('member-status-lazy.js')],
   ['model-menu.js', lazyTarget('model-menu-lazy.js')],
   ['paste-card.js', lazyTarget('paste-card-lazy.js')],
+  ['presented-file-save.js', lazyTarget('presented-file-save-lazy.js')],
   ['reading.js', lazyTarget('reading-lazy.js')],
   ['side-app-card.js', lazyTarget('side-app-card-lazy.js')],
+  ['sidebar-account-menu.js', lazyTarget('sidebar-account-menu-lazy.js')],
+  ['sidebar-update-button.js', lazyTarget('sidebar-update-button-lazy.js')],
   ['reload-recovery.js', lazyTarget('reload-recovery-lazy.js')],
   ['approval-card.js', lazyTarget('approval-tail-lazy.js')],
   ['speech.js', lazyTarget('speech-lazy.js')],
@@ -456,7 +466,7 @@ const ownPrimitives = createOwnPrimitivesPlugin()
 // parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
 // them. A re-export counts as an import of the start code, so without a chunk of their own
 // they would load at start. `npm run first-load` lists what else could move here.
-const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|ui[\\/]deep-view-row)\.js$/
+const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|themes-editor|style-compile|diagnostics-report|shortcuts-meta|ui[\\/]deep-view-row)\.js$/
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({
@@ -489,7 +499,7 @@ export default defineConfig({
             {
               name: 'ds-bot-core',
               tags: ['$initial'],
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|diagnostics-core|i18n|text|icons|line-icon|inks|themes|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-core|shortcuts-model|sidebar-order|style-install|style-install-core|css-scale|frame-layout|chat-room|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states|im-platform-names))\.js$/,
               priority: 15,
             },
             {

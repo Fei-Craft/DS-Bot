@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { memo, useRosterPick } from './memo.js'
 import { FishLogo } from './dsh-primitives.js'
@@ -7,25 +7,24 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, mainViewSessionOf, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries, primaryMainBotId, teamActivityStampsJson } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GearIcon, PinMarkIcon, PlugIcon, SwitchIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, useAutoHideScrollbar } from './motion.js'
 import { hostText, t } from './i18n.js'
-import { clientErrors } from './diagnostics.js'
-import { showsDshRow } from './dsh-offer.js'
-import { quietly } from './diagnostics.js'
+import { clientErrors, quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
 import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
-import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
-import { Dialog } from './ui/dialog.js'
+import { useEscape } from './overlay-hooks.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
+import { UpdateButton } from './sidebar-update-button.js'
+import { AccountMenuPopover } from './sidebar-account-menu.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -1698,120 +1697,6 @@ export function TeamSidebar(props) {
     shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
 }
 
-// The update button at the sidebar's top right: a cloud while a newer DS Bot —
-// or a newer verified DSH — is available, then the install's progress and
-// result. Its card has one row each for the bot and DSH, with their versions,
-// the release notes link, and each row's own button.
-function UpdateButton({ useUpdate, actions }) {
-  const update = useUpdate(value => value)
-  const [open, setOpen] = useState(false)
-  const [shown, leaving] = useLinger(open, 120)
-  const [box, setBox] = useState(null)
-  const [error, setError] = useState('')
-  const [dshError, setDshError] = useState('')
-  const button = useRef(null)
-  useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
-  useEffect(() => {
-    if (!open) return undefined
-    const onDown = (event) => {
-      if (event.target instanceof Element && (event.target.closest('.bt-update-pop') || button.current?.contains(event.target))) return
-      setOpen(false)
-    }
-    window.addEventListener('mousedown', onDown)
-    return () => { window.removeEventListener('mousedown', onDown) }
-  }, [open])
-  const phase = update?.phase ?? 'idle'
-  const dsh = update?.dsh
-  const dshPhase = dsh?.phase ?? 'idle'
-  const dshRow = showsDshRow(dsh, update?.app)
-  // Hooks first: an update that turns visible after the sidebar mounted would
-  // otherwise add hooks on a later render and crash the slot.
-  const tick = useViewport(open)
-  useLayoutEffect(() => {
-    if (!open) return
-    const rect = button.current?.getBoundingClientRect()
-    if (rect) setBox({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 })
-  }, [open, tick])
-  if (!update?.available && !dshRow && phase === 'idle' && dshPhase === 'idle') return null
-  const cloudPhase = phase === 'installing' || dshPhase === 'installing' ? 'installing' : phase !== 'idle' ? phase : dshPhase
-  const toggle = () => setOpen(value => !value)
-  const start = () => {
-    setError('')
-    void actions.installUpdate().catch(failure => setError(hostText(failure?.message ?? String(failure))))
-  }
-  const startRollback = () => {
-    if (!update?.targetVersion || typeof actions.rollbackUpdate !== 'function') return
-    setError('')
-    void actions.rollbackUpdate(update.targetVersion).catch(failure => setError(hostText(failure?.message ?? String(failure))))
-  }
-  const startDsh = () => {
-    setDshError('')
-    void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
-  }
-  const isRollback = phase !== 'idle' && update?.action === 'rollback'
-  const botTargetVersion = phase === 'idle' ? update?.latest : (update?.installed ?? update?.targetVersion ?? update?.latest)
-  const message = error || (phase === 'failed' ? update.error : '')
-  const dshMessage = dshError || (dshPhase === 'failed' ? dsh?.error : '')
-  const label = phase === 'installing' ? (isRollback ? t('Rolling back DS Bot…') : t('Updating DS Bot…'))
-    : dshPhase === 'installing' ? t('Updating DSH…')
-      : phase === 'installed' ? t('DS Bot {version} is installed. Restart DSH to use it.', { version: botTargetVersion })
-        : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
-          : dshPhase === 'installed' ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
-            : phase === 'failed' ? (isRollback
-                ? (botTargetVersion ? t('Could not roll back to {version}.', { version: botTargetVersion }) : t('Could not roll back.'))
-                : (message ? t('The update did not finish: {reason}', { reason: hostText(message) }) : t('DS Bot update')))
-              : dshPhase === 'failed' ? (dshMessage ? t('The update did not finish: {reason}', { reason: hostText(dshMessage) }) : t('DSH update'))
-                : update?.available ? t('DS Bot {version} is available', { version: update.latest })
-                  : dsh?.verified ? t('DSH {version} is available', { version: dsh.verified }) : t('DS Bot update')
-  const dshText = dshPhase === 'installed'
-    ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
-    : dsh?.available === false && dsh?.blockedBy
-      ? t('Update DS Bot {version} first.', { version: dsh.blockedBy })
-      : t('You have {version}.', { version: dsh?.current })
-  return h(Fragment, null,
-    h('button', {
-      ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
-      'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
-    }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, className: 'bt-update-pop' },
-      update?.available || phase !== 'idle' ? h(Fragment, null,
-        h('div', { className: 'bt-update-title' }, (phase === 'installed' || phase === 'updated') && !isRollback ? t('Update installed') : t('DS Bot {version}', { version: botTargetVersion })),
-        h('div', { className: 'bt-update-text' }, phase === 'installed'
-          ? t('Restart DSH to start using DS Bot {version}.', { version: botTargetVersion })
-          : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
-            : t('You have {version}.', { version: update.current })),
-        message ? h('div', { className: 'bt-update-error', role: 'alert' }, isRollback ? t('The rollback did not finish: {reason}', { reason: hostText(message) }) : t('The update did not finish: {reason}', { reason: hostText(message) })) : null,
-        h('div', { className: 'bt-update-actions' },
-          update.notesUrl ? h('a', { className: 'bt-update-notes', href: update.notesUrl, target: '_blank', rel: 'noopener noreferrer' }, t("What's new")) : null,
-          phase === 'installed' || phase === 'updated'
-            ? null
-            : isRollback && phase === 'failed'
-              ? (update.targetVersion && typeof actions.rollbackUpdate === 'function'
-                  ? h('button', { type: 'button', className: 'bt-update-go', onClick: startRollback }, t('Try again'))
-                  : null)
-              : h('button', {
-                  type: 'button', className: 'bt-update-go', disabled: phase === 'installing', onClick: start,
-                }, phase === 'installing' ? (isRollback ? t('Rolling back…') : t('Updating…')) : phase === 'failed' ? t('Try again') : t('Update')))) : null,
-      isRollback && phase === 'failed' && update?.available && update?.latest ? h('div', { className: 'bt-update-dsh' },
-        h('div', { className: 'bt-update-title' }, t('DS Bot {version}', { version: update.latest })),
-        h('div', { className: 'bt-update-text' }, t('You have {version}.', { version: update.current })),
-        h('div', { className: 'bt-update-actions' },
-          h('button', { type: 'button', className: 'bt-update-go', onClick: start }, t('Update')))) : null,
-      dshRow ? h('div', { className: 'bt-update-dsh' },
-        h('div', { className: 'bt-update-title' }, t('DSH {version}', { version: dsh.verified })),
-        h('div', { className: 'bt-update-text' }, dshText),
-        dshMessage ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: hostText(dshMessage) })) : null,
-        h('div', { className: 'bt-update-actions' },
-          dsh.kind === 'app' ? (dsh.available
-            ? h('button', { type: 'button', className: 'bt-update-go', onClick: () => void actions.openAppUpdates(dsh.verified).catch(() => {}) }, t('Open updates'))
-            : null)
-            : !dsh.available && dshPhase === 'idle' ? null
-              : dshPhase === 'installed' ? null
-                : h('button', {
-                  type: 'button', className: 'bt-update-go', disabled: dshPhase === 'installing', onClick: startDsh,
-                }, dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update')))) : null) : null)
-}
-
 // Account seat of the Settings trigger: the visible label stays for assistive tech only.
 export function YouAvatar() {
   return h('span', { className: 'bt-you-wrap' },
@@ -1835,9 +1720,6 @@ function pressesShellShortcut(event, id) {
     && event.shiftKey === held.has('shift') && event.metaKey === held.has('meta')
 }
 
-const NO_SUBSCRIBE = () => () => {}
-const NO_SNAPSHOT = () => null
-
 // The footer avatar opens an account menu above itself, with Bot settings as one
 // entry. Shell panels hidden from the Bot sidebar (plugins, automation) live here too.
 // `seat` is the shell's settings.launcher seat: at priority -10 the whale wins it
@@ -1850,141 +1732,20 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
       ...rawActions,
       ...(typeof seatOpenSettings === 'function' ? { openSettings: (page) => seatOpenSettings(page) } : {}),
     }
-  const rosterSource = hooks?.roster
-  const syncedRoster = useSyncExternalStore(
-    rosterSource?.subscribe ?? NO_SUBSCRIBE,
-    rosterSource ? () => rosterSource.getSnapshot() : NO_SNAPSHOT,
-  )
-  const activeRoster = rosterProp ?? syncedRoster
   const [open, setOpen] = useState(false)
   useLayoutEffect(() => {
     if (!seat) return undefined
     actions.seatAccount?.(true)
     return () => actions.seatAccount?.(false)
   }, [seat])
-  const [box, setBox] = useState(null)
   const button = useRef(null)
-  const menuRef = useRef(null)
   useEffect(() => { if (settingsOpen) setOpen(false) }, [settingsOpen])
-  useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
-  useEffect(() => {
-    if (!open) return undefined
-    const onDown = (event) => {
-      if (event.target instanceof Element && (event.target.closest('.bt-account-menu') || button.current?.contains(event.target))) return
-      setOpen(false)
-    }
-    const onKey = (event) => {
-      stepMenuFocus(menuRef.current, event, button.current)
-    }
-    window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey, true)
-    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true) }
-  }, [open])
-  // The shell's account plugin lends its sign-out operation; the item shows only
-  // when the plugin's entry is there and its account snapshot says signed in. The
-  // entry can arrive after this mounts, so its operations follow the entry.
-  const signIn = actions.signInEntry?.() ?? null
-  const ops = useMemo(() => signIn?.inject?.() ?? {}, [signIn])
-  const accountSource = ops.hooks?.account
-  const account = useSyncExternalStore(accountSource?.subscribe ?? NO_SUBSCRIBE, accountSource ? () => accountSource.getSnapshot() : NO_SNAPSHOT)
-  const signedIn = signIn !== null && typeof ops.signOut === 'function' && account?.view?.status === 'credential-stored'
-  const signedOut = signIn !== null && typeof actions.signIn === 'function' && account?.view?.status === 'signed-out'
-  const accountT = actions.accountT?.() ?? (key => key)
-  const hasCloudAuth = typeof actions.cloudAuthStatus === 'function'
-  const cloudAuth = activeRoster?.cloudAuth ?? null
-  const cloudSignedIn = hasCloudAuth && Boolean(cloudAuth?.signedIn && cloudAuth?.user)
-  const cloudLabel = cloudSignedIn ? (cloudAuth.user.displayName || cloudAuth.user.email || '') : ''
-  const cloudReadOnly = Boolean(activeRoster?.readOnly)
-  const [confirm, setConfirm] = useState(null)
-  const [busy, setBusy] = useState(false)
-  const [signOutError, setSignOutError] = useState('')
-  const askCloudSignOut = () => {
-    setSignOutError('')
-    setConfirm('cloud')
-  }
-  const askSignOut = async () => {
-    setSignOutError('')
-    let state = 'none'
-    try {
-      if (await ops.hasRunningAccountTasks?.()) state = 'running'
-    } catch { state = 'unknown' }
-    setConfirm(state)
-  }
-  const cancelSignOut = () => { setConfirm(null); setSignOutError('') }
-  const runSignOut = async () => {
-    setBusy(true)
-    setSignOutError('')
-    try {
-      if (confirm === 'cloud') await actions.cloudAuthSignOut?.()
-      else await ops.signOut()
-      setConfirm(null)
-      setOpen(false)
-    } catch (error) {
-      setSignOutError(String(error?.message ?? error))
-    } finally {
-      setBusy(false)
-    }
-  }
-  const tick = useViewport(open)
-  const anchor = () => {
-    const rect = button.current?.getBoundingClientRect()
-    if (rect) setBox({ left: rect.left, bottom: viewBottom() - rect.top + 5 })
-  }
-  useLayoutEffect(() => { if (open) anchor() }, [open, tick])
-  const toggle = () => { if (!open) anchor(); setOpen(value => !value) }
-  // Closing the menu drops a half-finished sign-out confirm with it.
-  useEffect(() => {
-    if (open) return
-    setConfirm(null)
-    setSignOutError('')
-    setBusy(false)
-  }, [open])
-  const openModels = actions.openModels
-  const groups = [
-    [
-      [t('Usage'), GaugeIcon, () => actions.openSettings('usage')],
-      openModels ? [t('Models and API keys'), SlidersIcon, () => openModels()] : null,
-      [t('Connectors'), ConnectorIcon, () => actions.openConnectors()],
-      [t('Scheduled tasks'), ClockIcon, () => (typeof actions.selectPanel === 'function' ? actions.selectPanel('schedules') : actions.openSettings('schedules'))],
-      [t('Settings'), GearIcon, () => actions.openSettings('overview')],
-    ].filter(Boolean),
-    typeof actions.setSurface === 'function' ? [[t('Classic Agent mode'), SwitchIcon, () => actions.setSurface('agent')]] : null,
-  ].filter(Boolean)
-  if (hasCloudAuth) {
-    if (cloudSignedIn) groups.push([[t('Sign out'), SignOutIcon, askCloudSignOut, cloudLabel || undefined, true]])
-    else if (typeof actions.openSettings === 'function') groups.push([[t('Sign in to DS Bot'), SignInIcon, () => actions.openSettings('account')]])
-  } else if (signedIn) {
-    groups.push([[accountT('signOut'), SignOutIcon, askSignOut, undefined, true]])
-  } else if (signedOut) {
-    groups.push([[t('Sign in to DeepSeek'), SignInIcon, () => actions.signIn()]])
-  }
-  const confirmLabel = confirm === 'cloud' ? t('Sign out') : accountT('signOut')
-  const confirmText = confirm === 'cloud'
-    ? t('Sign out of your DS Bot account?')
-    : accountT(confirm === 'running' ? 'signOutRunningDescription' : confirm === 'unknown' ? 'signOutUnknownDescription' : 'signOutDescription')
+  const close = useCallback(() => setOpen(false), [])
+  const toggle = () => setOpen(value => !value)
   return h(Fragment, null,
     h('button', { ref: button, type: 'button', className: 'bt-account', 'aria-label': t('Account'), 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },
       h('span', { className: 'bt-you', 'aria-hidden': true }, h(GearIcon))),
-    open && box ? createPortal(h('div', { ref: menuRef, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': t('Account'), style: box },
-      confirm !== null ? h(Dialog, { variant: 'inline', role: 'alertdialog', label: confirmLabel, className: 'bt-confirm', dismiss: 'none' },
-        h('p', { className: 'bt-confirm-text' }, confirmText),
-        signOutError !== '' ? h('p', { className: 'bt-confirm-error', role: 'alert' }, signOutError) : null,
-        h('div', { className: 'bt-confirm-row' },
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: cancelSignOut }, t('Cancel')),
-          h('button', { type: 'button', className: 'bt-confirm-go', disabled: busy || (confirm === 'cloud' && cloudReadOnly), onClick: () => { void runSignOut() } }, confirmLabel)))
-        : groups.map((group, index) => h(Fragment, { key: index },
-          index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
-          group.map(([label, Icon, run, hint, stay]) => h('button', {
-            key: label, type: 'button', role: 'menuitem',
-            onClick: () => {
-              if (stay !== true) setOpen(false)
-              try {
-                void Promise.resolve(run()).catch(error => actions.reportError?.(error, 'menu'))
-              } catch (error) {
-                actions.reportError?.(error, 'menu')
-              }
-            },
-          }, h(Icon), h('span', { className: 'bt-menu-label' }, label), hint ? h('span', { className: 'bt-menu-hint' }, hint) : null))))), document.body) : null)
+    open ? h(AccountMenuPopover, { buttonRef: button, onClose: close, roster: rosterProp, hooks, actions }) : null)
 }
 
 // The desktop app keeps its main window hidden until the team interface has drawn

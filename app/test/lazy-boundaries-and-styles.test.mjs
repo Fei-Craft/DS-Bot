@@ -3,9 +3,11 @@
 // 2. Retryable React.lazy boundaries for Terminal, SettingsDialog, and Settings pages.
 // 3. Locale load failure diagnostics & retryability; deep-link scroll settle on late sibling resize.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
@@ -3482,5 +3484,645 @@ test('PR #4185 R5 P1: openBrowser keeps waiting across a same-Bot segment switch
     }
   } finally {
     delete globalThis.__TEST_DEFERRED_BROWSERS_LOAD__
+  }
+})
+
+test('PR #4917: failed load of math-copy retries from a cache-busted URL on next copy', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-math-copy-'))
+  const chunk = pathToFileURL(join(dir, 'math-copy-abc123.js')).href
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  writeFileSync(join(dir, 'math-copy-abc123.js'), 'export const serializeMathCopySelection = () => import.meta.url')
+  const code = await memoizedBuild('math-render-copy-retry', {
+    stdin: { contents: "export { ensureKatex, serializeMathCopySelection } from './ui/src/math-render.js'", resolveDir: appDir, loader: 'js' },
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    plugins: [{
+      name: 'failing-math-copy',
+      setup(bundler) {
+        bundler.onResolve({ filter: /^(?:katex|\.\/math-copy\.js)$/ }, args => ({ path: args.path, namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({
+          contents: args.path === 'katex'
+            ? 'export const renderToString = tex => tex'
+            : 'throw new Error(`Failed to fetch dynamically imported module: ${globalThis.__TEST_MATH_COPY_URL__}`)',
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  globalThis.__TEST_MATH_COPY_URL__ = chunk
+  try {
+    writeFileSync(join(dir, 'bundle.js'), code)
+    const { ensureKatex, serializeMathCopySelection } = await import(pathToFileURL(join(dir, 'bundle.js')).href)
+    assert.notEqual(await ensureKatex(), null, 'math still renders when math-copy fails transiently')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(serializeMathCopySelection(), null, 'this copy stays native and triggers a retry')
+    let from = null
+    for (let i = 0; i < 100 && from === null; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      from = serializeMathCopySelection()
+    }
+    assert.match(String(from), /\/math-copy-abc123\.js\?retry=1$/, 'retry must cache-bust the failed chunk URL')
+
+    // Also verify a fresh module instance retries math-copy proactively on a subsequent
+    // ensureKatex() call even after katexApi is already cached (P2 #2).
+    const bundle2 = join(dir, 'bundle-ensure-retry.js')
+    writeFileSync(bundle2, code)
+    const mod2 = await import(pathToFileURL(bundle2).href)
+    assert.notEqual(await mod2.ensureKatex(), null, 'first ensureKatex resolves KaTeX despite transient math-copy failure')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.notEqual(await mod2.ensureKatex(), null, 'second ensureKatex hits cached katexApi and proactively retries math-copy')
+    let fromEnsure = null
+    for (let i = 0; i < 100 && fromEnsure === null; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      fromEnsure = mod2.serializeMathCopySelection()
+    }
+    assert.match(String(fromEnsure), /\/math-copy-abc123\.js\?retry=1$/, 'cached ensureKatex must proactively retry math-copy')
+  } finally {
+    delete globalThis.__TEST_MATH_COPY_URL__
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('PR #4917: presented-file-save-lazy clears failed inflight load and retries from a cache-busted URL', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pfile-save-'))
+  const chunk = pathToFileURL(join(dir, 'presented-file-save-abc123.js')).href
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  writeFileSync(join(dir, 'presented-file-save-abc123.js'), 'export const savePresentedFile = async target => ({ target, url: import.meta.url })')
+  const code = await memoizedBuild('presented-file-save-lazy-retry', {
+    entryPoints: ['ui/src/lazy-client/presented-file-save-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    plugins: [{
+      name: 'failing-presented-file-save',
+      setup(bundler) {
+        bundler.onResolve({ filter: /presented-file-save\.js$/ }, args => ({ path: args.path, namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'throw new Error(`Failed to fetch dynamically imported module: ${globalThis.__TEST_PFILE_SAVE_URL__}`)',
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  globalThis.__TEST_PFILE_SAVE_URL__ = chunk
+  try {
+    writeFileSync(join(dir, 'bundle.js'), code)
+    const { savePresentedFile } = await import(pathToFileURL(join(dir, 'bundle.js')).href)
+    await assert.rejects(() => savePresentedFile({ sessionId: 's1', seq: 1, index: 0 }), /presented-file-save-abc123\.js/)
+    const recovered = await savePresentedFile({ sessionId: 's1', seq: 1, index: 0 })
+    assert.deepEqual(recovered.target, { sessionId: 's1', seq: 1, index: 0 })
+    assert.match(String(recovered.url), /\/presented-file-save-abc123\.js\?retry=1$/, 'second click must retry from cache-busted URL')
+  } finally {
+    delete globalThis.__TEST_PFILE_SAVE_URL__
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('PR #4917: composer-dictation-lazy renders idle mic synchronously, surfaces failure, and retries with cache-busting on next click', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const code = await memoizedBuild('composer-dictation-lazy-retry', {
+    entryPoints: ['ui/src/lazy-client/composer-dictation-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'deferred-composer-dictation',
+      setup(bundler) {
+        bundler.onLoad({ filter: /composer-dictation-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
+            "() => import('../../../../ds-bot/src/client/composer-dictation.js')",
+            '(ctx) => globalThis.__TEST_LOAD_DICTATION__(ctx)',
+          )
+          assert.notEqual(patched, src, 'expected dynamic import in composer-dictation-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+      },
+    }],
+  })
+
+  const mod = { exports: {} }
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    window: globalThis.window,
+    document: globalThis.document,
+    navigator: globalThis.navigator,
+    console,
+    setTimeout,
+    clearTimeout,
+    require: name => (name === 'react' ? React : {}),
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(code, sandbox)
+  const { ComposerDictation } = mod.exports
+
+  const calls = []
+  const notices = []
+  const mountedTokens = []
+  sandbox.__TEST_LOAD_DICTATION__ = (ctx) => {
+    calls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
+    if (ctx.attempt === 0) {
+      return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/composer-dictation-abc.js'))
+    }
+    return Promise.resolve({
+      ComposerDictation: ({ autoStartToken }) => {
+        mountedTokens.push(autoStartToken)
+        return React.createElement('div', { className: 'real-dictation-mounted' }, `token:${autoStartToken}`)
+      },
+    })
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    const actions = { notice: (msg, opts) => notices.push({ msg, opts }) }
+    const controlRef = { current: null }
+    await React.act(async () => {
+      root.render(React.createElement(ComposerDictation, {
+        composerRoot: { current: null },
+        inputActions: null,
+        actions,
+        useRoster: () => undefined,
+        voiceChat: true,
+        disabled: false,
+        controlRef,
+      }))
+    })
+    assert.equal(calls.length, 0, 'idle render must not load composer-dictation chunk')
+    const micBtn = container.querySelector('.bt-mic')
+    assert.ok(micBtn && micBtn.tagName === 'BUTTON', 'idle render must draw .bt-mic button synchronously')
+
+    // First click fails transiently -> non-silent notice, button unlocks for retry.
+    await React.act(async () => {
+      clickEl(micBtn)
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].attempt, 0)
+    assert.equal(notices.length, 1, 'chunk failure must notify user instead of failing silently')
+    assert.equal(container.querySelector('.bt-mic')?.disabled, false)
+
+    // Second click retries with cache-busting URL and hands off autoStartToken.
+    await React.act(async () => {
+      clickEl(container.querySelector('.bt-mic'))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].attempt, 1)
+    assert.equal(calls[1].bustedUrl, 'http://127.0.0.1:4123/assets/composer-dictation-abc.js?retry=1')
+    assert.ok(container.querySelector('.real-dictation-mounted'), 'recovered click must mount real ComposerDictation')
+    assert.ok(mountedTokens.at(-1) > 0, 'recovered click must forward autoStartToken so dictation begins immediately')
+
+    await React.act(async () => { root.unmount() })
+  } finally {
+    container.remove()
+  }
+})
+
+test('PR #4917: sidebar-update-button-lazy stays idle without fetching chunk and recovers on Retry when an update arrives', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const code = await memoizedBuild('sidebar-update-button-lazy-retry', {
+    entryPoints: ['ui/src/lazy-client/sidebar-update-button-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'deferred-sidebar-update-button',
+      setup(bundler) {
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives', namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const writeClipboard = async () => true\nexport const MarkdownText = () => null\n', loader: 'js' }))
+        bundler.onLoad({ filter: /sidebar-update-button-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
+            "() => import('../../../../ds-bot/src/client/sidebar-update-button.js')",
+            '(ctx) => globalThis.__TEST_LOAD_UPDATE_BTN__(ctx)',
+          )
+          assert.notEqual(patched, src, 'expected dynamic import in sidebar-update-button-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+      },
+    }],
+  })
+
+  const mod = { exports: {} }
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    window: globalThis.window,
+    document: globalThis.document,
+    navigator: globalThis.navigator,
+    console,
+    setTimeout,
+    clearTimeout,
+    require: name => (name === 'react' ? React : {}),
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(code, sandbox)
+  const { UpdateButton } = mod.exports
+
+  const calls = []
+  sandbox.__TEST_LOAD_UPDATE_BTN__ = (ctx) => {
+    calls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
+    if (ctx.attempt === 0) {
+      return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/sidebar-update-button-abc.js'))
+    }
+    return Promise.resolve({
+      UpdateButton: () => React.createElement('button', { className: 'bt-update-recovered' }, 'Update'),
+    })
+  }
+
+  const origErr = console.error
+  console.error = () => {}
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    // 1. Idle update state -> renders nothing and never fetches chunk.
+    await React.act(async () => {
+      root.render(React.createElement(UpdateButton, {
+        useUpdate: sel => sel({ available: false, phase: 'idle' }),
+        actions: {},
+      }))
+    })
+    assert.equal(calls.length, 0, 'idle update state must not fetch sidebar-update-button chunk')
+    assert.equal(container.innerHTML, '')
+
+    // 2. Update becomes available -> fails transiently -> Retry recovers with busted URL.
+    await React.act(async () => {
+      root.render(React.createElement(UpdateButton, {
+        useUpdate: sel => sel({ available: true, phase: 'idle', latest: '0.5.0' }),
+        actions: {},
+      }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(calls.length, 1)
+    const retryBtn = container.querySelector('button')
+    assert.ok(retryBtn, 'compact error boundary must offer Retry button')
+    await React.act(async () => {
+      clickEl(retryBtn)
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].bustedUrl, 'http://127.0.0.1:4123/assets/sidebar-update-button-abc.js?retry=1')
+    assert.ok(container.querySelector('.bt-update-recovered'), 'Retry must mount recovered UpdateButton')
+
+    await React.act(async () => { root.unmount() })
+  } finally {
+    console.error = origErr
+    delete globalThis.__TEST_LOAD_UPDATE_BTN__
+    container.remove()
+  }
+})
+
+test('PR #4917: sidebar-account-menu-lazy recovers from transient chunk load failures via Retry', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    for (const spec of [
+      {
+        key: 'sidebar-account-menu-lazy-retry',
+        entry: 'ui/src/lazy-client/sidebar-account-menu-lazy.js',
+        exportName: 'AccountMenuPopover',
+        importStr: "() => import('../../../../ds-bot/src/client/sidebar-account-menu.js')",
+        chunkName: 'sidebar-account-menu-abc.js',
+      },
+    ]) {
+      const code = await memoizedBuild(spec.key, {
+        entryPoints: [spec.entry],
+        absWorkingDir: appDir,
+        bundle: true,
+        format: 'cjs',
+        platform: 'browser',
+        write: false,
+        logLevel: 'silent',
+        nodePaths: [`${appDir}/node_modules`],
+        external: ['react', 'react-dom'],
+        plugins: [{
+          name: `deferred-${spec.key}`,
+          setup(bundler) {
+            bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives', namespace: 'stub' }))
+            bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const writeClipboard = async () => true\nexport const MarkdownText = () => null\n', loader: 'js' }))
+            bundler.onLoad({ filter: new RegExp(`${spec.entry.split('/').pop().replace('.', '\\.')}$`) }, (args) => {
+              const src = readFileSync(args.path, 'utf8')
+              const patched = src.replace(spec.importStr, '(ctx) => globalThis.__TEST_COMPACT_LOAD__(ctx)')
+              assert.notEqual(patched, src, `expected dynamic import in ${spec.entry}`)
+              return { contents: patched, loader: 'js' }
+            })
+          },
+        }],
+      })
+      const mod = { exports: {} }
+      const sandbox = {
+        module: mod,
+        exports: mod.exports,
+        window: globalThis.window,
+        document: globalThis.document,
+        navigator: globalThis.navigator,
+        console,
+        setTimeout,
+        clearTimeout,
+        require: name => (name === 'react' ? React : {}),
+      }
+      sandbox.globalThis = sandbox
+      runInNewContext(code, sandbox)
+      const Comp = mod.exports[spec.exportName]
+
+      const calls = []
+      sandbox.__TEST_COMPACT_LOAD__ = (ctx) => {
+        calls.push({ attempt: ctx.attempt, bustedUrl: ctx.bustedUrl })
+        if (ctx.attempt === 0) {
+          return Promise.reject(new Error(`Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/${spec.chunkName}`))
+        }
+        return Promise.resolve({
+          [spec.exportName]: () => React.createElement('div', { className: 'compact-recovered' }, spec.exportName),
+        })
+      }
+
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container)
+      try {
+        await React.act(async () => {
+          root.render(React.createElement(Comp, {}))
+          await new Promise(r => setTimeout(r, 20))
+        })
+        assert.equal(calls.length, 1)
+        const retryBtn = container.querySelector('button')
+        assert.ok(retryBtn, `${spec.exportName} failure must show compact Retry button`)
+        await React.act(async () => {
+          clickEl(retryBtn)
+          await new Promise(r => setTimeout(r, 20))
+        })
+        assert.equal(calls.length, 2)
+        assert.equal(calls[1].bustedUrl, `http://127.0.0.1:4123/assets/${spec.chunkName}?retry=1`)
+        assert.equal(container.querySelector('.compact-recovered')?.textContent, spec.exportName)
+        await React.act(async () => { root.unmount() })
+      } finally {
+        container.remove()
+      }
+    }
+  } finally {
+    console.error = origErr
+  }
+})
+
+test('PR #4917: computer-bridge-lazy stays idle when disabled and retries from cache-busted URL once activated', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cbridge-'))
+  const chunk = pathToFileURL(join(dir, 'computer-bridge-abc123.js')).href
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  writeFileSync(
+    join(dir, 'computer-bridge-abc123.js'),
+    'export const startComputerBridge = (opts) => { opts.onStarted?.(import.meta.url); return () => opts.onStopped?.() }',
+  )
+  const code = await memoizedBuild('computer-bridge-lazy-retry', {
+    entryPoints: ['ui/src/lazy-client/computer-bridge-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    plugins: [{
+      name: 'failing-computer-bridge',
+      setup(bundler) {
+        bundler.onResolve({ filter: /computer-bridge\.js$/ }, args => ({ path: args.path, namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'throw new Error(`Failed to fetch dynamically imported module: ${globalThis.__TEST_CBRIDGE_URL__}`)',
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  globalThis.__TEST_CBRIDGE_URL__ = chunk
+  try {
+    writeFileSync(join(dir, 'bundle.js'), code)
+    const { startComputerBridge } = await import(pathToFileURL(join(dir, 'bundle.js')).href)
+    const makeStore = (init) => {
+      let val = init
+      const listeners = new Set()
+      return {
+        getSnapshot: () => val,
+        subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+        set: (next) => { val = next; for (const fn of listeners) fn() },
+      }
+    }
+    const roster = makeStore({ computer: { enabled: false } })
+    const computer = makeStore({ leases: [], bots: {} })
+    const startedUrls = []
+    let stoppedCount = 0
+    const stop = startComputerBridge({
+      store: { roster, computer },
+      appComputer: { computer() {} },
+      onStarted: url => startedUrls.push(url),
+      onStopped: () => { stoppedCount += 1 },
+    })
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(startedUrls.length, 0, 'disabled computer-use must not fetch computer-bridge chunk')
+
+    // Enable computer use -> first attempt fails transiently; next store update retries from ?retry=1.
+    roster.set({ computer: { enabled: true } })
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(startedUrls.length, 0)
+    computer.set({ leases: [{ botId: 'b1' }], bots: {} })
+    for (let i = 0; i < 60 && startedUrls.length === 0; i += 1) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    assert.equal(startedUrls.length, 1, 'second attempt must load and start real computer bridge')
+    assert.match(String(startedUrls[0]), /\/computer-bridge-abc123\.js\?retry=1$/)
+    stop()
+    assert.equal(stoppedCount, 1, 'cleanup must stop the real computer bridge')
+  } finally {
+    delete globalThis.__TEST_CBRIDGE_URL__
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('PR #4917: appearance-pictures-lazy stays idle without images, retries from cache-busted URL, and replays pins', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-apics-'))
+  const chunk = pathToFileURL(join(dir, 'appearance-pictures-abc123.js')).href
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  writeFileSync(
+    join(dir, 'appearance-pictures-abc123.js'),
+    [
+      'export const pinned = []',
+      'export const setPinnedPicture = (owner, id) => { pinned.push([owner, id]) }',
+      'export const disposePictureCache = () => { pinned.length = 0 }',
+      'export const pictureUrl = (id, _call, loaded) => { setTimeout(() => loaded?.(), 5); return `blob:${id}:${import.meta.url}` }',
+    ].join('\n'),
+  )
+  const code = await memoizedBuild('appearance-pictures-lazy-retry', {
+    entryPoints: ['ui/src/lazy-client/appearance-pictures-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    plugins: [{
+      name: 'failing-appearance-pictures',
+      setup(bundler) {
+        bundler.onResolve({ filter: /appearance-pictures\.js$/ }, args => ({ path: args.path, namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'throw new Error(`Failed to fetch dynamically imported module: ${globalThis.__TEST_APICS_URL__}`)',
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  globalThis.__TEST_APICS_URL__ = chunk
+  try {
+    writeFileSync(join(dir, 'bundle.js'), code)
+    const { pictureUrl, setPinnedPicture } = await import(pathToFileURL(join(dir, 'bundle.js')).href)
+    const owner = {}
+    setPinnedPicture(owner, undefined)
+    setPinnedPicture(owner, 'bg-1')
+    let loadedCount = 0
+    // Attempt 0 fails transiently -> returns undefined without throwing.
+    assert.equal(pictureUrl('bg-1', async () => ({}), () => { loadedCount += 1 }), undefined)
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(loadedCount, 0)
+    // Attempt 1 retries from cache-busted URL, replays pending pin, and invokes loaded callback.
+    assert.equal(pictureUrl('bg-1', async () => ({}), () => { loadedCount += 1 }), undefined)
+    for (let i = 0; i < 60 && loadedCount === 0; i += 1) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    assert.ok(loadedCount >= 1, 'loaded callback must fire after retry recovers')
+    const url = pictureUrl('bg-1', async () => ({}), () => {})
+    assert.match(String(url), /^blob:bg-1:.*\/appearance-pictures-abc123\.js\?retry=1$/)
+  } finally {
+    delete globalThis.__TEST_APICS_URL__
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('PR #4917: composer-dictation-lazy suppresses autoStartToken when disabled flips true during chunk load', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const code = await memoizedBuild('composer-dictation-lazy-disabled-race', {
+    entryPoints: ['ui/src/lazy-client/composer-dictation-lazy.js'],
+    absWorkingDir: appDir,
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'deferred-composer-dictation-disabled',
+      setup(bundler) {
+        bundler.onLoad({ filter: /composer-dictation-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
+            "() => import('../../../../ds-bot/src/client/composer-dictation.js')",
+            '(ctx) => globalThis.__TEST_LOAD_DICTATION_DISABLED__(ctx)',
+          )
+          assert.notEqual(patched, src, 'expected dynamic import in composer-dictation-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+      },
+    }],
+  })
+
+  const mod = { exports: {} }
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    window: globalThis.window,
+    document: globalThis.document,
+    navigator: globalThis.navigator,
+    console,
+    setTimeout,
+    clearTimeout,
+    require: name => (name === 'react' ? React : {}),
+  }
+  sandbox.globalThis = sandbox
+  runInNewContext(code, sandbox)
+  const { ComposerDictation } = mod.exports
+
+  let resolveLoad
+  const mountedTokens = []
+  sandbox.__TEST_LOAD_DICTATION_DISABLED__ = () => new Promise((resolve) => {
+    resolveLoad = () => resolve({
+      ComposerDictation: ({ autoStartToken }) => {
+        mountedTokens.push(autoStartToken)
+        return React.createElement('div', { className: 'real-dictation-mounted' }, `token:${autoStartToken}`)
+      },
+    })
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    const baseProps = {
+      composerRoot: { current: null },
+      inputActions: null,
+      actions: { notice() {} },
+      useRoster: () => undefined,
+      voiceChat: true,
+      controlRef: { current: null },
+    }
+    await React.act(async () => {
+      root.render(React.createElement(ComposerDictation, { ...baseProps, disabled: false }))
+    })
+    await React.act(async () => {
+      clickEl(container.querySelector('.bt-mic'))
+    })
+    // Flip disabled to true while the dynamic chunk import is still in flight.
+    await React.act(async () => {
+      root.render(React.createElement(ComposerDictation, { ...baseProps, disabled: true }))
+    })
+    await React.act(async () => {
+      resolveLoad()
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.ok(container.querySelector('.real-dictation-mounted'), 'real ComposerDictation mounts after load')
+    assert.equal(mountedTokens.at(-1), 0, 'autoStartToken must stay 0 when disabled became true during load')
+    await React.act(async () => { root.unmount() })
+  } finally {
+    container.remove()
   }
 })

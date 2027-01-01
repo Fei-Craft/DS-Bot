@@ -1,3 +1,5 @@
+import { IM_PLATFORM_NAMES } from './im-platform-names.js'
+
 // The IM platforms DS Bot can connect to. The settings page draws the add form from
 // `fields`; `secret` fields are kept as DS Bot secrets and never leave the host.
 // `buttons`: the platform can show card buttons (others answer with numbers).
@@ -6,7 +8,7 @@
 export const IM_PLATFORMS = [
   {
     id: 'telegram',
-    name: 'Telegram',
+    name: IM_PLATFORM_NAMES.telegram,
     fields: [{ key: 'token', label: 'Bot token', secret: true }],
     buttons: true,
     groups: true,
@@ -14,7 +16,7 @@ export const IM_PLATFORMS = [
   },
   {
     id: 'weixin',
-    name: 'WeChat',
+    name: IM_PLATFORM_NAMES.weixin,
     fields: [],
     buttons: false,
     groups: false,
@@ -22,7 +24,7 @@ export const IM_PLATFORMS = [
   },
   {
     id: 'feishu',
-    name: 'Feishu / Lark',
+    name: IM_PLATFORM_NAMES.feishu,
     fields: [
       { key: 'domain', label: 'Edition', options: [['feishu', 'Feishu'], ['lark', 'Lark']] },
       { key: 'appId', label: 'App ID' },
@@ -33,7 +35,7 @@ export const IM_PLATFORMS = [
   },
   {
     id: 'dingtalk',
-    name: 'DingTalk',
+    name: IM_PLATFORM_NAMES.dingtalk,
     fields: [
       { key: 'clientId', label: 'Client ID' },
       { key: 'clientSecret', label: 'Client Secret', secret: true },
@@ -43,7 +45,7 @@ export const IM_PLATFORMS = [
   },
   {
     id: 'wecom',
-    name: 'WeCom',
+    name: IM_PLATFORM_NAMES.wecom,
     fields: [
       { key: 'botId', label: 'Bot ID' },
       { key: 'secret', label: 'Secret', secret: true },
@@ -53,7 +55,7 @@ export const IM_PLATFORMS = [
   },
   {
     id: 'qq',
-    name: 'QQ',
+    name: IM_PLATFORM_NAMES.qq,
     fields: [
       { key: 'appId', label: 'App ID' },
       { key: 'appSecret', label: 'App Secret', secret: true },
@@ -63,14 +65,14 @@ export const IM_PLATFORMS = [
   },
   {
     id: 'discord',
-    name: 'Discord',
+    name: IM_PLATFORM_NAMES.discord,
     fields: [{ key: 'token', label: 'Bot token', secret: true }],
     buttons: true,
     groups: true,
   },
   {
     id: 'slack',
-    name: 'Slack',
+    name: IM_PLATFORM_NAMES.slack,
     fields: [
       { key: 'appToken', label: 'App-Level Token', secret: true, hint: 'xapp-' },
       { key: 'botToken', label: 'Bot Token', secret: true, hint: 'xoxb-' },

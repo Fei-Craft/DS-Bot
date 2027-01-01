@@ -81,21 +81,41 @@ runInNewContext(outputFiles[0].text, {
 const { ComposerVoice } = module.exports
 
 function mount(props) {
+  const fibers = new Map()
+  const renderNode = (node, path) => {
+    if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}.${i}`))
+    if (!node || typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      let fiber = fibers.get(path)
+      if (!fiber || fiber.type !== node.type) {
+        if (fiber) for (const cell of fiber.slots) cell?.stop?.()
+        fiber = { type: node.type, slots: [], effects: [] }
+        fibers.set(path, fiber)
+      }
+      fiber.index = 0
+      const prev = current
+      current = fiber
+      const rendered = node.type(node.props)
+      current = prev
+      return renderNode(rendered, `${path}/0`)
+    }
+    return { ...node, children: (node.children ?? []).map((child, i) => renderNode(child, `${path}.${i}`)) }
+  }
   const inst = {
-    slots: [],
-    effects: [],
     props,
     render(next = inst.props) {
       inst.props = next
-      inst.index = 0
-      current = inst
-      const out = ComposerVoice(next)
-      current = undefined
-      for (const run of inst.effects.splice(0)) run()
+      const out = renderNode({ type: ComposerVoice, props: next, children: [] }, 'root')
+      for (const fiber of fibers.values()) {
+        for (const run of fiber.effects.splice(0)) run()
+      }
       return out
     },
     unmount() {
-      for (const cell of inst.slots) cell?.stop?.()
+      for (const fiber of fibers.values()) {
+        for (const cell of fiber.slots) cell?.stop?.()
+      }
+      fibers.clear()
     },
   }
   return inst
