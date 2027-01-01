@@ -6,7 +6,8 @@ import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useMem
 import { createPortal } from 'react-dom'
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, SearchIcon } from './icons.js'
 import { BotAvatar } from './mark.js'
-import { accentIn, BACKGROUND_STARTS, deriveThemeMode, moveAccent, moveBasics, themesOf, effectsOf, flatWidthOf, layoutOf, thinkingShown, widthOf, MESSAGE_WIDTH } from './themes.js'
+import { accentIn, themesOf, effectsOf, flatWidthOf, layoutOf, thinkingShown, widthOf, MESSAGE_WIDTH } from './themes.js'
+import { BACKGROUND_STARTS, deriveThemeMode, moveAccent, moveBasics } from './theme-edit.js'
 import { parseVscodeTheme } from './vscode-theme-import.js'
 import { backgroundPaint, DEFAULT_APPEARANCE_CHANGE, leaveSafeAppearance, onSafeAppearance, pictureUrl, safeAppearance, setPinnedPicture, triggerColorMorph } from './appearance.js'
 import { call } from './api.js'
@@ -201,7 +202,7 @@ function ThemeSection({ prefs, actions, run, Section, Row, Choice, ownWindow, ds
 }
 
 // The colors of the theme in use, for one mode: accent, background and text first, the
-// other surfaces following them (themes.js moveBasics); "More colors" sets each one. A
+// other surfaces following them (theme-edit.js moveBasics); "More colors" sets each one. A
 // built-in theme is copied into a theme of your own on the first change, so the built-in
 // one stays as it is.
 export function ColorsSection({ prefs, actions, run, Section, Row, Choice, readOnly = false, openMore = 0 }) {
@@ -696,7 +697,7 @@ export function ChatBackgroundSection({ owner, ownerKind, actions, run, Section,
     h(BackgroundEditor, { value: readAppearance({ background: owner.background }).background, disabled, save, actions, run, Row, Choice }))
 }
 
-// Deriving the mode's colors from a canvas and an accent (themes.js deriveThemeMode).
+// Deriving the mode's colors from a canvas and an accent (theme-edit.js deriveThemeMode).
 // The two wells edit local copies only; the derived colors save like any color edit.
 function DeriveColors({ colors, teamAccent, mode, save, disabled = false }) {
   const [pair, setPair] = useState(() => ({ canvas: colors.bg, accent: teamAccent }))

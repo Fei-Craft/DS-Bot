@@ -5,8 +5,8 @@
 // Settings page has its own dedicated section guide.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CloseIcon } from './icons.js'
-import { collectFocusableControls, hasRelevantModalMutation } from './focus-trap.js'
 import { ESCAPE_PRIORITY, acquireInert, releaseInert, settingsOwnsKeyboard } from './overlay-hooks.js'
+import { collectFocusableControls, hasRelevantModalMutation } from './overlay-focus-trap.js'
 import { Dialog } from './ui/dialog.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { isImeComposing } from './enter-key.js'

@@ -65,7 +65,7 @@ export function cleanTheme(theme) {
       out[mode][key] = color.toLowerCase()
     }
     // The colors the surfaces were placed from when the background or text last moved them
-    // (client/themes.js moveBasics); one that is not whole is left out.
+    // (client/theme-edit.js moveBasics); one that is not whole is left out.
     const base = theme[mode]?.base
     if (base !== undefined && base !== null && typeof base === 'object' && BASE_KEYS.every(key => isHex(base[key]))) {
       out[mode].base = Object.fromEntries(BASE_KEYS.map(key => [key, base[key].toLowerCase()]))

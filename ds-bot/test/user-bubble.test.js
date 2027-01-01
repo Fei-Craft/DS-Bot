@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ACCENT_INKS, ACCENTS, INKS, luminance } from '../src/shared/inks.js'
-import { allThemes, shellTokens, themeCss } from '../src/client/themes.js'
+import { allThemes, themeCss } from '../src/client/themes.js'
+import { shellTokens } from '../src/client/theme-edit.js'
 
 // The browser bundle holds every style sheet ds-bot installs; the bundle test
 // keeps it in step with src/client.

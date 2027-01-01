@@ -15,7 +15,7 @@ const entryCode = `
   export { createTeam } from './ui/src/team.js'
   export { matchGlobalShortcut } from './ui/src/shortcuts.js'
   export { closeActiveSurface, reloadActiveSurface } from './ui/src/surface-shortcuts.js'
-  export { paintMode } from './ui/src/mode.js'
+  export { paintMode, setAppearanceHost } from './ui/src/mode.js'
 `
 
 const { outputFiles } = await build({
@@ -564,6 +564,79 @@ test('paintMode syncs data-ds-dark-theme and html[data-ds-theme-source] for Elec
   assert.doesNotMatch(materialCss, /_frame|_sidebarCol|_centerCol|_rightbarCol|\.dsb-rightbar\b/)
   assert.match(preloadSrc, /querySelector\('\.bt-panel, div\[class\*="_rightbarCol"\]'\)/)
   assert.match(indexHtml, /img-src 'self' data: blob: https: http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\*/)
+})
+
+test('once the appearance host is installed, OS colour-scheme changes are painted only by the host', () => {
+  const { sandbox, exports, fireColorScheme } = createHarness()
+  const { paintMode, setAppearanceHost } = exports
+  // A stand-in for the full appearance host installed by the lazy bridge module:
+  // it owns the DOM once installed and repaints from its own media listener.
+  const hostWrites = []
+  let hostMode = 'system'
+  let hostSystemDark = false
+  let host = null
+  setAppearanceHost((doc) => {
+    if (!host) {
+      const media = sandbox.matchMedia('(prefers-color-scheme: dark)')
+      media.addEventListener('change', (event) => {
+        hostSystemDark = Boolean(event.matches)
+        host.paint()
+      })
+      host = {
+        syncMode(next) {
+          const wanted = next === 'light' || next === 'dark' ? next : undefined
+          if (wanted === hostMode) return false
+          hostMode = wanted
+          host.paint()
+          return false
+        },
+        paint() {
+          const dark = hostMode === 'dark' || (hostMode !== 'light' && hostSystemDark)
+          hostWrites.push(dark ? 'dark' : 'light')
+          doc.body.toggleAttribute('data-ds-dark-theme', dark)
+          doc.documentElement.dataset.dsThemeSource = hostMode === 'light' || hostMode === 'dark' ? hostMode : 'system'
+        },
+      }
+      host.paint()
+    }
+    return host
+  })
+  // The user picked dark. paintMode hands the DOM over to the host (syncMode).
+  paintMode('dark')
+  assert.equal(sandbox.document.body.hasAttribute('data-ds-dark-theme'), true)
+  assert.equal(sandbox.document.documentElement.dataset.dsThemeSource, 'dark')
+
+  // Count every write to the theme attributes after the host took over.
+  let bodyWrites = 0
+  let sourceWrites = 0
+  const toggle = sandbox.document.body.toggleAttribute
+  sandbox.document.body.toggleAttribute = (name, force) => {
+    bodyWrites += 1
+    return toggle(name, force)
+  }
+  let source = sandbox.document.documentElement.dataset.dsThemeSource
+  Object.defineProperty(sandbox.document.documentElement.dataset, 'dsThemeSource', {
+    get: () => source,
+    set: (value) => { sourceWrites += 1; source = value },
+    configurable: true,
+  })
+  fireColorScheme(false)
+  // The stale eager baseline paint() must not write the DOM: with installHost set it
+  // returns early, so only the host's own media listener repaints the user's 'dark'.
+  assert.equal(bodyWrites, 1, 'only the host toggled the dark attribute')
+  assert.equal(sourceWrites, 1, 'only the host mirrored the chosen mode')
+  assert.deepEqual(hostWrites.slice(-2), ['dark', 'dark'], 'the host repainted once for the OS change')
+  assert.equal(sandbox.document.body.hasAttribute('data-ds-dark-theme'), true)
+  assert.equal(sandbox.document.documentElement.dataset.dsThemeSource, 'dark')
+
+  // The host's media listener is live: with a system mode it follows the OS.
+  paintMode(undefined)
+  bodyWrites = 0
+  sourceWrites = 0
+  fireColorScheme(true)
+  assert.equal(sandbox.document.body.hasAttribute('data-ds-dark-theme'), true)
+  assert.equal(sandbox.document.documentElement.dataset.dsThemeSource, 'system')
+  assert.equal(bodyWrites, 1, 'only the host wrote the attribute on the system change')
 })
 
 test('setSurface clears stale shown in read-only Classic mode, reports errors, closes deleted-bot panel, and scopes stopAgent', async () => {
