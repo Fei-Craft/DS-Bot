@@ -422,6 +422,149 @@ describe('code-mode perf regressions: output.js lazy session log eviction', () =
     existing.close()
     assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
   })
+
+  it('normalizes sessionDirStates, fileBytes, and activePaths keys to lowercase on case-insensitive platforms (darwin/win32)', (t) => {
+    const logDir = fs.mkdtempSync(join(tmpdir(), 'dsb-cm-out-case-'))
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    t.after(() => {
+      if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform)
+      try { fs.rmSync(logDir, { recursive: true, force: true }) } catch {}
+    })
+
+    for (const platform of ['darwin', 'win32']) {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+
+      // 1. Concurrent ledgers whose sessionId/callId differ only in ASCII case share keys and accounting.
+      const ledgerUpper = new ScriptOutputLedger({
+        logDir,
+        sessionId: `SessCase-${platform}`,
+        callId: 'CallAlpha',
+        maxSessionLogBytes: 2048,
+      })
+      const ledgerLower = new ScriptOutputLedger({
+        logDir,
+        sessionId: `sesscase-${platform}`,
+        callId: 'callalpha',
+        maxSessionLogBytes: 2048,
+      })
+      try {
+        assert.equal(ledgerUpper._sessionDirKey, ledgerLower._sessionDirKey, `${platform}: _sessionDirKey must fold ASCII case`)
+        assert.equal(ledgerUpper._logPathKey, ledgerLower._logPathKey, `${platform}: _logPathKey must fold ASCII case`)
+        ledgerUpper.writeLogSection('u1', 'a'.repeat(160))
+        assert.equal(ScriptOutputLedger._trackedSessionDirCount, 1)
+        assert.equal(ledgerLower.activeLogBytes, ledgerUpper.activeLogBytes, `${platform}: fileBytes must be shared across ASCII case variants`)
+        assert.equal(ledgerLower._sessionDirBytes, ledgerUpper._sessionDirBytes, `${platform}: sessionDirStates bytes must be shared`)
+      } finally {
+        ledgerUpper.close()
+        ledgerLower.close()
+      }
+      assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
+
+      // 2. Mixed-case .log filenames on disk in the same directory share _scanSessionDirBytes fileBytes
+      //    and evictSessionLogs activePaths protection regardless of ASCII case.
+      const mixedSession = `mixed-case-${platform}`
+      const mixedDir = join(logDir, mixedSession)
+      fs.mkdirSync(mixedDir, { recursive: true })
+      const prePath = join(mixedDir, 'MixedActive.log')
+      fs.writeFileSync(prePath, 'p'.repeat(500), 'utf8')
+      fs.utimesSync(prePath, new Date(1000), new Date(1000))
+
+      const ledgerLowerCase = new ScriptOutputLedger({
+        logDir,
+        sessionId: mixedSession,
+        callId: 'mixedactive',
+        maxSessionLogBytes: 900,
+      })
+      const ledgerWriter = new ScriptOutputLedger({
+        logDir,
+        sessionId: mixedSession,
+        callId: 'WriterMixed',
+        maxSessionLogBytes: 900,
+      })
+      try {
+        // Lazy scan by ledgerWriter must index MixedActive.log under lowercase fullPathKey.
+        ledgerWriter.writeLogSection('w1', 'w'.repeat(200))
+        assert.equal(ledgerLowerCase.activeLogBytes, 500, `${platform}: _scanSessionDirBytes must normalize fullPathKey`)
+
+        // Register ledgerLowerCase in state.activePaths before crossing the cap.
+        ledgerLowerCase.evictSessionLogs(0)
+        ledgerWriter.writeLogSection('w2', 'x'.repeat(350))
+        assert.equal(fs.existsSync(prePath), true, `${platform}: evictSessionLogs must protect MixedActive.log via normalized activePaths`)
+        assert.equal(fs.existsSync(ledgerWriter.logPath), true, `${platform}: evictSessionLogs must protect WriterMixed.log`)
+
+        // Closing ledgerLowerCase releases activePaths protection and promptly evicts MixedActive.log.
+        ledgerLowerCase.close()
+        assert.equal(fs.existsSync(prePath), false, `${platform}: closed MixedActive.log must be evicted once unprotected`)
+        assert.equal(fs.existsSync(ledgerWriter.logPath), true, `${platform}: still-open WriterMixed.log must remain protected`)
+      } finally {
+        ledgerLowerCase.close()
+        ledgerWriter.close()
+      }
+      assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
+    }
+
+    // 3. Case-sensitive platforms (linux) preserve distinct keys for differing ASCII case.
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    const linuxUpper = new ScriptOutputLedger({ logDir, sessionId: 'LinCase', callId: 'CallX' })
+    const linuxLower = new ScriptOutputLedger({ logDir, sessionId: 'lincase', callId: 'callx' })
+    assert.notEqual(linuxUpper._sessionDirKey, linuxLower._sessionDirKey)
+    assert.notEqual(linuxUpper._logPathKey, linuxLower._logPathKey)
+    linuxUpper.close()
+    linuxLower.close()
+  })
+
+  it('resets state.bytes to null when evictSessionLogs runs on a missing dir so externally recreated pre-existing logs are rescanned', (t) => {
+    const logDir = fs.mkdtempSync(join(tmpdir(), 'dsb-cm-out-missing-'))
+    t.after(() => { try { fs.rmSync(logDir, { recursive: true, force: true }) } catch {} })
+
+    const ledger = new ScriptOutputLedger({
+      logDir,
+      sessionId: 'missing-then-seeded',
+      callId: 'c1',
+      maxSessionLogBytes: 900,
+    })
+    t.after(() => ledger.close())
+
+    // 1. evictSessionLogs(0) on a non-existent dir must reset bytes to null (not 0) so the next write
+    //    rescans if the directory is recreated externally with pre-existing .log files.
+    ledger.evictSessionLogs(0)
+    assert.equal(ledger._sessionDirEnsured, false)
+    assert.equal(ledger._sessionDirBytes, null)
+
+    // 2. Externally create the directory and seed a pre-existing .log file before the first write.
+    fs.mkdirSync(ledger.sessionLogDir, { recursive: true })
+    const prePath = join(ledger.sessionLogDir, 'preexisting.log')
+    fs.writeFileSync(prePath, 'z'.repeat(700), 'utf8')
+    fs.utimesSync(prePath, new Date(1000), new Date(1000))
+
+    // 3. writeLogSection sees mkdirSync return undefined + state.bytes === null -> rescans and accounts for preexisting.log.
+    ledger.writeLogSection('r1', 'a'.repeat(100))
+    assert.equal(ledger._sessionDirBytes, 700 + ledger.activeLogBytes)
+    assert.equal(fs.existsSync(prePath), true)
+
+    // 4. Next write pushes total past 900 B and immediately evicts preexisting.log.
+    ledger.writeLogSection('r2', 'b'.repeat(200))
+    assert.equal(fs.existsSync(prePath), false, 'pre-existing log in externally created dir must be evicted once over cap')
+    assert.equal(ledger._sessionDirBytes, ledger.activeLogBytes)
+    ledger.close()
+    assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
+
+    // 5. Fast path preserved: if dir is NOT externally recreated, mkdirSync creates it and skips readdirSync.
+    const readdirSpy = t.mock.method(fs, 'readdirSync')
+    const fastLedger = new ScriptOutputLedger({
+      logDir,
+      sessionId: 'missing-then-fresh',
+      callId: 'c1',
+      maxSessionLogBytes: 4096,
+    })
+    fastLedger.evictSessionLogs(0)
+    assert.equal(fastLedger._sessionDirBytes, null)
+    fastLedger.writeLogSection('r1', 'fresh-write')
+    assert.equal(readdirSpy.mock.callCount(), 0, 'freshly created dir after missing evictSessionLogs must still skip scan')
+    assert.equal(fastLedger._sessionDirBytes, fastLedger.activeLogBytes)
+    fastLedger.close()
+    assert.equal(ScriptOutputLedger._trackedSessionDirCount, 0)
+  })
 })
 
 describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized catalog', () => {
@@ -494,9 +637,22 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
     return tools
   }
 
-  it('buildToolDocsMap produces byte-identical output to per-tool describeToolCatalog across 120+ tools and collisions', () => {
+  it('buildToolDocsMap produces byte-identical output to per-tool describeToolCatalog across 120+ tools, compact options, outputSchema, and collisions', () => {
     const tools = makeLargeToolList()
-    const catalog = buildToolCatalog(tools, { mode: 'code-only' })
+    tools.push({
+      name: 'mcp__analytics__report',
+      description: 'Generate an analytics report.',
+      parameters: { type: 'object', properties: { range: { type: 'string' } } },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          rows: { type: 'number' },
+          status: { type: 'string' },
+        },
+        required: ['rows'],
+      },
+    })
+    const catalog = buildToolCatalog(tools)
     const fastDocs = buildToolDocsMap(catalog)
 
     assert.equal(Object.getPrototypeOf(fastDocs), null)
@@ -506,20 +662,40 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
       assert.equal(fastDocs[entry.name], expected, `mismatch for ${entry.name}`)
     }
 
-    // Degenerate case: a tool whose canonical name equals another tool's dotPath,
-    // plus leading/trailing whitespace in a tool name.
+    const compactOpts = {
+      includeFingerprint: false,
+      compact: true,
+      maxDescChars: 360,
+      maxParamDescChars: 160,
+    }
+    const compactFastDocs = buildToolDocsMap(catalog, compactOpts)
+    for (const entry of catalog) {
+      const expected = describeToolCatalog(catalog, entry.name, compactOpts)
+      assert.equal(compactFastDocs[entry.name], expected, `compact mismatch for ${entry.name}`)
+    }
+    assert.match(compactFastDocs.mcp__analytics__report, /rows: number/)
+
+    // Degenerate cases: name matching another tool's dotPath, bare-vs-mcp. dotPath overlap,
+    // case-only tool name variants, mcp.mcp.foo guard, and leading/trailing whitespace.
     const crossCatalog = buildToolCatalog([
       { name: 'mcp__alpha__run', description: 'MCP alpha run', parameters: { type: 'object', properties: { a: { type: 'string' } } } },
       { name: 'mcp.alpha.run', description: 'Literal dotted tool', parameters: { type: 'object', properties: { b: { type: 'number' } } } },
+      { name: 'alpha.run', description: 'Bare dotted tool matching stripped mcp.alpha.run', parameters: { type: 'object', properties: { c: { type: 'boolean' } } } },
+      { name: 'CaseTool', description: 'Upper case variant', parameters: { type: 'object', properties: {} } },
+      { name: 'casetool', description: 'Lower case variant', parameters: { type: 'object', properties: {} } },
+      { name: 'mcp__mcp__foo', description: 'Nested mcp server tool', parameters: { type: 'object', properties: {} } },
+      { name: 'mcp.foo', description: 'Literal mcp.foo tool', parameters: { type: 'object', properties: {} } },
       { name: ' spaced_tool ', description: 'Whitespace padded tool', parameters: { type: 'object', properties: {} } },
-    ], { mode: 'code-only' })
+    ])
     const crossDocs = buildToolDocsMap(crossCatalog)
+    const crossCompactDocs = buildToolDocsMap(crossCatalog, compactOpts)
     for (const entry of crossCatalog) {
       assert.equal(crossDocs[entry.name], describeToolCatalog(crossCatalog, entry.name))
+      assert.equal(crossCompactDocs[entry.name], describeToolCatalog(crossCatalog, entry.name, compactOpts))
     }
   })
 
-  it('fingerprintToolCatalog is order-independent, invalidates on any schema change, and handles circular inputs safely', () => {
+  it('fingerprintToolCatalog is order-independent, invalidates on any schema/outputSchema change, and handles circular inputs safely', () => {
     const base = makeLargeToolList().slice(0, 12)
     const fp1 = fingerprintToolCatalog(base, 'layered')
     const fpReversed = fingerprintToolCatalog(base.slice().reverse(), 'layered')
@@ -537,6 +713,24 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
         : tool
     ))
     assert.notEqual(fp1, fingerprintToolCatalog(paramChanged, 'layered'))
+
+    const outSchemaChanged = base.map((tool, idx) => (
+      idx === 0
+        ? { ...tool, outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } } } }
+        : tool
+    ))
+    assert.notEqual(fp1, fingerprintToolCatalog(outSchemaChanged, 'layered'))
+
+    const outNestedChanged = base.map((tool, idx) => (
+      idx === 0
+        ? { ...tool, output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } } } } }
+        : tool
+    ))
+    assert.equal(
+      fingerprintToolCatalog(outSchemaChanged, 'layered'),
+      fingerprintToolCatalog(outNestedChanged, 'layered'),
+      'outputSchema and output.schema must fingerprint identically',
+    )
 
     const added = [...base, { name: 'mcp__extra__ping', description: 'Ping', parameters: { type: 'object', properties: {} } }]
     assert.notEqual(fp1, fingerprintToolCatalog(added, 'layered'))
@@ -591,7 +785,6 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
       inject: codeMode.inject,
       apply(child) {
         executor = codeMode.apply(child, {
-          mode: 'layered',
           maxResultChars: 8192,
           dryRunPreflight: false,
         }, { workerPool: stubPool, logDir: join(dir, 'logs') })
@@ -603,7 +796,7 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
         name: schema.name,
         description: schema.description,
         parameters: schema.parameters,
-        output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+        output: { schema: schema.outputSchema ?? { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
         execute: async () => 'ok',
       })))
       return () => {
@@ -645,6 +838,7 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
     await runTool('c2', 'run_code', { code: 'return 1' })
     assert.equal(capturedRuns.length, 2)
     assert.equal(capturedRuns[1].toolDocs, capturedRuns[0].toolDocs, 'identical schemas must reuse cached toolDocs')
+    assert.equal(capturedRuns[1].searchTexts, capturedRuns[0].searchTexts, 'identical schemas must reuse cached searchTexts')
     assert.equal(capturedRuns[1].catalog, capturedRuns[0].catalog, 'identical schemas must reuse cached allTools')
     assert.equal(capturedRuns[1].bindings, capturedRuns[0].bindings, 'identical schemas must reuse cached workerBindings')
     assert.equal(executor._toolCatalogCache.size, 1)
@@ -656,6 +850,11 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
         name: 'mcp__demo__alpha',
         description: 'Alpha v2 updated',
         parameters: { q: { type: 'string', required: true }, strict: { type: 'boolean' } },
+        outputSchema: {
+          type: 'object',
+          properties: { count: { type: 'number', required: true } },
+          additionalProperties: false,
+        },
       },
       {
         name: 'mcp__demo__beta',
@@ -665,9 +864,35 @@ describe('code-mode perf regressions: single-pass buildToolDocsMap & memoized ca
     ])
     await runTool('c3', 'run_code', { code: 'return 1' })
     assert.notEqual(capturedRuns[2].toolDocs, capturedRuns[0].toolDocs, 'schema update must invalidate cached toolDocs')
+    assert.notEqual(capturedRuns[2].searchTexts, capturedRuns[0].searchTexts, 'schema update must invalidate cached searchTexts')
     assert.match(capturedRuns[2].toolDocs.mcp__demo__alpha, /Alpha v2 updated/)
     assert.match(capturedRuns[2].toolDocs.mcp__demo__alpha, /strict\?: boolean/)
+    assert.match(capturedRuns[2].toolDocs.mcp__demo__alpha, /count: number/)
     assert.equal(executor._toolCatalogCache.size, 2)
+
+    // Mutate ONLY output.schema (keeping name/description/parameters identical) -> must invalidate cache.
+    disposeCurrentTools()
+    disposeCurrentTools = registerSchemas([
+      {
+        name: 'mcp__demo__alpha',
+        description: 'Alpha v2 updated',
+        parameters: { q: { type: 'string', required: true }, strict: { type: 'boolean' } },
+        outputSchema: {
+          type: 'object',
+          properties: { total: { type: 'string', required: true } },
+          additionalProperties: false,
+        },
+      },
+      {
+        name: 'mcp__demo__beta',
+        description: 'Beta v1',
+        parameters: { n: { type: 'integer' } },
+      },
+    ])
+    await runTool('c4', 'run_code', { code: 'return 1' })
+    assert.notEqual(capturedRuns[3].toolDocs, capturedRuns[2].toolDocs, 'output.schema update alone must invalidate cached toolDocs')
+    assert.match(capturedRuns[3].toolDocs.mcp__demo__alpha, /total: string/)
+    assert.equal(executor._toolCatalogCache.size, 3)
 
     // Verify bounded LRU eviction (max 16 entries) across 20 distinct schema sets.
     for (let i = 0; i < 20; i += 1) {
@@ -898,8 +1123,14 @@ describe('code-mode perf regressions: ScriptWorkerPool multi-slot idle pool', ()
 
     const catA = [{ name: 'alpha_tool', path: 'alpha_tool', namespace: 'alpha', description: 'Alpha tool' }]
     const docsA = { alpha_tool: 'tools.alpha_tool(): Alpha tool' }
+    const searchA = { alpha_tool: 'Alpha tool specialKeywordAlpha' }
+    const directA = ['ask_user']
+    const directNsA = { ask_user: 'core' }
     const catB = [{ name: 'beta_tool', path: 'beta_tool', namespace: 'beta', description: 'Beta tool' }]
     const docsB = { beta_tool: 'tools.beta_tool(): Beta tool' }
+    const searchB = { beta_tool: 'Beta tool specialKeywordBeta' }
+    const directB = ['delegate_work']
+    const directNsB = { delegate_work: 'team' }
     const catC = [{ name: 'gamma_tool', path: 'gamma_tool', namespace: 'gamma', description: 'Gamma tool' }]
     const docsC = { gamma_tool: 'tools.gamma_tool(): Gamma tool' }
 
@@ -907,14 +1138,17 @@ describe('code-mode perf regressions: ScriptWorkerPool multi-slot idle pool', ()
     const releases = []
     let arrived = 0
     const specs = [
-      { catalog: catA, toolDocs: docsA },
-      { catalog: catB, toolDocs: docsB },
+      { catalog: catA, toolDocs: docsA, searchTexts: searchA, directTools: directA, directToolNamespaces: directNsA },
+      { catalog: catB, toolDocs: docsB, searchTexts: searchB, directTools: directB, directToolNamespaces: directNsB },
     ]
     const burst = specs.map((spec, idx) => pool.run({
       code: `await tools.sync({ idx: ${idx} }); return ALL_TOOLS.map(t => t.name)`,
       bindings: [{ path: ['sync'], toolName: 'sync' }],
       catalog: spec.catalog,
       toolDocs: spec.toolDocs,
+      searchTexts: spec.searchTexts,
+      directTools: spec.directTools,
+      directToolNamespaces: spec.directToolNamespaces,
       onToolCall: async () => {
         arrived += 1
         if (arrived < 2) await new Promise(resolve => releases.push(resolve))
@@ -946,30 +1180,41 @@ describe('code-mode perf regressions: ScriptWorkerPool multi-slot idle pool', ()
 
     // Sequential runs alternating catA and catB must each hit reuseDiscovery=true on their matching worker.
     const hitA = await pool.run({
-      code: 'return { names: ALL_TOOLS.map(t => t.name), doc: describeTool("alpha_tool") }',
+      code: 'return { names: ALL_TOOLS.map(t => t.name), doc: describeTool("alpha_tool"), search: searchTools("specialKeywordAlpha").matches.map(m => m.name) }',
       bindings: [],
       catalog: catA,
       toolDocs: docsA,
+      searchTexts: searchA,
+      directTools: directA,
+      directToolNamespaces: directNsA,
     }).result
     assert.equal(hitA.status, 'completed')
     assert.deepEqual(hitA.returnValue.names, ['alpha_tool'])
     assert.match(hitA.returnValue.doc, /Alpha tool/)
+    assert.deepEqual(hitA.returnValue.search, ['alpha_tool'])
 
     const hitB = await pool.run({
-      code: 'return { names: ALL_TOOLS.map(t => t.name), doc: describeTool("beta_tool") }',
+      code: 'return { names: ALL_TOOLS.map(t => t.name), doc: describeTool("beta_tool"), search: searchTools("specialKeywordBeta").matches.map(m => m.name) }',
       bindings: [],
       catalog: catB,
       toolDocs: docsB,
+      searchTexts: searchB,
+      directTools: directB,
+      directToolNamespaces: directNsB,
     }).result
     assert.equal(hitB.status, 'completed')
     assert.deepEqual(hitB.returnValue.names, ['beta_tool'])
     assert.match(hitB.returnValue.doc, /Beta tool/)
+    assert.deepEqual(hitB.returnValue.search, ['beta_tool'])
 
     const dryA = await pool.runDryRun({
       code: 'return ALL_TOOLS.map(t => t.name)',
       bindings: [],
       catalog: catA,
       toolDocs: docsA,
+      searchTexts: searchA,
+      directTools: directA,
+      directToolNamespaces: directNsA,
     })
     assert.equal(dryA.ok, true)
 
@@ -979,7 +1224,27 @@ describe('code-mode perf regressions: ScriptWorkerPool multi-slot idle pool', ()
       assert.equal(frame.reuseDiscovery, true, `expected reuseDiscovery=true on ${frame.type}`)
       assert.equal(frame.catalog, undefined)
       assert.equal(frame.toolDocs, undefined)
+      assert.equal(frame.searchTexts, undefined)
+      assert.equal(frame.directTools, undefined)
+      assert.equal(frame.directToolNamespaces, undefined)
     }
+
+    // Mutating only searchTexts/directTools on catA must invalidate digest and NOT reuse stale cache.
+    const changedSearchA = { alpha_tool: 'Alpha tool mutatedSearchKeyword' }
+    const missSearchA = await pool.run({
+      code: 'return searchTools("mutatedSearchKeyword").matches.map(m => m.name)',
+      bindings: [],
+      catalog: catA,
+      toolDocs: docsA,
+      searchTexts: changedSearchA,
+      directTools: directA,
+      directToolNamespaces: directNsA,
+    }).result
+    assert.equal(missSearchA.status, 'completed')
+    assert.deepEqual(missSearchA.returnValue, ['alpha_tool'])
+    const framesAfterSearchChange = [...sentByPid.values()].flat()
+    assert.equal(framesAfterSearchChange.length, 4)
+    assert.equal(framesAfterSearchChange.filter(f => f.reuseDiscovery === undefined).length, 1, 'mutated searchTexts must bust reuseDiscovery')
 
     // Switching to an unseen catC must NOT reuse stale cache and must isolate catA/catB.
     const missC = await pool.run({
@@ -993,8 +1258,8 @@ describe('code-mode perf regressions: ScriptWorkerPool multi-slot idle pool', ()
     assert.match(missC.returnValue.oldA, /No tool documentation found/)
     assert.match(missC.returnValue.oldB, /No tool documentation found/)
     const latestFrames = [...sentByPid.values()].flat()
-    assert.equal(latestFrames.length, 4)
-    const missFrame = latestFrames.find(f => f.reuseDiscovery === undefined)
+    assert.equal(latestFrames.length, 5)
+    const missFrame = latestFrames.find(f => f.reuseDiscovery === undefined && Array.isArray(f.catalog) && f.catalog[0]?.name === 'gamma_tool')
     assert.ok(missFrame, 'unseen catalog must send fresh catalog/toolDocs without reuseDiscovery')
     assert.deepEqual(missFrame.catalog, catC)
   })

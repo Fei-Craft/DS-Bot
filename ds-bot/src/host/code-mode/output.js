@@ -133,6 +133,16 @@ function collectStrings(value, out, seen) {
 // One line whatever the error of a call or its label holds: projection.js finds it by that.
 const closingLineOf = parts => `[${parts.join(' · ').replace(/\s*\n\s*/g, ' ')}]`
 
+// Normalize filesystem lookup keys to lowercase on case-insensitive platforms
+// (Windows NTFS / macOS APFS) so ledgers whose sessionId or callId differ only in
+// ASCII case share the same directory accounting, fileBytes, and activePaths protection.
+function fsKey(filePath) {
+  const resolved = resolve(filePath)
+  return (process.platform === 'win32' || process.platform === 'darwin')
+    ? resolved.toLowerCase()
+    : resolved
+}
+
 // Process-wide shared directory accounting keyed by normalized `sessionLogDir`.
 // Concurrent `ScriptOutputLedger` instances in the same session share byte totals,
 // per-file byte sizes, directory-creation state, and currently open `activePaths` so
@@ -169,9 +179,9 @@ export class ScriptOutputLedger {
     const safeSession = sanitizeLogSegment(sessionId, 'session')
     const safeCall = sanitizeLogSegment(callId, 'call')
     this.sessionLogDir = logDir ? join(logDir, safeSession) : null
-    this._sessionDirKey = this.sessionLogDir ? resolve(this.sessionLogDir) : null
+    this._sessionDirKey = this.sessionLogDir ? fsKey(this.sessionLogDir) : null
     this.logPath = this.sessionLogDir ? join(this.sessionLogDir, `${safeCall}.log`) : null
-    this._logPathKey = this.logPath ? resolve(this.logPath) : null
+    this._logPathKey = this.logPath ? fsKey(this.logPath) : null
     this.hasLog = false
     this._activeLogBytes = 0
     this.activeLogCapped = false
@@ -296,11 +306,11 @@ export class ScriptOutputLedger {
     if (!this.sessionLogDir || !fs.existsSync(this.sessionLogDir)) {
       if (state) {
         state.ensured = false
-        state.bytes = 0
+        state.bytes = null
         state.fileBytes.clear()
       } else if (this.closed) {
         this._closedSessionDirEnsured = false
-        this._closedSessionDirBytes = 0
+        this._closedSessionDirBytes = null
       }
       if (!this.closed) this._activeLogBytes = 0
       return 0
@@ -322,7 +332,7 @@ export class ScriptOutputLedger {
     for (const name of names) {
       if (!name.endsWith('.log')) continue
       const fullPath = join(this.sessionLogDir, name)
-      const fullPathKey = join(this._sessionDirKey, name)
+      const fullPathKey = fsKey(fullPath)
       try {
         const info = fs.statSync(fullPath)
         if (!info.isFile()) continue
@@ -394,11 +404,11 @@ export class ScriptOutputLedger {
     if (!fs.existsSync(this.sessionLogDir)) {
       if (state) {
         state.ensured = false
-        state.bytes = 0
+        state.bytes = null
         state.fileBytes.clear()
       } else if (this.closed) {
         this._closedSessionDirEnsured = false
-        this._closedSessionDirBytes = 0
+        this._closedSessionDirBytes = null
       }
       if (!this.closed) this._activeLogBytes = 0
       return
@@ -415,7 +425,7 @@ export class ScriptOutputLedger {
     for (const name of names) {
       if (!name.endsWith('.log')) continue
       const fullPath = join(this.sessionLogDir, name)
-      const fullPathKey = join(this._sessionDirKey, name)
+      const fullPathKey = fsKey(fullPath)
       try {
         const info = fs.statSync(fullPath)
         if (!info.isFile()) continue

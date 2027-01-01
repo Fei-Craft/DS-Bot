@@ -3,6 +3,7 @@
 // lookup and tab persistence, leaving registration, width clamping, menu filtering,
 // and label disambiguation in `side-apps.js` for on-demand panel chunks.
 export const FILE_TABS_MAX = 8
+export const NEW_WORKER = 'new'
 
 const builtin = (id, order, min, initial, max, extra) => [id, { id, order, width: { min, initial, max }, files: false, source: 'builtin', ...extra }]
 
@@ -10,9 +11,10 @@ export const _sideAppRegistry = new Map([
   builtin('details', 0, 320, 320, 520),
   builtin('browser', 1, 360, 520, null),
   builtin('side', 2, 320, 320, 520),
-  builtin('workspace', 3, 360, 440, null),
-  builtin('canvas', 4, 400, 520, null, { title: 'Canvas', files: true, extensions: ['.html', '.htm'] }),
-  builtin('reader', 5, 360, 520, 720, { title: 'Reader', files: true, extensions: ['.md', '.markdown', '.mdx'] }),
+  builtin('worker', 3, 320, 320, 520),
+  builtin('workspace', 4, 360, 440, null),
+  builtin('canvas', 5, 400, 520, null, { title: 'Canvas', files: true, extensions: ['.html', '.htm'] }),
+  builtin('reader', 6, 360, 520, 720, { title: 'Reader', files: true, extensions: ['.md', '.markdown', '.mdx'] }),
 ])
 
 export const SIDE_APPS = {}

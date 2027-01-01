@@ -48,6 +48,13 @@ export const SETTINGS_LOOK_CSS = `
 /* The form for a new Bot: its looks in two lines instead of a screen of them. */
 .bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
 .bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
+/* Global Work mode block inside Worker routing. */
+.bt-wk-mode-block{display:flex;flex-direction:column}
+.bt-wk-mode-block:has(>.bt-wk-mode-sync,>.bt-wk-mode-feedback)>.bt-set-row{min-height:40px;padding-bottom:4px}
+.bt-wk-mode-sync{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;padding:0 16px 12px}
+.bt-wk-mode-sync>.bt-set-hint{flex:1 1 180px;min-width:0}
+.bt-wk-mode-feedback{display:flex;flex-direction:column;gap:4px;padding:0 16px 12px}
+.bt-runmode.bt-wk-mode-confirm-wrap{padding:0 16px 12px}
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px;font-weight:500}
 /* Apps in two columns; Plugins keep surfaced catalog cards in full view, and stay borderless single rows in Settings Intent (only). */

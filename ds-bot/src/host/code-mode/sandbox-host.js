@@ -422,14 +422,21 @@ function normalizeWorkerBindings(bindings) {
   return out
 }
 
-function computeDiscoveryFingerprint(catalog, toolDocs) {
+function computeDiscoveryFingerprint(catalog, toolDocs, directTools, searchTexts, directToolNamespaces) {
   const hasCatalog = Array.isArray(catalog) && catalog.length > 0
   const hasToolDocs = toolDocs !== null && typeof toolDocs === 'object'
+  const hasDirect = Array.isArray(directTools) && directTools.length > 0
+  const hasSearchTexts = searchTexts !== null && typeof searchTexts === 'object'
+  const hasDirectNs = directToolNamespaces !== null && typeof directToolNamespaces === 'object'
   const catalogJson = hasCatalog ? JSON.stringify(catalog) : ''
   const toolDocsJson = hasToolDocs ? JSON.stringify(toolDocs) : ''
-  const toolDocsBytes = toolDocsJson ? Buffer.byteLength(toolDocsJson, 'utf8') : 0
-  const digest = (catalogJson || toolDocsJson)
-    ? createHash('sha1').update(catalogJson).update('\0').update(toolDocsJson).digest('hex')
+  const directJson = hasDirect ? JSON.stringify(directTools) : ''
+  const searchTextsJson = hasSearchTexts ? JSON.stringify(searchTexts) : ''
+  const directNsJson = hasDirectNs ? JSON.stringify(directToolNamespaces) : ''
+  const toolDocsBytes = (toolDocsJson ? Buffer.byteLength(toolDocsJson, 'utf8') : 0)
+    + (searchTextsJson ? Buffer.byteLength(searchTextsJson, 'utf8') : 0)
+  const digest = (catalogJson || toolDocsJson || directJson || searchTextsJson || directNsJson)
+    ? createHash('sha1').update(catalogJson).update('\0').update(toolDocsJson).update('\0').update(directJson).update('\0').update(searchTextsJson).update('\0').update(directNsJson).digest('hex')
     : 'empty'
   return { digest, toolDocsBytes }
 }
@@ -764,6 +771,9 @@ export class ScriptWorkerPool {
     limits,
     catalog,
     toolDocs,
+    searchTexts,
+    directTools,
+    directToolNamespaces,
     storeSnapshot,
     storeLimits,
     signal,
@@ -860,7 +870,7 @@ export class ScriptWorkerPool {
 
       let discovery
       try {
-        discovery = computeDiscoveryFingerprint(catalog, toolDocs)
+        discovery = computeDiscoveryFingerprint(catalog, toolDocs, directTools, searchTexts, directToolNamespaces)
       } catch (err) {
         finish({
           status: 'failed',
@@ -1264,6 +1274,11 @@ export class ScriptWorkerPool {
         } else {
           if (Array.isArray(catalog)) evalHeader.catalog = catalog
           if (toolDocs && typeof toolDocs === 'object') evalHeader.toolDocs = toolDocs
+          if (searchTexts && typeof searchTexts === 'object') evalHeader.searchTexts = searchTexts
+          if (Array.isArray(directTools)) evalHeader.directTools = directTools
+          if (directToolNamespaces && typeof directToolNamespaces === 'object') {
+            evalHeader.directToolNamespaces = directToolNamespaces
+          }
         }
         if (storeLimits && typeof storeLimits === 'object') evalHeader.storeLimits = storeLimits
         if (hasStoreSnapshot) {
@@ -1306,6 +1321,9 @@ export class ScriptWorkerPool {
     bindings,
     catalog,
     toolDocs,
+    searchTexts,
+    directTools,
+    directToolNamespaces,
     storeKeysMeta,
     timeoutMs = DEFAULT_DRY_RUN_TIMEOUT_MS,
     signal,
@@ -1399,7 +1417,7 @@ export class ScriptWorkerPool {
 
       let discovery
       try {
-        discovery = computeDiscoveryFingerprint(catalog, toolDocs)
+        discovery = computeDiscoveryFingerprint(catalog, toolDocs, directTools, searchTexts, directToolNamespaces)
       } catch (err) {
         finish({
           ok: false,
@@ -1559,6 +1577,11 @@ export class ScriptWorkerPool {
         } else {
           if (Array.isArray(catalog)) dryHeader.catalog = catalog
           if (toolDocs && typeof toolDocs === 'object') dryHeader.toolDocs = toolDocs
+          if (searchTexts && typeof searchTexts === 'object') dryHeader.searchTexts = searchTexts
+          if (Array.isArray(directTools)) dryHeader.directTools = directTools
+          if (directToolNamespaces && typeof directToolNamespaces === 'object') {
+            dryHeader.directToolNamespaces = directToolNamespaces
+          }
         }
         if (Array.isArray(storeKeysMeta)) dryHeader.storeKeysMeta = storeKeysMeta
         if (liftedInputs.slots.length > 0) dryHeader.slots = liftedInputs.slots
