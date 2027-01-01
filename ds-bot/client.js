@@ -53401,9 +53401,20 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     if (!doc) return void 0;
     trapActiveRef.current = true;
     const returnFocus = doc.activeElement;
-    const restorePreviousFocus = () => {
+    const getClosingRoots = (extraRoots = []) => {
+      const roots = /* @__PURE__ */ new Set();
+      if (container) {
+        roots.add(container);
+        for (const popup of ownedPopups([container])) roots.add(popup);
+      }
+      for (const root of extraRoots) {
+        if (root) roots.add(root);
+      }
+      return [...roots];
+    };
+    const restorePreviousFocus = (closingRoots = getClosingRoots()) => {
       const activeEl = doc.activeElement;
-      const insideClosing = Boolean(container && typeof container.contains === "function" && container.contains(activeEl));
+      const insideClosing = Boolean(activeEl && closingRoots.some((root) => typeof root.contains === "function" && root.contains(activeEl)));
       const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || insideClosing;
       if (!shouldRestore) return;
       const remainingModals = activeModalsIn(doc).filter((m) => m !== container && !(container && typeof container.contains === "function" && container.contains(m)));
@@ -53419,12 +53430,12 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
         (controls2[0] ?? fallbackModal).focus?.({ preventScroll: true });
       }
     };
-    const restoreAfterCommit = () => {
-      restorePreviousFocus();
-      if (container?.isConnected) {
+    const restoreAfterCommit = (closingRoots = getClosingRoots()) => {
+      restorePreviousFocus(closingRoots);
+      if (closingRoots.some((root) => root?.isConnected)) {
         queueMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return;
-          restorePreviousFocus();
+          restorePreviousFocus(closingRoots);
         });
       }
     };
@@ -53535,6 +53546,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     doc.addEventListener("keydown", onKeyDown, true);
     win?.addEventListener("keydown", onWinKeyDown, true);
     return () => {
+      const closingRoots = getClosingRoots(allowedRoots);
       disposed = true;
       trapActiveRef.current = false;
       observer2?.disconnect();
@@ -53542,7 +53554,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       doc.removeEventListener("keydown", onKeyDown, true);
       win?.removeEventListener("keydown", onWinKeyDown, true);
       releaseAll();
-      restoreAfterCommit();
+      restoreAfterCommit(closingRoots);
     };
   }, [active, containerRef, initialFocusRef, isolateRootRef]);
 }

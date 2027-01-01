@@ -1001,6 +1001,25 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
     assert.equal(Boolean(bg.inert), false)
     assert.equal(doc.activeElement, opener, 'closing trapped modal restores focus to original trigger rather than inline alertdialog')
+
+    // 4. Programmatically closing the trapped modal while focus is inside its body-portaled SelectMenu option
+    // must still restore focus to opener instead of dropping to document.body.
+    act(() => root.render(React.createElement(TrappedModal, { open: true })))
+    const dialog2 = doc.querySelector('[role="dialog"]')
+    const selBtn2 = doc.getElementById('dlg-sel')
+    act(() => {
+      selBtn2.focus()
+      selBtn2.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    const listbox2 = doc.querySelector('[role="listbox"]')
+    assert.ok(listbox2, 'SelectMenu listbox mounts on document.body')
+    assert.equal(listbox2.contains(doc.activeElement), true, 'focus is inside body-portaled SelectMenu option before programmatic modal close')
+    assert.equal(dialog2.contains(doc.activeElement), false, 'focused option is outside modal container DOM subtree')
+    act(() => root.render(React.createElement(TrappedModal, { open: false })))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), false)
+    assert.equal(doc.activeElement, opener, 'programmatic modal close restores focus to opener when focus was inside owned body-portal popup')
   } finally {
     act(() => root.unmount())
     dom.window.close()
