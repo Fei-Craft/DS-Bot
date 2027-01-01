@@ -299,7 +299,7 @@ test('UsagePage keeps displayed range paired with loaded view during range reloa
   await Promise.resolve()
   await Promise.resolve()
   tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
-  assert.equal(findAll(tree, n => n.props?.className === 'bt-error').length, 1)
+  assert.equal(findAll(tree, n => n.props?.role === 'alert').length, 1)
   assert.equal(tree.props?.['aria-busy'], undefined)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-us-col').length, 7)
 })
@@ -363,7 +363,7 @@ test('UsagePage pairs loaded view with focusId during focus switch/error and pre
   await Promise.resolve()
   await Promise.resolve()
   tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true, focusId: 'owner:b2' }))
-  assert.equal(findAll(tree, n => n.props?.className === 'bt-error').length, 1)
+  assert.equal(findAll(tree, n => n.props?.role === 'alert').length, 1)
   assert.equal(tree.props?.['aria-busy'], undefined)
   assert.equal(activeHeatCells(tree), 2)
 

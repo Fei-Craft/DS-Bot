@@ -5,6 +5,7 @@
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { RecoverableError } from './ui/controls.js'
 import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DotsIcon, MemoryIcon, MoveIcon, PinIcon, TrashIcon } from './icons.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { summaryBlocks } from './text.js'
@@ -249,19 +250,33 @@ export function History({ owner, actions, undo, now }) {
   const [rows, setRows] = useState(null)
   const [more, setMore] = useState(null)
   const [paging, setPaging] = useState(false)
+  const [reloading, setReloading] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const reloadInFlight = useRef(null)
+  const reloadQueued = useRef(false)
+  const pagingInFlight = useRef(null)
+  const failedBefore = useRef(undefined)
+  const undoneIds = useRef(new Set())
   const latest = useRef(0)
   const alive = useRef(true)
   const load = useCallback(async (before) => {
     const ticket = ++latest.current
     try {
-      setLoadError('')
       const page = await actions.memoryHistory(owner.id, before)
       if (!alive.current || ticket !== latest.current) return ticket
-      setRows(prev => (before === undefined ? page.rows : [...(prev ?? []), ...page.rows]))
+      if (before === undefined || failedBefore.current === before) {
+        failedBefore.current = undefined
+        setLoadError('')
+      }
+      if (before === undefined && !reloadQueued.current) undoneIds.current.clear()
+      const nextRows = undoneIds.current.size > 0
+        ? page.rows.map(item => (undoneIds.current.has(item.id) ? { ...item, restored: true } : item))
+        : page.rows
+      setRows(prev => (before === undefined ? nextRows : [...(prev ?? []), ...nextRows]))
       setMore(page.more)
     } catch (failure) {
       if (!alive.current || ticket !== latest.current) return ticket
+      failedBefore.current = before
       setLoadError(failure?.message ?? String(failure))
       setRows(prev => prev ?? [])
     }
@@ -269,36 +284,100 @@ export function History({ owner, actions, undo, now }) {
   }, [owner.id])
   useEffect(() => {
     alive.current = true
+    failedBefore.current = undefined
+    pagingInFlight.current = null
+    undoneIds.current.clear()
+    setLoadError('')
     setRows(null)
     setMore(null)
     setPaging(false)
+    setReloading(false)
     void load()
-    return () => { alive.current = false; latest.current += 1 }
-  }, [owner.id])
-  const reload = async () => {
-    if (!alive.current) return
-    latest.current += 1
-    setPaging(false)
-    setRows(null)
-    setMore(null)
-    await load()
-  }
-  const undoRow = async row => (await undo(row) ? reload() : false)
-  const moreClick = async () => {
-    setPaging(true)
-    let ticket
-    try {
-      ticket = await load(more)
-    } finally {
-      if (alive.current && ticket === latest.current) setPaging(false)
+    return () => {
+      alive.current = false
+      latest.current += 1
+      reloadQueued.current = false
+      reloadInFlight.current = null
+      pagingInFlight.current = null
+      failedBefore.current = undefined
+      undoneIds.current.clear()
     }
+  }, [owner.id])
+  const reload = ({ again = false } = {}) => {
+    if (!alive.current) return Promise.resolve()
+    if (reloadInFlight.current) {
+      if (again) reloadQueued.current = true
+      return reloadInFlight.current
+    }
+    setReloading(true)
+    const run = (async () => {
+      try {
+        do {
+          reloadQueued.current = false
+          latest.current += 1
+          pagingInFlight.current = null
+          setPaging(false)
+          await load()
+        } while (reloadQueued.current && alive.current && reloadInFlight.current === run)
+      } finally {
+        if (reloadInFlight.current === run) {
+          reloadQueued.current = false
+          reloadInFlight.current = null
+          if (alive.current) setReloading(false)
+        }
+      }
+    })()
+    reloadInFlight.current = run
+    return run
   }
+  const undoRow = async (row) => {
+    if (!await undo(row)) return false
+    undoneIds.current.add(row.id)
+    if (alive.current) {
+      setRows(prev => (prev ? prev.map(item => (item.id === row.id ? { ...item, restored: true } : item)) : prev))
+    }
+    await reload({ again: true })
+    return false
+  }
+  const loadMore = (cursor = more) => {
+    if (!alive.current || reloadInFlight.current || cursor == null) return Promise.resolve()
+    if (pagingInFlight.current) return pagingInFlight.current
+    setPaging(true)
+    const run = (async () => {
+      let ticket
+      try {
+        ticket = await load(cursor)
+      } finally {
+        if (pagingInFlight.current === run) {
+          pagingInFlight.current = null
+          if (alive.current && ticket === latest.current) setPaging(false)
+        }
+      }
+    })()
+    pagingInFlight.current = run
+    return run
+  }
+  const retryLoad = () => (
+    failedBefore.current !== undefined ? loadMore(failedBefore.current) : reload()
+  )
   if (rows === null) return h(Skeleton)
-  if (loadError) return h('div', { className: 'bt-error', role: 'alert' }, hostText(loadError))
+  if (loadError && rows.length === 0) {
+    return h(RecoverableError, {
+      message: hostText(loadError),
+      onRetry: retryLoad,
+      retrying: reloading,
+    })
+  }
   if (rows.length === 0) return h('div', { className: 'bt-mem-none' }, t('No changes yet'))
   return h('div', { className: 'bt-mem-entries' },
+    loadError ? h(RecoverableError, {
+      compact: true,
+      message: hostText(loadError),
+      onRetry: retryLoad,
+      retrying: paging || reloading,
+    }) : null,
     h('ul', { className: 'bt-mem-list' }, rows.map(row => h(HistoryRow, { key: row.id, row, undo: undoRow, now }))),
-    more ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: paging, onClick: () => void moreClick() }, t('Load more')) : null)
+    more ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: paging || reloading, onClick: () => void loadMore() }, t('Load more')) : null)
 }
 
 function Reply({ answer, dismiss }) {
@@ -321,32 +400,69 @@ function Reply({ answer, dismiss }) {
 function useMemoryView(id, actions) {
   const [view, setView] = useState(null)
   const [error, setError] = useState('')
+  const [retrying, setRetrying] = useState(false)
   const timer = useRef(0)
   const latest = useRef(0)
   const alive = useRef(true)
-  const show = useCallback((next) => {
+  const inFlight = useRef(false)
+  const failedFlags = useRef(null)
+  const applyView = useCallback((next) => {
     setView(next)
     setError('')
+    failedFlags.current = null
     noteCount(id, next.entries.length)
   }, [id])
   const load = useCallback(async (flags = {}) => {
     clearTimeout(timer.current)
     const ticket = ++latest.current
+    inFlight.current = true
+    if (alive.current && failedFlags.current !== null) setRetrying(true)
     try {
       const next = await actions.memoryView(id, flags)
       if (!alive.current || ticket !== latest.current) return
-      show(next)
+      applyView(next)
       if (next.summarizing) timer.current = setTimeout(() => void load({ summarize: flags.summarize || flags.regenerate }), POLL_MS)
     } catch (failure) {
-      if (alive.current && ticket === latest.current) setError(failure?.message ?? String(failure))
+      if (alive.current && ticket === latest.current) {
+        failedFlags.current = flags
+        setError(failure?.message ?? String(failure))
+      }
+    } finally {
+      if (ticket === latest.current) {
+        inFlight.current = false
+        if (alive.current) setRetrying(false)
+      }
     }
-  }, [id])
+  }, [id, applyView])
+  // Commit a host-returned view from a mutation (pin, delete, move, etc.): invalidate any
+  // older read ticket, release in-flight retry state, cancel stale polling, and resume
+  // polling only if the committed view itself is still summarizing.
+  const show = useCallback((next) => {
+    if (!alive.current) return
+    clearTimeout(timer.current)
+    latest.current += 1
+    inFlight.current = false
+    setRetrying(false)
+    applyView(next)
+    if (next?.summarizing) timer.current = setTimeout(() => void load({ summarize: true }), POLL_MS)
+  }, [applyView, load])
+  const retry = useCallback((fallbackFlags = { summarize: true }) => {
+    if (inFlight.current) return undefined
+    return load(failedFlags.current ?? fallbackFlags)
+  }, [load])
   useEffect(() => {
     alive.current = true
+    setRetrying(false)
     void load({ summarize: true })
-    return () => { alive.current = false; clearTimeout(timer.current) }
+    return () => {
+      alive.current = false
+      latest.current += 1
+      inFlight.current = false
+      failedFlags.current = null
+      clearTimeout(timer.current)
+    }
   }, [id])
-  return { view, error, load, show }
+  return { view, error, retrying, load, retry, show }
 }
 
 function useNow(every) {
@@ -359,7 +475,7 @@ function useNow(every) {
 }
 
 export function MemoryDialog({ owner, actions, leaving = false }) {
-  const { view, error, load, show } = useMemoryView(owner.id, actions)
+  const { view, error, retrying, load, retry, show } = useMemoryView(owner.id, actions)
   const [page, setPage] = useState('summary')
   const [menu, setMenu] = useState(false)
   const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS)
@@ -499,7 +615,12 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
           h('button', { type: 'button', role: 'menuitem', disabled: count === 0 || view?.summarizing, onClick: regenerate },
             h('span', { className: 'bt-menu-label' }, t('Regenerate summary')))) : null),
       h('div', { className: 'bt-mem-body' },
-        error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, hostText(error)) : null,
+        error ? h(RecoverableError, {
+          message: hostText(error),
+          onRetry: () => retry({ summarize: page === 'summary' }),
+          retrying,
+          compact: view !== null,
+        }) : null,
         view === null ? (error ? null : h(Skeleton))
           : page === 'entries' ? h(Entries, { owner, view, remove, pin, layer, openMove, undoTidy })
             : page === 'history' ? h(History, { owner, actions, undo, now })

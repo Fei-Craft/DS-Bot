@@ -5,11 +5,12 @@ import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
-import { dateLocale, language, t } from './i18n.js'
+import { dateLocale, hostText, language, t } from './i18n.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { ownedPopups } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
+import { RecoverableError } from './ui/controls.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { SelectMenu } from './select-menu.js'
 import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, tokensOf } from '../shared/usage-data.js'
@@ -720,48 +721,82 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     setColorRev(n => n + 1)
     flushModelColors()
   }
+  const [retrying, setRetrying] = useState(false)
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
+  const [errorEpoch, setErrorEpoch] = useState(0)
+  const failedQueryRef = useRef(false)
+  failedQueryRef.current = queryFailed
+  const retryRef = useRef(null)
   useEffect(() => {
     if (!active) {
       setLoading(false)
+      setRetrying(false)
+      retryRef.current = null
+      if (failedQueryRef.current) setErrorEpoch(n => n + 1)
       return undefined
     }
     let stopped = false
     let timer
+    let inFlight = null
+    let hasError = failedQueryRef.current
+    setRetrying(false)
     const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+    setVisible(!isHidden())
     const schedule = (ms) => {
       clearTimeout(timer)
       if (stopped || isHidden()) return
-      timer = setTimeout(load, ms)
+      timer = setTimeout(() => void load(), ms)
     }
     const queryRangeId = rangeId
     const querySpan = span ? { from: span.from, to: span.to } : null
     const queryFocusId = normalizedFocusId
-    const load = async () => {
+    const load = () => {
+      if (stopped) return undefined
+      if (inFlight) return inFlight
+      clearTimeout(timer)
       setLoading(true)
-      try {
-        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId))
-        if (stopped) return
-        // A large render: as a transition it yields to the browser while it runs.
-        startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }))
-        setFailed({ key: '', message: '' })
-        setLoading(false)
-        // While older chats are still being read, totals catch up quickly.
-        schedule(value.scanning ? 3000 : 20000)
-      } catch (failure) {
-        if (stopped) return
-        setFailed({ key: queryKey, message: failure?.message ?? String(failure) })
-        setLoading(false)
-        schedule(10000)
-      }
+      if (hasError) setRetrying(true)
+      const promise = (async () => {
+        try {
+          const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId))
+          if (stopped) return
+          hasError = false
+          // A large render: as a transition it yields to the browser while it runs.
+          startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }))
+          setFailed({ key: '', message: '' })
+          // While older chats are still being read, totals catch up quickly.
+          schedule(value.scanning ? 3000 : 20000)
+        } catch (failure) {
+          if (stopped) return
+          hasError = true
+          setFailed({ key: queryKey, message: failure?.message ?? String(failure) })
+          schedule(10000)
+        } finally {
+          inFlight = null
+          if (!stopped) {
+            setLoading(false)
+            setRetrying(false)
+          }
+        }
+      })()
+      inFlight = promise
+      return promise
+    }
+    retryRef.current = () => {
+      if (stopped) return undefined
+      return inFlight ?? load()
     }
     const onVisibility = () => {
-      if (isHidden()) clearTimeout(timer)
+      const hidden = isHidden()
+      setVisible(!hidden)
+      if (hidden) clearTimeout(timer)
       else if (!stopped) void load()
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     if (!isHidden()) void load()
     return () => {
       stopped = true
+      retryRef.current = null
       clearTimeout(timer)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
     }
@@ -886,7 +921,15 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   useEffect(() => { root.current?.closest('.bt-settings-scroll')?.scrollTo?.({ top: 0 }) }, [focusId])
 
   if (!view) {
-    return error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error)
+    return error
+      ? h(RecoverableError, {
+          key: `${errorEpoch}:${queryKey}`,
+          title: t('Could not load usage'),
+          message: hostText(error),
+          hint: visible ? t('Retrying automatically every 10 seconds.') : '',
+          retrying,
+          onRetry: () => retryRef.current?.(),
+        })
       : h('div', { className: 'bt-us', 'aria-busy': true }, h(Skeleton))
   }
   const hasUsage = view.firstHour !== undefined ? view.firstHour !== null : view.rows.length > 0
@@ -995,7 +1038,13 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       h(Tabs, { label: t('Time range'), value: rangeId, onChange: chooseRange, options: rangeOptions, boxRef: tabs }),
       view.scanning ? h('span', { className: 'bt-us-note', role: 'status' }, t('Still reading older chats; totals may grow.')) : null,
       picking ? h(SpanPicker, { span, today, oldest, active: activeDays, near: tabs, onPick: pickSpan, onClose: () => setPicking(false) }) : null),
-    error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
+    error ? (queryFailed ? h(RecoverableError, {
+      key: `${errorEpoch}:${queryKey}`,
+      compact: true,
+      message: hostText(error),
+      retrying,
+      onRetry: () => retryRef.current?.(),
+    }) : h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, hostText(error))) : null,
     body)
 }
 

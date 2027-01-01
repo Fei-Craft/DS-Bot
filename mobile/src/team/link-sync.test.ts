@@ -661,11 +661,15 @@ test('useTeamLink backs off on ACCOUNT_AUTH_REQUIRED and reconnects immediately 
   let signedIn = false
   let authListener: (() => void) | undefined
   let openAttempts = 0
+  let resolveSecondOpen: (() => void) | undefined
   const h = mountUseTeamLink({
     async onOpen() {
       openAttempts += 1
       if (!signedIn) {
         throw Object.assign(new Error('Sign in required'), { code: 'ACCOUNT_AUTH_REQUIRED' })
+      }
+      if (openAttempts === 2) {
+        await new Promise<void>(resolve => { resolveSecondOpen = resolve })
       }
     },
     async onStateCall() {
@@ -687,14 +691,20 @@ test('useTeamLink backs off on ACCOUNT_AUTH_REQUIRED and reconnects immediately 
   const failed = h.render()
   assert.equal(failed.online, false)
   assert.equal(failed.authError, 'ACCOUNT_AUTH_REQUIRED')
+  assert.ok(failed.error !== null)
   assert.equal(openAttempts, 1)
   t.mock.timers.tick(authRetryMs - 1)
   await flushAsync()
   assert.equal(openAttempts, 1, 'expected 30s auth backoff timer to hold off retries')
 
-  // Completing sign-in triggers subscribeCloudAuth -> cancels backoff and reconnects immediately
+  // Completing sign-in triggers subscribeCloudAuth -> clears both authError and stale error immediately while dialing
   signedIn = true
   authListener?.()
+  const dialing = h.render()
+  assert.equal(dialing.authError, null)
+  assert.equal(dialing.error, null, 'stale auth error copy must clear immediately during post-login reconnect dial')
+
+  resolveSecondOpen?.()
   await flushAsync()
 
   const recovered = h.render()
@@ -1936,6 +1946,72 @@ test('direct call("state", { since: -1 }) merges fresh sideChats into team immed
   assert.deepEqual((h.render().team as any)?.sideChats?.b1, [{ chatId: 'sc-new', entries: [] }])
 })
 
+test('useTeamLink sets pairingRejected on NOT_PAIRED and PAIRING_REJECTED, halts auto-reconnect, and resets on computer switch or manual reconnect', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const code of ['NOT_PAIRED', 'PAIRING_REJECTED'] as const) {
+    let shouldReject = true
+    let cloudListener: (() => void) | undefined
+    const h = mountUseTeamLink({
+      onOpen: async () => {
+        if (shouldReject) throw Object.assign(new Error('rejected'), { code })
+      },
+      onStateCall: async () => ({ revision: 1, bots: [], rooms: [] }) as TeamState,
+      linkHooks: {
+        subscribeCloudAuth: (fn: () => void) => {
+          cloudListener = fn
+          return () => { cloudListener = undefined }
+        },
+      },
+    })
+    t.after(h.cleanup)
+
+    assert.equal(h.render().pairingRejected, false)
+    await flushAsync()
+
+    const rejectedSnap = h.render()
+    assert.equal(rejectedSnap.pairingRejected, true, `${code} must set pairingRejected`)
+    assert.equal(rejectedSnap.authError, null)
+    assert.equal(rejectedSnap.team, null)
+    const opensAfterReject = h.openArgs.length
+    assert.equal(opensAfterReject, 1)
+
+    // Background/foreground and cloud-auth events must not restart automatic dials while rejected.
+    h.appState('background')
+    h.appState('active')
+    cloudListener?.()
+    await flushAsync()
+    t.mock.timers.tick(60_000)
+    await flushAsync()
+    assert.equal(h.openArgs.length, opensAfterReject, `${code} must keep automatic reconnect halted`)
+
+    // Manual reconnect() clears pairingRejected and initiates a fresh dial.
+    shouldReject = false
+    h.render().reconnect()
+    await flushAsync()
+    assert.equal(h.openArgs.length, opensAfterReject + 1)
+    assert.equal(h.render().pairingRejected, false)
+    assert.equal(h.render().online, true)
+
+    // Re-pairing the same computer (same hostDeviceId/server, new hostKey) clears pairingRejected
+    // immediately and starts a fresh dial with the new hostKey.
+    shouldReject = true
+    const computer2 = { server: 'wss://b', hostDeviceId: 'h2', hostKey: 'k2', name: 'Other Mac' }
+    const beforeRepair = h.render(computer2)
+    assert.equal(beforeRepair.pairingRejected, false)
+    await flushAsync()
+    assert.equal(h.render(computer2).pairingRejected, true)
+
+    shouldReject = false
+    const computer2Repaired = { server: 'wss://b', hostDeviceId: 'h2', hostKey: 'k2-repaired', name: 'Other Mac' }
+    const repaired = h.render(computer2Repaired)
+    assert.equal(repaired.pairingRejected, false, 're-pairing with a new hostKey must clear pairingRejected immediately')
+    await flushAsync()
+    assert.equal((h.openArgs.at(-1)?.[0] as { hostKey?: string } | undefined)?.hostKey, 'k2-repaired')
+    assert.equal(h.render(computer2Repaired).online, true)
+    assert.equal(h.render(computer2Repaired).pairingRejected, false)
+  }
+})
+
 test('errorText and useTeamLink surface friendly relay capacity copy and back off on dial failure and mid-session drops', async (t) => {
   assert.equal(errorTextFn(Object.assign(new Error('RATE_LIMITED'), { code: 'RATE_LIMITED' })), 'The relay server is busy right now due to high traffic. Please try again later.')
   assert.equal(errorTextFn(new Error('RATE_LIMITED')), 'The relay server is busy right now due to high traffic. Please try again later.')
@@ -2116,21 +2192,25 @@ test('useTeamLink preserves capacity and auth closeReason errors when link drops
 test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wiping state', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
 
+  let tlsBlocked = true
   const h = mountUseTeamLink({
     async onOpen() {
-      throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+      if (tlsBlocked) {
+        throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+      }
     },
     async onStateCall() {
       return { revision: 1, bots: [] }
     },
   })
   t.after(h.cleanup)
-  h.render()
+  assert.equal(h.render().configBlocked, false)
   await flushAsync()
   t.mock.timers.tick(60_000)
   await flushAsync()
   assert.equal(h.openArgs.length, 1, 'ANDROID_RELAY_TLS_REQUIRED must not schedule reconnect timers')
   assert.match(String(h.render().error), /wss:\/\//)
+  assert.equal(h.render().configBlocked, true, 'ANDROID_RELAY_TLS_REQUIRED must expose configBlocked=true')
 
   // Foreground wake must not retry a deterministic TLS configuration error either.
   h.appState('background')
@@ -2139,6 +2219,16 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   t.mock.timers.tick(60_000)
   await flushAsync()
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
+  assert.equal(h.render().configBlocked, true)
+
+  // Re-pairing the same computer with a wss:// server clears configBlocked immediately and connects.
+  tlsBlocked = false
+  const repairedComputer = { server: 'wss://relay.example.com', hostDeviceId: 'h1', hostKey: 'k1', name: 'Mac' }
+  assert.equal(h.render(repairedComputer).configBlocked, false, 'updating server to wss:// must clear configBlocked immediately')
+  await flushAsync()
+  assert.equal(h.openArgs.length, 2)
+  assert.equal(h.render(repairedComputer).configBlocked, false)
+  assert.equal(h.render(repairedComputer).online, true)
 })
 
 test('useTeamLink treats NOT_PAIRED closeReason as terminal both mid-session and during initial hello RPC', async (t) => {
@@ -2412,4 +2502,108 @@ test('stale client bot/read-only write rejection after host switch does not pois
   // 4. Subsequent write on Host B must still go through without failing READ_ONLY.
   await h.render(hostB).call('bot-update', { id: 'b1', name: 'Beta2' })
   assert.equal(hostBWriteCalls, 1, 'writable Host B must not be poisoned by stale Host A read-only rejection')
+})
+
+test('useTeamLink reconnect() while already connected preserves scheduled foreground state polling', async (t) => {
+  const scheduled: { delay: number; run: () => void; cancelled: boolean }[] = []
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  let nextId = 1
+  const activeTimers = new Map<number, { delay: number; run: () => void; cancelled: boolean }>()
+
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    const delay = typeof ms === 'number' ? ms : 0
+    if (delay >= 1000) {
+      const id = nextId++
+      const entry = { delay, run: fn, cancelled: false }
+      activeTimers.set(id, entry)
+      scheduled.push(entry)
+      return id as unknown as ReturnType<typeof setTimeout>
+    }
+    return origSetTimeout(fn, ms)
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    const entry = activeTimers.get(id as unknown as number)
+    if (entry) {
+      entry.cancelled = true
+      activeTimers.delete(id as unknown as number)
+      return
+    }
+    origClearTimeout(id)
+  }) as typeof clearTimeout
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  })
+
+  let stateCalls = 0
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      return {
+        revision: stateCalls,
+        bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+        questions: {},
+        work: { approvals: [] },
+      }
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(stateCalls, 1)
+  assert.equal(scheduled.length, 1, 'initial state poll should schedule next foreground POLL_MS timer')
+
+  // Calling reconnect() while connected must be a no-op and MUST NOT cancel the scheduled poll timer.
+  h.render().reconnect()
+  assert.equal(scheduled[0].cancelled, false, 'reconnect() while connected must not clear the foreground poll timer')
+
+  // Firing the scheduled timer still polls the host and advances revision.
+  scheduled[0].run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(stateCalls, 2, 'scheduled foreground state poll must still execute')
+  assert.equal((h.render().team as TeamState).revision, 2)
+})
+
+test('useTeamLink clears configBlocked when effect restarts on identity change even while dialing or hitting transient errors', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  let attempt = 0
+  let resolveSecondDial: (() => void) | undefined
+  const h = mountUseTeamLink({
+    async onOpen() {
+      attempt += 1
+      if (attempt === 1) {
+        throw Object.assign(new Error('TLS is required for nonlocal Android relay addresses'), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+      }
+      if (attempt === 2) {
+        await new Promise<void>(resolve => { resolveSecondDial = resolve })
+        throw Object.assign(new Error('Host is offline'), { code: 'HOST_OFFLINE' })
+      }
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+  })
+  t.after(h.cleanup)
+
+  const computer = { server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC' }
+  const id1 = { deviceId: 'p1', publicKey: 'k', privateKey: 's', accessToken: 't1' }
+  const id2 = { deviceId: 'p1', publicKey: 'k', privateKey: 's', accessToken: 't2' }
+
+  h.render(computer, id1)
+  await flushAsync()
+  assert.equal(h.render(computer, id1).configBlocked, true)
+
+  // Updating identity.accessToken restarts useEffect without changing hostDeviceId/hostKey/server.
+  // configBlocked must be cleared immediately while the new dial is in flight.
+  const duringDial = h.render(computer, id2)
+  assert.equal(duringDial.configBlocked, false, 'effect restart must clear configBlocked before openLink resolves')
+  assert.equal(attempt, 2)
+
+  // Even if the new dial fails with a transient error, configBlocked must remain false.
+  resolveSecondDial?.()
+  await flushAsync()
+  assert.equal(h.render(computer, id2).configBlocked, false, 'transient dial error after effect restart must keep configBlocked=false')
 })

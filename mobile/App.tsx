@@ -1,12 +1,12 @@
 import 'react-native-gesture-handler'
 import { StatusBar } from 'expo-status-bar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, AppState, Linking, Platform, Text, useColorScheme, View } from 'react-native'
+import { ActivityIndicator, AppState, Linking, Platform, useColorScheme, View } from 'react-native'
 import { takePairingFragment } from './src/team/pair-fragment.ts'
 import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackParams } from './src/team/cloud-auth.ts'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
-import { setLang } from './src/ui/i18n.ts'
+import { setLang, t } from './src/ui/i18n.ts'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
@@ -26,6 +26,7 @@ import { clearIosBadge, setNativeUiState } from './src/team/notifications-native
 import { loadSeen } from './src/team/seen.ts'
 import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.tsx'
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
+import { RecoveryState } from './src/ui/recovery-state.tsx'
 import { avatarClock, noteInput } from './src/ui/avatar/host.ts'
 import { palette, ThemeContext, useTheme } from './src/ui/tokens.ts'
 import { Pair } from './src/screens/Pair.tsx'
@@ -160,8 +161,11 @@ function Boot({ lang }: { lang?: string }) {
   const releaseNotesCheckedRef = useRef(false)
   const uiReadyRef = useRef<Promise<unknown>>(Promise.resolve())
 
+  const bootLoadRef = useRef<() => Promise<void>>(async () => {})
+
   useEffect(() => {
     let active = true
+    let bootInFlight = false
     void loadSeen().finally(() => setSeenReady(true))
     let appSub: { remove(): void } | undefined
     if (Platform.OS === 'android') {
@@ -241,30 +245,41 @@ function Boot({ lang }: { lang?: string }) {
       if (uri !== undefined) { setOffer(uri); setAdding(true) }
     }
 
+    const runBootLoad = async () => {
+      if (DEMO || !active || bootInFlight) return
+      bootInFlight = true
+      setBootError(null)
+      try {
+        const [identityMeta, initialUrl] = await Promise.all([
+          loadIdentityWithMeta(),
+          Platform.OS === 'web' ? Promise.resolve(null) : Linking.getInitialURL().catch(() => null),
+        ])
+        if (!active) return
+        setIdentity(identityMeta.identity)
+        setHadExistingIdentity(identityMeta.existed)
+        // Fresh installs silently record the current version right away so quitting on
+        // the pairing screen does not turn the next launch into a false upgrade. Existing
+        // installs wait until ThemedShell (hosting ReleaseNotesModal) is mounted before
+        // claiming lastSeenVersion so an unpaired launch never swallows the popup.
+        if (!identityMeta.existed) {
+          void seedFreshInstallReleaseNotes({ currentVersion: currentAppVersion() })
+        }
+        const handledHost = initialUrl ? await applyDeepLink(initialUrl) : false
+        if (!active) return
+        if (!handledHost || !parseOpenChatUrl(initialUrl)?.hostId) {
+          const saved = await loadComputer()
+          if (active) setComputer(saved ?? null)
+        }
+      } catch (failure) {
+        if (active) setBootError(errorText(failure))
+      } finally {
+        bootInFlight = false
+      }
+    }
+    bootLoadRef.current = runBootLoad
+
     if (!DEMO) {
-      Promise.all([
-        loadIdentityWithMeta(),
-        Platform.OS === 'web' ? Promise.resolve(null) : Linking.getInitialURL().catch(() => null),
-      ])
-        .then(async ([identityMeta, initialUrl]) => {
-          if (!active) return
-          setIdentity(identityMeta.identity)
-          setHadExistingIdentity(identityMeta.existed)
-          // Fresh installs silently record the current version right away so quitting on
-          // the pairing screen does not turn the next launch into a false upgrade. Existing
-          // installs wait until ThemedShell (hosting ReleaseNotesModal) is mounted before
-          // claiming lastSeenVersion so an unpaired launch never swallows the popup.
-          if (!identityMeta.existed) {
-            void seedFreshInstallReleaseNotes({ currentVersion: currentAppVersion() })
-          }
-          const handledHost = initialUrl ? await applyDeepLink(initialUrl) : false
-          if (!active) return
-          if (!handledHost || !parseOpenChatUrl(initialUrl)?.hostId) {
-            const saved = await loadComputer()
-            if (active) setComputer(saved ?? null)
-          }
-        })
-        .catch(failure => { if (active) setBootError(errorText(failure)) })
+      void runBootLoad()
     } else if (Platform.OS !== 'web') {
       void Linking.getInitialURL().then(url => applyDeepLink(url)).catch(() => {})
     }
@@ -275,6 +290,7 @@ function Boot({ lang }: { lang?: string }) {
 
     return () => {
       active = false
+      bootLoadRef.current = async () => {}
       stopUpdater()
       appSub?.remove()
       urlSub?.remove()
@@ -323,10 +339,21 @@ function Boot({ lang }: { lang?: string }) {
   const paired = useCallback((next: SavedComputer) => { setAdding(false); setOffer(null); setComputer(next) }, [])
   const clearOpenLink = useCallback(() => setOpenLink(null), [])
 
+  const retryBoot = useCallback(() => bootLoadRef.current(), [])
+
   if (DEMO && lang !== undefined && seenReady) {
     return <ComputersCtx.Provider value={actions}><DemoProvider><ThemedShell lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} /></DemoProvider></ComputersCtx.Provider>
   }
-  if (bootError !== null) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><Text style={{ color: p.danger }}>{bootError}</Text></View>
+  if (bootError !== null) {
+    return (
+      <RecoveryState
+        title={t('Could not start DS Bot')}
+        message={bootError}
+        actionLabel={t('Retry')}
+        onAction={retryBoot}
+      />
+    )
+  }
   if (identity === null || computer === undefined || lang === undefined || !seenReady) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><ActivityIndicator color={p.accent} /></View>
   if (computer === null || adding) return <ThemeProvider><Pair identity={identity} offer={offer} onPaired={paired} onCancel={computer !== null ? () => { setAdding(false); setOffer(null) } : undefined} /></ThemeProvider>
   return <ComputersCtx.Provider value={actions}><Linked computer={computer} identity={identity} lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} announcementsReady={releaseNotesSettled} /></ComputersCtx.Provider>
