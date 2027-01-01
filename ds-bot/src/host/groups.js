@@ -706,8 +706,7 @@ export function install(rt) {
     const shown = headOf(whole, GROUP_LINE_READ)
     return whole.length > shown.length ? `${shown}… (cut; ${whole.length} characters in all)` : shown
   }
-  const memberTranscript = (room, lines) => {
-    const textOfLine = memberText(room)
+  const memberTranscript = (room, lines, textOfLine) => {
     const sessionId = rt.sessionOfRoom(room)
     return lines.map(line => {
       const user = line.botId === undefined && line.kind === undefined && line.eventSource !== true && line.event !== true
@@ -744,6 +743,7 @@ export function install(rt) {
     laterPosts.delete(roomId)
     stoppedFinishing.delete(roomId)
     roomStopGen.delete(roomId)
+    fullRoomStopGen.delete(roomId)
     roomRoundSeq.delete(roomId)
     forgetRoomSessionOwners(roomId)
     inFlightRoomDrains.delete(roomId)
@@ -6575,6 +6575,8 @@ export function install(rt) {
   const stoppedDequeuedPosts = new WeakSet()
   /** @type {Map<string, number>} */
   const roomStopGen = new Map()
+  // Cancelling just the other Bots also advances roomStopGen, but does not park user input.
+  const fullRoomStopGen = new Map()
   const roomRoundSeq = new Map()
   const sessionTurnSeq = new Map()
   const roomSessionOwners = new Map()
@@ -6605,6 +6607,10 @@ export function install(rt) {
     }
     const currentGen = roomStopGen.get(room.id) ?? 0
     return isBotPendingPost(post) && Number.isInteger(post.stopGen) && post.stopGen < currentGen
+  }
+  const isPreStopPost = (room, post) => {
+    const currentGen = fullRoomStopGen.get(room.id) ?? 0
+    return currentGen > 0 && Number.isInteger(post?.stopGen) && post.stopGen < currentGen
   }
   const noteDequeuedPosts = (roundKey, roomId, posts) => {
     if (roundKey === undefined || roundKey === null || !Array.isArray(posts) || posts.length === 0) return
@@ -6920,11 +6926,13 @@ export function install(rt) {
     if (handle === null) return
     const work = handle.getWork(parentWorkId)
     if (work === undefined || (!isCallerWork(work) && !isCallWork(work))) return
-    if (work.status !== 'waiting' && !(work.status === 'queued' && roomClarification(parentWorkId, 'answer') !== undefined)) return
-    const parked = turnEndParkedCallers.get(parentWorkId) ?? {}
-    turnEndParkedCallers.delete(parentWorkId)
+    if (work.status !== 'waiting' && !(work.status === 'queued' && (roomClarification(parentWorkId, 'answer') !== undefined || work.originKind === 'group'))) return
+    // A cancelled relay may still have a report wait. Keep its end-of-turn record
+    // until the last obligation closes so that report settlement can recheck it.
     if (openChildWaitsOf(parentWorkId).length > 0 || handle.listWaits({ workId: parentWorkId, status: 'open' }).length > 0) return
     if ((pendingQueuedChildRelays.get(parentWorkId)?.size ?? 0) > 0) return
+    const parked = turnEndParkedCallers.get(parentWorkId) ?? {}
+    turnEndParkedCallers.delete(parentWorkId)
     const room = rt.roomOf(work.roomId)
     if (room === undefined) return
     const member = rt.botOf(work.botId)
@@ -7709,6 +7717,7 @@ export function install(rt) {
   const roomReports = createRoomReports(rt, {
     hasActiveRoomCalls,
     exitMemberRoomCalls: (room, botId) => exitMemberRoomCalls(room, botId),
+    releaseOrphanedCallerWork,
     activeInRoom,
     runningRound: roomId => runningRound(roomId),
     isFinalizing: roomId => finalizing.has(roomId),
@@ -8503,25 +8512,39 @@ export function install(rt) {
     const omittedNotice = omittedCount > 0
       ? `(${omittedCount} earlier unread group message${omittedCount === 1 ? '' : 's'} not shown here; use read_group_chat to read them.)`
       : ''
+    const shown = [...earlier, ...owed.flatMap(result => result.line ?? []), ...current]
+    const stoppedImages = shown.flatMap(line => line.imageReadingStopped === true ? (line.images ?? []) : [])
+    const ready = stoppedImages.length ? await rt.readyGroupImages(stoppedImages, member) : undefined
+    // Only the member missing an image needs a note. Leave the shared history intact.
+    const readLine = memberText(room)
+    const promptLine = line => {
+      const text = readLine(line)
+      if (line.imageReadingStopped !== true || !line.images?.length) return text
+      const images = line.images.filter(image => image != null)
+      const missing = images.flatMap((image, i) => ready.has(image) ? [] : [i + 1])
+      if (missing.length === 0) return text
+      if (images.length === 1) return `${text}\n[Image attached but not read.]`
+      const label = missing.length === 1 ? 'Image' : 'Images'
+      return `${text}\n[${label} ${missing.join(', ')} of ${images.length} attached but not read.]`
+    }
     const text = [
       ...headerBlocks,
       goal,
       earlier.length
-        ? `Earlier in the group, before this round (context only):\n${omittedNotice ? `${omittedNotice}\n` : ''}${memberTranscript(room, earlier)}`
+        ? `Earlier in the group, before this round (context only):\n${omittedNotice ? `${omittedNotice}\n` : ''}${memberTranscript(room, earlier, promptLine)}`
         : omittedNotice,
       owed.length ? `Results of the work you asked for that the lines here leave out (oldest first):\n${owed.map(result => (result.line
-        ? transcript([result.line], memberText(room), line => projectRoomLine(room, line))
+        ? transcript([result.line], promptLine, line => projectRoomLine(room, line))
         : `[${result.name}'s result, message #${result.seq}, is not available here; read_group_chat with seq ${result.seq} reads it]`)).join('\n')}` : '',
       quiet.length ? `Finished without a closing message: ${quiet.join(' and ')}. What they said while they worked is their result; read_group_chat reads it.` : '',
       current.length
-        ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${memberTranscript(room, current)}`
+        ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${memberTranscript(room, current, promptLine)}`
         : 'Nothing new in this round since your last message.',
       round.shown?.includes(member.id) ? '' : referenceNote(round.references),
       working.length > 0 ? `Still at work on what they were asked; each posts here when done: ${working.map(item => `${item.bot.name} (${minutesSince(item.since)} min${item.unread > 0 ? `, with ${item.unread} group message(s) it has not read yet` : ''})`).join(', ')}.` : '',
       ...placeLines(round, slot),
       footer,
     ].filter(Boolean).join('\n\n')
-    const shown = [...earlier, ...owed.flatMap(result => result.line ?? []), ...current]
     // Taint this member's slot whenever ANY line delivered for THIS round (`current`) or
     // `owed` child results is untrusted (covering co-round IM/API posts and Watch-tainted
     // visible `late`/`progress` Bot replies without tainting subsequent clean Owner rounds
@@ -8590,7 +8613,12 @@ export function install(rt) {
         }
       }
     }
-    return { text, images: shown.flatMap(line => line.images ?? []), files, meta: nextMeta, seenSnapshot, ...(promptUntrusted ? { untrusted: true } : {}) }
+    const images = shown.flatMap(line => line.imageReadingStopped === true
+      ? (line.images ?? []).filter(attachment => ready.has(attachment))
+      : (line.images ?? []))
+      // Inline images have no attachment handle. DSH rejects the entire turn for an empty block.
+      .filter(attachment => attachment != null)
+    return { text, images, files, meta: nextMeta, seenSnapshot, ...(promptUntrusted ? { untrusted: true } : {}) }
   }
 
   async function finishedLines(room, slot) {
@@ -10446,6 +10474,10 @@ export function install(rt) {
     const post = { ...extra, botId: sender.id, name: sender.name, text }
     const opened = openingCall(room, post)
     const { kind, ordered } = opened
+    // External calls arrive as invites but still carry the caller's queued obligation.
+    const relayParentId = extra.exchangeId !== undefined && (kind === 'call' || (extra.externalPost === true && isCallRoute(extra.route)))
+      ? (extra.parentWorkId ?? extra.parentBatchKey)
+      : undefined
     // A post deduped at admission carries its final speaker outcome: its deduped members
     // are never woken, even if the post queued into a running round, and nothing scans or
     // merges a second time.
@@ -10457,7 +10489,7 @@ export function install(rt) {
       // Even with zero surviving speakers the relay resolved — clear its marker so a parent
       // parked on it re-evaluates instead of stranding (every target deduplicated: no child
       // work, no wait, no result will ever come from this relay).
-      if (kind === 'call') clearPendingChildRelay(extra.parentWorkId ?? extra.parentBatchKey, extra.exchangeId)
+      if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, extra.exchangeId)
       return admissionDuplicateIds !== undefined && admissionDuplicateIds.size > 0 ? 'duplicate' : false
     }
     const postTrust = roomPostTrust(post)
@@ -10514,7 +10546,7 @@ export function install(rt) {
       })
       // The relay resolved — after `callIn`'s transaction committed any real children, so
       // the orphan re-check can never beat child creation. Idempotent with the cold path.
-      clearPendingChildRelay(extra.parentWorkId ?? extra.parentBatchKey, extra.exchangeId)
+      if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, extra.exchangeId)
       if (result.cycle) return 'cycle'
       if (result.duplicate === true) return 'duplicate'
       // Only actually-admitted peers get report tracking, goal accounting and scoped-report
@@ -10538,20 +10570,33 @@ export function install(rt) {
       : dedupeInviteSpeakers(room, sender.id, speakers, text, { excludeExchangeId: extra.exchangeId, fullText: extra.fullText, files: extra.files })
     const admittedSpeakers = deduped.speakers
     if (admittedSpeakers.length === 0) {
+      if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, extra.exchangeId)
       return deduped.duplicates.length > 0 ? 'duplicate' : true
     }
     // `by` is undefined for an invite even though a Bot posted it: no `openRoomCall` work
     // opens, so the invite registers its input for reverse-direction dedup instead — with
     // the poster's identity, so a private Bot's invite matches only for the poster.
     callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, activitySeq: extra.logged, externalInvite: namedExternalPost(extra), ...(postTrust ? { trust: postTrust } : {}) })
+    if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, extra.exchangeId)
     if (rt.isAdminOf(room, sender.id)) for (const peer of admittedSpeakers) rt.goalTaskWorking?.(room.id, peer.id)
     expandScopedReports(room.id, sender.id, admittedSpeakers)
     if (extra.reportBack) trackScopedReport(room, sender, extra, admittedSpeakers.map(peer => peer.id))
     return deduped.duplicates.length > 0 ? { ok: true, duplicates: deduped.duplicates } : true
   }
 
+  // A report may already be tracking a real invite. Only cancel the queued obligation.
+  const retireQueuedPost = (post, dropReport = true) => {
+    if (dropReport && post.reportId !== undefined) dropRoomReport(post.reportId, { queuedOnly: true })
+    if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+  }
+  const discardStoppedPost = (room, post) => {
+    if (!isPostStoppedByRoomGen(room, post)) return false
+    retireQueuedPost(post)
+    return true
+  }
+
   async function joinRound(room, running, posts, agent) {
-    const filterJoinPosts = list => list.filter(post => !isPostStoppedByRoomGen(room, post))
+    const filterJoinPosts = list => list.filter(post => !discardStoppedPost(room, post))
     posts = filterJoinPosts(posts)
     if (posts.length === 0) return
     // The posts left every scanned queue the moment `group_relay` dequeued them, but the
@@ -10560,6 +10605,7 @@ export function install(rt) {
     // noted BEFORE the `await` below, so even the wait for a still-starting round (and the
     // save inside this function) never opens a visibility gap.
     noteDequeuedPosts(running, room.id, posts)
+    const abortedBeforeWait = running.abort?.signal.aborted === true
     let round
     try {
       round = running.starting ? await running.ready : running
@@ -10569,6 +10615,28 @@ export function install(rt) {
         return
       }
       if (round === undefined) {
+        if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+          sweepDequeuedPosts(running)
+          return
+        }
+        if (
+          (!abortedBeforeWait && running.abort?.signal.aborted === true)
+          || posts.every(post => isPreStopPost(room, post))
+        ) {
+          // Stop happened after these posts were queued (either while they waited for the
+          // opening or before group_relay entered joinRound). Keep user and draft posts for
+          // the next message, and retire any cancelled Bot relays.
+          sweepDequeuedPosts(running)
+          const kept = posts.filter(post => {
+            if (!isBotPendingPost(post)) return true
+            rememberStoppedRelay(post.exchangeId)
+            rememberStoppedRelay(post.reportId)
+            if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+            return false
+          })
+          if (kept.length > 0) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...kept])
+          return
+        }
         const current = runningRound(room.id)
         if (current !== undefined) {
           // Hand the lane to the round the recursion re-notes it under: no leaked entries
@@ -10577,7 +10645,6 @@ export function install(rt) {
           return joinRound(room, current, posts, agent)
         }
         sweepDequeuedPosts(running)
-        if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
         if (finalizing.has(room.id)) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
         else {
           const resolvedAgent = agent ?? await rt.resolveAgent(rt.sessionOfRoom(room))
@@ -10617,7 +10684,11 @@ export function install(rt) {
     try {
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const post of posts) {
-      if (post.logged !== undefined || isPostStoppedByRoomGen(room, post)) continue
+      if (discardStoppedPost(room, post)) {
+        clearDequeuedPost(round, room.id, post)
+        continue
+      }
+      if (post.logged !== undefined) continue
       const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
       if (post.resumedPause === true || resumedIds !== undefined) {
         for (const wId of resumedIds ?? []) {
@@ -10663,6 +10734,10 @@ export function install(rt) {
         const postWithSeq = typeof loggedSeq === 'number' ? { ...post, logged: loggedSeq } : post
         if (namedExternalPost(postWithSeq) && Number.isInteger(loggedSeq)) {
           await lineWrites.get(lineWriteKey(room, loggedSeq))?.catch(() => {})
+          if (discardStoppedPost(room, post)) {
+            clearDequeuedPost(round, room.id, post)
+            continue
+          }
         }
         const callOutcome = callPost(room, round, sender, post.text ?? '', postWithSeq)
         if (callOutcome === 'closed') {
@@ -10721,6 +10796,17 @@ export function install(rt) {
     }
   }
 
+  const offReportWorkSettled = rt.onWorkSettled?.(({ work, outcome } = {}) => {
+    if (disposed || !work || typeof work !== 'object') return
+    if (outcome !== 'stopped' && outcome !== 'failed') return
+    const isReport = work.meta?.kind === REPORT_WORK_KIND
+      || work.meta?.migratedFrom === 'state.roomReports'
+      || (typeof work.workId === 'string' && work.workId.startsWith('room-report:'))
+    if (!isReport) return
+    if (typeof work.parentWorkId === 'string' && work.parentWorkId !== '') {
+      releaseOrphanedCallerWork(work.parentWorkId)
+    }
+  })
   const offAdoptMigration = rt.registerAdoptMigration?.(({ state: adoptedState, writer }) => {
     if (!writer) return false
     let changed = false
@@ -10744,6 +10830,9 @@ export function install(rt) {
   ctx.effect(() => () => {
     disposed = true
     disposeController.abort(new Error('ds-bot groups plugin disposed'))
+    if (typeof offReportWorkSettled === 'function') {
+      try { offReportWorkSettled() } catch { /* ignore */ }
+    }
     offAdoptMigration?.()
     offRoomMemberDropped?.()
     roomReports.dispose?.()
@@ -10759,6 +10848,7 @@ export function install(rt) {
     laterPosts.clear()
     pendingIdleOriginClear.clear()
     roomStopGen.clear()
+    fullRoomStopGen.clear()
     inFlightRoomDrains.clear()
     pendingSessionHandovers.clear()
     sessionClaimedSeqs.clear()
@@ -11058,6 +11148,29 @@ export function install(rt) {
     return safe
   }
 
+  // A pre-Stop relay may reach the deferred queue after Stop swept the inbox.
+  // Retire its caller obligation even when we never start another round.
+  function partitionStoppedLater(room, later, canRestart) {
+    const generation = roomStopGen.get(room.id) ?? 0
+    const restart = []
+    const keep = []
+    const released = []
+    for (const post of later) {
+      const stopped = discardStoppedPost(room, post)
+      if (!stopped && canRestart && generation > 0 && Number.isInteger(post?.stopGen) && post.stopGen >= generation) {
+        restart.push(post)
+      } else if (Number.isInteger(post?.ledgerDispatchSeq)) {
+        released.push(post.ledgerDispatchSeq)
+      } else if (!stopped) {
+        keep.push(post)
+      }
+    }
+    if (released.length > 0) untrackRecoveredDispatches(room.id, released)
+    if (keep.length > 0) laterPosts.set(room.id, keep)
+    else laterPosts.delete(room.id)
+    return restart
+  }
+
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
     pendingIdleOriginClear.delete(room.id)
     const { batch, rest } = splitRoundBatch(queued)
@@ -11134,6 +11247,12 @@ export function install(rt) {
     const run = runRoundFrom(room, batch, agent, key, controller.signal, holder, () => { recoveredFinalized = true })
       .catch((error) => {
         openingFailed = true
+        // Opening can fail before the first save or while admitting the batch.
+        // Stop owns aborted reports, and admitted children own their own waits.
+        if (holder.round === undefined) {
+          const dropReports = !controller.signal.aborted && !disposed && rt.roomOf(room.id) === room && !rt.deletingRooms?.has(room.id)
+          for (const post of batch) retireQueuedPost(post, dropReports)
+        }
         rt.warn('ds-bot: group round in %s failed: %s', room.name, error)
       })
       .finally(() => {
@@ -11145,7 +11264,8 @@ export function install(rt) {
         // whose own retirement threw must not stay discoverable — `runningRound` does not
         // filter closed rounds, so a leftover entry keeps the room parked (#3778).
         const leftover = rt.roomProgress.get(key)
-        if (leftover !== undefined && (leftover === holder || leftover === holder.round)) {
+        const ownsProgress = leftover !== undefined && (leftover === holder || leftover === holder.round)
+        if (ownsProgress) {
           rt.roomProgress.delete(key)
           rt.bumpLive?.('work', 'activity')
           rt.publishFeed?.('live', {})
@@ -11199,19 +11319,7 @@ export function install(rt) {
             if (runningRound(room.id) === undefined && !finalizing.has(room.id)) {
               const later = laterPosts.get(room.id) ?? []
               if (later.length > 0) {
-                const currentStopGen = roomStopGen.get(room.id) ?? 0
-                const postStopLater = roomAlive && currentStopGen > 0
-                  ? later.filter(post => !isPostStoppedByRoomGen(room, post) && Number.isInteger(post?.stopGen) && post.stopGen >= currentStopGen)
-                  : []
-                const postStopSet = new Set(postStopLater)
-                const droppedLaterSeqs = later
-                  .filter(post => !postStopSet.has(post))
-                  .map(post => post?.ledgerDispatchSeq)
-                  .filter(Number.isInteger)
-                if (droppedLaterSeqs.length > 0) untrackRecoveredDispatches(room.id, droppedLaterSeqs)
-                const keptLater = later.filter(post => !postStopSet.has(post) && !isPostStoppedByRoomGen(room, post) && !Number.isInteger(post?.ledgerDispatchSeq))
-                if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
-                else laterPosts.delete(room.id)
+                const postStopLater = partitionStoppedLater(room, later, roomAlive)
                 if (postStopLater.length > 0) {
                   startRound(room, postStopLater, agent)
                   return
@@ -11220,6 +11328,11 @@ export function install(rt) {
             }
             clearPendingRoomLedgerRetry(room.id)
           }
+        }
+        // A stale Bot relay makes the room look busy until partitionStoppedLater retires it.
+        // If a new round took over, its cleanup will settle the reports.
+        if (ownsProgress && controller.signal.aborted && !disposed) {
+          void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
         }
       })
     const runs = roundRuns.get(room.id) ?? new Set()
@@ -11237,7 +11350,7 @@ export function install(rt) {
       ? dispatchedStateOf(rt.ledger?.records?.(bookOf(room.id)) ?? [])
       : undefined
     const filtered = queued.filter((post) => {
-      if (isPostStoppedByRoomGen(room, post)) return false
+      if (discardStoppedPost(room, post)) return false
       if (post.botId === undefined && post.kickoff !== true) {
         const rpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
         const inboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
@@ -11273,16 +11386,29 @@ export function install(rt) {
     const userPost = post => post.botId === undefined && post.kickoff !== true && post.eventSource !== true && !event(post)
     const stoppedOnly = posts.length > 0 && posts.every(item => event(item) && item.stopped === true && item.askedBy === undefined)
 
+    const clearOpeningPendingChildRelays = () => {
+      for (const item of posts) {
+        const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
+        if (droppedParent !== undefined && item?.exchangeId !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
+      }
+    }
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
-      const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room))
-      if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
-        for (const item of posts) {
-          const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
-          if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
-        }
+      // The whole batch has left the inbox. Stop cancels reads and wakes, not the
+      // remaining user history or the save shared by all posts in this opening.
+      const readings = post.images === undefined ? []
+        : signal.aborted ? undefined : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room), signal)
+      if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+        clearOpeningPendingChildRelays()
         return
       }
-      const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
+      // Keep the interrupted user's image in history, but never publish a withdrawn Bot relay.
+      if (signal.aborted && isBotPendingPost(post)) continue
+      if (isBotPendingPost(post) && discardStoppedPost(room, post)) {
+        posts.splice(posts.indexOf(post), 1)
+        if (posts.length === 0) return
+        continue
+      }
+      const text = [post.text, ...(readings ?? []), ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
       const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : (post.eventSource === true ? (post.sourceName ?? 'Event') : 'User')
       const presented = presentedFiles(post.presented)
       say(room, {
@@ -11307,6 +11433,7 @@ export function install(rt) {
         ...(typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? { rpcId: post.rpcId.trim() } : {}),
         ...(typeof post.messageId === 'string' && post.messageId !== '' ? { messageId: post.messageId } : {}),
         ...(post.images === undefined ? {} : { images: post.images }),
+        ...(post.images !== undefined && readings === undefined ? { imageReadingStopped: true } : {}),
         ...(post.files === undefined ? {} : { files: post.files }),
         ...(post.references?.length > 0 ? { hasReferences: true } : {}),
         ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}),
@@ -11366,7 +11493,7 @@ export function install(rt) {
           if (key !== '') totalByKey.set(key, (totalByKey.get(key) ?? 0) + 1)
         }
       }
-      const missingImageAttachments = Array.isArray(post.images) && post.images.length > 0 && typeof rt.imagesForGroup === 'function'
+      const missingImageAttachments = initialLogLine?.imageReadingStopped !== true && Array.isArray(post.images) && post.images.length > 0 && typeof rt.imagesForGroup === 'function'
         ? post.images.filter((att) => {
             if (hasAttachmentIdMatch(baseText, att)) return false
             const key = keyOfAttachment(att)
@@ -11379,13 +11506,16 @@ export function install(rt) {
             return countByKey.get(key) < (totalByKey.get(key) ?? 1)
           })
         : []
-      const readings = missingImageAttachments.length > 0 ? await rt.imagesForGroup(missingImageAttachments, rt.sessionOfRoom(room)) : []
-      if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
-        for (const item of posts) {
-          const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
-          if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
-        }
+      const readings = missingImageAttachments.length > 0 ? await rt.imagesForGroup(missingImageAttachments, rt.sessionOfRoom(room), signal) : []
+      if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+        clearOpeningPendingChildRelays()
         return
+      }
+      if (readings === undefined) {
+        // The ledger already owns the original post. Only mark the member-visible copy.
+        const at = room.log.findIndex(line => line.seq === post.logged)
+        if (missingImageAttachments.length > 0 && at !== -1) room.log[at] = { ...room.log[at], imageReadingStopped: true }
+        continue
       }
       const missingReadings = (Array.isArray(readings) ? readings : []).filter(r => typeof r === 'string' && r !== '' && !baseText.includes(r))
       const missingFiles = (Array.isArray(post.files) ? post.files : []).map(fileLine).filter(summary => !baseText.includes(summary))
@@ -11402,10 +11532,7 @@ export function install(rt) {
     }
     await rt.save()
     if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
-      for (const item of posts) {
-        const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
-        if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
-      }
+      clearOpeningPendingChildRelays()
       return
     }
 
@@ -11478,18 +11605,15 @@ export function install(rt) {
       if (actionable.includes(post)) continue
       const poster = post.botId === undefined ? undefined : rt.botOf(post.botId)
       if (poster === undefined) continue
-      if (openingCall(room, post).kind !== 'call') continue
+      if (openingCall(room, post).kind !== 'call' && !(post.externalPost === true && isCallRoute(post.route))) continue
       const droppedRelayParent = post.parentWorkId ?? post.parentBatchKey
-      if (droppedRelayParent !== undefined) clearPendingChildRelay(droppedRelayParent, post.exchangeId)
+      if (droppedRelayParent !== undefined && post.exchangeId !== undefined) clearPendingChildRelay(droppedRelayParent, post.exchangeId)
     }
     const multiPost = actionable.length > 1
     for (const post of actionable) {
-      // The pipeline below decides this post synchronously end to end (no `await` inside
-      // the loop): clearing it from the in-flight lane first can never open a visibility
-      // gap, and every `continue` inside the loop still drops it exactly once.
-      clearDequeuedPost(holder, room.id, post)
       const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
       if (post.resumedPause === true || resumedIds !== undefined) {
+        clearDequeuedPost(holder, room.id, post)
         for (const wId of resumedIds ?? []) {
           const work = getRoomWork(wId)
           const peer = work ? rt.botOf(work.botId) : undefined
@@ -11510,10 +11634,14 @@ export function install(rt) {
       if (externalInvite) {
         await lineWrites.get(lineWriteKey(room, afterSeq - 1))?.catch(() => {})
         if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+          clearOpeningPendingChildRelays()
           for (const slot of round.slots) finishExternalInvites(room.id, slot, 'stopped')
           return
         }
       }
+      // Stop must still be able to find the post while its external invite is being written.
+      clearDequeuedPost(holder, room.id, post)
+      if (isBotPendingPost(post) && discardStoppedPost(room, post)) continue
       // A post deduped at admission carries its final speaker outcome: its deduped members
       // are never woken, however long the post queued, and nothing is scanned or merged
       // a second time (the admission-time merge is the single one).
@@ -11534,7 +11662,10 @@ export function install(rt) {
       // child work, and the parent must not keep waiting on a relay that resolved to
       // nothing. Clearing happens AFTER `callIn` — its transaction registers real children
       // first — so the orphan re-check never beats the child creation.
-      const relayParentId = kind === 'call' && poster !== undefined ? (post.parentWorkId ?? post.parentBatchKey) : undefined
+      const relayParentId = post.exchangeId !== undefined && poster !== undefined
+        && (kind === 'call' || (post.externalPost === true && isCallRoute(post.route)))
+        ? (post.parentWorkId ?? post.parentBatchKey)
+        : undefined
       if (speakers.length > 0) {
         const postNote = post.kickoff ? 'the group was just created'
           : post.eventSource === true ? 'a Watch event arrived in the group'
@@ -11607,6 +11738,7 @@ export function install(rt) {
           // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
           // here, and without registration a repeat private delegation re-ran the task.
           callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, activitySeq: afterSeq - 1, externalInvite, ...(postTrust ? { trust: postTrust } : {}) })
+          if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
           if (rt.isAdminOf(room, poster.id)) {
             for (const member of deduped.speakers) rt.goalTaskWorking?.(room.id, member.id)
           }
@@ -11639,6 +11771,7 @@ export function install(rt) {
             ...(postTrust ? { trust: postTrust } : {}),
             ...(Number.isInteger(effectiveLedgerSeq) ? { ledgerDispatchSeq: effectiveLedgerSeq } : {}),
           })
+          if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
           if (poster !== undefined && rt.isAdminOf(room, poster.id)) {
             for (const member of speakers) rt.goalTaskWorking?.(room.id, member.id)
           }
@@ -11806,19 +11939,7 @@ export function install(rt) {
         rt.publishFeed?.('live', {})
         void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
       } else {
-        const currentStopGen = roomStopGen.get(room.id) ?? 0
-        const postStopLater = roomAlive && (signal.aborted || stopped) && currentStopGen > 0
-          ? later.filter(post => !isPostStoppedByRoomGen(room, post) && Number.isInteger(post?.stopGen) && post.stopGen >= currentStopGen)
-          : []
-        const postStopSet = new Set(postStopLater)
-        const droppedLaterSeqs = later
-          .filter(post => !postStopSet.has(post))
-          .map(post => post?.ledgerDispatchSeq)
-          .filter(Number.isInteger)
-        if (droppedLaterSeqs.length > 0) untrackRecoveredDispatches(room.id, droppedLaterSeqs)
-        const keptLater = later.filter(post => !postStopSet.has(post) && !isPostStoppedByRoomGen(room, post) && !Number.isInteger(post?.ledgerDispatchSeq))
-        if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
-        else laterPosts.delete(room.id)
+        const postStopLater = partitionStoppedLater(room, later, roomAlive && (signal.aborted || stopped))
         if (postStopLater.length > 0) {
           startRound(room, postStopLater, agent)
         } else if (!disposed) {
@@ -11879,9 +12000,16 @@ export function install(rt) {
         laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...queued])
         schedulePendingRoomLedgerRetry(room.id)
       } else {
-        const left = laterPosts.get(room.id) ?? []
+        const combined = [...(laterPosts.get(room.id) ?? []), ...queued]
+        const pending = combined.filter(post => !discardStoppedPost(room, post))
         laterPosts.delete(room.id)
-        startRound(room, [...left, ...queued], exec.agent, exec.callId, anchor)
+        // A cancelled or empty replay cannot wake older posts. A fresh post in either
+        // queue can release the batch, even when the last arrival predates Stop.
+        if (pending.length > 0 && pending.every(post => isPreStopPost(room, post))) {
+          laterPosts.set(room.id, pending)
+        } else if (pending.length > 0 || combined.length === 0) {
+          startRound(room, pending, exec.agent, exec.callId, anchor)
+        }
       }
       if (typeof rt.yieldToolTurn === 'function') rt.yieldToolTurn(exec, 'group_relay')
       else exec.concludeTurn?.()
@@ -13487,19 +13615,17 @@ export function install(rt) {
       && Number.isInteger(post?.stopGen)
       && post.stopGen >= stopGenLimit
     )
-    const cancelPending = (list) => {
-      const kept = []
-      for (const post of list) {
-        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) {
-          rememberStoppedRelay(post.exchangeId)
-          rememberStoppedRelay(post.reportId)
-          stoppedDequeuedPosts.add(post)
-        } else {
-          kept.push(post)
-        }
-      }
-      return kept
+    const cancelPost = post => {
+      rememberStoppedRelay(post.exchangeId)
+      rememberStoppedRelay(post.reportId)
+      stoppedDequeuedPosts.add(post)
+      retireQueuedPost(post)
     }
+    const cancelPending = list => list.filter(post => {
+      if (!isBotPendingPost(post) || isFreshPostStopBotPost(post)) return true
+      cancelPost(post)
+      return false
+    })
     const keptLater = cancelPending(laterPosts.get(room.id) ?? [])
     if (keptLater.length > 0) laterPosts.set(room.id, keptLater)
     else laterPosts.delete(room.id)
@@ -13510,11 +13636,7 @@ export function install(rt) {
       const list = byRoom.get(room.id)
       if (!Array.isArray(list) || list.length === 0) continue
       for (const post of list) {
-        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) {
-          rememberStoppedRelay(post.exchangeId)
-          rememberStoppedRelay(post.reportId)
-          stoppedDequeuedPosts.add(post)
-        }
+        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) cancelPost(post)
       }
     }
     let roomAgent
@@ -13533,8 +13655,8 @@ export function install(rt) {
           const cancelable = src?.kind === SOURCE_KIND
             && ((src.role === 'post' && src.stopped !== true) || (src.role === 'goal' && src.goal !== 'draft'))
           if (!cancelable) continue
-          rememberStoppedRelay(src.exchangeId)
-          rememberStoppedRelay(src.reportId)
+          roomRelayTaken(room.id, src.exchangeId)
+          cancelPost(src)
           if (roomAgent.inbox.remove(message.id) !== false) roomInboxChanged = true
         }
       }
@@ -14085,17 +14207,22 @@ export function install(rt) {
     clearPendingRoomLedgerRetry(room.id)
     bumpRoomStopGen(room.id)
     const stopEntryGen = roomStopGen.get(room.id) ?? 0
-    for (const byRoom of inflightDequeuedPosts.values()) {
-      const list = byRoom.get(room.id)
-      if (!Array.isArray(list) || list.length === 0) continue
-      for (const post of list) {
-        if (isBotPendingPost(post)) {
-          rememberStoppedRelay(post.exchangeId)
-          rememberStoppedRelay(post.reportId)
-          stoppedDequeuedPosts.add(post)
-        }
+    fullRoomStopGen.set(room.id, stopEntryGen)
+    // Fence replays immediately, including older messages with no stopGen. Releasing
+    // the last relay can settle its caller, so wait until the round and reports stop.
+    const stoppedPosts = []
+    const markStopped = list => {
+      for (const post of list ?? []) {
+        if (!isBotPendingPost(post)) continue
+        rememberStoppedRelay(post.exchangeId)
+        rememberStoppedRelay(post.reportId)
+        stoppedDequeuedPosts.add(post)
+        if (post.exchangeId !== undefined) stoppedPosts.push(post)
       }
     }
+    markStopped(laterPosts.get(room.id))
+    markStopped(rt.roomInbox.get(room.id))
+    for (const byRoom of inflightDequeuedPosts.values()) markStopped(byRoom.get(room.id))
     const hadPendingColdReconstruction = pendingColdRoomReconstructions.has(room.id)
     const cancelWrites = []
     let cancelledDispatches = cancelAllPendingRoomLedgerDispatches(room, {
@@ -14114,6 +14241,7 @@ export function install(rt) {
       }
     }
     stopRoomReports(room.id)
+    for (const post of stoppedPosts) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
     for (const slot of entryInviteSlots) finishExternalInvites(room.id, slot, 'stopped')
     try {
       existingWritableDb()?.stopRunningExternalGroupInvites?.(room.id)
@@ -14893,24 +15021,17 @@ export function install(rt) {
           ? (hasUnpersistedRoomSupersedes(room.id) || failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id))
           : hasPendingRoomLedgerWork(room))
       ) return 0
-      const liveLater = idleLater.filter(post => !isPostStoppedByRoomGen(room, post))
+      const liveLater = idleLater.filter(post => !discardStoppedPost(room, post))
       laterPosts.delete(room.id)
       if (liveLater.length === 0) return 0
-      const currentGen = roomStopGen.get(room.id) ?? 0
-      const runnable = currentGen > 0
-        ? liveLater.filter(post => !Number.isInteger(post?.stopGen) || post.stopGen >= currentGen)
-        : liveLater
-      if (runnable.length === 0) {
+      // As in group_relay, one fresh post releases the entire queue in arrival order.
+      if (liveLater.every(post => isPreStopPost(room, post))) {
         laterPosts.set(room.id, liveLater)
         return 0
       }
-      if (runnable.length < liveLater.length) {
-        const runnableSet = new Set(runnable)
-        laterPosts.set(room.id, liveLater.filter(post => !runnableSet.has(post)))
-      }
       clearPendingRoomLedgerRetry(room.id)
-      startRound(room, runnable, agent ?? ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)))
-      return runnable.length
+      startRound(room, liveLater, agent ?? ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)))
+      return liveLater.length
     }
     const bookForInitial = bookOf(room.id)
     let initialRecords

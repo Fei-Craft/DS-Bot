@@ -284,13 +284,13 @@ export function install(rt) {
     }
   }
 
-  async function readsImages(provider, model) {
+  async function readsImages(provider, model, unknown = true) {
     if (textOnlyModels.has(`${provider}/${model}`)) return false
     try {
       const info = await ctx.llm.resolveModelInfo(provider, model)
-      return info.inputModalities === undefined || info.inputModalities.includes('image')
+      return info.inputModalities?.includes('image') ?? unknown
     } catch {
-      return true
+      return unknown
     }
   }
 
@@ -461,12 +461,10 @@ export function install(rt) {
     }
   }
 
-  // Members read the group as text, so a picture posted there reaches every member,
-  // vision model or not, as its reading; the image block itself also rides with the
-  // prompt for members whose model or tools can inspect it directly.
-  async function imagesForGroup(attachments, sessionId) {
+  async function readGroupImages(attachments, sessionId, signal) {
     await loadOcr()
-    return Promise.all(attachments.map(async (attachment) => {
+    if (signal?.aborted) return undefined
+    return Promise.all(attachments.filter(item => item != null).map(async (attachment) => {
       const reading = await imageReading(attachment, sessionId)
       const label = imageLabel(attachment)
       const path = imagePath(attachment)
@@ -479,6 +477,35 @@ export function install(rt) {
         ? `[Image ${label}${saved} attached${ocr}]`
         : `[Image ${label}${saved}, read by ${reading.model}:${ocr}]\n${reading.text}\n[End of image ${label}]`
     }))
+  }
+
+  /**
+   * Return the group transcript lines, or undefined if this round stops waiting.
+   * @param {AbortSignal} [signal] Cancels this wait only. Other sessions may share the reading.
+   */
+  async function imagesForGroup(attachments, sessionId, signal) {
+    if (signal === undefined) return readGroupImages(attachments, sessionId)
+    if (signal.aborted) return undefined
+
+    const { promise: aborted, resolve } = Promise.withResolvers()
+    const onAbort = () => resolve(undefined)
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      // The race observes both promises after either settles, so a late reading
+      // rejection is handled and a reading failure before cancellation still propagates.
+      return await Promise.race([readGroupImages(attachments, sessionId, signal), aborted])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  // Only restore a stopped image if the member can already use it without starting
+  // or waiting for OCR. Unknown model capabilities are not enough here.
+  async function readyGroupImages(attachments, member) {
+    const route = splitRef(member.model ?? member.appliedModel ?? rt.defaultRef())
+    if (route && await readsImages(route.provider, route.model, false)) return new Set(attachments)
+    await loadOcr()
+    return new Set(attachments.filter(item => item != null && ocrCache.has(String(item.attachmentId))))
   }
 
   async function withImagesAsText(messages, sessionId) {
@@ -816,5 +843,5 @@ export function install(rt) {
     ocrFailed.clear()
   }, 'ds-bot: images cleanup')
 
-  Object.assign(rt, { imagesForGroup, offloadColdImages })
+  Object.assign(rt, { imagesForGroup, readyGroupImages, offloadColdImages })
 }

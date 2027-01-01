@@ -23,6 +23,7 @@ export function createRoomReports(rt, deps) {
   const {
     hasActiveRoomCalls,
     exitMemberRoomCalls,
+    releaseOrphanedCallerWork,
     activeInRoom,
     runningRound,
     isFinalizing,
@@ -182,6 +183,7 @@ export function createRoomReports(rt, deps) {
       name: merged.name ?? rt.botOf(work.botId)?.name ?? 'Bot',
       status: merged.status ?? 'tracking',
       fromSeq: merged.fromSeq,
+      throughSeq: merged.throughSeq,
       ...(Array.isArray(merged.ids) ? { ids: merged.ids } : {}),
       ...(merged.paused === true || work.status === 'paused' ? { paused: true } : {}),
       ...(merged.paused === true || work.status === 'paused' || work.status === 'needs_verification' ? { held: true } : {}),
@@ -368,13 +370,15 @@ export function createRoomReports(rt, deps) {
     })
   }
 
-  const dropRoomReport = (id) => {
+  const dropRoomReport = (id, { queuedOnly = false } = {}) => {
     const handle = writableDb()
     if (handle === null || typeof id !== 'string' || id === '') return
     const wId = reportWorkId(id)
     const work = handle.getWork(wId)
     if (!work || ['done', 'failed', 'stopped'].includes(work.status)) return
+    if (queuedOnly && projectReport(work)?.status !== 'queued') return
     handle.stopWork(wId, { reason: 'Report cancelled before delivery', notifyParents: false })
+    if (work.parentWorkId !== undefined) releaseOrphanedCallerWork?.(work.parentWorkId)
   }
 
   // Only already-tracking non-scoped reports carry whole-room outcomes (such as group_goal
@@ -845,7 +849,7 @@ export function createRoomReports(rt, deps) {
         // Read the room book directly instead of groupRows: late member replies are logged
         // with `session: true` (so the group chat does not draw them twice), and must still
         // be included in the report to the poster, while user lines and other opening posts stay out.
-        const allRows = rt.ledger.range(book, from, room.seq)
+        const allRows = rt.ledger.range(book, from, report.throughSeq ?? room.seq)
           .filter(record => record.openingPost !== true && !(record.session === true && record.botId === undefined))
           .map(rowOf)
           .filter(Boolean)
@@ -1011,7 +1015,12 @@ export function createRoomReports(rt, deps) {
           privacyScoped: isPrivateBot(revalidatedBot),
         },
       })
-      if (settled.alreadyTerminal) return
+      if (settled.alreadyTerminal) {
+        if ((deleted || report.stopped === true || settled.work?.status === 'stopped') && report.parentWorkId !== undefined) {
+          releaseOrphanedCallerWork?.(report.parentWorkId)
+        }
+        return
+      }
       const kickIds = new Set(settled.wokenParents ?? [])
       for (const call of settled.settledCalls ?? []) {
         if (call?.parentWorkId && liveHandle.getWork(call.parentWorkId)?.status === 'queued') {
@@ -1047,6 +1056,9 @@ export function createRoomReports(rt, deps) {
         if (!writeLease.isStillValid()) return
         await rt.kickScheduler({ workId: parentId }).catch(error => rt.warn('ds-bot: kicking scheduler for group report to %s failed: %s', report.name, error))
       }
+      // The scheduler defers group callers to the group relay. A stopped or deleted-room
+      // report can be the last remaining obligation after its queued call was discarded.
+      if ((deleted || report.stopped === true) && report.parentWorkId !== undefined) releaseOrphanedCallerWork?.(report.parentWorkId)
       return
     }
 
@@ -1063,7 +1075,12 @@ export function createRoomReports(rt, deps) {
         summary: body,
         resultRef: long?.files?.[0]?.attachmentId,
       })
-      if (settled.alreadyTerminal) return
+      if (settled.alreadyTerminal) {
+        if ((deleted || report.stopped === true || settled.work?.status === 'stopped') && report.parentWorkId !== undefined) {
+          releaseOrphanedCallerWork?.(report.parentWorkId)
+        }
+        return
+      }
     }
     if (revalidatedFallbackBot === undefined) return
     await rt.deliver({
@@ -1076,6 +1093,7 @@ export function createRoomReports(rt, deps) {
       replyTo: reportKey,
       ...(work ? { work } : {}),
     }).catch(error => rt.warn('ds-bot: group report to %s failed: %s', report.name, error))
+    if ((deleted || report.stopped === true) && report.parentWorkId !== undefined) releaseOrphanedCallerWork?.(report.parentWorkId)
   }
 
   const preStepRecheckRooms = new Set()
@@ -1215,7 +1233,8 @@ export function createRoomReports(rt, deps) {
         rememberStoppedRelay(report.id)
         patchReport(report.id, { neverStarted: true, stopped: true, status: 'tracking' })
       } else if (report.stopped !== true) {
-        patchReport(report.id, { stopped: true })
+        // Delivery may still be opening the ledger when the next round posts its replies.
+        patchReport(report.id, { stopped: true, throughSeq: rt.roomOf(roomId)?.seq })
       }
     }
     const room = rt.roomOf(roomId)

@@ -71,9 +71,10 @@ async function waitFor(predicate, { timeoutMs = 3_000, label = 'condition' } = {
 async function runOneEmptyRound(rt, room, roomAgent, callId) {
   const relayTool = rt.teamTools.find(tool => tool.name === 'group_relay')
   assert.ok(relayTool, 'group_relay tool must be registered')
-  // Seed a pre-stopped bot post (`stopGen: -1 < currentGen 0`) so `startRound` bumps
-  // `roomRoundSeq` and `runRoundFrom` immediately retires cleanly without invoking `rt.deliver`.
-  rt.roomInbox.set(room.id, [{ botId: room.admin, text: '', stopGen: -1 }])
+  // Seed an inactive goal nudge so `group_relay` still calls `startRound` (bumping
+  // `roomRoundSeq`) — pre-stopped bot posts are now skipped before `startRound` (#3398) —
+  // and `runRoundFrom` splices it out without invoking `rt.deliver`.
+  rt.roomInbox.set(room.id, [{ goal: 'nudge', goalId: 'inactive-goal', text: '' }])
   const raw = await relayTool.execute(
     { roundId: callId },
     { agent: roomAgent, callId, concludeTurn() {} },
