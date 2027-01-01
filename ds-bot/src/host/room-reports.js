@@ -36,6 +36,7 @@ export function createRoomReports(rt, deps) {
     nextRoomSeq,
     isRoomIdle,
     onRoomIdle,
+    wakeGroupReportParent,
   } = deps
 
   const db = () => rt.coordDb ?? null
@@ -164,6 +165,9 @@ export function createRoomReports(rt, deps) {
       || work.meta?.migratedFrom === 'state.roomReports'
       || (typeof work.workId === 'string' && work.workId.startsWith(REPORT_WORK_PREFIX)))
 
+  const isChainWork = work => work !== undefined && work !== null
+    && work.meta?.kind === 'room_chain'
+
   const projectReport = (work) => {
     if (!isReportWork(work)) return undefined
     const meta = work.meta ?? {}
@@ -234,10 +238,25 @@ export function createRoomReports(rt, deps) {
     return projectReport(updated)
   }
 
+  const foregroundMetaFor = (botId, bot = rt.botOf(botId)) => {
+    const capKind = rt.localAgentCapability?.(botId)?.executionKind
+    const modelRef = bot?.model ?? bot?.appliedModel ?? rt.cachedDefault?.()
+    return {
+      sessionId: rt.chatOf?.(botId) ?? botId,
+      workspaceDir: bot?.workDir ?? rt.teamFolder?.(),
+      executionKind: (capKind === 'local_cli'
+        || rt.localAgentBadge?.(modelRef) !== undefined
+        || rt.isLocalAgentRef?.(modelRef) === true)
+        ? 'local_cli'
+        : (capKind ?? 'dsh'),
+      privacyScoped: isPrivateBot(bot),
+    }
+  }
+
   const resolveCallerParentWork = (handle, senderId, { parentWorkId, fromTaskId, fromRoomId } = {}) => {
     if (typeof parentWorkId === 'string' && parentWorkId !== '') {
       const explicit = handle.getWork(parentWorkId)
-      if (explicit && !['done', 'failed', 'stopped'].includes(explicit.status)) return explicit
+      if (explicit && !['done', 'failed', 'stopped'].includes(explicit.status) && !isChainWork(explicit)) return explicit
     }
     if (typeof fromTaskId === 'string' && fromTaskId !== '') {
       const taskWork = handle.getWork(`task:${fromTaskId}`) ?? handle.getWorkByLogicalAddress(`task:${fromTaskId}`)
@@ -245,15 +264,14 @@ export function createRoomReports(rt, deps) {
     }
     if (typeof fromRoomId === 'string' && fromRoomId !== '') {
       const roomWorks = handle.listWorks({ botId: senderId, kind: 'room_work', roomId: fromRoomId, activeOnly: true, limit: 20 })
-      const callerRoomWork = roomWorks.find(w => !isReportWork(w))
+        .filter(w => !isReportWork(w) && !isChainWork(w))
+      const callerRoomWork = roomWorks.find(w => w.meta?.kind === 'room_call') ?? roomWorks[0]
       if (callerRoomWork) return callerRoomWork
     }
     const bot = rt.botOf(senderId)
     return handle.ensureForegroundWork({
       botId: senderId,
-      sessionId: rt.chatOf?.(senderId),
-      workspaceDir: bot?.workDir,
-      privacyScoped: isPrivateBot(bot),
+      ...foregroundMetaFor(senderId, bot),
     }).work
   }
 
@@ -817,6 +835,7 @@ export function createRoomReports(rt, deps) {
       return
     }
     let text
+    let reportUntrusted = false
     if (deleted) {
       text = `Group "${room.name}" was deleted before it finished.`
     } else if (neverStarted || report.neverStarted === true) {
@@ -845,8 +864,17 @@ export function createRoomReports(rt, deps) {
         // Read the room book directly instead of groupRows: late member replies are logged
         // with `session: true` (so the group chat does not draw them twice), and must still
         // be included in the report to the poster, while user lines and other opening posts stay out.
-        const allRows = rt.ledger.range(book, from, room.seq)
+        const allRecords = rt.ledger.range(book, from, room.seq)
           .filter(record => record.openingPost !== true && !(record.session === true && record.botId === undefined))
+        const scopedRecords = Array.isArray(report.ids)
+          ? allRecords.filter(record => report.ids.includes(record.botId))
+          : allRecords
+        reportUntrusted = scopedRecords.some(record => record?.trust === 'external'
+          || record?.trust === 'external_untrusted'
+          || record?.eventSource === true
+          || record?.via !== undefined
+          || record?.imOrigin !== undefined)
+        const allRows = allRecords
           .map(rowOf)
           .filter(Boolean)
         const rows = Array.isArray(report.ids) ? allRows.filter(row => report.ids.includes(row.botId)) : allRows
@@ -960,9 +988,11 @@ export function createRoomReports(rt, deps) {
       const resultMeta = {
         role: 'report',
         roomId: room.id,
+        roomName: room.name,
         replyTo: reportKey,
         ...(report.id !== reportKey ? { reportId: report.id } : {}),
         renderedText,
+        ...(reportUntrusted ? { trust: 'external_untrusted' } : {}),
         ...(target ? { sessionId: target } : {}),
         ...(long?.files ? { files: long.files } : {}),
         ...(long?.length !== undefined ? { length: long.length, ...(Number.isFinite(long?.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
@@ -1003,13 +1033,7 @@ export function createRoomReports(rt, deps) {
         // roster field), the workspace falls back to the team folder, and the execution-kind
         // probe consults the cached default model too, so a default local-CLI bot never
         // downgrades to `execution_kind='dsh'`.
-        reparentForegroundMeta: revalidatedBot === undefined ? undefined : {
-          sessionId: rt.chatOf?.(report.botId) ?? report.botId,
-          workspaceDir: revalidatedBot.workDir ?? rt.teamFolder?.(),
-          executionKind: rt.localAgentCapability?.(report.botId)?.executionKind
-            ?? ((rt.localAgentBadge?.(revalidatedBot.model ?? revalidatedBot.appliedModel ?? rt.cachedDefault?.()) !== undefined || rt.isLocalAgentRef?.(revalidatedBot.model ?? revalidatedBot.appliedModel ?? rt.cachedDefault?.()) === true) ? 'local_cli' : 'dsh'),
-          privacyScoped: isPrivateBot(revalidatedBot),
-        },
+        reparentForegroundMeta: revalidatedBot === undefined ? undefined : foregroundMetaFor(report.botId, revalidatedBot),
       })
       if (settled.alreadyTerminal) return
       const kickIds = new Set(settled.wokenParents ?? [])
@@ -1045,6 +1069,16 @@ export function createRoomReports(rt, deps) {
       }
       for (const parentId of kickIds) {
         if (!writeLease.isStillValid()) return
+        const parentWork = liveHandle.getWork(parentId)
+        // Group-managed `room_work` (`originKind === 'group'`) is orchestrated exclusively
+        // by `groups.js` (`room_call` and `room_caller` are the only wakeable group parent
+        // kinds — `room_chain` is excluded by `resolveCallerParentWork` and `room_report` is
+        // a child tracker); `dsh-adapter.js` always yields it back to `waiting` (`deferred`).
+        // Route its wake straight into `groups.js` while keeping non-group callers on `kickScheduler`.
+        if (parentWork?.kind === 'room_work' && parentWork.originKind === 'group' && typeof wakeGroupReportParent === 'function') {
+          await wakeGroupReportParent(parentId, { writeLease }).catch(error => rt.warn('ds-bot: waking group report parent %s for %s failed: %s', parentId, report.name, error))
+          continue
+        }
         await rt.kickScheduler({ workId: parentId }).catch(error => rt.warn('ds-bot: kicking scheduler for group report to %s failed: %s', report.name, error))
       }
       return

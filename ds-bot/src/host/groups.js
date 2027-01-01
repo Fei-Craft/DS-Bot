@@ -196,7 +196,11 @@ function mentionsOf(opener, everyone) {
       return { all: false, found: explicitCallees(opener.route, everyone, opener.botId) }
     }
     if (isResultRoute(opener.route) || isInviteRoute(opener.route)) {
-      return { all: false, found: addressedMembers(opener.route, everyone, opener.botId) }
+      const selfCarriedReport = opener.done === true
+        && isResultRoute(opener.route)
+        && Array.isArray(opener.wakeSnapshot?.reports)
+        && opener.wakeSnapshot.reports.length > 0
+      return { all: false, found: addressedMembers(opener.route, everyone, selfCarriedReport ? undefined : opener.botId) }
     }
   }
   const saved = opener?.mentions
@@ -767,10 +771,15 @@ export function install(rt) {
     const handle = existingWritableDb()
     if (handle !== null) {
       const works = handle.listWorks({ kind: 'room_work', roomId, activeOnly: true, limit: 500 })
+      const reparented = []
       for (const work of works) {
         if (work.meta?.kind === REPORT_WORK_KIND) continue
-        handle.stopWork(work.workId, { reason: 'Group deleted' })
+        const stopped = stopGroupWorkPreservingReports(handle, work, { reason: 'Group deleted' })
+        if (stopped?.alive && Array.isArray(stopped.stopRes?.wokenParents)) {
+          reparented.push(...stopped.stopRes.wokenParents)
+        }
       }
+      if (reparented.length > 0) void kickReparentedForegrounds(handle, [...new Set(reparented)])
     }
     rt.ledger.drop(bookOf(roomId))
     if (!writes()) return
@@ -1011,6 +1020,9 @@ export function install(rt) {
   const wakeResultTrust = (room, wake, post) => {
     if (isUntrustedRoomPost(post)) return 'external_untrusted'
     if (Array.isArray(wake?.results) && wake.results.some(item => isUntrustedRoomSeq(room, item?.seq))) {
+      return 'external_untrusted'
+    }
+    if (Array.isArray(wake?.reports) && wake.reports.some(item => item?.untrusted === true)) {
       return 'external_untrusted'
     }
     if (Number.isInteger(post?.logged) && isUntrustedRoomSeq(room, post.logged)) {
@@ -6492,15 +6504,16 @@ export function install(rt) {
   // instead of stranding a zombie invite.
   /** @type {Map<string, Set<object>>} exchangeId -> invites pending true turn end */
   const pendingLateTurnInvites = new Map()
-  /** @type {Map<string, { finalize: Function, onDrop?: Function }>} exchangeId -> pending durable delivery finalizer (registered before deliver, popped once on confirm/reply or dropped on abort/failure) */
+  /** @type {Map<string, { finalize: Function, onDrop?: Function, onFail?: Function }>} exchangeId -> pending durable delivery finalizer (registered before deliver, popped once on confirm/reply or dropped on abort/failure) */
   const pendingLateTurnDeliveries = new Map()
   /** @type {Set<string>} bounded set of room exchanges already terminated before deferral */
   const endedLateRoomExchanges = new Set()
-  const deferDeliveryFinalizationForLateTurn = (exchangeId, finalize, onDrop) => {
+  const deferDeliveryFinalizationForLateTurn = (exchangeId, finalize, onDrop, onFail) => {
     if (typeof exchangeId !== 'string' || exchangeId === '' || typeof finalize !== 'function') return
     pendingLateTurnDeliveries.set(exchangeId, {
       finalize,
       ...(typeof onDrop === 'function' ? { onDrop } : {}),
+      ...(typeof onFail === 'function' ? { onFail } : {}),
     })
     if (pendingLateTurnDeliveries.size > 500) {
       pendingLateTurnDeliveries.delete(pendingLateTurnDeliveries.keys().next().value)
@@ -6513,12 +6526,14 @@ export function install(rt) {
     pendingLateTurnDeliveries.delete(exchangeId)
     entry.finalize()
   }
-  const dropLateTurnDelivery = (exchangeId) => {
-    if (typeof exchangeId !== 'string' || exchangeId === '') return
+  const dropLateTurnDelivery = (exchangeId, { failed = false } = {}) => {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return undefined
     const entry = pendingLateTurnDeliveries.get(exchangeId)
-    if (entry === undefined) return
+    if (entry === undefined) return undefined
     pendingLateTurnDeliveries.delete(exchangeId)
+    if (failed && typeof entry.onFail === 'function') return entry.onFail()
     entry.onDrop?.()
+    return undefined
   }
   const rememberEndedLateRoomExchange = (exchangeId) => {
     endedLateRoomExchanges.add(exchangeId)
@@ -6764,7 +6779,75 @@ export function install(rt) {
     })
   }
 
-  const wakeSnapshotOfParent = (parentWorkId) => {
+  const isReportInboxMessage = msg => msg?.kind === 'result'
+    && (msg.payload?.role === 'report'
+      || msg.payload?.callMeta?.kind === 'room_report'
+      || msg.payload?.workMeta?.kind === 'room_report')
+
+  const isUntrustedReportInbox = (msg) => {
+    const payload = msg?.payload
+    if (!payload || typeof payload !== 'object') return false
+    if (isUntrustedRoomPost(payload)) return true
+    const wm = payload.workMeta
+    if (wm && typeof wm === 'object' && wm.imOrigin !== undefined && wm.imOrigin !== null) return true
+    return false
+  }
+
+  const isSelfCarriedReportWake = opener => opener?.done === true
+    && isResultRoute(opener?.route)
+    && Array.isArray(opener?.wakeSnapshot?.reports)
+    && opener.wakeSnapshot.reports.length > 0
+
+  const reportRoomNameOf = (payload) => {
+    if (typeof payload?.roomName === 'string' && payload.roomName !== '') return payload.roomName
+    const roomId = payload?.roomId ?? payload?.workMeta?.roomId ?? payload?.callMeta?.roomId
+    const liveName = typeof roomId === 'string' && roomId !== '' ? rt.roomOf(roomId)?.name : undefined
+    if (typeof liveName === 'string' && liveName !== '') return liveName
+    const rendered = typeof payload?.renderedText === 'string' ? payload.renderedText : ''
+    const match = rendered.match(/^\[Group chat "([^"]+)"/)
+    return match ? match[1] : undefined
+  }
+
+  const unreadReportRefsOf = (parentWorkId, { throughSeq } = {}) => {
+    const handle = existingDb()
+    if (handle === null || handle.isClosed?.() || !parentWorkId) return []
+    const rows = handle.listInbox(parentWorkId, { unreadOnly: true, includeNotes: false, limit: Infinity })
+      .filter(msg => isReportInboxMessage(msg) && msg.archived !== true && (!Number.isInteger(throughSeq) || msg.seq <= throughSeq))
+    return rows.map((msg) => {
+      const payload = msg.payload ?? {}
+      const roomId = payload.roomId ?? payload.workMeta?.roomId ?? payload.callMeta?.roomId
+      const roomName = reportRoomNameOf(payload)
+      const reportId = payload.reportId ?? payload.replyTo ?? payload.workMeta?.reportId ?? payload.callMeta?.reportId
+      const worked = payload.workMeta?.worked === true || payload.work?.worked === true
+      const untrusted = isUntrustedReportInbox(msg)
+      return {
+        workId: parentWorkId,
+        inboxSeq: msg.seq,
+        ...(roomId !== undefined ? { roomId } : {}),
+        ...(roomName !== undefined ? { roomName } : {}),
+        ...(reportId !== undefined ? { reportId } : {}),
+        ...(worked ? { worked: true } : {}),
+        ...(untrusted ? { untrusted: true } : {}),
+      }
+    })
+  }
+
+  const mergeWakeReports = (prevReports = [], nextReports = []) => [...new Map(
+    [...(Array.isArray(prevReports) ? prevReports : []), ...(Array.isArray(nextReports) ? nextReports : [])]
+      .map(r => [`${r?.workId ?? ''}:${r?.inboxSeq ?? ''}:${r?.reportId ?? ''}`, r]),
+  ).values()].sort((a, b) => (a?.inboxSeq ?? 0) - (b?.inboxSeq ?? 0))
+
+  const wakeSummary = (wake) => {
+    const parts = [
+      ...(Array.isArray(wake?.names) ? wake.names : []),
+      ...(Array.isArray(wake?.reports)
+        ? [...new Set(wake.reports.map(r => (typeof r?.roomName === 'string' && r.roomName !== '' ? `Group "${r.roomName}"` : 'group report')))]
+        : []),
+    ]
+    return parts.length > 0 ? `Collected ${parts.join(', ')}` : 'Collected group results'
+  }
+
+  const wakeSnapshotOfParent = (parentWorkId, { throughSeq } = {}) => {
     const handle = existingDb()
     if (handle === null || handle.isClosed?.() || !parentWorkId) return undefined
     const work = handle.getWork(parentWorkId)
@@ -6772,8 +6855,14 @@ export function install(rt) {
     const state = work.apiMeta ?? {}
     const names = Array.isArray(state.done) ? state.done : []
     const results = Array.isArray(state.results) ? state.results : []
-    if (names.length === 0 && results.length === 0) return undefined
-    return { names: [...names], results: [...results], worked: state.worked === true }
+    const reports = unreadReportRefsOf(parentWorkId, { throughSeq })
+    if (names.length === 0 && results.length === 0 && reports.length === 0) return undefined
+    return {
+      names: [...names],
+      results: [...results],
+      ...(reports.length > 0 ? { reports } : {}),
+      worked: state.worked === true || reports.some(r => r.worked === true),
+    }
   }
 
   const checkProgressStagnation = (room, workId, { callerId, calleeId, text = '', changes, failure } = {}) => {
@@ -6946,20 +7035,50 @@ export function install(rt) {
     })
       .catch(error => rt.warn('ds-bot: settling an orphaned group caller failed: %s', error))
   }
-  // Bounded dedup set of delivered top-level `roomResult` parentWorkIds so replaying a queued
-  // result relay after the batch closed cannot wake its caller a second time. Read and mark are
-  // split so a closed/aborted round or unscheduled slot never burns the wake token (#2695).
-  const deliveredResultWakes = new Set()
-  const hasDeliveredResultWake = (resultWorkId) => {
+  // Bounded dedup map of delivered top-level `roomResult` parentWorkIds to the HIGHEST
+  // delivered inbox-result generation seq, so replaying a queued result relay after the batch
+  // closed cannot wake its caller a second time — while a genuinely NEWER report generation
+  // (higher unread seq than the delivered one) is never swallowed by the boolean: a
+  // workId-only dedup would force-settle the reused caller with ackThroughSeq=maxSeq and
+  // silently archive the new report (#4844 R1/P1-3). Read and mark are split so a
+  // closed/aborted round or unscheduled slot never burns the wake token (#2695).
+  /** @type {Map<string, number>} resultWorkId -> highest delivered result generation seq */
+  const deliveredResultWakes = new Map()
+  // Without a `seq` argument this answers the legacy presence question (any generation ever
+  // delivered). With a positive `seq` it answers the GENERATION question: has a wake whose
+  // results reached at least inbox seq `seq` already been delivered?
+  const hasDeliveredResultWake = (resultWorkId, seq) => {
     if (typeof resultWorkId !== 'string' || resultWorkId === '') return false
-    return deliveredResultWakes.has(resultWorkId)
+    const delivered = deliveredResultWakes.get(resultWorkId)
+    if (delivered === undefined) return false
+    return Number.isInteger(seq) && seq > 0 ? delivered >= seq : true
   }
-  const markResultWakeDelivered = (resultWorkId) => {
+  const markResultWakeDelivered = (resultWorkId, seq) => {
     if (typeof resultWorkId !== 'string' || resultWorkId === '') return true
-    if (deliveredResultWakes.has(resultWorkId)) return false
-    deliveredResultWakes.add(resultWorkId)
-    if (deliveredResultWakes.size > 500) deliveredResultWakes.delete(deliveredResultWakes.values().next().value)
+    // Record `0` when a legacy result wake carried no SQLite inbox-seq generation so
+    // seq-less replays still deduplicate (`hasDeliveredResultWake(id)` === true) while
+    // genuinely newer reports (`seq >= 1`) are never burned (#4844).
+    const generation = Number.isInteger(seq) && seq > 0 ? seq : 0
+    const previous = deliveredResultWakes.get(resultWorkId)
+    if (previous !== undefined && previous >= generation) return false
+    deliveredResultWakes.delete(resultWorkId)
+    deliveredResultWakes.set(resultWorkId, Math.max(previous ?? 0, generation))
+    if (deliveredResultWakes.size > 500) deliveredResultWakes.delete(deliveredResultWakes.keys().next().value)
     return true
+  }
+  // Extracts the SQLite inbox-seq generation carried by a result wake post for `resultWorkId`.
+  // Uses ONLY SQLite inbox coordinates (`throughSeq` and `wakeSnapshot.reports[].inboxSeq`),
+  // never `wakeSnapshot.results[].seq` (which is the group chat room-log seq `G<n>`).
+  const resultGenerationOf = (post, resultWorkId) => {
+    if (!post || typeof post !== 'object') return 0
+    const postWorkId = post.parentWorkId ?? post.batch ?? post.route?.callId ?? post.route?.batch
+    if (resultWorkId !== undefined && postWorkId !== undefined && postWorkId !== resultWorkId) return 0
+    let gen = Number.isInteger(post.throughSeq) && post.throughSeq > 0 ? post.throughSeq : 0
+    for (const report of post.wakeSnapshot?.reports ?? []) {
+      if (resultWorkId !== undefined && report?.workId !== undefined && report.workId !== resultWorkId) continue
+      if (Number.isInteger(report?.inboxSeq) && report.inboxSeq > gen) gen = report.inboxSeq
+    }
+    return gen
   }
 
   const hasPendingChildWork = (workId) => {
@@ -6972,8 +7091,8 @@ export function install(rt) {
   const unreadChildResultsOf = (workId) => {
     const handle = existingDb()
     if (handle === null || handle.isClosed?.() || !workId) return []
-    return handle.listInbox(workId, { unreadOnly: true, includeNotes: false })
-      .filter(msg => msg.kind === 'result')
+    return handle.listInbox(workId, { unreadOnly: true, includeNotes: false, limit: Infinity })
+      .filter(msg => msg.kind === 'result' && msg.archived !== true)
   }
 
   // Tracks the highest unread child `result` inbox seq for which this process has ALREADY
@@ -6989,46 +7108,90 @@ export function install(rt) {
 
   const maxUnreadResultSeq = (workId) => unreadChildResultsOf(workId).reduce((m, r) => Math.max(m, r.seq), 0)
 
-  const findWaitingSynthesisSlot = (workId) => {
+  const findWaitingSynthesisSlot = (workId, { excludeSlot } = {}) => {
     if (!workId) return undefined
     for (const round of rt.roomProgress.values()) {
       if (round.closed) continue
-      const slot = round.slots.findLast(s => s.workId === workId && s.resumedUpstream === true && s.status === 'waiting')
+      const slot = round.slots.findLast(s => s !== excludeSlot
+        && s.status === 'waiting'
+        && ((s.workId === workId && s.resumedUpstream === true) || s.resultWorkIds?.has(workId) === true))
       if (slot !== undefined) return slot
     }
     return undefined
   }
 
-  const mergeWakeIntoSlot = (slot, wake, throughSeq = 0) => {
+  const mergeWakeIntoSlot = (slot, wake, throughSeq = 0, targetWorkId = slot?.workId) => {
     if (slot === undefined) return
     if (wake !== undefined) {
       if (slot.finished === undefined) {
+        const reports = mergeWakeReports([], wake.reports)
         slot.finished = {
           names: [...(wake.names ?? [])],
           results: [...(wake.results ?? [])],
+          ...(reports.length > 0 ? { reports } : {}),
           worked: wake.worked === true,
         }
       } else {
         const mergedResults = [...new Map(
           [...(slot.finished.results ?? []), ...(wake.results ?? [])].map(r => [`${r.botId ?? ''}:${r.seq ?? ''}:${r.name ?? ''}`, r]),
         ).values()]
+        const mergedReports = mergeWakeReports(slot.finished.reports, wake.reports)
         slot.finished = {
           names: [...new Set([...(slot.finished.names ?? []), ...(wake.names ?? [])])],
           results: mergedResults,
+          ...(mergedReports.length > 0 ? { reports: mergedReports } : {}),
           worked: slot.finished.worked === true || wake.worked === true,
         }
       }
-      if (slot.finished.names.length > 0) slot.note = finishedNote(slot.finished.names)
+      if (slot.finished.names.length > 0 || (slot.finished.reports?.length ?? 0) > 0) {
+        slot.note = finishedNote(slot.finished.names, slot.finished.reports)
+      }
     }
-    if (Number.isInteger(throughSeq) && throughSeq > (slot.throughSeq ?? 0)) {
-      slot.throughSeq = throughSeq
+    if (Number.isInteger(throughSeq) && throughSeq > 0) {
+      if (slot.workId !== undefined && targetWorkId === slot.workId) {
+        if (throughSeq > (slot.throughSeq ?? 0)) slot.throughSeq = throughSeq
+      } else if (typeof targetWorkId === 'string' && targetWorkId !== '' && slot.resultWorkIds?.has(targetWorkId)) {
+        if (slot.resultWakeSeqs === undefined) slot.resultWakeSeqs = new Map()
+        slot.resultWakeSeqs.set(targetWorkId, Math.max(slot.resultWakeSeqs.get(targetWorkId) ?? 0, throughSeq))
+      }
     }
     // Keep any queued close-race carry-over post aligned with the merged wake snapshot and generation.
-    if (Array.isArray(slot.pendingResultPosts) && slot.pendingResultPosts.length > 0 && slot.workId !== undefined) {
+    if (Array.isArray(slot.pendingResultPosts) && slot.pendingResultPosts.length > 0 && targetWorkId !== undefined) {
       for (const pending of slot.pendingResultPosts) {
-        if (pending.resumeWorkId === slot.workId || pending.parentWorkId === slot.workId) {
+        const matchesPending = pending.resumeWorkId === targetWorkId
+          || pending.parentWorkId === targetWorkId
+          || pending.batch === targetWorkId
+        if (!matchesPending) continue
+        if (slot.workId !== undefined && slot.workId === targetWorkId) {
           if (slot.finished !== undefined) pending.wakeSnapshot = slot.finished
           if (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) pending.throughSeq = slot.throughSeq
+        } else {
+          if (wake !== undefined) {
+            const prev = pending.wakeSnapshot
+            if (prev === undefined) {
+              const reports = mergeWakeReports([], wake.reports)
+              pending.wakeSnapshot = {
+                names: [...(wake.names ?? [])],
+                results: [...(wake.results ?? [])],
+                ...(reports.length > 0 ? { reports } : {}),
+                worked: wake.worked === true,
+              }
+            } else {
+              const mergedResults = [...new Map(
+                [...(prev.results ?? []), ...(wake.results ?? [])].map(r => [`${r.botId ?? ''}:${r.seq ?? ''}:${r.name ?? ''}`, r]),
+              ).values()]
+              const mergedReports = mergeWakeReports(prev.reports, wake.reports)
+              pending.wakeSnapshot = {
+                names: [...new Set([...(prev.names ?? []), ...(wake.names ?? [])])],
+                results: mergedResults,
+                ...(mergedReports.length > 0 ? { reports: mergedReports } : {}),
+                worked: prev.worked === true || wake.worked === true,
+              }
+            }
+          }
+          if (Number.isInteger(throughSeq) && throughSeq > (pending.throughSeq ?? 0)) {
+            pending.throughSeq = throughSeq
+          }
         }
       }
     }
@@ -7039,7 +7202,7 @@ export function install(rt) {
     if ((synthesisWakeSeq.get(workId) ?? 0) >= maxSeq) return { action: 'skip' }
     const waitingSlot = findWaitingSynthesisSlot(workId)
     if (waitingSlot !== undefined) {
-      mergeWakeIntoSlot(waitingSlot, wake, maxSeq)
+      mergeWakeIntoSlot(waitingSlot, wake, maxSeq, workId)
       synthesisWakeSeq.set(workId, maxSeq)
       return { action: 'merged' }
     }
@@ -7056,7 +7219,7 @@ export function install(rt) {
     if (handle === null || !workId || !(maxSeq > 0)) return
     if ((synthesisWakeSeq.get(workId) ?? 0) <= maxSeq) synthesisWakeSeq.delete(workId)
     try {
-      handle.ackInbox(workId, maxSeq)
+      handle.ackInbox(workId, maxSeq, { includeNotes: false })
       const remainingUnread = unreadChildResultsOf(workId)
       if (remainingUnread.length === 0) {
         handle.updateApiMeta(workId, prev => ({
@@ -7067,7 +7230,7 @@ export function install(rt) {
           worked: false,
         }))
       } else {
-        const remainingDoneUnread = remainingUnread.filter(r => r.payload?.outcome === 'done')
+        const remainingDoneUnread = remainingUnread.filter(r => !isReportInboxMessage(r) && r.payload?.outcome === 'done')
         const consumedSeqs = new Set((consumedFinished?.results ?? []).map(r => r.seq).filter(Number.isInteger))
         const remainingDoneBotIds = new Set(remainingDoneUnread.map(r => r.senderBotId).filter(Boolean))
         handle.updateApiMeta(workId, (prev) => {
@@ -7087,18 +7250,160 @@ export function install(rt) {
     } catch { /* best-effort */ }
   }
 
-  // Wakes a nested `room_call` parent whose fast child(ren) already finished and wrote unread
-  // `result` inbox messages while the parent was still running (or across a restart).
-  // Strictly idempotent per unread-result generation: always re-reads live SQLite state and
-  // enforces `claimSynthesisWake` before mutating status or posting.
-  async function resumeParentWithUnreadResults(room, member, work, { round, signal } = {}) {
+  const kickReparentedForegrounds = async (handle, wokenParents = [], { writeLease } = {}) => {
+    if (!handle || !Array.isArray(wokenParents) || wokenParents.length === 0) return
+    for (const targetId of wokenParents) {
+      if (disposed || (writeLease !== undefined && typeof writeLease.isStillValid === 'function' && !writeLease.isStillValid())) return
+      if (handle.getWork(targetId)?.kind === 'foreground') {
+        await rt.kickScheduler?.({ workId: targetId }).catch(error => rt.warn('ds-bot: kicking reparented foreground %s failed: %s', targetId, error))
+      }
+    }
+  }
+
+  // Verified foreground metadata for a LIVE bot, matching deliverRoomReport's fallback chain:
+  // the chat session falls back to the bot id, the workspace to the team folder, and the
+  // execution-kind probe consults the cached default model too.
+  const foregroundMetaFor = (bot) => {
+    const capKind = rt.localAgentCapability?.(bot.id)?.executionKind
+    const modelRef = bot.model ?? bot.appliedModel ?? rt.cachedDefault?.()
+    return {
+      sessionId: rt.chatOf?.(bot.id) ?? bot.id,
+      workspaceDir: bot.workDir ?? rt.teamFolder?.(),
+      executionKind: (capKind === 'local_cli'
+        || rt.localAgentBadge?.(modelRef) !== undefined
+        || rt.isLocalAgentRef?.(modelRef) === true)
+        ? 'local_cli'
+        : (capKind ?? 'dsh'),
+      privacyScoped: isPrivateBot(bot),
+    }
+  }
+  // #4844 R1/P2-2: before stopWork drops a live bot's group parent that still holds unread
+  // cross-group report rows (group deletion / member departure), make sure the deterministic
+  // `fg:<botId>` row EXISTS. coordination-db's zombie scan re-anchors onto a live foreground
+  // but never creates one (it has no verified session context), so a bot that only ever
+  // talked inside groups would otherwise lose those reports to silent archival. Deleted bots
+  // never get a row — their cascade already skips re-anchoring via `deletingBotId`.
+  const ensureForegroundForReportReanchor = (handle, workId, botId) => {
+    if (!handle || typeof botId !== 'string' || botId === '') return
+    const bot = rt.botOf(botId)
+    if (bot === undefined) return
+    if (!unreadChildResultsOf(workId).some(isReportInboxMessage)) return
+    // Never resurrect a terminal deterministic `fg:<botId>` row (preserves #3975-R1
+    // terminal-work immutability, matching coordination-db.js direct reparenting).
+    const existingFg = handle.getWork(`fg:${botId}`)
+    if (existingFg !== undefined && TERMINAL_STATUSES.has(existingFg.status)) return
+    try {
+      handle.ensureForegroundWork({ botId, ...foregroundMetaFor(bot) })
+    } catch (error) {
+      rt.warn('ds-bot: ensuring foreground for report re-anchor of %s failed: %s', botId, error)
+    }
+  }
+
+  const stopGroupWorkPreservingReports = (handle, work, options = {}) => {
+    if (!handle || !work?.workId) return undefined
+    synthesisWakeSeq.delete(work.workId)
+    const botId = typeof work.botId === 'string' && work.botId !== '' ? work.botId : undefined
+    const alive = botId !== undefined && rt.botOf(botId) !== undefined
+    if (alive) ensureForegroundForReportReanchor(handle, work.workId, botId)
+    const stopRes = handle.stopWork(work.workId, {
+      ...options,
+      ...(!alive && botId !== undefined && options.deletingBotId === undefined ? { deletingBotId: botId } : {}),
+    })
+    return { alive, stopRes }
+  }
+
+  const abandonUndeliveredResultWakes = async (handle, slot, { reason, stopCallers = false, carriedWorks } = {}) => {
+    if (slot?.resultWorkIds === undefined || slot.resultWorkIds.size === 0 || slot.durableResultWakeFinalized === true) return
+    const reparented = []
+    const abandonedIds = new Set()
+    for (const rwId of slot.resultWorkIds) {
+      if (carriedWorks?.has(rwId)) continue
+      if (findWaitingSynthesisSlot(rwId, { excludeSlot: slot }) !== undefined) continue
+      const gen = slot.resultWakeSeqs?.get(rwId) ?? 0
+      if (gen > 0) releaseSynthesisWake(rwId, gen)
+      if (!stopCallers || handle === null || disposed) continue
+      const rw = handle.getWork(rwId)
+      if (!rw || !isCallerWork(rw) || TERMINAL_STATUSES.has(rw.status) || isHeldRoomStatus(rw.status)) continue
+      if (hasPendingChildWork(rwId) || handle.listWaits({ workId: rwId, status: 'open', limit: 1 }).length > 0) continue
+      const stopped = stopGroupWorkPreservingReports(handle, rw, { reason: reason ?? 'Group result wake abandoned' })
+      abandonedIds.add(rwId)
+      if (stopped?.alive && Array.isArray(stopped.stopRes?.wokenParents)) {
+        reparented.push(...stopped.stopRes.wokenParents)
+      }
+    }
+    if (abandonedIds.size > 0 && Array.isArray(slot.pendingResultPosts) && slot.pendingResultPosts.length > 0) {
+      slot.pendingResultPosts = slot.pendingResultPosts.filter((pending) => {
+        const pendingWorkId = pending?.parentWorkId ?? pending?.batch ?? pending?.route?.callId ?? pending?.route?.batch
+        return !abandonedIds.has(pendingWorkId)
+      })
+    }
+    if (handle !== null && reparented.length > 0) {
+      await kickReparentedForegrounds(handle, [...new Set(reparented)])
+    }
+  }
+
+  // Returns true when a queued/carried `result` wake relay is stale and must NOT be dispatched:
+  // 1) already delivered for this generation (`deliveredResultWakes`),
+  // 2) its SQLite `resultWork` is already terminal (`done`/`failed`/`stopped`) or held
+  //    (`paused`/`needs_verification`/`stopping`) — prevents double report delivery or zombie
+  //    turns after `stopMemberWork`, restart, or `deliveredResultWakes` LRU eviction,
+  // 3) when carrying an explicit SQLite inbox generation (`effectiveGen > 0`), no unread waking
+  //    inbox row remains at or below `effectiveGen` (already consumed).
+  const shouldSkipResultWake = (resultWorkId, effectiveGen, { isNested = false } = {}) => {
+    if (typeof resultWorkId !== 'string' || resultWorkId === '') return false
+    if (!isNested && hasDeliveredResultWake(resultWorkId, effectiveGen > 0 ? effectiveGen : undefined)) {
+      return true
+    }
+    const handle = existingDb()
+    if (handle === null || handle.isClosed?.()) return false
+    const resultWork = handle.getWork(resultWorkId)
+    if (resultWork === undefined) return false
+    if (TERMINAL_STATUSES.has(resultWork.status) || isHeldRoomStatus(resultWork.status)) {
+      return true
+    }
+    if (effectiveGen > 0) {
+      const firstUnread = handle.listInbox(resultWorkId, { unreadOnly: true, includeNotes: false, limit: 1 })[0]
+      if (firstUnread === undefined || firstUnread.seq > effectiveGen) return true
+    }
+    return false
+  }
+
+  const handleOrphanedResultWakePost = (room, post) => {
+    const resultWorkId = post?.parentWorkId ?? post?.batch ?? post?.route?.callId ?? post?.route?.batch
+    if (typeof resultWorkId !== 'string' || resultWorkId === '') return
+    const handle = writableDb()
+    if (handle === null) return
+    const rw = handle.getWork(resultWorkId)
+    if (!rw || !isDelegationWork(rw) || TERMINAL_STATUSES.has(rw.status) || isHeldRoomStatus(rw.status)) return
+    const ownerAlive = rt.botOf(rw.botId) !== undefined
+    const ownerInRoom = room.members.includes(rw.botId)
+    if (ownerAlive && ownerInRoom) return
+    if (isCallWork(rw)) {
+      void settleRoomCallWork(room, rw.workId, 'stopped', { member: rt.botOf(rw.botId), allowPaused: true })
+        .catch(error => rt.warn('ds-bot: unwinding orphaned result wake %s failed: %s', rw.workId, error))
+    } else if (isCallerWork(rw) && !hasPendingChildWork(rw.workId) && handle.listWaits({ workId: rw.workId, status: 'open', limit: 1 }).length === 0) {
+      const stopped = stopGroupWorkPreservingReports(handle, rw, {
+        reason: ownerAlive ? 'Caller left group before results arrived' : 'Report caller deleted',
+      })
+      if (stopped?.alive) void kickReparentedForegrounds(handle, stopped.stopRes?.wokenParents)
+    }
+  }
+
+  // Wakes a group `room_call` or `room_caller` parent whose child(ren) — intra-group delegations
+  // and/or cross-group `room-report`s — wrote unread `result` inbox rows while the parent was
+  // parked, running, or across a restart. Strictly idempotent per unread-result generation:
+  // re-reads live SQLite state, checks open waits/paused state, and enforces `claimSynthesisWake`
+  // / `hasDeliveredResultWake` before mutating status or scheduling a round slot.
+  async function resumeParentWithUnreadResults(room, member, work, { round, signal, writeLease } = {}) {
+    if (disposed) return false
+    if (writeLease !== undefined && typeof writeLease.isStillValid === 'function' && !writeLease.isStillValid()) return false
     const handle = writableDb()
     if (handle === null || !work?.workId) return false
     const latest = handle.getWork(work.workId)
     if (!latest || TERMINAL_STATUSES.has(latest.status) || isHeldRoomStatus(latest.status)) {
       return false
     }
-    if (openChildWaitsOf(latest.workId).length > 0 || handle.listWaits({ workId: latest.workId, status: 'open' }).length > 0) {
+    if (hasPendingChildWork(latest.workId) || handle.listWaits({ workId: latest.workId, status: 'open' }).length > 0) {
       return false
     }
     const answer = roomClarification(latest.workId, 'answer')
@@ -7109,32 +7414,91 @@ export function install(rt) {
     const unreadResults = unreadChildResultsOf(latest.workId)
     if (unreadResults.length === 0) return false
     const maxSeq = unreadResults.reduce((m, r) => Math.max(m, r.seq), 0)
-    const wake = wakeSnapshotOfParent(latest.workId)
+    const wake = wakeSnapshotOfParent(latest.workId, { throughSeq: maxSeq })
+    const isNestedUpstream = isCallWork(latest)
     if (wake === undefined || member === undefined || !room.members.includes(member.id)) {
       synthesisWakeSeq.delete(latest.workId)
-      if (maxSeq > 0) {
+      const hasUnreadReport = unreadResults.some(isReportInboxMessage)
+      // Preserve unread cross-group reports when settling/stopping for a live member who left
+      // the room so coordination-db's zombie report scan can re-anchor them onto live `fg:<botId>`.
+      if (maxSeq > 0 && (member === undefined || !hasUnreadReport)) {
         try { handle.ackInbox(latest.workId, maxSeq) } catch { /* best-effort */ }
       }
       const anyFailed = unreadResults.some(r => r.payload?.outcome === 'failed')
-      await settleRoomCallWork(room, latest.workId, anyFailed ? 'failed' : 'stopped', { round, signal, member })
+      if (isNestedUpstream) {
+        await settleRoomCallWork(room, latest.workId, anyFailed ? 'failed' : 'stopped', {
+          round,
+          signal,
+          member,
+          ...(member === undefined && typeof latest.botId === 'string' && latest.botId !== '' ? { deletingBotId: latest.botId } : {}),
+        })
+      } else {
+        if (member !== undefined) ensureForegroundForReportReanchor(handle, latest.workId, latest.botId)
+        const stopRes = handle.stopWork(latest.workId, {
+          reason: member === undefined
+            ? 'Report caller deleted'
+            : !room.members.includes(member.id)
+              ? 'Caller left group before results arrived'
+              : 'All child room calls ended without results',
+          ...(member === undefined && typeof latest.botId === 'string' && latest.botId !== '' ? { deletingBotId: latest.botId } : {}),
+        })
+        if (member !== undefined) await kickReparentedForegrounds(handle, stopRes.wokenParents, { writeLease })
+      }
       return true
     }
-    const claimed = claimSynthesisWake(latest.workId, maxSeq, { wake })
-    if (claimed.action === 'skip') return false
-    if (claimed.action === 'merged') {
-      if (latest.status === 'queued') handle.claimReady({ workId: latest.workId, owner: 'groups:round' })
-      return true
+    // Only settle-and-ack when the unread generation is not newer than the delivered one.
+    // A reused caller carrying reports that arrived AFTER the delivered wake (higher inbox
+    // seq) must fall through to the generation-aware re-delivery below, never be
+    // force-settled with ackThroughSeq over results nobody read (#4844 R1/P1-3).
+    if (!isNestedUpstream && hasDeliveredResultWake(latest.workId, maxSeq)) {
+      releaseSynthesisWake(latest.workId, maxSeq)
+      handle.settleWork({
+        workId: latest.workId,
+        outcome: 'done',
+        force: true,
+        ...(maxSeq > 0 ? { ackThroughSeq: maxSeq } : {}),
+        summary: wakeSummary(wake),
+      })
+      return false
     }
-    if (latest.status === 'running') handle.parkWaiting(latest.workId)
-    if (latest.status === 'queued') handle.claimReady({ workId: latest.workId, owner: 'groups:round' })
-    const activeRound = (round !== undefined && !round.closed && !round.abort?.signal.aborted)
+    const candidateRound = (round !== undefined && !round.closed && !round.abort?.signal.aborted)
       ? round
       : runningRound(room.id)
-    const carrier = rt.botOf(wake.results.at(-1)?.botId ?? unreadResults.at(-1)?.senderBotId) ?? member
+    const activeRound = candidateRound !== undefined
+      && candidateRound.nudge !== undefined
+      && !candidateRound.closed
+      && !candidateRound.abort?.signal.aborted
+      ? candidateRound
+      : undefined
+    const lastResultBot = [...(wake.results ?? [])]
+      .reverse()
+      .map(r => rt.botOf(r?.botId))
+      .find(b => b !== undefined && b.id !== member.id)
+    const lastUnreadBot = [...unreadResults]
+      .reverse()
+      .map(r => rt.botOf(r?.senderBotId))
+      .find(b => b !== undefined && b.id !== member.id)
+    const carrier = lastResultBot
+      ?? lastUnreadBot
+      ?? ((wake.reports?.length ?? 0) > 0 ? member : undefined)
+    if (activeRound === undefined && carrier === undefined) return false
+
+    const claimed = claimSynthesisWake(latest.workId, maxSeq, { wake })
+    if (claimed.action === 'skip') {
+      if (!isNestedUpstream && latest.status === 'queued') handle.parkWaiting(latest.workId)
+      return false
+    }
+    if (claimed.action === 'merged') {
+      if (latest.status === 'queued') {
+        if (isNestedUpstream) handle.claimReady({ workId: latest.workId, owner: 'groups:round' })
+        else handle.parkWaiting(latest.workId)
+      }
+      return true
+    }
+    const note = finishedNote(wake.names, wake.reports)
     const resTrust = wakeResultTrust(room, wake, { logged: wake.results.at(-1)?.seq })
     const pendingPost = {
-      botId: carrier.id,
-      name: carrier.name,
+      ...(carrier !== undefined ? { botId: carrier.id, name: carrier.name } : {}),
       text: '',
       late: true,
       done: true,
@@ -7144,25 +7508,55 @@ export function install(rt) {
       route: roomResult(member.id, latest.workId),
       parentWorkId: latest.workId,
       wakeSnapshot: wake,
-      throughSeq: maxSeq,
-      resumeWorkId: latest.workId,
-      resumeBy: latest.meta?.callerBotId,
       trustResolved: true,
       ...(resTrust ? { trust: resTrust } : {}),
+      ...(maxSeq > 0 ? { throughSeq: maxSeq } : {}),
+      ...(isNestedUpstream ? { resumeWorkId: latest.workId, resumeBy: latest.meta?.callerBotId } : { resultOnly: true }),
     }
-    if (activeRound !== undefined && !activeRound.closed && !activeRound.abort?.signal.aborted) {
-      callIn(activeRound, [member], finishedNote(wake.names), undefined, {
-        resumeWorkId: latest.workId,
-        resumeBy: latest.meta?.callerBotId,
-        ...(resTrust ? { trust: resTrust } : {}),
-      })
-      giveResults(activeRound, member.id, wake, latest.workId, maxSeq)
+    if (activeRound !== undefined) {
+      callIn(activeRound, [member], note, undefined, isNestedUpstream
+        ? { resumeWorkId: latest.workId, resumeBy: latest.meta?.callerBotId, ...(resTrust ? { trust: resTrust } : {}) }
+        : { resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
+      giveResults(activeRound, member.id, wake, isNestedUpstream ? latest.workId : undefined, maxSeq, latest.workId)
       const attached = attachResultWake(activeRound, member.id, {
-        workId: latest.workId,
+        resultWorkId: !isNestedUpstream ? latest.workId : undefined,
+        workId: isNestedUpstream ? latest.workId : undefined,
         pendingPost,
+        throughSeq: maxSeq,
       })
-      if (attached && !activeRound.closed && !activeRound.abort?.signal.aborted) return true
+      if (attached && !activeRound.closed && !activeRound.abort?.signal.aborted) {
+        if (!isNestedUpstream) {
+          // Keep top-level `room_caller` in `waiting` with report rows unread until
+          // `memberTurn`'s `finalizeDurableDelivery` confirms durable delivery into the
+          // member's session (#4844). `synthesisWakeSeq` suppresses duplicate wakes.
+          if (latest.status === 'running' || latest.status === 'queued') handle.parkWaiting(latest.workId)
+        } else {
+          if (latest.status === 'running') handle.parkWaiting(latest.workId)
+          if (latest.status === 'queued') handle.claimReady({ workId: latest.workId, owner: 'groups:round' })
+        }
+        activeRound.nudge()
+        return true
+      }
     }
+    if (carrier === undefined) {
+      releaseSynthesisWake(latest.workId, maxSeq)
+      return false
+    }
+    if (writeLease !== undefined && typeof writeLease.isStillValid === 'function' && !writeLease.isStillValid()) {
+      releaseSynthesisWake(latest.workId, maxSeq)
+      return false
+    }
+    const fallthroughStatus = handle.getWork(latest.workId)?.status
+    if (fallthroughStatus === 'running') handle.parkWaiting(latest.workId)
+    if (fallthroughStatus === 'queued') {
+      // Top-level `room_caller` runs as a `resultOnly` slot without `slot.workId`, so it must
+      // never be flipped to `running` via `claimReady`. `parkWaiting` clears the SQLite `ready`
+      // token cleanly while keeping status `waiting` until `finalizeDurableDelivery` confirms
+      // durable delivery into the member's session.
+      if (isNestedUpstream) handle.claimReady({ workId: latest.workId, owner: 'groups:round' })
+      else handle.parkWaiting(latest.workId)
+    }
+    let postFailed = false
     await postToRoom(room, carrier, '', {
       late: true,
       done: true,
@@ -7171,16 +7565,20 @@ export function install(rt) {
       route: roomResult(member.id, latest.workId),
       parentWorkId: latest.workId,
       wakeSnapshot: wake,
-      throughSeq: maxSeq,
-      resumeWorkId: latest.workId,
-      resumeBy: latest.meta?.callerBotId,
       trustResolved: true,
       ...(resTrust ? { trust: resTrust } : {}),
+      ...(maxSeq > 0 ? { throughSeq: maxSeq } : {}),
+      ...(isNestedUpstream ? { resumeWorkId: latest.workId, resumeBy: latest.meta?.callerBotId } : { resultOnly: true }),
     }).catch((err) => {
-      if (!err?.delivered) releaseSynthesisWake(latest.workId, maxSeq)
+      postFailed = true
+      if (!err?.delivered) {
+        releaseSynthesisWake(latest.workId, maxSeq)
+        const cur = writableDb()?.getWork(latest.workId)
+        if (cur?.status === 'running') writableDb()?.parkWaiting(latest.workId)
+      }
       rt.warn('ds-bot: waking group parent %s with unread child results failed: %s', latest.workId, err)
     })
-    return true
+    return !postFailed
   }
 
   const workingIn = room => room.members.flatMap((id) => {
@@ -7196,7 +7594,7 @@ export function install(rt) {
     return []
   })
 
-  const activeInRoom = (room, botId, ignoreTaskId, { ignoreSessionSwitch } = {}) => {
+  const activeInRoom = (room, botId, ignoreTaskId, { ignoreSessionSwitch, ignoreWorkIds } = {}) => {
     if (room === undefined || !room.members.includes(botId)) return false
     const sessionId = room.sessions?.[botId]
     if (sessionId !== undefined) {
@@ -7207,6 +7605,7 @@ export function install(rt) {
     if (rt.hasRoomTasks?.(room.id, botId, ignoreTaskId) === true) return true
     if (sessionId !== undefined && (rt.unreadOf?.(sessionId) ?? []).some((args) => {
       if (missedExchanges.has(args.exchangeId)) return false
+      if (ignoreWorkIds !== undefined && args.workId !== undefined && ignoreWorkIds.has(args.workId)) return false
       const samePartStalled = rt.isSamePartStalledSwitch?.(sessionId) === true
       // Direct `rt.deliver()` entries in `pendingDirectBySession` lack `workId`; once a
       // same-part switch stalls before `user/message` clears the entry, ignore it so
@@ -7382,7 +7781,8 @@ export function install(rt) {
           if (canReconcile() === undefined) break
         }
       } else {
-        handle.stopWork(work.workId, { reason: 'Cleared wedged room work during recovery' })
+        const stopped = stopGroupWorkPreservingReports(handle, work, { reason: 'Cleared wedged room work during recovery' })
+        if (stopped?.alive) await kickReparentedForegrounds(handle, stopped.stopRes?.wokenParents)
         reconciled += 1
       }
     }
@@ -7443,6 +7843,7 @@ export function install(rt) {
     error,
     firstPost,
     allowPaused = false,
+    deletingBotId,
   } = {}) {
     const handle = writableDb()
     if (handle === null || !workId) return { wokenCount: 0, usedFirstPost: false }
@@ -7450,7 +7851,7 @@ export function install(rt) {
     if (!work || TERMINAL_STATUSES.has(work.status)) return { wokenCount: 0, usedFirstPost: false }
     if (!allowPaused && isHeldRoomStatus(work.status)) return { wokenCount: 0, usedFirstPost: false }
     if (outcome === 'done') {
-      if (openChildWaitsOf(workId).length > 0 || handle.listWaits({ workId, status: 'open' }).length > 0) {
+      if (hasPendingChildWork(workId) || handle.listWaits({ workId, status: 'open' }).length > 0) {
         handle.parkWaiting(workId)
         return { wokenCount: 0, usedFirstPost: false }
       }
@@ -7497,6 +7898,13 @@ export function install(rt) {
         }
       })
     }
+    // #4844 R1/P2-2: the zombie scan re-anchors unread cross-group reports onto a live
+    // foreground but never creates one — any settle/stop of a live bot's work that still
+    // holds unread report rows needs the row to exist first, or the reports would archive
+    // into silence. Idempotent: existing foregrounds are returned unchanged.
+    ensureForegroundForReportReanchor(handle, workId, work.botId)
+    const effectiveDeletingBotId = deletingBotId
+      ?? (rt.botOf(work.botId) === undefined && typeof work.botId === 'string' && work.botId !== '' ? work.botId : undefined)
     const res = handle.settleWork({
       workId,
       outcome,
@@ -7504,9 +7912,12 @@ export function install(rt) {
       summary: text || undefined,
       resultRef: Number.isInteger(seq) ? `G${seq}` : undefined,
       ...(error !== undefined ? { error } : {}),
+      ...(effectiveDeletingBotId !== undefined ? { deletingBotId: effectiveDeletingBotId } : {}),
     })
     if (res.alreadyTerminal) return { wokenCount: 0, usedFirstPost: false }
     if (outcome === 'stopped') rt.cancelStoppedGroupSecretRequests?.(room.id, work.botId)
+    const reparentedFgs = (res.wokenParents ?? []).filter(id => handle.getWork(id)?.kind === 'foreground')
+    if (reparentedFgs.length > 0) await kickReparentedForegrounds(handle, reparentedFgs)
     if (!disposed && rt.roomOf(room.id) === room && !signal?.aborted && !round?.abort?.signal.aborted) {
       for (const asker of res.wokenAskers ?? []) await wakeRoomClarification(asker, 'answer')
     }
@@ -7519,9 +7930,27 @@ export function install(rt) {
     const parentSatisfiedWhileRunning = !parentWoken && res.satisfiedParents?.includes(parentWorkId) === true
     if (stopped && parentWorkId && !disposed) {
       const pWork = handle.getWork(parentWorkId)
-      if (pWork && isCallerWork(pWork) && !TERMINAL_STATUSES.has(pWork.status) && openChildWaitsOf(parentWorkId).length === 0) {
-        const lastSeq = handle.listInbox(parentWorkId, { unreadOnly: true }).at(-1)?.seq
-        handle.settleWork({ workId: parentWorkId, outcome: 'stopped', force: true, ...(lastSeq !== undefined ? { ackThroughSeq: lastSeq } : {}), summary: 'Group round stopped' })
+      if (pWork && isCallerWork(pWork) && !TERMINAL_STATUSES.has(pWork.status)
+        && !hasPendingChildWork(parentWorkId)
+        && handle.listWaits({ workId: parentWorkId, status: 'open', limit: 1 }).length === 0) {
+        // Never ack unread CROSS-GROUP REPORT rows ahead of coordination-db's zombie
+        // re-anchor scan: acknowledging them before stmt.unreadReportResults runs would
+        // make the scan see 0 rows and lose the report for a LIVE caller bot instead of
+        // re-anchoring it onto its foreground chat (#4844 R1/P1-1). A deleted caller's rows
+        // are archived as honest history either way, so the ack stays for that case.
+        const callerAlive = rt.botOf(pWork.botId) !== undefined
+        const hasUnreadReport = unreadChildResultsOf(parentWorkId).some(isReportInboxMessage)
+        if (callerAlive && hasUnreadReport) ensureForegroundForReportReanchor(handle, parentWorkId, pWork.botId)
+        const lastSeq = handle.listInbox(parentWorkId, { unreadOnly: true, limit: Infinity }).at(-1)?.seq
+        const stopRes = handle.settleWork({
+          workId: parentWorkId,
+          outcome: 'stopped',
+          force: true,
+          ...(lastSeq !== undefined && !(callerAlive && hasUnreadReport) ? { ackThroughSeq: lastSeq } : {}),
+          summary: 'Group round stopped',
+          ...(!callerAlive && typeof pWork.botId === 'string' && pWork.botId !== '' ? { deletingBotId: pWork.botId } : {}),
+        })
+        if (callerAlive) await kickReparentedForegrounds(handle, stopRes.wokenParents)
       }
       return { wokenCount: 0, usedFirstPost: false }
     }
@@ -7542,9 +7971,25 @@ export function install(rt) {
       return { wokenCount: ready ? 1 : 0, usedFirstPost: false }
     }
     if (!parentWoken && !parentSatisfiedWhileRunning) return { wokenCount: 0, usedFirstPost: false }
+    if (parentWoken && hasPendingChildWork(parentWorkId)) {
+      if (parentWork.status === 'queued') handle.parkWaiting(parentWorkId)
+      return { wokenCount: 0, usedFirstPost: false }
+    }
     const wake = wakeSnapshotOfParent(parentWorkId)
     const inRound = round !== undefined && !round.closed && !round.abort?.signal.aborted
     const isNestedUpstream = isCallWork(parentWork)
+    const childActor = member ?? rt.botOf(work.botId)
+    const resolveWakeCarrier = (customPost) => {
+      if (customPost !== undefined) return childActor
+      const lastResultBot = [...(wake?.results ?? [])]
+        .reverse()
+        .map(r => rt.botOf(r?.botId))
+        .find(b => b !== undefined && b.id !== caller?.id)
+      return rt.botOf(work.botId)
+        ?? member
+        ?? lastResultBot
+        ?? ((wake?.reports?.length ?? 0) > 0 ? caller : undefined)
+    }
 
     // Fast child finished while its nested parent is STILL running Turn 1:
     // - Inside an active round, queue the resumed Turn 2 slot right away (held by `startable` until Turn 1 finishes).
@@ -7552,27 +7997,28 @@ export function install(rt) {
     //   end-of-turn handler (`watchAdoptedRoomTurn` / `memberTurn`) so we never unwind a running turn mid-flight.
     if (parentSatisfiedWhileRunning) {
       if (parentWork.status === 'running' && inRound && wake !== undefined && caller !== undefined && room.members.includes(caller.id)) {
-        const wakeSeq = isNestedUpstream ? maxUnreadResultSeq(parentWorkId) : 0
-        if (isNestedUpstream && wakeSeq > 0) {
-          const claimed = claimSynthesisWake(parentWorkId, wakeSeq, { wake })
+        const parentMaxSeq = maxUnreadResultSeq(parentWorkId)
+        if (parentMaxSeq > 0) {
+          const claimed = claimSynthesisWake(parentWorkId, parentMaxSeq, { wake })
           if (claimed.action === 'skip') return { wokenCount: 0, usedFirstPost: false }
           if (claimed.action === 'merged') {
-            expandScopedReports(room.id, member?.id ?? work.botId, [caller])
+            expandScopedReports(room.id, childActor?.id ?? work.botId, [caller])
             return { wokenCount: 0, usedFirstPost: false }
           }
         }
+        const pendingCarrier = resolveWakeCarrier(undefined)
         const resTrust = wakeResultTrust(room, wake, { logged: Number.isInteger(seq) ? seq : undefined })
-        expandScopedReports(room.id, member?.id ?? work.botId, [caller])
-        callIn(round, [caller], finishedNote(wake.names), undefined, isNestedUpstream
+        expandScopedReports(room.id, childActor?.id ?? work.botId, [caller])
+        callIn(round, [caller], finishedNote(wake.names, wake.reports), undefined, isNestedUpstream
           ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId, ...(resTrust ? { trust: resTrust } : {}) }
           : { resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
-        giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, wakeSeq)
+        giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, parentMaxSeq, parentWorkId)
         attachResultWake(round, caller.id, {
           resultWorkId: !isNestedUpstream ? parentWorkId : undefined,
           workId: isNestedUpstream ? parentWorkId : undefined,
+          throughSeq: parentMaxSeq,
           pendingPost: {
-            botId: (member ?? rt.botOf(work.botId))?.id,
-            name: (member ?? rt.botOf(work.botId))?.name,
+            ...(pendingCarrier !== undefined ? { botId: pendingCarrier.id, name: pendingCarrier.name } : {}),
             text: '',
             late: true,
             done: true,
@@ -7584,7 +8030,7 @@ export function install(rt) {
             wakeSnapshot: wake,
             trustResolved: true,
             ...(resTrust ? { trust: resTrust } : {}),
-            ...(isNestedUpstream && wakeSeq > 0 ? { throughSeq: wakeSeq } : {}),
+            ...(parentMaxSeq > 0 ? { throughSeq: parentMaxSeq } : {}),
             ...(isNestedUpstream ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId } : { resultOnly: true }),
           },
         })
@@ -7596,51 +8042,92 @@ export function install(rt) {
     // No peer succeeded (all failed/stopped/passed): unwind nested upstream calls without waking caller for empty results.
     if (wake === undefined || caller === undefined || !room.members.includes(caller.id)) {
       if (isCallWork(parentWork)) {
-        return settleRoomCallWork(room, parentWorkId, outcome === 'failed' ? 'failed' : 'stopped', { round, signal, member: caller })
+        return settleRoomCallWork(room, parentWorkId, outcome === 'failed' ? 'failed' : 'stopped', {
+          round,
+          signal,
+          member: caller,
+          ...(caller === undefined && typeof parentWork.botId === 'string' && parentWork.botId !== '' ? { deletingBotId: parentWork.botId } : {}),
+        })
       }
-      handle.stopWork(parentWorkId, { reason: 'All child room calls ended without results' })
+      if (caller !== undefined) ensureForegroundForReportReanchor(handle, parentWorkId, parentWork.botId)
+      const stopRes = handle.stopWork(parentWorkId, {
+        reason: caller === undefined
+          ? 'Report caller deleted'
+          : !room.members.includes(caller.id)
+            ? 'Caller left group before results arrived'
+            : 'All child room calls ended without results',
+        ...(caller === undefined && typeof parentWork.botId === 'string' && parentWork.botId !== '' ? { deletingBotId: parentWork.botId } : {}),
+      })
+      if (caller !== undefined) await kickReparentedForegrounds(handle, stopRes.wokenParents)
       return { wokenCount: 0, usedFirstPost: false }
     }
 
-    const wakeSeq = isNestedUpstream ? maxUnreadResultSeq(parentWorkId) : 0
-    if (!isNestedUpstream) {
-      // Top-level fan-out parent has collected all results; settle it and ack its inbox so
-      // `unreadOf` / `activeInRoom` never see stale unread results on the terminal work.
-      const lastSeq = handle.listInbox(parentWorkId, { unreadOnly: true }).at(-1)?.seq
+    // Resolve `carrier` BEFORE mutating `parentWork` in SQLite (`settleWork` / `claimReady` /
+    // `parkWaiting`) or claiming `synthesisWakeSeq`: if an out-of-round child exit for a deleted
+    // peer leaves no valid carrier, abort without losing reports or stranding nested calls running.
+    const custom = !inRound && childActor !== undefined && typeof firstPost === 'function'
+      ? firstPost(parentWork)
+      : undefined
+    const carrier = resolveWakeCarrier(custom)
+    if (!inRound && carrier === undefined) {
+      return { wokenCount: 0, usedFirstPost: false }
+    }
+
+    const parentMaxSeq = maxUnreadResultSeq(parentWorkId)
+    if (!isNestedUpstream && parentMaxSeq > 0 && hasDeliveredResultWake(parentWorkId, parentMaxSeq)) {
+      releaseSynthesisWake(parentWorkId, parentMaxSeq)
       handle.settleWork({
         workId: parentWorkId,
         outcome: 'done',
         force: true,
-        ...(lastSeq !== undefined ? { ackThroughSeq: lastSeq } : {}),
-        summary: `Collected ${wake.names.join(', ')}`,
+        ackThroughSeq: parentMaxSeq,
+        summary: wakeSummary(wake),
       })
+      return { wokenCount: 0, usedFirstPost: false }
+    }
+    if (parentMaxSeq > 0) {
+      const claimed = claimSynthesisWake(parentWorkId, parentMaxSeq, { wake })
+      if (claimed.action === 'skip') {
+        if (!isNestedUpstream && handle.getWork(parentWorkId)?.status === 'queued') {
+          handle.parkWaiting(parentWorkId)
+        }
+        return { wokenCount: 0, usedFirstPost: false }
+      }
+      if (claimed.action === 'merged') {
+        if (handle.getWork(parentWorkId)?.status === 'queued') {
+          if (isNestedUpstream) handle.claimReady({ workId: parentWorkId, owner: 'groups:round' })
+          else handle.parkWaiting(parentWorkId)
+        }
+        if (inRound) expandScopedReports(room.id, childActor?.id ?? work.botId, [caller])
+        return { wokenCount: 0, usedFirstPost: false }
+      }
+    }
+    if (!isNestedUpstream) {
+      // Keep top-level `room_caller` in `waiting` with report rows unread until
+      // `memberTurn`'s `finalizeDurableDelivery` confirms durable delivery into the
+      // caller's session (#4844). Clear the SQLite `ready` token cleanly via `parkWaiting`.
+      if (parentWork.status === 'queued' || parentWork.status === 'running') {
+        handle.parkWaiting(parentWorkId)
+      }
     } else {
       // Consume the SQLite `ready` token for the nested `room_work` since the group round
       // drives its synthesis turn directly (prevents `dsh-adapter.js` double-dispatch).
       handle.claimReady({ workId: parentWorkId, owner: 'groups:round' })
-      if (wakeSeq > 0) {
-        const claimed = claimSynthesisWake(parentWorkId, wakeSeq, { wake })
-        if (claimed.action === 'skip') return { wokenCount: 0, usedFirstPost: false }
-        if (claimed.action === 'merged') {
-          if (inRound) expandScopedReports(room.id, member?.id ?? work.botId, [caller])
-          return { wokenCount: 0, usedFirstPost: false }
-        }
-      }
     }
 
     const resTrust = wakeResultTrust(room, wake, { logged: Number.isInteger(seq) ? seq : undefined })
     if (inRound) {
-      expandScopedReports(room.id, member?.id ?? work.botId, [caller])
-      callIn(round, [caller], finishedNote(wake.names), undefined, isNestedUpstream
+      expandScopedReports(room.id, childActor?.id ?? work.botId, [caller])
+      callIn(round, [caller], finishedNote(wake.names, wake.reports), undefined, isNestedUpstream
         ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId, ...(resTrust ? { trust: resTrust } : {}) }
         : { resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
-      giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, wakeSeq)
+      giveResults(round, caller.id, wake, isNestedUpstream ? parentWorkId : undefined, parentMaxSeq, parentWorkId)
       attachResultWake(round, caller.id, {
         resultWorkId: !isNestedUpstream ? parentWorkId : undefined,
         workId: isNestedUpstream ? parentWorkId : undefined,
+        throughSeq: parentMaxSeq,
         pendingPost: {
-          botId: (member ?? rt.botOf(work.botId))?.id,
-          name: (member ?? rt.botOf(work.botId))?.name,
+          ...(carrier !== undefined ? { botId: carrier.id, name: carrier.name } : {}),
           text: '',
           late: true,
           done: true,
@@ -7652,21 +8139,13 @@ export function install(rt) {
           wakeSnapshot: wake,
           trustResolved: true,
           ...(resTrust ? { trust: resTrust } : {}),
-          ...(isNestedUpstream && wakeSeq > 0 ? { throughSeq: wakeSeq } : {}),
+          ...(parentMaxSeq > 0 ? { throughSeq: parentMaxSeq } : {}),
           ...(isNestedUpstream ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId } : { resultOnly: true }),
         },
       })
       return { wokenCount: 1, usedFirstPost: false }
     }
 
-    const custom = typeof firstPost === 'function' ? firstPost(parentWork) : undefined
-    const carrier = custom !== undefined
-      ? (member ?? rt.botOf(work.botId))
-      : (rt.botOf(work.botId) ?? member)
-    if (carrier === undefined) {
-      if (isNestedUpstream && wakeSeq > 0) releaseSynthesisWake(parentWorkId, wakeSeq)
-      return { wokenCount: 0, usedFirstPost: false }
-    }
     const body = custom?.text ?? ''
     const extra = {
       ...(custom?.extra ?? { late: true, done: true }),
@@ -7677,14 +8156,21 @@ export function install(rt) {
       wakeSnapshot: wake,
       trustResolved: true,
       ...(resTrust ? { trust: resTrust } : {}),
-      ...(isNestedUpstream && wakeSeq > 0 ? { throughSeq: wakeSeq } : {}),
+      ...(parentMaxSeq > 0 ? { throughSeq: parentMaxSeq } : {}),
       ...(isNestedUpstream ? { resumeWorkId: parentWorkId, resumeBy: parentWork.meta?.callerBotId } : { resultOnly: true }),
     }
+    let postFailed = false
     await postToRoom(room, carrier, body, extra)
       .catch((err) => {
-        if (isNestedUpstream && wakeSeq > 0 && !err?.delivered) releaseSynthesisWake(parentWorkId, wakeSeq)
+        postFailed = true
+        if (!err?.delivered) {
+          if (parentMaxSeq > 0) releaseSynthesisWake(parentWorkId, parentMaxSeq)
+          const cur = writableDb()?.getWork(parentWorkId)
+          if (cur?.status === 'running') writableDb()?.parkWaiting(parentWorkId)
+        }
         rt.warn('ds-bot: waking group caller in %s failed: %s', room.name, err)
       })
+    if (postFailed) return { wokenCount: 0, usedFirstPost: false }
     return { wokenCount: 1, usedFirstPost: custom !== undefined }
   }
 
@@ -7703,8 +8189,68 @@ export function install(rt) {
       wokenCount += res.wokenCount
       usedFirstPost ||= res.usedFirstPost
     }
+    // When the member has left the group or been deleted, also stop its active top-level
+    // `room_caller` works in this room so any unread cross-group reports re-anchor onto
+    // `fg:<botId>` (for live bots) or archive cleanly (for deleted bots) immediately.
+    const liveMember = rt.botOf(botId)
+    if (liveMember === undefined || !room.members.includes(botId)) {
+      const handle = writableDb()
+      if (handle !== null) {
+        const callers = listActiveRoomWorks(room.id, { botId }).filter(isCallerWork)
+        const reparented = []
+        for (const callerWork of callers) {
+          const stopped = stopGroupWorkPreservingReports(handle, callerWork, {
+            reason: liveMember === undefined ? 'Report caller deleted' : 'Caller left group before results arrived',
+          })
+          if (stopped?.alive && Array.isArray(stopped.stopRes?.wokenParents)) {
+            reparented.push(...stopped.stopRes.wokenParents)
+          }
+        }
+        if (reparented.length > 0) await kickReparentedForegrounds(handle, [...new Set(reparented)])
+      }
+    }
     return { wokenCount, usedFirstPost }
   }
+
+  async function wakeGroupReportParent(parentWorkId, { writeLease } = {}) {
+    if (disposed || !parentWorkId) return false
+    if (writeLease !== undefined && typeof writeLease.isStillValid === 'function' && !writeLease.isStillValid()) return false
+    const handle = writableDb()
+    if (handle === null) return false
+    const work = handle.getWork(parentWorkId)
+    if (!work || work.kind !== 'room_work' || work.originKind !== 'group') return false
+    if (!isCallWork(work) && !isCallerWork(work)) return false
+    if (TERMINAL_STATUSES.has(work.status) || isHeldRoomStatus(work.status)) return false
+    // A still-running Turn 1 will consume unread reports when it finishes (so mid-turn
+    // delegations opened before the turn ends are never bypassed by an early wake).
+    if (work.status === 'running') return false
+    if (hasPendingChildWork(work.workId) || handle.listWaits({ workId: work.workId, status: 'open' }).length > 0) {
+      // The report settlement may have flipped this parent to `queued` before queued
+      // out-of-round child relays (pendingQueuedChildRelays) attached their SQLite child
+      // work. Waking now would settle/synthesize ahead of those children (#4844 R1/P1-2),
+      // so park the premature ready token back to waiting: releaseOrphanedCallerWork
+      // re-evaluates the unread report once the relay resolves to nothing.
+      if (work.status === 'queued') handle.parkWaiting(work.workId)
+      return false
+    }
+    const room = rt.roomOf(work.roomId)
+    const member = rt.botOf(work.botId)
+    if (room === undefined || rt.deletingRooms?.has(work.roomId)) {
+      if (member !== undefined) ensureForegroundForReportReanchor(handle, work.workId, work.botId)
+      const stopRes = handle.stopWork(work.workId, {
+        reason: 'Group no longer exists',
+        ...(member === undefined && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}),
+      })
+      if (member !== undefined) await kickReparentedForegrounds(handle, stopRes.wokenParents, { writeLease })
+      return false
+    }
+    if (member === undefined) {
+      handle.stopWork(work.workId, { reason: 'Report caller deleted', deletingBotId: work.botId })
+      return false
+    }
+    return resumeParentWithUnreadResults(room, member, work, { writeLease })
+  }
+  rt.wakeGroupReportParent = wakeGroupReportParent
 
   const roomReports = createRoomReports(rt, {
     hasActiveRoomCalls,
@@ -7722,6 +8268,7 @@ export function install(rt) {
     nextRoomSeq,
     isRoomIdle: room => isRoomTrulyIdle(room),
     onRoomIdle: room => clearRoomImOriginIfIdle(room),
+    wakeGroupReportParent,
   })
   const {
     rememberStoppedRelay,
@@ -8236,8 +8783,9 @@ export function install(rt) {
         if (room === undefined || member === undefined) {
           // #3975-R4: a missing MEMBER means the bot is off the roster — its zombie report rows
           // must never be re-anchored onto a dead entry's foreground. A missing room alone keeps
-          // live members receivable, so no deletion marker is passed in that case.
-          handle.stopWork(work.workId, { reason: 'Group or member no longer exists', ...(member === undefined && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}) })
+          // live members receivable, so ensure its foreground row and kick reparented wakes.
+          const stopped = stopGroupWorkPreservingReports(handle, work, { reason: 'Group or member no longer exists' })
+          if (stopped?.alive) await kickReparentedForegrounds(handle, stopped.stopRes?.wokenParents)
           continue
         }
         if (isCallWork(work)) {
@@ -8289,7 +8837,7 @@ export function install(rt) {
           // A nested `room_call` work that parked in `waiting` after delegating child work
           // (or already received unread child results before/during restart) has no active delivery
           // key/turn because it is waiting on its children or ready to run its synthesis turn.
-          if (openChildWaitsOf(work.workId).length > 0) {
+          if (hasPendingChildWork(work.workId) || handle.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length > 0) {
             if (work.status === 'running') handle.parkWaiting(work.workId)
             continue
           }
@@ -8300,10 +8848,22 @@ export function install(rt) {
             continue
           }
           await settleRoomCallWork(room, work.workId, 'stopped', { member })
-        } else if (isCallerWork(work) && openChildWaitsOf(work.workId).length === 0) {
-          handle.stopWork(work.workId, { reason: 'Orphaned caller room work after restart' })
+        } else if (isCallerWork(work) && !hasPendingChildWork(work.workId) && handle.listWaits({ workId: work.workId, status: 'open', limit: 1 }).length === 0) {
+          if (!room.members.includes(work.botId)) {
+            const stopped = stopGroupWorkPreservingReports(handle, work, { reason: 'Caller left group before results arrived' })
+            if (stopped?.alive) await kickReparentedForegrounds(handle, stopped.stopRes?.wokenParents)
+            continue
+          }
+          const unreadCallerResults = unreadChildResultsOf(work.workId)
+          if (unreadCallerResults.length > 0 && wakeSnapshotOfParent(work.workId) !== undefined) {
+            await resumeParentWithUnreadResults(room, member, work)
+            continue
+          }
+          const stopped = stopGroupWorkPreservingReports(handle, work, { reason: 'Orphaned caller room work after restart' })
+          if (stopped?.alive) await kickReparentedForegrounds(handle, stopped.stopRes?.wokenParents)
         }
       }
+      if (handle.isClosed?.() || disposed || rt.readOnly?.() !== undefined) return
       const activeIds = new Set(active.map(work => work.workId))
       const askWaitsByCaller = new Map()
       for (const wait of handle.listWaits({ kind: 'ask', status: 'open', limit: Infinity })) {
@@ -8358,16 +8918,24 @@ export function install(rt) {
     }
   }
 
-  const finishedNote = names => `${names.join(' and ')} finished the work you asked for`
-  const giveResults = (round, botId, wake, workId, throughSeq = 0) => {
+  const finishedNote = (names = [], reports = []) => {
+    const parts = []
+    if (Array.isArray(names) && names.length > 0) parts.push(`${names.join(' and ')} finished the work you asked for`)
+    if (Array.isArray(reports) && reports.length > 0) {
+      const labels = [...new Set(reports.map(r => (typeof r?.roomName === 'string' && r.roomName !== '' ? `"${r.roomName}"` : 'another group')))]
+      parts.push(`group report from ${labels.join(' and ')} arrived`)
+    }
+    return parts.length > 0 ? parts.join('; ') : 'the work you asked for finished'
+  }
+  const giveResults = (round, botId, wake, workId, throughSeq = 0, targetWorkId = workId) => {
     const slot = (workId !== undefined
       ? round.slots.findLast(other => other.id === botId && other.status === 'waiting' && other.workId === workId)
       : undefined)
       ?? round.slots.findLast(other => other.id === botId && other.status === 'waiting')
     if (slot === undefined) return
-    mergeWakeIntoSlot(slot, wake, throughSeq)
+    mergeWakeIntoSlot(slot, wake, throughSeq, targetWorkId)
   }
-  const attachResultWake = (round, botId, { resultWorkId, workId, pendingPost } = {}) => {
+  const attachResultWake = (round, botId, { resultWorkId, workId, pendingPost, throughSeq = 0 } = {}) => {
     const slot = (workId !== undefined
       ? round.slots.findLast(other => other.id === botId && other.status === 'waiting' && other.workId === workId)
       : undefined)
@@ -8376,6 +8944,14 @@ export function install(rt) {
     if (typeof resultWorkId === 'string' && resultWorkId !== '') {
       if (slot.resultWorkIds === undefined) slot.resultWorkIds = new Set()
       slot.resultWorkIds.add(resultWorkId)
+      const gen = Math.max(
+        Number.isInteger(throughSeq) && throughSeq > 0 ? throughSeq : 0,
+        resultGenerationOf(pendingPost, resultWorkId),
+      )
+      if (gen > 0) {
+        if (slot.resultWakeSeqs === undefined) slot.resultWakeSeqs = new Map()
+        slot.resultWakeSeqs.set(resultWorkId, Math.max(slot.resultWakeSeqs.get(resultWorkId) ?? 0, gen))
+      }
     }
     if (pendingPost !== undefined) {
       if (slot.pendingResultPosts === undefined) slot.pendingResultPosts = []
@@ -8387,8 +8963,8 @@ export function install(rt) {
   // ---------------------------------------------------------------------------
   // Prompt building & round execution.
 
-  async function roomPrompt(room, member, round, slot, finished = { results: [], quiet: [] }, sessionId) {
-    const { results, quiet } = finished
+  async function roomPrompt(room, member, round, slot, finished = { results: [], quiet: [], reports: [] }, sessionId) {
+    const { results, quiet, reports = [] } = finished
     const peers = room.members.filter(id => id !== member.id).map(rt.botOf).filter(Boolean)
       .map(bot => `${bot.name}${rt.isAdminOf(room, bot.id) ? ' (admin)' : ''}`)
     const leads = rt.isAdminOf(room, member.id)
@@ -8512,6 +9088,7 @@ export function install(rt) {
       owed.length ? `Results of the work you asked for that the lines here leave out (oldest first):\n${owed.map(result => (result.line
         ? transcript([result.line], memberText(room), line => projectRoomLine(room, line))
         : `[${result.name}'s result, message #${result.seq}, is not available here; read_group_chat with seq ${result.seq} reads it]`)).join('\n')}` : '',
+      reports.length ? `Group report(s) from other group chats you asked (oldest first):\n${reports.map(report => report.renderedText).filter(Boolean).join('\n\n')}` : '',
       quiet.length ? `Finished without a closing message: ${quiet.join(' and ')}. What they said while they worked is their result; read_group_chat reads it.` : '',
       current.length
         ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${memberTranscript(room, current)}`
@@ -8527,6 +9104,7 @@ export function install(rt) {
     // visible `late`/`progress` Bot replies without tainting subsequent clean Owner rounds
     // whose only untrusted entry sits in `earlier` from a prior completed round).
     const promptUntrusted = [...owed.flatMap(result => result.line ?? []), ...current].some(line => isUntrustedRoomPost(line))
+      || reports.some(report => report.untrusted === true)
     // If this turn's prompt is already delivering the text of an uncompleted pending ledger
     // dispatch addressed to `member` (e.g. a concurrent message B's turn picked up an earlier
     // recovered message A via `unseenWindow`), bind that seq to `slot.ledgerDispatchSeqs` so
@@ -8571,6 +9149,11 @@ export function install(rt) {
       }
     }
     const files = []
+    for (const report of reports) {
+      for (const linked of report.files ?? []) {
+        if (linked !== undefined && linked !== null) files.push(linked)
+      }
+    }
     for (const line of shown) {
       for (const linked of line.files ?? []) {
         const overflow = lineOverflow(line) ?? roomOverflow(room, linked.attachmentId)
@@ -8594,12 +9177,74 @@ export function install(rt) {
   }
 
   async function finishedLines(room, slot) {
-    if (slot.finished === undefined) return { results: [], quiet: [] }
+    if (slot.finished === undefined) return { results: [], quiet: [], reports: [] }
     const results = [...new Map((slot.finished.results ?? []).map(result => [result.seq, result])).values()].sort((a, b) => a.seq - b.seq)
     const inLog = new Map(room.log.map(line => [line.seq, line]))
+    const reportRefs = Array.isArray(slot.finished.reports) ? slot.finished.reports : []
+    const reports = []
+    if (reportRefs.length > 0) {
+      const handle = existingDb()
+      const dbOpen = handle !== null && !handle.isClosed?.()
+      const inboxCache = new Map()
+      const workCache = new Map()
+      const seenReportRows = new Set()
+      for (const ref of reportRefs) {
+        let msg
+        if (dbOpen && typeof ref?.workId === 'string' && ref.workId !== '') {
+          let refWork = workCache.get(ref.workId)
+          if (refWork === undefined && !workCache.has(ref.workId)) {
+            refWork = handle.getWork(ref.workId)
+            workCache.set(ref.workId, refWork)
+          }
+          if (refWork !== undefined && (TERMINAL_STATUSES.has(refWork.status) || isHeldRoomStatus(refWork.status))) {
+            continue
+          }
+          const isNestedRef = refWork !== undefined
+            ? isCallWork(refWork)
+            : (slot.workId !== undefined && slot.workId === ref.workId)
+          if (!isNestedRef && hasDeliveredResultWake(ref.workId, Number.isInteger(ref.inboxSeq) ? ref.inboxSeq : undefined)) {
+            continue
+          }
+          let rows = inboxCache.get(ref.workId)
+          if (rows === undefined) {
+            rows = handle.listInbox(ref.workId, { unreadOnly: false, includeNotes: false, limit: Infinity })
+            inboxCache.set(ref.workId, rows)
+          }
+          msg = rows.find(row => Number.isInteger(ref.inboxSeq) && row.seq === ref.inboxSeq)
+            ?? rows.find(row => isReportInboxMessage(row) && ref.reportId !== undefined
+              && (row.payload?.reportId === ref.reportId || row.payload?.replyTo === ref.reportId))
+          if (msg !== undefined && (msg.readAt != null || msg.archived === true)) {
+            continue
+          }
+          if (msg !== undefined) {
+            const rowKey = `${ref.workId}:${msg.seq}`
+            if (seenReportRows.has(rowKey)) continue
+            seenReportRows.add(rowKey)
+          }
+        }
+        const payload = msg?.payload ?? {}
+        const roomName = ref?.roomName ?? reportRoomNameOf(payload)
+        const renderedText = typeof payload.renderedText === 'string' && payload.renderedText.trim() !== ''
+          ? payload.renderedText
+          : (typeof msg?.bodyPreview === 'string' && msg.bodyPreview.trim() !== ''
+              ? `[Group chat "${roomName ?? 'another group'}" · replies to your post]\n${msg.bodyPreview}`
+              : '')
+        const files = Array.isArray(payload.files) ? payload.files : []
+        if (renderedText !== '' || files.length > 0) {
+          reports.push({
+            roomId: ref?.roomId ?? payload.roomId,
+            ...(roomName !== undefined ? { roomName } : {}),
+            renderedText,
+            files,
+            untrusted: ref?.untrusted === true || isUntrustedReportInbox(msg),
+          })
+        }
+      }
+    }
     return {
       results: await Promise.all(results.map(async ({ name, seq }) => ({ name, seq, line: inLog.get(seq) ?? await rt.groupLine(room.id, seq).catch(() => undefined) }))),
       quiet: [...new Set(slot.finished.names ?? [])].filter(name => !results.some(result => result.name === name)),
+      reports,
     }
   }
 
@@ -8725,13 +9370,19 @@ export function install(rt) {
         && slot.workId === undefined
         && slot.resumedUpstream !== true
         && slot.finished === undefined
+        && (slot.resultWorkIds?.size ?? 0) === 0
         && slot.hasNonLedgerDispatch !== true
       ) {
         if (!hadCancelled && !hadUnknown && !hadClaimed) onDelivered()
         return null
       }
     }
-    const stableLedgerKey = slot.workId === undefined && ledgerDispatchSeqs.length > 0
+    const hasNonLedgerWork = () => slot.workId !== undefined
+      || slot.resumedUpstream === true
+      || slot.finished !== undefined
+      || (slot.resultWorkIds?.size ?? 0) > 0
+      || slot.hasNonLedgerDispatch === true
+    const stableLedgerKey = !hasNonLedgerWork() && ledgerDispatchSeqs.length > 0
       ? roomLedgerBatchDispatchKey(room.id, ledgerDispatchSeqs, member.id)
       : undefined
     const exchangeId = stableLedgerKey ?? randomUUID()
@@ -8925,31 +9576,39 @@ export function install(rt) {
             skipReason = 'cancelled'
             return false
           }
+          const nonLedgerWork = hasNonLedgerWork()
           if (ledgerDispatchSeqs.length > 0) {
             const book = bookOf(room.id)
             const records = rt.ledger?.records?.(book)
             const { dispatchedAll, dispatchedBots, cancelledAll, cancelledBots } = dispatchedStateOf(records)
-            for (const seq of ledgerDispatchSeqs) {
-              if (cancelledAll?.has(seq) === true || cancelledBots?.get(seq)?.has(member.id) === true) {
+            const cancelledSeqs = ledgerDispatchSeqs.filter(seq => (
+              cancelledAll?.has(seq) === true || cancelledBots?.get(seq)?.has(member.id) === true
+            ))
+            if (cancelledSeqs.length > 0) {
+              if (!nonLedgerWork) {
                 enqueueSkipped = true
                 skipReason = 'cancelled'
                 return false
               }
+              for (const seq of cancelledSeqs) slot.ledgerDispatchSeqs?.delete(seq)
             }
             const remaining = ledgerDispatchSeqs.filter(seq => (
-              dispatchedAll?.has(seq) !== true
+              cancelledAll?.has(seq) !== true
+              && cancelledBots?.get(seq)?.has(member.id) !== true
+              && dispatchedAll?.has(seq) !== true
               && dispatchedBots?.get(seq)?.has(member.id) !== true
             ))
-            if (
-              remaining.length === 0
-              && slot.workId === undefined
-              && slot.resumedUpstream !== true
-              && slot.finished === undefined
-              && slot.hasNonLedgerDispatch !== true
-            ) {
+            if (remaining.length === 0 && !nonLedgerWork) {
               enqueueSkipped = true
               skipReason = 'already-dispatched'
               return false
+            }
+            if (nonLedgerWork) {
+              for (const seq of ledgerDispatchSeqs) {
+                if (dispatchedAll?.has(seq) === true || dispatchedBots?.get(seq)?.has(member.id) === true) {
+                  slot.ledgerDispatchSeqs?.delete(seq)
+                }
+              }
             }
           }
           // Defense-in-depth at the exact pre-enqueue boundary: `deliver` has just resolved
@@ -8979,21 +9638,29 @@ export function install(rt) {
                 return false
               }
             }
-            if (ledgerDispatchSeqs.length > 0) {
+            const activeLedgerSeqs = nonLedgerWork ? [...(slot.ledgerDispatchSeqs ?? [])] : ledgerDispatchSeqs
+            if (activeLedgerSeqs.length > 0) {
               const consumed = []
+              const existingSeqs = []
               let hasExisting = false
-              for (const seq of ledgerDispatchSeqs) {
+              let hasPendingExisting = false
+              for (const seq of activeLedgerSeqs) {
                 const state = inspectRoomLedgerReceiptInEvents(liveEvents, room.id, seq, member.id, {
                   liveStatus: agent.status,
                   liveInbox: agent.inbox,
                 })
                 if (state.status === 'consumed') {
                   consumed.push(seq)
+                  existingSeqs.push(seq)
                   hasExisting = true
                 } else if (state.status === 'claimed') {
+                  existingSeqs.push(seq)
                   hasExisting = true
+                  hasPendingExisting = true
                 } else if (state.status === 'queued') {
+                  existingSeqs.push(seq)
                   hasExisting = true
+                  hasPendingExisting = true
                   const found = findParkedRoomLedgerDelivery(agent, room.id, seq, member.id)
                   if (found !== undefined && parkedInLiveAgent === undefined) {
                     parkedInLiveAgent = {
@@ -9006,13 +9673,24 @@ export function install(rt) {
                 }
               }
               if (hasExisting) {
-                if (consumed.length > 0) {
-                  alreadyConsumedSeqs = consumed
-                  liveAgentAtSkip = agent
+                if (nonLedgerWork) {
+                  // Preserve merged non-ledger work (e.g. cross-group report wake or room_call):
+                  // strip only the already-handled ledger seqs instead of skipping enqueue.
+                  for (const seq of existingSeqs) slot.ledgerDispatchSeqs?.delete(seq)
+                  if (consumed.length > 0) {
+                    alreadyConsumedSeqs = consumed
+                    liveAgentAtSkip = agent
+                  }
+                  if (hasPendingExisting) schedulePendingRoomLedgerRetry(room.id)
+                } else {
+                  if (consumed.length > 0) {
+                    alreadyConsumedSeqs = consumed
+                    liveAgentAtSkip = agent
+                  }
+                  enqueueSkipped = true
+                  skipReason = parkedInLiveAgent !== undefined ? 'already-queued' : (consumed.length > 0 ? 'already-consumed' : 'already-claimed')
+                  return false
                 }
-                enqueueSkipped = true
-                skipReason = parkedInLiveAgent !== undefined ? 'already-queued' : (consumed.length > 0 ? 'already-consumed' : 'already-claimed')
-                return false
               }
             }
           }
@@ -9031,27 +9709,27 @@ export function install(rt) {
           throw error
         }
       }
-      if (enqueueSkipped) {
-        dropLateTurnDelivery(exchangeId)
-        const markBackfilledSeqs = async (seqs) => {
-          if (!Array.isArray(seqs) || seqs.length === 0) return
-          const book = bookOf(room.id)
-          let marked = false
-          for (const seq of seqs) {
-            if (!isRoomLedgerSeqCancelled(room, seq, member.id)) {
-              markRoomLedgerDispatched(room, seq, { botId: member.id })
-              slot.ledgerDispatchSeqs?.delete(seq)
-              marked = true
-            }
-          }
-          if (marked) {
-            try {
-              await rt.ledger.written?.(book)
-            } catch (error) {
-              warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
-            }
+      const markBackfilledSeqs = async (seqs) => {
+        if (!Array.isArray(seqs) || seqs.length === 0) return
+        const book = bookOf(room.id)
+        let marked = false
+        for (const seq of seqs) {
+          if (!isRoomLedgerSeqCancelled(room, seq, member.id)) {
+            markRoomLedgerDispatched(room, seq, { botId: member.id })
+            slot.ledgerDispatchSeqs?.delete(seq)
+            marked = true
           }
         }
+        if (marked) {
+          try {
+            await rt.ledger.written?.(book)
+          } catch (error) {
+            warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+          }
+        }
+      }
+      if (enqueueSkipped) {
+        dropLateTurnDelivery(exchangeId)
         if (Array.isArray(alreadyConsumedSeqs) && alreadyConsumedSeqs.length > 0) {
           const check = await confirmLiveMemberReceiptsPersisted(
             room,
@@ -9087,6 +9765,17 @@ export function install(rt) {
         const idx = started.indexOf(turn)
         if (idx !== -1) started.splice(idx, 1)
         return null
+      }
+      if (Array.isArray(alreadyConsumedSeqs) && alreadyConsumedSeqs.length > 0) {
+        const check = await confirmLiveMemberReceiptsPersisted(
+          room,
+          member.id,
+          alreadyConsumedSeqs,
+          sessionId,
+          liveAgentAtSkip ?? ctx.get?.('agents')?.get?.(sessionId),
+        )
+        if (check.persistedSeqs.length > 0) await markBackfilledSeqs(check.persistedSeqs)
+        if (check.unpersistedSeqs.length > 0) schedulePendingRoomLedgerRetry(room.id)
       }
       // An in-flight delivery can finish flushing after a clean part advances the cursor.
       advanceRoomCursor(room, member.id, cursorSnapshot)
@@ -9350,6 +10039,8 @@ export function install(rt) {
     }
     let resumedCount = 0
     const resumedCalls = []
+    const resumedCallers = []
+    const reparentedFgs = []
     const claimedIds = new Set()
     for (const work of paused) {
       const res = handle.resumeWork(work.workId, { resumeChain: true, resetProgress: true, reason })
@@ -9366,7 +10057,23 @@ export function install(rt) {
           handle.claimReady({ workId: qId, owner: 'groups:round' })
           resumedCalls.push(queuedWork)
         } else if (isCallerWork(queuedWork)) {
-          handle.settleWork({ workId: qId, outcome: 'done', force: true, summary: 'Resumed after pause' })
+          const unreadCallerResults = unreadChildResultsOf(qId)
+          const callerMember = rt.botOf(queuedWork.botId)
+          if (unreadCallerResults.length > 0 && callerMember !== undefined && room.members.includes(callerMember.id) && wakeSnapshotOfParent(qId) !== undefined) {
+            handle.parkWaiting(qId)
+            resumedCallers.push({ member: callerMember, work: queuedWork })
+          } else {
+            const callerAlive = callerMember !== undefined
+            if (callerAlive) ensureForegroundForReportReanchor(handle, qId, queuedWork.botId)
+            const settleRes = handle.settleWork({
+              workId: qId,
+              outcome: 'done',
+              force: true,
+              summary: 'Resumed after pause',
+              ...(!callerAlive && typeof queuedWork.botId === 'string' && queuedWork.botId !== '' ? { deletingBotId: queuedWork.botId } : {}),
+            })
+            if (callerAlive && Array.isArray(settleRes.wokenParents)) reparentedFgs.push(...settleRes.wokenParents)
+          }
         }
       }
     }
@@ -9379,6 +10086,12 @@ export function install(rt) {
           userOriginated: true,
         })
       }
+    }
+    for (const { member, work } of resumedCallers) {
+      void resumeParentWithUnreadResults(room, member, work, { round }).catch(error => rt.warn('ds-bot: resuming paused group caller %s failed: %s', work.workId, error))
+    }
+    if (reparentedFgs.length > 0) {
+      void kickReparentedForegrounds(handle, [...new Set(reparentedFgs)])
     }
     return resumedCount
   }
@@ -9775,12 +10488,68 @@ export function install(rt) {
       slot.status = 'left'
       finishExternalInvites(room.id, slot, 'stopped')
       markSlotLedgerDispatched(room, slot, { skipped: 'left' })
+      await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Caller left group before results arrived', stopCallers: false })
       await exitMemberRoomCalls(room, slot.id, { round, signal })
       return
     }
     const releaseActiveMember = enterActiveGroupMember(room.id, member.id)
     try {
       slot.status = 'speaking'
+      // Snapshot the per-`rwId` inbox generation seq carried by this slot BEFORE any `await`
+      // (`groupSessionFor`, `roomPrompt`, `roomTurn`) and BEFORE `onDelivered` clears
+      // `slot.pendingResultPosts`: any Gen 2+ report arriving in-flight must stay undelivered.
+      // Never fall back to scanning `listInbox(..., { unreadOnly: false }).at(-1)` to advance
+      // `deliveredResultGenerations` / `deliveredResultWakes`, which could burn an in-flight
+      // report that was NOT carried by this slot.
+      const deliveredResultGenerations = new Map()
+      const deliveredLegacyPairBounds = new Map()
+      const hadResultWorkIds = slot.resultWorkIds !== undefined && slot.resultWorkIds.size > 0
+      if (hadResultWorkIds) {
+        const snapHandle = existingDb()
+        const snapDbOpen = snapHandle && !snapHandle.isClosed?.()
+        const staleResultWorkIds = []
+        for (const rwId of slot.resultWorkIds) {
+          let gen = slot.resultWakeSeqs?.get(rwId) ?? 0
+          for (const pending of slot.pendingResultPosts ?? []) {
+            const g = resultGenerationOf(pending, rwId)
+            if (g > gen) gen = g
+          }
+          for (const report of slot.finished?.reports ?? []) {
+            if (report?.workId === rwId && Number.isInteger(report.inboxSeq) && report.inboxSeq > gen) {
+              gen = report.inboxSeq
+            }
+          }
+          if (shouldSkipResultWake(rwId, gen, { isNested: false })) {
+            if (gen > 0) releaseSynthesisWake(rwId, gen)
+            staleResultWorkIds.push(rwId)
+            continue
+          }
+          deliveredResultGenerations.set(rwId, gen)
+          // For legacy seq-less result wakes (`gen === 0`), only snapshot non-report result rows
+          // for pair-ledger `delivered` marks (#2694) without touching `deliveredResultWakes`.
+          if (gen === 0 && snapDbOpen) {
+            const legacyPairSeq = snapHandle.listInbox(rwId, { unreadOnly: false, includeNotes: false, limit: Infinity })
+              .filter(row => row.kind === 'result' && !isReportInboxMessage(row))
+              .reduce((m, row) => Math.max(m, row.seq), 0)
+            if (legacyPairSeq > 0) deliveredLegacyPairBounds.set(rwId, legacyPairSeq)
+          }
+        }
+        if (staleResultWorkIds.length > 0) {
+          const staleSet = new Set(staleResultWorkIds)
+          for (const rwId of staleSet) slot.resultWorkIds.delete(rwId)
+          if (Array.isArray(slot.pendingResultPosts) && slot.pendingResultPosts.length > 0) {
+            slot.pendingResultPosts = slot.pendingResultPosts.filter((pending) => {
+              const pendingWorkId = pending?.parentWorkId ?? pending?.batch ?? pending?.route?.callId ?? pending?.route?.batch
+              return !staleSet.has(pendingWorkId)
+            })
+          }
+        }
+      }
+      if (slot.resultOnly === true && slot.workId === undefined && hadResultWorkIds && deliveredResultGenerations.size === 0) {
+        slot.status = 'cancelled'
+        slot.pendingResultPosts = []
+        return
+      }
       let session
       try {
         session = await groupSessionFor(room, member)
@@ -9790,6 +10559,7 @@ export function install(rt) {
         if (slot.workId !== undefined) {
           await settleRoomCallWork(room, slot.workId, 'failed', { round, signal, member, error: { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) } })
         }
+        await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group session unavailable for result delivery', stopCallers: true })
         round.failed.push(member.name)
         noteFailure(room, member, { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) })
         return
@@ -9797,10 +10567,15 @@ export function install(rt) {
       if (session === undefined) {
         slot.status = 'left'
         markSlotLedgerDispatched(room, slot, { skipped: 'left' })
+        await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Caller left group before results arrived', stopCallers: false })
         await exitMemberRoomCalls(room, member.id, { round, signal })
         return
       }
       if (slot.resultOnly) slot.resultRef = `G${slot.finished?.results?.at(-1)?.seq ?? room.seq}`
+      if (slot.workId !== undefined && slot.finished === undefined && !hasPendingChildWork(slot.workId)) {
+        const liveWakeOnStart = wakeSnapshotOfParent(slot.workId)
+        if (liveWakeOnStart !== undefined) mergeWakeIntoSlot(slot, liveWakeOnStart)
+      }
       // Bind consumption strictly to the generation presented in `slot.finished` (`slot.throughSeq`)
       // so newer child results arriving after this slot started `speaking` are NEVER prematurely acked.
       const isSynthesisSlot = slot.workId !== undefined && (slot.resumedUpstream === true || slot.finished !== undefined)
@@ -9815,9 +10590,37 @@ export function install(rt) {
         }
       }
       const consumedFinished = slot.finished
-        ? { names: [...(slot.finished.names ?? [])], results: [...(slot.finished.results ?? [])] }
+        ? {
+            names: [...(slot.finished.names ?? [])],
+            results: [...(slot.finished.results ?? [])],
+            ...(Array.isArray(slot.finished.reports) && slot.finished.reports.length > 0 ? { reports: [...slot.finished.reports] } : {}),
+          }
         : undefined
-      const prompt = await roomPrompt(room, member, round, slot, await finishedLines(room, slot), session.id)
+      const finished = await finishedLines(room, slot)
+      const hadFinishedSnapshot = slot.finished !== undefined
+        && ((slot.finished.results?.length ?? 0) > 0
+          || (slot.finished.names?.length ?? 0) > 0
+          || (slot.finished.reports?.length ?? 0) > 0)
+      const finishedBecameEmpty = hadFinishedSnapshot
+        && finished.results.length === 0
+        && finished.quiet.length === 0
+        && finished.reports.length === 0
+      const allResultWakesStale = deliveredResultGenerations.size > 0
+        && [...deliveredResultGenerations].every(([rwId, gen]) => shouldSkipResultWake(rwId, gen, { isNested: false }))
+      if (
+        slot.resultOnly === true
+        && slot.workId === undefined
+        && hadResultWorkIds
+        && (finishedBecameEmpty || allResultWakesStale)
+      ) {
+        for (const [rwId, gen] of deliveredResultGenerations) {
+          if (gen > 0) releaseSynthesisWake(rwId, gen)
+        }
+        slot.status = 'cancelled'
+        slot.pendingResultPosts = []
+        return
+      }
+      const prompt = await roomPrompt(room, member, round, slot, finished, session.id)
       if (prompt.untrusted === true) slot.trust = 'external_untrusted'
       round.shown?.push(member.id)
       const text = session.brief === undefined ? prompt.text : `${session.brief}\n\n${prompt.text}`
@@ -9857,6 +10660,7 @@ export function install(rt) {
         durableDeliveryFinalized = true
         pendingLateTurnDeliveries.delete(slot.exchangeId)
         slot.deliveredResultWake = true
+        slot.durableResultWakeFinalized = true
         const handle = existingDb()
         const dbOpen = handle && !handle.isClosed?.()
         if (slot.workId === undefined || !dbOpen || !TERMINAL_STATUSES.has(handle.getWork(slot.workId)?.status)) {
@@ -9865,15 +10669,56 @@ export function install(rt) {
             rt.markWorkDeliveredPairs?.(slot.workId, consumedResultSeq, session.id)
           }
         }
-        if (slot.resultWorkIds !== undefined) {
-          for (const rwId of slot.resultWorkIds) {
-            const rwStatus = dbOpen ? handle.getWork(rwId)?.status : undefined
+        if (deliveredResultGenerations.size > 0) {
+          const writeHandle = writableDb()
+          for (const [rwId, generation] of deliveredResultGenerations) {
+            const rwWork = writeHandle ? writeHandle.getWork(rwId) : (dbOpen ? handle.getWork(rwId) : undefined)
+            const rwStatus = rwWork?.status
             if (rwStatus === 'stopped' || rwStatus === 'failed') continue
-            markResultWakeDelivered(rwId)
-            const maxSeq = dbOpen
-              ? (handle.listInbox(rwId, { unreadOnly: false, includeNotes: false, limit: 500 }).at(-1)?.seq ?? 0)
-              : 0
-            if (maxSeq > 0) rt.markWorkDeliveredPairs?.(rwId, maxSeq, session.id)
+            markResultWakeDelivered(rwId, generation)
+            const pairSeq = generation > 0 ? generation : (deliveredLegacyPairBounds.get(rwId) ?? 0)
+            if (pairSeq > 0) rt.markWorkDeliveredPairs?.(rwId, pairSeq, session.id)
+            if (writeHandle === null || rwWork === undefined || TERMINAL_STATUSES.has(rwWork.status)) continue
+            if (isHeldRoomStatus(rwWork.status)) {
+              if (generation > 0) consumeParentResults(rwId, generation, consumedFinished)
+              continue
+            }
+            if (!isCallerWork(rwWork)) continue
+            const hasOpenWaits = hasPendingChildWork(rwId)
+              || writeHandle.listWaits({ workId: rwId, status: 'open', limit: 1 }).length > 0
+            const hasNewerUnreadWaking = generation > 0
+              ? writeHandle.listInbox(rwId, { afterSeq: generation, unreadOnly: true, includeNotes: false, limit: 1 }).length > 0
+              : writeHandle.listInbox(rwId, { unreadOnly: true, includeNotes: false, limit: 1 }).length > 0
+            const newerAnswer = roomClarification(rwId, 'answer')
+            const hasNewerAnswer = newerAnswer !== undefined && (generation === 0 || newerAnswer.seq > generation)
+            if (!hasOpenWaits && !hasNewerUnreadWaking && !hasNewerAnswer) {
+              if (generation > 0 && (synthesisWakeSeq.get(rwId) ?? 0) <= generation) synthesisWakeSeq.delete(rwId)
+              const settleRes = writeHandle.settleWork({
+                workId: rwId,
+                outcome: 'done',
+                force: true,
+                ...(generation > 0 ? { ackThroughSeq: generation } : {}),
+                summary: wakeSummary(consumedFinished),
+              })
+              if (Array.isArray(settleRes.wokenParents) && settleRes.wokenParents.length > 0) {
+                void kickReparentedForegrounds(writeHandle, settleRes.wokenParents)
+              }
+            } else {
+              if (generation > 0) consumeParentResults(rwId, generation, consumedFinished)
+              const afterConsume = writeHandle.getWork(rwId)
+              if (afterConsume && (afterConsume.status === 'running' || afterConsume.status === 'queued')) {
+                writeHandle.parkWaiting(rwId)
+              }
+              if (!hasOpenWaits && afterConsume && !TERMINAL_STATUSES.has(afterConsume.status) && !isHeldRoomStatus(afterConsume.status)) {
+                if (hasNewerAnswer) {
+                  void wakeRoomClarification(rwId, 'answer')
+                    .catch(error => rt.warn('ds-bot: waking clarification after caller result delivery failed: %s', error))
+                } else if (unreadChildResultsOf(rwId).length > 0) {
+                  void resumeParentWithUnreadResults(room, member, afterConsume, { round })
+                    .catch(error => rt.warn('ds-bot: waking newer unread results for caller %s failed: %s', rwId, error))
+                }
+              }
+            }
           }
         }
       }
@@ -9898,6 +10743,25 @@ export function install(rt) {
               const wakeSeq = (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) ? slot.throughSeq : consumedResultSeq
               if (slot.resumedUpstream === true && slot.workId !== undefined && Number.isInteger(wakeSeq) && wakeSeq > 0) {
                 releaseSynthesisWake(slot.workId, wakeSeq)
+              }
+              for (const [rwId, generation] of deliveredResultGenerations) {
+                if (generation > 0) releaseSynthesisWake(rwId, generation)
+              }
+            },
+            async () => {
+              const wakeSeq = (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) ? slot.throughSeq : consumedResultSeq
+              if (slot.resumedUpstream === true && slot.workId !== undefined && Number.isInteger(wakeSeq) && wakeSeq > 0) {
+                releaseSynthesisWake(slot.workId, wakeSeq)
+              }
+              if (slot.durableResultWakeFinalized !== true && slot.resultWorkIds?.size > 0) {
+                await abandonUndeliveredResultWakes(writableDb(), slot, {
+                  reason: 'Group turn failed before durable result delivery',
+                  stopCallers: true,
+                })
+              } else {
+                for (const [rwId, generation] of deliveredResultGenerations) {
+                  if (generation > 0) releaseSynthesisWake(rwId, generation)
+                }
               }
             },
           )
@@ -9927,6 +10791,7 @@ export function install(rt) {
       clearPresented(room.id, member.id)
       if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
       slot.status = 'left'
+      await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Caller left group before results arrived', stopCallers: false })
       await exitMemberRoomCalls(room, member.id, { round, signal })
       return
     }
@@ -10015,6 +10880,7 @@ export function install(rt) {
     if (['posted', 'passed', 'failed', 'left', 'cancelled'].includes(slot.status)) {
       if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
       if (slot.status === 'left') {
+        await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Caller left group before results arrived', stopCallers: false })
         await exitMemberRoomCalls(room, member.id, { round, signal })
       } else if (slot.workId !== undefined) {
         const handle = writableDb()
@@ -10056,9 +10922,28 @@ export function install(rt) {
           }
         }
       }
-    } else if (slot.status === 'missed' && (!room.members.includes(member.id) || !activeInRoom(room, member.id))) {
-      if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
-      if (slot.workId !== undefined) await settleRoomCallWork(room, slot.workId, 'stopped', { round, signal, member })
+      if (slot.status !== 'left' && slot.resultWorkIds?.size > 0 && slot.durableResultWakeFinalized !== true) {
+        if (slot.status === 'failed') {
+          dropLateTurnDelivery(slot.exchangeId)
+          await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group turn failed before result delivery', stopCallers: true })
+        } else if (slot.status === 'cancelled') {
+          if (!(!signal.aborted && slot.deliveredResultWake === true && pendingLateTurnDeliveries.has(slot.exchangeId))) {
+            await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group round stopped', stopCallers: !disposed && signal.aborted })
+          }
+        }
+      }
+    } else if (slot.status === 'missed') {
+      const missedWorkIds = new Set([
+        ...(slot.workId !== undefined ? [slot.workId] : []),
+        ...(slot.resultWorkIds ?? []),
+      ])
+      if (!room.members.includes(member.id) || !activeInRoom(room, member.id, undefined, missedWorkIds.size > 0 ? { ignoreWorkIds: missedWorkIds } : {})) {
+        if (slot.exchangeId !== undefined) explicitCallsByExchange.delete(slot.exchangeId)
+        if (slot.workId !== undefined) await settleRoomCallWork(room, slot.workId, 'stopped', { round, signal, member })
+        if (slot.resultWorkIds?.size > 0 && slot.durableResultWakeFinalized !== true) {
+          await abandonUndeliveredResultWakes(writableDb(), slot, { reason: 'Group turn missed before result delivery', stopCallers: true })
+        }
+      }
     }
     } finally {
       if (!inviteAwaitsTurn(slot)) {
@@ -10391,7 +11276,7 @@ export function install(rt) {
     if (opener.quiet) return at([], 'visible')
     if (opener.route) {
       if (isVisibleRoute(opener.route)) return at([], 'visible')
-      if (isResultRoute(opener.route)) return at(addressedMembers(opener.route, everyone, opener.botId), 'result')
+      if (isResultRoute(opener.route)) return at(addressedMembers(opener.route, everyone, isSelfCarriedReportWake(opener) ? undefined : opener.botId), 'result')
       if (isCallRoute(opener.route)) return at(explicitCallees(opener.route, everyone, opener.botId), opener.externalPost ? 'invite' : 'call', opener.route.ordered === true)
       if (isInviteRoute(opener.route)) return at(addressedMembers(opener.route, everyone, opener.botId), 'invite', opener.route.ordered === true)
     }
@@ -10458,6 +11343,7 @@ export function install(rt) {
       // parked on it re-evaluates instead of stranding (every target deduplicated: no child
       // work, no wait, no result will ever come from this relay).
       if (kind === 'call') clearPendingChildRelay(extra.parentWorkId ?? extra.parentBatchKey, extra.exchangeId)
+      if (kind === 'result') handleOrphanedResultWakePost(room, post)
       return admissionDuplicateIds !== undefined && admissionDuplicateIds.size > 0 ? 'duplicate' : false
     }
     const postTrust = roomPostTrust(post)
@@ -10465,25 +11351,47 @@ export function install(rt) {
       const resultWorkId = extra.parentWorkId ?? extra.batch ?? extra.route?.callId ?? extra.route?.batch
       const resultWork = resultWorkId ? db()?.getWork(resultWorkId) : undefined
       const isNested = extra.resumeWorkId !== undefined || isCallWork(resultWork)
-      if (!isNested && resultWorkId !== undefined && hasDeliveredResultWake(resultWorkId)) {
+      const postGen = resultGenerationOf(post, resultWorkId)
+      let wake = extra.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
+      let effectiveGen = postGen > 0 ? postGen : resultGenerationOf({ wakeSnapshot: wake }, resultWorkId)
+      if (effectiveGen === 0 && resultWorkId !== undefined) {
+        const fallbackGen = maxUnreadResultSeq(resultWorkId)
+        if (fallbackGen > 0) {
+          effectiveGen = fallbackGen
+          const liveWake = wakeSnapshotOfParent(resultWorkId, { throughSeq: fallbackGen })
+          if (liveWake !== undefined) {
+            wake = wake === undefined
+              ? liveWake
+              : {
+                  names: [...new Set([...(wake.names ?? []), ...(liveWake.names ?? [])])],
+                  results: [...new Map([...(wake.results ?? []), ...(liveWake.results ?? [])].map(r => [`${r.botId ?? ''}:${r.seq ?? ''}:${r.name ?? ''}`, r])).values()],
+                  ...((wake.reports?.length || liveWake.reports?.length) ? { reports: mergeWakeReports(wake.reports, liveWake.reports) } : {}),
+                  worked: wake.worked === true || liveWake.worked === true,
+                }
+          }
+        }
+      }
+      if (shouldSkipResultWake(resultWorkId, effectiveGen, { isNested })) {
         return false
       }
       const resumeWorkId = extra.resumeWorkId ?? (isNested ? resultWorkId : undefined)
       const resumeBy = extra.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
-      const wake = extra.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-      const note = wake ? finishedNote(wake.names) : (extra.done ? `${sender.name} finished the work you asked for` : undefined)
+      const note = wake ? finishedNote(wake.names, wake.reports) : (extra.done ? `${sender.name} finished the work you asked for` : undefined)
       const resTrust = wakeResultTrust(room, wake, post)
       let scheduled = false
       for (const peer of speakers) {
         callIn(round, [peer], note, undefined, resumeWorkId !== undefined
           ? { ordered, resumeWorkId, resumeBy, activitySeq: extra.logged, ...(resTrust ? { trust: resTrust } : {}) }
           : { ordered, resultOnly: true, activitySeq: extra.logged, ...(resTrust ? { trust: resTrust } : {}) })
-        if (wake !== undefined) giveResults(round, peer.id, wake, resumeWorkId, extra.throughSeq)
+        if (wake !== undefined) giveResults(round, peer.id, wake, resumeWorkId, effectiveGen, resultWorkId)
         if (attachResultWake(round, peer.id, {
           resultWorkId: !isNested ? resultWorkId : undefined,
           workId: resumeWorkId,
+          throughSeq: effectiveGen,
           pendingPost: {
             ...post,
+            ...(wake !== undefined ? { wakeSnapshot: wake } : {}),
+            ...(effectiveGen > 0 && !(Number.isInteger(post.throughSeq) && post.throughSeq > 0) ? { throughSeq: effectiveGen } : {}),
             ...(resTrust ? { trust: resTrust } : {}),
             askedBy: peer.id,
             route: roomResult(peer.id, resultWorkId),
@@ -10496,6 +11404,9 @@ export function install(rt) {
       if (!scheduled || round.closed || round.abort?.signal.aborted) {
         rt.warn?.('ds-bot: group %s result wake for %s was not scheduled on an open round', room?.id, resultWorkId ?? 'unknown')
         return 'closed'
+      }
+      if (resultWorkId !== undefined && effectiveGen > 0) {
+        synthesisWakeSeq.set(resultWorkId, Math.max(synthesisWakeSeq.get(resultWorkId) ?? 0, effectiveGen))
       }
       expandScopedReports(room.id, sender.id, speakers)
       return true
@@ -11476,9 +12387,14 @@ export function install(rt) {
     // `callerWorkId` without clearing its pending entry and re-checking parent settlement.
     for (const post of open) {
       if (actionable.includes(post)) continue
+      const droppedKind = openingCall(room, post).kind
+      if (droppedKind === 'result') {
+        handleOrphanedResultWakePost(room, post)
+        continue
+      }
       const poster = post.botId === undefined ? undefined : rt.botOf(post.botId)
       if (poster === undefined) continue
-      if (openingCall(room, post).kind !== 'call') continue
+      if (droppedKind !== 'call') continue
       const droppedRelayParent = post.parentWorkId ?? post.parentBatchKey
       if (droppedRelayParent !== undefined) clearPendingChildRelay(droppedRelayParent, post.exchangeId)
     }
@@ -11548,24 +12464,46 @@ export function install(rt) {
           const resultWorkId = post.parentWorkId ?? post.batch ?? post.route?.callId ?? post.route?.batch
           const resultWork = resultWorkId ? db()?.getWork(resultWorkId) : undefined
           const isNested = post.resumeWorkId !== undefined || isCallWork(resultWork)
-          if (!isNested && resultWorkId !== undefined && hasDeliveredResultWake(resultWorkId)) {
+          const postGen = resultGenerationOf(post, resultWorkId)
+          let wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
+          let effectiveGen = postGen > 0 ? postGen : resultGenerationOf({ wakeSnapshot: wake }, resultWorkId)
+          if (effectiveGen === 0 && resultWorkId !== undefined) {
+            const fallbackGen = maxUnreadResultSeq(resultWorkId)
+            if (fallbackGen > 0) {
+              effectiveGen = fallbackGen
+              const liveWake = wakeSnapshotOfParent(resultWorkId, { throughSeq: fallbackGen })
+              if (liveWake !== undefined) {
+                wake = wake === undefined
+                  ? liveWake
+                  : {
+                      names: [...new Set([...(wake.names ?? []), ...(liveWake.names ?? [])])],
+                      results: [...new Map([...(wake.results ?? []), ...(liveWake.results ?? [])].map(r => [`${r.botId ?? ''}:${r.seq ?? ''}:${r.name ?? ''}`, r])).values()],
+                      ...((wake.reports?.length || liveWake.reports?.length) ? { reports: mergeWakeReports(wake.reports, liveWake.reports) } : {}),
+                      worked: wake.worked === true || liveWake.worked === true,
+                    }
+              }
+            }
+          }
+          if (shouldSkipResultWake(resultWorkId, effectiveGen, { isNested })) {
             continue
           }
           const resumeWorkId = post.resumeWorkId ?? (isNested ? resultWorkId : undefined)
           const resumeBy = post.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
-          const wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-          const note = wake ? finishedNote(wake.names) : postNote
+          const note = wake ? finishedNote(wake.names, wake.reports) : postNote
           const resTrust = wakeResultTrust(room, wake, post)
           for (const member of speakers) {
             callIn(round, [member], note, undefined, resumeWorkId !== undefined
               ? { ordered, resumeWorkId, resumeBy, ...(resTrust ? { trust: resTrust } : {}) }
               : { ordered, resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
-            if (wake !== undefined) giveResults(round, member.id, wake, resumeWorkId, post.throughSeq)
+            if (wake !== undefined) giveResults(round, member.id, wake, resumeWorkId, effectiveGen, resultWorkId)
             attachResultWake(round, member.id, {
               resultWorkId: !isNested ? resultWorkId : undefined,
               workId: resumeWorkId,
+              throughSeq: effectiveGen,
               pendingPost: {
                 ...post,
+                ...(wake !== undefined ? { wakeSnapshot: wake } : {}),
+                ...(effectiveGen > 0 && !(Number.isInteger(post.throughSeq) && post.throughSeq > 0) ? { throughSeq: effectiveGen } : {}),
                 ...(resTrust ? { trust: resTrust } : {}),
                 askedBy: member.id,
                 route: roomResult(member.id, resultWorkId),
@@ -11576,6 +12514,9 @@ export function install(rt) {
                     : {}),
               },
             })
+          }
+          if (resultWorkId !== undefined && effectiveGen > 0) {
+            synthesisWakeSeq.set(resultWorkId, Math.max(synthesisWakeSeq.get(resultWorkId) ?? 0, effectiveGen))
           }
         } else if (kind === 'call' && poster !== undefined) {
           const callParentId = post.parentWorkId ?? post.parentBatchKey
@@ -11644,6 +12585,8 @@ export function install(rt) {
           }
           if (poster !== undefined) expandScopedReports(room.id, poster.id, speakers)
         }
+      } else if (kind === 'result') {
+        handleOrphanedResultWakePost(room, post)
       } else if (Number.isInteger(post.ledgerDispatchSeq) && (skipSpeakerIds === undefined || skipSpeakerIds.size === 0)) {
         markRoomLedgerDispatched(room, post.ledgerDispatchSeq, { all: true })
       }
@@ -11668,12 +12611,12 @@ export function install(rt) {
     for (const post of posts.filter(item => item.failed && item.logged === undefined)) {
       round.failed.push(rt.botOf(post.botId)?.name ?? post.name)
     }
-    for (const post of posts.filter(item => (item.resumed || item.stopped || item.done) && item.logged === undefined)) {
+    for (const post of posts.filter(item => (item.resumed || item.stopped || item.done) && item.logged === undefined && !isSelfCarriedReportWake(item))) {
       const name = rt.botOf(post.botId)?.name ?? post.name
       const kind = post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed'
       say(room, { who: name, botId: post.botId, kind, text: '', ...(post.changes === undefined ? {} : { changes: post.changes }) })
     }
-    if (posts.some(post => post.resumed || post.stopped || post.done)) await rt.save()
+    if (posts.some(post => !isSelfCarriedReportWake(post) && (post.resumed || post.stopped || post.done))) await rt.save()
 
     rt.roomProgress.set(key, round)
     holder.round = round
@@ -11706,12 +12649,17 @@ export function install(rt) {
           if (!signal.aborted && !stoppedFinishing.has(room.id) && !disposed && rt.roomOf(room.id) === room) {
             const undeliveredResults = []
             for (const slot of round.slots) {
-              if (slot.status !== 'waiting') continue
+              const carryWaiting = slot.status === 'waiting'
+              const carryCancelled = slot.status === 'cancelled' && slot.durableResultWakeFinalized !== true
+              if (!carryWaiting && !carryCancelled) continue
               if (!Array.isArray(slot.pendingResultPosts) || slot.pendingResultPosts.length === 0) continue
               for (const pending of slot.pendingResultPosts) {
                 const rwId = pending.parentWorkId ?? pending.batch ?? pending.route?.callId ?? pending.route?.batch
-                if (pending.resumeWorkId === undefined && rwId !== undefined && hasDeliveredResultWake(rwId)) continue
+                const pendingGen = resultGenerationOf(pending, rwId)
+                const isNestedPending = pending.resumeWorkId !== undefined || isCallWork(rwId ? db()?.getWork(rwId) : undefined)
+                if (shouldSkipResultWake(rwId, pendingGen, { isNested: isNestedPending })) continue
                 if (pending.resumeWorkId !== undefined) carriedSynthesisWorks.add(pending.resumeWorkId)
+                else if (rwId !== undefined) carriedSynthesisWorks.add(rwId)
                 undeliveredResults.push(pending)
               }
               slot.pendingResultPosts = []
@@ -11722,12 +12670,41 @@ export function install(rt) {
           }
           // Release any un-delivered synthesis wake generation that was NOT carried into `laterPosts`
           // (e.g. aborted round or pre-delivery slot failure), so a later rescan is never suppressed (#2695).
+          // On explicit round abort (never on process dispose/crash), stop undelivered top-level
+          // `room_caller` works with 0 open waits so unread cross-group reports re-anchor onto `fg:<botId>`.
+          const abortHandle = signal.aborted && !disposed ? writableDb() : null
+          const abortedReparented = []
           for (const slot of round.slots) {
-            if (slot.resumedUpstream !== true || slot.deliveredResultWake === true) continue
-            if (slot.workId === undefined || carriedSynthesisWorks.has(slot.workId)) continue
-            if (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) {
-              releaseSynthesisWake(slot.workId, slot.throughSeq)
+            if (slot.deliveredResultWake !== true && slot.resumedUpstream === true && slot.workId !== undefined && !carriedSynthesisWorks.has(slot.workId)) {
+              if (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) {
+                releaseSynthesisWake(slot.workId, slot.throughSeq)
+              }
             }
+            if (slot.durableResultWakeFinalized !== true && slot.resultWorkIds !== undefined && slot.resultWorkIds.size > 0) {
+              // When a round closes naturally (`!signal.aborted`) after `onDelivered({ persisted: false })`
+              // (e.g. approval/working yield while flush settles), `pendingLateTurnDeliveries` still
+              // owns finalization, so keep `synthesisWakeSeq` claimed until it settles or drops.
+              if (!signal.aborted && slot.deliveredResultWake === true && pendingLateTurnDeliveries.has(slot.exchangeId)) continue
+              for (const rwId of slot.resultWorkIds) {
+                if (carriedSynthesisWorks.has(rwId)) continue
+                const gen = slot.resultWakeSeqs?.get(rwId) ?? 0
+                if (gen > 0) releaseSynthesisWake(rwId, gen)
+                if (abortHandle !== null) {
+                  const rw = abortHandle.getWork(rwId)
+                  if (rw && isCallerWork(rw) && !TERMINAL_STATUSES.has(rw.status) && !isHeldRoomStatus(rw.status)
+                    && !hasPendingChildWork(rwId)
+                    && abortHandle.listWaits({ workId: rwId, status: 'open', limit: 1 }).length === 0) {
+                    const stopped = stopGroupWorkPreservingReports(abortHandle, rw, { reason: 'Group round stopped' })
+                    if (stopped?.alive && Array.isArray(stopped.stopRes?.wokenParents)) {
+                      abortedReparented.push(...stopped.stopRes.wokenParents)
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (abortHandle !== null && abortedReparented.length > 0) {
+            void kickReparentedForegrounds(abortHandle, [...new Set(abortedReparented)])
           }
         } finally {
           // Retire whatever the steps above did: `runningRound` does not filter closed rounds,
@@ -12425,6 +13402,8 @@ export function install(rt) {
         }
         if (postExtra.failed !== undefined) {
           running.failed.push(sender.name)
+        } else if (isSelfCarriedReportWake(postExtra)) {
+          // Cross-group report result wake: never emit a synthetic member `done` line in this room.
         } else if (postExtra.resumed === true || postExtra.stopped === true || postExtra.done === true) {
           const kind = postExtra.done === true ? 'done' : postExtra.stopped === true ? 'stopped' : postExtra.again === true ? 'cut' : 'resumed'
           loggedSeq = say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }) })?.seq
@@ -12456,8 +13435,9 @@ export function install(rt) {
           // would restart what the user just stopped.
           const aborted = running.abort?.signal.aborted === true || live?.abort?.signal.aborted === true
           if (!noticeOnly && aborted) {
-            if (postExtra.resumeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
-              releaseSynthesisWake(postExtra.resumeWorkId, postExtra.throughSeq)
+            const abortedWakeWorkId = postExtra.resumeWorkId ?? (postExtra.resultOnly === true ? postExtra.parentWorkId : undefined)
+            if (abortedWakeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
+              releaseSynthesisWake(abortedWakeWorkId, postExtra.throughSeq)
             }
             try {
               await rt.save()
@@ -12508,8 +13488,9 @@ export function install(rt) {
         if (callOutcome === 'closed' && !isVisibleRoute(postExtra.route)) {
           const aborted = running.abort?.signal.aborted === true || runningRound(room.id)?.abort?.signal.aborted === true
           if (aborted) {
-            if (postExtra.resumeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
-              releaseSynthesisWake(postExtra.resumeWorkId, postExtra.throughSeq)
+            const abortedWakeWorkId = postExtra.resumeWorkId ?? (postExtra.resultOnly === true ? postExtra.parentWorkId : undefined)
+            if (abortedWakeWorkId !== undefined && Number.isInteger(postExtra.throughSeq) && postExtra.throughSeq > 0) {
+              releaseSynthesisWake(abortedWakeWorkId, postExtra.throughSeq)
             }
           } else {
             const queuedPost = {
@@ -12659,7 +13640,11 @@ export function install(rt) {
     if (postExtra.reportBack === true) {
       registerQueuedReport(room, sender, postExtra, { imOrigin, tainted: (imOrigin !== undefined || postExtra.proactiveOrigin === true) && (originUpdate.tainted || taintedIm) })
     }
-    const tracksChildParent = !coldDuplicate && typeof postExtra.parentWorkId === 'string' && postExtra.parentWorkId !== '' && isCallRoute(postExtra.route)
+    // Only intra-group `delegate_work` calls (`externalPost !== true`) open child works later
+    // in `callIn()`; external `post_to_group` posts map to `kind: 'invite'` in `openingCall`
+    // (never clearing `pendingQueuedChildRelays`) and already registered their SQLite
+    // `room-report` wait synchronously via `registerQueuedReport` above.
+    const tracksChildParent = !coldDuplicate && postExtra.externalPost !== true && typeof postExtra.parentWorkId === 'string' && postExtra.parentWorkId !== '' && isCallRoute(postExtra.route)
     if (tracksChildParent) notePendingChildRelay(postExtra.parentWorkId, exchangeId)
     if (tracksRelay) noteRoomRelayQueued(room.id, exchangeId, postExtra.reportId)
     let enqueued = false
@@ -13379,7 +14364,12 @@ export function install(rt) {
               && info.coordWorkId !== undefined
               && (scope === undefined || targetWorkIds.has(info.coordWorkId))
             ) {
-              writableDb()?.stopWork(info.coordWorkId, { reason: 'Stopped in group' })
+              const askDb = writableDb()
+              const askWork = askDb?.getWork(info.coordWorkId)
+              if (askWork !== undefined) {
+                const stopped = stopGroupWorkPreservingReports(askDb, askWork, { reason: 'Stopped in group' })
+                if (stopped?.alive) void kickReparentedForegrounds(askDb, stopped.stopRes?.wokenParents)
+              }
             }
             const inboxBefore = (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0)
             agent.cancel({ kind: 'user' })
@@ -13452,10 +14442,15 @@ export function install(rt) {
     } else {
       const handle = writableDb()
       if (handle !== null && targetWorkIds.size > 0) {
+        const reparented = []
         for (const work of listActiveRoomWorks(room.id, { botId })) {
           if (!targetWorkIds.has(work.workId)) continue
-          handle.stopWork(work.workId, { reason: 'Stopped in group' })
+          const stopped = stopGroupWorkPreservingReports(handle, work, { reason: 'Stopped in group' })
+          if (stopped?.alive && Array.isArray(stopped.stopRes?.wokenParents)) {
+            reparented.push(...stopped.stopRes.wokenParents)
+          }
         }
+        if (reparented.length > 0) await kickReparentedForegrounds(handle, [...new Set(reparented)])
       }
       const closedPrivate = closePrivateRequests()
       if (!takenOverByNewTurn) {
@@ -13593,7 +14588,14 @@ export function install(rt) {
         slot.status = 'cancelled'
         if (slot.ledgerDispatchSeqs?.size > 0) cancelledLedger = true
         markSlotLedgerDispatched(room, slot, { cancelled: true })
-        if (slot.workId !== undefined) writableDb()?.stopWork(slot.workId, { reason: 'Stopped other room work' })
+        if (slot.workId !== undefined) {
+          const stopDb = writableDb()
+          const slotWork = stopDb?.getWork(slot.workId)
+          if (slotWork !== undefined) {
+            const stopped = stopGroupWorkPreservingReports(stopDb, slotWork, { reason: 'Stopped other room work' })
+            if (stopped?.alive) void kickReparentedForegrounds(stopDb, stopped.stopRes?.wokenParents)
+          }
+        }
       }
       running.nudge?.()
     }
@@ -14258,11 +15260,16 @@ export function install(rt) {
     const handle = writableDb()
     if (handle !== null && (round || entryWorkIds.size > 0)) {
       const entryRoundSlotWorks = new Set((entryRound?.slots ?? []).map(slot => slot?.workId).filter(Boolean))
+      const reparented = []
       for (const work of listActiveRoomWorks(room.id)) {
         if (!entryWorkIds.has(work.workId) && !entryRoundSlotWorks.has(work.workId)) continue
-        handle.stopWork(work.workId, { reason: 'Stopped by the user' })
+        const stopped = stopGroupWorkPreservingReports(handle, work, { reason: 'Stopped by the user' })
+        if (stopped?.alive && Array.isArray(stopped.stopRes?.wokenParents)) {
+          reparented.push(...stopped.stopRes.wokenParents)
+        }
         rt.cancelStoppedGroupSecretRequests?.(room.id, work.botId, { workIds: new Set([work.workId]) })
       }
+      if (reparented.length > 0) await kickReparentedForegrounds(handle, [...new Set(reparented)])
       const currentRound = runningRound(room.id)
       if (currentRound === undefined || currentRound === entryRound) resetRoomChainProgress(room)
     }
@@ -14452,7 +15459,11 @@ export function install(rt) {
   })
 
   async function lateRoomFailure(sessionId, info, failure) {
-    dropLateTurnDelivery(info?.exchangeId)
+    try {
+      await dropLateTurnDelivery(info?.exchangeId, { failed: true })
+    } catch (error) {
+      rt.warn('ds-bot: abandoning undelivered result wakes on late failure failed: %s', error)
+    }
     const owner = rt.groupOwners.get(sessionId)
     const room = rt.roomOf(owner?.roomId ?? info.roomId)
     const member = rt.botOf(owner?.botId)

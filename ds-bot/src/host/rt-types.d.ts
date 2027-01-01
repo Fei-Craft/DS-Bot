@@ -2197,6 +2197,8 @@ export interface HostRuntime {
   /** @owner src/host/handoffs.js */
   waitsWork: any
   /** @owner src/host/groups.js */
+  wakeGroupReportParent: any
+  /** @owner src/host/groups.js */
   wakeRoomClarification: any
   /** @owner src/host/diagnostics.js */
   warn: any

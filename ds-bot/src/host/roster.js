@@ -72,6 +72,8 @@ export function install(rt) {
     const targetBots = botIds !== undefined ? new Set(botIds) : (botId !== undefined ? new Set([botId]) : undefined)
     const stoppedWorkIds = new Set()
     const wokenWorkIds = new Set()
+    const wokenGroupParentIds = new Set()
+    let hasNonGroupWoken = false
     const settledEvents = []
     try {
       db.transaction(() => {
@@ -112,6 +114,56 @@ export function install(rt) {
           }
         }
 
+        // Pre-pass: BFS across open outgoing calls from `candidateIds` (matching `stopWork`'s
+        // `cascadeChildren: true` traversal) so every non-terminal reachable descendant — even
+        // at depth >= 2 or across rooms — gets deterministic `fg:<botId>` ensured BEFORE any
+        // cascade settlement runs and archives unread cross-group reports.
+        const reachableIds = new Set()
+        const bfsQueue = [...candidateIds]
+        while (bfsQueue.length > 0) {
+          const workId = bfsQueue.shift()
+          if (reachableIds.has(workId)) continue
+          const current = db.getWork(workId)
+          if (!current || TERMINAL_COORD_STATUSES.has(current.status)) continue
+          reachableIds.add(workId)
+          for (const call of db.listCalls({ parentWorkId: workId, status: 'open', limit: Infinity })) {
+            if (!reachableIds.has(call.childWorkId)) bfsQueue.push(call.childWorkId)
+          }
+        }
+        for (const workId of reachableIds) {
+          const current = db.getWork(workId)
+          if (!current || TERMINAL_COORD_STATUSES.has(current.status)) continue
+          if (
+            current.kind === 'foreground'
+            || typeof current.botId !== 'string' || current.botId === ''
+            || current.botId === deletingBotId
+          ) continue
+          const ownerBot = rt.botOf?.(current.botId)
+          if (ownerBot === undefined) continue
+          const existingFg = db.getWork(`fg:${current.botId}`)
+          if (existingFg !== undefined && TERMINAL_COORD_STATUSES.has(existingFg.status)) continue
+          const hasUnreadReport = db.listInbox(workId, { unreadOnly: true, includeNotes: false, limit: Infinity })
+            .some(msg => msg.kind === 'result' && (
+              msg.payload?.role === 'report'
+              || msg.payload?.callMeta?.kind === 'room_report'
+              || msg.payload?.workMeta?.kind === 'room_report'
+            ))
+          if (!hasUnreadReport) continue
+          const capKind = rt.localAgentCapability?.(current.botId)?.executionKind
+          const modelRef = ownerBot.model ?? ownerBot.appliedModel ?? rt.cachedDefault?.()
+          db.ensureForegroundWork({
+            botId: current.botId,
+            sessionId: rt.chatOf?.(current.botId) ?? current.botId,
+            workspaceDir: ownerBot.workDir ?? rt.teamFolder?.(),
+            executionKind: (capKind === 'local_cli'
+              || rt.localAgentBadge?.(modelRef) !== undefined
+              || rt.isLocalAgentRef?.(modelRef) === true)
+              ? 'local_cli'
+              : (capKind ?? 'dsh'),
+            privacyScoped: ownerBot.private === true || ownerBot.privacy === true,
+          })
+        }
+
         for (const workId of candidateIds) {
           const current = db.getWork(workId)
           if (!current || TERMINAL_COORD_STATUSES.has(current.status)) continue
@@ -146,6 +198,15 @@ export function install(rt) {
             for (const askerId of res.wokenAskers ?? []) wokenWorkIds.add(askerId)
           }
         }
+        for (const parentId of wokenWorkIds) {
+          const parentWork = db.getWork(parentId)
+          if (parentWork && TERMINAL_COORD_STATUSES.has(parentWork.status)) continue
+          if (parentWork?.kind === 'room_work' && parentWork.originKind === 'group') {
+            wokenGroupParentIds.add(parentId)
+          } else {
+            hasNonGroupWoken = true
+          }
+        }
       })
     } catch (error) {
       rt.warn?.('ds-bot: stopping coordination works failed: %s', error?.message ?? error)
@@ -160,7 +221,14 @@ export function install(rt) {
       await Promise.allSettled(settledEvents.map(({ executionSnapshots }) =>
         rt.abortWorkExecution({ executionSnapshots }, { reason, by })))
     }
-    if (wokenWorkIds.size > 0) {
+    if (wokenGroupParentIds.size > 0 && typeof rt.wakeGroupReportParent === 'function') {
+      await Promise.resolve()
+      await Promise.allSettled([...wokenGroupParentIds].map(parentId =>
+        Promise.resolve(rt.wakeGroupReportParent(parentId)).catch((error) => {
+          rt.warn?.('ds-bot: waking group report parent %s after stopping works failed: %s', parentId, error)
+        })))
+    }
+    if (hasNonGroupWoken || (wokenGroupParentIds.size > 0 && typeof rt.wakeGroupReportParent !== 'function')) {
       void Promise.resolve(rt.kickScheduler?.()).catch(() => {})
     }
     return { stoppedWorkIds: [...stoppedWorkIds], wokenWorkIds: [...wokenWorkIds] }
