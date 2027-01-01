@@ -30,14 +30,18 @@ function makeNodeScript(dir, name, body) {
   return file
 }
 
+const TEST_CHILD_MAX_LIFETIME_MS = 60_000
+
 // Writes a CommonJS child that pre-opens sigFile and installs its SIGTERM handler
 // before entering the event loop, then publishes pidFile atomically from setImmediate().
 // Pre-opening avoids an open()->SIGKILL->write() split that leaves an empty sigFile,
 // and setImmediate() guarantees the event loop is polling before callers observe pidFile.
-function makeStubbornScript(dir, name, { pidFile, sigFile, stdout, grandchildScript } = {}) {
+function makeStubbornScript(dir, name, { pidFile, sigFile, stdout, grandchildScript, maxLifetimeMs = TEST_CHILD_MAX_LIFETIME_MS } = {}) {
+  const ttlMs = Math.max(50, Math.trunc(Number.isFinite(maxLifetimeMs) ? maxLifetimeMs : TEST_CHILD_MAX_LIFETIME_MS))
   const pidTmp = `${pidFile}.tmp`
   const lines = [
     "const { openSync, renameSync, writeFileSync, writeSync } = require('node:fs')",
+    `setTimeout(() => process.exit(0), ${ttlMs}).unref();`,
     `const sigFd = openSync(${JSON.stringify(sigFile)}, 'a')`,
     "const sigBuf = Buffer.from('SIGTERM\\n')",
     "process.on('SIGTERM', () => { writeSync(sigFd, sigBuf) })",
@@ -242,6 +246,7 @@ test('runProbeCommand force-kills SIGTERM-ignoring child and grandchild processe
 
   // Output overflow terminates noisy probe cleanly and stops accumulating smaller trailing chunks.
   const noisy = makeNodeScript(root, 'noisy.mjs', `
+    setTimeout(() => process.exit(0), ${TEST_CHILD_MAX_LIFETIME_MS}).unref();
     process.stdout.write('FIRST_CHUNK\\n')
     setTimeout(() => {
       process.stdout.write('x'.repeat(2048))
@@ -412,6 +417,7 @@ test('ACP model probe injects MISE_OFFLINE=1 while live session keeps cleanEnv, 
   const acpScript = join(root, 'epoch-acp.mjs')
   writeFileSync(acpScript, `
     import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+    setTimeout(() => process.exit(0), ${TEST_CHILD_MAX_LIFETIME_MS}).unref();
     const mode = process.argv[2] ?? 'refresh'
     const isProbe = process.env.MISE_OFFLINE === '1'
     appendFileSync(${JSON.stringify(envLog)}, JSON.stringify({ mode, mise: process.env.MISE_OFFLINE ?? null }) + '\\n')
@@ -545,6 +551,7 @@ test('ACP model probe injects MISE_OFFLINE=1 while live session keeps cleanEnv, 
   const codexGate = join(root, 'codex-probe-release')
   const codexScript = makeNodeScript(root, 'fake-codex-probe.mjs', `
     import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
+    setTimeout(() => process.exit(0), ${TEST_CHILD_MAX_LIFETIME_MS}).unref();
     const isProbe = process.env.MISE_OFFLINE === '1'
     appendFileSync(${JSON.stringify(codexEnvLog)}, JSON.stringify({ mise: process.env.MISE_OFFLINE ?? null }) + '\\n')
     let buf = ''
