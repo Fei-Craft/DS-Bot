@@ -14,7 +14,7 @@ import { t } from './i18n.js'
 import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
-import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { dshPages, hasSection, keepCreateBotDraftRoute, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
 export { dshPages, GeneralPage, settingsPageAvailable } from './settings-part.js'
 
 // The settings pages: a nav rail beside the page, under the window's one input
@@ -128,6 +128,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const scrollRef = useRef(null)
   const pluginsView = useRef(null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
+  const [createBotDraft, setCreateBotDraft] = useState(null)
   const tourNonceRef = useRef(1)
   const tourRef = useRef(tour)
   tourRef.current = tour
@@ -199,6 +200,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   useLayoutEffect(() => { if (leaving) transition.cancel() }, [leaving, transition])
   // Closing Settings under a first walkthrough counts as having seen it.
   const close = useCallback(() => {
+    setCreateBotDraft(null)
     connectorStateRef.current.nav = null
     connectorStateRef.current.connect = null
     connectorStateRef.current.scrollTop = null
@@ -265,6 +267,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
   const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : connectorRoute ? t('Back to Connectors') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => {
+    if (creatingBot) setCreateBotDraft(null)
     pendingSettingRef.current = null
     clearSearchHighlight()
     actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
@@ -352,9 +355,14 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     const cur = highlightedRef.current
     if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight()
   }, [pageKey, clearSearchHighlight])
+  const keepCreateBotDraft = keepCreateBotDraftRoute(opened, { leaving, narrowNav })
+  useEffect(() => {
+    if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null)
+  }, [keepCreateBotDraft, createBotDraft])
   useEffect(() => {
     if (leaving) {
       pendingSettingRef.current = null
+      setCreateBotDraft(null)
       connectorStateRef.current.nav = null
       connectorStateRef.current.connect = null
       connectorStateRef.current.scrollTop = null
@@ -837,7 +845,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }))
 
   const env = {
-    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'), dismissTour, onLocalSubviewChange: setLocalSubview,
+    roster, actions, run, dsh, useUpdate, close, leaving, deviceSaves, jump, pluginsView, connectorStateRef, createBotDraft, setCreateBotDraft, startTour: () => startTour('full'), dismissTour, onLocalSubviewChange: setLocalSubview,
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }

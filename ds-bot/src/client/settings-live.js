@@ -2,11 +2,11 @@
 // control of its own is not a link to a page but the page's own row, alive in the window.
 // One setting shows its row alone; a page, a Bot or a group opens in place, and whatever it
 // leads to opens there too.
-import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
-import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { keepCreateBotDraftRoute, PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
 
 // A row that a switch above it hides, or that the engine draws, is found by what stands for it.
 const STAND_INS = {
@@ -67,7 +67,13 @@ function useLive({ env, start }) {
   const [error, setError] = useState('')
   const pluginsView = useRef(env.plugins ?? null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
+  const [createBotDraft, setCreateBotDraft] = useState(null)
   const at = trail.at(-1)
+  const route = settingsRoute({ page: at.page, id: at.id ?? null, roster: env.roster, actions: env.actions, dsh: env.dsh })
+  const keepCreateBotDraft = keepCreateBotDraftRoute(route, { leaving: env.leaving })
+  useEffect(() => {
+    if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null)
+  }, [keepCreateBotDraft, createBotDraft])
   const go = useCallback((page, id = null) => setTrail((list) => {
     // Back to a place already on the way there, rather than the same place twice.
     const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)
@@ -81,7 +87,7 @@ function useLive({ env, start }) {
     .catch((failure) => { setError(failure?.message ?? String(failure)); return false }), [])
   return {
     at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
-    env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
+    env: { ...env, actions, run, pluginsView, connectorStateRef, createBotDraft, setCreateBotDraft, jump: trail.length },
     error: error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
   }
 }

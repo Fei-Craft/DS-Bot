@@ -242,6 +242,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const pane = shown ?? kept
 
   const shellHeld = useReadSettingsShellHeld(value => value)
+  const [settingsLinger] = useLinger(ui.settings, DIALOG_EXIT_MS)
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS)
   const memoryOwner = (id) => {
     const bot = roster.byId[id]
@@ -509,11 +510,11 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,
-    }, createPortal(wrap(h(LazyNewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, roster, actions })), document.body)) : null,
+    }, createPortal(wrap(h(LazyNewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ''}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, modal: !ui.settings && !settingsLinger, roster, actions })), document.body)) : null,
     ui.inbox === true && !ui.newChat ? h(OverlayBoundary, {
       name: 'inbox', reset: 'inbox',
       onDismiss: () => actions.closeInbox?.(), actions,
-    }, createPortal(wrap(h(LazyInboxPane, { paneLeft: layout.column, modal: !ui.settings && !settings, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages })), document.body)) : null,
+    }, createPortal(wrap(h(LazyInboxPane, { paneLeft: layout.column, modal: !ui.settings && !settingsLinger, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages })), document.body)) : null,
     ui.palette ? h(OverlayBoundary, {
       name: 'palette', reset: paletteToken,
       onDismiss: () => actions.closePalette?.(paletteToken), actions,

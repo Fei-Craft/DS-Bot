@@ -862,7 +862,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top })
 
   const env = {
-    roster, actions, dsh, useUpdate, deviceSaves, plugins: device.plugins, close: onClose,
+    roster, actions, dsh, useUpdate, deviceSaves, plugins: device.plugins, close: onClose, leaving,
     startTour: () => open({ tour: true }),
   }
   const blockNode = (block) => {

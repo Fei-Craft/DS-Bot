@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { createSource } from '../src/client/sources.js'
+import { teamActions } from '../src/client/team-actions.js'
 
 // The pane's message field shares the composer preference: while Enter sends, a plain
 // Enter submits; off, it is the field's own newline and only the send button submits.
@@ -224,3 +226,70 @@ test('recipient hover tracks real pointer movement and ignores stationary coordi
   rows[1].props.onMouseMove({ clientX: 360, clientY: 120 })
   assert.equal(selectedIndex(), 1)
 })
+
+test('creating a Bot from New Chat opens the new Bot chat, clears details, and closes the overlay without opening settings details', () => {
+  const calls = []
+  const roster = { ready: true, prefs: {}, bots: [], byId: {}, roomsById: {}, agents: [], models: [] }
+  const actions = {
+    closeOverlay: () => calls.push(['close']),
+    closePanel: () => calls.push(['closePanel']),
+    openSession: id => calls.push(['openSession', id]),
+    showDetails: (id, tab) => calls.push(['showDetails', id, tab]),
+  }
+  const view = mount({ mode: 'create', roster, actions })
+  const createBotEl = all(view.render(), child => typeof child.type === 'function' && child.type.name === 'CreateBot')[0]
+  assert.ok(createBotEl, 'expected CreateBot in create mode')
+  createBotEl.props.onCreated({ id: 'bot-42', name: 'Helper' })
+  assert.deepEqual(calls, [['openSession', 'bot-42'], ['closePanel'], ['close']])
+})
+
+test('creating a Bot from New Chat clears open details and rightPanel with real teamActions even if openSession leaves newChat set', () => {
+  const opened = []
+  const ui = createSource({
+    newChat: 'create',
+    newChatSection: 'sec-1',
+    details: 'bot-existing',
+    rightPanel: { kind: 'files' },
+    view: 'details',
+    tab: 'settings',
+  })
+  const realActions = teamActions({
+    call: async () => ({}),
+    after: promise => promise,
+    partFor: id => id,
+    roster: createSource({ byId: {}, roomsById: {} }),
+    ui,
+  })
+  // Simulate a host openSession that does NOT synchronously clear ui.newChat.
+  const actions = {
+    ...realActions,
+    openSession: id => opened.push(id),
+  }
+  const roster = { ready: true, prefs: {}, bots: [], byId: {}, roomsById: {}, agents: [], models: [] }
+  const view = mount({ mode: 'create', roster, actions })
+  const createBotEl = all(view.render(), child => typeof child.type === 'function' && child.type.name === 'CreateBot')[0]
+  assert.ok(createBotEl, 'expected CreateBot in create mode')
+  createBotEl.props.onCreated({ id: 'bot-99', name: 'Fresh' })
+
+  assert.deepEqual(opened, ['bot-99'])
+  assert.equal(ui.getSnapshot().details, null)
+  assert.equal(ui.getSnapshot().rightPanel, null)
+  assert.equal(ui.getSnapshot().newChat, null)
+  assert.equal(ui.getSnapshot().newChatSection, null)
+})
+
+test('NewChat sheet Dialog gates Escape registration on its modal prop', () => {
+  const roster = { ready: true, prefs: {}, bots: [], byId: {}, roomsById: {}, agents: [], models: [] }
+  const actions = { closeOverlay() {}, openSession() {}, setFlags: async () => {}, send: async () => {} }
+  const modalTree = mount({ mode: 'new', modal: true, roster, actions }).render()
+  const modalDialog = all(modalTree, child => typeof child.type === 'function' && child.type.name === 'Dialog')[0]
+  assert.equal(modalDialog?.props?.ariaModal, true)
+  assert.equal(modalDialog?.props?.registerEscape, true)
+
+  const nonModalTree = mount({ mode: 'new', modal: false, roster, actions }).render()
+  const nonModalDialog = all(nonModalTree, child => typeof child.type === 'function' && child.type.name === 'Dialog')[0]
+  assert.equal(nonModalDialog?.props?.ariaModal, false)
+  assert.equal(nonModalDialog?.props?.registerEscape, false)
+})
+
+

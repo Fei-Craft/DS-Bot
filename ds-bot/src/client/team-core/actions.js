@@ -52,14 +52,21 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   let settingsSession = 0
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
-  const openSettings = (page = 'overview', id = null, options) => {
+  const openSettings = (page = 'overview', id = null, options = null) => {
     ui.set(state => {
       // A preview opened over About must start in the selected layout, even when
       // the existing Settings window has already expanded or is still exiting.
       if (options?.reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1
       const session = options?.reopen ? settingsSession : (state.settings?.session ?? 0)
       const settings = session ? { page, id, session } : { page, id }
-      return { ...state, ...clearShortcutsPatch(state), settings, menu: null, palette: null, newChat: null }
+      return {
+        ...state,
+        ...clearShortcutsPatch(state),
+        settings,
+        menu: null,
+        palette: null,
+        ...(options?.keepNewChat || state.settings ? {} : { newChat: null, newChatSection: null }),
+      }
     })
   }
   const MAX_TURN_CLOCK_SESSIONS = 40
@@ -231,7 +238,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
-    openModels: () => openSettings('models'),
+    openModels: options => openSettings('models', null, options),
     closeSettings: () => { ui.set(state => (state.settings ? { ...state, settings: null } : state)) },
     openReleaseNotes: (options = {}) => { ui.set(state => ({ ...state, releaseNotes: { mode: 'manual', current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null })) },
     closeReleaseNotes: () => { ui.set(state => (state.releaseNotes ? { ...state, releaseNotes: null } : state)) },
@@ -244,7 +251,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setAnnouncementsEnabled: enabled => after(call('announcement-set', { enabled })),
     openMemory: (id) => { ui.set(state => ({ ...state, memory: id, menu: null, palette: null })) },
     closeMemory: () => { ui.set(state => (state.memory ? { ...state, memory: null } : state)) },
-    openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
+    openConnectors: () => openSettings('connectors'),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
     signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
