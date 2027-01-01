@@ -194,41 +194,200 @@ export function InputRow({ label, error, end, multiline, disabled, style, ...inp
   )
 }
 
+export type FieldEntry = {
+  isDirty: () => boolean
+  hasFailed: () => boolean
+  failedError: () => { text: string; seq: number } | null
+  canLeave: () => boolean
+  flush: () => Promise<boolean>
+  discard: () => void
+}
+
+export type FieldRegistry = {
+  add: (entry: FieldEntry) => void
+  delete: (entry: FieldEntry) => void
+  onChange: () => void
+}
+
+type FieldSaveResult = boolean | 'canceled' | 'skipped' | { error: string } | void
+
+let nextRefusedSeq = 0
+
 // A saved value edited in place: written when the field, or the page under it, is left.
 // `onSave` answers whether it landed; until it has, the field keeps what was typed.
 // Edits go out as they are made: the team link shows a write at once and sends those to
 // one Bot or group in order, so the last thing typed is what stays.
-export function Field({ label, value, placeholder, multiline, disabled, required = false, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; required?: boolean; onSave: (next: string) => Promise<boolean> }) {
+export function Field({ label, value, placeholder, multiline, disabled, required = false, registry, onRevert, onSave }: { label: string; value?: string; placeholder?: string; multiline?: boolean; disabled?: boolean; required?: boolean; registry?: FieldRegistry; onRevert?: () => void; onSave: (next: string) => FieldSaveResult | Promise<FieldSaveResult> }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const latest = useRef({ draft, value, disabled, required, onSave })
-  latest.current = { draft, value, disabled, required, onSave }
-  const sending = useRef<{ text: string } | null>(null)
+  const latest = useRef({ draft, value, disabled, required, onSave, onRevert, registry })
+  latest.current = { draft, value, disabled, required, onSave, onRevert, registry }
+  const sending = useRef<{ text: string; promise: Promise<boolean>; fromFlush: boolean; canceled: boolean } | null>(null)
   const refused = useRef<string | null>(null)
-  const commit = useCallback((leaving: boolean) => {
+  const refusedError = useRef<string | null>(null)
+  const refusedSeq = useRef(0)
+  const refusedOnFlush = useRef<string | null>(null)
+  const canceledOnFlush = useRef<string | null>(null)
+  const hadRefused = useRef(false)
+  const updateDraft = (next: string | null | ((now: string | null) => string | null)) => {
+    refusedOnFlush.current = null
+    canceledOnFlush.current = null
+    if (typeof next === 'function') {
+      latest.current.draft = next(latest.current.draft)
+      setDraft(next)
+    } else {
+      latest.current.draft = next
+      setDraft(next)
+    }
+    const trimmed = latest.current.draft === null ? null : latest.current.draft.trim()
+    if (refused.current !== null && trimmed !== refused.current) {
+      refused.current = null
+      refusedError.current = null
+    }
+    latest.current.registry?.onChange()
+  }
+  const clearDraft = () => {
+    const wasRefused = refused.current !== null || hadRefused.current
+    refused.current = null
+    refusedError.current = null
+    refusedOnFlush.current = null
+    canceledOnFlush.current = null
+    hadRefused.current = false
+    updateDraft(null)
+    if (wasRefused) latest.current.onRevert?.()
+  }
+  const commit = useCallback((mode: 'blur' | 'flush' | 'unmount'): Promise<boolean> => {
     const { draft: typed, value: saved, disabled: off, required: needed, onSave: save } = latest.current
-    if (typed === null) return
+    if (typed === null) return Promise.resolve(true)
     const next = typed.trim()
-    if (off === true || (needed && next === '')) { setDraft(null); return }
-    if (next === sending.current?.text) return
-    if (sending.current === null && next === (saved ?? '')) { refused.current = null; setDraft(null); return }
-    // Its failure was shown on the page: leaving gives it up.
-    if (leaving && next === refused.current) return
-    const write = { text: next }
+    if (off === true) { clearDraft(); return Promise.resolve(true) }
+    if (needed && next === '') {
+      const pending = sending.current
+      if (pending === null) { clearDraft(); return Promise.resolve(true) }
+      if (mode === 'flush') pending.fromFlush = true
+      return pending.promise.then(ok => {
+        if (sending.current !== null) return ok
+        if (latest.current.draft !== null && latest.current.draft.trim() === '') {
+          if (ok || pending.canceled) {
+            clearDraft()
+            return true
+          }
+          // Keep ErrorNote visible (skip onRevert) so the user sees why the in-flight save failed and stayed on screen.
+          refused.current = null
+          refusedError.current = null
+          refusedOnFlush.current = null
+          canceledOnFlush.current = null
+          hadRefused.current = false
+          updateDraft(null)
+        }
+        return ok
+      })
+    }
+    if (sending.current !== null && next === sending.current.text) {
+      if (mode === 'flush') sending.current.fromFlush = true
+      return sending.current.promise
+    }
+    if (sending.current === null && next === (saved ?? '')) { clearDraft(); return Promise.resolve(true) }
+    // A blur-time refusal must still be confirmed on back (e.g. Web mousedown blur before Back click)
+    // without re-sending the already-failed write; once confirmed, the next back leaves directly.
+    if (mode === 'flush' && sending.current === null && next === refused.current) {
+      refusedOnFlush.current = next
+      latest.current.registry?.onChange()
+      return Promise.resolve(false)
+    }
+    // Its failure was shown on the page (or unlock was canceled while leaving): leaving gives it up.
+    if (mode === 'unmount' && (next === refused.current || next === canceledOnFlush.current)) return Promise.resolve(false)
+    let raw: Promise<FieldSaveResult>
+    try { raw = Promise.resolve(save(next)) }
+    catch { raw = Promise.resolve(false) }
+    let write!: { text: string; promise: Promise<boolean>; fromFlush: boolean; canceled: boolean }
+    const promise = raw.catch(() => false as const).then(landed => {
+      const failedError = typeof landed === 'object' && landed !== null && 'error' in landed ? landed.error : null
+      const ok = landed !== false && landed !== 'canceled' && landed !== 'skipped' && failedError === null
+      if (landed === 'canceled') write.canceled = true
+      // A later edit is on its way, and has the last word.
+      if (sending.current !== write) return ok
+      sending.current = null
+      if (landed === 'skipped') {
+        latest.current.registry?.onChange()
+        return false
+      }
+      if (landed === 'canceled') {
+        if (write.fromFlush) canceledOnFlush.current = next
+        latest.current.registry?.onChange()
+        return false
+      }
+      if (!ok) {
+        refused.current = next
+        refusedError.current = failedError
+        refusedSeq.current = ++nextRefusedSeq
+        hadRefused.current = true
+        if (write.fromFlush) refusedOnFlush.current = next
+        latest.current.registry?.onChange()
+        return false
+      }
+      // What was typed since stays.
+      updateDraft(now => now !== null && now.trim() === next ? null : now)
+      return true
+    })
+    write = { text: next, promise, fromFlush: mode === 'flush', canceled: false }
     sending.current = write
     refused.current = null
-    void save(next).catch(() => false).then(landed => {
-      // A later edit is on its way, and has the last word.
-      if (sending.current !== write) return
-      sending.current = null
-      if (!landed) { refused.current = next; return }
-      // What was typed since stays.
-      setDraft(now => now !== null && now.trim() === next ? null : now)
-    })
+    refusedError.current = null
+    refusedOnFlush.current = null
+    canceledOnFlush.current = null
+    hadRefused.current = false
+    latest.current.registry?.onChange()
+    return promise
   }, [])
-  useEffect(() => () => commit(true), [commit])
+  const entryRef = useRef<FieldEntry | null>(null)
+  if (entryRef.current === null) {
+    const hasFailed = () => {
+      const { draft: typed, value: saved, disabled: off } = latest.current
+      if (off === true || typed === null || refused.current === null) return false
+      if (sending.current === null && typed.trim() === (saved ?? '')) return false
+      return typed.trim() === refused.current
+    }
+    entryRef.current = {
+      isDirty: () => {
+        const { draft: typed, value: saved, disabled: off, required: needed } = latest.current
+        if (off === true) return false
+        if (sending.current !== null) return true
+        if (typed === null) return false
+        const next = typed.trim()
+        if (needed && next === '') return false
+        return next !== (saved ?? '')
+      },
+      hasFailed,
+      failedError: () => (hasFailed() && refusedError.current !== null ? { text: refusedError.current, seq: refusedSeq.current } : null),
+      canLeave: () => {
+        const { draft: typed, value: saved, disabled: off } = latest.current
+        if (off === true || typed === null) return false
+        const next = typed.trim()
+        if (sending.current === null && next === (saved ?? '')) return false
+        return (refusedOnFlush.current !== null && next === refusedOnFlush.current)
+          || (canceledOnFlush.current !== null && next === canceledOnFlush.current)
+      },
+      flush: () => commit('flush'),
+      discard: () => { clearDraft() },
+    }
+  }
+  useEffect(() => {
+    const entry = entryRef.current!
+    if (registry !== undefined) {
+      registry.add(entry)
+      registry.onChange()
+    }
+    return () => {
+      if (registry !== undefined) {
+        registry.delete(entry)
+        registry.onChange()
+      }
+      void commit('unmount')
+    }
+  }, [registry, commit])
   return (
-    <InputRow label={label} value={draft ?? value ?? ''} placeholder={placeholder} multiline={multiline} disabled={disabled} onChangeText={setDraft}
-      onBlur={() => commit(false)} />
+    <InputRow label={label} value={draft ?? value ?? ''} placeholder={placeholder} multiline={multiline} disabled={disabled} onChangeText={updateDraft}
+      onBlur={() => { void commit('blur') }} />
   )
 }
 
