@@ -50,6 +50,7 @@ export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
   'scripts/check-docs.mjs',
   'scripts/check-pr-hygiene.mjs',
   'scripts/check-release-milestone.mjs',
+  'scripts/pr-triage-labels.mjs',
   'mobile/src/ui/architecture-guard.test.ts',
   '.github/workflows/pr-merge-guard.yml',
   '.github/workflows/pr-triage-labels.yml',

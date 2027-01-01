@@ -1,6 +1,8 @@
 <!--
 Base branch: dev. Hotfixes and releases only: main.
+Labels: type (bug for fix:, enhancement for feat:, documentation, perf, refactor, test, ci, chore), focused area/* (1-2), and agent/* (missing labels are auto-filled by pr-triage-labels.yml), plus Milestone.
 目标分支选 dev。只有热修和发版才选 main。
+标签：类型（fix: 用 bug、feat: 用 enhancement，及 documentation/perf/refactor/test/ci/chore）、聚焦领域（1-2 个 area/*）与 agent/*（漏打时 pr-triage-labels.yml 会自动补齐），并设置 Milestone。
 -->
 
 ## Issue
