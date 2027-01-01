@@ -125,8 +125,11 @@ test('applyTidy keeps cross-layer merge in MEMORY.md, preserves literal <think> 
     '- Entry 16 keeps diet topic alive [id: e16; added: 2026-06-02]',
   ].join('\n') + '\n')
 
+  const requests = []
   const replies = [
     '<think>hmm</think>not json at all',
+    '{"changes":[{"op":"retire"}]}',
+    '{"changes":[{"op":"merge","entries":[1]}]}',
     '{"changes":[{"op":"retire","entry":1,"why":"replaced proxy stripping <think> blocks"},{"op":"merge","entries":[15,3],"text":"Severe seafood allergy including broth"},{"op":"move","entry":4,"topic":"misc"}]}',
   ]
   Object.assign(ctx, {
@@ -134,7 +137,8 @@ test('applyTidy keeps cross-layer merge in MEMORY.md, preserves literal <think> 
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
       listModels: async () => [{ id: 'v4' }],
       resolveModelInfo: async () => ({ contextWindow: 128_000, defaultMaxTokens: 8192 }),
-      async *stream() {
+      async *stream(request) {
+        requests.push(request)
         const text = replies.shift() ?? '{"changes":[]}'
         yield { type: 'text-delta', index: 0, text }
         yield { type: 'finish', reason: { kind: 'stop' } }
@@ -147,9 +151,13 @@ test('applyTidy keeps cross-layer merge in MEMORY.md, preserves literal <think> 
   const rt = createRuntime(ctx, { home, memoryReview: false, memoryTidy: false })
 
   await assert.rejects(() => rt.tidyMemoryNow('bot:m1'), /no list of changes/)
+  assert.equal(requests.length, 2)
+  assert.match(requests[1].system.slice(requests[0].system.length), /JSON.*changes/)
+  assert.doesNotMatch(JSON.stringify(requests[1]), /not json at all/)
   assert.equal(existsSync(join(botDir, 'tidied.json')), false)
 
   await rt.tidyMemoryNow('bot:m1')
+  assert.equal(requests.length, 4)
   const mainAfter = readFileSync(join(botDir, 'MEMORY.md'), 'utf8')
   const dietAfter = readFileSync(join(botDir, 'diet.md'), 'utf8')
   assert.doesNotMatch(mainAfter, /Entry 1 old stack/, 'valid unfenced JSON with literal <think> must parse cleanly')

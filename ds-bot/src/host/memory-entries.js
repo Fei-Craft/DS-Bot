@@ -515,8 +515,8 @@ export function* extractJsonCandidates(text) {
 // The memory review's answer: {"changes": […]}, perhaps in a code fence or surrounded
 // by prose that may contain braces or quotes. `changes` are the well-formed ones;
 // `leftOut` the rest, so a malformed change does not take the whole answer down — it
-// is set aside and said, and the well-formed ones are saved. Anything else is no
-// answer: the review says so and moves on — the same lines are not read again.
+// is set aside and the well-formed ones are saved. The caller distinguishes
+// an intentionally empty list from one where every change was malformed.
 export function parseReview(text) {
   for (const candidate of extractJsonCandidates(text)) {
     if (!candidate.includes('"changes"')) continue
@@ -610,10 +610,20 @@ export function teamRepoNoiseProblem(text, existingTexts = []) {
   return introduced?.reason
 }
 
+// Number(true) and Number([1]) both point at the first entry. Neither is a reference.
+export const isEntryIndex = (at, entryCount = Number.MAX_SAFE_INTEGER) => {
+  if (typeof at === 'number') return Number.isInteger(at) && at >= 1 && at <= entryCount
+  if (typeof at === 'string' && /^\d+$/.test(at.trim())) {
+    const num = Number(at)
+    return Number.isInteger(num) && num >= 1 && num <= entryCount
+  }
+  return false
+}
+
 const wellFormed = (change) => {
   if (change === null || typeof change !== 'object') return false
   const texted = typeof change.text === 'string' && change.text.trim() !== ''
-  const numbered = Number.isInteger(Number(change.entry)) && Number(change.entry) >= 1
+  const numbered = isEntryIndex(change.entry)
   const validUntil = change.until === undefined || change.until === null || typeof change.until === 'string'
   if (change.op === 'add') return texted && (change.topic === undefined || typeof change.topic === 'string') && (change.team === undefined || typeof change.team === 'boolean') && (change.for === undefined || typeof change.for === 'string') && (change.group === undefined || typeof change.group === 'string') && validUntil
   if (change.op === 'edit') return texted && numbered && validUntil

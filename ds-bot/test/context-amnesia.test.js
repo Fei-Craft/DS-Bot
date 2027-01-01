@@ -1241,7 +1241,7 @@ test('noteAttempts keeps substantial truncated partial note when retries hit max
   assert.ok(warnLogs.some(l => l.includes('cause: the checkpoint was cut off at the output limit')), `condense warning must include error.cause: ${warnLogs.join(' | ')}`)
 })
 
-test('max-tokens and overflow retries shrink input to leave output headroom under pi-ai context clamping', async (t) => {
+test('checkpoint retries and the first handoff leave output headroom under pi-ai context clamping', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-headroom-fit-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
 
@@ -1325,7 +1325,7 @@ test('max-tokens and overflow retries shrink input to leave output headroom unde
   assert.match(retryJoined, /2026-12-15/, 'trimmed retry must keep newest user context')
   assert.match(checkpoints[0].summary[0].text, /AUD-7710/)
 
-  // Also test noteThrough recovering from CONTEXT_WINDOW_EXCEEDED via compacted history on attempt 2.
+  // The known route window is already too small for the full handoff prefix.
   const noteCalls = []
   const noteCtx = fakeContext({ services: { tokenMeter: { measure: () => ({ totalTokens: 1_000_000 }) } } })
   noteCtx.logger = { warn: () => {}, info: () => {} }
@@ -1377,9 +1377,11 @@ test('max-tokens and overflow retries shrink input to leave output headroom unde
   noteCtx.emit('agent/status', { agent: a1, status: 'idle' })
   for (let i = 0; i < 100 && bot.sessionId !== 's2'; i += 1) await new Promise(r => setTimeout(r, 10))
   assert.equal(bot.sessionId, 's2')
-  assert.equal(noteCalls.length, 2, 'noteThrough must retry with compacted history after input overflow')
-  assert.equal(noteCalls[1].tools, undefined)
-  assert.ok(estPiTokens(noteCalls[1].messages) <= 12_000, 'tiny-window retry must shrink system prompt + history to fit output budget')
+  assert.equal(noteCalls.length, 1, 'noteThrough must fit a known small window before sending')
+  assert.equal(noteCalls[0].tools, undefined)
+  assert.equal(noteCalls[0].maxTokens, 4_096)
+  assert.ok(estPiTokens(noteCalls[0].messages) <= 12_000, 'shrink system prompt and history to fit the output budget')
+  assert.match(JSON.stringify(noteCalls[0].messages), /Task AUD-7710/)
   assert.match(followed.map(m => m.content?.[0]?.text ?? '').join('\n'), /Preserved AUD-7710/)
 })
 

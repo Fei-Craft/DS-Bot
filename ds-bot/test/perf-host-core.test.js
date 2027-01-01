@@ -1147,7 +1147,7 @@ test('memory-review.js does not cancel pending review timer on agent/disposed', 
     tagUsage: msgs => msgs,
     assembleLlm: async () => {
       llmCalls += 1
-      return { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: '[]' }] }
+      return { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: '{"changes":[]}' }] }
     },
     warn() {},
   }
@@ -2636,7 +2636,7 @@ test('memory-review.js deleting a Bot while its review is queued does not reject
           signalFirstStarted()
         })
       }
-      return { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: '[]' }] }
+      return { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: '{"changes":[]}' }] }
     },
     warn() {},
   }
