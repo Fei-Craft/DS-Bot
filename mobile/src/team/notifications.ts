@@ -88,6 +88,25 @@ export function iosNotificationStatus(permission: 'granted' | 'denied' | 'undete
   return undefined
 }
 
+export function formatNotificationSummary(
+  os: string,
+  prefs: Pick<NotifyPrefs, 'enabled' | 'banners' | 'bgMode'>,
+  permStatus?: 'Allowed' | 'Allow' | 'Off',
+): string {
+  if (!prefs.enabled) return prefs.banners ? t('Banners only') : t('Off')
+  if (os === 'android') {
+    if (permStatus === 'Allow' || permStatus === 'Off') return t(permStatus)
+    if (prefs.bgMode === 'instant') return t('Instant')
+    if (prefs.bgMode === 'periodic') return t('Periodic')
+    return t('On')
+  }
+  if (os === 'ios') {
+    if (permStatus === 'Allow' || permStatus === 'Off') return t(permStatus)
+    return t('On')
+  }
+  return prefs.banners ? t('On') : t('Off')
+}
+
 export function readNotifyPrefsFromRecord(prefs: Record<string, string>): NotifyPrefs {
   const rawMode = prefs.notifyBgMode
   const bgMode: BackgroundDeliveryMode = rawMode === 'instant' || rawMode === 'periodic' || rawMode === 'off'

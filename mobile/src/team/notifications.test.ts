@@ -5,6 +5,7 @@ import {
   androidNotificationStatus,
   buildOpenChatUrl,
   classifyNotice,
+  formatNotificationSummary,
   formatNoticeNotification,
   formatNoticePublicBody,
   iosNotificationStatus,
@@ -174,5 +175,20 @@ test('buildOpenChatUrl round-trips with parseOpenChatUrl and formatNoticePublicB
   setLang('en')
   assert.equal(formatNoticePublicBody({ kind: 'secret', name: 'Chief', text: 'TOP_SECRET_KEY' }), 'Waiting for a secret')
   assert.equal(formatNoticePublicBody({ kind: 'message', name: 'Chief', text: 'Private reply body' }), 'New reply')
+  setLang('system')
+})
+
+test('formatNotificationSummary distinguishes Banners only from Off when system notifications are disabled', () => {
+  setLang('en')
+  assert.equal(formatNotificationSummary('android', readNotifyPrefsFromRecord({ notifyEnabled: 'off', banners: 'on' }), 'Allowed'), 'Banners only')
+  assert.equal(formatNotificationSummary('android', readNotifyPrefsFromRecord({ notifyEnabled: 'off', banners: 'off' }), 'Allowed'), 'Off')
+  assert.equal(formatNotificationSummary('ios', readNotifyPrefsFromRecord({ notifyEnabled: 'off', banners: 'on' }), 'Allowed'), 'Banners only')
+  assert.equal(formatNotificationSummary('ios', readNotifyPrefsFromRecord({ notifyEnabled: 'off', banners: 'off' }), 'Allowed'), 'Off')
+  assert.equal(formatNotificationSummary('android', readNotifyPrefsFromRecord({ notifyEnabled: 'on', notifyBgMode: 'instant' }), 'Allowed'), 'Instant')
+  assert.equal(formatNotificationSummary('android', readNotifyPrefsFromRecord({ notifyEnabled: 'on', notifyBgMode: 'periodic' }), 'Allow'), 'Allow')
+
+  setLang('zh')
+  assert.equal(formatNotificationSummary('android', readNotifyPrefsFromRecord({ notifyEnabled: 'off', banners: 'on' }), 'Allowed'), '仅应用内横幅')
+  assert.equal(formatNotificationSummary('android', readNotifyPrefsFromRecord({ notifyEnabled: 'off', banners: 'off' }), 'Allowed'), '关')
   setLang('system')
 })

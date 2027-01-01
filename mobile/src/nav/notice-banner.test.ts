@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Bot, Room } from '../connection.ts'
+import { readNotifyPrefsFromRecord, shouldPostSystemNotification } from '../team/notifications.ts'
 import { setLang } from '../ui/i18n.ts'
-import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget } from './notice-banner.ts'
+import { bannerNotice, dismissNotice, inAppBannersEnabled, noticeAccessibilityLabel, noticeSender, noticeTarget, routeIncomingNotice } from './notice-banner.ts'
 
 setLang('en')
 
@@ -66,4 +67,67 @@ test('an older timer does not dismiss a newer notice', () => {
   assert.equal(dismissNotice(second, 1), second)
   assert.equal(dismissNotice(first, 1), null)
   assert.equal(dismissNotice(null, 1), null)
+})
+
+test('in-app banners stay enabled when system notifications are off, and turn off only via banners preference', () => {
+  assert.equal(inAppBannersEnabled({}), true)
+  assert.equal(inAppBannersEnabled({ notifyEnabled: 'off', banners: 'on' }), true)
+  assert.equal(inAppBannersEnabled({ notifyEnabled: 'off' }), true)
+  assert.equal(inAppBannersEnabled({ notifyEnabled: 'on', banners: 'off' }), false)
+  assert.equal(inAppBannersEnabled({ notifyEnabled: 'off', banners: 'off' }), false)
+})
+
+test('routeIncomingNotice handles foreground/background routing, active-chat suppression, and preference changes', () => {
+  const entry = { kind: 'message', botId: 'b2', name: 'Coder', text: 'Build green' }
+  const otherActive = { kind: 'bot' as const, id: 'b1' }
+  const sameActive = { kind: 'bot' as const, id: 'b2' }
+
+  // 1. System notifications off, in-app banners on: foreground shows banner for another chat,
+  //    suppresses for the open chat, and background routes to system delivery (which drops it via notifyEnabled).
+  const bannersOnlyPrefs = { notifyEnabled: 'off', banners: 'on' }
+  const bannersOn = inAppBannersEnabled(bannersOnlyPrefs)
+  assert.equal(bannersOn, true)
+  assert.deepEqual(
+    routeIncomingNotice(entry, { appActive: true, bannersEnabled: bannersOn, activeChat: otherActive }),
+    { kind: 'banner', target: { kind: 'bot', id: 'b2' } },
+  )
+  assert.deepEqual(
+    routeIncomingNotice(entry, { appActive: true, bannersEnabled: bannersOn, activeChat: sameActive }),
+    { kind: 'ignore' },
+  )
+  assert.deepEqual(
+    routeIncomingNotice(entry, { appActive: false, bannersEnabled: bannersOn, activeChat: otherActive }),
+    { kind: 'system', target: { kind: 'bot', id: 'b2' } },
+  )
+  assert.equal(
+    shouldPostSystemNotification(entry, readNotifyPrefsFromRecord(bannersOnlyPrefs), { appActive: false, activeChat: otherActive }),
+    null,
+  )
+
+  // 2. Preference change: turning in-app banners off stops foreground banners immediately,
+  //    while system notifications on still deliver when backgrounded.
+  const systemOnlyPrefs = { notifyEnabled: 'on', banners: 'off' }
+  const bannersOff = inAppBannersEnabled(systemOnlyPrefs)
+  assert.equal(bannersOff, false)
+  assert.deepEqual(
+    routeIncomingNotice(entry, { appActive: true, bannersEnabled: bannersOff, activeChat: otherActive }),
+    { kind: 'ignore' },
+  )
+  assert.deepEqual(
+    routeIncomingNotice(entry, { appActive: false, bannersEnabled: bannersOff, activeChat: otherActive }),
+    { kind: 'system', target: { kind: 'bot', id: 'b2' } },
+  )
+  assert.ok(
+    shouldPostSystemNotification(entry, readNotifyPrefsFromRecord(systemOnlyPrefs), { appActive: false, activeChat: otherActive }),
+  )
+
+  // 3. Unknown kinds or targetless notices are ignored in both foreground and background.
+  assert.deepEqual(
+    routeIncomingNotice({ kind: 'unknown', botId: 'b2' }, { appActive: true, bannersEnabled: true, activeChat: null }),
+    { kind: 'ignore' },
+  )
+  assert.deepEqual(
+    routeIncomingNotice({ kind: 'message' }, { appActive: false, bannersEnabled: true, activeChat: null }),
+    { kind: 'ignore' },
+  )
 })

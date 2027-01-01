@@ -6,6 +6,7 @@ import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js
 import { INBOX_SECTIONS, inboxTag } from '../../../ds-bot/src/shared/inbox-text.js'
 import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
 import type { Bot, Room, TeamState } from '../connection.ts'
+import { useInSheet } from '../nav/in-sheet.ts'
 import {
   chatTargetOf,
   filterInboxItems,
@@ -22,6 +23,7 @@ import { useTeam } from '../team/context.tsx'
 import { isUnread, seenVersion, subscribeSeen } from '../team/seen.ts'
 import { t } from '../ui/i18n.ts'
 import { CheckIcon, ChevronRightIcon, InboxIcon } from '../ui/icons.tsx'
+import { sheetAwareKeyboardBehavior } from '../ui/keyboard-avoidance.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { roomTitle } from '../ui/phrases.ts'
 import { radius, type as typeScale, useTheme, type Palette } from '../ui/tokens.ts'
@@ -493,12 +495,13 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
   }
   const onSettled = () => { refresh?.() }
   const count = items.length
+  const inSheet = useInSheet()
 
   return (
     <DraftProvider value={drafts}>
     <SensitiveWipeProvider value={wipeRegistry}>
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={sheetAwareKeyboardBehavior(Platform.OS, inSheet)}
       style={[styles.root, { backgroundColor: dark ? p.main : p.sidebar }]}
     >
       <View style={[styles.topBar, { borderBottomColor: p.line }]}>

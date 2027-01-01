@@ -3,7 +3,34 @@
 
 import type { Bot, Room } from '../connection.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
-import { formatNoticeNotification, type NoticeEntry } from '../team/notifications.ts'
+import { ALL_NOTICE_KINDS, formatNoticeNotification, readNotifyPrefsFromRecord, type NoticeEntry } from '../team/notifications.ts'
+
+// In-app banners are controlled independently of system notifications on every
+// platform, matching the standalone "In-app banners" toggle in NotificationsSettings.
+export function inAppBannersEnabled(prefs: Record<string, string>): boolean {
+  return readNotifyPrefsFromRecord(prefs).banners
+}
+
+export type NoticeRoute =
+  | { kind: 'ignore' }
+  | { kind: 'system'; target: ChatTarget }
+  | { kind: 'banner'; target: ChatTarget }
+
+// Pure routing decision for incoming feed notices:
+// - Backgrounded app routes to native system notification delivery (which enforces notifyEnabled).
+// - Foreground app shows an in-app banner only when banners are enabled and the notice is for another chat.
+export function routeIncomingNotice(
+  entry: NoticeEntry,
+  ctx: { appActive: boolean; bannersEnabled: boolean; activeChat?: ChatTarget | null },
+): NoticeRoute {
+  if (!ALL_NOTICE_KINDS.has(String(entry.kind ?? ''))) return { kind: 'ignore' }
+  const target = noticeTarget(entry)
+  if (target === null) return { kind: 'ignore' }
+  if (!ctx.appActive) return { kind: 'system', target }
+  if (!ctx.bannersEnabled) return { kind: 'ignore' }
+  if (ctx.activeChat?.kind === target.kind && ctx.activeChat.id === target.id) return { kind: 'ignore' }
+  return { kind: 'banner', target }
+}
 
 export interface NoticeCopy { title: string; body: string }
 
