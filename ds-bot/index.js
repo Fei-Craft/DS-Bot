@@ -74,6 +74,7 @@ import * as cloudAuth from './src/host/cloud-auth.js'
 import * as phone from './src/host/phone.js'
 import * as channel from './src/host/channel.js'
 import * as remote from './src/host/remote.js'
+import * as remoteBridge from './src/host/remote-bridge.js'
 import * as mobile from './src/host/mobile.js'
 import * as feed from './src/host/feed.js'
 import * as fonts from './src/host/fonts.js'
@@ -113,7 +114,7 @@ export { name, inject } from './src/host/entry.js'
 // after every listener that rewrites them; privacy checks a call before tools do;
 // extraFolders answers an approval ahead of approvals, which would show it to the user;
 // initiative comes last: it adds a tool and starts turns once everything a turn needs is there.
-const MODULES = [diagnostics, branding, store, liveVersions, resolvedViews, sessionRecovery, sessionLifecycle, contextRuntime, coordinationDb, ledger, mentions, dshAdapter, models, providers, permissions, turns, steer, handoffs, requests, sessionPool, delivery, roster, folders, privacy, agents, workerSessions, prompt, timeContext, tools, issueReport, deepseekServices, sideApp, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, parts, botTasks, changes, images, avatarLibrary, appearance, mcpCalls, mcpLazy, secrets, connectors, capabilities, plugins, learning, schedules, browser, browserPlugins, computer, inbox, chatgpt, xaiPlan, providerGate, telemetry, usage, update, releaseNotes, announcements, dshUpdate, thinking, mobile, sessionControls, feed, fonts, deepViewAssets, mapTiles, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, cloudAuth, phone, im, externalApi, channel, events, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents, initiative]
+const MODULES = [diagnostics, branding, store, liveVersions, resolvedViews, sessionRecovery, sessionLifecycle, contextRuntime, coordinationDb, ledger, mentions, dshAdapter, models, providers, permissions, turns, steer, handoffs, requests, sessionPool, delivery, roster, folders, privacy, agents, workerSessions, prompt, timeContext, tools, issueReport, deepseekServices, sideApp, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, parts, botTasks, changes, images, avatarLibrary, appearance, mcpCalls, mcpLazy, secrets, connectors, capabilities, plugins, learning, schedules, browser, browserPlugins, computer, inbox, chatgpt, xaiPlan, providerGate, telemetry, usage, update, releaseNotes, announcements, dshUpdate, thinking, mobile, sessionControls, feed, fonts, deepViewAssets, mapTiles, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, cloudAuth, phone, im, externalApi, channel, events, remote, remoteBridge, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents, initiative]
 
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')
