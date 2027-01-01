@@ -87,6 +87,8 @@ export function createTeamStore({
     paste: {},
     pendingOpen: null,
     settings: null,
+    settingsSaving: false,
+    settingsSaveFeedback: false,
     releaseNotes: null,
     announcements: null,
     memory: null,

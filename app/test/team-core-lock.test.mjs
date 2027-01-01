@@ -815,3 +815,100 @@ test('behavior lock: desktop ui defaults, cross-window storage sync, and setChat
     p.dispose()
   }
 })
+
+test('behavior lock: desktop navigateHistory is blocked while settingsSaving is true', async () => {
+  const callHandler = async (endpoint) => (endpoint === 'state' ? makeRealHostState({ revision: 1 }) : {})
+  const d = await bootDesktop({ callHandler })
+  const stop = d.team.start()
+  try {
+    await tick()
+    await tick()
+
+    // Build history: bot-a-p2 -> bot-b
+    d.team.actions.openSession('bot-b')
+    assert.equal(d.team.snapshots.shown(), 'bot-b')
+    assert.equal(d.team.actions.canGoBack(), true)
+
+    // Open Settings and mark save in flight.
+    d.team.actions.openSettings('general')
+    d.team.actions.setSettingsSaving(true)
+    assert.equal(d.team.snapshots.ui().settings?.page, 'general')
+    assert.equal(d.team.snapshots.ui().settingsSaving, true)
+
+    // History navigation must return false and preserve Settings + current session while saving.
+    assert.equal(d.team.actions.navigateHistory('back'), false)
+    assert.equal(d.team.snapshots.ui().settings?.page, 'general')
+    assert.equal(d.team.snapshots.shown(), 'bot-b')
+
+    // Once save settles, history navigation resumes normally.
+    d.team.actions.setSettingsSaving(false)
+    assert.equal(d.team.actions.navigateHistory('back'), true)
+    assert.equal(d.team.snapshots.shown(), 'bot-a-p2')
+  } finally {
+    stop()
+  }
+})
+
+test('behavior lock: desktop setSurface is blocked while settingsSaving is true and preserves settings', async () => {
+  const callHandler = async (endpoint) => (endpoint === 'state' ? makeRealHostState({ revision: 1 }) : {})
+  const d = await bootDesktop({ callHandler })
+  const stop = d.team.start()
+  try {
+    await tick()
+    await tick()
+
+    assert.equal(d.team.snapshots.surface().mode, 'bot')
+    const initialShown = d.team.snapshots.shown()
+
+    // Open Settings and mark save in flight.
+    d.team.actions.openSettings('general')
+    d.team.actions.setSettingsSaving(true)
+    assert.equal(d.team.snapshots.ui().settings?.page, 'general')
+    assert.equal(d.team.snapshots.ui().settingsSaving, true)
+
+    // Switching surface must be ignored while saving, keeping Settings open and surface on 'bot'.
+    await d.team.actions.setSurface('agent')
+    await tick()
+    assert.equal(d.team.snapshots.surface().mode, 'bot')
+    assert.equal(d.team.snapshots.ui().settings?.page, 'general')
+    assert.equal(d.team.snapshots.shown(), initialShown)
+
+    // Once save settles, switching surface works normally and clears Settings.
+    d.team.actions.setSettingsSaving(false)
+    await d.team.actions.setSurface('agent')
+    await tick()
+    assert.equal(d.team.snapshots.surface().mode, 'agent')
+    assert.equal(d.team.snapshots.ui().settings, null)
+  } finally {
+    stop()
+  }
+})
+
+test('behavior lock: desktop startPresetCreator is blocked while settingsSaving is true', async () => {
+  const calls = []
+  const callHandler = async (endpoint, body) => {
+    calls.push([endpoint, body])
+    if (endpoint === 'state') return makeRealHostState({ revision: 1 })
+    return {}
+  }
+  const d = await bootDesktop({ callHandler })
+  const stop = d.team.start()
+  try {
+    await tick()
+    await tick()
+
+    assert.equal(d.team.snapshots.surface().mode, 'bot')
+    d.team.actions.openSettings('presets')
+    d.team.actions.setSettingsSaving(true)
+
+    const beforeCalls = calls.length
+    const result = await d.team.actions.startPresetCreator()
+    assert.equal(result, undefined)
+    assert.equal(d.team.snapshots.surface().mode, 'bot')
+    assert.equal(d.team.snapshots.ui().settings?.page, 'presets')
+    assert.equal(calls.length, beforeCalls, 'startPresetCreator must not dispatch RPCs while saving')
+  } finally {
+    stop()
+  }
+})
+

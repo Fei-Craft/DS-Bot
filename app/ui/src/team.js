@@ -1194,6 +1194,7 @@ export function createTeam({ onPluginsChange } = {}) {
       noteReplyArrival: (sessionId, delta) => sessionStore.noteReplyArrival(sessionId, delta),
       reconnectFeed: () => { restartFeed() },
       navigateHistory: (direction) => {
+        if (ui.getSnapshot().settingsSaving) return false
         syncHistory()
         const target = sessionHistory.step(direction, isHistoryEntryReachable)
         if (!target) return false
@@ -1234,7 +1235,7 @@ export function createTeam({ onPluginsChange } = {}) {
       palette: null,
       groupSearch: null,
       groupActivity: null,
-      settings: null,
+      settings: state.settingsSaving ? state.settings : null,
       releaseNotes: null,
       announcements: null,
       shortcuts: false,
@@ -1397,6 +1398,7 @@ export function createTeam({ onPluginsChange } = {}) {
         return Boolean(snap.settings || snap.memory || isCovered(snap))
       },
       openSession: (id) => {
+        if (actions.isSettingsSaving?.()) return
         actions.closeSettings()
         actions.closeMemory()
         actions.openSession(id)

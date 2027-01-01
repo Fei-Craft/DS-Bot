@@ -226,6 +226,8 @@ export function SettingsShell(props) {
     preferences,
   } = props
   const settings = useUi(state => state.settings)
+  const settingsSaving = useUi(state => state.settingsSaving)
+  const settingsSaveFeedback = useUi(state => state.settingsSaveFeedback)
   const releaseNotes = useUi(state => state.releaseNotes)
   const announcements = useUi(state => state.announcements)
   const roster = useRoster(value => value)
@@ -246,13 +248,16 @@ export function SettingsShell(props) {
   const [completed, setCompleted] = useState(() => new Set())
   useEffect(() => { if (!active) setCompleted(new Set()) }, [active])
   const step = pickStep({ steps, requested, active, completed })
-  // A step that appears takes over from an open Settings dialog.
+  // A step that appears takes over from an open Settings dialog once any in-flight save
+  // settles without leaving error alerts or Undo controls behind.
   const seen = useRef(step)
+  const deferOnboarding = seen.current === undefined && step !== undefined && Boolean(settings)
   useEffect(() => {
     const appeared = seen.current === undefined && step !== undefined
+    if (appeared && settings && (settingsSaving || settingsSaveFeedback || actions?.isSettingsSaving?.())) return
     seen.current = step
     if (appeared && settings) actions?.closeSettings?.()
-  }, [step, settings])
+  }, [step, settings, settingsSaving, settingsSaveFeedback])
   const complete = (id) => {
     finishOnboarding()
     setCompleted(previous => (previous.has(id) ? previous : new Set([...previous, id])))
@@ -331,7 +336,7 @@ export function SettingsShell(props) {
       onRefresh: () => actions.refreshAnnouncements?.(true),
       onClose: () => actions.closeAnnouncements?.(),
     }), document.body)) : null,
-    step !== undefined ? renderSlot('settings.onboarding', {
+    step !== undefined && !deferOnboarding ? renderSlot('settings.onboarding', {
       stepId: step.id, explicit: requested !== undefined, complete: () => complete(step.id),
       openSection: (id) => { finishOnboarding(); actions?.openSettings?.(...settingsPlace(id)) },
     }, { only: step.id }) : null)
@@ -435,7 +440,7 @@ export function settingsShellMirror({ actions, ui, sections }) {
       else actions.openSettings('overview')
     },
     close: () => {
-      if (!live) return
+      if (!live || ui.getSnapshot().settingsSaving) return
       staged = undefined
       actions.closeSettings()
       recompute()
@@ -586,7 +591,9 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
   const slots = ctx.slots
   const locale = () => ctx.get('locale')
   const request = snapshotStore(undefined)
-  const openOnboarding = (id) => { actions.closeSettings(); request.set(id) }
+  // Explicit launcher/host calls only block while a save is in flight (matching closeSettings);
+  // settled error/Undo feedback only defers automatic background onboarding takeover.
+  const openOnboarding = (id) => { if (ui.getSnapshot().settingsSaving) return; actions.closeSettings(); request.set(id) }
   const finishOnboarding = () => request.set(undefined)
   const carrier = globalThis.dshDesktop
   const update = desktopUpdateSource(carrier?.protocolVersion === 1 ? carrier.updates : undefined)
@@ -751,8 +758,12 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
             regions: ['page', 'editable', 'terminal'],
             modals: ['settings'],
             resolve: ({ modal }) => {
-              if (ui.getSnapshot().releaseNotes || ui.getSnapshot().announcements) return { status: 'blocked', reason: 'modal' }
-              if (ui.getSnapshot().settings) return { status: 'handled', run: () => actions.closeSettings() }
+              const snap = ui.getSnapshot()
+              if (snap.releaseNotes || snap.announcements) return { status: 'blocked', reason: 'modal' }
+              if (snap.settings) {
+                if (snap.settingsSaving) return { status: 'blocked', reason: 'modal' }
+                return { status: 'handled', run: () => actions.closeSettings() }
+              }
               if (modal !== null && modal !== 'settings') return { status: 'blocked', reason: 'modal' }
               return { status: 'handled', run: () => actions.openSettings('overview') }
             },

@@ -241,7 +241,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     setSavingPreset(true)
     void Promise.resolve(run(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false))
   }
-  const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id))))
+  const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id)), { lock: false }))
   const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
   const modelNote = modelHint(bot, roster)
   // DSH settings can change the model list at any time; the hint should match it.

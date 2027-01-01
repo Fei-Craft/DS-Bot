@@ -36538,6 +36538,8 @@ function createTeamStore({
     paste: {},
     pendingOpen: null,
     settings: null,
+    settingsSaving: false,
+    settingsSaveFeedback: false,
     releaseNotes: null,
     announcements: null,
     memory: null,
@@ -43728,8 +43730,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   let settingsSession = 0;
   const openSettings = (page = "overview", id = null, options) => {
     ui.set((state) => {
-      if (options?.reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1;
-      const session = options?.reopen ? settingsSession : state.settings?.session ?? 0;
+      const reopen = Boolean(options?.reopen) && !state.settingsSaving;
+      if (reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1;
+      const session = reopen ? settingsSession : state.settings?.session ?? 0;
       const settings = session ? { page, id, session } : { page, id };
       return { ...state, ...clearShortcutsPatch(state), settings, menu: null, palette: null, newChat: null };
     });
@@ -43924,8 +43927,19 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings("models"),
+    // Do not dismiss Settings mid-save or failure alerts and Undo controls are dropped.
     closeSettings: () => {
-      ui.set((state) => state.settings ? { ...state, settings: null } : state);
+      ui.set((state) => state.settings && !state.settingsSaving ? { ...state, settings: null, settingsSaveFeedback: false } : state);
+    },
+    isSettingsSaving: () => ui.getSnapshot().settingsSaving === true,
+    setSettingsSaving: (saving, feedback) => {
+      const next = Boolean(saving);
+      const hasFeedback = feedback === void 0 ? void 0 : Boolean(feedback);
+      ui.set((state) => {
+        const nextFeedback = hasFeedback === void 0 ? state.settingsSaveFeedback : hasFeedback;
+        if (state.settingsSaving === next && state.settingsSaveFeedback === nextFeedback) return state;
+        return { ...state, settingsSaving: next, settingsSaveFeedback: nextFeedback };
+      });
     },
     openReleaseNotes: (options = {}) => {
       ui.set((state) => ({ ...state, releaseNotes: { mode: "manual", current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null }));
@@ -43950,9 +43964,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeMemory: () => {
       ui.set((state) => state.memory ? { ...state, memory: null } : state);
     },
-    openConnectors: () => {
-      ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
-    },
+    openConnectors: () => openSettings("connectors"),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings("plugins", focus),
     signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
@@ -45540,6 +45552,7 @@ function assembleTeamActions({
       return host.openAgentSession?.(sessionId, { nav, actions });
     },
     setSurface: (mode) => {
+      if (ui.getSnapshot().settingsSaving) return void 0;
       browserCtrl.cancelPendingOpen?.();
       changesOpenSeq += 1;
       host.cancelChanges?.();
@@ -47312,131 +47325,6 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
-}
 
 // src/client/managed-style.js
 var PLUGIN_ID2 = "ds-bot";
@@ -48246,6 +48134,133 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
+}
+
+// src/client/compiled-style-install.js
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
 }
 
 // src/client/styles.js
@@ -59317,7 +59332,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
       { key, label: t(label) },
       (0, import_react32.createElement)("span", { className: "bt-perm-state", "data-on": granted || void 0 }, granted ? t("Allowed") : t("Not allowed")),
       granted ? null : (0, import_react32.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => {
-        if (!readOnly) void run2(Promise.resolve(actions.computerPermission(key)).then(refresh));
+        if (!readOnly) void run2(Promise.resolve(actions.computerPermission(key)).then(refresh), { lock: false });
       } }, t("Grant"))
     );
   };
@@ -59338,7 +59353,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
         Row4,
         { label: t(providerTitle(provider)), hint: provider.message },
         ["error", "missing", "occupied"].includes(provider.state) && actions.computerProviderRetry ? (0, import_react32.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => {
-          if (!readOnly) void run2(actions.computerProviderRetry());
+          if (!readOnly) void run2(actions.computerProviderRetry(), { lock: false });
         } }, t("Retry")) : null
       ),
       provider.state === "missing" && provider.install?.command ? (0, import_react32.createElement)(InstallRow, { install: provider.install, Row: Row4 }) : null,
@@ -76587,7 +76602,7 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run: run2, Section: Se
   const refreshExternal = () => {
     if (readOnly || typeof actions.secretRefreshExternal !== "function") return;
     setRefreshed(false);
-    void run2(actions.secretRefreshExternal()).then((ok) => {
+    void run2(actions.secretRefreshExternal(), { lock: false }).then((ok) => {
       if (ok) setRefreshed(true);
     });
   };
@@ -81798,7 +81813,7 @@ function OwnThemeActions({ id, theme, prefs, actions, run: run2, disabled = fals
     (0, import_react61.createElement)("button", { type: "button", className: "bt-look-tact", disabled, onClick: () => {
       if (!disabled) void save({ [newThemeId()]: { ...theme, label: t("{name} copy", { name: theme.label }) } });
     } }, t("Duplicate")),
-    (0, import_react61.createElement)("button", { type: "button", className: "bt-look-tact", onClick: () => run2(exportTheme()) }, t("Export")),
+    (0, import_react61.createElement)("button", { type: "button", className: "bt-look-tact", onClick: () => run2(exportTheme(), { lock: false }) }, t("Export")),
     (0, import_react61.createElement)(TwiceButton, { className: "bt-look-tact", disabled, label: t("Delete"), armedLabel: t("Click again to delete"), act: () => save({ [id]: null }) })
   );
 }
@@ -82946,7 +82961,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     setSavingPreset(true);
     void Promise.resolve(run2(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false));
   };
-  const duplicate = () => readOnly ? void 0 : run2(actions.duplicateBot(bot.id).then((copy2) => actions.openSession(copy2.id)));
+  const duplicate = () => readOnly ? void 0 : run2(actions.duplicateBot(bot.id).then((copy2) => actions.openSession(copy2.id)), { lock: false });
   const remove = () => {
     if (readOnly) return;
     if (confirming) void run2(actions.deleteBot(bot.id));
@@ -95482,13 +95497,13 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   });
   const load = () => fetchReport().then(() => void 0);
   (0, import_react83.useEffect)(() => {
-    void run2(load());
+    void run2(load(), { lock: false });
   }, []);
   const copyReport = () => run2(fetchReport().then(async (next) => {
     const copied = await copy(next.markdown);
     setNote(copied ? t("Copied the diagnostics.") : t("Could not copy. Select the text below and copy it."));
     if (!copied) setPreview(true);
-  }));
+  }), { lock: false });
   const [issueLink, setIssueLink] = (0, import_react83.useState)(null);
   const openIssue = () => {
     const target = issueWindow();
@@ -95503,12 +95518,12 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
         setNote(t("The browser blocked the new window."));
       }
       if (!inline && !copied) setPreview(true);
-    }));
+    }), { lock: false });
   };
   const downloadLog = () => run2(actions.diagnosticsLog().then((text) => {
     download2("ds-bot-diagnostics.log", text || "No entries.\n");
     setNote(t("Downloaded the log. Keys, tokens, and your home folder are hidden in it."));
-  }));
+  }), { lock: false });
   const clearLog = () => run2(actions.diagnosticsClear().then(clearClientErrors).then(load).then(() => setNote(t("Cleared the error log."))));
   const browserErrors = clientErrors().map((entry) => ({ ...entry, source: "browser" }));
   const entries3 = [...report?.entries ?? [], ...browserErrors].sort((a, b2) => new Date(b2.time) - new Date(a.time));
@@ -98309,7 +98324,7 @@ function AboutPage({ useUpdate, roster = null, actions, run: run2, Section: Sect
   }, [cheer]);
   const check = () => {
     setChecking(true);
-    void run2(actions.checkUpdate()).then((done) => {
+    void run2(actions.checkUpdate(), { lock: false }).then((done) => {
       setChecking(false);
       if (done) setCheer(true);
     });
@@ -98339,15 +98354,15 @@ function AboutPage({ useUpdate, roster = null, actions, run: run2, Section: Sect
     void run2(Promise.resolve(pending).then((ok) => {
       started = ok !== false;
       return ok;
-    })).then((done) => {
+    }), { lock: false }).then((done) => {
       if (!done || !started) setInstallingOwn(false);
     });
   };
   const ownRow = update.source === "app" ? ownAppRow(update.ownApp) : null;
   const ownControl = ownRow?.button === "restart" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to update")) : ownRow?.button === "restart-rollback" ? [
-    typeof actions.cancelOwnAppRollback === "function" ? (0, import_react86.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: installingOwn, onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null,
+    typeof actions.cancelOwnAppRollback === "function" ? (0, import_react86.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: installingOwn, onClick: () => run2(actions.cancelOwnAppRollback(), { lock: false }) }, t("Cancel")) : null,
     (0, import_react86.createElement)("button", { key: "restart", type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to roll back"))
-  ] : ownRow?.button === "cancel-rollback" ? typeof actions.cancelOwnAppRollback === "function" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null : ownRow?.button === "check" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
+  ] : ownRow?.button === "cancel-rollback" ? typeof actions.cancelOwnAppRollback === "function" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.cancelOwnAppRollback(), { lock: false }) }, t("Cancel")) : null : ownRow?.button === "check" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp(), { lock: false }) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp(), { lock: false }) }, t("Download")) : ownRow?.button === "open" ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp(), { lock: false }) }, t("Download")) : null;
   const isPluginRollback = phase !== "idle" && update.action === "rollback";
   const canRetryPluginRollback = isPluginRollback && phase === "failed" && typeof update.targetVersion === "string" && update.targetVersion !== "" && typeof actions.rollbackUpdate === "function";
   const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : canRetryPluginRollback ? [
@@ -98359,7 +98374,7 @@ function AboutPage({ useUpdate, roster = null, actions, run: run2, Section: Sect
       style: update.available ? void 0 : botBtnStable.style,
       onClick: () => {
         if (!update.available) botBtnStable.capture();
-        void run2(actions.rollbackUpdate(update.targetVersion));
+        void run2(actions.rollbackUpdate(update.targetVersion), { lock: false });
       }
     }, t("Try again")),
     update.available ? (0, import_react86.createElement)("button", {
@@ -98370,12 +98385,12 @@ function AboutPage({ useUpdate, roster = null, actions, run: run2, Section: Sect
       style: botBtnStable.style,
       onClick: () => {
         botBtnStable.capture();
-        void run2(actions.installUpdate());
+        void run2(actions.installUpdate(), { lock: false });
       }
     }, t("Update")) : null
   ] : isPluginRollback && phase === "failed" ? update.available ? (0, import_react86.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, onClick: () => {
     botBtnStable.capture();
-    void run2(actions.installUpdate());
+    void run2(actions.installUpdate(), { lock: false });
   } }, t("Update")) : (0, import_react86.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
     botBtnStable.capture();
     check();
@@ -98383,7 +98398,7 @@ function AboutPage({ useUpdate, roster = null, actions, run: run2, Section: Sect
     "button",
     { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, disabled: phase === "installing", "aria-busy": phase === "installing" || void 0, onClick: () => {
       botBtnStable.capture();
-      void run2(actions.installUpdate());
+      void run2(actions.installUpdate(), { lock: false });
     } },
     phase === "installing" ? isPluginRollback ? t("Rolling back…") : t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
   ) : (0, import_react86.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
@@ -98394,11 +98409,11 @@ function AboutPage({ useUpdate, roster = null, actions, run: run2, Section: Sect
   const canRollbackPlugin = ownRow === null && update.rollbackSupported !== false && (update.source === "registry" || update.source === "git") && typeof actions.listUpdateVersions === "function" && typeof actions.rollbackUpdate === "function";
   const showRollbackRow = canRollbackDesktop || canRollbackPlugin;
   const rollbackBusy = ownRow !== null ? update.ownApp?.phase === "downloading" || update.ownApp?.phase === "checking" || installingOwn : phase === "installing" || checking;
-  const dshControl = !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openAppUpdates(dsh.verified)) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react86.createElement)(
+  const dshControl = !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openAppUpdates(dsh.verified), { lock: false }) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react86.createElement)(
     "button",
     { ref: dshBtnStable.ref, type: "button", className: "bt-fb-primary", style: dshBtnStable.style, disabled: dshPhase === "installing", "aria-busy": dshPhase === "installing" || void 0, onClick: () => {
       dshBtnStable.capture();
-      void run2(actions.installDshUpdate());
+      void run2(actions.installDshUpdate(), { lock: false });
     } },
     dshPhase === "installing" ? t("Updating…") : dshPhase === "failed" ? t("Try again") : t("Update")
   ) : null;
@@ -102254,6 +102269,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
   const modeHint = ROOM_MODES.find(([id]) => id === mode)?.[2] ?? "";
   const update = (patch) => readOnly ? void 0 : run2(actions.updateRoom(room2.id, patch));
   const openBot = (id) => {
+    if (actions.isSettingsSaving?.()) return;
     actions.closeSettings();
     actions.openSession(id);
   };
@@ -105559,7 +105575,7 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
     }, (err) => {
       if (mine === loadSeq.current) setFailed(true);
       throw err;
-    })).then((ok) => {
+    }), { lock: false }).then((ok) => {
       if (!ok) return null;
       if (mine === loadSeq.current) return loaded;
       const latest = latestLoadPromiseRef.current;
@@ -108659,7 +108675,7 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
     return next;
   });
   (0, import_react105.useEffect)(() => {
-    void run2(load());
+    void run2(load(), { lock: false });
   }, []);
   const save = (patch) => {
     flashNote("");
@@ -114276,6 +114292,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
           openEnginePlugins();
           return;
         }
+        if (actions.isSettingsSaving?.()) return;
         actions.closeSettings?.();
         actions.openPlugins?.();
       },
@@ -114502,6 +114519,7 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
         (0, import_react113.createElement)("span", { className: "bt-ov-alert-meta" }, bot.blocked.status !== void 0 ? t("The model failed ({code} {status})", { code: bot.blocked.code, status: bot.blocked.status }) : t("The model failed ({code})", { code: bot.blocked.code }))
       ),
       canOpen ? (0, import_react113.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+        if (actions.isSettingsSaving?.()) return;
         actions.closeSettings?.();
         actions.openSession(bot.blocked.roomId ?? bot.id);
       } }, t("Open chat")) : null
@@ -119462,7 +119480,7 @@ function SecondsField({ label, value, save, disabled = false }) {
     if (event.key === "Enter") event.target.blur();
   } });
 }
-function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, deviceSaves = 0 }) {
+function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, deviceSaves = 0, trackSave, clearSaveFeedback }) {
   const items = (dsh?.items ?? []).map((row) => row.id).filter((id) => id !== "");
   const newBotDsh = NEW_BOT_ITEMS.filter((id) => items.includes(id));
   const basicDsh = BASIC_ITEMS.filter((id) => items.includes(id));
@@ -119565,7 +119583,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       )
     ),
     (0, import_react119.createElement)(LocationsSection, { key: "places", actions, run: run2, readOnly }),
-    (0, import_react119.createElement)(NetworkSection, { key: `network:${deviceSaves}` }),
+    (0, import_react119.createElement)(NetworkSection, { key: `network:${deviceSaves}`, trackSave, clearSaveFeedback }),
     actions.setSurface && !inAgentMode ? (0, import_react119.createElement)(
       SettingSection,
       { key: "classic-mode", settingId: "surface-mode" },
@@ -119676,25 +119694,35 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const [data, setData] = (0, import_react119.useState)(null);
   const [moving, setMoving] = (0, import_react119.useState)(false);
   const busy = (0, import_react119.useRef)(false);
+  const mounted2 = (0, import_react119.useRef)(true);
   (0, import_react119.useEffect)(() => {
+    mounted2.current = true;
+    let active = true;
     void Promise.resolve(actions.folders()).then((info) => {
+      if (!active) return;
       setTeam(info?.team ?? null);
       if (app === void 0 && info?.data) setData({ path: info.data, fixed: true });
     }).catch(() => {
     });
-    if (app !== void 0) void Promise.resolve(app.dataLocation()).then(setData).catch(() => {
+    if (app !== void 0) void Promise.resolve(app.dataLocation()).then((info) => {
+      if (active) setData(info);
+    }).catch(() => {
     });
+    return () => {
+      active = false;
+      mounted2.current = false;
+    };
   }, []);
   const pickTeam = (path2) => {
     if (busy.current || readOnly) return void 0;
     busy.current = true;
     setMoving(true);
     return run2(Promise.resolve(actions.setTeamWorkspace(path2)).then((answer) => {
-      setTeam(answer.team);
       app?.teamWorkspaceChanged(answer.team);
+      if (mounted2.current) setTeam(answer.team);
     }).finally(() => {
       busy.current = false;
-      setMoving(false);
+      if (mounted2.current) setMoving(false);
     }));
   };
   return (0, import_react119.createElement)(
@@ -119709,7 +119737,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
       SettingRow,
       { label: t("Data location"), hint: data.path, settingId: "data-location" },
       data.fixed ? null : (0, import_react119.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: () => {
-        if (!busy.current && !readOnly) void run2(app.moveData(team ?? void 0));
+        if (!busy.current && !readOnly) void run2(app.moveData(team ?? void 0), { lock: false });
       } }, t("Change…"))
     )
   );
@@ -119719,7 +119747,54 @@ var PROXY_OPTIONS = [
   ["custom", "Custom"],
   ["direct", "No proxy"]
 ];
-function NetworkSection() {
+function useSettingsSaveChannel({ trackSave, clearSaveFeedback, setError }) {
+  const mounted2 = (0, import_react119.useRef)(true);
+  (0, import_react119.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+    };
+  }, []);
+  const run2 = (0, import_react119.useCallback)((promise, options) => {
+    const pending = options?.lock !== false && trackSave ? trackSave(promise) : Promise.resolve(promise);
+    return pending.then(() => {
+      if (mounted2.current) {
+        setError("");
+        clearSaveFeedback?.("default");
+      }
+      return true;
+    }).catch((failure) => {
+      if (mounted2.current) setError(failure?.message ?? String(failure));
+      return false;
+    });
+  }, [trackSave, clearSaveFeedback, setError]);
+  const pageTrackSave = (0, import_react119.useCallback)((promise, options) => {
+    const pending = trackSave ? trackSave(promise, options) : Promise.resolve(promise);
+    return pending.then(
+      (value) => {
+        if (mounted2.current) {
+          setError("");
+          clearSaveFeedback?.("default");
+        }
+        return value;
+      },
+      (failure) => {
+        if (mounted2.current && options?.shouldReportError?.()) {
+          const message = typeof options.formatError === "function" ? options.formatError(failure) : failure?.message ?? String(failure);
+          setError(message);
+        }
+        throw failure;
+      }
+    );
+  }, [trackSave, clearSaveFeedback, setError]);
+  return { run: run2, trackSave: pageTrackSave };
+}
+var NETWORK_PROXY_FEEDBACK_SOURCE = "network-proxy";
+function proxyErrorMessage(err) {
+  const msg = String(err?.message ?? "");
+  return /invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg) ? t("Invalid proxy address") : t("Could not save. Try again.");
+}
+function NetworkSection({ trackSave, clearSaveFeedback }) {
   const proxyApi = globalThis.dsBotApp?.proxy;
   const [saved, setSaved] = (0, import_react119.useState)(null);
   const [mode, setMode] = (0, import_react119.useState)("system");
@@ -119729,6 +119804,22 @@ function NetworkSection() {
   const [error, setError] = (0, import_react119.useState)("");
   const urlInputRef = (0, import_react119.useRef)(null);
   const epochRef = (0, import_react119.useRef)(0);
+  const mounted2 = (0, import_react119.useRef)(true);
+  const hasTrackedErrorRef = (0, import_react119.useRef)(false);
+  const clearFeedbackRef = (0, import_react119.useRef)(clearSaveFeedback);
+  clearFeedbackRef.current = clearSaveFeedback;
+  const clearTrackedError = () => {
+    if (!hasTrackedErrorRef.current) return;
+    hasTrackedErrorRef.current = false;
+    clearFeedbackRef.current?.(NETWORK_PROXY_FEEDBACK_SOURCE);
+  };
+  (0, import_react119.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+      clearTrackedError();
+    };
+  }, []);
   (0, import_react119.useEffect)(() => {
     if (!proxyApi) return;
     let active = true;
@@ -119754,8 +119845,15 @@ function NetworkSection() {
     const seq = ++epochRef.current;
     setBusy(true);
     setError("");
-    void Promise.resolve(proxyApi.set(next)).then((result) => {
-      if (seq !== epochRef.current) return;
+    const pending = trackSave ? trackSave(proxyApi.set(next), {
+      source: NETWORK_PROXY_FEEDBACK_SOURCE,
+      getFailureSource: () => seq !== epochRef.current ? null : mounted2.current ? NETWORK_PROXY_FEEDBACK_SOURCE : "default",
+      shouldReportError: () => !mounted2.current && seq === epochRef.current,
+      formatError: proxyErrorMessage
+    }) : Promise.resolve(proxyApi.set(next));
+    void pending.then((result) => {
+      if (!mounted2.current || seq !== epochRef.current) return;
+      clearTrackedError();
       const clean = {
         mode: result?.mode === "custom" || result?.mode === "direct" ? result.mode : "system",
         url: typeof result?.url === "string" ? result.url : next.url,
@@ -119766,18 +119864,18 @@ function NetworkSection() {
       setUrl(clean.url);
       setBypass(clean.bypass);
     }, (err) => {
-      if (seq !== epochRef.current) return;
+      if (!mounted2.current || seq !== epochRef.current) return;
+      hasTrackedErrorRef.current = true;
       if (next.mode !== "custom") setMode(saved?.mode ?? "system");
-      const msg = String(err?.message ?? "");
-      if (/invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg)) setError(t("Invalid proxy address"));
-      else setError(t("Could not save. Try again."));
+      setError(proxyErrorMessage(err));
     }).finally(() => {
-      if (seq === epochRef.current) setBusy(false);
+      if (mounted2.current && seq === epochRef.current) setBusy(false);
     });
   };
   const pickMode = (nextMode) => {
     setMode(nextMode);
     setError("");
+    clearTrackedError();
     if (nextMode === "custom") {
       if (url.trim() !== "") {
         apply2({ mode: "custom", url: url.trim(), bypass: bypass.trim() });
@@ -119824,7 +119922,10 @@ function NetworkSection() {
           value: url,
           onChange: (event) => {
             setUrl(event.target.value);
-            if (error) setError("");
+            if (error) {
+              setError("");
+              clearTrackedError();
+            }
           }
         })
       ),
@@ -119841,7 +119942,10 @@ function NetworkSection() {
           value: bypass,
           onChange: (event) => {
             setBypass(event.target.value);
-            if (error) setError("");
+            if (error) {
+              setError("");
+              clearTrackedError();
+            }
           }
         })
       ),
@@ -120035,7 +120139,7 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
   };
 }
 function settingsPage(page, id, env) {
-  const { roster, actions, run: run2, dsh, useUpdate, close, deviceSaves = 0 } = env;
+  const { roster, actions, run: run2, dsh, useUpdate, close, deviceSaves = 0, trackSave, clearSaveFeedback } = env;
   const readOnly = Boolean(roster?.readOnly);
   const parts = { Section: SettingSection, Row: SettingRow };
   const enginePlugins = hasSection(dsh, "plugins") ? () => actions.openSettings("plugins", "dsh") : null;
@@ -120046,7 +120150,7 @@ function settingsPage(page, id, env) {
         hasSection(dsh, "account") ? (0, import_react119.createElement)("div", { key: "engine", className: "bt-dsh-section", "data-tour": "account-dsh" }, dsh.renderSlot("settings.section", { close, openModels: () => actions.openSettings("models") }, { only: "account" })) : null
       ];
     case "general":
-      return (0, import_react119.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: env.openAdvanced, deviceSaves });
+      return (0, import_react119.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: env.openAdvanced, deviceSaves, trackSave, clearSaveFeedback });
     case "voice":
       return (0, import_react119.createElement)(VoiceSettingsPage, { key: roster.modelsKey ?? "", roster, actions, run: run2, ...parts, Segmented, SelectMenu, readOnly });
     case "shortcuts":
@@ -120159,8 +120263,9 @@ var quoted2 = (text) => typeof CSS !== "undefined" && typeof CSS.escape === "fun
 function settingSelector(box, settingId) {
   const raw = String(settingId ?? "");
   if (!box || raw === "") return void 0;
-  const selectors = ["data-setting", "data-item", "data-diagnostic-item"].map((name) => `[${name}="${quoted2(raw)}"]`);
-  return [...selectors, STAND_INS[raw]].filter(Boolean).find((selector) => {
+  const direct = ["data-setting", "data-item", "data-diagnostic-item"].map((name) => `[${name}="${quoted2(raw)}"]`);
+  const standIn = STAND_INS[raw];
+  return [...direct, ...standIn ? [standIn] : []].find((selector) => {
     try {
       return box.querySelector?.(selector) != null;
     } catch {
@@ -120195,28 +120300,27 @@ function useLive2({ env, start }) {
   const pluginsView = (0, import_react120.useRef)(env.plugins ?? null);
   const connectorStateRef = (0, import_react120.useRef)({ nav: null, scrollTop: null });
   const at3 = trail.at(-1);
-  const go = (0, import_react120.useCallback)((page, id = null) => setTrail((list) => {
-    const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
-    return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }];
-  }), []);
+  const go = (0, import_react120.useCallback)((page, id = null) => {
+    setError("");
+    env.clearSaveFeedback?.();
+    setTrail((list) => {
+      const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
+      return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }];
+    });
+  }, [env.clearSaveFeedback]);
   const actions = (0, import_react120.useMemo)(() => new Proxy(env.actions, {
     get: (target, key) => key === "openSettings" ? go : DOORS[key] && target[key] ? (id) => go(DOORS[key], typeof id === "string" ? id : null) : target[key]
   }), [env.actions, go]);
-  const run2 = (0, import_react120.useCallback)((promise) => Promise.resolve(promise).then(() => {
-    setError("");
-    return true;
-  }).catch((failure) => {
-    setError(failure?.message ?? String(failure));
-    return false;
-  }), []);
+  const { run: run2, trackSave } = useSettingsSaveChannel({ trackSave: env.trackSave, clearSaveFeedback: env.clearSaveFeedback, setError });
   return {
     at: at3,
     moved: trail.length > 1,
     back: () => {
       setError("");
+      env.clearSaveFeedback?.();
       setTrail((list) => list.slice(0, -1));
     },
-    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
+    env: { ...env, actions, run: run2, trackSave, pluginsView, connectorStateRef, jump: trail.length },
     error: error ? (0, import_react120.createElement)("div", { className: "bt-error", role: "alert" }, error) : null
   };
 }
@@ -120238,29 +120342,54 @@ function LiveSettings({ hits, env }) {
   const scope = (0, import_react120.useId)().replace(/[^\w-]/g, "");
   const box = (0, import_react120.useRef)(null);
   const ids = hits.map((hit) => hit.settingId);
+  const idsKey = ids.join(" ");
   const [found, setFound] = (0, import_react120.useState)("");
   const [late, setLate] = (0, import_react120.useState)(false);
   (0, import_react120.useLayoutEffect)(() => {
-    const look = () => setFound([...new Set(ids.map((id) => settingSelector(box.current, id)).filter(Boolean))].join(","));
-    look();
-    if (typeof MutationObserver !== "function") return void 0;
-    const observer2 = new MutationObserver(look);
-    observer2.observe(box.current, { childList: true, subtree: true });
-    const timer3 = setTimeout(() => setLate(true), GIVE_UP_MS);
-    return () => {
-      observer2.disconnect();
-      clearTimeout(timer3);
+    setLate(false);
+    if (live2.moved) return void 0;
+    let observer2 = null;
+    let giveUpTimer = 0;
+    let gaveUp = false;
+    const clearGiveUp = () => {
+      if (!giveUpTimer) return;
+      clearTimeout(giveUpTimer);
+      giveUpTimer = 0;
     };
-  }, [ids.join(" ")]);
+    const armGiveUp = () => {
+      if (gaveUp || giveUpTimer) return;
+      giveUpTimer = setTimeout(() => {
+        giveUpTimer = 0;
+        gaveUp = true;
+        setLate(true);
+      }, GIVE_UP_MS);
+    };
+    const look = () => {
+      const nextFound = [...new Set(ids.map((id) => settingSelector(box.current, id)).filter(Boolean))].join(",");
+      setFound(nextFound);
+      if (nextFound !== "") clearGiveUp();
+      else armGiveUp();
+    };
+    look();
+    if (typeof MutationObserver === "function" && box.current) {
+      observer2 = new MutationObserver(look);
+      observer2.observe(box.current, { childList: true, subtree: true });
+    }
+    return () => {
+      observer2?.disconnect();
+      clearGiveUp();
+    };
+  }, [idsKey, live2.moved]);
+  const waiting = !live2.moved && found === "" && !late;
   const alone = !live2.moved && found !== "";
   return (0, import_react120.createElement)(
     "div",
-    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
+    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": waiting ? "" : void 0, "aria-busy": waiting ? true : void 0 },
     alone ? (0, import_react120.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react120.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
     (0, import_react120.createElement)("div", { ref: box, className: "bt-live-page", "data-alone": alone ? "" : void 0 }, (0, import_react120.createElement)(PageBoundary, null, (0, import_react120.createElement)(LivePage, { live: live2 }))),
-    !live2.moved && found === "" && !late ? (0, import_react120.createElement)("div", { className: "bt-live-wait" }, (0, import_react120.createElement)("span", { className: "bt-shimmer" }, hits.map((hit) => hit.title).join(" · "))) : null
+    waiting ? (0, import_react120.createElement)("div", { className: "bt-live-wait" }, (0, import_react120.createElement)("span", { className: "bt-shimmer" }, hits.map((hit) => hit.title).join(" · "))) : null
   );
 }
 function LiveThing({ hit, env }) {
@@ -120383,7 +120512,7 @@ function partAt(box) {
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
-function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, trackSave, clearSaveFeedback, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react121.useEffect)(() => {
     if (leaving) {
       closeActiveQuotaPopover();
@@ -120483,12 +120612,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     if (leaving) transition.cancel();
   }, [leaving, transition]);
   const close = (0, import_react121.useCallback)(() => {
+    if (hostActions.isSettingsSaving?.()) return;
     connectorStateRef.current.nav = null;
     connectorStateRef.current.connect = null;
     connectorStateRef.current.scrollTop = null;
     dismissTour();
     closeWindow();
-  }, [dismissTour, closeWindow]);
+  }, [hostActions, dismissTour, closeWindow]);
   (0, import_react121.useLayoutEffect)(() => {
     if (!handleRef) return void 0;
     handleRef.current = { dismissTour };
@@ -120516,13 +120646,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     queryList.addEventListener?.("change", sync);
     return () => queryList.removeEventListener?.("change", sync);
   }, []);
-  const run2 = (0, import_react121.useCallback)((promise) => Promise.resolve(promise).then(() => {
-    setError("");
-    return true;
-  }).catch((failure) => {
-    setError(failure?.message ?? String(failure));
-    return false;
-  }), []);
+  const { run: run2, trackSave: pageTrackSave } = useSettingsSaveChannel({ trackSave, clearSaveFeedback, setError });
   const hasProviders = actions.providers !== void 0;
   const hasServices = actions.deepseekServices !== void 0;
   const hasVoice = actions.voiceStatus !== void 0;
@@ -120613,9 +120737,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const request2 = (part) => requests.current.parts[part];
   (0, import_react121.useEffect)(() => {
     setError("");
+    clearSaveFeedback?.();
     const cur = highlightedRef.current;
     if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight();
-  }, [pageKey, clearSearchHighlight]);
+  }, [pageKey, clearSearchHighlight, clearSaveFeedback]);
   (0, import_react121.useEffect)(() => {
     if (leaving) {
       pendingSettingRef.current = null;
@@ -121102,6 +121227,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     useUpdate,
     close,
     deviceSaves,
+    trackSave: pageTrackSave,
+    clearSaveFeedback,
     jump,
     pluginsView,
     connectorStateRef,
@@ -121738,6 +121865,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   (0, import_react122.useEffect)(() => {
     const shell = bridge();
     const offSession = shell?.onOpenSession?.((sessionId) => {
+      if (actionsRef.current?.isSettingsSaving?.()) return;
       actionsRef.current?.closeSettings?.();
       actionsRef.current?.closeMemory?.();
       actionsRef.current?.openSession?.(sessionId);
@@ -123180,14 +123308,25 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
   );
   const notify3 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
+  const mounted2 = (0, import_react123.useRef)(true);
+  (0, import_react123.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+    };
+  }, []);
   const buildDevice = (0, import_react123.useCallback)((p, tel, plg) => ({
     proxy: bridge3?.proxy && p ? { value: p, save: async (patch) => {
       const next = { ...proxyOf(await bridge3.proxy.get()), ...patch };
-      setProxy(proxyOf(await bridge3.proxy.set(next), next));
+      const saved = proxyOf(await bridge3.proxy.set(next), next);
+      if (!mounted2.current) return;
+      setProxy(saved);
       onSaved();
     } } : null,
     telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
-      setTelemetry(await actions.telemetryUpdate(patch));
+      const saved = await actions.telemetryUpdate(patch);
+      if (!mounted2.current) return;
+      setTelemetry(saved);
       onSaved();
     } } : null,
     notify: ownWindow ? { on: notify3.enabled === true, save: (enabled) => changeNotify({ enabled }) } : null,
@@ -123307,6 +123446,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [askEpoch, setAskEpoch] = (0, import_react123.useState)(0);
   const [deviceSaves, setDeviceSaves] = (0, import_react123.useState)(0);
   const onDeviceSaved = (0, import_react123.useCallback)(() => setDeviceSaves((count) => count + 1), []);
+  const mounted2 = (0, import_react123.useRef)(true);
   const [entry] = (0, import_react123.useState)(paged ? "pages" : "input");
   const [phase, setPhase] = (0, import_react123.useState)("idle");
   const [rows2, setRows] = (0, import_react123.useState)([]);
@@ -123330,7 +123470,116 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const found = (0, import_react123.useRef)(null);
   const asked = (0, import_react123.useRef)({ text: "", at: Infinity, abort: null, settling: false });
   const latest = (0, import_react123.useRef)({});
-  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged, text, leaving });
+  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged, text, leaving, failures, done });
+  const [inFlight, setInFlight] = (0, import_react123.useState)(0);
+  const [saveFailed, setSaveFailed] = (0, import_react123.useState)(false);
+  const [saveSeq, setSaveSeq] = (0, import_react123.useState)(0);
+  const inFlightRef = (0, import_react123.useRef)(0);
+  const sourceStateRef = (0, import_react123.useRef)(/* @__PURE__ */ new Map());
+  const failedSourcesRef = (0, import_react123.useRef)(/* @__PURE__ */ new Set());
+  const saveFailedRef = (0, import_react123.useRef)(false);
+  const previewWishRef = (0, import_react123.useRef)("");
+  const actionsRef = (0, import_react123.useRef)(actions);
+  actionsRef.current = actions;
+  const saving = phase === "saving" || inFlight > 0;
+  const hasLocalFeedback = Object.keys(failures).length > 0 || (done?.undo?.length ?? 0) > 0;
+  const saveFeedback = saveFailed || hasLocalFeedback;
+  const isSaving = (0, import_react123.useCallback)(() => latest.current.phase === "saving" || inFlightRef.current > 0, []);
+  const clearSaveFeedback = (0, import_react123.useCallback)((source) => {
+    let changed = false;
+    if (typeof source === "string" && source !== "") {
+      if (failedSourcesRef.current.delete(source)) changed = true;
+      const state = sourceStateRef.current.get(source);
+      if (state?.batchFailed) {
+        state.batchFailed = false;
+        changed = true;
+      }
+    } else {
+      if (failedSourcesRef.current.size > 0) {
+        failedSourcesRef.current.clear();
+        changed = true;
+      }
+      for (const state of sourceStateRef.current.values()) {
+        if (state.batchFailed) {
+          state.batchFailed = false;
+          changed = true;
+        }
+      }
+    }
+    const anyFailed = failedSourcesRef.current.size > 0;
+    if (saveFailedRef.current !== anyFailed) {
+      saveFailedRef.current = anyFailed;
+      changed = true;
+    }
+    if (!changed || !mounted2.current) return;
+    setSaveFailed(anyFailed);
+    setSaveSeq((count) => count + 1);
+  }, []);
+  const trackSave = (0, import_react123.useCallback)((promise, options) => {
+    if (!mounted2.current || latest.current.leaving) return Promise.resolve(promise);
+    const startSource = typeof options?.source === "string" && options.source !== "" ? options.source : "default";
+    inFlightRef.current += 1;
+    const state = sourceStateRef.current.get(startSource) ?? { inFlight: 0, batchFailed: false };
+    state.inFlight += 1;
+    if (state.inFlight === 1) state.batchFailed = false;
+    sourceStateRef.current.set(startSource, state);
+    if (inFlightRef.current === 1) {
+      actionsRef.current?.setSettingsSaving?.(true);
+    }
+    setInFlight((count) => count + 1);
+    let rejected = false;
+    let commitFailed = false;
+    return Promise.resolve(promise).then(
+      (value) => {
+        if (Array.isArray(value?.failed) && value.failed.length > 0) commitFailed = true;
+        return value;
+      },
+      (err) => {
+        rejected = true;
+        throw err;
+      }
+    ).finally(() => {
+      if (!mounted2.current) return;
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      state.inFlight = Math.max(0, state.inFlight - 1);
+      const failedSource = rejected || commitFailed ? typeof options?.getFailureSource === "function" ? options.getFailureSource() : startSource : null;
+      if (failedSource) {
+        if (failedSource === startSource) state.batchFailed = true;
+        failedSourcesRef.current.add(failedSource);
+      } else if (state.inFlight === 0 && !state.batchFailed) {
+        failedSourcesRef.current.delete(startSource);
+      }
+      if (state.inFlight === 0) sourceStateRef.current.delete(startSource);
+      const anyFailed = failedSourcesRef.current.size > 0;
+      saveFailedRef.current = anyFailed;
+      setSaveFailed(anyFailed);
+      const hasFeedback = anyFailed || Object.keys(latest.current.failures ?? {}).length > 0 || (latest.current.done?.undo?.length ?? 0) > 0;
+      if (inFlightRef.current === 0 && latest.current.phase !== "saving") {
+        actionsRef.current?.setSettingsSaving?.(false, hasFeedback);
+      }
+      setInFlight((count) => Math.max(0, count - 1));
+      setSaveSeq((count) => count + 1);
+    });
+  }, []);
+  (0, import_react123.useLayoutEffect)(() => {
+    const liveSaving = phase === "saving" || inFlightRef.current > 0;
+    const liveFeedback = saveFailedRef.current || hasLocalFeedback;
+    actions.setSettingsSaving?.(liveSaving, liveFeedback);
+  }, [phase, saving, saveFeedback, hasLocalFeedback, saveSeq, actions]);
+  (0, import_react123.useLayoutEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+      inFlightRef.current = 0;
+      sourceStateRef.current.clear();
+      failedSourcesRef.current.clear();
+      saveFailedRef.current = false;
+      actionsRef.current?.setSettingsSaving?.(false, false);
+    };
+  }, []);
+  const closeIfIdle = (0, import_react123.useCallback)(() => {
+    if (!isSaving()) onClose();
+  }, [isSaving, onClose]);
   const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === "function";
   const toInput = (0, import_react123.useCallback)((select = false) => {
     input.current?.focus({ preventScroll: true });
@@ -123375,33 +123624,49 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [leaving, toInput, pagesRef]);
   const show2 = (nextPhase, nextRows = [], nextNote = "") => {
+    if (nextPhase !== "preview") previewWishRef.current = "";
     setFailures({});
+    if (!isSaving()) clearSaveFeedback();
     setRows(nextRows);
     setNote(nextNote);
     setPhase(nextPhase);
   };
   const clear = (0, import_react123.useCallback)(() => {
-    if (latest.current.phase === "saving") return;
+    if (isSaving()) return;
     asked.current.abort?.abort();
     asked.current.settling = false;
     setText("");
     setDone(null);
     show2("idle");
-  }, []);
+  }, [isSaving]);
   const open = (0, import_react123.useCallback)((hit) => {
+    if (isSaving()) return;
     clear();
     onOpen(hit);
-  }, [clear, onOpen]);
+  }, [clear, isSaving, onOpen]);
   (0, import_react123.useEffect)(() => {
     if (phase !== "idle" && phase !== "preview") return void 0;
     const wish = text.trim();
     if (wish === "") {
-      if (phase === "preview") show2("idle");
+      previewWishRef.current = "";
+      if (phase === "preview" && !isSaving()) show2("idle");
       return void 0;
     }
     const timer3 = setTimeout(() => {
-      if (latest.current.phase !== "idle" && latest.current.phase !== "preview") return;
+      if (latest.current.phase !== "idle" && latest.current.phase !== "preview" || isSaving()) return;
       const hits = previewRows(wish, latest.current.context, latest.current.catalog, latest.current.paged ? PAGE_ROWS : void 0);
+      const hydratingSameWish = latest.current.phase === "preview" && previewWishRef.current === wish && hits.length > 0;
+      previewWishRef.current = hits.length > 0 ? wish : "";
+      if (hydratingSameWish) {
+        const hitIds = new Set(hits.map((row) => row.id));
+        setFailures((prev) => {
+          const kept = Object.entries(prev).filter(([id]) => hitIds.has(id));
+          return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+        });
+        setRows(hits);
+        setNote("");
+        return;
+      }
       show2(hits.length > 0 ? "preview" : "idle", hits);
     }, PREVIEW_DELAY);
     return () => clearTimeout(timer3);
@@ -123433,7 +123698,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const fallBack = (wish, message, fallbackContext = latest.current.context, fallbackCatalog = latest.current.catalog) => show2("plan", previewRows(wish, fallbackContext, fallbackCatalog), message);
   const ask = async () => {
     const wish = text.trim();
-    if (wish === "" || phase === "thinking" || phase === "saving") return;
+    if (wish === "" || phase === "thinking" || isSaving()) return;
     if (asked.current.settling && asked.current.text === wish && !asked.current.abort?.signal.aborted) return;
     asked.current.abort?.abort();
     const abort = new AbortController();
@@ -123455,7 +123720,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     } finally {
       if (asked.current.abort === abort) asked.current.settling = false;
     }
-    if (abort.signal.aborted || latest.current.leaving || latest.current.text.trim() !== wish) return;
+    if (abort.signal.aborted || latest.current.leaving || isSaving() || latest.current.text.trim() !== wish) return;
     const activeContext = settledDevice ? { ...latest.current.context, device: settledDevice } : latest.current.context;
     const activeCatalog = settledDevice ? intentCatalog(activeContext) : latest.current.catalog;
     const named = namedRows(wish, activeCatalog);
@@ -123468,16 +123733,28 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       return;
     }
     show2("thinking", paged ? latest.current.rows.map(({ id, hit }) => ({ id, hit })) : []);
+    const exitThinkingWhileSaving = () => {
+      const kept = latest.current.rows.map(({ id, hit }) => ({ id, hit }));
+      show2(kept.length > 0 ? "preview" : "idle", kept);
+    };
     let plan;
     try {
       plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
     } catch (error) {
       if (abort.signal.aborted || latest.current.leaving) return;
+      if (isSaving()) {
+        exitThinkingWhileSaving();
+        return;
+      }
       const errorContext = { ...latest.current.context, device: readDevice() };
       fallBack(wish, hostText(error?.message ?? String(error)), errorContext, intentCatalog(errorContext));
       return;
     }
     if (abort.signal.aborted || latest.current.leaving) return;
+    if (isSaving()) {
+      exitThinkingWhileSaving();
+      return;
+    }
     const resolvedContext = { ...latest.current.context, device: readDevice() };
     const resolvedCatalog = intentCatalog(resolvedContext);
     let next = planRows(plan.items ?? [], resolvedCatalog);
@@ -123493,13 +123770,15 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const commit = async (changes, after) => {
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph();
     const before = changes.map(({ control }) => ({ control, value: control.value }));
-    const { saved, failed } = await saveChanges(changes);
+    const { saved, failed } = await trackSave(saveChanges(changes));
+    if (!mounted2.current) return;
     const kept = new Set(saved.map(({ control }) => control.id));
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])));
     after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) });
   };
   const apply2 = () => {
-    if (proposals.length === 0 || readOnly || phase !== "plan") return;
+    if (proposals.length === 0 || readOnly || phase !== "plan" || isSaving() || latest.current.leaving) return;
+    latest.current.phase = "saving";
     setPhase("saving");
     void commit(proposals, ({ failed, undo: saved }) => {
       const undo2 = [...done?.undo ?? [], ...saved];
@@ -123519,7 +123798,8 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   };
   const undo = () => {
     const changes = done?.undo ?? [];
-    if (phase !== "done" && phase !== "plan" || changes.length === 0) return;
+    if (phase !== "done" && phase !== "plan" || changes.length === 0 || isSaving() || latest.current.leaving) return;
+    latest.current.phase = "saving";
     setPhase("saving");
     void commit(changes, ({ failed }) => {
       if (failed.length > 0) {
@@ -123536,7 +123816,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     });
   };
   const setValue = (row, control, value) => {
-    if (readOnly || value === control.value && !("proposed" in row)) return;
+    if (readOnly || isSaving() || latest.current.leaving || value === control.value && !("proposed" in row)) return;
     if ("proposed" in row) {
       setRows((list2) => list2.map((item) => item.id === row.id ? { ...item, proposed: value } : item));
       return;
@@ -123546,7 +123826,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     });
   };
   const stop = () => {
-    if (phase === "saving") return;
+    if (isSaving()) return;
     if (phase === "thinking" || asked.current.settling && !asked.current.abort?.signal.aborted) {
       asked.current.abort?.abort();
       asked.current.settling = false;
@@ -123577,6 +123857,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     void ask();
   };
   const type = (value) => {
+    if (isSaving()) return;
     asked.current.abort?.abort();
     asked.current.settling = false;
     if (latest.current.text === "" && value !== "") setAskEpoch((count) => count + 1);
@@ -123591,14 +123872,14 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     }
   };
   latest.current.leaveDone = () => {
-    if (phase === "done" && !paged) (0, import_react_dom19.flushSync)(() => {
+    if (phase === "done" && !paged && !isSaving()) (0, import_react_dom19.flushSync)(() => {
       setDone(null);
       show2("idle");
     });
   };
   latest.current.catchLetter = (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key?.length !== 1 && event.key !== "Process" || event.key === " ") return;
-    if (phase === "thinking" || phase === "saving" || isShortcutRecording() || !settingsOwnsKeyboard(dialog.current)) return;
+    if (phase === "thinking" || isSaving() || isShortcutRecording() || !settingsOwnsKeyboard(dialog.current)) return;
     if (event.target?.nodeType !== 1 || event.target !== document.body && !dialog.current?.contains(event.target)) return;
     if (event.target.closest("input,textarea,select,[contenteditable],[role=listbox],[role=menu],[aria-haspopup][aria-expanded=true],.bt-tour-layer")) return;
     if (dialog.current.querySelector(".bt-tour-layer")) return;
@@ -123646,14 +123927,16 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     useUpdate,
     deviceSaves,
     plugins: device.plugins,
-    close: onClose,
+    close: closeIfIdle,
+    trackSave,
+    clearSaveFeedback,
     startTour: () => open({ tour: true })
   };
   const blockNode = (block) => {
     const { key, kind, hit, row } = block;
     if (kind === "control") {
       const control = catalog.controls.get(row.id);
-      return (0, import_react123.createElement)(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || phase === "saving" || phase === "thinking", order: row.id, set: (value) => setValue(row, control, value) });
+      return (0, import_react123.createElement)(ControlRow, { row, control, catalog, roster, actions, failure: failures[row.id], disabled: readOnly || saving || phase === "thinking", order: row.id, set: (value) => setValue(row, control, value) });
     }
     if (kind === "settings") return (0, import_react123.createElement)(LiveSettings, { hits: block.hits, env });
     if (kind === "thing") return (0, import_react123.createElement)(LiveThing, { hit, env });
@@ -123668,18 +123951,18 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     null,
     (0, import_react123.createElement)("span", { className: "bt-intent-ok", "aria-hidden": true }, (0, import_react123.createElement)(CheckIcon)),
     (0, import_react123.createElement)("span", null, doneText),
-    done?.undo?.length > 0 ? (0, import_react123.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: undo }, t("Undo")) : null
+    done?.undo?.length > 0 ? (0, import_react123.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: undo }, t("Undo")) : null
   );
   const undoable = phase === "plan" && done?.undo?.length > 0;
   const round2 = (key, label, icon4, rest) => (0, import_react123.createElement)("button", { key, type: "button", className: "bt-round bt-intent-go", "aria-label": label, title: label, ...rest }, (0, import_react123.createElement)(icon4));
-  const send = () => (0, import_react123.createElement)("button", { key: "go", type: "submit", className: "bt-round bt-intent-go", "data-kind": "send", "aria-label": t("Send") }, (0, import_react123.createElement)(ArrowUpIcon));
+  const send = () => (0, import_react123.createElement)("button", { key: "go", type: "submit", className: "bt-round bt-intent-go", "data-kind": "send", "aria-label": t("Send"), disabled: saving }, (0, import_react123.createElement)(ArrowUpIcon));
   const askBar = (0, import_react123.createElement)(
     "form",
     { ref: barRef, className: "bt-intent-ask", "data-tour": "search", onSubmit: (event) => {
       event.preventDefault();
       submit();
     } },
-    (0, import_react123.createElement)("span", { className: "bt-intent-lead" }, paged ? filled ? round2("back", t("Back"), ChevronLeftIcon, { disabled: phase === "saving", onClick: () => {
+    (0, import_react123.createElement)("span", { className: "bt-intent-lead" }, paged ? filled ? round2("back", t("Back"), ChevronLeftIcon, { disabled: saving, onClick: () => {
       clear();
       toInput();
     } }) : (0, import_react123.createElement)(SearchIcon) : null),
@@ -123690,7 +123973,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       autoComplete: "off",
       spellCheck: false,
       enterKeyHint: "go",
-      readOnly: phase === "saving" || phase === "thinking",
+      readOnly: saving || phase === "thinking",
       placeholder: t("What would you like to change?"),
       "aria-label": t("What would you like to change?"),
       "aria-keyshortcuts": isMac() ? "Meta+K" : "Control+K",
@@ -123703,9 +123986,9 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     paged ? (0, import_react123.createElement)(
       import_react123.Fragment,
       null,
-      phase === "done" ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react123.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac() ? "⌘K" : "Ctrl K"),
-      (0, import_react123.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), onClick: onClose }, (0, import_react123.createElement)(CloseIcon))
-    ) : phase === "plan" || phase === "saving" ? round2("drop", t("Cancel"), CloseIcon, { disabled: phase === "saving", onClick: stop }) : ready ? send() : round2("all", t("All settings"), SlidersIcon, { onClick: () => open(null) })
+      phase === "done" ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || saving || phase === "thinking" ? null : send() : (0, import_react123.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac() ? "⌘K" : "Ctrl K"),
+      (0, import_react123.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), disabled: saving, onClick: closeIfIdle }, (0, import_react123.createElement)(CloseIcon))
+    ) : phase === "plan" || phase === "saving" ? round2("drop", t("Cancel"), CloseIcon, { disabled: saving, onClick: stop }) : ready ? send() : round2("all", t("All settings"), SlidersIcon, { disabled: saving, onClick: () => open(null) })
   );
   const list = filled || needsModel && !paged;
   const results = list ? (0, import_react123.createElement)(
@@ -123724,7 +124007,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       undoable ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : null,
       proposals.length === 0 ? null : (0, import_react123.createElement)(
         "button",
-        { type: "button", className: "bt-send bt-intent-apply", disabled: phase === "saving" || readOnly, onClick: apply2 },
+        { type: "button", className: "bt-send bt-intent-apply", disabled: saving || readOnly, onClick: apply2 },
         proposals.length === 1 ? t("Apply") : t("Apply {count}", { count: proposals.length })
       )
     ) : null
@@ -123740,9 +124023,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       label: t("Settings"),
       onClose: stop,
       // A save under way may still have something to say.
-      onBackdrop: () => {
-        if (phase !== "saving") onClose();
-      },
+      onBackdrop: closeIfIdle,
       autoFocus: false,
       className: "bt-intent",
       dataAttrs: { "data-shortcut-modal": "settings", "data-phase": phase, "data-entry": entry, "data-pages": paged ? "" : void 0 }
@@ -123759,7 +124040,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         "div",
         { key: "sheet", ref: frameRef, className: paged ? "bt-intent-sheet bt-settings" : "bt-intent-sheet", style: box ? { height: box.height } : void 0 },
         askBar,
-        paged ? pages({ covered: results !== null, leave: clear, deviceSaves }) : null,
+        paged ? pages({ covered: results !== null, leave: clear, deviceSaves, trackSave, clearSaveFeedback }) : null,
         results
       )
     )
@@ -123850,6 +124131,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
     setOpened(true);
   }, []);
   const close = (0, import_react124.useCallback)(() => {
+    if (actions.isSettingsSaving?.()) return;
     pagesRef.current?.dismissTour();
     actions.closeSettings();
   }, [actions]);
@@ -123869,7 +124151,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
     pagesRef,
     onOpen: open,
     onClose: close,
-    pages: opened || direct ? ({ covered, leave, deviceSaves }) => (0, import_react124.createElement)(MemoSettingsPages, { deviceSaves, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
+    pages: opened || direct ? ({ covered, leave, deviceSaves, trackSave, clearSaveFeedback }) => (0, import_react124.createElement)(MemoSettingsPages, { deviceSaves, trackSave, clearSaveFeedback, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
   });
 }
 
@@ -127593,6 +127875,8 @@ function SettingsShell(props) {
     preferences
   } = props;
   const settings = useUi((state) => state.settings);
+  const settingsSaving = useUi((state) => state.settingsSaving);
+  const settingsSaveFeedback = useUi((state) => state.settingsSaveFeedback);
   const releaseNotes = useUi((state) => state.releaseNotes);
   const announcements = useUi((state) => state.announcements);
   const roster = useRoster((value) => value);
@@ -127612,11 +127896,13 @@ function SettingsShell(props) {
   }, [active]);
   const step = pickStep({ steps, requested, active, completed });
   const seen = (0, import_react133.useRef)(step);
+  const deferOnboarding = seen.current === void 0 && step !== void 0 && Boolean(settings);
   (0, import_react133.useEffect)(() => {
     const appeared = seen.current === void 0 && step !== void 0;
+    if (appeared && settings && (settingsSaving || settingsSaveFeedback || actions?.isSettingsSaving?.())) return;
     seen.current = step;
     if (appeared && settings) actions?.closeSettings?.();
-  }, [step, settings]);
+  }, [step, settings, settingsSaving, settingsSaveFeedback]);
   const complete = (id) => {
     finishOnboarding();
     setCompleted((previous) => previous.has(id) ? previous : /* @__PURE__ */ new Set([...previous, id]));
@@ -127725,7 +128011,7 @@ function SettingsShell(props) {
       onRefresh: () => actions.refreshAnnouncements?.(true),
       onClose: () => actions.closeAnnouncements?.()
     }), document.body)) : null,
-    step !== void 0 ? renderSlot("settings.onboarding", {
+    step !== void 0 && !deferOnboarding ? renderSlot("settings.onboarding", {
       stepId: step.id,
       explicit: requested !== void 0,
       complete: () => complete(step.id),
@@ -127811,7 +128097,7 @@ function settingsShellMirror({ actions, ui, sections }) {
       else actions.openSettings("overview");
     },
     close: () => {
-      if (!live2) return;
+      if (!live2 || ui.getSnapshot().settingsSaving) return;
       staged = void 0;
       actions.closeSettings();
       recompute();
@@ -127985,6 +128271,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   const locale = () => ctx.get("locale");
   const request2 = snapshotStore(void 0);
   const openOnboarding = (id) => {
+    if (ui.getSnapshot().settingsSaving) return;
     actions.closeSettings();
     request2.set(id);
   };
@@ -128160,8 +128447,12 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
             regions: ["page", "editable", "terminal"],
             modals: ["settings"],
             resolve: ({ modal }) => {
-              if (ui.getSnapshot().releaseNotes || ui.getSnapshot().announcements) return { status: "blocked", reason: "modal" };
-              if (ui.getSnapshot().settings) return { status: "handled", run: () => actions.closeSettings() };
+              const snap = ui.getSnapshot();
+              if (snap.releaseNotes || snap.announcements) return { status: "blocked", reason: "modal" };
+              if (snap.settings) {
+                if (snap.settingsSaving) return { status: "blocked", reason: "modal" };
+                return { status: "handled", run: () => actions.closeSettings() };
+              }
               if (modal !== null && modal !== "settings") return { status: "blocked", reason: "modal" };
               return { status: "handled", run: () => actions.openSettings("overview") };
             }
@@ -150333,6 +150624,7 @@ ${rules.join("\n")}` : rules.join("\n");
       // surface closes first so nothing stale reopens on the way back.
       setSurface: (mode) => {
         if (mode !== "bot" && mode !== "agent") return;
+        if (ui.getSnapshot().settingsSaving) return;
         if (surface.getSnapshot().mode === mode) {
           if (mode === "bot") {
             dismissShellPanel();
@@ -150712,6 +151004,7 @@ ${rules.join("\n")}` : rules.join("\n");
       return Boolean(settings || inbox || newChat || ctx.layout.panelInfo?.getSnapshot().activePanelId);
     },
     openSession: (id) => {
+      if (actions.isSettingsSaving?.()) return;
       actions.closeSettings();
       actions.openSession(id);
     }

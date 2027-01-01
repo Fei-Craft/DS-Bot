@@ -228,6 +228,7 @@ export function DeepSeekServicesPage({ actions, run, Section, Row, Switch, Segme
       // the dialog and calling the legacy `openPlugins` action.
       onOpenPlugins: () => {
         if (openEnginePlugins) { openEnginePlugins(); return }
+        if (actions.isSettingsSaving?.()) return
         actions.closeSettings?.()
         actions.openPlugins?.()
       },

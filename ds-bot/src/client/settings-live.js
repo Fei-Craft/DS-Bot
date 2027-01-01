@@ -6,7 +6,7 @@ import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRe
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
-import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage } from './settings-part.js'
+import { PageBoundary, settingsPage, settingsRoute, settingsRoutePage, useSettingsSaveChannel } from './settings-part.js'
 
 // A row that a switch above it hides, or that the engine draws, is found by what stands for it.
 const STAND_INS = {
@@ -25,8 +25,9 @@ const quoted = text => (typeof CSS !== 'undefined' && typeof CSS.escape === 'fun
 export function settingSelector(box, settingId) {
   const raw = String(settingId ?? '')
   if (!box || raw === '') return undefined
-  const selectors = ['data-setting', 'data-item', 'data-diagnostic-item'].map(name => `[${name}="${quoted(raw)}"]`)
-  return [...selectors, STAND_INS[raw]].filter(Boolean).find((selector) => {
+  const direct = ['data-setting', 'data-item', 'data-diagnostic-item'].map(name => `[${name}="${quoted(raw)}"]`)
+  const standIn = STAND_INS[raw]
+  return [...direct, ...(standIn ? [standIn] : [])].find((selector) => {
     try { return box.querySelector?.(selector) != null } catch { return false }
   })
 }
@@ -68,20 +69,22 @@ function useLive({ env, start }) {
   const pluginsView = useRef(env.plugins ?? null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
   const at = trail.at(-1)
-  const go = useCallback((page, id = null) => setTrail((list) => {
-    // Back to a place already on the way there, rather than the same place twice.
-    const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)
-    return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }]
-  }), [])
+  const go = useCallback((page, id = null) => {
+    setError('')
+    env.clearSaveFeedback?.()
+    setTrail((list) => {
+      // Back to a place already on the way there, rather than the same place twice.
+      const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)
+      return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }]
+    })
+  }, [env.clearSaveFeedback])
   const actions = useMemo(() => new Proxy(env.actions, {
     get: (target, key) => (key === 'openSettings' ? go : DOORS[key] && target[key] ? id => go(DOORS[key], typeof id === 'string' ? id : null) : target[key]),
   }), [env.actions, go])
-  const run = useCallback(promise => Promise.resolve(promise)
-    .then(() => { setError(''); return true })
-    .catch((failure) => { setError(failure?.message ?? String(failure)); return false }), [])
+  const { run, trackSave } = useSettingsSaveChannel({ trackSave: env.trackSave, clearSaveFeedback: env.clearSaveFeedback, setError })
   return {
-    at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
-    env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
+    at, moved: trail.length > 1, back: () => { setError(''); env.clearSaveFeedback?.(); setTrail(list => list.slice(0, -1)) },
+    env: { ...env, actions, run, trackSave, pluginsView, connectorStateRef, jump: trail.length },
     error: error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
   }
 }
@@ -111,24 +114,52 @@ export function LiveSettings({ hits, env }) {
   const scope = useId().replace(/[^\w-]/g, '')
   const box = useRef(null)
   const ids = hits.map(hit => hit.settingId)
+  const idsKey = ids.join(' ')
   const [found, setFound] = useState('')
   const [late, setLate] = useState(false)
   useLayoutEffect(() => {
-    const look = () => setFound([...new Set(ids.map(id => settingSelector(box.current, id)).filter(Boolean))].join(','))
+    setLate(false)
+    if (live.moved) return undefined
+    let observer = null
+    let giveUpTimer = 0
+    let gaveUp = false
+    const clearGiveUp = () => {
+      if (!giveUpTimer) return
+      clearTimeout(giveUpTimer)
+      giveUpTimer = 0
+    }
+    const armGiveUp = () => {
+      if (gaveUp || giveUpTimer) return
+      giveUpTimer = setTimeout(() => {
+        giveUpTimer = 0
+        gaveUp = true
+        setLate(true)
+      }, GIVE_UP_MS)
+    }
+    const look = () => {
+      const nextFound = [...new Set(ids.map(id => settingSelector(box.current, id)).filter(Boolean))].join(',')
+      setFound(nextFound)
+      if (nextFound !== '') clearGiveUp()
+      else armGiveUp()
+    }
     look()
-    if (typeof MutationObserver !== 'function') return undefined
-    const observer = new MutationObserver(look)
-    observer.observe(box.current, { childList: true, subtree: true })
-    const timer = setTimeout(() => setLate(true), GIVE_UP_MS)
-    return () => { observer.disconnect(); clearTimeout(timer) }
-  }, [ids.join(' ')])
+    if (typeof MutationObserver === 'function' && box.current) {
+      observer = new MutationObserver(look)
+      observer.observe(box.current, { childList: true, subtree: true })
+    }
+    return () => {
+      observer?.disconnect()
+      clearGiveUp()
+    }
+  }, [idsKey, live.moved])
+  const waiting = !live.moved && found === '' && !late
   const alone = !live.moved && found !== ''
-  return h('div', { className: 'bt-live', 'data-live': scope, 'data-moved': live.moved ? '' : undefined, 'data-wait': !live.moved && found === '' && !late ? '' : undefined, 'aria-busy': found === '' && !late ? true : undefined },
+  return h('div', { className: 'bt-live', 'data-live': scope, 'data-moved': live.moved ? '' : undefined, 'data-wait': waiting ? '' : undefined, 'aria-busy': waiting ? true : undefined },
     alone ? h('style', null, aloneStyle(scope, found)) : null,
     h(Trail, { live, title: first.title }),
     live.error,
     h('div', { ref: box, className: 'bt-live-page', 'data-alone': alone ? '' : undefined }, h(PageBoundary, null, h(LivePage, { live }))),
-    !live.moved && found === '' && !late ? h('div', { className: 'bt-live-wait' }, h('span', { className: 'bt-shimmer' }, hits.map(hit => hit.title).join(' · '))) : null)
+    waiting ? h('div', { className: 'bt-live-wait' }, h('span', { className: 'bt-shimmer' }, hits.map(hit => hit.title).join(' · '))) : null)
 }
 
 /** One app, plugin or IM platform: its own row, with what it opens under it. */

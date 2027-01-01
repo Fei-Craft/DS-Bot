@@ -56,8 +56,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     ui.set(state => {
       // A preview opened over About must start in the selected layout, even when
       // the existing Settings window has already expanded or is still exiting.
-      if (options?.reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1
-      const session = options?.reopen ? settingsSession : (state.settings?.session ?? 0)
+      // Never bump the session (which remounts SettingsDialog) while a save is in flight.
+      const reopen = Boolean(options?.reopen) && !state.settingsSaving
+      if (reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1
+      const session = reopen ? settingsSession : (state.settings?.session ?? 0)
       const settings = session ? { page, id, session } : { page, id }
       return { ...state, ...clearShortcutsPatch(state), settings, menu: null, palette: null, newChat: null }
     })
@@ -232,7 +234,18 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings('models'),
-    closeSettings: () => { ui.set(state => (state.settings ? { ...state, settings: null } : state)) },
+    // Do not dismiss Settings mid-save or failure alerts and Undo controls are dropped.
+    closeSettings: () => { ui.set(state => (state.settings && !state.settingsSaving ? { ...state, settings: null, settingsSaveFeedback: false } : state)) },
+    isSettingsSaving: () => ui.getSnapshot().settingsSaving === true,
+    setSettingsSaving: (saving, feedback) => {
+      const next = Boolean(saving)
+      const hasFeedback = feedback === undefined ? undefined : Boolean(feedback)
+      ui.set((state) => {
+        const nextFeedback = hasFeedback === undefined ? state.settingsSaveFeedback : hasFeedback
+        if (state.settingsSaving === next && state.settingsSaveFeedback === nextFeedback) return state
+        return { ...state, settingsSaving: next, settingsSaveFeedback: nextFeedback }
+      })
+    },
     openReleaseNotes: (options = {}) => { ui.set(state => ({ ...state, releaseNotes: { mode: 'manual', current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null })) },
     closeReleaseNotes: () => { ui.set(state => (state.releaseNotes ? { ...state, releaseNotes: null } : state)) },
     claimReleaseNotes: version => after(call('release-notes-claim', { version })),
@@ -244,7 +257,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setAnnouncementsEnabled: enabled => after(call('announcement-set', { enabled })),
     openMemory: (id) => { ui.set(state => ({ ...state, memory: id, menu: null, palette: null })) },
     closeMemory: () => { ui.set(state => (state.memory ? { ...state, memory: null } : state)) },
-    openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
+    openConnectors: () => openSettings('connectors'),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
     signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
@@ -1814,6 +1827,7 @@ export function assembleTeamActions({
       return host.openAgentSession?.(sessionId, { nav, actions })
     },
     setSurface: (mode) => {
+      if (ui.getSnapshot().settingsSaving) return undefined
       browserCtrl.cancelPendingOpen?.()
       changesOpenSeq += 1
       host.cancelChanges?.()

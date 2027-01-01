@@ -139,7 +139,7 @@ function OwnThemeActions({ id, theme, prefs, actions, run, disabled = false }) {
   return h('span', { className: 'bt-look-tacts' },
     h('button', { type: 'button', className: 'bt-look-tact', disabled, onClick: () => { if (!disabled) setRenaming(true) } }, t('Rename')),
     h('button', { type: 'button', className: 'bt-look-tact', disabled, onClick: () => { if (!disabled) void save({ [newThemeId()]: { ...theme, label: t('{name} copy', { name: theme.label }) } }) } }, t('Duplicate')),
-    h('button', { type: 'button', className: 'bt-look-tact', onClick: () => run(exportTheme()) }, t('Export')),
+    h('button', { type: 'button', className: 'bt-look-tact', onClick: () => run(exportTheme(), { lock: false }) }, t('Export')),
     h(TwiceButton, { className: 'bt-look-tact', disabled, label: t('Delete'), armedLabel: t('Click again to delete'), act: () => save({ [id]: null }) }))
 }
 

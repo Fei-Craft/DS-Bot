@@ -20,10 +20,10 @@ const { outputFiles } = await build({
       export { SettingsPages } from './src/client/settings.js'
       export { settingsRoute, settingsRoutePage } from './src/client/settings-part.js'
       export { searchHits } from './src/client/settings-palette.js'
-      export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
+      export { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsIntent, evalCssLength, pagesBox, raceWith, readCssLength } from './src/client/settings-intent.js'
       export { intentCatalog, intentSpecs, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, valueText } from './src/client/settings-intent-model.js'
       export { acceptValue, cleanSpecs } from './src/shared/settings-intent.js'
-      export { liveBlocks } from './src/client/settings-live.js'
+      export { LiveSettings, liveBlocks, settingSelector } from './src/client/settings-live.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { drawRimMap } from './src/client/ui/liquid.js'
       export { installLastStyles, installStyles } from './src/client/style-install.js'
@@ -50,10 +50,28 @@ globalThis.matchMedia = window.matchMedia
 window.HTMLElement.prototype.scrollIntoView = () => {}
 after(() => window.close())
 
+let onStateUpdate = null
+const wrappedSetters = new WeakMap()
+const trackedReact = {
+  ...React,
+  useState(initial) {
+    const [value, setValue] = React.useState(initial)
+    let wrapped = wrappedSetters.get(setValue)
+    if (!wrapped) {
+      wrapped = (...args) => {
+        onStateUpdate?.()
+        return setValue(...args)
+      }
+      wrappedSetters.set(setValue, wrapped)
+    }
+    return [value, wrapped]
+  },
+}
+
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
-  id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
-const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, SettingsDialog, SettingsPages, TOUR_SEEN_KEY, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingsRoute, settingsRoutePage, acceptValue, cleanSpecs, valueText } = loaded.exports
+  id === 'react' ? trackedReact : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
+const { DEVICE_SETTLE_TIMEOUT_MS, INTENT_PROPERTY_CSS, LiveSettings, SettingsDialog, SettingsIntent, SettingsPages, TOUR_SEEN_KEY, acceptValue, cleanSpecs, disposeManagedStyles, drawRimMap, ensureManagedStyle, evalCssLength, installLastStyles, installStyles, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, pagesBox, planRows, previewRows, proposedChanges, raceWith, readCssLength, saveChanges, searchHits, settingControls, settingSelector, settingsRoute, settingsRoutePage, valueText } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
 
@@ -69,7 +87,7 @@ const cleanups = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 
 /** Settings over a team that keeps what is saved, as the host would send it back. */
-async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', more = {} } = {}) {
+async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', id = null, more = {} } = {}) {
   const asked = []
   const saved = []
   let closed = 0
@@ -78,8 +96,9 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
   const root = createRoot(host)
   let state = roster
   let currentPage = page
+  let currentId = id
   const actions = {
-    openSettings(nextPage) { if (nextPage) { currentPage = nextPage; draw() } },
+    openSettings(nextPage, nextId = null) { if (nextPage) { currentPage = nextPage; currentId = nextId; draw() } },
     closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
     planSettings: async (request, signal) => { asked.push(request); return plan(request, signal) },
     setPrefs: async (patch) => {
@@ -91,7 +110,7 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
     },
     ...more,
   }
-  const draw = () => root.render(React.createElement(SettingsDialog, { page: currentPage, id: null, roster: state, actions }))
+  const draw = () => root.render(React.createElement(SettingsDialog, { page: currentPage, id: currentId, roster: state, actions }))
   await act(async () => draw())
   const $ = selector => window.document.querySelector(selector)
   const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
@@ -722,6 +741,513 @@ test('the rim map bends only the edge, toward the middle', () => {
   assert.deepEqual(at(50, 20), [128, 128])
   assert.ok(at(0, 20)[0] > 128 && at(99, 20)[0] < 128)
   assert.ok(at(50, 0)[1] > 128 && at(50, 39)[1] < 128)
+})
+
+test('in paged mode, the close button and shared saving lock block closing while a save is under way and keep failure alerts and Undo', async () => {
+  let failBot
+  const savingLog = []
+  const ui = await open({
+    page: 'appearance',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
+    more: {
+      updateBot: () => new Promise((_, fail) => { failBot = () => fail(new Error('Not now')) }),
+      setSettingsSaving: value => savingLog.push(value),
+    },
+  })
+  await ui.type('dark, and call Chief the boss')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  assert.equal(savingLog.at(-1), true, 'saving state is published to host/store close paths')
+  const closeBtn = ui.$('.bt-settings-close')
+  assert.equal(closeBtn.disabled, true)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 0)
+  await act(async () => failBot())
+  assert.equal(ui.phase(), 'plan')
+  assert.equal(savingLog.at(-1), false, 'saving state clears once save settles')
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Not now'])
+  assert.ok(ui.$('.bt-intent-foot .bt-intent-said button'), 'Undo stays available after partial failure')
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1)
+})
+
+test('inline setValue and SettingsPages.run saves acquire the close lock and preserve failure alerts', async () => {
+  const savingLog = []
+  let rejectPref
+  const ui = await open({
+    page: 'general',
+    plan: () => ({ items: [], note: '' }),
+    more: {
+      setPrefs: () => new Promise((_, fail) => { rejectPref = () => fail(new Error('Save refused')) }),
+      setSettingsSaving: value => savingLog.push(value),
+      isSettingsSaving: () => savingLog.at(-1) === true,
+    },
+  })
+
+  // 1. Paged SettingsPages.run() save locks close until settled and keeps page error alert.
+  await act(async () => {
+    ui.$('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(savingLog.at(-1), true, 'SettingsPages.run acquires settingsSaving')
+  assert.equal(ui.$('.bt-settings-close').disabled, true)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 0)
+  await act(async () => rejectPref())
+  assert.equal(savingLog.at(-1), false, 'SettingsPages.run releases settingsSaving on settle')
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  assert.match(ui.$('.bt-error[role=alert]')?.textContent ?? '', /Save refused/)
+
+  // 2. Inline control setValue() save (no proposed value) locks close/Escape and keeps failure alert.
+  await ui.type('show thinking')
+  await ui.wait(220)
+  await ui.click('.bt-intent-cover .bt-intent-item [role=switch]')
+  assert.equal(savingLog.at(-1), true, 'inline setValue acquires settingsSaving')
+  assert.equal(ui.$('.bt-settings-close').disabled, true)
+  await ui.click('.bt-settings-close')
+  await ui.escape()
+  assert.equal(ui.closed(), 0)
+  assert.ok(ui.$('.bt-intent-cover'), 'Escape does not clear inline preview while setValue is in flight')
+  await act(async () => rejectPref())
+  assert.equal(savingLog.at(-1), false, 'inline setValue releases settingsSaving on settle')
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Save refused'])
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1)
+})
+
+test('non-save SettingsPages.run calls stay unlocked while NetworkSection proxy.set acquires the close lock', async (t) => {
+  const savingLog = []
+  let rejectProxy
+  let moveCalls = 0
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: () => { moveCalls += 1; return new Promise(() => {}) },
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: () => new Promise((_, fail) => { rejectProxy = () => fail(new Error('network error')) }),
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+
+  // 1. Read-only mount fetch (PrivacyPage run(load())) does not lock Settings close.
+  const privacy = await open({
+    page: 'privacy',
+    plan: () => ({ items: [], note: '' }),
+    more: {
+      telemetryStatus: () => new Promise(() => {}),
+      setSettingsSaving: value => savingLog.push(value),
+      isSettingsSaving: () => savingLog.at(-1) === true,
+    },
+  })
+  assert.equal(savingLog.at(-1), false, 'read-only load() via run() does not set settingsSaving')
+  assert.equal(privacy.$('.bt-settings-close').disabled, false)
+  await privacy.click('.bt-settings-close')
+  assert.equal(privacy.closed(), 1)
+  await privacy.close()
+
+  // 2. Long-running app.moveData via run() stays unlocked, while NetworkSection proxy.set locks close.
+  savingLog.length = 0
+  const general = await open({
+    page: 'general',
+    plan: () => ({ items: [], note: '' }),
+    more: {
+      setSettingsSaving: value => savingLog.push(value),
+      isSettingsSaving: () => savingLog.at(-1) === true,
+    },
+  })
+  await general.wait(20)
+  const changeBtn = [...window.document.querySelectorAll('[data-setting="data-location"] button')]
+    .find(btn => /Change/i.test(btn.textContent ?? ''))
+  assert.ok(changeBtn, 'Data location Change button is rendered')
+  await act(async () => { changeBtn.click() })
+  assert.equal(moveCalls, 1)
+  assert.equal(savingLog.at(-1), false, 'long-running moveData via run() does not lock Settings close')
+  assert.equal(general.$('.bt-settings-close').disabled, false)
+
+  const noProxyBtn = [...window.document.querySelectorAll('[data-setting="network-proxy"] button')]
+    .find(btn => /No proxy/i.test(btn.textContent ?? ''))
+  assert.ok(noProxyBtn, 'NetworkSection No proxy option is rendered')
+  await act(async () => { noProxyBtn.click() })
+  assert.equal(typeof rejectProxy, 'function')
+  assert.equal(savingLog.at(-1), true, 'NetworkSection proxy.set acquires settingsSaving')
+  assert.equal(general.$('.bt-settings-close').disabled, true)
+  await general.click('.bt-settings-close')
+  assert.equal(general.closed(), 0)
+  await act(async () => rejectProxy())
+  assert.equal(savingLog.at(-1), false, 'NetworkSection proxy.set releases settingsSaving on settle')
+  assert.equal(general.$('.bt-settings-close').disabled, false)
+  assert.match(general.$('[data-setting="network-proxy"] [role=alert]')?.textContent ?? '', /Could not save/)
+  await general.click('.bt-settings-close')
+  assert.equal(general.closed(), 1)
+})
+
+test('page-level Bot model selection via ModelMenu acquires settingsSaving and preserves error alerts', async () => {
+  const savingLog = []
+  let rejectModel
+  const ui = await open({
+    page: 'bots',
+    id: 'chief',
+    more: {
+      updateBot: () => new Promise((_, fail) => { rejectModel = () => fail(new Error('Model rejected')) }),
+      setSettingsSaving: value => savingLog.push(value),
+      isSettingsSaving: () => savingLog.at(-1) === true,
+    },
+  })
+  const trigger = ui.$('.bt-model-trigger')
+  assert.ok(trigger, 'Bot model picker trigger is rendered')
+  await act(async () => { trigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  const proOption = [...window.document.querySelectorAll('[role=menuitem], [role=option], button')]
+    .find(node => /\bPro\b/.test(node.textContent ?? '') && node !== trigger)
+  assert.ok(proOption, 'Pro model option is rendered in ModelMenu')
+  await act(async () => { proOption.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.equal(typeof rejectModel, 'function', 'picking a model starts actions.updateBot')
+  assert.equal(savingLog.at(-1), true, 'Bot model save acquires settingsSaving')
+  assert.equal(ui.$('.bt-settings-close').disabled, true)
+  await ui.click('.bt-settings-close')
+  await ui.escape()
+  assert.equal(ui.closed(), 0, 'close is blocked while Bot model save is in flight')
+  await act(async () => rejectModel())
+  assert.equal(savingLog.at(-1), false, 'Bot model save releases settingsSaving on settle')
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  assert.match(ui.$('.bt-settings [role=alert]')?.textContent ?? '', /Model rejected/)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1)
+})
+
+test('LiveSettings re-arms giveUpTimer if a matched row unmounts while late is false', async () => {
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const env = {
+    roster: makeRoster(),
+    actions: { openSettings() {}, closeSettings() {}, setPrefs: async () => {}, folders: async () => ({ team: '/work' }) },
+    dsh: { items: [{ id: 'composer-enter' }], sections: [], renderSlot: () => null },
+  }
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'general', settingId: 'enter-while-running', title: 'Enter while running' }],
+    env,
+  })))
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'initially matched via STAND_INS')
+
+  // Remove the stand-in row so nextFound drops back to '' while late is still false.
+  await act(async () => {
+    host.querySelector('[data-item="composer-enter"]').remove()
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'enters data-wait when matched row disappears')
+
+  // giveUpTimer re-arms and clears data-wait after GIVE_UP_MS instead of staying stuck hidden.
+  await act(async () => { await new Promise(done => setTimeout(done, 2_600)) })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'clears data-wait after re-armed GIVE_UP_MS')
+})
+
+test('unmounting Settings while saving releases the shared settingsSaving lock', async () => {
+  const savingLog = []
+  const ui = await open({
+    page: 'appearance',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'bot:chief:role', value: 'Boss' }], note: '' }),
+    more: {
+      updateBot: () => new Promise(() => {}),
+      setSettingsSaving: value => savingLog.push(value),
+    },
+  })
+  await ui.type('dark, and call Chief the boss')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  assert.equal(savingLog.at(-1), true)
+  await ui.close()
+  assert.equal(savingLog.at(-1), false, 'unmounting releases settingsSaving so closeSettings never sticks')
+})
+
+test('LiveSettings resets late across same-page queries, recovers when a direct row unmounts, and suspends observer/aria-busy on subpages', async (t) => {
+  const RealObserver = globalThis.MutationObserver
+  const created = []
+  class TrackingObserver extends RealObserver {
+    constructor(callback) {
+      super(callback)
+      this.disconnected = false
+      created.push(this)
+    }
+    disconnect() {
+      this.disconnected = true
+      return super.disconnect()
+    }
+  }
+  globalThis.MutationObserver = TrackingObserver
+  window.MutationObserver = TrackingObserver
+  t.after(() => {
+    globalThis.MutationObserver = RealObserver
+    window.MutationObserver = RealObserver
+  })
+
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const env = {
+    roster: makeRoster(),
+    actions: { openSettings() {}, closeSettings() {}, setPrefs: async () => {}, folders: async () => ({ team: '/work' }) },
+    dsh: { items: [{ id: 'composer-enter' }], sections: [], renderSlot: () => null },
+  }
+  const renderLive = hits => act(async () => root.render(React.createElement(LiveSettings, { hits, env })))
+  const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
+
+  // 1. Direct match keeps observer active so if a conditional direct row unmounts later,
+  //    LiveSettings clears found, enters data-wait, and recovers after GIVE_UP_MS instead of going blank.
+  await renderLive([{ page: 'general', settingId: 'enter-send', title: 'Enter sends message' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
+  assert.equal(created.length, 1, 'keeps observer attached to detect conditional direct-row unmounts')
+  assert.equal(created[0].disconnected, false)
+  const directEnterRow = host.querySelector('[data-setting="enter-send"]')
+  await act(async () => {
+    directEnterRow.remove()
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'enters data-wait when direct row unmounts')
+  assert.equal(host.querySelector('.bt-live').getAttribute('aria-busy'), 'true')
+  await wait(2_600)
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'recovers from data-wait after GIVE_UP_MS')
+  assert.equal(host.querySelector('.bt-live').getAttribute('aria-busy'), null)
+
+  // 2. STAND_INS match keeps observer active past GIVE_UP_MS for direct upgrade AND falls back on removal.
+  created.length = 0
+  await renderLive([{ page: 'general', settingId: 'enter-while-running', title: 'Enter while running' }])
+  assert.equal(settingSelector(host.querySelector('.bt-live-page'), 'enter-while-running'), '[data-item="composer-enter"]')
+  assert.equal(created.length, 1, 'STAND_INS fallback keeps observer active for direct upgrade')
+  assert.equal(created[0].disconnected, false)
+  await wait(2_600)
+  assert.equal(created[0].disconnected, false, 'observer stays active past GIVE_UP_MS while still on STAND_INS')
+  let directRow
+  await act(async () => {
+    directRow = window.document.createElement('div')
+    directRow.setAttribute('data-setting', 'enter-while-running')
+    host.querySelector('.bt-live-page').append(directRow)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(created[0].disconnected, false, 'observer stays active for STAND_INS IDs to detect direct-row removal')
+  assert.match(host.querySelector('.bt-live > style')?.textContent ?? '', /data-setting="enter-while-running"/, 'aloneStyle upgrades from stand-in to direct selector')
+  await act(async () => {
+    directRow.remove()
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.match(host.querySelector('.bt-live > style')?.textContent ?? '', /data-item="composer-enter"/, 'aloneStyle falls back to STAND_INS selector when conditional direct row unmounts')
+
+  // 3. Drilling into a subpage (live.moved === true) disconnects observer and never sets aria-busy.
+  await act(async () => {
+    host.querySelector('[data-setting="team-workspace"] button, .bt-live-page button')?.click?.()
+  })
+  // Render a page with an internal openSettings link (deepseek-services -> web-search) to test live.moved directly.
+  created.length = 0
+  const servicesEnv = {
+    roster: makeRoster(),
+    actions: {
+      openSettings() {}, closeSettings() {},
+      deepseekServices: async () => ({ configured: true, preferences: { tts: 'system' } }),
+      setDeepseekServices: async () => ({}),
+    },
+    dsh: { items: [], sections: ['web-search'], renderSlot: () => null },
+  }
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'deepseek-services', settingId: 'svc-voice', title: 'Voice' }],
+    env: servicesEnv,
+  })))
+  const observerBeforeMove = created.at(-1)
+  assert.equal(observerBeforeMove.disconnected, false)
+  const webSearchBtn = [...host.querySelectorAll('.bt-live-page button')].find(btn => /Web search|Open/i.test(btn.textContent ?? ''))
+  if (webSearchBtn) {
+    await act(async () => webSearchBtn.click())
+    assert.equal(host.querySelector('.bt-live').hasAttribute('data-moved'), true)
+    assert.equal(host.querySelector('.bt-live').getAttribute('aria-busy'), null, 'subpage never sets aria-busy')
+    assert.equal(observerBeforeMove.disconnected, true, 'observer disconnects while drilled into subpage')
+    await act(async () => host.querySelector('.bt-live-back')?.click())
+    assert.equal(host.querySelector('.bt-live').hasAttribute('data-moved'), false)
+    assert.equal(created.at(-1).disconnected, false, 'observer re-attaches after returning via Back')
+  }
+
+  // 4. After GIVE_UP_MS (2500 ms), late becomes true without disconnecting observer so late-arriving rows still isolate,
+  //    and switching to another setting on the same page resets late to false.
+  created.length = 0
+  await renderLive([{ page: 'general', settingId: 'missing-first', title: 'Missing first' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true)
+  assert.equal(created.length, 1)
+  await wait(2_600)
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'gives up after 2500 ms')
+  assert.equal(created[0].disconnected, false, 'keeps observer active after give-up so late rows can still isolate')
+  await act(async () => {
+    const lateRow = window.document.createElement('div')
+    lateRow.setAttribute('data-setting', 'missing-first')
+    host.querySelector('.bt-live-page').append(lateRow)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live-page').hasAttribute('data-alone'), true, 'late-arriving row is isolated after GIVE_UP_MS')
+
+  await renderLive([{ page: 'general', settingId: 'missing-second', title: 'Missing second' }])
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'late resets to false on same-page query change')
+  assert.equal(created.length, 2)
+  assert.equal(created[0].disconnected, true, 'previous observer disconnects on idsKey change')
+  assert.equal(created[1].disconnected, false)
+
+  // Resolving via mutation clears data-wait while keeping observer active for unmount recovery.
+  await act(async () => {
+    const row = window.document.createElement('div')
+    row.setAttribute('data-setting', 'missing-second')
+    host.querySelector('.bt-live-page').append(row)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
+  assert.equal(created[1].disconnected, false)
+})
+
+test('unmounting Settings while async saves or fetches are in flight causes no post-unmount updates', async (t) => {
+  let resolveProxySet
+  let proxySetCalls = 0
+  let resolveFolders
+  let resolveDataLocation
+  const prefResolvers = []
+  globalThis.dsBotApp = {
+    dataLocation: () => new Promise((done) => { resolveDataLocation = () => done({ path: '/data', fixed: false }) }),
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: next => new Promise((done) => {
+        proxySetCalls += 1
+        resolveProxySet = () => done(next)
+      }),
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+
+  const consoleErrors = []
+  const origError = console.error
+  console.error = (...args) => { consoleErrors.push(args.join(' ')) }
+  t.after(() => { console.error = origError })
+  t.after(() => { onStateUpdate = null })
+
+  const ui = await open({
+    page: 'general',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'network-proxy-address', value: 'http://new.test:7890' }], note: '' }),
+    more: {
+      folders: () => new Promise((done) => { resolveFolders = () => done({ team: '/work', data: '/data' }) }),
+      setPrefs: () => new Promise((done) => { prefResolvers.push(done) }),
+    },
+  })
+  // Trigger a multi-batch SettingsIntent save (prefs batch followed serially by proxy batch).
+  await ui.type('dark and proxy')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  assert.equal(ui.phase(), 'saving')
+  assert.equal(prefResolvers.length, 1, 'first saveChanges batch starts setPrefs')
+  assert.equal(proxySetCalls, 0, 'second saveChanges batch waits for first batch to settle')
+
+  // Trigger a paged SettingsPages.run() async call as well so both are in flight on unmount.
+  await act(async () => {
+    ui.$('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(prefResolvers.length, 2, 'paged page switch triggers SettingsPages.run')
+
+  await ui.close()
+
+  let postUnmountSetStates = 0
+  onStateUpdate = () => { postUnmountSetStates += 1 }
+
+  // Step 1: Resolve folders, dataLocation, and both setPrefs calls so saveChanges advances to proxy.set.
+  await act(async () => {
+    resolveFolders()
+    resolveDataLocation()
+    while (prefResolvers.length > 0) prefResolvers.shift()()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(proxySetCalls, 1, 'second saveChanges batch (proxy.set) actually runs after prefs batch settles')
+  assert.equal(typeof resolveProxySet, 'function')
+
+  // Step 2: Resolve proxy.set so useDevice.proxy.save and SettingsIntent.commit finish after unmount.
+  await act(async () => {
+    resolveProxySet()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(postUnmountSetStates, 0, 'no React state setters are called after unmount')
+  assert.deepEqual(consoleErrors, [])
+})
+
+test('unmounting LiveSettings while useLive.run and LocationsSection.pickTeam are in flight causes no post-unmount updates', async (t) => {
+  let rejectPrefs
+  let resolveTeam
+  const teamNotified = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    teamWorkspaceChanged: team => teamNotified.push(team),
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+  t.after(() => { onStateUpdate = null })
+
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const env = {
+    roster: makeRoster(),
+    actions: {
+      openSettings() {},
+      closeSettings() {},
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setPrefs: () => new Promise((_, reject) => { rejectPrefs = () => reject(new Error('prefs failed')) }),
+      setTeamWorkspace: path => new Promise((done) => { resolveTeam = () => done({ team: path }) }),
+    },
+    dsh: { items: [], sections: [], renderSlot: () => null },
+  }
+
+  await act(async () => {
+    root.render(React.createElement(LiveSettings, {
+      hits: [
+        { page: 'general', settingId: 'enter-send', title: 'Enter sends message' },
+        { page: 'general', settingId: 'team-workspace', title: 'Team workspace' },
+      ],
+      env,
+    }))
+    await new Promise(done => setTimeout(done, 20))
+  })
+
+  // Trigger useLive.run via a switch on the live General page.
+  await act(async () => {
+    host.querySelector('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(typeof rejectPrefs, 'function', 'live switch triggers useLive.run(setPrefs)')
+
+  // Trigger LocationsSection.pickTeam (also wrapped in useLive.run) via FolderMenu.
+  await act(async () => {
+    host.querySelector('[data-setting="team-workspace"] .bt-folder-trigger').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+    .find(item => item.getAttribute('title') === '/work-next')
+  assert.ok(nextOption, 'FolderMenu lists alternate workspace folder')
+  await act(async () => {
+    nextOption.click()
+  })
+  assert.equal(typeof resolveTeam, 'function', 'selecting a workspace triggers LocationsSection.pickTeam')
+
+  // Unmount LiveSettings while both async calls are still in flight.
+  await act(async () => { root.unmount() })
+
+  let postUnmountSetStates = 0
+  onStateUpdate = () => { postUnmountSetStates += 1 }
+
+  await act(async () => {
+    rejectPrefs()
+    resolveTeam()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(teamNotified, ['/work-next'], 'teamWorkspaceChanged still fires when pickTeam settles')
+  assert.equal(postUnmountSetStates, 0, 'no React state setters run after LiveSettings unmounts')
 })
 
 test('private Bots stay out of remote intentSpecs while remaining searchable locally', async () => {
@@ -1561,3 +2087,1373 @@ test('searching "fei" in Settings intent matches Theme, DS Headbot, and Feishu w
   await ui.click('.bt-plg-back')
   assert.equal(ui.$('.bt-plg-subview'), null, 'Back returns to the single-plugin row')
 })
+
+test('in-flight ControlRow save locks search input, Enter, and open() so the saving row is not unmounted mid-flight', async () => {
+  let failSave
+  const ui = await open({
+    page: 'overview',
+    more: {
+      setPrefs: () => new Promise((_, fail) => { failSave = () => fail(new Error('Prefs write failed')) }),
+    },
+  })
+  await ui.type('color mode')
+  await ui.wait(220)
+  assert.equal(ui.phase(), 'preview')
+  const darkBtn = [...window.document.querySelectorAll('.bt-intent-item button')].find(btn => /Dark/i.test(btn.textContent ?? ''))
+  assert.ok(darkBtn, 'color mode ControlRow renders Dark option')
+  await act(async () => darkBtn.click())
+
+  assert.equal(ui.$('.bt-intent-input').readOnly, true, 'search input becomes readOnly while direct ControlRow save is in flight')
+  assert.equal(darkBtn.disabled, true, 'ControlRow buttons are disabled while save is in flight')
+
+  // Attempting to edit the search query, press Enter, or click a PlaceRow must not unmount the saving row.
+  await ui.type('something else')
+  await ui.wait(220)
+  assert.equal(ui.$('.bt-intent-input').value, 'color mode', 'type() ignores edits while inFlight > 0')
+  await ui.enter()
+  assert.equal(ui.phase(), 'preview', 'Enter does not transition out of preview while inFlight > 0')
+  const placeBtn = ui.$('.bt-intent-place')
+  if (placeBtn) {
+    await act(async () => placeBtn.click())
+    assert.equal(ui.phase(), 'preview', 'clicking a PlaceRow does not open/clear while inFlight > 0')
+  }
+
+  await act(async () => failSave())
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Prefs write failed'], 'failure alert is preserved on the ControlRow')
+  assert.equal(ui.$('.bt-intent-input').readOnly, false, 'search input unlocks after save settles')
+})
+
+test('re-rendering SettingsDialog with a new actions identity mid-save does not reset inFlightRef or drop settingsSaving', async () => {
+  let resolveFirst
+  let resolveSecond
+  let saveCount = 0
+  let settingsSaving = false
+  let closed = 0
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const roster = makeRoster()
+  const makeActions = () => ({
+    openSettings() {},
+    closeSettings() { if (!settingsSaving) closed += 1 },
+    setSettingsSaving(value) { settingsSaving = Boolean(value) },
+    isSettingsSaving() { return settingsSaving },
+    setPrefs: () => new Promise((done) => {
+      saveCount += 1
+      if (saveCount === 1) resolveFirst = done
+      else resolveSecond = done
+    }),
+    folders: async () => ({ team: '/work' }),
+  })
+
+  const renderWith = actions => act(async () => root.render(React.createElement(SettingsDialog, {
+    page: 'appearance', id: null, roster, actions,
+  })))
+
+  await renderWith(makeActions())
+  // Trigger first page save via Appearance mode button (Light -> Dark).
+  const firstBtn = [...host.querySelectorAll('[data-setting="color-mode"] button')].find(btn => /Dark/i.test(btn.textContent ?? ''))
+  assert.ok(firstBtn, 'Appearance page renders color-mode buttons')
+  await act(async () => firstBtn.click())
+  assert.equal(saveCount, 1)
+  assert.equal(settingsSaving, true)
+
+  // Re-render with a fresh actions object identity while the first save is still in flight.
+  await renderWith(makeActions())
+  assert.equal(settingsSaving, true, 'settingsSaving remains true after actions identity change')
+
+  // Escape must still be blocked (proving inFlightRef was not zeroed).
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  assert.equal(closed, 0, 'Escape stays blocked when actions identity changes mid-save')
+
+  // Trigger a second concurrent save (Light -> System) and settle the first save first: settingsSaving must remain true until both settle.
+  const secondBtn = [...host.querySelectorAll('[data-setting="color-mode"] button')].find(btn => /System|Auto/i.test(btn.textContent ?? ''))
+  assert.ok(secondBtn, 'Appearance page renders System color-mode option')
+  await act(async () => secondBtn.click())
+  assert.equal(saveCount, 2, 'second concurrent save starts')
+  await act(async () => resolveFirst())
+  assert.equal(settingsSaving, true, 'settingsSaving stays true while second concurrent save is still in flight')
+  await act(async () => resolveSecond())
+  assert.equal(settingsSaving, false, 'settingsSaving clears once all concurrent saves settle')
+})
+
+test('calling trackSave while SettingsIntent is leaving or after unmount does not latch settingsSaving', async (t) => {
+  t.after(() => { onStateUpdate = null })
+  let settingsSaving = false
+  const savingCalls = []
+  let capturedTrackSave = null
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const roster = makeRoster()
+  const actions = {
+    openSettings() {},
+    closeSettings() {},
+    setSettingsSaving(value) {
+      settingsSaving = Boolean(value)
+      savingCalls.push(settingsSaving)
+    },
+    isSettingsSaving() { return settingsSaving },
+    folders: async () => ({ team: '/work' }),
+  }
+  const frameRef = { current: null }
+  const pagesRef = { current: null }
+  const context = { roster, actions, dsh: undefined, extra: [], pageAvailable: () => true, hasSurface: true }
+  const renderIntent = leaving => act(async () => root.render(React.createElement(SettingsIntent, {
+    context,
+    leaving,
+    onOpen() {},
+    onClose() {},
+    frameRef,
+    pagesRef,
+    pages: ({ trackSave }) => {
+      capturedTrackSave = trackSave
+      return React.createElement('div', { className: 'bt-test-pages' })
+    },
+  })))
+
+  await renderIntent(false)
+  assert.equal(typeof capturedTrackSave, 'function')
+  assert.equal(settingsSaving, false)
+
+  // 1. Calling trackSave during exit linger (leaving === true) must not acquire settingsSaving.
+  await renderIntent(true)
+  savingCalls.length = 0
+  let resolveLeaving
+  const leavingPromise = capturedTrackSave(new Promise((done) => { resolveLeaving = () => done('leaving-ok') }))
+  assert.equal(settingsSaving, false, 'trackSave while leaving does not latch settingsSaving')
+  assert.deepEqual(savingCalls, [], 'setSettingsSaving is not called while leaving')
+  resolveLeaving()
+  assert.equal(await leavingPromise, 'leaving-ok')
+
+  // 2. Unmounting SettingsIntent and then calling trackSave from a late async continuation must not
+  //    acquire settingsSaving or schedule post-unmount state updates.
+  await act(async () => root.unmount())
+  savingCalls.length = 0
+  let postUnmountSetStates = 0
+  onStateUpdate = () => { postUnmountSetStates += 1 }
+
+  let resolveUnmounted
+  const unmountedPromise = capturedTrackSave(new Promise((done) => { resolveUnmounted = () => done('unmounted-ok') }))
+  assert.equal(settingsSaving, false, 'unmounted trackSave does not latch settingsSaving')
+  assert.deepEqual(savingCalls, [], 'setSettingsSaving is not called after unmount')
+  resolveUnmounted()
+  assert.equal(await unmountedPromise, 'unmounted-ok')
+  await new Promise(done => setTimeout(done, 10))
+  assert.equal(settingsSaving, false, 'settingsSaving stays false after late promise settles')
+  assert.equal(postUnmountSetStates, 0, 'unmounted trackSave schedules zero React state updates')
+})
+
+test('planSettings resolving or rejecting while a live row save is in flight exits thinking without stranding the UI', async () => {
+  for (const outcome of ['resolve', 'reject']) {
+    let settingsSaving = false
+    let settlePlan
+    let settleSave
+    const ui = await open({
+      page: 'appearance',
+      plan: () => new Promise((resolve, reject) => {
+        settlePlan = () => (outcome === 'resolve'
+          ? resolve({ items: [{ id: 'color-mode', value: 'dark' }], note: '' })
+          : reject(new Error('planner offline')))
+      }),
+      more: {
+        setSettingsSaving(value) { settingsSaving = Boolean(value) },
+        isSettingsSaving() { return settingsSaving },
+        folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+        setTeamWorkspace: path => new Promise((resolve, reject) => {
+          settleSave = () => (outcome === 'resolve'
+            ? reject(new Error('Live save failed'))
+            : resolve({ team: path }))
+        }),
+      },
+    })
+
+    // Type a query that matches a LiveSettings row (team-workspace) in preview while still needing planSettings on Enter.
+    await ui.type('team workspace please')
+    await ui.wait(220)
+    assert.equal(ui.phase(), 'preview')
+    const triggerBefore = ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger')
+    assert.ok(triggerBefore, `(${outcome}) preview renders LiveSettings team-workspace row`)
+
+    // Press Enter to enter thinking while keeping the live row mounted.
+    await ui.enter()
+    assert.equal(ui.phase(), 'thinking')
+    assert.equal(typeof settlePlan, 'function')
+
+    // Start a live row save via FolderMenu -> LocationsSection.pickTeam -> useLive.run -> env.trackSave while thinking.
+    await act(async () => {
+      ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger').click()
+      await new Promise(done => setTimeout(done, 20))
+    })
+    const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+      .find(item => item.getAttribute('title') === '/work-next')
+    assert.ok(nextOption, `(${outcome}) FolderMenu lists alternate workspace folder`)
+    await act(async () => nextOption.click())
+    assert.equal(typeof settleSave, 'function')
+    assert.equal(settingsSaving, true)
+
+    // planSettings settles while the live save is still in flight: must exit thinking to preview and keep live row mounted.
+    await act(async () => {
+      settlePlan()
+      await new Promise(done => setTimeout(done, 10))
+    })
+    assert.equal(ui.phase(), 'preview', `(${outcome}) exits thinking phase back to preview while live save is in flight`)
+    assert.equal(settingsSaving, true, `(${outcome}) settingsSaving remains true until live save settles`)
+    assert.equal(ui.$('.bt-intent-input').readOnly, true, `(${outcome}) input stays readOnly while live save is still in flight`)
+    assert.ok(ui.$('.bt-intent-cover [data-setting="team-workspace"]'), `(${outcome}) live row stays mounted`)
+
+    // Once the live save settles, settingsSaving clears and UI is fully interactive (not stranded in thinking).
+    await act(async () => {
+      settleSave()
+      await new Promise(done => setTimeout(done, 10))
+    })
+    assert.equal(settingsSaving, false, `(${outcome}) settingsSaving clears after live save settles`)
+    assert.equal(ui.phase(), 'preview', `(${outcome}) phase remains preview (not stranded in thinking)`)
+    assert.equal(ui.$('.bt-intent-input').readOnly, false, `(${outcome}) input is editable again`)
+    if (outcome === 'resolve') {
+      assert.deepEqual(ui.text('.bt-intent-cover .bt-live [role="alert"]'), ['Live save failed'], 'mounted live row preserves its failure alert')
+    }
+
+    // Verify ask() is no longer blocked by a stale thinking phase.
+    const askedBefore = ui.asked.length
+    await ui.enter()
+    assert.equal(ui.asked.length, askedBefore + 1, `(${outcome}) subsequent Enter triggers ask() normally`)
+    await ui.close()
+  }
+})
+
+test('SettingsIntent reports settingsSaveFeedback on failed trackSave and clears it on clean retry or unmount', async () => {
+  let savingState = false
+  let feedbackState = false
+  let failNext = true
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving() { return savingState },
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setTeamWorkspace: async (path) => {
+        if (failNext) throw new Error('Workspace save failed')
+        return { team: path }
+      },
+    },
+  })
+
+  await ui.type('team workspace')
+  await ui.wait(220)
+  const trigger = ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger')
+  assert.ok(trigger, 'team-workspace trigger rendered')
+
+  const pickWorkspace = async (targetPath) => {
+    await act(async () => {
+      ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger').click()
+      await new Promise(done => setTimeout(done, 20))
+    })
+    const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+      .find(item => item.getAttribute('title') === targetPath)
+    assert.ok(nextOption, `FolderMenu lists workspace folder ${targetPath}`)
+    await act(async () => {
+      nextOption.click()
+      await new Promise(done => setTimeout(done, 20))
+    })
+  }
+
+  // 1. Failed save settles with saving=false and feedback=true.
+  await pickWorkspace('/work-next')
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed save sets settingsSaveFeedback=true')
+
+  // 2. Clean retry clears settingsSaveFeedback back to false.
+  failNext = false
+  await pickWorkspace('/work-next')
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'clean retry clears settingsSaveFeedback')
+
+  // 3. Another failure followed by unmount always clears both flags.
+  failNext = true
+  await pickWorkspace('/work')
+  assert.equal(feedbackState, true)
+  await ui.close()
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'unmount clears settingsSaveFeedback')
+})
+
+test('trackSave keeps settingsSaveFeedback=true across re-renders when resolving with { failed: [...] }', async () => {
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const roster = { bots: [], groups: [], prefs: {}, features: {} }
+  let savingState = false
+  let feedbackState = false
+  let capturedTrackSave = null
+  const actions = {
+    openSettings() {},
+    closeSettings() {},
+    setSettingsSaving(saving, feedback) {
+      savingState = Boolean(saving)
+      if (feedback !== undefined) feedbackState = Boolean(feedback)
+    },
+    isSettingsSaving() { return savingState },
+    folders: async () => ({ team: '/work' }),
+  }
+  const frameRef = { current: null }
+  const pagesRef = { current: null }
+  const context = { roster, actions, dsh: undefined, extra: [], pageAvailable: () => true, hasSurface: true }
+
+  await act(async () => root.render(React.createElement(SettingsIntent, {
+    context,
+    leaving: false,
+    onOpen() {},
+    onClose() {},
+    frameRef,
+    pagesRef,
+    pages: ({ trackSave }) => {
+      capturedTrackSave = trackSave
+      return React.createElement('div', { className: 'bt-test-pages' })
+    },
+  })))
+
+  assert.equal(typeof capturedTrackSave, 'function')
+
+  // 1. Resolving { failed: [...] } without writing SettingsIntent's failures state must keep feedback=true after re-render.
+  await act(async () => {
+    await capturedTrackSave(Promise.resolve({ failed: [{ id: 'x', message: 'Partial failure' }] }))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'commitFailed keeps settingsSaveFeedback=true after setInFlight re-render')
+
+  // 2. Subsequent clean save clears settingsSaveFeedback back to false.
+  await act(async () => {
+    await capturedTrackSave(Promise.resolve({ ok: true }))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'clean save clears settingsSaveFeedback')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+test('settingsSaveFeedback resets when search overlay is cleared, SettingsPages navigates, or useLive goes back', async () => {
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving() { return savingState },
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setTeamWorkspace: async () => { throw new Error('Workspace save failed') },
+    },
+  })
+
+  // 1. Failed save in LiveSettings search overlay -> clearing search via Back button resets settingsSaveFeedback.
+  await ui.type('team workspace')
+  await ui.wait(220)
+  await act(async () => {
+    ui.$('.bt-intent-cover [data-setting="team-workspace"] .bt-folder-trigger').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const nextOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+    .find(item => item.getAttribute('title') === '/work-next')
+  assert.ok(nextOption, 'FolderMenu lists /work-next')
+  await act(async () => {
+    nextOption.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed LiveSettings save sets settingsSaveFeedback=true')
+
+  const backBtn = ui.$('.bt-intent-lead button')
+  assert.ok(backBtn, 'Back button clears search overlay')
+  await act(async () => { backBtn.click() })
+  assert.equal(feedbackState, false, 'clearing search overlay resets settingsSaveFeedback')
+
+  // 2. Failed save on GeneralPage -> navigating to another Settings page in the left rail resets settingsSaveFeedback.
+  await act(async () => {
+    ui.$('.bt-settings-page [data-setting="team-workspace"] .bt-folder-trigger').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const pageOption = [...window.document.querySelectorAll('.bt-folder-menu [role="menuitemradio"]')]
+    .find(item => item.getAttribute('title') === '/work-next')
+  assert.ok(pageOption, 'GeneralPage FolderMenu lists /work-next')
+  await act(async () => {
+    pageOption.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(feedbackState, true, 'failed SettingsPages save sets settingsSaveFeedback=true')
+
+  const appearanceNav = [...window.document.querySelectorAll('.bt-settings-nav button')]
+    .find(btn => /appearance/i.test(btn.textContent ?? ''))
+  assert.ok(appearanceNav, 'Appearance rail item exists')
+  await act(async () => {
+    appearanceNav.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(feedbackState, false, 'navigating to another Settings page resets settingsSaveFeedback')
+
+  await ui.close()
+
+  // 3. Direct useLive back button invokes env.clearSaveFeedback when clearing its error banner.
+  let clearedCount = 0
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const liveRoster = {
+    bots: [{ id: 'chief', name: 'Chief', role: 'Lead', model: 'm1' }],
+    groups: [],
+    models: [{ ref: 'm1', label: 'Model 1', provider: 'p1' }],
+    prefs: {},
+    features: {},
+  }
+  const liveEnv = {
+    roster: liveRoster,
+    actions: {
+      openSettings() {},
+      updateBot: async () => { throw new Error('Bot save failed') },
+    },
+    close() {},
+    trackSave: promise => Promise.resolve(promise),
+    clearSaveFeedback: () => { clearedCount += 1 },
+  }
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'bots', settingId: 'bot:chief' }],
+    env: liveEnv,
+  })))
+  const newBotBtn = [...host.querySelectorAll('.bt-live-page button')].find(btn => btn.textContent?.startsWith('New Bot'))
+  assert.ok(newBotBtn, 'New Bot button renders in LiveSettings bots page')
+  await act(async () => { newBotBtn.click() })
+  assert.equal(clearedCount, 1, 'useLive forward navigation invokes env.clearSaveFeedback')
+  const liveBackBtn = host.querySelector('.bt-live-back')
+  assert.ok(liveBackBtn, 'useLive renders back button after drilling into subpage')
+  await act(async () => { liveBackBtn.click() })
+  assert.equal(clearedCount, 2, 'useLive back button invokes env.clearSaveFeedback')
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+test('apply() and undo() resolving in a microtask never transiently clear settingsSaveFeedback and always release settingsSaving', async () => {
+  const transitions = []
+  let shouldFailUndo = false
+  const ui = await open({
+    page: 'appearance',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }], note: '' }),
+    more: {
+      setSettingsSaving(saving, feedback) {
+        transitions.push([Boolean(saving), feedback])
+      },
+      setPrefs: async () => {
+        if (shouldFailUndo) throw new Error('Undo refused')
+        return { ok: true }
+      },
+    },
+  })
+  await ui.type('dark mode')
+  await ui.enter()
+  await ui.wait(400)
+  assert.equal(ui.phase(), 'plan')
+
+  // Apply settles in a microtask before React commits phase='saving'.
+  transitions.length = 0
+  await ui.enter()
+  assert.equal(ui.phase(), 'done')
+  assert.ok(
+    !transitions.some(([saving, feedback]) => saving === false && feedback === false),
+    `apply() must not transiently emit (false, false); saw ${JSON.stringify(transitions)}`,
+  )
+  assert.deepEqual(transitions.at(-1), [false, true], 'apply() settles directly to (false, true) with Undo available')
+
+  // Now fail Undo in a microtask while settingsSaveFeedback is already true:
+  // settingsSaving must still release back to false and feedback must stay true.
+  shouldFailUndo = true
+  transitions.length = 0
+  const undoBtn = ui.$('.bt-intent-said button')
+  assert.ok(undoBtn, 'Undo button is rendered')
+  await act(async () => { undoBtn.click() })
+  assert.equal(ui.phase(), 'plan')
+  assert.ok(
+    !transitions.some(([saving, feedback]) => saving === false && feedback === false),
+    `failing undo() must not transiently emit (false, false); saw ${JSON.stringify(transitions)}`,
+  )
+  assert.deepEqual(transitions.at(-1), [false, true], 'failing undo() releases settingsSaving=false while keeping feedback=true')
+  await ui.close()
+})
+
+test('concurrent trackSave keeps settingsSaveFeedback=true when an earlier save fails before a second save succeeds', async () => {
+  let savingState = false
+  let feedbackState = false
+  let capturedTrackSave = null
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const actions = {
+    setSettingsSaving(saving, feedback) {
+      savingState = Boolean(saving)
+      if (feedback !== undefined) feedbackState = Boolean(feedback)
+    },
+    isSettingsSaving() { return savingState },
+    providers: async () => [],
+  }
+  const context = {
+    roster: { bots: [], groups: [], models: [], prefs: {}, features: {} },
+    actions,
+  }
+  await act(async () => root.render(React.createElement(SettingsIntent, {
+    context,
+    paged: true,
+    onOpen() {},
+    onClose() {},
+    pages: ({ trackSave }) => {
+      capturedTrackSave = trackSave
+      return null
+    },
+  })))
+  assert.equal(typeof capturedTrackSave, 'function')
+
+  let rejectFirst
+  let resolveSecond
+  const first = new Promise((_, reject) => { rejectFirst = reject })
+  const second = new Promise((resolve) => { resolveSecond = resolve })
+  let trackedFirst
+  let trackedSecond
+  await act(async () => {
+    trackedFirst = capturedTrackSave(first).catch(() => {})
+    trackedSecond = capturedTrackSave(second)
+  })
+  assert.equal(savingState, true)
+
+  // First save fails while second save is still in flight.
+  await act(async () => {
+    rejectFirst(new Error('First save failed'))
+    await trackedFirst
+  })
+  assert.equal(savingState, true)
+
+  // Second save succeeds; feedback must stay true because the concurrent batch had a failure.
+  await act(async () => {
+    resolveSecond({ ok: true })
+    await trackedSecond
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'concurrent succeeding save must not clear saveFailed from sibling failure')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+test('apply() and undo() are ignored while leaving=true and never set settingsSaving', async () => {
+  let savingCalls = []
+  let setPrefsCalls = 0
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  let state = makeRoster()
+  let currentLeaving = false
+  const actions = {
+    openSettings() {},
+    closeSettings() {},
+    setSurface() {},
+    folders: async () => ({ team: '/work' }),
+    setSettingsSaving(saving, feedback) {
+      savingCalls.push([Boolean(saving), feedback])
+    },
+    isSettingsSaving() { return false },
+    planSettings: async () => ({ items: [{ id: 'color-mode', value: 'dark' }], note: '' }),
+    setPrefs: async (patch) => {
+      setPrefsCalls += 1
+      state = { ...state, prefs: mergeParts([state.prefs, patch]) }
+      await act(async () => draw())
+      return { ok: true }
+    },
+  }
+  const draw = () => root.render(React.createElement(SettingsDialog, {
+    page: 'appearance',
+    id: null,
+    roster: state,
+    actions,
+    leaving: currentLeaving,
+  }))
+  const renderIntent = async (leaving) => {
+    currentLeaving = leaving
+    await act(async () => draw())
+  }
+
+  await renderIntent(false)
+  const $ = sel => window.document.querySelector(sel)
+  const phase = () => $('.bt-intent')?.dataset.phase
+  const input = $('.bt-intent-input')
+  assert.ok(input)
+  await act(async () => {
+    const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    set.call(input, 'dark mode')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    $('.bt-intent-ask').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
+    await new Promise(done => setTimeout(done, 400))
+  })
+  assert.equal(phase(), 'plan')
+
+  // Transition to leaving=true during exit animation; clicking Apply must be a no-op.
+  await renderIntent(true)
+  savingCalls = []
+  const applyBtn = $('.bt-intent-apply')
+  assert.ok(applyBtn, 'Apply button is present in plan phase')
+  await act(async () => { applyBtn.click() })
+  assert.equal(setPrefsCalls, 0, 'apply() must not persist changes while leaving')
+  assert.equal(phase(), 'plan')
+  assert.equal(savingCalls.some(([saving]) => saving === true), false, 'apply() while leaving must never set settingsSaving=true')
+
+  // Re-open (leaving=false), apply cleanly so Undo appears, then set leaving=true and click Undo.
+  await renderIntent(false)
+  await act(async () => { $('.bt-intent-apply').click() })
+  assert.equal(setPrefsCalls, 1)
+  assert.equal(phase(), 'done')
+
+  await renderIntent(true)
+  savingCalls = []
+  const undoBtn = $('.bt-intent-said button')
+  assert.ok(undoBtn, 'Undo button is present in done phase')
+  await act(async () => { undoBtn.click() })
+  assert.equal(setPrefsCalls, 1, 'undo() must not persist changes while leaving')
+  assert.equal(phase(), 'done')
+  assert.equal(savingCalls.some(([saving]) => saving === true), false, 'undo() while leaving must never set settingsSaving=true')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+test('NetworkSection clean proxy save clears SettingsPages error banner in sync with settingsSaveFeedback', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: async next => next,
+    },
+  }
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving() { return savingState },
+      folders: async () => ({ team: '/work', folders: ['/work', '/work-next'], data: '/data' }),
+      setPrefs: async () => { throw new Error('General pref failed') },
+    },
+  })
+
+  // 1. Trigger a failing save on GeneralPage via SettingsPages.run -> error banner + settingsSaveFeedback=true.
+  const enterSwitch = ui.$('.bt-settings-page [data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered on GeneralPage')
+  await act(async () => {
+    enterSwitch.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed GeneralPage save sets settingsSaveFeedback=true')
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), ['General pref failed'])
+
+  // 2. Save proxy cleanly in NetworkSection -> both settingsSaveFeedback and SettingsPages error banner clear.
+  const directBtn = [...window.document.querySelectorAll('.bt-settings-page [data-setting="network-proxy"] button')]
+    .find(btn => /no proxy/i.test(btn.textContent ?? ''))
+  assert.ok(directBtn, 'No proxy choice button rendered in NetworkSection')
+  await act(async () => {
+    directBtn.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'clean NetworkSection proxy save clears settingsSaveFeedback')
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), [], 'clean NetworkSection proxy save also clears SettingsPages error banner')
+
+  await ui.close()
+})
+
+test('useLive.go clears previous page error banner and saveFeedback when drilling into a subpage', async () => {
+  let clearedCount = 0
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const liveRoster = {
+    bots: [{ id: 'chief', name: 'Chief', role: 'Lead', model: 'm1' }],
+    groups: [],
+    models: [{ ref: 'm1', label: 'Model 1', provider: 'p1' }],
+    prefs: { enterToSend: true },
+    features: {},
+  }
+  const liveEnv = {
+    roster: liveRoster,
+    actions: {
+      openSettings() {},
+      openModels() {},
+      folders: async () => ({ team: '/work', folders: ['/work'] }),
+      setPrefs: async () => { throw new Error('Live save boom') },
+    },
+    close() {},
+    trackSave: promise => Promise.resolve(promise),
+    clearSaveFeedback: () => { clearedCount += 1 },
+  }
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'general', settingId: 'enter-send' }],
+    env: liveEnv,
+  })))
+
+  // 1. Trigger a failing save on the LiveSettings home page -> error alert renders.
+  const enterSwitch = host.querySelector('[data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered in LiveSettings')
+  await act(async () => {
+    enterSwitch.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual([...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent), ['Live save boom'])
+  assert.equal(clearedCount, 0)
+
+  // 2. Drill into a subpage via proxied actions.openSettings -> error banner and saveFeedback both clear.
+  const modelTrigger = host.querySelector('[data-setting="default-model"] .bt-model-trigger')
+  assert.ok(modelTrigger, 'default-model trigger present on GeneralPage')
+  await act(async () => {
+    modelTrigger.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  const manageModelsBtn = [...window.document.querySelectorAll('.bt-model-menu button')]
+    .find(btn => /manage models|models/i.test(btn.textContent ?? ''))
+  assert.ok(manageModelsBtn, 'Manage models link rendered in ModelMenu')
+  await act(async () => {
+    manageModelsBtn.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.ok(host.querySelector('.bt-live-back'), 'useLive drilled into subpage')
+  assert.deepEqual([...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent), [], 'useLive.go clears previous page error banner')
+  assert.equal(clearedCount, 1, 'useLive.go invokes env.clearSaveFeedback')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+test('Undo button in doneLine is disabled while an unrelated tracked save is in flight', async () => {
+  let resolvePageSave
+  let undoCalls = 0
+  let setPrefsCalls = 0
+  const ui = await open({
+    page: 'general',
+    plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }], note: '' }),
+    more: {
+      setPrefs(patch) {
+        setPrefsCalls += 1
+        if (patch.enterToSend !== undefined) {
+          return new Promise((resolve) => { resolvePageSave = resolve })
+        }
+        if (patch.colorMode === 'auto') undoCalls += 1
+        return Promise.resolve()
+      },
+    },
+  })
+
+  // Apply a plan so paged Settings enters phase === 'done' with an Undo button in doneLine.
+  await ui.type('dark mode')
+  await ui.enter()
+  await ui.wait(400)
+  await ui.enter()
+  await ui.wait(20)
+  assert.equal(ui.phase(), 'done')
+  const undoBtn = ui.$('.bt-intent-said button')
+  assert.ok(undoBtn, 'Undo button renders in doneLine')
+  assert.equal(undoBtn.disabled, false)
+
+  // Start an unrelated tracked save on GeneralPage while phase stays 'done'.
+  const enterSwitch = ui.$('.bt-settings-page [data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch renders on GeneralPage')
+  await act(async () => { enterSwitch.click() })
+  assert.equal(ui.$('.bt-intent-said button').disabled, true, 'Undo button is disabled while unrelated save is in flight')
+
+  // Clicking the disabled Undo button does not invoke undo.
+  await act(async () => { ui.$('.bt-intent-said button').click() })
+  assert.equal(undoCalls, 0)
+
+  // Once the unrelated save settles, Undo re-enables and works normally.
+  await act(async () => { resolvePageSave(); await new Promise(done => setTimeout(done, 20)) })
+  assert.equal(ui.$('.bt-intent-said button').disabled, false, 'Undo button re-enables after save settles')
+  assert.ok(setPrefsCalls >= 2)
+  await ui.close()
+})
+
+test('SettingsIntent useLayoutEffect reads live refs so a stale saving=false render cannot briefly unlock a newly started save', async () => {
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  let resolveP1
+  let resolveP2
+  let startP1
+  let armP2OnNextCommit = false
+  let p2Started = false
+  const callsAfterP2Start = []
+  let currentSaving = false
+  let currentFeedback = false
+
+  const actions = {
+    openSettings() {},
+    closeSettings() {},
+    setSurface() {},
+    folders: async () => ({ team: '/work', folders: ['/work'] }),
+    setSettingsSaving(saving, feedback) {
+      currentSaving = Boolean(saving)
+      if (feedback !== undefined) currentFeedback = Boolean(feedback)
+      if (p2Started) callsAfterP2Start.push([currentSaving, currentFeedback])
+    },
+  }
+
+  function Child({ trackSave }) {
+    startP1 = () => trackSave(new Promise((resolve) => { resolveP1 = resolve }))
+    // Child layout effects commit right before parent SettingsIntent's useLayoutEffect in the
+    // same React commit, deterministically reproducing a save starting before a stale saving=false
+    // render's layout effect executes.
+    React.useLayoutEffect(() => {
+      if (!armP2OnNextCommit) return
+      armP2OnNextCommit = false
+      p2Started = true
+      trackSave(new Promise((resolve) => { resolveP2 = resolve }))
+    })
+    return React.createElement('div', { className: 'bt-test-child' })
+  }
+
+  const context = { roster: makeRoster(), actions, extra: [], hasSurface: true, pageAvailable: () => true }
+  await act(async () => root.render(React.createElement(SettingsIntent, {
+    context,
+    paged: true,
+    onOpen() {},
+    onClose() {},
+    pages: ({ trackSave }) => React.createElement(Child, { trackSave }),
+  })))
+
+  // Start p1 and let its saving=true render commit.
+  await act(async () => { startP1() })
+  assert.equal(currentSaving, true)
+
+  // Arm Child's layout effect to start p2 right before SettingsIntent's layout effect commits p1's completion.
+  armP2OnNextCommit = true
+  await act(async () => {
+    resolveP1()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(p2Started, true, 'p2 started during the commit of p1 completion')
+  assert.equal(currentSaving, true, 'settingsSaving remains true while p2 is in flight')
+  assert.ok(
+    callsAfterP2Start.length > 0 && callsAfterP2Start.every(([saving]) => saving === true),
+    `expected no stale saving=false call after p2 started, saw ${JSON.stringify(callsAfterP2Start)}`,
+  )
+
+  // Settle p2 with a failed commit result and verify lock releases while feedback stays true.
+  await act(async () => {
+    resolveP2({ failed: [{ id: 'color-mode', error: 'Boom' }] })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(currentSaving, false)
+  assert.equal(currentFeedback, true)
+})
+
+test('ComputerPage provider Retry passes { lock: false } so Settings can still close while ensureProvider runs', async () => {
+  let resolveRetry
+  let retryCalls = 0
+  let currentSaving = false
+  const ui = await open({
+    page: 'computer',
+    roster: makeRoster({
+      computer: {
+        enabled: true,
+        provider: { state: 'error', message: 'Provider failed' },
+      },
+    }),
+    more: {
+      computerProviderRetry: () => {
+        retryCalls += 1
+        return new Promise((resolve) => { resolveRetry = resolve })
+      },
+      setSettingsSaving(saving) { currentSaving = Boolean(saving) },
+      isSettingsSaving: () => currentSaving,
+    },
+  })
+
+  const retryButton = [...window.document.querySelectorAll('button')].find(btn => btn.textContent === 'Retry')
+  assert.ok(retryButton, 'Retry button renders for error provider state')
+  await act(async () => { retryButton.click() })
+  assert.equal(retryCalls, 1)
+  assert.equal(currentSaving, false, 'provider Retry must not acquire settingsSaving lock')
+  assert.equal(ui.$('.bt-settings-close').disabled, false, 'close button stays enabled during provider Retry')
+
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1, 'Settings can close while provider Retry is in flight')
+
+  await act(async () => { resolveRetry?.() })
+})
+
+test('late async pluginsList arrival in preview mode preserves inline ControlRow save error and settingsSaveFeedback', async () => {
+  let resolvePlugins
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'appearance',
+    more: {
+      pluginsList: () => new Promise((resolve) => { resolvePlugins = resolve }),
+      setPrefs: async () => { throw new Error('Theme save failed') },
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+    },
+  })
+
+  // 1. Type a query that matches a direct ControlRow while pluginsList is still pending.
+  await ui.type('color mode')
+  await ui.wait(220)
+  assert.equal(ui.phase(), 'preview')
+  const darkButton = [...window.document.querySelectorAll('.bt-intent-item button')]
+    .find(btn => /Dark/i.test(btn.textContent ?? ''))
+  assert.ok(darkButton, 'direct color-mode ControlRow renders in preview mode')
+
+  // 2. Toggle the control and let the save fail.
+  await act(async () => {
+    darkButton.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed preview ControlRow save sets settingsSaveFeedback=true')
+  assert.deepEqual(ui.text('.bt-intent-item [role="alert"]'), ['Theme save failed'])
+
+  // 3. Resolve pluginsList in the background and wait past PREVIEW_DELAY.
+  await act(async () => {
+    resolvePlugins({
+      plugins: [{ id: 'demo-plugin', name: 'Demo Plugin', enabled: true }],
+    })
+    await new Promise(done => setTimeout(done, 220))
+  })
+  assert.equal(feedbackState, true, 'background pluginsList hydration preserves settingsSaveFeedback')
+  assert.deepEqual(ui.text('.bt-intent-item [role="alert"]'), ['Theme save failed'], 'background pluginsList hydration preserves inline save error')
+
+  // 4. Changing the query explicitly clears the stale failure and feedback.
+  await ui.type('language')
+  await ui.wait(220)
+  assert.deepEqual(ui.text('.bt-intent-item [role="alert"]'), [])
+  assert.equal(feedbackState, false, 'explicit new query clears previous preview save feedback')
+
+  await ui.close()
+})
+
+test('switching Settings pages mid-save reports NetworkSection proxy save rejection in SettingsPages error banner', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  let rejectProxySet
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: () => new Promise((_, reject) => { rejectProxySet = reject }),
+    },
+  }
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+      setPrefs: async () => ({ ok: true }),
+    },
+  })
+
+  // 1. Start a proxy save on General via NetworkSection.
+  const noProxyBtn = [...window.document.querySelectorAll('.bt-settings-page [data-setting="network-proxy"] button')]
+    .find(btn => /no proxy/i.test(btn.textContent ?? ''))
+  assert.ok(noProxyBtn, 'NetworkSection No proxy option is rendered')
+  await act(async () => { noProxyBtn.click() })
+  assert.equal(savingState, true, 'proxy.set acquires settingsSaving')
+
+  // 2. Switch to another Settings page in the rail while proxy.set is still in flight.
+  const appearanceNav = [...window.document.querySelectorAll('.bt-settings-nav button')]
+    .find(btn => /appearance/i.test(btn.textContent ?? ''))
+  assert.ok(appearanceNav, 'Appearance nav button rendered')
+  await act(async () => {
+    appearanceNav.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(ui.$('.bt-settings-page [data-setting="network-proxy"]'), null, 'NetworkSection unmounted after switching pages')
+
+  // 3. Reject proxy.set after NetworkSection unmounted -> SettingsPages shows top-level error alert.
+  await act(async () => {
+    rejectProxySet(new Error('network write failed'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false, 'settingsSaving releases after proxy.set rejects')
+  assert.equal(feedbackState, true, 'settingsSaveFeedback remains true for the reported error')
+  assert.deepEqual(
+    ui.text('.bt-settings-page > .bt-error[role="alert"]'),
+    ['Could not save. Try again.'],
+    'unmounted NetworkSection rejection surfaces in SettingsPages top-level error banner',
+  )
+
+  // 4. A subsequent clean page save clears both the top-level error banner and settingsSaveFeedback.
+  const darkChoice = [...window.document.querySelectorAll('.bt-settings-page [data-setting="color-mode"] button')]
+    .find(btn => /Dark/i.test(btn.textContent ?? ''))
+  assert.ok(darkChoice, 'Appearance theme button rendered')
+  await act(async () => {
+    darkChoice.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), [])
+  assert.equal(feedbackState, false, 'subsequent clean page save clears top-level error feedback')
+
+  await ui.close()
+})
+
+test('subsequent successful save keeps settingsSaveFeedback true while NetworkSection error alert remains visible', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  let failProxy = true
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: async (next) => {
+        if (failProxy) throw new Error('disk full')
+        return next
+      },
+    },
+  }
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+      setPrefs: async () => ({ ok: true }),
+    },
+  })
+
+  // 1. Trigger a failing proxy save in NetworkSection.
+  const noProxyBtn = [...window.document.querySelectorAll('.bt-settings-page [data-setting="network-proxy"] button')]
+    .find(btn => /no proxy/i.test(btn.textContent ?? ''))
+  assert.ok(noProxyBtn, 'NetworkSection No proxy option is rendered')
+  await act(async () => {
+    noProxyBtn.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, true, 'failed NetworkSection save sets settingsSaveFeedback=true')
+  assert.deepEqual(
+    ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'),
+    ['Could not save. Try again.'],
+  )
+
+  // 2. Save another setting on General cleanly while NetworkSection error alert is still displayed.
+  const enterSwitch = ui.$('.bt-settings-page [data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered on GeneralPage')
+  await act(async () => {
+    enterSwitch.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.deepEqual(
+    ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'),
+    ['Could not save. Try again.'],
+    'NetworkSection local error alert remains visible after unrelated General save',
+  )
+  assert.equal(
+    feedbackState,
+    true,
+    'unrelated successful save does not clear settingsSaveFeedback while NetworkSection error alert is visible',
+  )
+
+  // 3. Retrying proxy save cleanly clears both NetworkSection error alert and settingsSaveFeedback.
+  failProxy = false
+  await act(async () => {
+    noProxyBtn.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'), [])
+  assert.equal(feedbackState, false, 'clean NetworkSection proxy save clears settingsSaveFeedback')
+
+  await ui.close()
+})
+
+test('concurrent same-source NetworkSection proxy saves clear settingsSaveFeedback when an older request fails and a newer request succeeds', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  const pendingSets = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: (next) => new Promise((resolve, reject) => {
+        pendingSets.push({ next, resolve, reject })
+      }),
+    },
+  }
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+    },
+  })
+
+  const findProxyBtn = label => [...window.document.querySelectorAll('.bt-settings-page [data-setting="network-proxy"] button')]
+    .find(btn => label.test(btn.textContent ?? ''))
+  const noProxyBtn = findProxyBtn(/no proxy/i)
+  const systemBtn = findProxyBtn(/system/i)
+  assert.ok(noProxyBtn && systemBtn, 'NetworkSection mode buttons are rendered')
+
+  // Order 1: Request 1 rejects first (already superseded by Request 2), then Request 2 resolves.
+  await act(async () => { noProxyBtn.click() })
+  await act(async () => { systemBtn.click() })
+  assert.equal(pendingSets.length, 2, 'two concurrent proxy saves started')
+  assert.equal(savingState, true)
+
+  await act(async () => {
+    pendingSets[0].reject(new Error('stale failure'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, true, 'still saving while second proxy save is in flight')
+  assert.deepEqual(ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'), [])
+
+  await act(async () => {
+    pendingSets[1].resolve({ mode: 'system', url: '', bypass: '' })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'settingsSaveFeedback does not stay stuck after superseded failure + newer success')
+  assert.deepEqual(ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'), [])
+
+  // Order 2: Request 4 resolves first, then superseded Request 3 rejects later.
+  await act(async () => { noProxyBtn.click() })
+  await act(async () => { systemBtn.click() })
+  assert.equal(pendingSets.length, 4, 'second concurrent pair started')
+  assert.equal(savingState, true)
+
+  await act(async () => {
+    pendingSets[3].resolve({ mode: 'system', url: '', bypass: '' })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, true)
+
+  await act(async () => {
+    pendingSets[2].reject(new Error('late stale failure'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'late rejection of superseded proxy save does not latch settingsSaveFeedback')
+  assert.deepEqual(ui.text('.bt-settings-page [data-setting="network-proxy"] [role="alert"]'), [])
+
+  await ui.close()
+})
+
+test('concurrent SettingsPages.run saves clear settingsSaveFeedback when an older save fails and a newer save succeeds', async () => {
+  const pendingPrefs = []
+  let savingState = false
+  let feedbackState = false
+  const ui = await open({
+    page: 'general',
+    more: {
+      setSettingsSaving(saving, feedback) {
+        savingState = Boolean(saving)
+        if (feedback !== undefined) feedbackState = Boolean(feedback)
+      },
+      isSettingsSaving: () => savingState,
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+      setPrefs: () => new Promise((resolve, reject) => {
+        pendingPrefs.push({ resolve, reject })
+      }),
+    },
+  })
+
+  const enterSwitch = ui.$('.bt-settings-page [data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered on GeneralPage')
+
+  await act(async () => {
+    enterSwitch.click()
+    enterSwitch.click()
+  })
+  assert.equal(pendingPrefs.length, 2, 'two overlapping SettingsPages.run saves started')
+  assert.equal(savingState, true)
+
+  // First save fails while second save is still in flight.
+  await act(async () => {
+    pendingPrefs[0].reject(new Error('First prefs write failed'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, true)
+  assert.equal(feedbackState, true)
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), ['First prefs write failed'])
+
+  // Second save succeeds, clearing the error banner and releasing 'default' save feedback.
+  await act(async () => {
+    pendingPrefs[1].resolve({ ok: true })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(savingState, false)
+  assert.equal(feedbackState, false, 'newer succeeding SettingsPages.run clears default feedback along with error banner')
+  assert.deepEqual(ui.text('.bt-settings-page > .bt-error[role="alert"]'), [])
+
+  await ui.close()
+})
+
+test('LiveSettings useLive trackSave forwards options, clears default feedback on clean save, and reports formatted proxy error', async (t) => {
+  const previousApp = globalThis.dsBotApp
+  t.after(() => { globalThis.dsBotApp = previousApp })
+  const pendingProxySets = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: async () => ({ ok: true }),
+    teamWorkspaceChanged() {},
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: (next) => new Promise((resolve, reject) => {
+        pendingProxySets.push({ next, resolve, reject })
+      }),
+    },
+  }
+
+  const forwardedOptions = []
+  const clearedSources = []
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  let failPrefs = true
+  const liveEnv = {
+    roster: { bots: [], groups: [], models: [], prefs: {}, features: {} },
+    actions: {
+      openSettings() {},
+      folders: async () => ({ team: '/work', folders: ['/work'], data: '/data' }),
+      setPrefs: async () => {
+        if (failPrefs) throw new Error('Live prefs failed')
+        return { ok: true }
+      },
+    },
+    close() {},
+    trackSave: (promise, options) => {
+      forwardedOptions.push(options)
+      return Promise.resolve(promise)
+    },
+    clearSaveFeedback: (source) => {
+      clearedSources.push(source ?? null)
+    },
+  }
+
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'general', settingId: 'network-proxy' }],
+    env: liveEnv,
+  })))
+
+  // 1. Trigger a failing save via useLive.run (enter-send switch inside GeneralPage), then verify clean proxy save clears it.
+  const enterSwitch = host.querySelector('[data-setting="enter-send"] [role="switch"]')
+  assert.ok(enterSwitch, 'enter-send switch rendered inside LiveSettings GeneralPage')
+  await act(async () => {
+    enterSwitch.click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(
+    [...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent),
+    ['Live prefs failed'],
+  )
+
+  const noProxyBtn = [...host.querySelectorAll('[data-setting="network-proxy"] button')]
+    .find(btn => /no proxy/i.test(btn.textContent ?? ''))
+  assert.ok(noProxyBtn, 'NetworkSection No proxy button rendered inside LiveSettings')
+  await act(async () => { noProxyBtn.click() })
+  assert.equal(pendingProxySets.length, 1)
+  const proxyOpts = forwardedOptions.at(-1)
+  assert.equal(proxyOpts?.source, 'network-proxy', 'LiveSettings trackSave forwards options.source')
+  assert.equal(typeof proxyOpts?.shouldReportError, 'function', 'LiveSettings trackSave forwards options.shouldReportError')
+  assert.equal(typeof proxyOpts?.formatError, 'function', 'LiveSettings trackSave forwards options.formatError')
+
+  await act(async () => {
+    pendingProxySets[0].resolve({ mode: 'direct', url: '', bypass: '' })
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(
+    [...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent),
+    [],
+    'clean NetworkSection proxy save clears LiveSettings error banner',
+  )
+  assert.ok(clearedSources.includes('default'), 'clean LiveSettings trackSave invokes clearSaveFeedback("default")')
+
+  // 2. Start a second proxy save, remount NetworkSection (deviceSaves bump) so the in-flight instance unmounts,
+  //    then reject with an invalid-address error and verify useLive reports the formatted error in its banner.
+  const systemBtn = [...host.querySelectorAll('[data-setting="network-proxy"] button')]
+    .find(btn => /system/i.test(btn.textContent ?? ''))
+  assert.ok(systemBtn, 'NetworkSection System button rendered inside LiveSettings')
+  await act(async () => { systemBtn.click() })
+  assert.equal(pendingProxySets.length, 2)
+
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'general', settingId: 'network-proxy' }],
+    env: { ...liveEnv, deviceSaves: 1 },
+  })))
+  await act(async () => {
+    pendingProxySets[1].reject(new Error('invalid proxy port'))
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual(
+    [...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent),
+    ['Invalid proxy address'],
+    'LiveSettings trackSave formats and displays error in useLive banner when NetworkSection unmounts mid-save',
+  )
+
+  // 3. Subsequent clean useLive.run clears both the banner and default feedback.
+  failPrefs = false
+  clearedSources.length = 0
+  await act(async () => {
+    host.querySelector('[data-setting="enter-send"] [role="switch"]').click()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.deepEqual([...host.querySelectorAll('.bt-live > .bt-error[role="alert"]')].map(el => el.textContent), [])
+  assert.ok(clearedSources.includes('default'), 'clean useLive.run clears default save feedback')
+
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+
+

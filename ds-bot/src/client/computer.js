@@ -84,7 +84,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
     const granted = state === 'granted' || state === true
     return h(Row, { key, label: t(label) },
       h('span', { className: 'bt-perm-state', 'data-on': granted || undefined }, granted ? t('Allowed') : t('Not allowed')),
-      granted ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(Promise.resolve(actions.computerPermission(key)).then(refresh)) } }, t('Grant')))
+      granted ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(Promise.resolve(actions.computerPermission(key)).then(refresh), { lock: false }) } }, t('Grant')))
   }
   return [
     h(Section, { key: 'switch', tour: 'comp-switch' },
@@ -93,7 +93,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
     computer.enabled ? h(Section, { key: 'provider', title: t('Computer provider') },
       h(Row, { label: t(providerTitle(provider)), hint: provider.message },
         ['error', 'missing', 'occupied'].includes(provider.state) && actions.computerProviderRetry
-          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(actions.computerProviderRetry()) } }, t('Retry')) : null),
+          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(actions.computerProviderRetry(), { lock: false }) } }, t('Retry')) : null),
       provider.state === 'missing' && provider.install?.command ? h(InstallRow, { install: provider.install, Row }) : null,
       computer.macos === true && provider.state === 'ready' ? [permRow('accessibility', 'Accessibility'), permRow('screenRecording', 'Screen Recording')] : null) : null,
     h(Section, { key: 'bots', tour: 'comp-bots' },

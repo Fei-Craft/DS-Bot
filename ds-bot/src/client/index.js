@@ -786,6 +786,7 @@ export function apply(ctx) {
       // surface closes first so nothing stale reopens on the way back.
       setSurface: (mode) => {
         if (mode !== 'bot' && mode !== 'agent') return
+        if (ui.getSnapshot().settingsSaving) return
         if (surface.getSnapshot().mode === mode) {
           if (mode === 'bot') {
             dismissShellPanel()
@@ -1179,6 +1180,7 @@ export function apply(ctx) {
       return Boolean(settings || inbox || newChat || ctx.layout.panelInfo?.getSnapshot().activePanelId)
     },
     openSession: (id) => {
+      if (actions.isSettingsSaving?.()) return
       actions.closeSettings()
       actions.openSession(id)
     },

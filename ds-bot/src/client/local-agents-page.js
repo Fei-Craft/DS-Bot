@@ -207,7 +207,7 @@ export function LocalAgentsPage({ run, readOnly = false, onDismissTour = null, o
     }, (err) => {
       if (mine === loadSeq.current) setFailed(true)
       throw err
-    })).then((ok) => {
+    }), { lock: false }).then((ok) => {
       if (!ok) return null
       if (mine === loadSeq.current) return loaded
       const latest = latestLoadPromiseRef.current

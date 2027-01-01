@@ -567,7 +567,7 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly
   const refreshExternal = () => {
     if (readOnly || typeof actions.secretRefreshExternal !== 'function') return
     setRefreshed(false)
-    void run(actions.secretRefreshExternal()).then(ok => { if (ok) setRefreshed(true) })
+    void run(actions.secretRefreshExternal(), { lock: false }).then(ok => { if (ok) setRefreshed(true) })
   }
   return h(Section, { title: t('Shell & external providers'), tour: 'secret-providers', settingId: 'secret-providers' },
     h('div', { className: 'bt-set-row' },

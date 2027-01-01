@@ -443,8 +443,14 @@ export function App({ initialTeam } = {}) {
     surfaceMode,
     localeVersion,
     onRestoredSession: () => actions.refreshClassicSessions?.(),
-    onOpenClassicSession: actions.openAgentSession,
-    onStartPresetCreator: () => actions.startPresetCreator?.(),
+    onOpenClassicSession: (sessionId) => {
+      if (actions.isSettingsSaving?.()) return
+      actions.openAgentSession?.(sessionId)
+    },
+    onStartPresetCreator: () => {
+      if (actions.isSettingsSaving?.()) return undefined
+      return actions.startPresetCreator?.()
+    },
   }), [readOnly, surfaceMode, localeVersion, actions])
   const isNarrow = useNarrowViewport()
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -673,6 +679,7 @@ export function App({ initialTeam } = {}) {
       return
     }
     if (hit === 'new-chat') {
+      if (isSettingsOpen && uiSnap.settingsSaving) return
       if (isSettingsOpen) actions.closeSettings()
       if (mode === 'agent') {
         void Promise.resolve(actions.createClassicSession?.()).catch(error => actions.reportError?.(error, 'agent-session'))

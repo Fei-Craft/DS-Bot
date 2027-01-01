@@ -1,7 +1,7 @@
 // What the settings pages show, page by page, apart from the window around it. The rail's
 // pages (settings.js) and the input's own rows (settings-live.js) draw from here, so a
 // setting is the same control with the same save wherever it is met.
-import { Component, createElement as h, useEffect, useRef, useState } from 'react'
+import { Component, createElement as h, useCallback, useEffect, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from './icons.js'
 import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
@@ -87,7 +87,7 @@ function SecondsField({ label, value, save, disabled = false }) {
   return h('input', { className: 'bt-input bt-set-number', type: 'number', min: 0, max: 600, step: 1, disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
 }
 
-export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, deviceSaves = 0 }) {
+export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, deviceSaves = 0, trackSave, clearSaveFeedback }) {
   const items = (dsh?.items ?? []).map(row => row.id).filter(id => id !== '')
   const newBotDsh = NEW_BOT_ITEMS.filter(id => items.includes(id))
   const basicDsh = BASIC_ITEMS.filter(id => items.includes(id))
@@ -145,7 +145,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         }),
         prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null)),
     h(LocationsSection, { key: 'places', actions, run, readOnly }),
-    h(NetworkSection, { key: `network:${deviceSaves}` }),
+    h(NetworkSection, { key: `network:${deviceSaves}`, trackSave, clearSaveFeedback }),
     actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', settingId: 'surface-mode' },
       h(SetRow, { label: t('Classic Agent mode') },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.setSurface('agent') }, t('Switch')))) : null,
@@ -208,30 +208,35 @@ function LocationsSection({ actions, run, readOnly = false }) {
   // a later team workspace must not finish before an earlier one.
   const [moving, setMoving] = useState(false)
   const busy = useRef(false)
+  const mounted = useRef(true)
   useEffect(() => {
+    mounted.current = true
+    let active = true
     void Promise.resolve(actions.folders()).then((info) => {
+      if (!active) return
       setTeam(info?.team ?? null)
       if (app === undefined && info?.data) setData({ path: info.data, fixed: true })
     }).catch(() => {})
-    if (app !== undefined) void Promise.resolve(app.dataLocation()).then(setData).catch(() => {})
+    if (app !== undefined) void Promise.resolve(app.dataLocation()).then((info) => { if (active) setData(info) }).catch(() => {})
+    return () => { active = false; mounted.current = false }
   }, [])
   const pickTeam = (path) => {
     if (busy.current || readOnly) return undefined
     busy.current = true
     setMoving(true)
     return run(Promise.resolve(actions.setTeamWorkspace(path)).then((answer) => {
-      setTeam(answer.team)
       app?.teamWorkspaceChanged(answer.team)
+      if (mounted.current) setTeam(answer.team)
     }).finally(() => {
       busy.current = false
-      setMoving(false)
+      if (mounted.current) setMoving(false)
     }))
   }
   return h(SetSection, { className: 'bt-set-places', tour: 'locations', settingId: 'locations' },
     h(SetRow, { label: t('Team workspace'), settingId: 'team-workspace' },
       team === null ? null : h(FolderMenu, { value: team, team: true, actions, run, onPick: pickTeam, disabled: moving || readOnly })),
     data === null ? null : h(SetRow, { label: t('Data location'), hint: data.path, settingId: 'data-location' },
-      data.fixed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: moving || readOnly, onClick: () => { if (!busy.current && !readOnly) void run(app.moveData(team ?? undefined)) } }, t('Change…'))))
+      data.fixed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: moving || readOnly, onClick: () => { if (!busy.current && !readOnly) void run(app.moveData(team ?? undefined), { lock: false }) } }, t('Change…'))))
 }
 
 const PROXY_OPTIONS = [
@@ -240,7 +245,69 @@ const PROXY_OPTIONS = [
   ['direct', 'No proxy'],
 ]
 
-function NetworkSection() {
+/**
+ * Shared save-tracking channel for SettingsPages and LiveSettings (useLive):
+ * - `run(promise, options)` locks by default (`options?.lock !== false`), clears the page error
+ *   and `'default'` save feedback on success, and reports errors to the page banner on failure.
+ * - `trackSave(promise, options)` forwards per-source options to `SettingsIntent.trackSave`,
+ *   clears the page banner and `'default'` feedback on success, and reports errors to the page
+ *   banner when `options?.shouldReportError?.()` is true (e.g. a section unmounted mid-save).
+ */
+export function useSettingsSaveChannel({ trackSave, clearSaveFeedback, setError }) {
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const run = useCallback((promise, options) => {
+    const pending = options?.lock !== false && trackSave ? trackSave(promise) : Promise.resolve(promise)
+    return pending
+      .then(() => {
+        if (mounted.current) {
+          setError('')
+          clearSaveFeedback?.('default')
+        }
+        return true
+      })
+      .catch((failure) => {
+        if (mounted.current) setError(failure?.message ?? String(failure))
+        return false
+      })
+  }, [trackSave, clearSaveFeedback, setError])
+  const pageTrackSave = useCallback((promise, options) => {
+    const pending = trackSave ? trackSave(promise, options) : Promise.resolve(promise)
+    return pending.then(
+      (value) => {
+        if (mounted.current) {
+          setError('')
+          clearSaveFeedback?.('default')
+        }
+        return value
+      },
+      (failure) => {
+        if (mounted.current && options?.shouldReportError?.()) {
+          const message = typeof options.formatError === 'function'
+            ? options.formatError(failure)
+            : (failure?.message ?? String(failure))
+          setError(message)
+        }
+        throw failure
+      },
+    )
+  }, [trackSave, clearSaveFeedback, setError])
+  return { run, trackSave: pageTrackSave }
+}
+
+const NETWORK_PROXY_FEEDBACK_SOURCE = 'network-proxy'
+
+function proxyErrorMessage(err) {
+  const msg = String(err?.message ?? '')
+  return /invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg)
+    ? t('Invalid proxy address')
+    : t('Could not save. Try again.')
+}
+
+function NetworkSection({ trackSave, clearSaveFeedback }) {
   const proxyApi = globalThis.dsBotApp?.proxy
   const [saved, setSaved] = useState(null)
   const [mode, setMode] = useState('system')
@@ -250,6 +317,23 @@ function NetworkSection() {
   const [error, setError] = useState('')
   const urlInputRef = useRef(null)
   const epochRef = useRef(0)
+  const mounted = useRef(true)
+  const hasTrackedErrorRef = useRef(false)
+  const clearFeedbackRef = useRef(clearSaveFeedback)
+  clearFeedbackRef.current = clearSaveFeedback
+  const clearTrackedError = () => {
+    if (!hasTrackedErrorRef.current) return
+    hasTrackedErrorRef.current = false
+    clearFeedbackRef.current?.(NETWORK_PROXY_FEEDBACK_SOURCE)
+  }
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      clearTrackedError()
+    }
+  }, [])
 
   useEffect(() => {
     if (!proxyApi) return
@@ -275,8 +359,17 @@ function NetworkSection() {
     const seq = ++epochRef.current
     setBusy(true)
     setError('')
-    void Promise.resolve(proxyApi.set(next)).then((result) => {
-      if (seq !== epochRef.current) return
+    const pending = trackSave
+      ? trackSave(proxyApi.set(next), {
+        source: NETWORK_PROXY_FEEDBACK_SOURCE,
+        getFailureSource: () => (seq !== epochRef.current ? null : (mounted.current ? NETWORK_PROXY_FEEDBACK_SOURCE : 'default')),
+        shouldReportError: () => !mounted.current && seq === epochRef.current,
+        formatError: proxyErrorMessage,
+      })
+      : Promise.resolve(proxyApi.set(next))
+    void pending.then((result) => {
+      if (!mounted.current || seq !== epochRef.current) return
+      clearTrackedError()
       const clean = {
         mode: result?.mode === 'custom' || result?.mode === 'direct' ? result.mode : 'system',
         url: typeof result?.url === 'string' ? result.url : next.url,
@@ -287,19 +380,19 @@ function NetworkSection() {
       setUrl(clean.url)
       setBypass(clean.bypass)
     }, (err) => {
-      if (seq !== epochRef.current) return
+      if (!mounted.current || seq !== epochRef.current) return
+      hasTrackedErrorRef.current = true
       if (next.mode !== 'custom') setMode(saved?.mode ?? 'system')
-      const msg = String(err?.message ?? '')
-      if (/invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg)) setError(t('Invalid proxy address'))
-      else setError(t('Could not save. Try again.'))
+      setError(proxyErrorMessage(err))
     }).finally(() => {
-      if (seq === epochRef.current) setBusy(false)
+      if (mounted.current && seq === epochRef.current) setBusy(false)
     })
   }
 
   const pickMode = (nextMode) => {
     setMode(nextMode)
     setError('')
+    clearTrackedError()
     if (nextMode === 'custom') {
       if (url.trim() !== '') {
         apply({ mode: 'custom', url: url.trim(), bypass: bypass.trim() })
@@ -341,7 +434,13 @@ function NetworkSection() {
           placeholder: 'http://127.0.0.1:7890',
           'aria-label': t('Proxy address'),
           value: url,
-          onChange: (event) => { setUrl(event.target.value); if (error) setError('') },
+          onChange: (event) => {
+            setUrl(event.target.value)
+            if (error) {
+              setError('')
+              clearTrackedError()
+            }
+          },
         })),
       h(SetRow, { label: t('Bypass') },
         h('input', {
@@ -352,7 +451,13 @@ function NetworkSection() {
           placeholder: 'localhost, 127.0.0.1, .local',
           'aria-label': t('Bypass'),
           value: bypass,
-          onChange: (event) => { setBypass(event.target.value); if (error) setError('') },
+          onChange: (event) => {
+            setBypass(event.target.value)
+            if (error) {
+              setError('')
+              clearTrackedError()
+            }
+          },
         })),
       h('div', { className: 'bt-set-proxy-foot' },
         error ? h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, error) : h('span'),
@@ -517,12 +622,16 @@ export function settingsRoute({ page, id = null, roster, actions, dsh }) {
 
 /**
  * One page. `id` is what the page was asked for: a schedule, a model preset, one app.
+ * Pages wired with `run` / `trackSave` participate in the Settings save-in-progress close lock.
+ * Pages that do not take `run` (`CloudAccountPage`, `ShortcutsPage`, `ProvidersPage`/`ProviderPage`,
+ * `SchedulesPage`, `ConnectorsPage`, `PluginsPage`, `ImPage`, `PhonePage`, `ApiPage`, `CreateBot`)
+ * intentionally own independent async flows (wizards, OAuth/pairing, installs, local error UI).
  * @param {string} page
  * @param {string | null} id
  * @param {any} env - roster, actions, run, dsh, useUpdate, close and the page requests that go with a search hit
  */
 export function settingsPage(page, id, env) {
-  const { roster, actions, run, dsh, useUpdate, close, deviceSaves = 0 } = env
+  const { roster, actions, run, dsh, useUpdate, close, deviceSaves = 0, trackSave, clearSaveFeedback } = env
   const readOnly = Boolean(roster?.readOnly)
   const parts = { Section: SetSection, Row: SetRow }
   const enginePlugins = hasSection(dsh, 'plugins') ? () => actions.openSettings('plugins', 'dsh') : null
@@ -531,7 +640,7 @@ export function settingsPage(page, id, env) {
       typeof actions.cloudAuthStatus === 'function' ? h(CloudAccountPage, { key: 'cloud', roster, actions, ...parts }) : null,
       hasSection(dsh, 'account') ? h('div', { key: 'engine', className: 'bt-dsh-section', 'data-tour': 'account-dsh' }, dsh.renderSlot('settings.section', { close, openModels: () => actions.openSettings('models') }, { only: 'account' })) : null,
     ]
-    case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: env.openAdvanced, deviceSaves })
+    case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: env.openAdvanced, deviceSaves, trackSave, clearSaveFeedback })
     case 'voice': return h(VoiceSettingsPage, { key: roster.modelsKey ?? '', roster, actions, run, ...parts, Segmented, SelectMenu, readOnly })
     case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', ...parts, resetFilterToken: env.resetShortcuts })
     case 'appearance': return h(AppearancePage, { roster, actions, run, ...parts, Choice, Switch, ownWindow: dsh?.ownWindow ?? (dsh === undefined), dshRows: lookRows(dsh), openMoreColors: env.openMoreColors })

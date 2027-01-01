@@ -32,7 +32,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
     }
   }
   const load = () => (typeof actions.telemetryStatus === 'function' ? actions.telemetryStatus() : Promise.resolve(null)).then((next) => { setState(next); return next })
-  useEffect(() => { void run(load()) }, [])
+  useEffect(() => { void run(load(), { lock: false }) }, [])
 
   const save = (patch) => {
     flashNote('')
