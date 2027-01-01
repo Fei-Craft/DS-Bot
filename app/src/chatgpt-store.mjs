@@ -2,6 +2,17 @@ import * as filesystem from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
+// Learned unsupported efforts: bounded non-secret capability data (model slug -> effort
+// levels). Older records have no such field and stay valid.
+const validUnsupportedEfforts = (value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const entries = Object.entries(value)
+  if (entries.length > 256) return false
+  return entries.every(([slug, levels]) => typeof slug === 'string' && slug.length > 0 && slug.length <= 128
+    && Array.isArray(levels) && levels.length <= 16
+    && levels.every(level => typeof level === 'string' && level.length > 0 && level.length <= 32))
+}
+
 export class ChatGPTStoreError extends Error {
   constructor() { super('ChatGPT credentials could not be stored or read securely.'); this.name = 'ChatGPTStoreError' }
 }
@@ -47,6 +58,11 @@ export function createChatGPTStore({ userData, safeStorage, fs = filesystem, pla
             || typeof record.tokens.refreshToken !== 'string' || !record.tokens.refreshToken
             || !Number.isFinite(record.tokens.expiresAt) || !Array.isArray(record.tokens.scopes)
             || !record.tokens.scopes.every(scope => typeof scope === 'string')))) throw new ChatGPTStoreError()
+        // Learned unsupported efforts are non-secret capability data: discard only that
+        // field when malformed instead of locking out otherwise valid credentials.
+        if (record.unsupportedEfforts !== undefined && !validUnsupportedEfforts(record.unsupportedEfforts)) {
+          delete record.unsupportedEfforts
+        }
         return record
       } catch {
         throw new ChatGPTStoreError()
@@ -60,7 +76,13 @@ export function createChatGPTStore({ userData, safeStorage, fs = filesystem, pla
         await fs.mkdir(userData, { recursive: true, mode: 0o700 })
         const handle = await fs.open(temporary, 'wx', 0o600)
         try { await handle.writeFile(encrypted); await handle.sync() } finally { await handle.close() }
-        await fs.rename(temporary, file)
+        // A Windows reader can briefly block replacement of the encrypted file.
+        for (let attempt = 0; ; attempt++) {
+          try { await fs.rename(temporary, file); break } catch (error) {
+            if (platform !== 'win32' || attempt >= 3 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error
+            await new Promise(resolve => setTimeout(resolve, 10 * (attempt + 1)))
+          }
+        }
       } catch { throw new ChatGPTStoreError() } finally {
         await fs.unlink(temporary).catch(() => {})
       }

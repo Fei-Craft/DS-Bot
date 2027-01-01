@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { createChatGPTRelay } from '../../app/src/chatgpt-relay.mjs'
 
 async function fixture(t, { app = true, previous, status = { state: 'connected', account: { email: 'person@example.test' } }, models = [{ id: 'model-z', name: 'Z' }], modelError } = {}) {
+  let stream
   const effects = []
   const disposers = []
   const ipc = new EventEmitter()
@@ -48,7 +49,11 @@ async function fixture(t, { app = true, previous, status = { state: 'connected',
   }
   const ctx = {
     get: name => ({ settings, credentials })[name],
-    on: () => () => {}, effect: execute => { effects.push(execute) }, logger: { warn() {}, info() {} },
+    on: (event, handler) => {
+      if (event === 'llm/stream') stream = handler
+      return () => {}
+    },
+    effect: execute => { effects.push(execute) }, logger: { warn() {}, info() {} },
     connection: { fetch: { register: () => () => {} } },
     llm: {
       listConfigurableProviders: () => Object.entries(routes).map(([provider, profile]) => ({
@@ -79,7 +84,7 @@ async function fixture(t, { app = true, previous, status = { state: 'connected',
     await new Promise(resolve => setImmediate(resolve))
   }
   t.after(() => { for (const dispose of disposers) dispose() })
-  return { rt, keys, calls, routes, start, ipc, post: (method, body) => rt.channelCall(method, body) }
+  return { rt, keys, calls, routes, start, ipc, stream, post: (method, body) => rt.channelCall(method, body) }
 }
 
 test('all ChatGPT channel methods are unsupported outside the desktop app without IPC or route writes', async t => {
@@ -1869,4 +1874,100 @@ test('isPiAiProvider and isPiAiProviderForContext fail closed when llm.imageRequ
     assert.equal(delivered[0].sessionId, 'sess-fork', `withSettings=${withSettings}: cacheAffinitySession must preserve raw sessionId when imageRequestTarget is missing`)
     assert.equal(rt.isCacheAffinityRewritten(delivered[0]), false)
   }
+})
+
+const effortModel = { id: 'gpt-6.3-astra', reasoningEfforts: { off: 'none', low: 'low' } }
+const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+const changeChatGPT = (f, status) => f.ipc.emit('message', { type: 'chatgpt:changed', status })
+const learnOff = f => changeChatGPT(f, { state: 'connected', unsupportedEffort: { model: effortModel.id, effort: 'none' } })
+
+test('PR #3861 R5: queued local drop cannot edit a replacement account', async t => {
+  const f = await fixture(t, { models: [effortModel] })
+  await f.start()
+  let syncs = 0
+  f.rt.syncModels = async () => { syncs++ }
+  learnOff(f)
+  changeChatGPT(f, { state: 'connected', account: { email: 'other@example.test' } })
+  // Install the new catalog after account reset but before the deferred old write.
+  queueMicrotask(() => { f.routes['openai-chatgpt'].models = [structuredClone(effortModel)] })
+  await nextTurn()
+  assert.equal(syncs, 0)
+  assert.deepEqual(f.routes['openai-chatgpt'].models, [effortModel])
+})
+
+test('PR #3861 R5: late catalog after lockout cannot seed a new route', async t => {
+  const models = Promise.withResolvers()
+  const f = await fixture(t, { models: models.promise })
+  await f.start()
+  assert.equal(f.calls.at(-1).method, 'chatgpt:models')
+  changeChatGPT(f, { state: 'needs-sign-in' })
+  models.resolve([{ id: effortModel.id, unsupportedOff: true, reasoningEfforts: { low: 'low' } }])
+  await nextTurn()
+  assert.equal(f.routes['openai-chatgpt'], undefined)
+})
+
+test('PR #3861 R5: lockout while a catalog save waits behind a local drop discards that save', async t => {
+  const models = Promise.withResolvers()
+  const f = await fixture(t, { previous: { models: [effortModel] }, models: models.promise })
+  await f.start()
+  const release = Promise.withResolvers()
+  let syncs = 0
+  f.rt.syncModels = async () => { syncs++; await release.promise }
+  learnOff(f)
+  await nextTurn()
+  assert.equal(syncs, 1)
+  let saves = 0
+  f.rt.saveProviderModels = async () => { saves++ }
+  models.resolve([{ id: 'stale', unsupportedOff: true }])
+  await nextTurn()
+  changeChatGPT(f, { state: 'needs-sign-in' })
+  release.resolve()
+  await nextTurn()
+  assert.equal(saves, 0)
+  assert.equal(syncs, 1)
+})
+
+const streamOff = async f => {
+  const options = { provider: 'openai-chatgpt', model: effortModel.id, reasoningEffort: 'off' }
+  const chunks = await Array.fromAsync(f.stream(options, async function* () { yield 'done' }))
+  assert.deepEqual(chunks, ['done'])
+  assert.equal(options.reasoningEffort, undefined)
+}
+
+test('PR #3861 R5: cancelling consent keeps the same account’s learned stream filter', async t => {
+  const f = await fixture(t, { models: [effortModel] })
+  await f.start()
+  learnOff(f)
+  await nextTurn()
+  changeChatGPT(f, { state: 'signing-in' })
+  changeChatGPT(f, { state: 'connected', account: { email: 'person@example.test' } })
+  await streamOff(f)
+})
+
+test('PR #3861 R5: already filtered off stream finishes independently of a previous model sync', async t => {
+  const f = await fixture(t, { models: [effortModel] })
+  await f.start()
+  const release = Promise.withResolvers()
+  let started = false
+  f.rt.syncModels = async () => { started = true; await release.promise }
+  learnOff(f)
+  await nextTurn()
+  assert.ok(started)
+  const stream = streamOff(f)
+  const finished = await Promise.race([stream.then(() => true), nextTurn().then(() => false)])
+  release.resolve()
+  await stream
+  assert.equal(finished, true)
+})
+
+test('PR #3861 R5: a queued catalog refresh cannot revive the locked account', async t => {
+  const models = Promise.withResolvers()
+  const f = await fixture(t, { models: models.promise })
+  await f.start()
+  changeChatGPT(f, { state: 'connected', modelsChanged: true })
+  changeChatGPT(f, { state: 'needs-sign-in' })
+  models.resolve([effortModel])
+  await nextTurn()
+  assert.equal(f.calls.filter(c => c.method === 'chatgpt:models').length, 1)
+  assert.equal(f.routes['openai-chatgpt'], undefined)
 })

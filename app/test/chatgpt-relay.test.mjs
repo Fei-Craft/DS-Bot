@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { createServer, request } from 'node:http'
+import { createServer, request, ServerResponse } from 'node:http'
 import { test } from 'node:test'
-import { createChatGPTRelay, previewRequest } from '../src/chatgpt-relay.mjs'
+import { createChatGPTRelay, isUnsupportedReasoningEffortError, previewRequest } from '../src/chatgpt-relay.mjs'
 import { createChatGPTBridge } from '../src/chatgpt-bridge.mjs'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -25,10 +25,13 @@ async function fixture(t, behavior = {}) {
     refresh: async () => { refreshes++; if (behavior.refreshError) throw behavior.refreshError },
     listModels: async () => { if (behavior.error) throw behavior.error; return behavior.models ?? [{ id: 'model-z', name: 'Z' }, { id: 'model-a', name: 'A' }] },
     ...(behavior.isReasoningModel ? { isReasoningModel: behavior.isReasoningModel } : {}),
+    ...(behavior.isEffortUnsupported ? { isEffortUnsupported: behavior.isEffortUnsupported } : {}),
+    ...(behavior.recordUnsupportedEffort ? { recordUnsupportedEffort: behavior.recordUnsupportedEffort } : {}),
+    ...(behavior.authEpoch ? { authEpoch: behavior.authEpoch } : {}),
   }
   const relay = await createChatGPTRelay({ signIn, maxBytes: behavior.maxBytes,
     responsesUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
-    fetch: (url, init) => { assert.equal(init.redirect, 'manual'); return fetch(url, init) },
+    fetch: behavior.fetch ?? ((url, init) => { assert.equal(init.redirect, 'manual'); return fetch(url, init) }),
   })
   t.after(async () => { await relay.close(); upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)) })
   const { baseURL, secret } = relay.route()
@@ -604,3 +607,217 @@ test('closing ChatGPT bridge while getRelay is in flight awaits relay.close() an
   assert.equal(postClose?.result, undefined)
 })
 
+test('relay retries once without reasoning.effort=none on 400 unsupported_value, restores encrypted reasoning, and pre-strips subsequent turns', async t => {
+  const learned = new Map()
+  const unsupportedPayload = JSON.stringify({
+    error: {
+      code: 'unsupported_value',
+      message: "Unsupported value: 'none' is not supported with the 'gpt-6.3-astra' model.",
+      param: 'reasoning.effort',
+      type: 'invalid_request_error',
+    },
+  })
+  assert.equal(isUnsupportedReasoningEffortError(400, unsupportedPayload), true)
+  assert.equal(isUnsupportedReasoningEffortError(400, JSON.stringify({ error: { code: 'invalid_value', param: 'reasoning.effort' } })), false)
+  assert.equal(isUnsupportedReasoningEffortError(400, JSON.stringify({ error: { code: 'unsupported_value', param: 'tools' } })), false)
+  assert.equal(isUnsupportedReasoningEffortError(500, unsupportedPayload), false)
+  assert.equal(isUnsupportedReasoningEffortError(400, 'not-json'), false)
+
+  const stripped = previewRequest(
+    { model: 'gpt-6.3-astra', input: 'hi', reasoning: { effort: 'none' } },
+    { reasoningModel: true, isEffortUnsupported: (id, effort) => id === 'gpt-6.3-astra' && effort === 'none' },
+  )
+  assert.equal(stripped.reasoning, undefined)
+  assert.deepEqual(stripped.include, ['reasoning.encrypted_content'])
+
+  const f = await fixture(t, {
+    isReasoningModel: () => true,
+    isEffortUnsupported: (id, effort) => Boolean(learned.get(id)?.has(effort)),
+    recordUnsupportedEffort: (id, effort) => {
+      if (!learned.has(id)) learned.set(id, new Set())
+      learned.get(id).add(effort)
+      return true
+    },
+    handle: (_req, res, attempt) => {
+      if (attempt === 1) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(unsupportedPayload)
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end('data: ok-after-strip\n\n')
+    },
+  })
+
+  // First request hits 400 once, learns 'none' is unsupported, and succeeds on single retry without reasoning.
+  const first = await f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
+  assert.equal(first.status, 200)
+  assert.match(await first.text(), /ok-after-strip/)
+  assert.equal(f.requests.length, 2)
+  assert.deepEqual(f.requests[0].body.reasoning, { effort: 'none' })
+  assert.equal(f.requests[0].body.include, undefined)
+  assert.equal(f.requests[1].body.reasoning, undefined)
+  assert.deepEqual(f.requests[1].body.include, ['reasoning.encrypted_content'])
+
+  // Second request pre-strips before hitting upstream (0 extra 400s).
+  const second = await f.post({ model: 'gpt-6.3-astra', input: 'test 2', reasoning: { effort: 'none' } })
+  assert.equal(second.status, 200)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[2].body.reasoning, undefined)
+  assert.deepEqual(f.requests[2].body.include, ['reasoning.encrypted_content'])
+})
+
+test('relay passes non-matching and oversized 400 responses through unchanged without retrying', async t => {
+  let recorded = 0
+  const oversizedText = 'x'.repeat(70 * 1024)
+  const otherJson = JSON.stringify({ error: { code: 'invalid_value', param: 'tools', message: 'bad tools' } })
+  const f = await fixture(t, {
+    recordUnsupportedEffort: () => { recorded += 1; return true },
+    handle: (_req, res, attempt) => {
+      res.writeHead(400, { 'content-type': attempt === 1 ? 'application/json' : 'text/plain' })
+      res.end(attempt === 1 ? otherJson : oversizedText)
+    },
+  })
+
+  const r1 = await f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
+  assert.equal(r1.status, 400)
+  assert.equal(await r1.text(), otherJson)
+
+  const r2 = await f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
+  assert.equal(r2.status, 400)
+  assert.equal(await r2.text(), oversizedText)
+
+  assert.equal(f.requests.length, 2)
+  assert.equal(recorded, 0)
+})
+
+for (const state of ['needs-sign-in', 'signing-in', 'signed-out', 'connected']) test(`PR #3861: late 400 after account change returns 401 without replay (${state})`, async t => {
+  let currentEpoch = 1
+  let releaseUpstream
+  const upstreamArrived = new Promise(resolve => { releaseUpstream = resolve })
+  let finishUpstream
+  const holdUpstream = new Promise(resolve => { finishUpstream = resolve })
+  const recordedCalls = []
+  const unsupportedPayload = JSON.stringify({
+    error: {
+      code: 'unsupported_value',
+      message: "Unsupported value: 'none' is not supported with the 'gpt-6.3-astra' model.",
+      param: 'reasoning.effort',
+      type: 'invalid_request_error',
+    },
+  })
+
+  const f = await fixture(t, {
+    authEpoch: () => currentEpoch,
+    recordUnsupportedEffort: (id, effort, opts) => {
+      recordedCalls.push({ id, effort, opts })
+      if (opts?.epoch !== currentEpoch) return false
+      return true
+    },
+    handle: async (_req, res, attempt) => {
+      if (attempt === 1) {
+        releaseUpstream()
+        await holdUpstream
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(unsupportedPayload)
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end('data: retry-ok\n\n')
+    },
+  })
+
+  const pendingReq = f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
+  await upstreamArrived
+  currentEpoch++
+  f.signIn.status = () => ({ state })
+  finishUpstream()
+  const response = await pendingReq
+  assert.equal(response.status, 401)
+  assert.match(await response.text(), /chatgpt_needs-sign-in/)
+  assert.equal(f.requests.length, 1)
+  assert.equal(recordedCalls.length, 1)
+  assert.equal(recordedCalls[0].opts?.epoch, 1, 'relay must pass the authEpoch captured when the request obtained its token')
+})
+
+test('PR #3861 R5: disconnect before overflow replay releases the upstream error reader', async t => {
+  const started = Promise.withResolvers()
+  const disconnected = Promise.withResolvers()
+  let source, cancellations = 0
+  const body = new ReadableStream({
+    start(controller) { source = controller },
+    cancel() { cancellations++ },
+  })
+  const f = await fixture(t, {
+    fetch: async (_, { signal }) => {
+      signal.addEventListener('abort', disconnected.resolve, { once: true })
+      started.resolve()
+      return new Response(body, { status: 400 })
+    },
+  })
+  const client = new AbortController()
+  const post = f.post({ model: 'gpt-6.3-astra', reasoning: { effort: 'none' }, input: 'test' }, { signal: client.signal })
+  await bounded(started.promise)
+  await tick()
+  assert.equal(body.locked, true)
+  client.abort()
+  await assert.rejects(post, { name: 'AbortError' })
+  await bounded(disconnected.promise)
+  source.enqueue(new Uint8Array(65537))
+  await tick()
+  assert.equal(body.locked, false)
+  assert.equal(cancellations, 1)
+})
+
+test('PR #3861 R5: a late 401 cannot refresh and replay under the replacement account', async t => {
+  let epoch = 1
+  const f = await fixture(t, {
+    authEpoch: () => epoch,
+    handle(_req, res) { epoch++; res.writeHead(401); res.end() },
+  })
+  assert.equal((await f.post()).status, 401)
+  assert.equal(f.refreshes, 0)
+  assert.equal(f.requests.length, 1)
+})
+
+for (const overflow of [true, false]) {
+  test(`disconnected relay skips 400 headers during ${overflow ? 'overflow' : 'reader cleanup'}`, async t => {
+    const ready = Promise.withResolvers()
+    const disconnected = Promise.withResolvers()
+    const released = Promise.withResolvers()
+    const body = new ReadableStream({ start(source) { if (!overflow) source.close() } })
+    const getReader = body.getReader.bind(body)
+    t.mock.method(body, 'getReader', () => {
+      const reader = getReader()
+      return {
+        async read() {
+          if (!overflow) return reader.read()
+          ready.resolve()
+          await disconnected.promise
+          return { value: new Uint8Array(65537), done: false }
+        },
+        async cancel() {
+          if (!overflow) {
+            ready.resolve()
+            await disconnected.promise
+          }
+          await reader.cancel()
+        },
+        releaseLock() { reader.releaseLock(); released.resolve() },
+      }
+    })
+    const f = await fixture(t, { fetch: async (_, { signal }) => {
+      signal.addEventListener('abort', disconnected.resolve, { once: true })
+      return new Response(body, { status: 400 })
+    } })
+    const headers = t.mock.method(ServerResponse.prototype, 'writeHead')
+    const client = new AbortController()
+    const post = f.post({ model: 'astra', reasoning: { effort: 'none' }, input: 'test' }, { signal: client.signal })
+    await bounded(ready.promise)
+    client.abort()
+    await assert.rejects(post, { name: 'AbortError' })
+    await bounded(released.promise)
+    assert.equal(body.locked, false)
+    assert.equal(headers.mock.callCount(), 0)
+  })
+}
