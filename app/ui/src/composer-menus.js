@@ -85,6 +85,7 @@ export function buildSlashCommands({
   onOpenModel = null,
   onAttachFile = null,
   onOpenPermission = null,
+  onOpenFolder = null,
   onOpenFeedback = null,
 }) {
   if (!roster?.ready || !sessionId) return []
@@ -354,6 +355,48 @@ export function buildSlashCommands({
     })
   }
 
+  if (bot && !room && !seenCmds.has('model') && typeof onOpenModel === 'function') {
+    seenCmds.add('model')
+    commandItems.push({
+      key: 'cmd:model',
+      kind: 'command',
+      name: '/model',
+      aliases: ['模型'],
+      label: t('Switch model'),
+      description: t('Choose model and thinking level'),
+      icon: SlidersIcon,
+      run: () => onOpenModel(),
+    })
+  }
+
+  if (bot && !room && !seenCmds.has('permission') && typeof onOpenPermission === 'function' && roster.permissions?.options?.length > 0) {
+    seenCmds.add('permission')
+    commandItems.push({
+      key: 'cmd:permission',
+      kind: 'command',
+      name: '/permission',
+      aliases: ['权限'],
+      label: t('Switch permission preset'),
+      description: t('Change permission level for this session'),
+      icon: ShieldIcon,
+      run: () => onOpenPermission(),
+    })
+  }
+
+  if (bot && !room && !seenCmds.has('folder') && typeof onOpenFolder === 'function') {
+    seenCmds.add('folder')
+    commandItems.push({
+      key: 'cmd:folder',
+      kind: 'command',
+      name: '/folder',
+      aliases: ['文件夹'],
+      label: t('Working folder'),
+      description: t('Change working folder'),
+      icon: FolderIcon,
+      run: () => onOpenFolder(),
+    })
+  }
+
   if (bot && !room && !seenCmds.has('side') && (typeof actions?.newSideChat === 'function' || typeof actions?.openSideChat === 'function')) {
     seenCmds.add('side')
     commandItems.push({
@@ -455,6 +498,7 @@ export function buildComposerMenuItems({
   onOpenModel = null,
   onAttachFile = null,
   onOpenPermission = null,
+  onOpenFolder = null,
   onOpenFeedback = null,
 }) {
   if (!roster?.ready || !sessionId) return []
@@ -537,6 +581,7 @@ export function buildComposerMenuItems({
       onOpenModel,
       onAttachFile,
       onOpenPermission,
+      onOpenFolder,
       onOpenFeedback,
     }).map(cmd => ({
       key: cmd.key,

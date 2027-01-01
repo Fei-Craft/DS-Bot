@@ -31,9 +31,9 @@ import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-car
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
 import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
-import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
 import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation.js'
+import { BotControls } from './bot-controls.js'
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
@@ -62,11 +62,16 @@ import {
   upsertFailedSend,
 } from './failed-send-bar.js'
 import { DesktopQueueDock } from './queue-dock.js'
-import { CardErrorBoundary } from './error-boundary.js'
+import { CardErrorBoundary, SilentErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+const BOT_CONTROL_BARE_COMMANDS = new Set([
+  '/model', '/模型',
+  '/permission', '/权限',
+  '/folder', '/文件夹',
+])
 const IMAGE_MIME_BY_EXT = Object.freeze({
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -243,6 +248,12 @@ const applyConditionalDraftUpdate = ({
   }
   return updated
 }
+const snapshotDraftQuotes = list => (list ?? []).map(item => ({ id: item.id, quote: item.quote, note: item.note ?? '' }))
+const snapshotDraftFiles = list => (list ?? []).map(item => ({
+  kind: item.isImage ? 'image' : 'file',
+  file: item.file,
+  ...(item.pastedText ? { pastedText: item.pastedText } : {}),
+}))
 let lastDraftPersisted = true
 const writeDraft = (entry) => {
   if (entry.text.trim() === '' && !entry.quotes?.length && entry.files.length === 0) {
@@ -359,7 +370,6 @@ export async function stageAttachmentItems(items, actions, opts = {}) {
   const mod = await ensureComposerUpload()
   return mod.stageAttachmentItems(items, actions, opts, uploadHelpers())
 }
-
 export function bytesToBase64(bytes) {
   if (typeof globalThis.btoa === 'function') {
     const CHUNK = 0x2000
@@ -582,6 +592,8 @@ export const Composer = memo(function Composer({
   sessionId,
   placeholder,
   disabled,
+  waitingForModel = false,
+  readOnly = false,
   running,
   onSend,
   onStop,
@@ -610,9 +622,15 @@ export const Composer = memo(function Composer({
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
   const reconnecting = (useConnection ?? NO_CONN_HOOK)(isDisconnected)
   const isRoomChat = Boolean(roster.roomsById?.[sessionId])
-  const isBotDm = Boolean(roster.byId?.[sessionId]) && !isRoomChat
+  const bot = !isRoomChat ? roster.byId?.[sessionId] ?? null : null
+  const isBotDm = Boolean(bot)
   const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
   const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isTeamChat)
+  const showBotFooter = isBotDm && !isSubagent && !isAgentChat
+  const isWaitingForModel = Boolean(waitingForModel || (bot?.waiting === true && !bot?.model))
+  const isReadOnly = Boolean(readOnly || roster?.readOnly)
+  const botControlsDisabled = isReadOnly || disabled
+  const botModelDisabled = isReadOnly || (disabled && !isWaitingForModel)
   const chatInfo = chatOfSession(roster, sessionId)
   const chatId = chatInfo?.id ?? null
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
@@ -656,6 +674,16 @@ export const Composer = memo(function Composer({
   const fileInput = useRef(null)
   const openModelRef = useRef(undefined)
   const openPermissionRef = useRef(undefined)
+  const openFolderRef = useRef(undefined)
+  const pendingBotPickerRef = useRef(null)
+  const botId = bot?.id ?? null
+  const botControlsResetKey = bot?.id ?? sessionId
+  const [failedBotControlsKey, setFailedBotControlsKey] = useState(null)
+  const botControlsFailed = failedBotControlsKey !== null && failedBotControlsKey === botControlsResetKey
+  useEffect(() => {
+    if (!showBotFooter) setFailedBotControlsKey(null)
+    else setFailedBotControlsKey(prev => (prev === null || prev === botControlsResetKey ? prev : null))
+  }, [botControlsResetKey, showBotFooter])
   const seqRef = useRef(0)
   const fileQuerySeq = useRef(0)
   const draftEditSeqRef = useRef(0)
@@ -705,10 +733,6 @@ export const Composer = memo(function Composer({
   const restoredFailedSnapshotsRef = useRef(undefined)
   if (restoredFailedSnapshotsRef.current === undefined) restoredFailedSnapshotsRef.current = new Map()
   const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
   const draftScopeIdRef = useRef(draftScopeId)
   draftScopeIdRef.current = draftScopeId
   const chatKeyRef = useRef(chatKey)
@@ -723,12 +747,70 @@ export const Composer = memo(function Composer({
   quotesRef.current = quotes
   const textRef = useRef(text)
   textRef.current = text
-  const noteTextEdit = useCallback(() => {
+  const persistPendingBotDraft = useCallback((pending) => {
+    const rd = pending?.restoreDraft
+    if (!rd?.chatId || rd.edited) return false
+    const sameChat = chatKeyRef.current === rd.chatKey
+    if (sameChat
+      && (draftEditSeqRef.current !== rd.editSeq || textRef.current !== rd.clearedText)) {
+      return false
+    }
+    writeDraft({
+      chatId: rd.chatId,
+      part: (sameChat ? sessionIdRef.current : null) ?? rd.sessionId,
+      text: rd.text,
+      quotes: rd.quotes ?? [],
+      files: rd.files ?? [],
+    })
+    return true
+  }, [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      const pending = pendingBotPickerRef.current
+      pendingBotPickerRef.current = null
+      if (pending) persistPendingBotDraft(pending)
+    }
+  }, [persistPendingBotDraft])
+  const restorePendingBotPicker = useCallback((pending) => {
+    if (!pending || !mountedRef.current) return
+    const rd = pending.restoreDraft
+    if (rd
+      && !rd.edited
+      && chatKeyRef.current === rd.chatKey
+      && draftEditSeqRef.current === rd.editSeq
+      && textRef.current === rd.clearedText) {
+      persistPendingBotDraft(pending)
+      textRef.current = rd.text
+      setText(rd.text)
+      setCaret(rd.caret)
+    }
+    setError(t('Couldn’t run command'))
+  }, [persistPendingBotDraft])
+  useEffect(() => {
+    const pending = pendingBotPickerRef.current
+    pendingBotPickerRef.current = null
+    if (!pending) return
+    if (!showBotFooter && pending.restoreDraft?.chatKey === chatKeyRef.current) {
+      restorePendingBotPicker(pending)
+    } else {
+      persistPendingBotDraft(pending)
+    }
+  }, [botId, showBotFooter, restorePendingBotPicker, persistPendingBotDraft])
+  const bumpDraftEditSeq = useCallback(() => {
     draftEditSeqRef.current += 1
+    const pending = pendingBotPickerRef.current
+    if (pending?.restoreDraft && pending.restoreDraft.chatKey === chatKeyRef.current) {
+      pending.restoreDraft.edited = true
+    }
+  }, [])
+  const noteTextEdit = useCallback(() => {
+    bumpDraftEditSeq()
     textEditSeqRef.current += 1
     const pending = draftSends.get(chatKeyRef.current)
     if (pending) pending.textEdited = true
-  }, [])
+  }, [bumpDraftEditSeq])
   const syncSavedQuotes = useCallback((targetKey, list, { forceMemory = false } = {}) => {
     if (!targetKey) return
     const scopeId = draftScopeIdRef.current
@@ -766,26 +848,26 @@ export const Composer = memo(function Composer({
     syncSavedQuotes(chatKeyRef.current, nextQuotes, { forceMemory: true })
   }, [syncSavedQuotes])
   const removeQuote = useCallback((id) => {
-    draftEditSeqRef.current += 1
+    bumpDraftEditSeq()
     textEditSeqRef.current += 1
     const next = (quotesRef.current ?? []).filter(item => item.id !== id)
     quotesRef.current = next
     persistCurrentQuotes(next)
     setQuotes(next)
-  }, [persistCurrentQuotes])
+  }, [bumpDraftEditSeq, persistCurrentQuotes])
   const updateQuoteNote = useCallback((id, note) => {
-    draftEditSeqRef.current += 1
+    bumpDraftEditSeq()
     textEditSeqRef.current += 1
     const next = (quotesRef.current ?? []).map(item => (item.id === id ? { ...item, note } : item))
     quotesRef.current = next
     persistCurrentQuotes(next)
     setQuotes(next)
-  }, [persistCurrentQuotes])
+  }, [bumpDraftEditSeq, persistCurrentQuotes])
   const insertQuote = useCallback((raw, annotation = '') => {
     const excerpt = String(raw ?? '').trim()
     if (excerpt === '') return false
     const note = String(annotation ?? '').trim()
-    draftEditSeqRef.current += 1
+    bumpDraftEditSeq()
     textEditSeqRef.current += 1
     const entry = { id: nextQuoteId(), quote: excerpt, note }
     const next = [...(quotesRef.current ?? []), entry]
@@ -802,7 +884,7 @@ export const Composer = memo(function Composer({
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusComposer)
     else focusComposer()
     return true
-  }, [persistCurrentQuotes])
+  }, [bumpDraftEditSeq, persistCurrentQuotes])
   const persistCurrentDraft = useCallback(() => {
     const scopeId = draftScopeIdRef.current
     if (!scopeId || hydratedChatRef.current !== scopeId) return
@@ -1320,18 +1402,18 @@ export const Composer = memo(function Composer({
     else if (skippedDirs > 0) setError(t('Folders cannot be attached as files'))
     else if (next.length > 0) setError(null)
     if (next.length > 0) {
-      draftEditSeqRef.current += 1
+      bumpDraftEditSeq()
       const merged = [...(attachmentsRef.current ?? []), ...next]
       attachmentsRef.current = merged
       setAttachments(merged)
       for (const item of next) startAttachmentUpload(item)
     }
-  }, [disabled, buildAttachmentEntries, startAttachmentUpload])
+  }, [disabled, buildAttachmentEntries, startAttachmentUpload, bumpDraftEditSeq])
 
   if (addFilesRef) addFilesRef.current = addFiles
 
   const removeAttachment = useCallback((id) => {
-    draftEditSeqRef.current += 1
+    bumpDraftEditSeq()
     abortUpload(id)
     setZoomedAttachment(cur => (cur?.id === id ? null : cur))
     const current = attachmentsRef.current ?? []
@@ -1356,7 +1438,7 @@ export const Composer = memo(function Composer({
       })
     }
     setAttachments(next)
-  }, [chatId, sessionId, abortUpload])
+  }, [chatId, sessionId, abortUpload, bumpDraftEditSeq])
 
   const putBackPaste = useCallback((item) => {
     if (!item?.pastedText) return
@@ -1680,7 +1762,7 @@ export const Composer = memo(function Composer({
           const textOrQuotesChanged = nextText !== (textRef.current ?? '') || restoredQuotes.length > 0
           if (textOrQuotesChanged) skipNextSaveRef.current = true
           if (nextText !== textRef.current) noteTextEdit()
-          else draftEditSeqRef.current += 1
+          else bumpDraftEditSeq()
           textRef.current = nextText
           setText(nextText)
           setCaret(nextText.length)
@@ -1721,7 +1803,7 @@ export const Composer = memo(function Composer({
     }
 
     if (nextText !== textRef.current) noteTextEdit()
-    else draftEditSeqRef.current += 1
+    else bumpDraftEditSeq()
     textRef.current = nextText
     setText(nextText)
     setCaret(nextText.length)
@@ -1798,7 +1880,7 @@ export const Composer = memo(function Composer({
     }
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusEnd)
     else focusEnd()
-  }, [startAttachmentUpload, persistCurrentQuotes, noteTextEdit])
+  }, [startAttachmentUpload, persistCurrentQuotes, noteTextEdit, bumpDraftEditSeq])
 
   const runClassicCommand = useCallback(async (line, items = []) => {
     if (!isAgentChat || disabled || typeof actions?.runSessionCommand !== 'function') return false
@@ -1840,27 +1922,57 @@ export const Composer = memo(function Composer({
     }
   }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls])
 
-  const openModelPicker = useCallback(() => {
-    if (disabled) return
-    if (typeof openModelRef.current === 'function') {
-      openModelRef.current()
-      return
-    }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
-    triggerBtn?.focus?.({ preventScroll: true })
-    triggerBtn?.click?.()
-  }, [disabled])
+  const pickerStateRef = useRef(null)
+  pickerStateRef.current = {
+    isAgentChat,
+    disabled,
+    showBotFooter,
+    botId,
+    botControlsDisabled,
+    botModelDisabled,
+    botControlsFailed,
+  }
 
-  const openPermissionPicker = useCallback(() => {
-    if (disabled) return
-    if (typeof openPermissionRef.current === 'function') {
-      openPermissionRef.current()
+  const openPicker = useCallback((kind, restoreDraft = null) => {
+    const live = pickerStateRef.current
+    if (!live) return
+    const isModel = kind === 'model'
+    const isPerm = kind === 'permission'
+    if (live.isAgentChat) {
+      if (live.disabled || (!isModel && !isPerm)) return
+    } else if (!live.showBotFooter || live.botControlsFailed || (isModel ? live.botModelDisabled : live.botControlsDisabled)) {
       return
     }
-    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
-    triggerBtn?.focus?.({ preventScroll: true })
-    triggerBtn?.click?.()
-  }, [disabled])
+    const ref = isModel ? openModelRef : isPerm ? openPermissionRef : openFolderRef
+    if (typeof ref.current === 'function') {
+      pendingBotPickerRef.current = null
+      ref.current()
+      return
+    }
+    const selector = live.isAgentChat
+      ? (isModel
+        ? '[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact'
+        : '[data-classic-controls] .dsb-perm-btn')
+      : (isModel
+        ? '[data-bot-controls] .bt-model-trigger-compact'
+        : isPerm
+          ? '[data-bot-controls] .bt-perm-trigger'
+          : '[data-bot-controls] .bt-folder-trigger')
+    const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.(selector)
+    if (triggerBtn) {
+      pendingBotPickerRef.current = null
+      triggerBtn.focus?.({ preventScroll: true })
+      triggerBtn.click?.()
+      return
+    }
+    if (!live.isAgentChat && live.showBotFooter && live.botId && !live.botControlsFailed) {
+      pendingBotPickerRef.current = {
+        kind,
+        botId: live.botId,
+        ...(restoreDraft ? { restoreDraft } : {}),
+      }
+    }
+  }, [])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return
@@ -1935,6 +2047,7 @@ export const Composer = memo(function Composer({
     planActive,
   }), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
 
+  const canOpenBotControls = showBotFooter && !botControlsDisabled && !botControlsFailed
   const composerMenus = useComposerMenusModule(Boolean(trigger))
   const menuItems = useMemo(() => (trigger && composerMenus
     ? composerMenus.buildComposerMenuItems({
@@ -1947,12 +2060,13 @@ export const Composer = memo(function Composer({
       actions,
       classicCatalog,
       onRunCommand: line => { void runClassicCommand(line) },
-      onOpenModel: isAgentChat ? openModelPicker : null,
+      onOpenModel: isAgentChat || canOpenBotControls ? () => openPicker('model') : null,
       onAttachFile: isAgentChat ? openFilePicker : null,
-      onOpenPermission: isAgentChat ? openPermissionPicker : null,
+      onOpenPermission: isAgentChat || canOpenBotControls ? () => openPicker('permission') : null,
+      onOpenFolder: canOpenBotControls ? () => openPicker('folder') : null,
       onOpenFeedback: isAgentChat ? openSessionFeedback : null,
     })
-    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, openModelPicker, openFilePicker, openPermissionPicker, openSessionFeedback])
+    : []), [trigger, composerMenus, roster, sessions, sessionId, actions, classicCatalog, runClassicCommand, isAgentChat, canOpenBotControls, openPicker, openFilePicker, openSessionFeedback])
   const clampedMenuIndex = menuItems.length > 0 ? Math.max(0, Math.min(menuIndex, menuItems.length - 1)) : 0
   const menuOpenRef = useRef(false)
   menuOpenRef.current = menuItems.length > 0
@@ -2050,14 +2164,34 @@ export const Composer = memo(function Composer({
       else focusCaret()
       return
     }
+    const prevText = text
+    const prevCaret = caret
     const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, '')
     textRef.current = nextText
     setText(nextText)
     setCaret(nextCaret)
     setError(null)
     const originChatKey = chatKey
+    const originChatId = chatId
+    const originSessionId = sessionId
+    const clearEditSeq = draftEditSeqRef.current
+    const prevPending = pendingBotPickerRef.current
     try {
-      void Promise.resolve(item.run?.()).catch((failure) => {
+      const result = item.run?.()
+      if (pendingBotPickerRef.current && pendingBotPickerRef.current !== prevPending && !pendingBotPickerRef.current.restoreDraft) {
+        pendingBotPickerRef.current.restoreDraft = {
+          text: prevText,
+          caret: prevCaret,
+          clearedText: nextText,
+          editSeq: clearEditSeq,
+          chatId: originChatId,
+          sessionId: originSessionId,
+          chatKey: originChatKey,
+          quotes: snapshotDraftQuotes(quotesRef.current),
+          files: snapshotDraftFiles(attachmentsRef.current),
+        }
+      }
+      void Promise.resolve(result).catch((failure) => {
         if (mountedRef.current && chatKeyRef.current === originChatKey) {
           setError(hostText(failure?.message ?? String(failure)))
         }
@@ -2163,9 +2297,36 @@ export const Composer = memo(function Composer({
     // instead of sending the literal slash text to the Bot.
     if (!isAgentChat && stagedQuotes.length === 0 && items.length === 0 && /^\/[^\s]+$/u.test(rawValue)) {
       const bare = rawValue.toLowerCase()
+      const submitEditSeq = draftEditSeqRef.current
       const menusMod = await loadComposerMenus().catch(() => null)
+      if (!mountedRef.current
+        || chatKeyRef.current !== originChatKey
+        || sessionIdRef.current !== originSessionId
+        || draftEditSeqRef.current !== submitEditSeq) {
+        return
+      }
+      const live = pickerStateRef.current
+      const liveCanOpenBotControls = Boolean(live?.showBotFooter && !live.botControlsDisabled && !live.botControlsFailed)
+      const bareRestoreDraft = {
+        text: rawText,
+        caret: rawText.length,
+        clearedText: '',
+        editSeq: submitEditSeq,
+        chatId: originChatId,
+        sessionId: originSessionId,
+        chatKey: originChatKey,
+        quotes: snapshotDraftQuotes(stagedQuotes),
+        files: snapshotDraftFiles(items),
+      }
       const matched = menusMod
-        ? menusMod.buildSlashCommands({ roster: rosterRef.current, sessionId: originSessionId, actions })
+        ? menusMod.buildSlashCommands({
+          roster: rosterRef.current,
+          sessionId: originSessionId,
+          actions,
+          onOpenModel: liveCanOpenBotControls ? () => openPicker('model', bareRestoreDraft) : null,
+          onOpenPermission: liveCanOpenBotControls ? () => openPicker('permission', bareRestoreDraft) : null,
+          onOpenFolder: liveCanOpenBotControls ? () => openPicker('folder', bareRestoreDraft) : null,
+        })
           .find(cmd => cmd.kind !== 'insert'
             && typeof cmd.run === 'function'
             && (cmd.name.toLowerCase() === bare
@@ -2182,6 +2343,12 @@ export const Composer = memo(function Composer({
           if (mountedRef.current && chatKeyRef.current === originChatKey) {
             setError(hostText(failure?.message ?? String(failure)))
           }
+        }
+        return
+      }
+      if (live?.showBotFooter && BOT_CONTROL_BARE_COMMANDS.has(bare)) {
+        if (mountedRef.current && chatKeyRef.current === originChatKey) {
+          setError(t('Couldn’t run command'))
         }
         return
       }
@@ -2206,7 +2373,7 @@ export const Composer = memo(function Composer({
           }
           if (lowerToken === 'model' || rawToken === '模型') {
             clearDraft()
-            openModelPicker()
+            openPicker('model')
             return
           }
           if (lowerToken === 'file' || rawToken === '文件') {
@@ -2240,17 +2407,25 @@ export const Composer = memo(function Composer({
             const commands = commandsLoadedForRef.current === originSessionId
               ? classicCommandsRef.current
               : await ensureClassicCommands()
+            if (!mountedRef.current
+              || chatKeyRef.current !== originChatKey
+              || sessionIdRef.current !== originSessionId
+              || draftEditSeqRef.current !== submitEditSeq) {
+              return
+            }
             const resolved = resolveClassicCommand(rawToken, commands)
             if (resolved) {
               if (!hasArgs && items.length === 0 && resolved.name === 'permission') {
+                if (!pickerStateRef.current?.isAgentChat || pickerStateRef.current.disabled) return
                 textRef.current = ''
                 setText('')
                 setCaret(0)
                 if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-                openPermissionPicker()
+                openPicker('permission')
                 return
               }
               if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
+                if (!pickerStateRef.current?.isAgentChat || pickerStateRef.current.disabled) return
                 textRef.current = ''
                 setText('')
                 setCaret(0)
@@ -3069,6 +3244,11 @@ export const Composer = memo(function Composer({
       onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
     }, h(ArrowUpIcon)))
 
+  const composerPlus = !isAgentChat
+    ? h('div', { className: 'dsb-composer-tools' },
+      h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions }))
+    : null
+
   return h('div', { className: 'dsb-composer-wrap' },
     h(FailedSendBar, {
       items: failedSends,
@@ -3093,6 +3273,7 @@ export const Composer = memo(function Composer({
     h('div', {
       className: 'dsb-composer',
       'data-bt-composer': '',
+      'data-bot-footer': showBotFooter || undefined,
       'data-multiline': (text.includes('\n') || quotes.length > 0 || attachments.length > 0) || undefined,
       'data-running': (running && typeof onStop === 'function') || undefined,
       onMouseDown: (event) => {
@@ -3134,28 +3315,57 @@ export const Composer = memo(function Composer({
       onClose: () => { if (!sessionFeedbackBusy) { setSessionFeedbackOpen(false); setSessionFeedbackError('') } },
       onSubmit: data => { void submitSessionFeedback(data) },
     }) : null,
-    isAgentChat
+    isAgentChat || showBotFooter
       ? h(Fragment, null,
         inputField,
-        h('div', { className: 'dsb-classic-footer' },
-          h('div', { className: 'dsb-classic-footer-left' },
-            h('div', { className: 'dsb-composer-tools' },
-              h(AgentComposerPlus, { disabled, fileInput, actions })),
-            h(ClassicControls, {
-              sessionId,
-              controls: classicControls,
-              roster,
-              actions,
-              disabled,
-              openModelRef,
-              openPermissionRef,
-              onCompact: () => runClassicCommand('/compact'),
-              onUpdated: setClassicControls,
-            })),
+        h('div', { className: showBotFooter ? 'dsb-classic-footer dsb-bot-footer' : 'dsb-classic-footer' },
+          h('div', { className: showBotFooter ? 'dsb-classic-footer-left dsb-bot-footer-left' : 'dsb-classic-footer-left' },
+            isAgentChat
+              ? h('div', { className: 'dsb-composer-tools' },
+                h(AgentComposerPlus, { disabled, fileInput, actions }))
+              : composerPlus,
+            isAgentChat
+              ? h(ClassicControls, {
+                sessionId,
+                controls: classicControls,
+                roster,
+                actions,
+                disabled,
+                openModelRef,
+                openPermissionRef,
+                onCompact: () => runClassicCommand('/compact'),
+                onUpdated: setClassicControls,
+              })
+              : h(SilentErrorBoundary, {
+                name: 'bot-controls',
+                resetKey: botControlsResetKey,
+                actions,
+                onError: () => {
+                  const pending = pendingBotPickerRef.current
+                  pendingBotPickerRef.current = null
+                  BotControls.reset?.()
+                  setFailedBotControlsKey(botControlsResetKey)
+                  if (pending && pending.botId === botId) {
+                    restorePendingBotPicker(pending)
+                  }
+                },
+              },
+              h(BotControls, {
+                bot,
+                roster,
+                actions,
+                disabled: botControlsDisabled,
+                modelDisabled: botModelDisabled,
+                waitingForModel: isWaitingForModel,
+                openModelRef,
+                openPermissionRef,
+                openFolderRef,
+                pendingPickerRef: pendingBotPickerRef,
+                fieldRef: field,
+              }))),
           trailingControls))
       : h(Fragment, null,
-        h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+        composerPlus,
         inputField,
         trailingControls)))
 })
@@ -3268,6 +3478,8 @@ export const ComposerArea = memo(function ComposerArea({
       : h(Composer, {
         sessionId: composerSessionId,
         disabled: locked,
+        waitingForModel,
+        readOnly,
         running,
         placeholder,
         onSend,

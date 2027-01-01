@@ -17,7 +17,7 @@ const { JSDOM } = requireHarness('jsdom')
 // motion.js; they run in each test's jsdom document through the vm context.
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installCompiledStyles } from './src/client/styles.js'",
+    contents: "export { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles } from './src/client/styles.js'; export { tailSheets } from './src/client/style-install.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -191,6 +191,31 @@ test('a compiled style removed from outside comes back, until its cleanup runs',
   document.head.appendChild(late)
   await tick()
   assert.equal(style.isConnected, false)
+})
+
+test('re-attaching a detached compiled style preserves tailSheets and lastSheet cascade order', async () => {
+  const { window, module } = bench([])
+  const { installCompiledStyles, installLastStyles, installStyles, tailSheets } = module.exports
+  const { document } = window
+
+  const dispose = installCompiledStyles('.b{position:fixed}', 'shell')
+  const [compiled] = tagged(document, 'shell')
+  const tail = installStyles('.tail{color:blue}', 'tail-sheet')
+  tailSheets.add(tail)
+  const userLast = installLastStyles('user-css')
+  userLast.textContent = '.b{position:static}'
+
+  const order = () => [...document.head.querySelectorAll('style')].map(node => node.dataset.dshBot)
+  assert.deepEqual(order(), ['shell', 'tail-sheet', 'user-css'])
+
+  compiled.remove()
+  await tick()
+
+  assert.equal(compiled.isConnected, true, 'detached compiled style is re-attached')
+  assert.deepEqual(order(), ['shell', 'tail-sheet', 'user-css'], 'tailSheets and user lastSheet remain after re-attached compiled style')
+
+  tailSheets.delete(tail)
+  dispose()
 })
 
 test('mounting and unmounting compiled styles twice leaves no extra nodes', async () => {

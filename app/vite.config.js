@@ -197,6 +197,7 @@ const SCOPED_LAZY_ALIASES = new Map([
 ])
 const UI_LAZY_ALIASES = new Map([
   ['approval-tail.js', lazyTarget('approval-tail-lazy.js')],
+  ['bot-controls.js', lazyTarget('bot-controls-lazy.js')],
   ['classic-adapter.js', lazyTarget('classic-adapter-lazy.js')],
   ['classic-controls.js', lazyTarget('classic-lazy.js')],
   ['classic-feedback.js', lazyTarget('classic-lazy.js')],
@@ -456,7 +457,7 @@ const ownPrimitives = createOwnPrimitivesPlugin()
 // parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
 // them. A re-export counts as an import of the start code, so without a chunk of their own
 // they would load at start. `npm run first-load` lists what else could move here.
-const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|ui[\\/]deep-view-row)\.js$/
+const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/](?:client[\\/](?:appearance-morph|diagnostics-report|goal-events|icons-more|motion-controls|shortcuts-plugin|style-compile|ui[\\/]deep-view-row)|shared[\\/]theme-edit)\.js$/
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({

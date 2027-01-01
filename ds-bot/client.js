@@ -3672,6 +3672,8 @@ var init_zh = __esm({
       "Folders cannot be attached as files": "不能直接将文件夹作为附件发送",
       "Drop to reference file": "松手以引用文件",
       "Switch model": "切换模型",
+      "Pick a model": "选择模型",
+      "Change working folder": "更改工作文件夹",
       "Choose model and thinking level": "选择模型与思考深度",
       "Attach files to this message": "为这条消息添加附件",
       "Share feedback about this session…": "写下你对这次会话的反馈…",
@@ -8840,6 +8842,8 @@ var init_ja = __esm({
       "Folders cannot be attached as files": "フォルダーは添付できません",
       "Drop to reference file": "ドロップしてファイルを参照",
       "Switch model": "モデルを切り替え",
+      "Pick a model": "モデルを選択",
+      "Change working folder": "作業フォルダーを変更",
       "Choose model and thinking level": "モデルと思考レベルを選択",
       "Attach files to this message": "このメッセージにファイルを添付",
       "Share feedback about this session…": "このセッションのフィードバックを入力…",
@@ -14044,6 +14048,8 @@ var init_ko = __esm({
       "Folders cannot be attached as files": "폴더는 파일로 첨부할 수 없습니다",
       "Drop to reference file": "파일을 참조하려면 놓으세요",
       "Switch model": "모델 전환",
+      "Pick a model": "모델 선택",
+      "Change working folder": "작업 폴더 변경",
       "Choose model and thinking level": "모델 및 추론 수준 선택",
       "Attach files to this message": "이 메시지에 파일 첨부",
       "Share feedback about this session…": "이 세션에 대한 피드백을 남겨 주세요…",
@@ -19249,6 +19255,8 @@ var init_es = __esm({
       "Folders cannot be attached as files": "No se pueden adjuntar carpetas como archivos",
       "Drop to reference file": "Suelta para referenciar el archivo",
       "Switch model": "Cambiar modelo",
+      "Pick a model": "Elegir un modelo",
+      "Change working folder": "Cambiar carpeta de trabajo",
       "Choose model and thinking level": "Elegir modelo y nivel de razonamiento",
       "Attach files to this message": "Adjuntar archivos a este mensaje",
       "Share feedback about this session…": "Comparte comentarios sobre esta sesión…",
@@ -24410,6 +24418,8 @@ var init_fr = __esm({
       "Folders cannot be attached as files": "Les dossiers ne peuvent pas être joints comme fichiers",
       "Drop to reference file": "Déposez pour référencer le fichier",
       "Switch model": "Changer de modèle",
+      "Pick a model": "Choisir un modèle",
+      "Change working folder": "Changer le dossier de travail",
       "Choose model and thinking level": "Choisir le modèle et le niveau de réflexion",
       "Attach files to this message": "Joindre des fichiers à ce message",
       "Share feedback about this session…": "Partagez vos retours sur cette session…",
@@ -29614,6 +29624,8 @@ var init_de = __esm({
       "Folders cannot be attached as files": "Ordner können nicht als Dateien angehängt werden",
       "Drop to reference file": "Ablegen, um Datei zu referenzieren",
       "Switch model": "Modell wechseln",
+      "Pick a model": "Modell auswählen",
+      "Change working folder": "Arbeitsordner ändern",
       "Choose model and thinking level": "Modell und Denkintensität wählen",
       "Attach files to this message": "Dateien an diese Nachricht anhängen",
       "Share feedback about this session…": "Feedback zu dieser Sitzung teilen…",
@@ -33129,6 +33141,31 @@ function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
   return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
 }
 
+// src/client/diagnostics-report.js
+init_i18n();
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+var URL_LIMIT = 7e3;
+var WHAT_MAX = 2e3;
+var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
+var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+function issueUrl(base, { what = "", diagnostics }) {
+  const text = what.trim().slice(0, WHAT_MAX);
+  const title = text.split("\n")[0].slice(0, 80);
+  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
+  const full2 = build(diagnostics);
+  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
+  const facts2 = build(`${diagnostics.split("\n\n")[0]}
+
+${REST_NOTE}`);
+  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
+}
+
 // src/client/diagnostics.js
 init_i18n();
 var MAX = 30;
@@ -33162,13 +33199,6 @@ var clearClientErrors = () => {
   entries.length = 0;
 };
 var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
 var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
 function extractProviderReason(raw, code, status) {
   if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
@@ -33188,21 +33218,6 @@ function failureLabelWithStatus(code, status, message) {
   if (status === void 0 || status === null || status === "") return base;
   const codeText = String(status);
   return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
-}
-var URL_LIMIT = 7e3;
-var WHAT_MAX = 2e3;
-var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
-var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
-function issueUrl(base, { what = "", diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX);
-  const title = text.split("\n")[0].slice(0, 80);
-  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
-  const full2 = build(diagnostics);
-  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
-  const facts2 = build(`${diagnostics.split("\n\n")[0]}
-
-${REST_NOTE}`);
-  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
 }
 
 // src/client/rpc-error.js
@@ -45928,18 +45943,7 @@ function resolveThemes(prefs, custom = {}) {
   return { ...BUILT_IN_THEMES, ...custom, ...own };
 }
 
-// src/client/themes.js
-var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
-var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
-.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
-var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
-var SIDEBAR_TINT = 0.4;
-var FLOATING = 0.94;
-var round = (alpha) => Math.round(alpha * 100) / 100;
-var washColor = (mode, alpha) => rgba(mode.bg, alpha);
-var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
-var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
-var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+// src/shared/theme-edit.js
 var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
 var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
@@ -46042,9 +46046,24 @@ function deriveThemeMode(canvasHex, accentHex, appearance) {
     userText: accentInk(accent)
   };
 }
+
+// src/client/themes.js
+var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
+var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
+.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
+var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
+var SIDEBAR_TINT = 0.4;
+var FLOATING = 0.94;
+var round = (alpha) => Math.round(alpha * 100) / 100;
+var washColor = (mode, alpha) => rgba(mode.bg, alpha);
+var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
+var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
+var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+var channels2 = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var distance2 = (a, b2) => Math.max(...channels2(a).map((value, index) => Math.abs(value - channels2(b2)[index])));
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
-  const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
+  const taken = (ink) => isHex(accent) && distance2(INKS[ink][dark ? 1 : 0], accent) < 40;
   return [
     ...CHART_INKS.filter((ink) => !taken(ink)).map((ink) => `var(--bt-ink-${ink})`),
     ...CHART_INKS.filter(taken).map((ink) => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`)
@@ -46535,6 +46554,23 @@ function mountUserStylesheet(doc, css) {
   }
 }
 
+// src/client/appearance-morph.js
+var morphTimer = 0;
+function triggerColorMorph(durationMs = 280, targetDocument = globalThis.document, targetWindow = globalThis.window) {
+  const body = targetDocument?.body;
+  if (!body || typeof body.setAttribute !== "function") return false;
+  if (body.dataset?.btEffects === "off") return false;
+  if (targetWindow?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return false;
+  body.setAttribute("data-bt-color-morph", "");
+  clearTimeout(morphTimer);
+  morphTimer = setTimeout(() => {
+    body.removeAttribute?.("data-bt-color-morph");
+    morphTimer = 0;
+  }, durationMs);
+  return true;
+}
+var DEFAULT_APPEARANCE_CHANGE = { theme: "deepseek", accent: null, appearance: { radius: null, density: null, background: null, css: null, mode: null, uiFont: null, codeFont: null, fontSize: null, lineHeight: null, material: null } };
+
 // src/client/appearance.js
 var DENSITY = {
   compact: `.bt-row{min-height:44px;padding:5px 8px;--bt-q-top:1px;--bt-q-hop:-2px}
@@ -46840,21 +46876,6 @@ function watchSafeAppearance(target = globalThis.window, now3 = () => Date.now()
     stop();
   };
 }
-var morphTimer = 0;
-function triggerColorMorph(durationMs = 280, targetDocument = globalThis.document, targetWindow = globalThis.window) {
-  const body = targetDocument?.body;
-  if (!body || typeof body.setAttribute !== "function") return false;
-  if (body.dataset?.btEffects === "off") return false;
-  if (targetWindow?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return false;
-  body.setAttribute("data-bt-color-morph", "");
-  clearTimeout(morphTimer);
-  morphTimer = setTimeout(() => {
-    body.removeAttribute?.("data-bt-color-morph");
-    morphTimer = 0;
-  }, durationMs);
-  return true;
-}
-var DEFAULT_APPEARANCE_CHANGE = { theme: "deepseek", accent: null, appearance: { radius: null, density: null, background: null, css: null, mode: null, uiFont: null, codeFont: null, fontSize: null, lineHeight: null, material: null } };
 
 // src/client/appearance-dsh.js
 function dshAppearanceCss({ appearance, fonts = false } = {}) {
@@ -47312,131 +47333,6 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
-}
 
 // src/client/managed-style.js
 var PLUGIN_ID2 = "ds-bot";
@@ -47535,7 +47431,7 @@ function springEasing(stiffness, damping, velocity = 0) {
   const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
   return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
 }
-var springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+var springFrom = (curve, distance3, velocity) => Math.abs(distance3) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance3);
 function launch(node, frames, options) {
   const animation = node.animate(frames, options);
   const now3 = globalThis.document?.timeline?.currentTime;
@@ -48246,6 +48142,138 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
+}
+
+// src/client/style-compile.js
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  let reattached = false;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) {
+      document.head.appendChild(entry.style);
+      reattached = true;
+    }
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+  if (reattached) syncTailOrder();
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
 }
 
 // src/client/styles.js
@@ -77598,10 +77626,10 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     chooseEffort: (effort) => onPickEffort ? onPickEffort(effort) : run2(actions.updateBot(bot.id, { effort: effort ?? null }))
   };
 }
-var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel }) => {
+var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel, emptyLabel: customEmptyLabel, attention = false }) => {
   const { shown, models: models2, withEfforts, effortLabel, inherited, local, current: current2, presets } = picker;
-  const emptyLabel = unsetLabel ?? t("Choose a model");
-  const accessibleName = unsetLabel !== void 0 ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t("Model: {model}", { model: shown?.name ?? t("none") });
+  const emptyLabel = unsetLabel ?? customEmptyLabel ?? t("Choose a model");
+  const accessibleName = unsetLabel !== void 0 ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t("Model: {model}", { model: shown?.name ?? customEmptyLabel ?? t("none") });
   if (compact2) {
     const sub2 = withEfforts && effortLabel !== void 0 ? effortLabel : null;
     const name = presets?.list.find(({ id }) => id === presets.current)?.name ?? (local && current2.endsWith("/default") ? shown?.provider : shown?.name) ?? emptyLabel;
@@ -77618,6 +77646,7 @@ var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen,
         title: [name, sub2].filter(Boolean).join(" · "),
         "data-missing": shown !== void 0 && !shown.served && models2.length > 0 ? "" : void 0,
         "data-empty": !shown || void 0,
+        "data-attention": attention ? "" : void 0,
         onClick
       },
       (0, import_react53.createElement)("span", { className: "bt-model-name" }, name),
@@ -77753,8 +77782,20 @@ var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
   return props.inline ? (0, import_react53.createElement)(InlineModelMenu, props) : (0, import_react53.createElement)(PopupModelMenu, props);
 }
-function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, presets }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align, void 0, withEfforts ? 400 : void 0);
+function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, onAfterPick, withEfforts = true, fallbackModel, unsetLabel, emptyLabel, attention = false, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, presets }) {
+  const effortChangedRef = (0, import_react53.useRef)(false);
+  const handleDismiss = (reason) => {
+    const changed = effortChangedRef.current;
+    effortChangedRef.current = false;
+    if (changed && reason !== "escape") onAfterPick?.(reason);
+  };
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align, handleDismiss, withEfforts ? 400 : void 0);
+  (0, import_react53.useEffect)(() => {
+    if (disabled && isOpen) {
+      effortChangedRef.current = false;
+      close();
+    }
+  }, [disabled, isOpen]);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, presets });
   const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
@@ -77764,6 +77805,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       if (disabled) return;
       button.current?.focus?.();
       if (!isOpen) {
+        effortChangedRef.current = false;
         picker.opened();
         open();
       }
@@ -77785,13 +77827,18 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
   const toggle = () => {
     if (disabled) return;
     if (isOpen) {
+      const changed = effortChangedRef.current;
+      effortChangedRef.current = false;
       close();
+      if (changed) onAfterPick?.();
       return;
     }
+    effortChangedRef.current = false;
     picker.opened();
     open();
   };
   const pick2 = (ref, meta) => {
+    effortChangedRef.current = false;
     close();
     if (disabled) return;
     if (allowEngineSwitch && isEngineSwitch(bot, ref)) {
@@ -77800,12 +77847,18 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
     }
     if (allowEngineSwitch) onStageEngineSwitch?.(null);
     picker.choose(ref);
+    onAfterPick?.();
+  };
+  const pickEffort = (effort) => {
+    if (disabled) return;
+    effortChangedRef.current = true;
+    return picker.chooseEffort(effort);
   };
   const isLocalTab = allowEngineSwitch && picker.tab === "local";
   return (0, import_react53.createElement)(
     import_react53.Fragment,
     null,
-    modelTrigger(picker, { wide, compact: compact2, disabled, button, isOpen, onClick: toggle, unsetLabel }),
+    modelTrigger(picker, { wide, compact: compact2, disabled, button, isOpen, onClick: toggle, unsetLabel, emptyLabel, attention }),
     shownPlace ? (0, import_react_dom7.createPortal)((0, import_react53.createElement)(
       "div",
       { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, "data-wide": wide || void 0, role: "menu", "aria-label": modelMenuLabel(bot), style: shownPlace, "data-leaving": leaving || void 0 },
@@ -77815,7 +77868,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       hasEfforts || manage ? (0, import_react53.createElement)(
         "div",
         { className: "bt-model-foot" },
-        hasEfforts ? (0, import_react53.createElement)(EffortBar, { key: picker.current ?? "", reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? (0, import_react53.createElement)(EffortBar, { key: picker.current ?? "", reasoning: picker.reasoning, current: picker.picked, onPick: pickEffort }) : null,
         hasEfforts && manage ? (0, import_react53.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null
       ) : null
@@ -78632,9 +78685,13 @@ function FolderMenu({
   run: run2,
   onPick,
   onCommit,
+  onAfterPick,
   wide = false,
+  pill = false,
+  align = "right",
   disabled = false,
-  portalRef
+  portalRef,
+  openRef
 }) {
   const committedSel = normalizeSelection(value, extraDirs);
   const allowMultiple = multiple && !team && typeof onCommit === "function";
@@ -78699,16 +78756,22 @@ function FolderMenu({
     };
   }, [actions]);
   const commitStaged = () => {
-    if (!activeRef.current) return;
+    if (!activeRef.current) return false;
+    if (disabled) {
+      cancelStaged();
+      return false;
+    }
     closeSession();
-    if (!allowMultiple) return;
+    if (!allowMultiple) return false;
     const finalSel = multiRef.current ? draftRef.current : { workDir: draftRef.current.workDir, extraDirs: [] };
     draftRef.current = finalSel;
     setDraftSel(finalSel);
     rememberEntries([...finalSel.workDir ? [finalSel.workDir] : [], ...finalSel.extraDirs]);
     if (!sameSelection(finalSel, initialRef.current)) {
       void onCommitRef.current?.({ workDir: finalSel.workDir, extraDirs: finalSel.extraDirs });
+      return true;
     }
+    return false;
   };
   const cancelStaged = () => {
     if (!activeRef.current) return;
@@ -78718,9 +78781,15 @@ function FolderMenu({
   };
   const handleDismiss = (reason) => {
     if (reason === "escape") cancelStaged();
-    else commitStaged();
+    else if (commitStaged()) onAfterPick?.(reason);
   };
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, "right", handleDismiss);
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, align, handleDismiss);
+  (0, import_react55.useEffect)(() => {
+    if (disabled && isOpen) {
+      cancelStaged();
+      close();
+    }
+  }, [disabled, isOpen]);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
   const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
@@ -78772,21 +78841,40 @@ function FolderMenu({
     }
     open();
   };
+  const isOpenRef = (0, import_react55.useRef)(isOpen);
+  isOpenRef.current = isOpen;
+  const openMenuRef = (0, import_react55.useRef)(null);
+  openMenuRef.current = openMenu;
+  (0, import_react55.useEffect)(() => {
+    if (!openRef) return void 0;
+    openRef.current = () => {
+      if (disabled) return;
+      button.current?.focus?.();
+      if (!isOpenRef.current) openMenuRef.current?.();
+    };
+    return () => {
+      openRef.current = void 0;
+    };
+  }, [openRef, disabled, button]);
   const toggle = () => {
+    if (disabled) return;
     if (isOpen) {
-      commitStaged();
+      const committed = commitStaged();
       close();
+      if (committed) onAfterPick?.();
       return;
     }
     openMenu();
   };
   const commitSingle = (path2) => {
+    if (disabled) return;
     closeSession();
     const next = applyFolderOp(initialRef.current, { type: "pickSingle", path: path2, teamPath });
     draftRef.current = next;
     setDraftSel(next);
     if (next.workDir) rememberEntries([next.workDir]);
     close();
+    onAfterPick?.();
     if (allowMultiple) {
       if (!sameSelection(next, initialRef.current)) {
         void onCommitRef.current?.({ workDir: next.workDir, extraDirs: [] });
@@ -78796,13 +78884,14 @@ function FolderMenu({
     if (path2 !== (value ?? "")) void onPick?.(path2);
   };
   const toggleMode = () => {
-    if (!allowMultiple) return;
+    if (disabled || !allowMultiple) return;
     setProblem("");
     const nextMulti = !multiRef.current;
     multiRef.current = nextMulti;
     setMultiMode(nextMulti);
   };
   const toggleDefault = () => {
+    if (disabled) return;
     setProblem("");
     if (!multi) {
       commitSingle("");
@@ -78818,7 +78907,7 @@ function FolderMenu({
     setDraftSel(next);
   };
   const toggleMulti = (path2) => {
-    if (!path2) return;
+    if (disabled || !path2) return;
     const already = isPathChecked(path2);
     if (!already && atLimit) {
       setProblem(t("Up to {count} extra folders.", { count: maxExtra }));
@@ -78832,8 +78921,10 @@ function FolderMenu({
     setSessionFolders((prev) => mergeFolderEntries(prev, [path2], teamPath));
   };
   const finishDone = () => {
+    if (disabled) return;
     commitStaged();
     close();
+    onAfterPick?.();
   };
   const isLocalElectron = typeof window !== "undefined" && Boolean(window.dsBotApp);
   const browse = (path2, hiddenOverride) => {
@@ -78854,6 +78945,7 @@ function FolderMenu({
     });
   };
   const createFolder = () => {
+    if (disabled) return;
     const name = newFolderName.trim();
     if (!name || !listing?.path || creatingBusy || typeof actions?.folderMkdir !== "function") return;
     const openEpoch = openEpochRef.current;
@@ -78877,6 +78969,7 @@ function FolderMenu({
     );
   };
   const pickNative = () => {
+    if (disabled) return;
     if (!isLocalElectron && typeof actions?.folderList === "function") {
       browse(menuSel.workDir || (teamPath || void 0));
       return;
@@ -78913,6 +79006,7 @@ function FolderMenu({
     }));
   };
   const typed = () => {
+    if (disabled) return;
     if (multi) {
       const paths = parsePathLines(typedDraft);
       if (paths.length === 0) return;
@@ -79242,6 +79336,7 @@ function FolderMenu({
         type: "button",
         className: "bt-model-trigger bt-folder-trigger",
         "data-wide": wide || void 0,
+        "data-pill": pill || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
         "aria-label": team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
@@ -79249,11 +79344,12 @@ function FolderMenu({
         onClick: toggle,
         disabled
       },
+      pill ? (0, import_react55.createElement)("span", { className: "bt-folder-lead", "aria-hidden": true }, (0, import_react55.createElement)(FolderIcon)) : null,
       (0, import_react55.createElement)(
         "span",
         { className: "bt-model-copy" },
         (0, import_react55.createElement)("span", { className: "bt-model-name" }, triggerName),
-        triggerSub ? (0, import_react55.createElement)("span", { className: "bt-model-provider" }, triggerSub) : null
+        !pill && triggerSub ? (0, import_react55.createElement)("span", { className: "bt-model-provider" }, triggerSub) : null
       ),
       (0, import_react55.createElement)(Caret)
     ),
@@ -79272,11 +79368,15 @@ function WorkingFolders({
   multiple = true,
   compact: compact2 = false,
   wide = false,
+  pill = false,
+  align = "right",
   actions,
   run: run2,
   onChange,
+  onAfterPick,
   disabled = false,
-  portalRef
+  portalRef,
+  openRef
 }) {
   const serverSel = normalizeSelection(workDir, extraDirs);
   const serverKey = selectionKey(serverSel);
@@ -79346,20 +79446,28 @@ function WorkingFolders({
     group,
     multiple: true,
     wide,
+    pill,
+    align,
     actions,
     run: run2,
     disabled,
     portalRef,
+    openRef,
+    onAfterPick,
     onCommit: commit
   } : {
     value: shown.workDir || void 0,
     group,
     multiple: false,
     wide,
+    pill,
+    align,
     actions,
     run: run2,
     disabled,
     portalRef,
+    openRef,
+    onAfterPick,
     onPick: (path2) => onChangeRef.current({ workDir: path2 })
   };
   if (compact2) return (0, import_react55.createElement)(FolderMenu, menuProps);
@@ -87378,6 +87486,33 @@ var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compact
   group: (items) => ({ kind: "event-group", index: items[0].index, items })
 });
 
+// src/client/goal-events.js
+init_i18n();
+function goalEventText(reply) {
+  switch (reply?.event) {
+    case "draft":
+      return t("Setting a goal");
+    case "start":
+      return t("Goal set: {title} · {count} stages", { title: reply.title, count: reply.count });
+    case "pass":
+      return reply.next === void 0 ? t("All {count} stages passed", { count: reply.count }) : t("Stage {n} passed · now stage {m}: {next}", { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next });
+    case "rework":
+      return t("Stage {n} sent back for rework", { n: reply.stage });
+    case "revise":
+      return t("Goal updated");
+    case "pause":
+      return t("Goal paused");
+    case "resume":
+      return t("Goal resumed");
+    case "complete":
+      return t("Goal reached: {title}", { title: reply.title });
+    case "stop":
+      return t("Goal stopped");
+    default:
+      return reply?.title ?? "";
+  }
+}
+
 // src/client/goal-model.js
 init_i18n();
 var REPORTED = /* @__PURE__ */ new Set(["reported", "done"]);
@@ -87425,30 +87560,6 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
     faces,
     stages: stageViews
   };
-}
-function goalEventText(reply) {
-  switch (reply?.event) {
-    case "draft":
-      return t("Setting a goal");
-    case "start":
-      return t("Goal set: {title} · {count} stages", { title: reply.title, count: reply.count });
-    case "pass":
-      return reply.next === void 0 ? t("All {count} stages passed", { count: reply.count }) : t("Stage {n} passed · now stage {m}: {next}", { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next });
-    case "rework":
-      return t("Stage {n} sent back for rework", { n: reply.stage });
-    case "revise":
-      return t("Goal updated");
-    case "pause":
-      return t("Goal paused");
-    case "resume":
-      return t("Goal resumed");
-    case "complete":
-      return t("Goal reached: {title}", { title: reply.title });
-    case "stop":
-      return t("Goal stopped");
-    default:
-      return reply?.title ?? "";
-  }
 }
 
 // src/shared/failure-recovery.js
@@ -102010,8 +102121,8 @@ function orderedPermissionOptions(options = []) {
   }
   return { safe: safe2, danger };
 }
-function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false, disabled = false }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240);
+function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false, compact: compact2 = false, align = "right", disabled = false, openRef, onAfterPick }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(wide ? 260 : 240, align);
   const [pending, setPending] = (0, import_react95.useState)(null);
   const flight = (0, import_react95.useRef)({ value: void 0, latest: void 0 });
   (0, import_react95.useEffect)(() => {
@@ -102021,6 +102132,21 @@ function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false
   (0, import_react95.useEffect)(() => {
     if (disabled && isOpen) close();
   }, [disabled, isOpen]);
+  const isOpenRef = (0, import_react95.useRef)(isOpen);
+  isOpenRef.current = isOpen;
+  const openMenuRef = (0, import_react95.useRef)(open);
+  openMenuRef.current = open;
+  (0, import_react95.useEffect)(() => {
+    if (!openRef) return void 0;
+    openRef.current = () => {
+      if (disabled) return;
+      button.current?.focus?.();
+      if (!isOpenRef.current) openMenuRef.current?.();
+    };
+    return () => {
+      openRef.current = void 0;
+    };
+  }, [openRef, disabled, button]);
   const send = (value) => {
     flight.current.value = value;
     void Promise.resolve(onPick(value)).then((done) => done !== false, () => false).then((ok) => {
@@ -102040,7 +102166,8 @@ function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false
   const pick2 = (value) => {
     if (disabled) return;
     close();
-    button.current?.focus?.({ preventScroll: true });
+    if (typeof onAfterPick === "function") onAfterPick();
+    else button.current?.focus?.({ preventScroll: true });
     if (value === current2 && !repick) return;
     setPending(value);
     if (flight.current.value !== void 0) {
@@ -102093,10 +102220,12 @@ function PermissionPicker({ catalog, saved, onPick, repick = false, wide = false
         type: "button",
         className: "bt-model-trigger bt-perm-trigger",
         "data-wide": wide || void 0,
+        "data-compact": compact2 || void 0,
         "data-danger": currentDanger || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
         "aria-label": t("Permissions: {permission}", { permission: currentLabel }),
+        title: t("Permissions: {permission}", { permission: currentLabel }),
         disabled,
         onClick: toggle,
         onKeyDown: (event) => {
@@ -114709,6 +114838,39 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   ];
 }
 
+// src/client/shortcuts-plugin.js
+var SHORTCUT_GROUPS = [
+  { id: "navigation", label: "Navigation" },
+  { id: "panels", label: "Panels" },
+  { id: "conversation", label: "Conversation" },
+  { id: "application", label: "Application" },
+  { id: "chats", label: "Quick switch" }
+];
+function bindingToDshModifiers(binding) {
+  if (!binding) return [];
+  const mods = [];
+  if (binding.mod) mods.push("primary");
+  if (binding.ctrl) mods.push("control");
+  if (binding.alt) mods.push("alt");
+  if (binding.shift) mods.push("shift");
+  return mods;
+}
+function pluginShortcutDefaults(def) {
+  const code = def?.defaultBinding?.code;
+  if (!code || code === "MouseBack" || code === "MouseForward") return {};
+  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
+  const webModifiers = def?.plugin?.webModifiers;
+  return {
+    "desktop:macos": { code, modifiers: desktopModifiers },
+    "desktop:windows": { code, modifiers: desktopModifiers },
+    "desktop:linux": { code, modifiers: desktopModifiers },
+    ...webModifiers ? {
+      "web:macos": { code, modifiers: webModifiers },
+      "web:windows": { code, modifiers: webModifiers }
+    } : {}
+  };
+}
+
 // src/client/shortcuts-model.js
 init_text();
 var STORAGE_KEY = STORAGE.shortcuts;
@@ -114721,13 +114883,6 @@ var MOUSE_FORWARD_CODE = "MouseForward";
 var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
 var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
 var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
-var SHORTCUT_GROUPS = [
-  { id: "navigation", label: "Navigation" },
-  { id: "panels", label: "Panels" },
-  { id: "conversation", label: "Conversation" },
-  { id: "application", label: "Application" },
-  { id: "chats", label: "Quick switch" }
-];
 var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
   code,
   mod: Boolean(mod),
@@ -114819,30 +114974,6 @@ var SHORTCUT_DEFS = [
 var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]));
 function shortcutsForHost(host = "desktop") {
   return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
-}
-function bindingToDshModifiers(binding) {
-  if (!binding) return [];
-  const mods = [];
-  if (binding.mod) mods.push("primary");
-  if (binding.ctrl) mods.push("control");
-  if (binding.alt) mods.push("alt");
-  if (binding.shift) mods.push("shift");
-  return mods;
-}
-function pluginShortcutDefaults(def) {
-  const code = def?.defaultBinding?.code;
-  if (!code || isMouseBindingCode(code)) return {};
-  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
-  const webModifiers = def?.plugin?.webModifiers;
-  return {
-    "desktop:macos": { code, modifiers: desktopModifiers },
-    "desktop:windows": { code, modifiers: desktopModifiers },
-    "desktop:linux": { code, modifiers: desktopModifiers },
-    ...webModifiers ? {
-      "web:macos": { code, modifiers: webModifiers },
-      "web:windows": { code, modifiers: webModifiers }
-    } : {}
-  };
 }
 var MODIFIER_CODES = /* @__PURE__ */ new Set([
   "ShiftLeft",
@@ -123921,15 +124052,15 @@ function useReleaseArc(cards, leaving) {
     function paint() {
       slides.forEach((node, i) => {
         const d = deltaTo(i);
-        const distance2 = Math.abs(d);
-        const edge = Math.max(0, Math.min(1, (1.5 - distance2) * 2));
+        const distance3 = Math.abs(d);
+        const edge = Math.max(0, Math.min(1, (1.5 - distance3) * 2));
         node.style.visibility = edge ? "" : "hidden";
         if (!edge) return;
-        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance2));
+        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance3));
         const radius = step / Math.sin(angle);
         const x = radius * Math.sin(angle * d);
         const y = radius * (1 - Math.cos(angle * d));
-        node.style.transform = distance2 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
+        node.style.transform = distance3 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
         node.style.opacity = String(edge);
         node.style.setProperty("--rn-light", String(0.75 + 0.25 * focus));
       });
@@ -123949,17 +124080,17 @@ function useReleaseArc(cards, leaving) {
       stop();
       target = count < 3 ? Math.max(0, Math.min(count - 1, next)) : next;
       setIndex(wrap3(target, count));
-      const from = position, distance2 = target - from;
-      const curve = springFrom(SPRING_SLIDE, distance2 * step, speed * step);
+      const from = position, distance3 = target - from;
+      const curve = springFrom(SPRING_SLIDE, distance3 * step, speed * step);
       const start = window.performance.now();
       function tick2(now3) {
         const elapsed = now3 - start;
-        if (!distance2 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
+        if (!distance3 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
           target = position = wrap3(target, count);
           speed = animation = 0;
         } else {
-          position = from + distance2 * curve.progress(elapsed);
-          speed = distance2 * curve.speed(elapsed);
+          position = from + distance3 * curve.progress(elapsed);
+          speed = distance3 * curve.speed(elapsed);
           animation = window.requestAnimationFrame(tick2);
         }
         paint();
@@ -126690,8 +126821,8 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
   }
   const platforms = normalizeStringEnumList(raw.platforms, ANNOUNCEMENT_PLATFORMS, { strict, field: "platforms", context: entryCtx });
   if (platforms === null) return null;
-  const channels2 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
-  if (channels2 === null) return null;
+  const channels3 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
+  if (channels3 === null) return null;
   let minVersion;
   if (raw.minVersion !== void 0) {
     minVersion = cleanSemver(raw.minVersion);
@@ -126740,7 +126871,7 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
       rawSeverity
     ),
     ...platforms ? { platforms } : {},
-    ...channels2 ? { channels: channels2 } : {},
+    ...channels3 ? { channels: channels3 } : {},
     ...minVersion ? { minVersion } : {},
     ...maxVersion ? { maxVersion } : {},
     locales
