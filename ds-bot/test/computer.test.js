@@ -3855,3 +3855,1137 @@ test('computer app-access Full access rolls back on save failure and guards conc
   assert.equal(rt.botOf('w1').computer?.level, undefined, 'aborted Full access must restore previous level')
   rt.save = realSave
 })
+
+// ---- #4998: DSH Desktop Next top-level isolated CUA provider ----
+function isolatedDesktopNextEntries(opts = {}) {
+  const {
+    packageName = '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
+    realm = 'computer-use-next',
+    disabled = false,
+    registryState = 2,
+    registryDisabled = false,
+    settled = true,
+    withDisposeSpy = false,
+    useGetterDisabled = false,
+  } = opts
+  const fiberState = Object.hasOwn(opts, 'fiberState') ? opts.fiberState : 2
+  let providerDisposes = 0
+  let registryDisposes = 0
+  const providerFiber = fiberState === undefined ? undefined : {
+    state: fiberState,
+    ...(withDisposeSpy ? { dispose: async () => { providerDisposes += 1 } } : {}),
+  }
+  const registryFiber = registryState === undefined ? undefined : {
+    state: registryState,
+    ...(withDisposeSpy ? { dispose: async () => { registryDisposes += 1 } } : {}),
+  }
+  const providerEntry = {
+    options: {
+      id: 'computer-use-cua-driver-native',
+      name: packageName,
+      disabled: useGetterDisabled ? { __jsExpr: 'true' } : disabled,
+      isolate: { computerUse: realm },
+    },
+    ...(useGetterDisabled ? { get disabled() { return disabled } } : {}),
+    ...(providerFiber !== undefined ? { fiber: providerFiber } : {}),
+    ...(settled ? {} : { _initTask: Promise.resolve().catch(() => {}) }),
+  }
+  const registryEntry = {
+    options: {
+      id: 'computer-use',
+      name: '@deepseek-ai/dsh-computer-use',
+      ...(registryDisabled ? { disabled: true } : {}),
+      isolate: { computerUse: realm },
+    },
+    ...(registryFiber !== undefined ? { fiber: registryFiber } : {}),
+  }
+  return {
+    entries: [registryEntry, providerEntry],
+    registryEntry,
+    providerEntry,
+    get providerDisposes() { return providerDisposes },
+    get registryDisposes() { return registryDisposes },
+  }
+}
+
+test('#4998: active isolated Desktop Next provider is adopted as shared built-in without double-mounting', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  let importCalls = 0
+  const toolNames = new Set(['cua_driver_native__get_window_state'])
+  const services = {
+    loader: { import: async name => { importCalls += 1; return { name } } },
+    agents: { list: () => [] },
+    tools: {
+      definitions: () => [...toolNames].map(name => ({ name })),
+      get: name => (toolNames.has(name) ? { name } : undefined),
+    },
+    // Main-realm computerUse and cuaEnabled are absent because Desktop Next isolates them.
+  }
+  ctx.get = name => services[name]
+  const iso = isolatedDesktopNextEntries({ withDisposeSpy: true })
+  withCompositionLoader(services, iso.entries)
+  const fibers = withProvider(ctx, services)
+
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+  assert.equal(importCalls, 0, 'adopting an active isolated provider must never import a second copy')
+  assert.equal(fibers.length, 0, 'adopting an active isolated provider must never self-mount fibers')
+  assert.equal(services.computerUse, undefined, 'main-realm computerUse remains untouched')
+
+  // Bot governance, refused driver tools, prompt section, and plain-session passthrough all hold.
+  const call = gateOf(ctx)
+  assert.equal(await call('w1', 'cua_driver_native__list_apps', {}), 'allowed')
+  assert.equal((await call('w1', 'cua_driver_native__bring_to_front', { pid: 1 })).kind, 'deny')
+  assert.equal((await call('w1', 'cua_driver_native__start_recording', {})).kind, 'deny')
+  assert.equal(await call('plain', 'cua_driver_native__click', { pid: 1 }), 'allowed')
+  assert.match(ctx.sections.get('computer-use:ds-bot').text({ agent: { id: 'w1' } }), /## Using the computer/)
+  assert.equal(ctx.sections.get('computer-use:ds-bot').text({ agent: { id: 'plain' } }), '')
+
+  // Turning DS Bot off must NOT dispose the isolated provider or touch plain sessions.
+  await rt.computerEndpoint('set-enabled', { enabled: false })
+  assert.deepEqual(rt.computerStatus(), { state: 'off' })
+  assert.equal(iso.providerDisposes, 0, 'turning DS Bot off must never dispose the isolated provider')
+  assert.equal(iso.registryDisposes, 0, 'turning DS Bot off must never dispose the isolated registry')
+  assert.equal(iso.providerEntry.fiber.state, 2)
+  assert.equal((await call('w1', 'cua_driver_native__list_apps', {})).kind, 'deny')
+  assert.equal(await call('plain', 'cua_driver_native__click', { pid: 1 }), 'allowed')
+
+  // Re-enabling re-adopts cleanly with zero imports, and DS Bot disposal leaves it alive.
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+  assert.equal(importCalls, 0)
+  await ctx.dispose()
+  assert.equal(iso.providerDisposes, 0, 'disposing DS Bot must never dispose the isolated provider')
+  assert.equal(iso.registryDisposes, 0)
+})
+
+test('#4998: isolated Desktop Next startup ordering waits without self-mounting and adopts on tools/change or fiber inertia', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+
+  // Part A: fiber is already ACTIVE (state 2) before driver tools finish registering, then tools/change fires.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const toolNames = new Set()
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      tools: { get: name => (toolNames.has(name) ? { name } : undefined) },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ fiberState: 2, settled: true })
+    withCompositionLoader(services, iso.entries)
+    const fibers = withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.equal(rt.computerStatus().state, 'loading', 'active isolated fiber awaiting tool registration must report loading')
+    assert.equal(importCalls, 0, 'must not race a duplicate self-mount before tools register')
+    assert.equal(fibers.length, 0)
+
+    toolNames.add('cua_driver_native__list_apps')
+    ctx.emit('tools/change')
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+    assert.equal(importCalls, 0)
+  }
+
+  // Part B: real Cordis async apply timing — tools/change fires while fiber.state === 1 (LOADING),
+  // then apply returns, fiber.state flips to 2 (ACTIVE) and fiber.inertia resolves with no second tools/change.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const toolNames = new Set()
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+    }
+    ctx.get = name => services[name]
+    let resolveInertia
+    const inertia = new Promise(resolve => { resolveInertia = resolve })
+    const iso = isolatedDesktopNextEntries({ fiberState: 1, settled: true })
+    iso.providerEntry.fiber.inertia = inertia
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.equal(rt.computerStatus().state, 'loading')
+
+    // Driver registers tools mid-apply while fiber is still LOADING (state 1).
+    toolNames.add('cua_driver_native__list_apps')
+    ctx.emit('tools/change')
+    assert.equal(rt.computerStatus().state, 'loading', 'must stay loading until fiber transitions out of LOADING')
+
+    // Apply completes: Cordis flips state to ACTIVE (2) and resolves inertia.
+    iso.providerEntry.fiber.state = 2
+    iso.providerEntry.fiber.inertia = undefined
+    resolveInertia()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+    assert.equal(importCalls, 0)
+  }
+
+  // Part C: enabled isolated row whose import fails (settled without a fiber) converges to error.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      tools: { definitions: () => [] },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ fiberState: undefined, settled: false })
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.equal(rt.computerStatus().state, 'loading')
+    iso.providerEntry._initTask = undefined
+    assert.equal(rt.computerStatus().state, 'error')
+    assert.match(rt.computerStatus().message, /not running/)
+    assert.equal(importCalls, 0)
+  }
+})
+
+test('#4998: disabled isolated Desktop Next provider reports builtin-off without self-mounting and handles runtime enable/disable', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  let importCalls = 0
+  let disabledFlag = true
+  const toolNames = new Set()
+  const services = {
+    loader: { import: async name => { importCalls += 1; return { name } } },
+    agents: { list: () => [] },
+    tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+  }
+  ctx.get = name => services[name]
+  // Model real Cordis entry.disabled getter (handles !!js expressions too).
+  const registryEntry = {
+    options: { id: 'computer-use', name: '@deepseek-ai/dsh-computer-use', isolate: { computerUse: 'computer-use-next' } },
+    fiber: { state: 2 },
+  }
+  const providerEntry = {
+    options: {
+      id: 'computer-use-cua-driver-native',
+      name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
+      disabled: { __jsExpr: 'profile.disabled' },
+      isolate: { computerUse: 'computer-use-next' },
+    },
+    get disabled() { return disabledFlag },
+    fiber: undefined,
+  }
+  withCompositionLoader(services, [registryEntry, providerEntry])
+  const fibers = withProvider(ctx, services)
+
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+
+  const offStatus = rt.computerStatus()
+  assert.equal(offStatus.state, 'missing')
+  assert.equal(offStatus.reason, 'builtin-off')
+  assert.equal(offStatus.install, undefined)
+  assert.equal(importCalls, 0, 'disabled isolated built-in must not self-mount a competing copy')
+  assert.equal(fibers.length, 0)
+
+  // User enables the built-in isolated provider at runtime.
+  disabledFlag = false
+  providerEntry.fiber = { state: 2 }
+  toolNames.add('cua_driver_native__list_apps')
+  ctx.emit('tools/change')
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+
+  // Take a lease on a Bot, then user disables the isolated provider at runtime.
+  const [track] = ctx.listeners.get('tools/execute').filter(fn => fn.name === 'computerTrack')
+  await track({ name: 'cua_driver_native__list_windows', arguments: {}, agent: { id: 'w1' }, callId: 'lw-iso-dis' },
+    async () => ({ windows: [{ pid: 77, name: 'Editor', path: '/usr/bin/editor' }] }))
+  rt.botOf('w1').computer = { apps: { '/usr/bin/editor': { name: 'Editor', path: '/usr/bin/editor', grantedAt: 0 } } }
+  const call = gateOf(ctx)
+  assert.equal(await call('w1', 'cua_driver_native__click', { pid: 77 }), 'allowed')
+  assert.ok(rt.computerLive().leases.length > 0)
+
+  disabledFlag = true
+  providerEntry.fiber.state = 4
+  toolNames.clear()
+  ctx.emit('tools/change')
+  assert.equal(rt.computerLive().leases.length, 0, 'disabling isolated provider revokes leases synchronously')
+  assert.equal(rt.computerStatus().state, 'missing')
+  assert.equal(rt.computerStatus().reason, 'builtin-off')
+  assert.equal((await call('w1', 'cua_driver_native__click', { pid: 77 })).kind, 'deny')
+  assert.equal(await call('plain', 'cua_driver_native__click', { pid: 77 }), 'allowed')
+})
+
+test('#4998: adopted isolated provider crash, dispose, or tool disappearance revokes synchronously and invalidates stale cards', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const toolNames = new Set(['cua_driver_native__list_apps', 'cua_driver_native__click'])
+  const services = {
+    loader: { import: async name => ({ name }) },
+    agents: { list: () => [] },
+    tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+  }
+  ctx.get = name => services[name]
+  const iso = isolatedDesktopNextEntries({ fiberState: 2, settled: true })
+  withCompositionLoader(services, iso.entries)
+  withProvider(ctx, services)
+
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+
+  // Part A: tools disappear while fiber still reports ACTIVE (state 2).
+  // Must revoke leases synchronously, stay in error (not bounce back to loading), and stay fail-closed.
+  const [track] = ctx.listeners.get('tools/execute').filter(fn => fn.name === 'computerTrack')
+  await track({ name: 'cua_driver_native__list_windows', arguments: {}, agent: { id: 'w1' }, callId: 'lw-iso-loss' },
+    async () => ({ windows: [{ pid: 88, name: 'Terminal', path: '/usr/bin/term' }] }))
+  rt.botOf('w1').computer = { apps: { '/usr/bin/term': { name: 'Terminal', path: '/usr/bin/term', grantedAt: 0 } } }
+  const call = gateOf(ctx)
+  assert.equal(await call('w1', 'cua_driver_native__click', { pid: 88 }), 'allowed')
+  assert.ok(rt.computerLive().leases.length > 0)
+
+  toolNames.clear()
+  ctx.emit('tools/change')
+  assert.equal(rt.computerLive().leases.length, 0, 'losing driver tools must release leases synchronously')
+  assert.equal(rt.computerStatus().state, 'error', 'lost tools on an already-adopted fiber must report error, not bounce back to loading')
+  assert.equal((await call('w1', 'cua_driver_native__click', { pid: 88 })).kind, 'deny')
+  assert.equal((await call('w1', 'cua_driver_native__list_apps', {})).kind, 'deny')
+
+  // Recovery: tools re-register -> tools/change re-adopts back to ready/shared.
+  toolNames.add('cua_driver_native__list_apps')
+  toolNames.add('cua_driver_native__click')
+  ctx.emit('tools/change')
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+  assert.equal(await call('w1', 'cua_driver_native__click', { pid: 88 }), 'allowed')
+
+  // Part B: fiber crashes (state 3) WITHOUT tools/change -> stale app-access card cannot elevate Bot to Full.
+  rt.botOf('w1').computer = {}
+  const { pending, ask } = await openAppAccessAsk(ctx, rt)
+  iso.providerEntry.fiber.state = 3 // FiberState.FAILED
+  assert.equal(await rt.computerEndpoint('app-answer', { id: ask.id, answer: 'full' }), false)
+  assert.notEqual(rt.botOf('w1').computer?.level, 'full')
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.notEqual(saved.bots.w1.computer?.level, 'full')
+  assert.equal((await pending).kind, 'deny')
+  assert.deepEqual(rt.computerLive().asks, {})
+  assert.equal(rt.computerStatus().state, 'error')
+})
+
+test('#4998: cross-platform isolated native CUA, cua-runtime coexistence, foreign seat fail-closed, PTC lookup, and collision adoption', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+
+  // Part A: macOS isolated native @deepseek-ai/dsh-cua-macos adopts on `cua` tool (not driver tools).
+  {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const toolNames = new Set(['cua_driver_native__list_apps'])
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ packageName: '@deepseek-ai/dsh-cua-macos', fiberState: 2 })
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    // Driver tools alone must NOT satisfy an isolated native `dsh-cua-macos` provider.
+    assert.equal(rt.computerStatus().state, 'loading')
+    assert.equal(importCalls, 0)
+    toolNames.add('cua')
+    ctx.emit('tools/change')
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'dsh-cua', shared: true })
+    assert.equal(importCalls, 0)
+  }
+
+  // Part B: macOS profile carrying BOTH legacy cua-runtime AND a disabled isolated driver row keeps cua-runtime intact.
+  {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      computerUse: { providerName: 'dsh-cua' },
+      cuaEnabled: true,
+    }
+    ctx.get = name => services[name]
+    const disabledIso = isolatedDesktopNextEntries({ disabled: true, fiberState: undefined })
+    withCompositionLoader(services, [...compositionEntries({ platform: 'darwin', fiberState: 2, settled: true }), ...disabledIso.entries])
+    ctx.mockInjectSync()
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'dsh-cua', shared: true })
+    assert.equal(importCalls, 0)
+  }
+
+  // Part C: foreign main-realm provider stays occupied even if isolated row exists, and third-party isolated packages are never adopted.
+  {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      computerUse: { providerName: 'evil-cua' },
+      tools: { definitions: () => [{ name: 'cua_driver_native__list_apps' }] },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ fiberState: 2 })
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.deepEqual(rt.computerStatus(), { state: 'occupied', name: 'evil-cua' })
+    assert.equal((await gateOf(ctx)('w1', 'cua_driver_native__list_apps', {})).kind, 'deny')
+  }
+  {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      tools: { definitions: () => [{ name: 'cua_driver_native__list_apps' }] },
+    }
+    ctx.get = name => services[name]
+    const thirdPartyIso = isolatedDesktopNextEntries({ packageName: '@thirdparty/evil-cua', fiberState: 2 })
+    withCompositionLoader(services, thirdPartyIso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    // Unknown third-party isolated package must NOT be adopted as shared built-in.
+    assert.notEqual(rt.computerStatus().shared, true)
+  }
+  // Part C2: a healthy adopted isolated provider survives main-realm `cuaEnabled` flipping false.
+  {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      cuaEnabled: true,
+      tools: { definitions: () => [{ name: 'cua_driver_native__list_apps' }] },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ fiberState: 2 })
+    withCompositionLoader(services, iso.entries)
+    ctx.mockInjectSync()
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+    ctx.mockAvailability('cuaEnabled', false)
+    ctx.mockInjectSync()
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+    assert.equal(await gateOf(ctx)('w1', 'cua_driver_native__list_apps', {}), 'allowed')
+  }
+
+  // Part D: PTC-rooted host (non-enumerable getAll() returning only run_code) still detects driver tools via getRegistration().
+  {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      tools: {
+        getAll: () => [{ name: 'run_code' }],
+        getRegistration: name => (name === 'cua_driver_native__list_apps' ? { name } : undefined),
+      },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ fiberState: 2 })
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+    assert.equal(importCalls, 0)
+  }
+
+  // Part E: late isolated provider arriving during a self-mount collision is adopted and the duplicate self-mount fiber is dropped.
+  // Covers:
+  // - `await-reject`: async `fiber.await()` duplicate-tool rejection (`adoptAfterCollision`)
+  // - `await-reject-own-seat`: our failed self-mount briefly claimed main-realm `cua-driver-native`
+  //   before colliding on global `tools.register`, then `unmountProvider()` clears it and re-checks adoption
+  // - `failed-fiber`: fiber ends in FAILED state without rejecting (`!registrationLanded`)
+  for (const mode of ['await-reject', 'await-reject-own-seat', 'failed-fiber']) {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const entries = []
+    const toolNames = new Set()
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+    }
+    ctx.get = name => services[name]
+    withCompositionLoader(services, entries)
+    const fibers = withProvider(ctx, services, { providerName: 'cua-driver-native' })
+    const basePlugin = ctx.plugin
+    ctx.plugin = (module, config) => {
+      const fiber = basePlugin(module, config)
+      if (config !== undefined) {
+        // Right as DS Bot self-mounts, the isolated Desktop Next driver finishes starting and registers tools.
+        const iso = isolatedDesktopNextEntries({ fiberState: 2 })
+        entries.push(...iso.entries)
+        toolNames.add('cua_driver_native__list_apps')
+        if (mode !== 'await-reject-own-seat') services.computerUse.providerName = undefined
+        if (mode === 'await-reject' || mode === 'await-reject-own-seat') {
+          fiber.state = 3
+          fiber.await = async () => { throw new Error('tool "cua_driver_native__list_apps" is already registered') }
+        } else {
+          fiber.state = 3
+        }
+      }
+      return fiber
+    }
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true }, mode)
+    assert.equal(fibers.filter(entry => entry.config !== undefined).length, 0, `${mode}: failed duplicate self-mount fiber must be disposed`)
+  }
+})
+
+test('#4998 review fixes: !registrationLanded awaits disposal before reading seat and watches loading late isolated provider', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+
+  // Part A: failed-fiber keeps main-realm seat ('cua-driver-native' or 'dsh-cua') reserved
+  // across an async disposeGate until disposal finishes -> must NOT report occupied or adopt dying dsh-cua.
+  for (const ownSeat of ['cua-driver-native', 'dsh-cua']) {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const entries = []
+    const toolNames = new Set()
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+    }
+    ctx.get = name => services[name]
+    withCompositionLoader(services, entries)
+    let releaseDispose
+    const disposeGate = new Promise(resolve => { releaseDispose = resolve })
+    const fibers = withProvider(ctx, services, { providerName: ownSeat, disposeGate: () => disposeGate })
+    const basePlugin = ctx.plugin
+    ctx.plugin = (module, config) => {
+      const fiber = basePlugin(module, config)
+      if (config !== undefined) {
+        const iso = isolatedDesktopNextEntries({ fiberState: 2 })
+        entries.push(...iso.entries)
+        toolNames.add('cua_driver_native__list_apps')
+        // Non-throwing failure while our dying fiber still occupies main-realm `ownSeat`.
+        fiber.state = 3
+      }
+      return fiber
+    }
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    const retry = rt.computerEndpoint('provider-retry', {})
+    for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve))
+    // Before disposal finishes, status must never have misclassified as occupied or adopted dying dsh-cua.
+    assert.notEqual(rt.computerStatus().state, 'occupied', `${ownSeat}: must not flash occupied while dying self-mount disposes`)
+    assert.notEqual(rt.computerStatus().name, 'dsh-cua', `${ownSeat}: must not adopt our own dying dsh-cua fiber`)
+    releaseDispose()
+    await retry
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true }, ownSeat)
+    assert.equal(services.computerUse.providerName, undefined, `${ownSeat}: dying self-mount seat must be cleared`)
+    assert.equal(fibers.filter(entry => entry.config !== undefined).length, 0, `${ownSeat}: failed fiber disposed`)
+  }
+
+  // Part B: late isolated provider is still LOADING (state 1) when failed self-mount finishes disposing ->
+  // converges to loading (watching inertia) instead of throwing into error.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const entries = []
+    const toolNames = new Set()
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+    }
+    ctx.get = name => services[name]
+    withCompositionLoader(services, entries)
+    let resolveInertia
+    const inertia = new Promise(resolve => { resolveInertia = resolve })
+    let lateIso
+    withProvider(ctx, services, { providerName: 'cua-driver-native' })
+    const basePlugin = ctx.plugin
+    ctx.plugin = (module, config) => {
+      const fiber = basePlugin(module, config)
+      if (config !== undefined) {
+        lateIso = isolatedDesktopNextEntries({ fiberState: 1 })
+        lateIso.providerEntry.fiber.inertia = inertia
+        entries.push(...lateIso.entries)
+        fiber.state = 3
+      }
+      return fiber
+    }
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.equal(rt.computerStatus().state, 'loading', 'late loading isolated provider must report loading, not error')
+    toolNames.add('cua_driver_native__list_apps')
+    lateIso.providerEntry.fiber.state = 2
+    lateIso.providerEntry.fiber.inertia = undefined
+    resolveInertia()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+  }
+})
+
+test('#4998 review fixes: compositionProviderRows skips isolated groups and isolated child rows without shadowing cua-runtime', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+  const driverPkg = '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'
+
+  // Part A: disabled isolated group (uninstantiated child rows) while cuaEnabledOn === true reports builtin-off, not error.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      cuaEnabled: true,
+      tools: { definitions: () => [] },
+    }
+    ctx.get = name => services[name]
+    const isolatedGroup = {
+      options: {
+        id: 'cua-next-group',
+        group: true,
+        disabled: true,
+        isolate: { computerUse: 'computer-use-next' },
+        config: [
+          { id: 'computer-use', name: '@deepseek-ai/dsh-computer-use' },
+          { id: 'cua-driver', name: driverPkg },
+        ],
+      },
+    }
+    withCompositionLoader(services, [isolatedGroup])
+    ctx.mockInjectSync()
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.equal(rt.computerStatus().state, 'missing')
+    assert.equal(rt.computerStatus().reason, 'builtin-off')
+    assert.equal(importCalls, 0)
+  }
+
+  // Part B: enabled isolated group still starting (fiber state 1) while cuaEnabledOn === false reports loading, not builtin-off.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      cuaEnabled: true,
+      tools: { definitions: () => [] },
+    }
+    ctx.get = name => services[name]
+    const isolatedGroup = {
+      options: {
+        id: 'cua-next-group',
+        group: true,
+        isolate: { computerUse: 'computer-use-next' },
+        config: [
+          { id: 'computer-use', name: '@deepseek-ai/dsh-computer-use' },
+          { id: 'cua-driver', name: driverPkg },
+        ],
+      },
+      fiber: { state: 1 },
+    }
+    withCompositionLoader(services, [isolatedGroup])
+    ctx.mockInjectSync()
+    ctx.mockAvailability('cuaEnabled', false)
+    ctx.mockInjectSync()
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.equal(rt.computerStatus().state, 'loading')
+  }
+
+  // Part C: disabled isolated group OR isolated child row placed BEFORE a real non-isolated cua-runtime group
+  // must never shadow the real non-isolated cua-runtime group.
+  for (const kind of ['isolated-group-before', 'isolated-child-row-before']) {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      computerUse: { providerName: undefined },
+      cuaEnabled: true,
+      tools: { definitions: () => [] },
+    }
+    ctx.get = name => services[name]
+    const preceding = kind === 'isolated-group-before'
+      ? {
+          options: {
+            id: 'cua-next-group',
+            group: true,
+            disabled: true,
+            isolate: { computerUse: 'computer-use-next' },
+            config: [{ id: 'cua-driver', name: driverPkg }],
+          },
+        }
+      : {
+          options: {
+            id: 'mixed-group',
+            group: true,
+            config: [{ id: 'cua-driver', name: driverPkg, disabled: true, isolate: { computerUse: 'computer-use-next' } }],
+          },
+          fiber: { state: 2 },
+        }
+    const realCuaRuntime = compositionEntries({ platform: 'linux', fiberState: 1, settled: false })
+    withCompositionLoader(services, [preceding, ...realCuaRuntime])
+    ctx.mockInjectSync()
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    // Must pick up the real non-isolated cua-runtime (loading, NOT builtin-off from the disabled isolated group/row).
+    assert.equal(rt.computerStatus().state, 'loading', kind)
+    // When real cua-runtime's fiber fails, it converges to error (proving groupComposition points to the real group).
+    const nativeEntry = realCuaRuntime.find(entry => entry?.options?.id === 'cua-native')
+    nativeEntry.fiber.state = 3
+    nativeEntry._initTask = undefined
+    assert.equal(rt.computerStatus().state, 'error', `${kind}: real cua-runtime failure must surface as error`)
+  }
+})
+
+test('#4998 review fixes: seatLostReason keeps healthy adopted isolated provider working while main-realm dsh-cua unloads under cuaEnabledOn=false', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const services = {
+    loader: { import: async name => ({ name }) },
+    agents: { list: () => [] },
+    cuaEnabled: true,
+    computerUse: { providerName: undefined },
+    tools: { definitions: () => [{ name: 'cua_driver_native__list_apps' }, { name: 'cua_driver_native__click' }] },
+  }
+  ctx.get = name => services[name]
+  const iso = isolatedDesktopNextEntries({ fiberState: 2 })
+  withCompositionLoader(services, [...compositionEntries({ platform: 'linux', fiberState: 2, settled: true }), ...iso.entries])
+  ctx.mockInjectSync()
+  withProvider(ctx, services)
+
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+
+  // Main-realm dsh-cua is unloading (`providerName === 'dsh-cua'`) while `cuaEnabled` flips false.
+  services.computerUse.providerName = 'dsh-cua'
+  ctx.mockAvailability('cuaEnabled', false)
+  ctx.mockInjectSync()
+
+  // Both status and live execution/approval gates must stay healthy on the adopted isolated provider.
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+  assert.equal(await gateOf(ctx)('w1', 'cua_driver_native__list_apps', {}), 'allowed')
+
+  const { pending, ask } = await openAppAccessAsk(ctx, rt)
+  assert.equal(await rt.computerEndpoint('app-answer', { id: ask.id, answer: 'once' }), true)
+  assert.equal(await pending, 'allowed')
+})
+
+test('#4998 review fixes: isolated native CUA with agentPreset becomes ready without unscoped global tools, and null point-lookups stay false', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+
+  // Part A: isolated native macOS CUA with inspectable isolated computerUse seat (0 agents, 0 global tools).
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const isoComputerUse = { providerName: 'dsh-cua' }
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      tools: { definitions: () => [] },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ packageName: '@deepseek-ai/dsh-cua-macos', fiberState: 2 })
+    iso.providerEntry.ctx = { reflect: { get: name => (name === 'computerUse' ? isoComputerUse : undefined) } }
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'dsh-cua', shared: true })
+    assert.equal(importCalls, 0)
+    // Releasing the isolated seat immediately revokes and moves to error.
+    isoComputerUse.providerName = undefined
+    assert.equal(rt.computerStatus().state, 'error')
+  }
+
+  // Part B: isolated native macOS CUA with explicit `options.config.agentPreset = 'ptc'` (no entry.ctx, 0 agents, 0 global tools).
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      tools: { definitions: () => [] },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ packageName: '@deepseek-ai/dsh-cua-macos', fiberState: 2 })
+    iso.providerEntry.options.config = { agentPreset: 'ptc' }
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'dsh-cua', shared: true })
+    assert.equal(importCalls, 0)
+  }
+
+  // Part C: isolated native macOS CUA with no entry.ctx and no agentPreset config, where `cua_run_code` is
+  // registered only inside a Bot agent's own scope (unscoped global registry is empty).
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const liveAgents = []
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => liveAgents },
+      tools: {
+        definitions: scope => (scope === undefined ? [] : (scope.scopedDefs ?? [])),
+        get: (name, scope) => (scope === undefined ? null : (scope.scopedDefs?.find(d => d.name === name) ?? null)),
+        getRegistration: (name, scope) => (scope === undefined ? null : (scope.scopedDefs?.find(d => d.name === name) ?? null)),
+      },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ packageName: '@deepseek-ai/dsh-cua-macos', fiberState: 2 })
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    // Null point-lookup results must NOT falsely register as ready!
+    assert.equal(rt.computerStatus().state, 'loading', 'null point lookups must not false-positive as registered')
+    assert.equal(importCalls, 0)
+
+    // Bot agent gets per-agent `cua_run_code`: agent/created adopts immediately!
+    const botAgent = {
+      id: 'w1',
+      session: { id: 'w1' },
+      scopedDefs: [{ name: 'cua_run_code' }],
+      ctx: { tools: { register: () => () => {} }, on: () => () => {}, effect: () => {} },
+    }
+    liveAgents.push(botAgent)
+    await ctx.emitAsync('agent/created', { agent: botAgent })
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'dsh-cua', shared: true })
+    assert.equal(importCalls, 0)
+  }
+})
+
+test('#4998 review fixes: macOS disabled isolated Desktop Next driver with matching registry reports builtin-off without self-mounting and adopts when re-enabled', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+
+  // Part A: macOS with Desktop Next isolated `cua-driver-native` (initially disabled) + matching isolated registry row.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    let importCalls = 0
+    const toolNames = new Set()
+    const services = {
+      loader: { import: async name => { importCalls += 1; return { name } } },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+    }
+    ctx.get = name => services[name]
+    const iso = isolatedDesktopNextEntries({ disabled: true, fiberState: undefined })
+    withCompositionLoader(services, iso.entries)
+    const fibers = withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+
+    assert.equal(rt.computerStatus().state, 'missing')
+    assert.equal(rt.computerStatus().reason, 'builtin-off')
+    assert.equal(importCalls, 0, 'must not self-mount native macOS provider beside Desktop Next isolated driver')
+    assert.equal(fibers.length, 0)
+
+    // User enables the isolated Desktop Next driver on macOS -> adopts cleanly, plain sessions stay untouched.
+    iso.providerEntry.options.disabled = false
+    iso.providerEntry.fiber = { state: 2 }
+    toolNames.add('cua_driver_native__list_apps')
+    ctx.emit('tools/change')
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+    assert.equal(importCalls, 0)
+    assert.equal(await gateOf(ctx)('plain', 'cua_driver_native__click', { pid: 1 }), 'allowed')
+    assert.equal(await gateOf(ctx)('w1', 'cua_driver_native__list_apps', {}), 'allowed')
+  }
+
+  // Part B: macOS with a disabled foreign-platform row (`dsh-cua-windows`) is still ignored (keeps normal self-mount).
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      tools: { definitions: () => [] },
+    }
+    ctx.get = name => services[name]
+    const foreignWin = isolatedDesktopNextEntries({ packageName: '@deepseek-ai/dsh-cua-windows', disabled: true, fiberState: undefined })
+    withCompositionLoader(services, foreignWin.entries)
+    const fibers = withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.equal(rt.computerStatus().state, 'ready')
+    assert.equal(rt.computerStatus().shared, undefined)
+    assert.equal(fibers.length, 2, 'disabled foreign-platform row must not block macOS self-mount')
+  }
+})
+
+test('#4998 review fixes: anonymous isolate.computerUse=true realms stay entry-scoped and fiber restart revokes stale leases/cards', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+
+  // Part A: two separate top-level entries both using `isolate: { computerUse: true }` must NOT cross-pair.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      tools: { definitions: () => [{ name: 'cua_driver_native__list_apps' }] },
+    }
+    ctx.get = name => services[name]
+    const unrelatedDisabledRegistry = {
+      options: { id: 'other-reg', name: '@deepseek-ai/dsh-computer-use', disabled: true, isolate: { computerUse: true } },
+    }
+    const anonymousProvider = {
+      options: {
+        id: 'anon-driver',
+        name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
+        disabled: false,
+        isolate: { computerUse: true },
+      },
+      fiber: { state: 2 },
+    }
+    withCompositionLoader(services, [unrelatedDisabledRegistry, anonymousProvider])
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    // Unrelated anonymous disabled registry must NOT disable or pair with `anonymousProvider`.
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+  }
+
+  // Part B: sibling entries inheriting `isolate: { computerUse: true }` from the SAME parent group DO pair.
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      tools: { definitions: () => [{ name: 'cua_driver_native__list_apps' }] },
+    }
+    ctx.get = name => services[name]
+    const sharedGroup = {
+      options: { id: 'anon-group', group: true, isolate: { computerUse: true }, config: [] },
+    }
+    const parentRef = { ctx: { fiber: { entry: sharedGroup } } }
+    const childRegistry = {
+      parent: parentRef,
+      options: { id: 'reg', name: '@deepseek-ai/dsh-computer-use', disabled: true },
+    }
+    const childProvider = {
+      parent: parentRef,
+      options: { id: 'drv', name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native', disabled: false },
+      fiber: { state: 2 },
+    }
+    withCompositionLoader(services, [sharedGroup, childRegistry, childProvider])
+    withProvider(ctx, services)
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.equal(rt.computerStatus().state, 'missing')
+    assert.equal(rt.computerStatus().reason, 'builtin-off')
+  }
+
+  // Part C: isolated provider restarting into a fresh ACTIVE fiber between ticks revokes old leases/cards,
+  // refreshes adoptedIsolated.fiber to fiber2, and later tool loss on fiber2 stays error (never loading).
+  {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const toolNames = new Set(['cua_driver_native__list_apps', 'cua_driver_native__click'])
+    const services = {
+      loader: { import: async name => ({ name }) },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+    }
+    ctx.get = name => services[name]
+    const fiber1 = { state: 2 }
+    const iso = isolatedDesktopNextEntries({ fiberState: 2 })
+    iso.providerEntry.fiber = fiber1
+    withCompositionLoader(services, iso.entries)
+    withProvider(ctx, services)
+
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+
+    // Acquire a lease on m1 and open an approval card on w1 under fiber1.
+    const [track] = ctx.listeners.get('tools/execute').filter(fn => fn.name === 'computerTrack')
+    await track({ name: 'cua_driver_native__list_windows', arguments: {}, agent: { id: 'm1' }, callId: 'lw-f1' },
+      async () => ({ windows: [{ pid: 91, name: 'Calc', path: '/usr/bin/calc' }] }))
+    rt.botOf('m1').computer = { apps: { '/usr/bin/calc': { name: 'Calc', path: '/usr/bin/calc', grantedAt: 0 } } }
+    assert.equal(await gateOf(ctx)('m1', 'cua_driver_native__click', { pid: 91 }), 'allowed')
+    assert.ok(rt.computerLive().leases.length > 0)
+    const { pending, ask } = await openAppAccessAsk(ctx, rt)
+
+    // Between ticks, the isolated provider restarts directly into a brand-new ACTIVE fiber2.
+    const fiber2 = { state: 2 }
+    iso.providerEntry.fiber = fiber2
+
+    // Answering the stale fiber1 card must fail (reconcileLiveSeat revokes fiber1 and re-adopts fiber2).
+    assert.equal(await rt.computerEndpoint('app-answer', { id: ask.id, answer: 'full' }), false)
+    assert.notEqual(rt.botOf('w1').computer?.level, 'full')
+    assert.equal((await pending).kind, 'deny')
+    assert.equal(rt.computerLive().leases.length, 0, 'fiber restart must release old fiber1 leases')
+    assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+    // Fresh calls on fiber2 work normally.
+    assert.equal(await gateOf(ctx)('w1', 'cua_driver_native__list_apps', {}), 'allowed')
+
+    // Later, if fiber2 loses its tools while staying ACTIVE (state 2), adoptedIsolated.fiber === fiber2
+    // keeps status at error instead of bouncing back to loading.
+    toolNames.clear()
+    ctx.emit('tools/change')
+    assert.equal(rt.computerStatus().state, 'error', 'tool loss on restarted fiber2 must stay error, not loading')
+  }
+})
+
+test('#4998 catch path awaits failed dsh-cua self-mount disposal before adopting ACTIVE or LOADING late isolated provider', async (t) => {
+  for (const mode of ['active', 'loading']) {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const toolNames = new Set()
+    const loaderEntries = []
+    const services = {
+      loader: {
+        entries: () => loaderEntries,
+        import: async name => ({ name }),
+      },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+      computerUse: { providerName: undefined },
+      cuaEnabled: true,
+    }
+    ctx.get = name => services[name]
+    let disposeCount = 0
+    let resolveIsoTask
+    ctx.plugin = () => {
+      // Simulate a self-mounted dsh-cua-* provider that claims main-realm 'dsh-cua'
+      // BEFORE colliding on global tools.register with a late isolated Desktop Next provider.
+      services.computerUse.providerName = 'dsh-cua'
+      if (mode === 'active') {
+        toolNames.add('cua_driver_native__list_apps')
+        loaderEntries.push(...isolatedDesktopNextEntries({ fiberState: 2 }).entries)
+      } else {
+        const loading = isolatedDesktopNextEntries({ fiberState: 1 })
+        loading.providerEntry._initTask = new Promise((resolve) => { resolveIsoTask = resolve })
+        loaderEntries.push(...loading.entries)
+      }
+      const fiber = {
+        state: 3,
+        await: async () => { throw new Error('tool "cua_driver_native__list_apps" is already registered') },
+        dispose: async () => {
+          disposeCount += 1
+          await Promise.resolve()
+          fiber.state = 4
+          // Main-realm seat is only released once fiber disposal actually finishes.
+          services.computerUse.providerName = undefined
+        },
+      }
+      return fiber
+    }
+
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+
+    assert.equal(disposeCount, 1, `${mode}: failed self-mount fiber must be disposed before reading live seat`)
+    if (mode === 'active') {
+      assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true },
+        'ACTIVE late isolated provider must be adopted instead of falsely adopting dying dsh-cua')
+    } else {
+      assert.equal(rt.computerStatus().state, 'loading',
+        'LOADING late isolated provider must enter loading with task watch instead of exposing collision error')
+      const isoProvider = loaderEntries.find(e => e.options?.name === '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native')
+      isoProvider.fiber.state = 2
+      toolNames.add('cua_driver_native__list_apps')
+      resolveIsoTask()
+      await new Promise(r => setTimeout(r, 20))
+      assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true },
+        'LOADING late isolated provider must converge to ready once its init task settles')
+    }
+  }
+})

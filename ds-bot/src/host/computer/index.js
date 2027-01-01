@@ -8,7 +8,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { dshVersion } from '../diagnostics.js'
 import { LEGACY_EXECUTABLES, LEGACY_NAME } from '../legacy.mjs'
-import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LISTINGS, DRIVER_REFUSED } from './catalog.js'
+import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LISTINGS, DRIVER_REFUSED, DRIVER_PREFIX, PROVIDERS } from './catalog.js'
 import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { createTargetIconResolver } from './target-icons.js'
@@ -20,12 +20,32 @@ import { isProviderGateRewritten } from '../provider-gate.js'
 import { output, toolNamesOf } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
+const ISOLATED_DRIVER_PACKAGE = '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'
+const ISOLATED_DRIVER_SEAT = 'cua-driver-native'
 const CUA_030_PACKAGES = new Set(['@deepseek-ai/dsh-cua-macos', '@deepseek-ai/dsh-cua-windows'])
 const PROVIDER_PACKAGES = {
   darwin: ['@deepseek-ai/dsh-cua-macos', '@deepseek-ai/dsh-experimental-cua-macos'],
-  win32: ['@deepseek-ai/dsh-cua-windows', '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'],
-  linux: ['@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'],
+  win32: ['@deepseek-ai/dsh-cua-windows', ISOLATED_DRIVER_PACKAGE],
+  linux: [ISOLATED_DRIVER_PACKAGE],
 }
+// Representative tool names probed when bulk enumeration is unavailable (e.g. a
+// PTC-rooted host whose getAll() exposes only `run_code`, or minimal mocks).
+const DRIVER_PROBE_TOOLS = [
+  `${DRIVER_PREFIX}list_apps`,
+  `${DRIVER_PREFIX}list_windows`,
+  `${DRIVER_PREFIX}get_window_state`,
+  `${DRIVER_PREFIX}click`,
+]
+const CUA_PROBE_TOOLS = ['cua', 'cua_run_code']
+const BUILTIN_OFF_STATUS = Object.freeze({
+  state: 'missing',
+  reason: 'builtin-off',
+  message: 'Built-in Computer use is turned off. Enable it in the DSH settings (Plugins → Built-in plugin settings), then retry.',
+})
+const BUILTIN_ERROR_STATUS = Object.freeze({
+  state: 'error',
+  message: 'The built-in Computer use provider is not running. Open the DSH Computer use page to check it, then retry.',
+})
 // The one and only name DSH's native providers register through `brandString('dsh-cua')`
 // (a type-only cast — the runtime seat string is the literal 'dsh-cua'). Experimental
 // providers register their own names ('cua-driver-native', …) and stay foreign:
@@ -55,6 +75,83 @@ const providerCandidatesFor = (platform) => {
 // A composition row for a foreign platform's provider never mounts here, so it is
 // deliberately not counted.
 const compositionProviderPackage = platform => NATIVE_030_PACKAGES[platform] ?? (platform === 'linux' ? PROVIDER_PACKAGES.linux?.[0] : undefined)
+// DSH Desktop Next (0.4.0+) mounts its computer-use registry and provider in a
+// separate Cordis isolate realm (`options.isolate.computerUse`, e.g. 'computer-use-next'),
+// hiding `computerUse` from the main realm while publishing tools globally (#4998).
+const isolatedRealmOf = (entry) => {
+  let cur = entry
+  const seen = new Set()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const realm = cur.options?.isolate?.computerUse
+    if (typeof realm === 'string' && realm.trim() !== '') return realm.trim()
+    // In Cordis, `isolate.computerUse: true` creates an entry-local anonymous
+    // realm scoped strictly to the declaring entry (and its descendants). Return
+    // `cur` by reference so distinct anonymous entries never collide or cross-pair.
+    if (realm === true) return cur
+    cur = cur.parent?.ctx?.fiber?.entry
+  }
+  return undefined
+}
+const rawRowIsolatedRealm = (row) => {
+  const realm = row?.isolate?.computerUse
+  if (typeof realm === 'string' && realm.trim() !== '') return realm.trim()
+  if (realm === true) return row
+  return undefined
+}
+const entryIsDisabled = (entry) => {
+  if (!entry) return false
+  try {
+    if (typeof entry.disabled === 'boolean') return entry.disabled
+  } catch {}
+  return entry.options?.disabled === true
+}
+const entryOrAncestorDisabled = (entry) => {
+  let cur = entry
+  const seen = new Set()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    if (entryIsDisabled(cur)) return true
+    cur = cur.parent?.ctx?.fiber?.entry
+  }
+  return false
+}
+const nearestGroupEntryOf = (entry) => {
+  let cur = entry?.parent?.ctx?.fiber?.entry
+  const seen = new Set()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    if (Array.isArray(cur.options?.config)) return cur
+    cur = cur.parent?.ctx?.fiber?.entry
+  }
+  return undefined
+}
+const providerKindForPackage = packageName => (
+  packageName === ISOLATED_DRIVER_PACKAGE ? PROVIDERS.driver : PROVIDERS.cua
+)
+const defaultSeatNameForPackage = packageName => (
+  packageName === ISOLATED_DRIVER_PACKAGE
+    ? ISOLATED_DRIVER_SEAT
+    : CUA_030_PACKAGES.has(packageName)
+      ? BUILTIN_PROVIDER_NAME
+      : 'cua-macos'
+)
+const isolatedRegistryOf = (composition) => {
+  for (const entry of [composition?.providerEntry, composition?.registryEntry]) {
+    for (const context of [entry?.ctx, entry?.fiber?.ctx]) {
+      try {
+        const reg = context?.reflect?.get?.('computerUse')
+        if (reg !== undefined && reg !== null) return reg
+      } catch {}
+    }
+  }
+  return undefined
+}
+const isolatedSeatName = (providerEntry, registryEntry) => {
+  const fallback = defaultSeatNameForPackage(providerEntry?.options?.name)
+  const live = isolatedRegistryOf({ providerEntry, registryEntry })?.providerName
+  return typeof live === 'string' && live !== '' ? live : fallback
+}
 // DSH 0.3.0 unified system mouse/keyboard consent under `cua-system-input`
 // (previously `cua-mouse-control` in 0.2.2).
 const SYSTEM_INPUT_QUESTION_IDS = new Set(['cua-system-input', 'cua-mouse-control'])
@@ -371,11 +468,15 @@ export function install(rt) {
   // - `mountedByUs === true`: DS Bot mounted the provider fiber itself (legacy
   //   0.2.x path, or a composition without native rows) and owns its lifecycle:
   //   disposal tears it down, plain DSH Sessions are denied on it.
-  // - `adoptedBuiltin === true`: the seat belongs to DSH's own built-in `dsh-cua`
-  //   provider. DS Bot governs Bot Sessions on it but must never dispose, race,
-  //   or remount it; plain DSH Sessions stay untouched (#4150, #3890).
+  // - `adoptedBuiltin === true`: the seat belongs to DSH's own built-in provider
+  //   (main-realm `dsh-cua`, or an isolated Desktop Next composition provider
+  //   recorded in `adoptedIsolated`). DS Bot governs Bot Sessions on it but must
+  //   never dispose, race, or remount it; plain DSH Sessions stay untouched
+  //   (#4150, #3890, #4998).
   let mountedByUs = false
   let adoptedBuiltin = false
+  let adoptedIsolated
+  const watchedCompositionTasks = new WeakSet()
   // The availability of the built-in computer-use switch, as cordis injection
   // actually resolves it — never the statically published value. `undefined`
   // means the injected observer fiber has not run once yet (its service may be
@@ -453,6 +554,9 @@ export function install(rt) {
   function ownSeatLingering() {
     return mountedByUs && mountedSeatName === BUILTIN_PROVIDER_NAME && selfMountDisposal !== undefined
   }
+  function ownSelfMountLingering() {
+    return mountedByUs && selfMountDisposal !== undefined
+  }
   // The only ownership proof accepted anywhere: a live self-mounted fiber whose
   // registered seat name still matches the registry's current provider.
   function selfMountOwnsSeat() {
@@ -481,6 +585,18 @@ export function install(rt) {
   function seatLostReason() {
     const liveSeat = service('computerUse')?.providerName
     if (!mountedByUs && liveSeat !== undefined && liveSeat !== BUILTIN_PROVIDER_NAME) return SEAT_OCCUPIED_REASON
+    // An adopted isolated provider lives in its own Cordis realm and stays
+    // independent of main-realm `cuaEnabled` flips or `dsh-cua` closing unloads
+    // (only a foreign main-realm provider, caught above, can displace it).
+    if (adoptedBuiltin && adoptedIsolated !== undefined) {
+      const comp = findAdoptedIsolatedComposition(adoptedIsolated)
+      if (!isolatedProviderReady(comp)
+        || comp?.providerEntry?.fiber !== adoptedIsolated.fiber
+        || !(providerStatus.state === 'ready' && providerStatus.shared === true)) {
+        return 'DSH Computer Use is no longer running. The user can check Settings → Computer use.'
+      }
+      return undefined
+    }
     // A built-in seat whose switch is off is the provider's own closing unload,
     // adopted or not: it never serves Bots.
     if (!mountedByUs && liveSeat === BUILTIN_PROVIDER_NAME && cuaEnabledOn === false) return 'DSH Computer Use is no longer running. The user can check Settings → Computer use.'
@@ -973,45 +1089,56 @@ export function install(rt) {
         const seatOf = () => service('computerUse')?.providerName
         const adoptOrOccupyExisting = () => {
           const existing = seatOf()
-          if (existing === undefined) return false
-          // The short-circuit must be ownership-verified, not boolean-historical:
-          // a stale `mountedByUs` (fiber since failed, seat displaced) must not
-          // blind the classification of the current seat.
-          if (selfMountOwnsSeat()) return false
-          // DSH 0.3.0+ mounts its own `dsh-cua` provider (macOS/Windows) directly in the
-          // profile (#3890). Adopt it for Bot sessions without taking ownership of its
-          // lifecycle: plain DSH sessions stay untouched (`want = 'leave'`), Bot sessions
-          // remain governed by DS Bot's levels/consent/leases (with system input additionally
-          // bounded by DSH's own `blockSystemInput` setting, fail-closed), and disabling
-          // DS Bot computer use masks Bots without disposing DSH's provider. Unknown
-          // third-party providers still fail closed as `occupied`.
-          if (String(existing) === BUILTIN_PROVIDER_NAME) {
-            // A lingering registration of our own dying fiber is not the
-            // built-in: the disposal must settle before this seat means anything.
-            if (ownSeatLingering()) return false
-            // A switch provably off means this `dsh-cua` registration is the
-            // built-in's own closing unload, never a provider that will serve:
-            // report the switch instead of adopting it (or mounting over it).
-            if (cuaEnabledOn === false) {
-              setProviderStatus(builtinAvailability(compositionProviderRows()))
+          if (existing !== undefined) {
+            // The short-circuit must be ownership-verified, not boolean-historical:
+            // a stale `mountedByUs` (fiber since failed, seat displaced) must not
+            // blind the classification of the current seat.
+            if (selfMountOwnsSeat()) return false
+            // DSH 0.3.0+ mounts its own `dsh-cua` provider (macOS/Windows) directly in the
+            // profile (#3890). Adopt it for Bot sessions without taking ownership of its
+            // lifecycle: plain DSH sessions stay untouched (`want = 'leave'`), Bot sessions
+            // remain governed by DS Bot's levels/consent/leases (with system input additionally
+            // bounded by DSH's own `blockSystemInput` setting, fail-closed), and disabling
+            // DS Bot computer use masks Bots without disposing DSH's provider. Unknown
+            // third-party providers still fail closed as `occupied`.
+            if (String(existing) === BUILTIN_PROVIDER_NAME) {
+              // A lingering registration of our own dying fiber is not the
+              // built-in: the disposal must settle before this seat means anything.
+              if (ownSeatLingering()) return false
+              // A switch provably off means this `dsh-cua` registration is the
+              // built-in's own closing unload, never a provider that will serve:
+              // report the switch instead of adopting it (or mounting over it).
+              if (cuaEnabledOn === false) {
+                setProviderStatus({ ...BUILTIN_OFF_STATUS })
+                return true
+              }
+              // Drop any self-mount remnant first (a fiber that lost its registration
+              // race must not linger next to the adopted built-in).
+              adoptBuiltinSeat()
               return true
             }
-            // Drop any self-mount remnant first (a fiber that lost its registration
-            // race must not linger next to the adopted built-in).
-            adoptBuiltinSeat()
+            setProviderStatus({ state: 'occupied', name: String(existing) })
             return true
           }
-          setProviderStatus({ state: 'occupied', name: String(existing) })
+          const current = compositionProviderRows()
+          if (current.isolated === true && isolatedProviderReady(current)) {
+            if (ownSelfMountLingering()) return false
+            adoptIsolatedSeat(current)
+            return true
+          }
+          return false
+        }
+        const handleComposition = (comp) => {
+          if (!comp?.present) return false
+          if (adoptOrOccupyExisting()) return true
+          if (comp.isolated === true) watchIsolatedComposition(comp)
+          setProviderStatus(builtinAvailability(comp))
           return true
         }
         // The built-in path needs no package imports at all: the composition already
         // loads the registry and the provider. Importing them here would only duplicate
         // the mount race this branch exists to prevent.
-        if (composition.present) {
-          if (adoptOrOccupyExisting()) return
-          setProviderStatus(builtinAvailability(composition))
-          return
-        }
+        if (handleComposition(composition)) return
         if (service('computerUse') === undefined) {
           // Without the registry the provider is missing too; install both at once.
           const registry = await importPackage(REGISTRY_PACKAGE).catch(error => { throw missing(error, [REGISTRY_PACKAGE, primary]) })
@@ -1023,11 +1150,7 @@ export function install(rt) {
         if (adoptOrOccupyExisting()) return
         // A late-binding composition (or one mounted after this scan) must still win:
         // re-scan right before mounting our own fiber.
-        if (compositionProviderRows().present) {
-          if (adoptOrOccupyExisting()) return
-          setProviderStatus(builtinAvailability(compositionProviderRows()))
-          return
-        }
+        if (handleComposition(compositionProviderRows())) return
         const { name: loadedName, plugin: provider } = await importProviderCandidate(candidates)
         if (stopped || !enabled()) return
         // DSH 0.3.0 defaults `blockSystemInput` to blocked when omitted; pass
@@ -1046,27 +1169,19 @@ export function install(rt) {
         }
         if (stopped || !enabled()) return
         // Re-check after async package import & helper prep so a built-in `dsh-cua`
-        // registered during startup is adopted instead of raced by a duplicate mount.
+        // or isolated Desktop Next provider registered during startup is adopted
+        // instead of raced by a duplicate mount.
         if (adoptOrOccupyExisting()) return
-        if (compositionProviderRows().present) {
-          setProviderStatus(builtinAvailability(compositionProviderRows()))
-          return
-        }
+        if (handleComposition(compositionProviderRows())) return
         // A previous fiber's disposal may still hold its seat reservation while
         // closing: never let a replacement race into that window and collide.
         await awaitSelfMountDisposal()
         if (stopped || !enabled()) return
         if (adoptOrOccupyExisting()) return
-        // The wait can be long: DSH may have added its `cua-runtime` rows in the
-        // meantime. Composition ownership is re-read right before mounting, so a
-        // late composition converges to its own state instead of getting a copy.
-        {
-          const late = compositionProviderRows()
-          if (late.present) {
-            setProviderStatus(builtinAvailability(late))
-            return
-          }
-        }
+        // The wait can be long: DSH may have added its `cua-runtime` or isolated rows
+        // in the meantime. Composition ownership is re-read right before mounting, so
+        // a late composition converges to its own state instead of getting a copy.
+        if (handleComposition(compositionProviderRows())) return
         providerFiber = ctx.plugin(provider, config)
         await providerFiber.await?.()
         if (stopped || !enabled()) return
@@ -1080,23 +1195,28 @@ export function install(rt) {
           const seatNow = seatOf()
           const registrationLanded = !fiberIsDead(fiber) && seatNow !== undefined
           if (!registrationLanded) {
-            // Our own registration never landed: the fiber failed (lost race or
-            // mount error) or it is alive without a visible seat. Either way the
-            // seat — if any — belongs to someone else, so classify it honestly.
+            // Our own registration never landed: drop the failed/unregistered fiber
+            // and wait for its unload to release any main-realm seat it briefly held
+            // (e.g. a driver that claimed `cua-driver-native` or `dsh-cua` before
+            // failing on global `tools.register`) BEFORE reading the live seat.
             providerFiber = undefined
             discardFiber(fiber)
-            if (seatNow !== undefined) {
-              if (String(seatNow) === BUILTIN_PROVIDER_NAME) {
+            await awaitSelfMountDisposal()
+            if (stopped || !enabled()) return
+            const liveSeat = seatOf()
+            if (liveSeat !== undefined) {
+              if (String(liveSeat) === BUILTIN_PROVIDER_NAME) {
                 if (cuaEnabledOn === false) {
-                  setProviderStatus(builtinAvailability(compositionProviderRows()))
+                  setProviderStatus({ ...BUILTIN_OFF_STATUS })
                   return
                 }
                 adoptBuiltinSeat()
                 return
               }
-              setProviderStatus({ state: 'occupied', name: String(seatNow) })
+              setProviderStatus({ state: 'occupied', name: String(liveSeat) })
               return
             }
+            if (handleComposition(compositionProviderRows())) return
             throw new Error(`The computer-use provider ${loadedName} did not register itself.`)
           }
           // A live fiber proves the registration on the seat is ours: the
@@ -1106,6 +1226,7 @@ export function install(rt) {
           // whose seat legitimately reads `dsh-cua` without being DSH's own.
           mountedByUs = true
           adoptedBuiltin = false
+          adoptedIsolated = undefined
           mountedSeatName = seatNow
           mountedPackage = loadedName
           setProviderStatus({ state: 'ready', name: String(seatNow) })
@@ -1119,13 +1240,24 @@ export function install(rt) {
           discardFiber(fiber)
           return
         }
-        // A registration collision means someone else claimed the seat first — which is
-        // exactly what adoption exists for: re-classify instead of reporting a failure.
-        if (adoptAfterCollision()) return
+        // Tear down our failed self-mount BEFORE reading `seatOf()` or calling
+        // `adoptAfterCollision()`. A provider that claimed the main-realm seat
+        // (`dsh-cua` or `cua-driver-native`) before throwing during activation or
+        // colliding on global `tools.register` with a late isolated Desktop Next
+        // provider (#4998) only frees that main-realm seat once disposal settles.
         await unmountProvider().catch(() => {})
         if (stopped || !enabled()) return
+        if (adoptAfterCollision()) return
+        if (service('computerUse')?.providerName === undefined) {
+          const lateComp = compositionProviderRows()
+          if (lateComp.present) {
+            if (lateComp.isolated === true) watchIsolatedComposition(lateComp)
+            setProviderStatus(builtinAvailability(lateComp))
+            return
+          }
+        }
         if (cuaEnabledOn === false && service('computerUse')?.providerName === BUILTIN_PROVIDER_NAME) {
-          setProviderStatus(builtinAvailability(compositionProviderRows()))
+          setProviderStatus({ ...BUILTIN_OFF_STATUS })
           return
         }
         setProviderStatus(error?.code === 'bot/missing'
@@ -1135,44 +1267,318 @@ export function install(rt) {
     })().finally(() => { ensuring = undefined })
     return ensuring
   }
-  // Whether the running composition carries a child row for this platform's
-  // computer-use provider package. Rows are read from the loader's static config:
-  // the cua-runtime group keeps them in its `config` even while the built-in
-  // computer-use switch is off (rows then stay unmounted), so the answer never
-  // depends on switch state, mount progress, or boot timing.
+  function toolsHasMatch(tools, scope, providerKind, matches) {
+    if (tools === undefined || tools === null) return false
+    try {
+      if (typeof tools.definitions === 'function') {
+        const defs = scope === undefined ? tools.definitions() : tools.definitions(scope)
+        if (Array.isArray(defs) && defs.some(def => matches(def?.name))) return true
+      }
+    } catch {}
+    try {
+      const names = toolNamesOf({ tools }, scope)
+      if (names !== undefined) {
+        for (const name of names) if (matches(name)) return true
+      }
+    } catch {}
+    try {
+      if (scope === undefined && typeof tools.registered === 'function' && tools.registered.length === 0) {
+        const list = tools.registered()
+        if (Array.isArray(list) && list.some(def => matches(def?.name))) return true
+      }
+    } catch {}
+    try {
+      if (scope === undefined && typeof tools.registrations?.keys === 'function') {
+        for (const name of tools.registrations.keys()) if (matches(name)) return true
+      }
+    } catch {}
+    // Fallback point lookups for PTC roots (whose bulk getAll() exposes only `run_code`)
+    // and minimal tool-service mocks.
+    const probes = providerKind === PROVIDERS.driver ? DRIVER_PROBE_TOOLS : CUA_PROBE_TOOLS
+    const isPresent = value => value !== undefined && value !== null
+    for (const name of probes) {
+      try {
+        if (typeof tools.getRegistration === 'function') {
+          const reg = scope === undefined ? tools.getRegistration(name) : tools.getRegistration(name, scope)
+          if (isPresent(reg)) return true
+        }
+      } catch {}
+      try {
+        if (typeof tools.registered === 'function') {
+          const res = scope === undefined ? tools.registered(name) : tools.registered(name, scope)
+          if (Array.isArray(res) ? res.some(def => matches(def?.name)) : isPresent(res)) return true
+        }
+      } catch {}
+      try {
+        if (typeof tools.registrations?.get === 'function') {
+          const reg = scope === undefined ? tools.registrations.get(name) : tools.registrations.get(name, scope)
+          if (isPresent(reg)) return true
+        }
+      } catch {}
+      try {
+        if (typeof tools.get === 'function') {
+          const def = scope === undefined ? tools.get(name) : tools.get(name, scope)
+          if (isPresent(def)) return true
+        }
+      } catch {}
+    }
+    return false
+  }
+  function hasComputerToolsRegistered(providerKind, { includeAgents = false } = {}) {
+    const tools = service('tools') ?? ctx.tools
+    const matches = name => typeof name === 'string' && classify(name, {})?.provider === providerKind
+    if (toolsHasMatch(tools, undefined, providerKind, matches)) return true
+    if (!includeAgents) return false
+    const seenAgents = new Set()
+    for (const agent of service('agents')?.list?.() ?? []) {
+      if (agent !== undefined && agent !== null && !disposedAgents.has(agent)) seenAgents.add(agent)
+    }
+    for (const held of applied.values()) {
+      if (held?.agent !== undefined && held.agent !== null && !disposedAgents.has(held.agent)) seenAgents.add(held.agent)
+    }
+    for (const agent of seenAgents) {
+      if (toolsHasMatch(tools, agent, providerKind, matches)) return true
+      const scopedTools = agent?.ctx?.tools
+      if (scopedTools !== undefined && scopedTools !== tools && toolsHasMatch(scopedTools, undefined, providerKind, matches)) {
+        return true
+      }
+    }
+    return false
+  }
+  function findIsolatedComposition(entries) {
+    const candidates = providerCandidatesFor(process.platform) ?? []
+    const platformSet = new Set(candidates)
+    let best
+    let bestRank = -1
+    const seenConcrete = new Set()
+    const consider = ({ entry, registryEntry, groupEntry, realm, packageName, disabled, hasRegistryInRealm }) => {
+      const isSupportedIsolatedDriver = packageName === ISOLATED_DRIVER_PACKAGE
+        && (!disabled || registryEntry !== undefined || hasRegistryInRealm)
+      // Match this platform's built-in provider packages (enabled or disabled), plus
+      // Desktop Next's cross-platform native driver when enabled OR paired with a
+      // matching isolated `@deepseek-ai/dsh-computer-use` registry row in the same
+      // realm (so macOS Desktop Next does not self-mount a competing native provider
+      // while the driver starts disabled). Disabled foreign-platform native packages
+      // (e.g. `dsh-cua-windows` on macOS) and unknown third-party packages are skipped.
+      if (!platformSet.has(packageName) && !isSupportedIsolatedDriver) return
+      const state = entry?.fiber?.state
+      const candIndex = candidates.indexOf(packageName)
+      const rank = (disabled ? 0 : 1000)
+        + (entry !== undefined ? 200 : 0)
+        + (state === 2 ? 100 : state === 1 ? 50 : state === 0 ? 25 : 0)
+        + (candIndex >= 0 ? (10 - Math.min(candIndex, 9)) : 0)
+      if (rank > bestRank) {
+        bestRank = rank
+        best = { entry, registryEntry, groupEntry, realm, packageName, disabled }
+      }
+    }
+    for (const entry of entries) {
+      const options = entry?.options
+      if (!options || typeof options.name !== 'string' || Array.isArray(options.config)) continue
+      if (options.name === REGISTRY_PACKAGE) continue
+      const realm = isolatedRealmOf(entry)
+      if (realm === undefined) continue
+      const registryEntry = entries.find(item =>
+        item?.options?.name === REGISTRY_PACKAGE && isolatedRealmOf(item) === realm)
+      const entryDisabled = entryOrAncestorDisabled(entry)
+      const disabled = entryDisabled || (registryEntry !== undefined && entryOrAncestorDisabled(registryEntry))
+      seenConcrete.add(entry)
+      consider({
+        entry,
+        registryEntry,
+        groupEntry: nearestGroupEntryOf(entry),
+        realm,
+        packageName: options.name,
+        disabled,
+        hasRegistryInRealm: registryEntry !== undefined,
+      })
+    }
+    // Also inspect uninstantiated isolated child rows inside `options.config`
+    // (e.g. an isolated composition group that is disabled or still starting before
+    // its child entries materialize in `loader.entries()`).
+    for (const entry of entries) {
+      const options = entry?.options
+      if (!Array.isArray(options?.config)) continue
+      const groupRealm = isolatedRealmOf(entry)
+      const groupDisabled = entryIsDisabled(entry)
+      for (const row of options.config) {
+        if (!row || typeof row.name !== 'string' || row.name === REGISTRY_PACKAGE) continue
+        const realm = rawRowIsolatedRealm(row) ?? groupRealm
+        if (realm === undefined) continue
+        let hasConcrete = false
+        for (const item of seenConcrete) {
+          if (item?.options?.name === row.name && (isolatedRealmOf(item) === realm || item?.options === row)) {
+            hasConcrete = true
+            break
+          }
+        }
+        if (hasConcrete) continue
+        const registryEntry = entries.find(item =>
+          item?.options?.name === REGISTRY_PACKAGE && isolatedRealmOf(item) === realm)
+        const registryRow = options.config.find(other =>
+          other?.name === REGISTRY_PACKAGE && (rawRowIsolatedRealm(other) ?? groupRealm) === realm)
+        const disabled = groupDisabled
+          || row.disabled === true
+          || (registryEntry !== undefined && entryIsDisabled(registryEntry))
+          || (registryEntry === undefined && registryRow?.disabled === true)
+        consider({
+          entry: undefined,
+          registryEntry,
+          groupEntry: entry,
+          realm,
+          packageName: row.name,
+          disabled,
+          hasRegistryInRealm: registryEntry !== undefined || registryRow !== undefined,
+        })
+      }
+    }
+    if (best === undefined) return undefined
+    return {
+      present: true,
+      isolated: true,
+      disabled: best.disabled,
+      realm: best.realm,
+      packageName: best.packageName,
+      providerKind: providerKindForPackage(best.packageName),
+      seatName: best.entry !== undefined
+        ? isolatedSeatName(best.entry, best.registryEntry)
+        : defaultSeatNameForPackage(best.packageName),
+      providerEntry: best.entry,
+      registryEntry: best.registryEntry,
+      ...(best.groupEntry !== undefined ? { groupEntry: best.groupEntry } : {}),
+      entries,
+    }
+  }
+  function findAdoptedIsolatedComposition(adopted) {
+    if (adopted === undefined) return undefined
+    const loader = service('loader')
+    if (typeof loader?.entries !== 'function') return undefined
+    let entries
+    try {
+      entries = [...loader.entries()]
+    } catch {
+      return undefined
+    }
+    let providerEntry
+    for (const entry of entries) {
+      if (entry?.options?.name !== adopted.packageName) continue
+      if (isolatedRealmOf(entry) !== adopted.realm) continue
+      providerEntry = entry
+      if (!entryIsDisabled(entry) && entry.fiber?.state === 2) break
+    }
+    if (providerEntry === undefined) return undefined
+    const registryEntry = entries.find(item =>
+      item?.options?.name === REGISTRY_PACKAGE && isolatedRealmOf(item) === adopted.realm)
+    return {
+      present: true,
+      isolated: true,
+      disabled: entryOrAncestorDisabled(providerEntry) || (registryEntry !== undefined && entryOrAncestorDisabled(registryEntry)),
+      realm: adopted.realm,
+      packageName: adopted.packageName,
+      providerKind: adopted.providerKind,
+      seatName: isolatedSeatName(providerEntry, registryEntry),
+      providerEntry,
+      registryEntry,
+      ...(nearestGroupEntryOf(providerEntry) !== undefined ? { groupEntry: nearestGroupEntryOf(providerEntry) } : {}),
+      entries,
+    }
+  }
+  function isolatedProviderReady(composition) {
+    if (composition?.isolated !== true || composition.present !== true) return false
+    if (composition.disabled === true || entryIsDisabled(composition.providerEntry)) return false
+    if (composition.registryEntry !== undefined && (entryIsDisabled(composition.registryEntry) || fiberIsDead(composition.registryEntry.fiber))) return false
+    // FiberState.ACTIVE is 2. Pending (0), loading (1), failed (3), disposed (4),
+    // unloading (5), or absent fibers are not ready to serve.
+    if (composition.providerEntry?.fiber?.state !== 2) return false
+    const isoReg = isolatedRegistryOf(composition)
+    if (isoReg !== undefined && isoReg.providerName === undefined) return false
+    if (composition.providerKind === PROVIDERS.cua) {
+      // Native CUA (`dsh-cua-macos` / `dsh-cua-windows`) defaults to `agentPreset: 'ptc'`,
+      // registering `cua` / `cua_run_code` per-agent on `agent.ctx` rather than globally
+      // (and zero agents may exist at startup). Mirror main-realm `dsh-cua`: an ACTIVE
+      // fiber with a claimed isolated `computerUse` seat is already ready to serve;
+      // fall back to global/agent-scoped tool checks or an explicit `agentPreset` config
+      // when the isolated registry is not inspectable.
+      if (isoReg !== undefined && typeof isoReg.providerName === 'string' && isoReg.providerName !== '') {
+        return true
+      }
+      if (hasComputerToolsRegistered(PROVIDERS.cua, { includeAgents: true })) return true
+      const preset = composition.providerEntry?.options?.config?.agentPreset
+      return typeof preset === 'string' && preset.trim() !== ''
+    }
+    return hasComputerToolsRegistered(composition.providerKind)
+  }
+  function watchCompositionTask(task) {
+    if (task === undefined || task === null || typeof task.then !== 'function') return
+    if (watchedCompositionTasks.has(task)) return
+    watchedCompositionTasks.add(task)
+    void Promise.resolve(task).then(
+      () => { if (!stopped) reconcileBuiltinSeat() },
+      () => { if (!stopped) reconcileBuiltinSeat() },
+    )
+  }
+  function watchIsolatedComposition(composition) {
+    if (composition?.isolated !== true) return
+    watchCompositionTask(composition.groupEntry?._initTask)
+    watchCompositionTask(composition.groupEntry?.fiber?.inertia)
+    watchCompositionTask(composition.providerEntry?._initTask)
+    watchCompositionTask(composition.providerEntry?.fiber?.inertia)
+    watchCompositionTask(composition.registryEntry?._initTask)
+    watchCompositionTask(composition.registryEntry?.fiber?.inertia)
+  }
+  // Whether the running composition owns computer use: either DSH 0.3.0+'s nested
+  // `cua-runtime` group (`options.config` child rows) or DSH Desktop Next's top-level
+  // isolated provider row (`options.isolate.computerUse`, #4998). Rows are read from
+  // the loader's static config so the answer never depends on boot timing.
   function compositionProviderRows() {
     const loader = service('loader')
     if (typeof loader?.entries !== 'function') return { present: false }
-    const wanted = compositionProviderPackage(process.platform)
-    if (wanted === undefined) return { present: false }
     let entries
     try {
       entries = [...loader.entries()]
     } catch {
       return { present: false }
     }
-    let providerEntry
-    let groupEntry
-    for (const entry of entries) {
-      const options = entry?.options
-      // A cua-runtime composition group is recognized by its structure: a nested
-      // row list that names this platform's provider package. The group row's own
-      // package may be renamed by profile overrides, so the child rows decide.
-      if (!Array.isArray(options?.config)) continue
-      for (const row of options.config) {
-        if (row?.name !== wanted) continue
-        providerEntry ??= entries.find(item => item?.options?.name === wanted)
-        groupEntry = entry
-        return { present: true, providerEntry, groupEntry, entries }
+    let groupComposition
+    const wanted = compositionProviderPackage(process.platform)
+    if (wanted !== undefined) {
+      for (const entry of entries) {
+        const options = entry?.options
+        // A cua-runtime composition group is recognized by its structure: a nested
+        // row list that names this platform's provider package. Skip isolated groups
+        // and isolated child rows so they never misclassify as non-isolated 0.3.x
+        // `cua-runtime` or shadow a real non-isolated `cua-runtime` group.
+        if (!Array.isArray(options?.config)) continue
+        if (isolatedRealmOf(entry) !== undefined) continue
+        for (const row of options.config) {
+          if (row?.name !== wanted) continue
+          if (rawRowIsolatedRealm(row) !== undefined) continue
+          const providerEntry = entries.find(item => item?.options?.name === wanted && isolatedRealmOf(item) === undefined)
+          groupComposition = { present: true, isolated: false, providerEntry, groupEntry: entry, entries }
+          break
+        }
+        if (groupComposition !== undefined) break
       }
     }
-    return { present: false }
+    const isolated = findIsolatedComposition(entries)
+    if (groupComposition !== undefined) {
+      // Keep 0.3.x `cua-runtime` authoritative whenever the isolated row is disabled
+      // or main-realm `dsh-cua` is active; switch to the isolated row only when it is
+      // explicitly enabled while main-realm `dsh-cua` is unclaimed.
+      const mainSeatActive = service('computerUse')?.providerName === BUILTIN_PROVIDER_NAME && cuaEnabledOn !== false
+      if (isolated !== undefined && !isolated.disabled && !mainSeatActive) {
+        return isolated
+      }
+      return groupComposition
+    }
+    return isolated ?? { present: false }
   }
   // Whether the composition's cua chain has finished its current startup work:
-  // no loader entry anywhere still imports or loads/unloads a plugin, and the
-  // group fiber itself is out of its loading transition. An import that failed
-  // settles the same way but leaves no fiber at all — the distinction the
-  // availability classification needs to stop reporting an eternal startup.
+  // no loader entry anywhere still imports or loads/unloads a plugin, and neither
+  // the group fiber nor an isolated provider/registry fiber is in its loading
+  // transition. An import that failed settles the same way but leaves no fiber
+  // at all — the distinction the availability classification needs to stop
+  // reporting an eternal startup.
   function cuaCompositionSettled(composition) {
     const entries = composition?.entries
     if (!Array.isArray(entries)) return false
@@ -1183,6 +1589,10 @@ export function install(rt) {
     }
     const groupState = composition.groupEntry?.fiber?.state
     if (groupState === 1 || groupState === 5) return false
+    const providerState = composition.providerEntry?.fiber?.state
+    if (providerState === 1) return false
+    const registryState = composition.registryEntry?.fiber?.state
+    if (registryState === 1) return false
     return true
   }
   // Adopt the built-in seat once it verifiably reads `dsh-cua`. Any self-mount
@@ -1197,8 +1607,31 @@ export function install(rt) {
     mountedSeatName = undefined
     discardFiber(remnant)
     adoptedBuiltin = true
+    adoptedIsolated = undefined
     mountedPackage = undefined
     setProviderStatus({ state: 'ready', name: BUILTIN_PROVIDER_NAME, shared: true })
+    refreshComputer()
+  }
+  // Adopt an active Desktop Next isolated composition provider once its fiber is
+  // ACTIVE and its tools are registered globally (#4998). Ownership stays with DSH's
+  // composition: DS Bot governs Bot sessions and never disposes the isolated fiber.
+  function adoptIsolatedSeat(composition) {
+    const remnant = providerFiber
+    providerFiber = undefined
+    mountedByUs = false
+    mountedSeatName = undefined
+    discardFiber(remnant)
+    const seatName = isolatedSeatName(composition.providerEntry, composition.registryEntry)
+    adoptedBuiltin = true
+    adoptedIsolated = {
+      packageName: composition.packageName,
+      realm: composition.realm,
+      seatName,
+      providerKind: composition.providerKind,
+      fiber: composition.providerEntry?.fiber,
+    }
+    mountedPackage = undefined
+    setProviderStatus({ state: 'ready', name: seatName, shared: true })
     refreshComputer()
   }
   // Re-evaluate the unclaimed seat of a composition-owned built-in provider, on
@@ -1223,21 +1656,34 @@ export function install(rt) {
     const degraded = reconcileSelfMount()
     const composition = compositionProviderRows()
     const seat = service('computerUse')?.providerName
-    // A switch provably off can never mean the built-in is adoptable: a
-    // `dsh-cua` seat still visible at that moment is the provider's own
+    // A healthy adopted isolated provider is independent of the main-realm
+    // `cuaEnabled` switch; only a foreign main-realm provider (already revoked
+    // above) or the isolated provider itself leaving can end it.
+    if (providerStatus.state === 'ready' && providerStatus.shared === true
+      && adoptedIsolated !== undefined
+      && (seat === undefined || seat === BUILTIN_PROVIDER_NAME)) {
+      const adoptedComp = findAdoptedIsolatedComposition(adoptedIsolated)
+      if (isolatedProviderReady(adoptedComp) && adoptedComp?.providerEntry?.fiber === adoptedIsolated.fiber) {
+        return revoked || degraded
+      }
+    }
+    // A switch provably off can never mean the main-realm built-in is adoptable:
+    // a `dsh-cua` seat still visible at that moment is the provider's own
     // registration inside its closing unload, not a provider that will serve —
     // so an adopted ready seat leaves here too, revoking. A foreign provider on
     // the seat still classifies as occupied below — the built-in switch says
     // nothing about somebody else's computer use.
-    if (cuaEnabledOn === false && ((composition.present && seat === undefined) || (seat === BUILTIN_PROVIDER_NAME && !ownSeatLingering()))) {
-      const next = builtinAvailability(composition)
+    if (cuaEnabledOn === false && ((!composition.isolated && composition.present && seat === undefined) || (seat === BUILTIN_PROVIDER_NAME && !ownSeatLingering()))) {
+      const next = composition.isolated ? { ...BUILTIN_OFF_STATUS } : builtinAvailability(composition)
       if (next.state !== providerStatus.state || next.message !== providerStatus.message || next.reason !== providerStatus.reason) setProviderStatus(next)
       return true
     }
-    if (providerStatus.state === 'ready' && providerStatus.shared === true && seat === BUILTIN_PROVIDER_NAME) return revoked || degraded
+    if (providerStatus.state === 'ready' && providerStatus.shared === true && adoptedIsolated === undefined && seat === BUILTIN_PROVIDER_NAME) {
+      return revoked || degraded
+    }
     if (seat !== undefined) {
       if (seat === BUILTIN_PROVIDER_NAME) {
-        if (!ownSeatLingering() && cuaEnabledOn !== false && !(providerStatus.state === 'ready' && providerStatus.shared === true)) adoptBuiltinSeat()
+        if (!ownSeatLingering() && cuaEnabledOn !== false && !(providerStatus.state === 'ready' && providerStatus.shared === true && adoptedIsolated === undefined)) adoptBuiltinSeat()
         return true
       }
       if (providerStatus.state !== 'occupied' || providerStatus.name !== String(seat)) {
@@ -1246,6 +1692,13 @@ export function install(rt) {
       return true
     }
     if (!composition.present) return revoked || degraded
+    if (composition.isolated === true) {
+      if (isolatedProviderReady(composition)) {
+        if (!ownSelfMountLingering()) adoptIsolatedSeat(composition)
+        return true
+      }
+      watchIsolatedComposition(composition)
+    }
     const next = builtinAvailability(composition)
     // The classification is a pure reading of the composition's current truth,
     // so any difference is progress in either direction: a switch turning on
@@ -1262,51 +1715,54 @@ export function install(rt) {
   // The honest, actionable state of a built-in provider seat that has not been
   // claimed yet, read entirely from composition state — never by remounting.
   function builtinAvailability(composition) {
+    if (composition?.isolated === true) {
+      if (composition.disabled === true) return { ...BUILTIN_OFF_STATUS }
+      const groupState = composition.groupEntry?.fiber?.state
+      if (groupState === 3 || groupState === 4 || groupState === 5) return { ...BUILTIN_ERROR_STATUS }
+      const registryState = composition.registryEntry?.fiber?.state
+      if (registryState === 3 || registryState === 4 || registryState === 5) return { ...BUILTIN_ERROR_STATUS }
+      const fiberState = composition.providerEntry?.fiber?.state
+      if (fiberState === 3 || fiberState === 4 || fiberState === 5) return { ...BUILTIN_ERROR_STATUS }
+      if ((fiberState === undefined || fiberState === 0) && cuaCompositionSettled(composition)) {
+        return { ...BUILTIN_ERROR_STATUS }
+      }
+      // If we already adopted this exact isolated fiber and its tools vanished
+      // while the fiber stayed ACTIVE without restarting, stay in error rather
+      // than bouncing back to loading.
+      if (fiberState === 2
+        && adoptedIsolated !== undefined
+        && adoptedIsolated.packageName === composition.packageName
+        && adoptedIsolated.realm === composition.realm
+        && adoptedIsolated.fiber === composition.providerEntry?.fiber
+        && cuaCompositionSettled(composition)) {
+        return { ...BUILTIN_ERROR_STATUS }
+      }
+      return { state: 'loading' }
+    }
     // The switch state comes from the inject-observed availability of `cuaEnabled`,
     // never from reflect: DSH 0.3.0+ always publishes the static value `true` and
     // gates it behind an availability predicate the reflection layer cannot see.
     // `reason: 'builtin-off'` tells the settings page a switch is off, not that
     // a package is missing.
-    if (cuaEnabledOn === false) {
-      return {
-        state: 'missing',
-        reason: 'builtin-off',
-        message: 'Built-in Computer use is turned off. Enable it in the DSH settings (Plugins → Built-in plugin settings), then retry.',
-      }
-    }
+    if (cuaEnabledOn === false) return { ...BUILTIN_OFF_STATUS }
     const fiberState = composition.providerEntry?.fiber?.state
     // FiberState: PENDING 0, LOADING 1, ACTIVE 2, FAILED 3, DISPOSED 4, UNLOADING 5.
     // Native preparation is async and the registration effect is part of activation,
     // so while the fiber is absent (its row is still being created), starting, or
     // active-but-not-yet-registered, the seat may simply be on its way. Only a
     // fiber that failed or is being torn down guarantees the seat will not arrive.
-    if (fiberState === 3 || fiberState === 4 || fiberState === 5) {
-      return {
-        state: 'error',
-        message: 'The built-in Computer use provider is not running. Open the DSH Computer use page to check it, then retry.',
-      }
-    }
+    if (fiberState === 3 || fiberState === 4 || fiberState === 5) return { ...BUILTIN_ERROR_STATUS }
     if (cuaEnabledOn === undefined) {
       // Until the switch's availability has ever been observed — including hosts
       // too old to offer injection — the service being absent entirely is the
       // strongest available evidence that nothing enables the built-in provider.
-      if (service('cuaEnabled') === undefined) {
-        return {
-          state: 'missing',
-          reason: 'builtin-off',
-          message: 'Built-in Computer use is turned off. Enable it in the DSH settings (Plugins → Built-in plugin settings), then retry.',
-        }
-      }
+      if (service('cuaEnabled') === undefined) return { ...BUILTIN_OFF_STATUS }
       // The value is published but its availability never fired: while the
       // loader is fully settled with no provider fiber at all, the rows were
       // simply never materialized — the switch is off, regardless of what the
       // static published value pretends.
       if (composition.providerEntry?.fiber === undefined && cuaCompositionSettled(composition)) {
-        return {
-          state: 'missing',
-          reason: 'builtin-off',
-          message: 'Built-in Computer use is turned off. Enable it in the DSH settings (Plugins → Built-in plugin settings), then retry.',
-        }
+        return { ...BUILTIN_OFF_STATUS }
       }
       return { state: 'loading' }
     }
@@ -1315,32 +1771,33 @@ export function install(rt) {
     // package failed to import, or its fiber died before or during activation —
     // never a startup still in progress. A PENDING fiber out of a settled loader
     // means its own dependencies never became available; equally terminal.
-    if (fiberState === undefined && cuaCompositionSettled(composition)) {
-      return {
-        state: 'error',
-        message: 'The built-in Computer use provider is not running. Open the DSH Computer use page to check it, then retry.',
-      }
-    }
-    if (fiberState === 0 && cuaCompositionSettled(composition)) {
-      return {
-        state: 'error',
-        message: 'The built-in Computer use provider is not running. Open the DSH Computer use page to check it, then retry.',
-      }
-    }
+    if (fiberState === undefined && cuaCompositionSettled(composition)) return { ...BUILTIN_ERROR_STATUS }
+    if (fiberState === 0 && cuaCompositionSettled(composition)) return { ...BUILTIN_ERROR_STATUS }
     return { state: 'loading' }
   }
-  // After a failed mount attempt, a claimed `dsh-cua` seat means the built-in won
-  // the race: adopt it instead of surfacing the collision. The duplicate fiber
-  // whose registration was rejected is dropped for good, and the self-mount era
-  // facts reset with it — ownership must never sit in both states at once. A
-  // `dsh-cua` seat that is our own dying registration, or the closing unload of
-  // a built-in whose switch is off, is not a built-in to adopt.
+  // After a failed mount attempt, a claimed `dsh-cua` seat or an active isolated
+  // Desktop Next provider means the built-in won the race: adopt it instead of
+  // surfacing the collision. The duplicate fiber whose registration was rejected
+  // is dropped for good, and the self-mount era facts reset with it — ownership
+  // must never sit in both states at once. A `dsh-cua` seat that is our own dying
+  // registration, or the closing unload of a built-in whose switch is off, is not
+  // a built-in to adopt.
   function adoptAfterCollision() {
     if (stopped || !enabled()) return false
-    if (service('computerUse')?.providerName !== BUILTIN_PROVIDER_NAME) return false
-    if (cuaEnabledOn === false || ownSeatLingering()) return false
-    adoptBuiltinSeat()
-    return true
+    const seat = service('computerUse')?.providerName
+    if (seat === BUILTIN_PROVIDER_NAME) {
+      if (cuaEnabledOn === false || ownSeatLingering()) return false
+      adoptBuiltinSeat()
+      return true
+    }
+    if (seat === undefined && !ownSelfMountLingering()) {
+      const comp = compositionProviderRows()
+      if (comp.isolated === true && isolatedProviderReady(comp)) {
+        adoptIsolatedSeat(comp)
+        return true
+      }
+    }
+    return false
   }
   // DSH 0.3.0 held inputs (`sendKeyEvent('down')` / `toggleMouse('down')`) persist across
   // programs and turns until released. Always release tracked inputs on handoff, takeover,
@@ -1529,6 +1986,7 @@ export function install(rt) {
     await awaitSelfMountDisposal()
     mountedByUs = false
     adoptedBuiltin = false
+    adoptedIsolated = undefined
     mountedSeatName = undefined
     mountedPackage = undefined
     if (service('computerUse')?.providerName === undefined && registryFiber === undefined) {
@@ -1540,6 +1998,37 @@ export function install(rt) {
   function reconcileSharedProvider() {
     if (providerStatus.shared !== true) return false
     const currentName = service('computerUse')?.providerName
+    if (adoptedIsolated !== undefined) {
+      if (currentName !== undefined && currentName !== BUILTIN_PROVIDER_NAME) {
+        leaveSeat({ state: 'occupied', name: String(currentName) }, 'DSH Computer Use is no longer running.')
+        return true
+      }
+      const comp = findAdoptedIsolatedComposition(adoptedIsolated)
+      if (isolatedProviderReady(comp)) {
+        // A fresh fiber instance means the isolated provider restarted between
+        // reconcile ticks: revoke the old fiber's leases, in-flight calls, and
+        // open approval cards before refreshing ownership to the new fiber.
+        if (comp.providerEntry?.fiber !== adoptedIsolated.fiber) {
+          const nextSeatName = isolatedSeatName(comp.providerEntry, comp.registryEntry)
+          adoptedIsolated = {
+            ...adoptedIsolated,
+            seatName: nextSeatName,
+            fiber: comp.providerEntry?.fiber,
+          }
+          revokeSeat('DSH Computer Use restarted.')
+          void releaseHeldInputsForAll()
+          setProviderStatus({ state: 'ready', name: nextSeatName, shared: true })
+          refreshComputer()
+          return true
+        }
+        return false
+      }
+      const next = comp !== undefined && comp.disabled === true
+        ? builtinAvailability(comp)
+        : { state: 'error', message: 'DSH Computer Use is no longer running.' }
+      leaveSeat(next, 'DSH Computer Use is no longer running.')
+      return true
+    }
     if (currentName === BUILTIN_PROVIDER_NAME) return false
     // `adoptedBuiltin` deliberately survives the degradation: it marks the
     // governance era, so the gate keeps refusing bot calls even after this
@@ -1719,6 +2208,7 @@ export function install(rt) {
       signal?.throwIfAborted?.()
       await rt.load()
       signal?.throwIfAborted?.()
+      if (enabled() && providerStatus.state === 'loading') reconcileBuiltinSeat()
       applyComputer(agent)
     } catch (error) {
       rt.warn('ds-bot: computer-use masking on agent/created failed: %s', error)
@@ -2888,7 +3378,7 @@ export function install(rt) {
       return { kind: 'deny', reason: 'Only Bots on the team can use the computer.' }
     }
     if (providerStatus.state === 'occupied') return { kind: 'deny', reason: SEAT_OCCUPIED_REASON }
-    if (reconcileSharedProvider()) {
+    if (reconcileSharedProvider() && providerStatus.state !== 'ready') {
       return {
         kind: 'deny',
         reason: providerStatus.state === 'occupied'
