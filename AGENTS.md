@@ -24,3 +24,7 @@ Instructions for AI coding agents. Policy & setup: [CONTRIBUTING.md](CONTRIBUTIN
 - Android native (`mobile/plugins/android-native*`, `mobile/app.json`, `mobile/app.config.js`): in `mobile/`, run `npx expo prebuild --platform android --no-install && (cd android && ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon --build-cache --console=plain)`.
 - Repo-wide: `git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree`.
 - Commit messages in English (imperative subject, why in body); comment **why**, not **what**.
+
+## Review labels
+
+- Use `reviewed-by/gemini` for Gemini App reviews.
