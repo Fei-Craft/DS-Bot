@@ -4,7 +4,7 @@
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutableForLaunch, probeEnv, spawnAgent, terminateChild } from './discover.js'
 import { bareToolName, isMetaToolCall, sortEfforts } from './engines.js'
-import { stdioBridgePath } from './mcp-bridge.js'
+import { stdioBridgePath, windowsStdioBaseEnv } from './mcp-bridge.js'
 
 // The name the loopback MCP server is registered under in each thread's config.
 const MCP_SERVER = 'dsbot'
@@ -12,15 +12,17 @@ const CANCEL_ACK_TIMEOUT_MS = 3_000
 const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
 const POST_KILL_CLOSE_MS = 250
 
-function teamMcpConfig(mcp) {
+export function teamMcpConfig(mcp, options = undefined) {
   if (mcp === undefined) return {}
   // Codex loads ~/.codex/.env after spawning, overriding inherited proxy settings.
   // Only the bridge to DS Bot bypasses those settings; Codex's other traffic is untouched.
   const loopback = new URL(mcp.url).hostname
+  const baseEnv = Object.fromEntries(windowsStdioBaseEnv(options).map(({ name, value }) => [name, value]))
   return { config: { mcp_servers: { [MCP_SERVER]: {
     command: process.execPath,
     args: [stdioBridgePath(), '--no-notification-stream'],
     env: {
+      ...baseEnv,
       ELECTRON_RUN_AS_NODE: '1',
       DSBOT_MCP_URL: mcp.url,
       DSBOT_MCP_TOKEN: mcp.token,
