@@ -1535,7 +1535,7 @@ export const SETTINGS_TOUR_CSS = `
 .bt-tour-steps{flex:none;display:flex;align-items:center;gap:2px;margin:-2px 0 -4px -3px}
 .bt-tour-dot{height:22px;min-width:12px;padding:0 3px;border:0;border-radius:8px;background:none;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
 .bt-tour-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-tour-dot-pill{display:block;height:4px;width:5px;border-radius:999px;background:var(--bt-line-2);transition:${spring(SPRING_SLIDE, 'width')},background-color .16s ease}
+.bt-tour-dot-pill{display:block;flex:none;height:4px;width:5px;border-radius:999px;background:var(--bt-line-2);transition:${spring(SPRING_SLIDE, 'width')},background-color .16s ease}
 .bt-tour-dot:hover .bt-tour-dot-pill{background:var(--bt-ink-3)}
 .bt-tour-dot[data-state=done] .bt-tour-dot-pill{background:color-mix(in srgb,var(--bt-accent) 42%,transparent)}
 .bt-tour-dot[data-state=active] .bt-tour-dot-pill{width:18px;background:var(--bt-accent)}

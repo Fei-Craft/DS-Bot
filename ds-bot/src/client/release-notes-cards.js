@@ -473,7 +473,7 @@ body[data-ds-dark-theme] .bt-rn-paper::before{opacity:.13}
 .bt-rn-nav:disabled{opacity:.3;cursor:default}
 .bt-rn-dots{position:relative;display:flex;overflow-x:auto;scrollbar-width:thin;min-width:0}
 .bt-rn-dot-btn{width:22px;border-radius:0}
-.bt-rn-dot-pill{width:5px;height:5px;border-radius:999px;background:currentColor;opacity:.28;transition:${spring(SPRING_SHAPE,'width')}}
+.bt-rn-dot-pill{flex:none;width:5px;height:5px;border-radius:999px;background:currentColor;opacity:.28;transition:${spring(SPRING_SHAPE,'width')}}
 .bt-rn-dot-btn[aria-current=true] .bt-rn-dot-pill{opacity:1;background:var(--bt-accent);width:16px}
 .bt-rn-carousel-wrap :is(button,a):focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 @media(max-width:480px){
