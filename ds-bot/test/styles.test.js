@@ -17,7 +17,7 @@ const { JSDOM } = requireHarness('jsdom')
 // motion.js; they run in each test's jsdom document through the vm context.
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installCompiledStyles } from './src/client/styles.js'",
+    contents: "export { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles } from './src/client/styles.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -171,17 +171,20 @@ test('every DS Bot style is owned by the ds-bot client module', async () => {
   assert.equal(compiled.isConnected, true)
 })
 
-test('a compiled style removed from outside comes back, until its cleanup runs', async () => {
+test('a compiled style removed from outside comes back before lastSheet, until its cleanup runs', async () => {
   const { window, module } = bench([])
-  const { installCompiledStyles } = module.exports
+  const { installCompiledStyles, installLastStyles } = module.exports
   const { document } = window
   const dispose = installCompiledStyles('.b{position:fixed}', 'shell')
+  const userCss = installLastStyles('user-custom')
   const [style] = tagged(document, 'shell')
   assert.ok(style.isConnected)
+  assert.equal(document.head.lastElementChild, userCss)
 
   style.remove()
   await tick()
   assert.equal(style.isConnected, true, 'the observer puts a removed node back')
+  assert.equal(document.head.lastElementChild, userCss, 're-inserted compiled style stays before lastSheet')
 
   dispose()
   await tick()
@@ -204,6 +207,48 @@ test('mounting and unmounting compiled styles twice leaves no extra nodes', asyn
   }
   await tick()
   assert.equal(tagged(document).length, 0)
+})
+
+test('installCompiledStyles invokes scaleCss once for both static and compiled sheets', async () => {
+  const { scaleCss } = await import('../src/client/css-scale.js')
+  const bundled = await build({
+    stdin: {
+      contents: "export { installCompiledStyles } from './src/client/style-compile.js'",
+      resolveDir: PLUGIN,
+    },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['./css-scale.js'],
+  })
+  const { window } = new JSDOM('<!doctype html><html><head></head><body></body></html>')
+  const calls = []
+  const mod = { exports: {} }
+  runInNewContext(bundled.outputFiles[0].text, {
+    module: mod, exports: mod.exports,
+    document: window.document,
+    MutationObserver: window.MutationObserver,
+    HTMLLinkElement: window.HTMLLinkElement,
+    setTimeout, clearTimeout,
+    require: (spec) => (spec === './css-scale.js' ? { scaleCss: (css) => { calls.push(css); return scaleCss(css) } } : {}),
+  })
+
+  const offStatic = mod.exports.installCompiledStyles('.a{border-radius:8px;font-size:14px}', 'static-once')
+  try {
+    assert.equal(calls.length, 1, 'static sheet scales exactly once')
+    const [sheet] = tagged(window.document, 'static-once')
+    assert.equal(sheet.textContent, '.a{border-radius:calc(8px*var(--bt-r,1));font-size:calc(14px*var(--bt-fs,1))}')
+  } finally {
+    offStatic()
+  }
+
+  calls.length = 0
+  const offCompiled = mod.exports.installCompiledStyles('[class*="_foo"]{border-radius:6px}', 'compiled-once')
+  try {
+    assert.equal(calls.length, 1, 'compiled sheet scales exactly once')
+    const [sheet] = tagged(window.document, 'compiled-once')
+    assert.equal(sheet.textContent, '[class*="_foo"]{border-radius:calc(6px*var(--bt-r,1))}')
+  } finally {
+    offCompiled()
+  }
 })
 
 test('the chat-room rule is installed through installStyles, so it is owned too', () => {

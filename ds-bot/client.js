@@ -1066,6 +1066,8 @@ var init_zh = __esm({
       Change: "更换",
       "Can create and change Bots, and runs every group chat.": "可以创建和修改 Bot，并管理所有群聊。",
       Sidebar: "侧栏",
+      "Sidebar navigation": "侧栏导航",
+      "Skip to main content": "跳到主要内容",
       "Search still finds it.": "仍然可以搜索到。",
       Manage: "管理",
       // Avatar library
@@ -5925,6 +5927,8 @@ var init_ja = __esm({
       "Change": "変更",
       "Can create and change Bots, and runs every group chat.": "Bot の作成・変更ができ、すべてのグループチャットを管理します。",
       "Sidebar": "サイドバー",
+      "Sidebar navigation": "サイドバーナビゲーション",
+      "Skip to main content": "メインコンテンツへスキップ",
       "Search still finds it.": "非表示にしても検索からは見つけられます。",
       "Manage": "管理",
       "Library": "ライブラリ",
@@ -11096,6 +11100,8 @@ var init_ko = __esm({
       Change: "변경",
       "Can create and change Bots, and runs every group chat.": "Bot을 생성·수정하고 모든 그룹 채팅을 관리할 수 있습니다.",
       Sidebar: "사이드바",
+      "Sidebar navigation": "사이드바 탐색",
+      "Skip to main content": "본문으로 건너뛰기",
       "Search still finds it.": "검색을 통해 계속 찾을 수 있습니다.",
       Manage: "관리",
       // Avatar library
@@ -16301,6 +16307,8 @@ var init_es = __esm({
       Change: "Cambiar",
       "Can create and change Bots, and runs every group chat.": "Puede crear y modificar Bots, y gestiona todos los chats grupales.",
       Sidebar: "Barra lateral",
+      "Sidebar navigation": "Navegación lateral",
+      "Skip to main content": "Ir al contenido principal",
       "Search still finds it.": "Aún aparece en la búsqueda.",
       Manage: "Gestionar",
       // Avatar library
@@ -21495,6 +21503,8 @@ var init_fr = __esm({
       "Change": "Modifier",
       "Can create and change Bots, and runs every group chat.": "Peut créer et modifier des Bots, et gère toutes les discussions de groupe.",
       "Sidebar": "Barre latérale",
+      "Sidebar navigation": "Navigation latérale",
+      "Skip to main content": "Aller au contenu principal",
       "Search still finds it.": "Reste trouvable via la recherche.",
       "Manage": "Gérer",
       "Library": "Bibliothèque",
@@ -26666,6 +26676,8 @@ var init_de = __esm({
       Change: "Ändern",
       "Can create and change Bots, and runs every group chat.": "Kann Bots erstellen und ändern sowie alle Gruppenchats verwalten.",
       Sidebar: "Seitenleiste",
+      "Sidebar navigation": "Seitenleisten-Navigation",
+      "Skip to main content": "Zum Hauptinhalt springen",
       "Search still finds it.": "Über die Suche weiterhin auffindbar.",
       Manage: "Verwalten",
       // Avatar library
@@ -45928,18 +45940,7 @@ function resolveThemes(prefs, custom = {}) {
   return { ...BUILT_IN_THEMES, ...custom, ...own };
 }
 
-// src/client/themes.js
-var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
-var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
-.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
-var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
-var SIDEBAR_TINT = 0.4;
-var FLOATING = 0.94;
-var round = (alpha) => Math.round(alpha * 100) / 100;
-var washColor = (mode, alpha) => rgba(mode.bg, alpha);
-var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
-var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
-var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+// src/shared/theme-editor.js
 var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
 var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
@@ -46042,9 +46043,24 @@ function deriveThemeMode(canvasHex, accentHex, appearance) {
     userText: accentInk(accent)
   };
 }
+
+// src/client/themes.js
+var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
+var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
+.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
+var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
+var SIDEBAR_TINT = 0.4;
+var FLOATING = 0.94;
+var round = (alpha) => Math.round(alpha * 100) / 100;
+var washColor = (mode, alpha) => rgba(mode.bg, alpha);
+var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
+var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
+var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+var channels2 = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var distance2 = (a, b2) => Math.max(...channels2(a).map((value, index) => Math.abs(value - channels2(b2)[index])));
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
-  const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
+  const taken = (ink) => isHex(accent) && distance2(INKS[ink][dark ? 1 : 0], accent) < 40;
   return [
     ...CHART_INKS.filter((ink) => !taken(ink)).map((ink) => `var(--bt-ink-${ink})`),
     ...CHART_INKS.filter(taken).map((ink) => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`)
@@ -47299,7 +47315,7 @@ function installStyles(text, tag) {
   const style = document.createElement("style");
   style.dataset.dshBot = tag;
   style.dataset.plugin = PLUGIN_ID;
-  style.textContent = scaleCss(text);
+  style.textContent = text === "" ? "" : scaleCss(text);
   document.head.appendChild(style);
   syncTailOrder();
   return style;
@@ -47311,131 +47327,6 @@ function installLastStyles(tag) {
   document.head.appendChild(style);
   lastSheet = style;
   return style;
-}
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
 }
 
 // src/client/managed-style.js
@@ -47535,7 +47426,7 @@ function springEasing(stiffness, damping, velocity = 0) {
   const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
   return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
 }
-var springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+var springFrom = (curve, distance3, velocity) => Math.abs(distance3) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance3);
 function launch(node, frames, options) {
   const animation = node.animate(frames, options);
   const now3 = globalThis.document?.timeline?.currentTime;
@@ -47856,7 +47747,7 @@ function fitSegmented(node) {
   }
   return node.dataset.layout;
 }
-function Segmented({ label, value, className, children }) {
+function Segmented({ label, "aria-labelledby": ariaLabelledby, value, className, children }) {
   const box = (0, import_react2.useRef)(null);
   const fitRef = (0, import_react2.useRef)({ sig: null, parentW: -1, rowW: -1, nodeW: -1, observer: null, node: null });
   const syncThumb = (0, import_react2.useRef)(null);
@@ -47921,7 +47812,7 @@ function Segmented({ label, value, className, children }) {
   syncThumb.current = glide2.sync;
   return (0, import_react2.createElement)(
     "div",
-    { ref: box, className: className ? `bt-seg ${className}` : "bt-seg", role: "group", "aria-label": label },
+    { ref: box, className: className ? `bt-seg ${className}` : "bt-seg", role: "group", "aria-label": label, "aria-labelledby": label ? void 0 : ariaLabelledby },
     (0, import_react2.createElement)("span", { ref: glide2.thumb, className: "bt-thumb", "aria-hidden": true }),
     children
   );
@@ -48246,6 +48137,138 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
+}
+
+// src/client/style-compile.js
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  let reattached = false;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) {
+      document.head.appendChild(entry.style);
+      reattached = true;
+    }
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+  if (reattached) syncTailOrder();
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(source);
+  const style = installStyles(needsCompile ? "" : source, tag);
+  const text = needsCompile ? scaleCss(source) : style.textContent;
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
 }
 
 // src/client/styles.js
@@ -51985,6 +52008,9 @@ function SelectMenu({
 }) {
   const resolvedAriaLabel = ariaLabel ?? label;
   const listboxId = (0, import_react12.useId)();
+  const valueId = `${listboxId}-val`;
+  const resolvedAriaLabelledby = resolvedAriaLabel ? void 0 : ariaLabelledby;
+  const triggerAriaLabelledby = resolvedAriaLabelledby ? `${resolvedAriaLabelledby} ${valueId}` : void 0;
   const button = (0, import_react12.useRef)(null);
   const menu = (0, import_react12.useRef)(null);
   const list = (0, import_react12.useRef)(null);
@@ -52008,6 +52034,7 @@ function SelectMenu({
   };
   const open = (intent = "pointer") => {
     if (isDisabled) return;
+    menu.current?.removeAttribute?.("data-leaving");
     openIntent.current = intent;
     setPlace(measureSelectPlace(button.current, { variant, minMenuWidth }));
   };
@@ -52032,7 +52059,12 @@ function SelectMenu({
     };
     const onKey = (event) => {
       if (event.key === "Tab") {
-        button.current?.focus?.({ preventScroll: true });
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+        const box3 = menu.current;
+        const active2 = typeof document === "undefined" ? null : document.activeElement;
+        const ownsFocus = !active2 || active2 === box3 || active2 === button.current || Boolean(box3?.contains?.(active2));
+        box3?.setAttribute?.("data-leaving", "");
+        if (ownsFocus) button.current?.focus?.({ preventScroll: true });
         close();
         return;
       }
@@ -52112,20 +52144,56 @@ function SelectMenu({
     if (refined) return;
     const intent = openIntent.current;
     if (intent === null || !box) return;
-    openIntent.current = null;
-    const items = Array.from(box.querySelectorAll?.('button[role="option"]:not(:disabled)') ?? []);
-    const activeItem = items.find((node) => node.getAttribute("aria-selected") === "true");
-    const scrollTarget = activeItem ?? box.querySelector?.('button[role="option"][aria-selected="true"]');
+    const queryOptions = () => {
+      const items = Array.from(box.querySelectorAll?.('button[role="option"]:not(:disabled)') ?? []);
+      const activeItem = items.find((node) => node.getAttribute("aria-selected") === "true");
+      return { items, activeItem };
+    };
+    const { activeItem: initialActive } = queryOptions();
+    const scrollTarget = initialActive ?? box.querySelector?.('button[role="option"][aria-selected="true"]');
     if (scrollTarget && scroller) revealInBox(scroller, scrollTarget, true);
-    if (intent === "pointer") {
-      box.focus?.({ preventScroll: true });
-    } else if (items.length > 0) {
-      const focusTarget = activeItem ?? (intent === "last" ? items[items.length - 1] : items[0]);
-      if (focusTarget) {
-        if (scroller) revealInBox(scroller, focusTarget, true);
-        focusTarget.focus?.({ preventScroll: true });
+    const focusMenu = () => {
+      if (intent === "pointer") {
+        box.focus?.({ preventScroll: true });
+      } else {
+        const { items, activeItem } = queryOptions();
+        if (items.length > 0) {
+          const focusTarget = activeItem ?? (intent === "last" ? items[items.length - 1] : items[0]);
+          if (focusTarget) {
+            if (scroller) revealInBox(scroller, focusTarget, true);
+            focusTarget.focus?.({ preventScroll: true });
+          }
+        }
       }
+    };
+    if (box.inert || box.closest?.("[inert]")) {
+      let canceled = false;
+      let attempts = 0;
+      const tryFocus = () => {
+        if (canceled || openIntent.current !== intent || menu.current !== box || !box.isConnected || box.hasAttribute?.("data-leaving")) return;
+        if (!box.inert && !box.closest?.("[inert]")) {
+          openIntent.current = null;
+          focusMenu();
+          return;
+        }
+        if (attempts < 3 && typeof queueMicrotask === "function") {
+          attempts += 1;
+          queueMicrotask(tryFocus);
+        } else {
+          openIntent.current = null;
+        }
+      };
+      if (typeof queueMicrotask === "function") {
+        queueMicrotask(tryFocus);
+      } else {
+        openIntent.current = null;
+      }
+      return () => {
+        canceled = true;
+      };
     }
+    openIntent.current = null;
+    focusMenu();
   }, [isOpen, place, tick2, resizeTick, variant, minMenuWidth, flat.length]);
   const choose = (option) => {
     if (option.disabled) return;
@@ -52190,7 +52258,7 @@ function SelectMenu({
         "aria-expanded": isOpen,
         "aria-controls": isOpen ? listboxId : void 0,
         "aria-label": resolvedAriaLabel,
-        "aria-labelledby": ariaLabelledby,
+        "aria-labelledby": triggerAriaLabelledby,
         title: title ?? (typeof displayLabel === "string" && displayLabel !== "" ? displayLabel : void 0),
         disabled: isDisabled,
         onFocus,
@@ -52214,7 +52282,7 @@ function SelectMenu({
           }
         }
       },
-      (0, import_react12.createElement)("span", { className: "bt-sel-label" }, displayLabel),
+      (0, import_react12.createElement)("span", { id: valueId, className: "bt-sel-label" }, displayLabel),
       (0, import_react12.createElement)("span", { className: "bt-sel-caret", "aria-hidden": true }, (0, import_react12.createElement)(ChevronDownIcon))
     ),
     shownPlace && portalTarget ? (0, import_react_dom2.createPortal)((0, import_react12.createElement)("div", {
@@ -52224,7 +52292,7 @@ function SelectMenu({
       tabIndex: -1,
       className: popupClass,
       "aria-label": resolvedAriaLabel,
-      "aria-labelledby": ariaLabelledby,
+      "aria-labelledby": resolvedAriaLabelledby,
       "data-compact": variant === "compact" ? "" : void 0,
       "data-leaving": leaving ? "" : void 0,
       style: shownPlace
@@ -52308,13 +52376,14 @@ function useStableBusyWidth(busy) {
     style: width > 0 ? { minWidth: `${width}px` } : void 0
   };
 }
-function Switch({ on: on2, label, disabled = false, className = "", onChange }) {
+function Switch({ on: on2, label, "aria-labelledby": ariaLabelledby, disabled = false, className = "", onChange }) {
   return (0, import_react13.createElement)("button", {
     type: "button",
     role: "switch",
     className: className ? `bt-switch ${className}` : "bt-switch",
     "aria-checked": on2,
     "aria-label": label,
+    "aria-labelledby": label ? void 0 : ariaLabelledby,
     disabled,
     onClick: () => onChange(!on2)
   }, (0, import_react13.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true }));
@@ -52336,7 +52405,7 @@ function SwitchRow({ label, hint = null, on: on2, disabled = false, onChange, cl
     (0, import_react13.createElement)(Switch, { on: on2, label, disabled, onChange })
   );
 }
-function InlineText({ label, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, disabled = false, onSave, onDone }) {
+function InlineText({ label, "aria-labelledby": ariaLabelledby, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, disabled = false, onSave, onDone }) {
   const [draft, setDraft] = (0, import_react13.useState)(null);
   const reverting = (0, import_react13.useRef)(false);
   const field = (0, import_react13.useRef)(null);
@@ -52382,6 +52451,7 @@ function InlineText({ label, value, placeholder, required = false, maxLength, mu
     required,
     disabled,
     "aria-label": label,
+    "aria-labelledby": label ? void 0 : ariaLabelledby,
     spellCheck: false,
     onChange: (event) => {
       if (!disabled) setDraft(event.target.value);
@@ -52422,7 +52492,104 @@ function AddRow({ label, tour = void 0, disabled = false, onClick }) {
 function SettingCard({ title = null, children }) {
   return (0, import_react13.createElement)(SettingSection, { title }, children);
 }
+var NATIVE_LABELED_CONTROLS = /* @__PURE__ */ new Set(["input", "textarea", "select", "button"]);
+var BUTTON_INPUT_TYPES = /* @__PURE__ */ new Set(["button", "submit", "reset"]);
+var LEAF_LABELED_ROLES = /* @__PURE__ */ new Set([
+  "button",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "tab",
+  "option",
+  "switch",
+  "checkbox",
+  "radio"
+]);
+var isReactElement = (node) => typeof import_react13.isValidElement === "function" ? (0, import_react13.isValidElement)(node) : Boolean(node && typeof node === "object" && "type" in node && "props" in node);
+var cloneWithProps = (el, extra) => typeof import_react13.cloneElement === "function" ? (0, import_react13.cloneElement)(el, extra) : { ...el, props: { ...el.props, ...extra } };
+function hasVisibleText(node, includeComponents = true) {
+  if (typeof node === "string") return node.trim().length > 0;
+  if (typeof node === "number") return true;
+  if (Array.isArray(node)) return node.some((item) => hasVisibleText(item, includeComponents));
+  if (isReactElement(node)) {
+    const ariaHidden = node.props?.["aria-hidden"];
+    if (ariaHidden === true || ariaHidden === "true") return false;
+    if (typeof node.type === "function" || typeof node.type === "object" && node.type !== null) {
+      return includeComponents;
+    }
+    return hasVisibleText(node.props?.children ?? node.children, includeComponents);
+  }
+  return false;
+}
+var isDirectControl = (el) => typeof el.type === "string" ? NATIVE_LABELED_CONTROLS.has(el.type) || Boolean(el.props?.role) : acceptsAriaLabelledby(el.type);
+var isSimpleBadge = (el) => typeof el.type === "string" && (el.type === "span" || el.type === "small" || el.type === "code") && !el.props?.role && !el.props?.onClick && el.props?.tabIndex == null && (typeof el.props?.children === "string" || typeof el.props?.children === "number" || el.props?.children == null);
+function collectElements(node, out) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectElements(item, out);
+  } else if (isReactElement(node)) {
+    out.push(node);
+  }
+}
+function replaceElement(node, target, replacement) {
+  if (node === target) return replacement;
+  if (!Array.isArray(node)) return node;
+  let changed = false;
+  const copy2 = node.map((item) => {
+    const next = replaceElement(item, target, replacement);
+    if (next !== item) changed = true;
+    return next;
+  });
+  return changed ? copy2 : node;
+}
+function wireSettingControl(children, labelId) {
+  if (!children) return { content: children, groupProps: null };
+  const elements = [];
+  collectElements(children, elements);
+  if (elements.length === 0) return { content: children, groupProps: null };
+  let child = elements[0];
+  if (elements.length > 1) {
+    const ctrls = elements.filter(isDirectControl);
+    if (ctrls.length === 1 && elements.every((el) => el === ctrls[0] || isSimpleBadge(el))) {
+      child = ctrls[0];
+    } else {
+      return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+    }
+  }
+  const props = child.props ?? {};
+  if (props["aria-label"] || props["aria-labelledby"] || props.label) {
+    return { content: children, groupProps: null };
+  }
+  let extra = null;
+  if (typeof child.type === "string") {
+    if (!NATIVE_LABELED_CONTROLS.has(child.type) && !props.role) {
+      return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+    }
+    const isButtonInput = child.type === "input" && BUTTON_INPUT_TYPES.has(String(props.type ?? "").toLowerCase()) && typeof props.value === "string" && props.value.trim().length > 0;
+    const role = typeof props.role === "string" ? props.role.trim().toLowerCase() : "";
+    const isLeafRoleControl = child.type === "button" || LEAF_LABELED_ROLES.has(role);
+    const childNodes = props.children ?? child.children;
+    if (isLeafRoleControl && typeof props.title === "string" && props.title.trim().length > 0 && !hasVisibleText(childNodes, false)) {
+      return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+    }
+    const hasOwnLabelText = isButtonInput || isLeafRoleControl && hasVisibleText(childNodes);
+    if (hasOwnLabelText) {
+      const ctrlId = props.id ?? `${labelId}-ctrl`;
+      extra = { id: ctrlId, "aria-labelledby": `${labelId} ${ctrlId}` };
+    } else {
+      extra = { "aria-labelledby": labelId };
+    }
+  } else if (acceptsAriaLabelledby(child.type)) {
+    extra = { "aria-labelledby": labelId };
+  } else {
+    return { content: children, groupProps: { role: "group", "aria-labelledby": labelId } };
+  }
+  const next = cloneWithProps(child, extra);
+  return { content: replaceElement(children, child, next), groupProps: null };
+}
+var acceptsAriaLabelledby = (type) => type === Switch || type === InlineText || type === Choice || type === Segmented || type === SelectMenu;
 function SettingRow({ label, hint = null, stack = false, asLabel = false, className = "", tour = null, settingId = null, children = null }) {
+  const labelId = (0, import_react13.useId)();
   if (asLabel) {
     return (0, import_react13.createElement)(
       "label",
@@ -52434,12 +52601,13 @@ function SettingRow({ label, hint = null, stack = false, asLabel = false, classN
       (0, import_react13.createElement)(
         "span",
         { className: "bt-set-copy" },
-        (0, import_react13.createElement)("span", { className: "bt-bs-label" }, label),
+        (0, import_react13.createElement)("span", { id: labelId, className: "bt-bs-label" }, label),
         hint ? (0, import_react13.createElement)("span", { className: "bt-set-hint" }, hint) : null
       ),
       children
     );
   }
+  const { content, groupProps } = wireSettingControl(children, labelId);
   return (0, import_react13.createElement)(
     "div",
     {
@@ -52450,14 +52618,14 @@ function SettingRow({ label, hint = null, stack = false, asLabel = false, classN
     (0, import_react13.createElement)(
       "div",
       { className: "bt-set-copy" },
-      (0, import_react13.createElement)("span", null, label),
+      (0, import_react13.createElement)("span", { id: labelId }, label),
       hint ? (0, import_react13.createElement)("span", { className: "bt-set-hint" }, hint) : null
     ),
-    children ? (0, import_react13.createElement)("div", { className: "bt-set-control" }, children) : null
+    children ? (0, import_react13.createElement)("div", { className: "bt-set-control", ...groupProps }, content) : null
   );
 }
-function Choice({ label, value, options, pick: pick2, className = "bt-look-seg", translate = true, disabled = false }) {
-  return (0, import_react13.createElement)(Segmented, { label, value, className }, options.map(([id, text]) => (0, import_react13.createElement)("button", {
+function Choice({ label, "aria-labelledby": ariaLabelledby, value, options, pick: pick2, className = "bt-look-seg", translate = true, disabled = false }) {
+  return (0, import_react13.createElement)(Segmented, { label, "aria-labelledby": ariaLabelledby, value, className }, options.map(([id, text]) => (0, import_react13.createElement)("button", {
     key: id,
     type: "button",
     "aria-pressed": value === id,
@@ -53176,7 +53344,7 @@ function collectFocusableControls(roots, doc) {
 }
 function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== "function") return [];
-  return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')].filter((modal) => !(typeof modal.closest === "function" && modal.closest("[data-leaving]")));
+  return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]:not([data-variant="inline"])')].filter((modal) => !(typeof modal.closest === "function" && modal.closest("[data-leaving]")));
 }
 var STREAM_MUTATION_CONTAINERS = "[data-bt-flow], [data-bt-scroll], [data-bt-composer]";
 var MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"]';
@@ -53188,7 +53356,10 @@ function nodeTouchesModal(node) {
 function hasRelevantModalMutation(records, doc) {
   if (!Array.isArray(records) || records.length === 0) return true;
   for (const record of records) {
-    if (record.type === "attributes") return true;
+    if (record.type === "attributes") {
+      if (record.attributeName === "data-variant" && record.target?.getAttribute?.("role") !== "alertdialog") continue;
+      return true;
+    }
     if (record.type !== "childList") continue;
     const target = record.target;
     if (target === doc?.body) return true;
@@ -53230,9 +53401,20 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     if (!doc) return void 0;
     trapActiveRef.current = true;
     const returnFocus = doc.activeElement;
-    const restorePreviousFocus = () => {
+    const getClosingRoots = (extraRoots = []) => {
+      const roots = /* @__PURE__ */ new Set();
+      if (container) {
+        roots.add(container);
+        for (const popup of ownedPopups([container])) roots.add(popup);
+      }
+      for (const root of extraRoots) {
+        if (root) roots.add(root);
+      }
+      return [...roots];
+    };
+    const restorePreviousFocus = (closingRoots = getClosingRoots()) => {
       const activeEl = doc.activeElement;
-      const insideClosing = Boolean(container && typeof container.contains === "function" && container.contains(activeEl));
+      const insideClosing = Boolean(activeEl && closingRoots.some((root) => typeof root.contains === "function" && root.contains(activeEl)));
       const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || insideClosing;
       if (!shouldRestore) return;
       const remainingModals = activeModalsIn(doc).filter((m) => m !== container && !(container && typeof container.contains === "function" && container.contains(m)));
@@ -53248,12 +53430,12 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
         (controls2[0] ?? fallbackModal).focus?.({ preventScroll: true });
       }
     };
-    const restoreAfterCommit = () => {
-      restorePreviousFocus();
-      if (container?.isConnected) {
+    const restoreAfterCommit = (closingRoots = getClosingRoots()) => {
+      restorePreviousFocus(closingRoots);
+      if (closingRoots.some((root) => root?.isConnected)) {
         queueMicrotask(() => {
           if (trapActiveRef.current || doc.defaultView === null) return;
-          restorePreviousFocus();
+          restorePreviousFocus(closingRoots);
         });
       }
     };
@@ -53332,7 +53514,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       scheduleSync();
     };
     const onKeyDown = (event) => {
-      if (event.key !== "Tab") return;
+      if (event.defaultPrevented || event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) return;
       if (hasHigherModalThan(container, doc)) return;
       sync();
       const controls2 = collectFocusableControls(allowedRoots, doc);
@@ -53354,7 +53536,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     let observer2 = null;
     if (typeof MutationObserver === "function") {
       observer2 = new MutationObserver(onMutate);
-      observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving", "aria-modal", "role"] });
+      observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving", "aria-modal", "role", "data-variant"] });
     }
     const win = doc.defaultView && doc.defaultView !== doc && typeof doc.defaultView.addEventListener === "function" ? doc.defaultView : null;
     const onWinKeyDown = (event) => {
@@ -53364,6 +53546,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     doc.addEventListener("keydown", onKeyDown, true);
     win?.addEventListener("keydown", onWinKeyDown, true);
     return () => {
+      const closingRoots = getClosingRoots(allowedRoots);
       disposed = true;
       trapActiveRef.current = false;
       observer2?.disconnect();
@@ -53371,7 +53554,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       doc.removeEventListener("keydown", onKeyDown, true);
       win?.removeEventListener("keydown", onWinKeyDown, true);
       releaseAll();
-      restoreAfterCommit();
+      restoreAfterCommit(closingRoots);
     };
   }, [active, containerRef, initialFocusRef, isolateRootRef]);
 }
@@ -93719,8 +93902,16 @@ function useListGlide(listRef, layout, key) {
 }
 function LeftColumn({ columnRef, mode, width, onGrip, leaving, children }) {
   return (0, import_react_dom14.createPortal)((0, import_react80.createElement)(
-    "div",
-    { ref: columnRef, className: "bt-leftcol", "data-left": mode, "data-leaving": leaving || void 0, "aria-hidden": leaving || void 0, style: { width: `${width}px` } },
+    "nav",
+    {
+      ref: columnRef,
+      className: "bt-leftcol",
+      "aria-label": t("Sidebar navigation"),
+      "data-left": mode,
+      "data-leaving": leaving || void 0,
+      "aria-hidden": leaving || void 0,
+      style: { width: `${width}px` }
+    },
     children,
     (0, import_react80.createElement)("div", { className: "bt-leftcol-grip", role: "separator", "aria-orientation": "vertical", "aria-label": t("Resize sidebar"), title: t("Resize sidebar"), onPointerDown: onGrip })
   ), document.body);
@@ -100176,6 +100367,7 @@ function PasteCard({ flow, busy, inline = false, onSubmitPaste, onBack, onCancel
       className: "bt-import-textarea",
       rows: 5,
       spellCheck: false,
+      "aria-label": t("Paste cookies or cURL"),
       placeholder: t("Paste Cookie-Editor JSON, Netscape cookies.txt, Copy as cURL, or a Cookie header…"),
       value: text,
       onChange: (event) => setText(event.target.value)
@@ -100184,6 +100376,7 @@ function PasteCard({ flow, busy, inline = false, onSubmitPaste, onBack, onCancel
       type: "text",
       className: "bt-import-input",
       spellCheck: false,
+      "aria-label": t("Site URL (only needed for plain Cookie headers)"),
       placeholder: t("Site URL (only needed for plain Cookie headers)"),
       value: siteUrl,
       onChange: (event) => setSiteUrl(event.target.value)
@@ -100273,6 +100466,7 @@ function PreviewCard({ flow, page = { url: "" }, busy, canApply = true, inline =
         type: "text",
         className: "bt-import-search-in",
         spellCheck: false,
+        "aria-label": t("Filter sites…"),
         placeholder: t("Filter sites…"),
         value: query,
         onChange: (event) => setQuery(event.target.value)
@@ -123921,15 +124115,15 @@ function useReleaseArc(cards, leaving) {
     function paint() {
       slides.forEach((node, i) => {
         const d = deltaTo(i);
-        const distance2 = Math.abs(d);
-        const edge = Math.max(0, Math.min(1, (1.5 - distance2) * 2));
+        const distance3 = Math.abs(d);
+        const edge = Math.max(0, Math.min(1, (1.5 - distance3) * 2));
         node.style.visibility = edge ? "" : "hidden";
         if (!edge) return;
-        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance2));
+        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance3));
         const radius = step / Math.sin(angle);
         const x = radius * Math.sin(angle * d);
         const y = radius * (1 - Math.cos(angle * d));
-        node.style.transform = distance2 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
+        node.style.transform = distance3 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
         node.style.opacity = String(edge);
         node.style.setProperty("--rn-light", String(0.75 + 0.25 * focus));
       });
@@ -123949,17 +124143,17 @@ function useReleaseArc(cards, leaving) {
       stop();
       target = count < 3 ? Math.max(0, Math.min(count - 1, next)) : next;
       setIndex(wrap3(target, count));
-      const from = position, distance2 = target - from;
-      const curve = springFrom(SPRING_SLIDE, distance2 * step, speed * step);
+      const from = position, distance3 = target - from;
+      const curve = springFrom(SPRING_SLIDE, distance3 * step, speed * step);
       const start = window.performance.now();
       function tick2(now3) {
         const elapsed = now3 - start;
-        if (!distance2 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
+        if (!distance3 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
           target = position = wrap3(target, count);
           speed = animation = 0;
         } else {
-          position = from + distance2 * curve.progress(elapsed);
-          speed = distance2 * curve.speed(elapsed);
+          position = from + distance3 * curve.progress(elapsed);
+          speed = distance3 * curve.speed(elapsed);
           animation = window.requestAnimationFrame(tick2);
         }
         paint();
@@ -126690,8 +126884,8 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
   }
   const platforms = normalizeStringEnumList(raw.platforms, ANNOUNCEMENT_PLATFORMS, { strict, field: "platforms", context: entryCtx });
   if (platforms === null) return null;
-  const channels2 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
-  if (channels2 === null) return null;
+  const channels3 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
+  if (channels3 === null) return null;
   let minVersion;
   if (raw.minVersion !== void 0) {
     minVersion = cleanSemver(raw.minVersion);
@@ -126740,7 +126934,7 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
       rawSeverity
     ),
     ...platforms ? { platforms } : {},
-    ...channels2 ? { channels: channels2 } : {},
+    ...channels3 ? { channels: channels3 } : {},
     ...minVersion ? { minVersion } : {},
     ...maxVersion ? { maxVersion } : {},
     locales

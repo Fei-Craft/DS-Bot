@@ -437,3 +437,21 @@ test('the generated blocks of the start page are current', () => {
   const result = spawnSync(process.execPath, [script, '--check'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr || result.stdout)
 })
+
+test('start.html exposes a skip link targeting #main-content and an h1 before card h2 headings', () => {
+  assert.match(html, /<a class="skip-link" href="#main-content" data-t="status\.skipToMain">/u)
+  assert.match(html, /<main id="main-content" class="stage" tabindex="-1">/u)
+  const h1Index = html.indexOf('<h1 class="sr">')
+  const h2Index = html.indexOf('<h2 ')
+  assert.ok(h1Index >= 0, 'start.html includes an h1 heading')
+  assert.ok(h2Index > h1Index, 'h1 precedes h2 card headings')
+})
+
+test('StartWindow injects macos.css on darwin so .skip-link clears traffic lights', () => {
+  const mainSrc = readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  const macosCss = readFileSync(new URL('../src/macos.css', import.meta.url), 'utf8')
+  const startWindowBlock = mainSrc.slice(mainSrc.indexOf('startWindow = new StartWindow('), mainSrc.indexOf('startWindow = new StartWindow(') + 1200)
+  assert.match(startWindowBlock, /process\.platform === 'darwin'.*macos\.css/u)
+  assert.match(macosCss, /--bt-caption-start:\s*76px/u)
+  assert.match(read('start.css'), /\.skip-link\{[^}]*var\(--bt-caption-start,0px\)/u)
+})

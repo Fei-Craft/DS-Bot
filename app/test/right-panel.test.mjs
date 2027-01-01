@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -75,7 +76,7 @@ export const callKeepalive = (endpoint, payload) => {
 }
 
 const entryCode = `
-  export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng } from './ui/src/file-preview.js'
+  export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng, buildMergeLayout, nextGridCell } from './ui/src/file-preview.js'
   export { parseJsonlTable, tryParseJsonPreview } from './ui/src/file-preview-renderers.js'
   export { parseFileTarget } from './ui/src/file-references.js'
   export { createLocalLineEditor, createTerminalKeyHandler, estimateTerminalDimensions, parseAnsiSpans, readXtermTheme, WorkspaceTerminal } from './ui/src/workspace-terminal.js'
@@ -6214,6 +6215,235 @@ test('R4 P1: string-form openFile stamps active Bot sessionId/botId and Workspac
     uiProbe.unmount()
     sandbox.__testCall = prevCall
   }
+})
+
+test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space selection, and merged-cell arrow navigation', () => {
+  const { buildMergeLayout, nextGridCell, FilePreview } = mod.exports
+  const spans = new Map([['0:0', { rowSpan: 2, colSpan: 2 }]])
+  const originOf = new Map([
+    ['0:1', { r: 0, c: 0 }],
+    ['1:0', { r: 0, c: 0 }],
+    ['1:1', { r: 0, c: 0 }],
+  ])
+  const grid = { rowCount: 3, colCount: 3, spans, originOf }
+
+  const move = (r, c, key, extra = {}) => {
+    const res = nextGridCell(r, c, key, { ...grid, ...extra })
+    return res ? { r: res.r, c: res.c } : null
+  }
+
+  // Skipping merged 2x2 span at (0,0)
+  assert.deepEqual(move(0, 0, 'ArrowRight'), { r: 0, c: 2 })
+  assert.deepEqual(move(0, 0, 'ArrowDown'), { r: 2, c: 0 })
+  assert.deepEqual(move(0, 2, 'ArrowLeft'), { r: 0, c: 0 })
+  assert.deepEqual(move(2, 0, 'ArrowUp'), { r: 0, c: 0 })
+  // Row 1 only has (1,2); ArrowLeft stays on row 1 (null) instead of jumping to row 0,
+  // and Home lands on row 1's leftmost visible cell (1,2).
+  assert.equal(move(1, 2, 'ArrowLeft'), null)
+  assert.deepEqual(move(1, 2, 'Home'), { r: 1, c: 2 })
+  assert.deepEqual(move(2, 1, 'ArrowUp'), { r: 0, c: 0 })
+  assert.deepEqual(move(2, 2, 'Home'), { r: 2, c: 0 })
+  assert.deepEqual(move(2, 0, 'End'), { r: 2, c: 2 })
+  assert.deepEqual(move(2, 2, 'Home', { ctrlKey: true }), { r: 0, c: 0 })
+  assert.deepEqual(move(0, 0, 'End', { ctrlKey: true }), { r: 2, c: 2 })
+  assert.equal(move(0, 0, 'ArrowRight', { altKey: true }), null)
+  assert.equal(move(0, 0, 'ArrowRight', { shiftKey: true }), null)
+  assert.equal(move(0, 0, 'ArrowRight', { ctrlKey: true }), null)
+  assert.equal(move(0, 0, 'ArrowDown', { metaKey: true }), null)
+  assert.equal(move(2, 2, 'Home', { altKey: true }), null)
+  assert.equal(move(2, 2, 'Home', { shiftKey: true }), null)
+  assert.equal(move(0, 0, 'ArrowUp'), null)
+  assert.equal(move(0, 0, 'ArrowLeft'), null)
+
+  const plain = res => (res ? { r: res.r, c: res.c } : null)
+
+  // Cross-row vertical merge in the middle: 3x4 sheet with merge covering rows 0-1, cols 1-2.
+  // Row 1 renders (1,0) and (1,3); ArrowRight/ArrowLeft/Home/End must stay on row 1.
+  const midLayout = buildMergeLayout([{ r1: 0, c1: 1, r2: 1, c2: 2 }])
+  const midGrid = { rowCount: 3, colCount: 4, ...midLayout }
+  assert.deepEqual(plain(nextGridCell(1, 0, 'ArrowRight', midGrid)), { r: 1, c: 3 })
+  assert.deepEqual(plain(nextGridCell(1, 3, 'ArrowLeft', midGrid)), { r: 1, c: 0 })
+  assert.deepEqual(plain(nextGridCell(1, 3, 'Home', midGrid)), { r: 1, c: 0 })
+  assert.deepEqual(plain(nextGridCell(1, 0, 'End', midGrid)), { r: 1, c: 3 })
+
+  // Overlapping merge ranges (A1:B2 and A2:B3 in either order): overlapping merge is ignored
+  // so no originOf entry points to an unrendered covered cell.
+  const overlapA = buildMergeLayout([
+    { r1: 0, c1: 0, r2: 1, c2: 1 },
+    { r1: 1, c1: 0, r2: 2, c2: 1 },
+  ])
+  assert.equal(overlapA.spans.has('0:0'), true)
+  assert.equal(overlapA.spans.has('1:0'), false)
+  assert.equal(overlapA.covered.has('2:0'), false)
+  assert.equal(overlapA.covered.has('2:1'), false)
+  for (const target of overlapA.originOf.values()) {
+    assert.equal(overlapA.covered.has(`${target.r}:${target.c}`), false)
+  }
+  const overlapGridA = { rowCount: 3, colCount: 3, ...overlapA }
+  assert.deepEqual(plain(nextGridCell(2, 2, 'ArrowLeft', overlapGridA)), { r: 2, c: 1 })
+  assert.deepEqual(plain(nextGridCell(2, 2, 'Home', overlapGridA)), { r: 2, c: 0 })
+
+  const overlapB = buildMergeLayout([
+    { r1: 1, c1: 0, r2: 2, c2: 1 },
+    { r1: 0, c1: 0, r2: 1, c2: 1 },
+  ])
+  assert.equal(overlapB.spans.has('1:0'), true)
+  assert.equal(overlapB.spans.has('0:0'), false)
+  assert.equal(overlapB.covered.has('1:0'), false)
+  for (const target of overlapB.originOf.values()) {
+    assert.equal(overlapB.covered.has(`${target.r}:${target.c}`), false)
+  }
+
+  // Malformed merge entries with non-integer / NaN / undefined coordinates are ignored cleanly.
+  const malformed = buildMergeLayout([
+    { r1: Number.NaN, c1: 0, r2: 1, c2: 1 },
+    { r1: undefined, c1: 0, r2: 1, c2: 1 },
+    { r1: 0, c1: 1.5, r2: 1, c2: 2 },
+    { r1: 0, c1: 0, r2: Number.POSITIVE_INFINITY, c2: 1 },
+  ])
+  assert.equal(malformed.spans.size, 0)
+  assert.equal(malformed.covered.size, 0)
+  assert.equal(malformed.originOf.size, 0)
+
+  // Oversized merge ranges are clamped to sheet dimensions and capped when unclamped.
+  const clamped = buildMergeLayout([
+    { r1: 0, c1: 0, r2: 10000, c2: 10000 },
+    { r1: 5, c1: 0, r2: 8, c2: 2 },
+  ], { rowCount: 3, colCount: 2 })
+  assert.deepEqual({ ...clamped.spans.get('0:0') }, { rowSpan: 3, colSpan: 2 })
+  assert.equal(clamped.spans.has('5:0'), false)
+  assert.equal(clamped.covered.size, 5)
+  const capped = buildMergeLayout([{ r1: 0, c1: 0, r2: 10000, c2: 10000 }])
+  assert.equal(capped.spans.size, 0)
+  assert.equal(capped.covered.size, 0)
+
+  // Home/End stay on-row and return null when an entire row is covered by vertical merges from an earlier row.
+  const fullRowCoveredLayout = buildMergeLayout([
+    { r1: 0, c1: 0, r2: 1, c2: 1 },
+    { r1: 0, c1: 2, r2: 1, c2: 2 },
+  ], { rowCount: 3, colCount: 3 })
+  const fullRowCoveredGrid = { rowCount: 3, colCount: 3, ...fullRowCoveredLayout }
+  assert.equal(nextGridCell(1, 0, 'Home', fullRowCoveredGrid), null)
+  assert.equal(nextGridCell(1, 0, 'End', fullRowCoveredGrid), null)
+  assert.equal(nextGridCell(1, 0, 'ArrowLeft', fullRowCoveredGrid), null)
+  assert.equal(nextGridCell(1, 0, 'ArrowRight', fullRowCoveredGrid), null)
+
+  const probe = mount(FilePreview)
+  try {
+    const file = {
+      kind: 'spreadsheet',
+      name: 'budget.xlsx',
+      path: 'budget.xlsx',
+      sheets: [{
+        name: 'Q1',
+        rowCount: 2,
+        colCount: 2,
+        rows: [
+          [{ v: 'Item' }, { v: 'Cost' }],
+          [{ v: 'Server' }, { v: '42', num: true }],
+        ],
+      }],
+    }
+    let tree = probe.render({ file })
+    const table = all(tree, n => n.type === 'table')[0]
+    assert.equal(table.props.role, 'grid')
+    assert.equal(table.props['aria-label'], 'Q1')
+    const cornerTh = all(tree, n => n.type === 'th' && String(n.props?.className ?? '').includes('dsb-pv-sheet-corner'))[0]
+    assert.ok(cornerTh, 'corner header cell renders in thead')
+    assert.equal(cornerTh.props['aria-hidden'], undefined, 'corner header cell must not be aria-hidden inside role="grid"')
+
+    const cells = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(cells.length, 4)
+    assert.equal(cells[0].props.tabIndex, 0)
+    assert.equal(cells[1].props.tabIndex, -1)
+    assert.equal(cells[0].props['data-cell'], '0:0')
+    assert.equal(cells[1].props['data-cell'], '0:1')
+    assert.equal(cells[0].props.ref, undefined, 'grid cells should not attach per-cell inline ref callbacks')
+
+    const tbody = all(tree, n => n.type === 'tbody')[0]
+    assert.ok(tbody?.props?.ref && typeof tbody.props.ref === 'object', 'tbody holds the single container ref')
+    const focusedTargets = []
+    tbody.props.ref.current = {
+      querySelector(selector) {
+        if (selector === 'td[data-cell="0:1"]') {
+          return {
+            focus() {
+              focusedTargets.push(selector)
+              cells[1].props.onFocus()
+            },
+          }
+        }
+        if (selector === 'td[data-cell="1:1"]') {
+          return {
+            focus() {
+              focusedTargets.push(selector)
+            },
+          }
+        }
+        return null
+      },
+    }
+
+    let prevented = false
+    cells[0].props.onKeyDown({ key: 'ArrowRight', preventDefault: () => { prevented = true } })
+    assert.equal(prevented, true)
+    assert.deepEqual(focusedTargets, ['td[data-cell="0:1"]'])
+    tree = probe.render({ file })
+    const afterRight = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterRight[0].props.tabIndex, -1)
+    assert.equal(afterRight[1].props.tabIndex, 0)
+
+    // Modified arrow/Enter/Space shortcuts pass through without preventDefault or focus/selection change.
+    for (const modEvent of [
+      { key: 'ArrowLeft', altKey: true },
+      { key: 'ArrowLeft', ctrlKey: true },
+      { key: 'ArrowDown', metaKey: true },
+      { key: 'ArrowDown', shiftKey: true },
+      { key: 'Enter', shiftKey: true },
+      { key: 'Enter', metaKey: true },
+      { key: ' ', ctrlKey: true },
+      { key: 'Home', altKey: true },
+    ]) {
+      let modPrevented = false
+      afterRight[1].props.onKeyDown({ ...modEvent, preventDefault: () => { modPrevented = true } })
+      assert.equal(modPrevented, false, `modified ${modEvent.key} must not call preventDefault`)
+    }
+    tree = probe.render({ file })
+    const afterMods = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterMods[1].props.tabIndex, 0)
+    assert.equal(afterMods[1].props['aria-selected'], false)
+
+    afterMods[1].props.onKeyDown({ key: 'Enter', preventDefault: () => {} })
+    tree = probe.render({ file })
+    const afterEnter = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterEnter[1].props['aria-selected'], true)
+
+    afterEnter[1].props.onKeyDown({ key: 'ArrowDown', preventDefault: () => {} })
+    tree = probe.render({ file })
+    const afterDown = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterDown[3].props.tabIndex, 0)
+    afterDown[3].props.onKeyDown({ key: ' ', preventDefault: () => {} })
+    tree = probe.render({ file })
+    const afterSpace = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
+    assert.equal(afterSpace[3].props['aria-selected'], true)
+  } finally {
+    probe.unmount()
+  }
+
+  // Sticky column headers must stack above focused data cells during vertical scroll,
+  // while keeping the top-left corner cell above both.
+  const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  const zIndexOf = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const match = appCss.match(new RegExp(`${escaped}\\{[^}]*z-index:\\s*(\\d+)`))
+    assert.ok(match, `expected z-index rule for ${selector}`)
+    return Number(match[1])
+  }
+  const focusedCellZ = zIndexOf('.dsb-pv-sheet-cell:focus-visible')
+  const colHeaderZ = zIndexOf('.dsb-pv-sheet thead th')
+  const cornerZ = zIndexOf('.dsb-pv-sheet thead th.dsb-pv-sheet-corner')
+  assert.ok(colHeaderZ > focusedCellZ, `column header z-index (${colHeaderZ}) must exceed focused cell z-index (${focusedCellZ})`)
+  assert.ok(cornerZ > colHeaderZ, `corner header z-index (${cornerZ}) must exceed column header z-index (${colHeaderZ})`)
 })
 
 test('peek collapse clears across session switches and persists restored from.tab before closing', async () => {

@@ -215,6 +215,9 @@ export function SelectMenu({
 }) {
   const resolvedAriaLabel = ariaLabel ?? label
   const listboxId = useId()
+  const valueId = `${listboxId}-val`
+  const resolvedAriaLabelledby = resolvedAriaLabel ? undefined : ariaLabelledby
+  const triggerAriaLabelledby = resolvedAriaLabelledby ? `${resolvedAriaLabelledby} ${valueId}` : undefined
   const button = useRef(null)
   const menu = useRef(null)
   const list = useRef(null)
@@ -242,6 +245,7 @@ export function SelectMenu({
 
   const open = (intent = 'pointer') => {
     if (isDisabled) return
+    menu.current?.removeAttribute?.('data-leaving')
     openIntent.current = intent
     setPlace(measureSelectPlace(button.current, { variant, minMenuWidth }))
   }
@@ -269,7 +273,12 @@ export function SelectMenu({
     }
     const onKey = (event) => {
       if (event.key === 'Tab') {
-        button.current?.focus?.({ preventScroll: true })
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+        const box = menu.current
+        const active = typeof document === 'undefined' ? null : document.activeElement
+        const ownsFocus = !active || active === box || active === button.current || Boolean(box?.contains?.(active))
+        box?.setAttribute?.('data-leaving', '')
+        if (ownsFocus) button.current?.focus?.({ preventScroll: true })
         close()
         return
       }
@@ -354,20 +363,54 @@ export function SelectMenu({
     if (refined) return
     const intent = openIntent.current
     if (intent === null || !box) return
-    openIntent.current = null
-    const items = Array.from(box.querySelectorAll?.('button[role="option"]:not(:disabled)') ?? [])
-    const activeItem = items.find(node => node.getAttribute('aria-selected') === 'true')
-    const scrollTarget = activeItem ?? box.querySelector?.('button[role="option"][aria-selected="true"]')
+    const queryOptions = () => {
+      const items = Array.from(box.querySelectorAll?.('button[role="option"]:not(:disabled)') ?? [])
+      const activeItem = items.find(node => node.getAttribute('aria-selected') === 'true')
+      return { items, activeItem }
+    }
+    const { activeItem: initialActive } = queryOptions()
+    const scrollTarget = initialActive ?? box.querySelector?.('button[role="option"][aria-selected="true"]')
     if (scrollTarget && scroller) revealInBox(scroller, scrollTarget, true)
-    if (intent === 'pointer') {
-      box.focus?.({ preventScroll: true })
-    } else if (items.length > 0) {
-      const focusTarget = activeItem ?? (intent === 'last' ? items[items.length - 1] : items[0])
-      if (focusTarget) {
-        if (scroller) revealInBox(scroller, focusTarget, true)
-        focusTarget.focus?.({ preventScroll: true })
+    const focusMenu = () => {
+      if (intent === 'pointer') {
+        box.focus?.({ preventScroll: true })
+      } else {
+        const { items, activeItem } = queryOptions()
+        if (items.length > 0) {
+          const focusTarget = activeItem ?? (intent === 'last' ? items[items.length - 1] : items[0])
+          if (focusTarget) {
+            if (scroller) revealInBox(scroller, focusTarget, true)
+            focusTarget.focus?.({ preventScroll: true })
+          }
+        }
       }
     }
+    if (box.inert || box.closest?.('[inert]')) {
+      let canceled = false
+      let attempts = 0
+      const tryFocus = () => {
+        if (canceled || openIntent.current !== intent || menu.current !== box || !box.isConnected || box.hasAttribute?.('data-leaving')) return
+        if (!box.inert && !box.closest?.('[inert]')) {
+          openIntent.current = null
+          focusMenu()
+          return
+        }
+        if (attempts < 3 && typeof queueMicrotask === 'function') {
+          attempts += 1
+          queueMicrotask(tryFocus)
+        } else {
+          openIntent.current = null
+        }
+      }
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(tryFocus)
+      } else {
+        openIntent.current = null
+      }
+      return () => { canceled = true }
+    }
+    openIntent.current = null
+    focusMenu()
   }, [isOpen, place, tick, resizeTick, variant, minMenuWidth, flat.length])
 
   const choose = (option) => {
@@ -427,7 +470,7 @@ export function SelectMenu({
       'aria-expanded': isOpen,
       'aria-controls': isOpen ? listboxId : undefined,
       'aria-label': resolvedAriaLabel,
-      'aria-labelledby': ariaLabelledby,
+      'aria-labelledby': triggerAriaLabelledby,
       title: title ?? (typeof displayLabel === 'string' && displayLabel !== '' ? displayLabel : undefined),
       disabled: isDisabled,
       onFocus,
@@ -448,7 +491,7 @@ export function SelectMenu({
         }
       },
     },
-    h('span', { className: 'bt-sel-label' }, displayLabel),
+    h('span', { id: valueId, className: 'bt-sel-label' }, displayLabel),
     h('span', { className: 'bt-sel-caret', 'aria-hidden': true }, h(ChevronDownIcon))),
     shownPlace && portalTarget ? createPortal(h('div', {
       ref: menu,
@@ -457,7 +500,7 @@ export function SelectMenu({
       tabIndex: -1,
       className: popupClass,
       'aria-label': resolvedAriaLabel,
-      'aria-labelledby': ariaLabelledby,
+      'aria-labelledby': resolvedAriaLabelledby,
       'data-compact': variant === 'compact' ? '' : undefined,
       'data-leaving': leaving ? '' : undefined,
       style: shownPlace,

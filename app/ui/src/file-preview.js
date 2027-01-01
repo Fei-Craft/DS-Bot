@@ -1010,6 +1010,132 @@ function officeUnavailableMessage(reason) {
   }
 }
 
+const MAX_MERGE_COVERED_CELLS = 50000
+
+export function buildMergeLayout(merges, { rowCount = Infinity, colCount = Infinity } = {}) {
+  const spans = new Map()
+  const covered = new Set()
+  const originOf = new Map()
+  const maxRow = Number.isInteger(rowCount) && rowCount >= 0 ? rowCount : Infinity
+  const maxCol = Number.isInteger(colCount) && colCount >= 0 ? colCount : Infinity
+  if (maxRow === 0 || maxCol === 0) return { spans, covered, originOf }
+  for (const m of merges ?? []) {
+    if (!m
+      || !Number.isInteger(m.r1) || !Number.isInteger(m.c1)
+      || !Number.isInteger(m.r2) || !Number.isInteger(m.c2)
+      || m.r1 < 0 || m.c1 < 0 || m.r2 < m.r1 || m.c2 < m.c1) continue
+    if (m.r1 >= maxRow || m.c1 >= maxCol) continue
+    const r2 = Math.min(m.r2, maxRow - 1)
+    const c2 = Math.min(m.c2, maxCol - 1)
+    const rowSpan = (r2 - m.r1) + 1
+    const colSpan = (c2 - m.c1) + 1
+    if (rowSpan === 1 && colSpan === 1) continue
+    if ((rowSpan * colSpan) - 1 > MAX_MERGE_COVERED_CELLS - covered.size) continue
+    let overlaps = false
+    for (let r = m.r1; r <= r2 && !overlaps; r += 1) {
+      for (let c = m.c1; c <= c2; c += 1) {
+        const coord = `${r}:${c}`
+        if (covered.has(coord) || spans.has(coord)) {
+          overlaps = true
+          break
+        }
+      }
+    }
+    if (overlaps) continue
+    spans.set(`${m.r1}:${m.c1}`, { rowSpan, colSpan })
+    for (let r = m.r1; r <= r2; r += 1) {
+      for (let c = m.c1; c <= c2; c += 1) {
+        if (r !== m.r1 || c !== m.c1) {
+          const coord = `${r}:${c}`
+          covered.add(coord)
+          originOf.set(coord, { r: m.r1, c: m.c1 })
+        }
+      }
+    }
+  }
+  return { spans, covered, originOf }
+}
+
+export function nextGridCell(rIdx, cIdx, key, { rowCount, colCount, spans, originOf, covered, ctrlKey = false, metaKey = false, altKey = false, shiftKey = false }) {
+  if (rowCount <= 0 || colCount <= 0) return null
+  if (altKey || shiftKey) return null
+  if ((ctrlKey || metaKey) && key !== 'Home' && key !== 'End') return null
+  const clamp = (r, c) => ({
+    r: Math.max(0, Math.min(rowCount - 1, r)),
+    c: Math.max(0, Math.min(colCount - 1, c)),
+  })
+  const isCovered = (r, c) => Boolean(covered?.has(`${r}:${c}`) || originOf?.has(`${r}:${c}`))
+  const anchorOf = (r, c) => {
+    const pos = clamp(r, c)
+    const origin = originOf?.get(`${pos.r}:${pos.c}`)
+    if (!origin) return isCovered(pos.r, pos.c) ? null : pos
+    const clamped = clamp(origin.r, origin.c)
+    return isCovered(clamped.r, clamped.c) ? null : clamped
+  }
+  const curSpan = spans?.get(`${rIdx}:${cIdx}`) ?? { rowSpan: 1, colSpan: 1 }
+  if (key === 'ArrowRight') {
+    for (let c = cIdx + curSpan.colSpan; c < colCount; c += 1) {
+      const target = anchorOf(rIdx, c)
+      if (target && target.r === rIdx && target.c !== cIdx) return target
+    }
+    return null
+  }
+  if (key === 'ArrowLeft') {
+    for (let c = cIdx - 1; c >= 0; c -= 1) {
+      const target = anchorOf(rIdx, c)
+      if (target && target.r === rIdx && target.c !== cIdx) return target
+    }
+    return null
+  }
+  if (key === 'ArrowDown') {
+    for (let r = rIdx + curSpan.rowSpan; r < rowCount; r += 1) {
+      const target = anchorOf(r, cIdx)
+      if (target && (target.r !== rIdx || target.c !== cIdx)) return target
+    }
+    return null
+  }
+  if (key === 'ArrowUp') {
+    for (let r = rIdx - 1; r >= 0; r -= 1) {
+      const target = anchorOf(r, cIdx)
+      if (target && (target.r !== rIdx || target.c !== cIdx)) return target
+    }
+    return null
+  }
+  if (key === 'Home') {
+    if (ctrlKey || metaKey) {
+      for (let r = 0; r < rowCount; r += 1) {
+        for (let c = 0; c < colCount; c += 1) {
+          const target = anchorOf(r, c)
+          if (target) return target
+        }
+      }
+      return null
+    }
+    for (let c = 0; c < colCount; c += 1) {
+      const target = anchorOf(rIdx, c)
+      if (target && target.r === rIdx) return target
+    }
+    return null
+  }
+  if (key === 'End') {
+    if (ctrlKey || metaKey) {
+      for (let r = rowCount - 1; r >= 0; r -= 1) {
+        for (let c = colCount - 1; c >= 0; c -= 1) {
+          const target = anchorOf(r, c)
+          if (target) return target
+        }
+      }
+      return null
+    }
+    for (let c = colCount - 1; c >= 0; c -= 1) {
+      const target = anchorOf(rIdx, c)
+      if (target && target.r === rIdx) return target
+    }
+    return null
+  }
+  return null
+}
+
 function SpreadsheetPreview({ file }) {
   const sheets = useMemo(() => (Array.isArray(file.sheets) ? file.sheets : []), [file.sheets])
   const initialIndex = useMemo(() => {
@@ -1018,13 +1144,16 @@ function SpreadsheetPreview({ file }) {
   }, [file.path, sheets])
   const [sheetIdx, setSheetIdx] = useState(initialIndex)
   const [selected, setSelected] = useState(null)
+  const [focused, setFocused] = useState({ r: 0, c: 0 })
   const [copiedCell, setCopiedCell] = useState(false)
   const tabRefs = useRef([])
+  const gridBodyRef = useRef(null)
   const copyTimer = useRef(0)
 
   useEffect(() => {
     setSheetIdx(initialIndex)
     setSelected(null)
+    setFocused({ r: 0, c: 0 })
     setCopiedCell(false)
   }, [file.path, initialIndex])
   useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
@@ -1035,22 +1164,10 @@ function SpreadsheetPreview({ file }) {
   const colCount = Math.max(0, sheet?.colCount ?? (rows[0]?.length ?? 0))
   const colHeaders = useMemo(() => Array.from({ length: colCount }, (_, idx) => colIndexToLetters(idx)), [colCount])
 
-  const mergeLayout = useMemo(() => {
-    const spans = new Map()
-    const covered = new Set()
-    for (const m of sheet?.merges ?? []) {
-      const rowSpan = Math.max(1, (m.r2 - m.r1) + 1)
-      const colSpan = Math.max(1, (m.c2 - m.c1) + 1)
-      if (rowSpan === 1 && colSpan === 1) continue
-      spans.set(`${m.r1}:${m.c1}`, { rowSpan, colSpan })
-      for (let r = m.r1; r <= m.r2; r += 1) {
-        for (let c = m.c1; c <= m.c2; c += 1) {
-          if (r !== m.r1 || c !== m.c1) covered.add(`${r}:${c}`)
-        }
-      }
-    }
-    return { spans, covered }
-  }, [sheet])
+  const mergeLayout = useMemo(
+    () => buildMergeLayout(sheet?.merges, { rowCount: rows.length, colCount }),
+    [sheet?.merges, rows.length, colCount],
+  )
 
   if (!sheet) return h('div', { className: 'dsb-rp-empty' }, t('Empty file'))
 
@@ -1107,7 +1224,46 @@ function SpreadsheetPreview({ file }) {
     event.preventDefault()
     setSheetIdx(next)
     setSelected(null)
+    setFocused({ r: 0, c: 0 })
     tabRefs.current[next]?.focus?.()
+  }
+
+  const activeFocus = focused.r < rows.length && focused.c < colCount && !mergeLayout.covered.has(`${focused.r}:${focused.c}`)
+    ? focused
+    : { r: 0, c: 0 }
+
+  const focusCell = (r, c) => setFocused(prev => (prev.r === r && prev.c === c ? prev : { r, c }))
+  const selectCell = (r, c) => setSelected(prev => (prev?.r === r && prev?.c === c ? prev : { r, c }))
+
+  const onCellKeyDown = (event, rIdx, cIdx) => {
+    if (event.altKey || event.shiftKey) return
+    const hasAccel = Boolean(event.ctrlKey || event.metaKey)
+    if (event.key === 'Enter' || event.key === ' ') {
+      if (hasAccel) return
+      event.preventDefault()
+      focusCell(rIdx, cIdx)
+      selectCell(rIdx, cIdx)
+      return
+    }
+    if (hasAccel && event.key !== 'Home' && event.key !== 'End') return
+    const target = nextGridCell(rIdx, cIdx, event.key, {
+      rowCount: rows.length,
+      colCount,
+      spans: mergeLayout.spans,
+      originOf: mergeLayout.originOf,
+      covered: mergeLayout.covered,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      altKey: event.altKey,
+      shiftKey: event.shiftKey,
+    })
+    if (!target || mergeLayout.covered.has(`${target.r}:${target.c}`)) return
+    const body = gridBodyRef.current
+    const targetEl = body?.querySelector?.(`td[data-cell="${target.r}:${target.c}"]`) ?? null
+    if (body && !targetEl) return
+    event.preventDefault()
+    focusCell(target.r, target.c)
+    targetEl?.focus?.()
   }
 
   return h('div', { className: 'dsb-pv-xlsx' },
@@ -1135,17 +1291,22 @@ function SpreadsheetPreview({ file }) {
     rows.length === 0 || colCount === 0
       ? h('div', { className: 'dsb-rp-empty' }, t('Empty sheet'))
       : h('div', { className: 'dsb-pv-table-wrap dsb-pv-sheet-wrap' },
-        h('table', { className: 'dsb-pv-table dsb-pv-sheet' },
+        h('table', {
+          className: 'dsb-pv-table dsb-pv-sheet',
+          role: 'grid',
+          'aria-label': sheet.name || file.name || t('Spreadsheet'),
+        },
           h('thead', null, h('tr', null,
-            h('th', { className: 'dsb-pv-rn dsb-pv-sheet-corner', 'aria-hidden': true }, ''),
+            h('th', { className: 'dsb-pv-rn dsb-pv-sheet-corner' }, ''),
             colHeaders.map((letter, cIdx) => h('th', {
               key: letter,
               scope: 'col',
               'data-active': selected?.c === cIdx ? '' : undefined,
             }, letter)))),
-          h('tbody', null, rows.map((row, rIdx) => h('tr', { key: rIdx },
+          h('tbody', { ref: gridBodyRef }, rows.map((row, rIdx) => h('tr', { key: rIdx },
             h('td', {
               className: 'dsb-pv-rn',
+              role: 'rowheader',
               'data-active': selected?.r === rIdx ? '' : undefined,
             }, rIdx + 1),
             colHeaders.map((_, cIdx) => {
@@ -1154,6 +1315,7 @@ function SpreadsheetPreview({ file }) {
               const span = mergeLayout.spans.get(key)
               const cell = row?.[cIdx] ?? null
               const isSelected = selected?.r === rIdx && selected?.c === cIdx
+              const isFocused = activeFocus.r === rIdx && activeFocus.c === cIdx
               const cls = [
                 'dsb-pv-sheet-cell',
                 file.database === true && rIdx === 0 ? 'is-db-head' : '',
@@ -1163,12 +1325,18 @@ function SpreadsheetPreview({ file }) {
               ].filter(Boolean).join(' ')
               return h('td', {
                 key: cIdx,
+                'data-cell': key,
+                role: 'gridcell',
+                tabIndex: isFocused ? 0 : -1,
                 className: cls,
                 rowSpan: span?.rowSpan,
                 colSpan: span?.colSpan,
+                'aria-selected': isSelected,
                 'data-selected': isSelected ? '' : undefined,
                 title: cell?.f ? `${cell.f}\n${cell.v}` : (cell?.v || undefined),
-                onClick: () => setSelected({ r: rIdx, c: cIdx }),
+                onFocus: () => focusCell(rIdx, cIdx),
+                onClick: () => { focusCell(rIdx, cIdx); selectCell(rIdx, cIdx) },
+                onKeyDown: (event) => onCellKeyDown(event, rIdx, cIdx),
               }, cell?.v ?? '')
             })))))),
     h('div', {
@@ -1186,7 +1354,7 @@ function SpreadsheetPreview({ file }) {
       'aria-selected': idx === safeIdx,
       tabIndex: idx === safeIdx ? 0 : -1,
       'data-hidden-sheet': entry.state && entry.state !== 'visible' ? '' : undefined,
-      onClick: () => { setSheetIdx(idx); setSelected(null) },
+      onClick: () => { setSheetIdx(idx); setSelected(null); setFocused({ r: 0, c: 0 }) },
     }, entry.name))))
 }
 

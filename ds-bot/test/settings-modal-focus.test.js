@@ -21,6 +21,7 @@ const { outputFiles } = await build({
       export { hasRelevantModalMutation, useModalFocusTrap } from './src/client/focus-trap.js'
       export { acquireInert, ESCAPE_PRIORITY, releaseInert, useEscape, useInert } from './src/client/overlay-hooks.js'
       export { registerPopupOwner } from './src/client/popup-ownership.js'
+      export { SelectMenu } from './src/client/select-menu.js'
       export { TOUR_SEEN_KEY } from './src/client/settings-tour.js'
       export { ShortcutsDialog } from '../app/ui/src/shortcuts-dialog.js'
     `,
@@ -782,6 +783,258 @@ test('hasRelevantModalMutation filters streaming chat/composer mutations and use
     globalThis.Element = prev.Element
     globalThis.Node = prev.Node
     globalThis.MutationObserver = prev.MutationObserver
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
+  }
+})
+
+test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab cleanly out of an open SelectMenu', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="bg"><button id="opener" type="button">Open</button></div><div id="root"></div><div id="inline-confirm" role="alertdialog" data-variant="inline"><button id="inline-cancel" type="button">Cancel</button></div></body></html>', { url: 'http://localhost/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    MutationObserver: globalThis.MutationObserver,
+    ResizeObserver: globalThis.ResizeObserver,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    Event: globalThis.Event,
+    getComputedStyle: globalThis.getComputedStyle,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  }
+
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.Element = dom.window.Element
+  globalThis.Node = dom.window.Node
+  globalThis.MutationObserver = dom.window.MutationObserver
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.KeyboardEvent = dom.window.KeyboardEvent
+  globalThis.Event = dom.window.Event
+  globalThis.getComputedStyle = dom.window.getComputedStyle
+  globalThis.requestAnimationFrame = cb => setTimeout(cb, 0)
+  globalThis.cancelAnimationFrame = id => clearTimeout(id)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const { createRoot } = await import('react-dom/client')
+  const { SelectMenu, useModalFocusTrap } = loadSettingsModule()
+  const doc = dom.window.document
+  const bg = doc.getElementById('bg')
+  const opener = doc.getElementById('opener')
+  const inlineConfirm = doc.getElementById('inline-confirm')
+  const root = createRoot(doc.getElementById('root'))
+
+  try {
+    function TrappedModal({ open }) {
+      const ref = React.useRef(null)
+      useModalFocusTrap(ref, open)
+      if (!open) return null
+      return React.createElement('div', { ref, role: 'dialog', 'aria-modal': 'true' },
+        React.createElement('button', { type: 'button', id: 'dlg-first' }, 'First'),
+        React.createElement(SelectMenu, {
+          id: 'dlg-sel',
+          label: 'Choice',
+          value: 'a',
+          options: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }],
+          onChange: () => {},
+        }))
+    }
+
+    // 1. Focus opener before opening modal; inline non-modal role="alertdialog" is mounted AFTER #root in DOM order.
+    opener.focus()
+    assert.equal(doc.activeElement, opener)
+    act(() => root.render(React.createElement(TrappedModal, { open: true })))
+
+    // Inline non-modal alertdialog must NOT cause useModalFocusTrap to yield inertness or Tab trapping.
+    assert.equal(Boolean(bg.inert), true, 'background stays inert despite inline non-modal alertdialog')
+    assert.equal(Boolean(inlineConfirm.inert), true, 'inline non-modal alertdialog is isolated by trapped modal')
+    const firstBtn = doc.getElementById('dlg-first')
+    const selBtn = doc.getElementById('dlg-sel')
+    assert.equal(doc.activeElement, firstBtn)
+
+    // Modified Tab shortcuts (Ctrl+Tab, Meta+Tab, Alt+Tab) and already-prevented Tab events must not be hijacked.
+    for (const mods of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const ev = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, ...mods })
+      act(() => { firstBtn.dispatchEvent(ev) })
+      assert.equal(ev.defaultPrevented, false, `Tab with ${Object.keys(mods)[0]} must not be prevented`)
+      assert.equal(doc.activeElement, firstBtn, `Tab with ${Object.keys(mods)[0]} must not move modal focus`)
+    }
+    const upstreamPrevent = (event) => { if (event.key === 'Tab') event.preventDefault() }
+    dom.window.addEventListener('keydown', upstreamPrevent, true)
+    try {
+      const preventedEv = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      act(() => { firstBtn.dispatchEvent(preventedEv) })
+      assert.equal(preventedEv.defaultPrevented, true)
+      assert.equal(doc.activeElement, firstBtn, 'already-defaultPrevented Tab must not move modal focus')
+    } finally {
+      dom.window.removeEventListener('keydown', upstreamPrevent, true)
+    }
+
+    // 2. Open SelectMenu inside the trapped modal, then press Tab.
+    act(() => { selBtn.click() })
+    const listbox = doc.querySelector('[role="listbox"]')
+    assert.ok(listbox, 'SelectMenu listbox portal mounts on document.body')
+    assert.equal(Boolean(listbox.inert), false, 'open SelectMenu popup stays interactive')
+
+    // Modified Tab shortcuts (Ctrl/Meta/Alt+Tab) and already-defaultPrevented Tab events while SelectMenu is open must pass through without closing or refocusing trigger.
+    const focusBeforeModTab = doc.activeElement
+    for (const mods of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      act(() => {
+        listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, ...mods }))
+      })
+      assert.equal(listbox.hasAttribute('data-leaving'), false, `SelectMenu must ignore Tab with ${Object.keys(mods)[0]}`)
+      assert.equal(selBtn.getAttribute('aria-expanded'), 'true', `SelectMenu must stay open on Tab with ${Object.keys(mods)[0]}`)
+      assert.equal(doc.activeElement, focusBeforeModTab, `SelectMenu must not move focus on Tab with ${Object.keys(mods)[0]}`)
+    }
+    const preventedSelectTab = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    preventedSelectTab.preventDefault()
+    act(() => {
+      listbox.dispatchEvent(preventedSelectTab)
+    })
+    assert.equal(listbox.hasAttribute('data-leaving'), false, 'SelectMenu must ignore already-defaultPrevented Tab')
+    assert.equal(selBtn.getAttribute('aria-expanded'), 'true', 'SelectMenu must stay open on already-defaultPrevented Tab')
+    assert.equal(doc.activeElement, focusBeforeModTab, 'SelectMenu must not move focus on already-defaultPrevented Tab')
+
+    // If focus moved outside an open SelectMenu (e.g. via a global shortcut), pressing Tab closes the menu without yanking focus back to trigger.
+    let activeAfterSelectMenuKey = null
+    const captureAfterWindow = () => { activeAfterSelectMenuKey = doc.activeElement }
+    dom.window.addEventListener('keydown', captureAfterWindow, true)
+    try {
+      act(() => {
+        firstBtn.focus()
+        firstBtn.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      })
+    } finally {
+      dom.window.removeEventListener('keydown', captureAfterWindow, true)
+    }
+    assert.equal(listbox.hasAttribute('data-leaving'), true, 'Tab dismisses stale open SelectMenu when focus is elsewhere')
+    assert.equal(activeAfterSelectMenuKey === firstBtn, true, 'SelectMenu Tab handler does not yank focus to trigger when menu no longer owns focus')
+    assert.equal(doc.activeElement === selBtn, true, 'Tab advances normally from firstBtn to selBtn instead of wrapping from a yanked trigger')
+
+    // Reopen SelectMenu so focus is owned by the listbox again, then press Tab.
+    act(() => {
+      selBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(doc.activeElement === listbox, true, 'reopened SelectMenu owns focus before owned-Tab check')
+
+    // Press Tab from inside the open SelectMenu: focus must wrap cleanly to firstBtn (NOT jump into closing listbox options).
+    act(() => {
+      listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    assert.equal(listbox.hasAttribute('data-leaving'), true, 'Tab marks closing SelectMenu listbox data-leaving synchronously')
+    assert.equal(Boolean(listbox.inert), true, 'useModalFocusTrap marks leaving SelectMenu listbox inert during linger')
+    assert.equal(doc.activeElement, firstBtn, 'Tab wraps cleanly to first dialog control instead of landing in closing listbox')
+
+    // Reopen the same SelectMenu immediately within MENU_EXIT_MS (120ms) linger while listbox.inert is still true:
+    // pointer click (detail: 1) must transfer focus into the reopened listbox once inert clears.
+    act(() => {
+      selBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(doc.querySelector('[role="listbox"]') === listbox, true, 'reopen within linger reuses the same listbox node')
+    assert.equal(Boolean(listbox.inert), false, 'reopened listbox is no longer inert')
+    assert.equal(doc.activeElement === listbox, true, 'pointer reopen within 120ms linger transfers focus into listbox after inert clears')
+
+    // Repeat with keyboard reopen (Tab -> ArrowDown on trigger within 120ms linger):
+    // if the previously selected option becomes disabled while inert is clearing,
+    // focusMenu() must re-query live options and focus the first enabled option instead.
+    act(() => {
+      listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    assert.equal(Boolean(listbox.inert), true)
+    const initialSelectedOpt = listbox.querySelector('button[role="option"][aria-selected="true"]')
+    assert.ok(initialSelectedOpt)
+    act(() => {
+      selBtn.focus()
+      selBtn.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      initialSelectedOpt.disabled = true
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(listbox.inert), false)
+    const fallbackEnabledOpt = listbox.querySelector('button[role="option"]:not(:disabled)')
+    assert.ok(fallbackEnabledOpt)
+    assert.equal(doc.activeElement === fallbackEnabledOpt, true, 'inert microtask retry re-queries live options instead of focusing a newly disabled option')
+    initialSelectedOpt.disabled = false
+
+    // If a reopened SelectMenu listbox stays inert past the microtask retries, openIntent must be cleared
+    // so a later window resize after inert clears does not unexpectedly steal focus back into the listbox.
+    act(() => {
+      listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    assert.equal(Boolean(listbox.inert), true)
+    const inertBlocker = doc.createElement('div')
+    inertBlocker.setAttribute('role', 'alertdialog')
+    inertBlocker.innerHTML = '<button id="higher-alert-btn" type="button">Confirm</button>'
+    doc.body.appendChild(inertBlocker)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    // A higher non-inline role="alertdialog" (even without aria-modal="true") must cause useModalFocusTrap to yield.
+    assert.equal(Boolean(bg.inert), false, 'higher non-inline role="alertdialog" yields focus-trap inert isolation')
+    // Dynamically toggling data-variant="inline" on the mounted alertdialog must re-sync inert isolation immediately.
+    inertBlocker.setAttribute('data-variant', 'inline')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), true, 'setting data-variant="inline" on mounted alertdialog restores focus-trap inert isolation')
+    inertBlocker.removeAttribute('data-variant')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), false, 'removing data-variant="inline" on mounted alertdialog yields focus-trap inert isolation')
+    // Keep listbox explicitly inert while reopening to exhaust the microtask retries.
+    listbox.inert = true
+    act(() => {
+      selBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    inertBlocker.remove()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), true, 'removing higher alertdialog restores focus-trap inert isolation')
+    listbox.inert = false
+    firstBtn.focus()
+    assert.equal(doc.activeElement, firstBtn)
+    act(() => { dom.window.dispatchEvent(new dom.window.Event('resize')) })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(doc.activeElement, firstBtn, 'exhausted inert retry clears openIntent so resize does not steal focus')
+
+    // 3. Closing the trapped modal restores focus to opener (NOT into the inline non-modal alertdialog).
+    act(() => root.render(React.createElement(TrappedModal, { open: false })))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), false)
+    assert.equal(doc.activeElement, opener, 'closing trapped modal restores focus to original trigger rather than inline alertdialog')
+
+    // 4. Programmatically closing the trapped modal while focus is inside its body-portaled SelectMenu option
+    // must still restore focus to opener instead of dropping to document.body.
+    act(() => root.render(React.createElement(TrappedModal, { open: true })))
+    const dialog2 = doc.querySelector('[role="dialog"]')
+    const selBtn2 = doc.getElementById('dlg-sel')
+    act(() => {
+      selBtn2.focus()
+      selBtn2.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    const listbox2 = doc.querySelector('[role="listbox"]')
+    assert.ok(listbox2, 'SelectMenu listbox mounts on document.body')
+    assert.equal(listbox2.contains(doc.activeElement), true, 'focus is inside body-portaled SelectMenu option before programmatic modal close')
+    assert.equal(dialog2.contains(doc.activeElement), false, 'focused option is outside modal container DOM subtree')
+    act(() => root.render(React.createElement(TrappedModal, { open: false })))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), false)
+    assert.equal(doc.activeElement, opener, 'programmatic modal close restores focus to opener when focus was inside owned body-portal popup')
+  } finally {
+    act(() => root.unmount())
+    dom.window.close()
+    globalThis.window = prev.window
+    globalThis.document = prev.document
+    globalThis.HTMLElement = prev.HTMLElement
+    globalThis.Element = prev.Element
+    globalThis.Node = prev.Node
+    globalThis.MutationObserver = prev.MutationObserver
+    globalThis.ResizeObserver = prev.ResizeObserver
+    globalThis.KeyboardEvent = prev.KeyboardEvent
+    globalThis.Event = prev.Event
+    globalThis.getComputedStyle = prev.getComputedStyle
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame
     globalThis.IS_REACT_ACT_ENVIRONMENT = prev.IS_REACT_ACT_ENVIRONMENT
   }
 })
