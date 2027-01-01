@@ -4922,3 +4922,70 @@ test('#4998 review fixes: anonymous isolate.computerUse=true realms stay entry-s
     assert.equal(rt.computerStatus().state, 'error', 'tool loss on restarted fiber2 must stay error, not loading')
   }
 })
+
+test('#4998 catch path awaits failed dsh-cua self-mount disposal before adopting ACTIVE or LOADING late isolated provider', async (t) => {
+  for (const mode of ['active', 'loading']) {
+    const { ctx, home, rt } = setup()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+    const toolNames = new Set()
+    const loaderEntries = []
+    const services = {
+      loader: {
+        entries: () => loaderEntries,
+        import: async name => ({ name }),
+      },
+      agents: { list: () => [] },
+      tools: { definitions: () => [...toolNames].map(name => ({ name })) },
+      computerUse: { providerName: undefined },
+      cuaEnabled: true,
+    }
+    ctx.get = name => services[name]
+    let disposeCount = 0
+    let resolveIsoTask
+    ctx.plugin = () => {
+      // Simulate a self-mounted dsh-cua-* provider that claims main-realm 'dsh-cua'
+      // BEFORE colliding on global tools.register with a late isolated Desktop Next provider.
+      services.computerUse.providerName = 'dsh-cua'
+      if (mode === 'active') {
+        toolNames.add('cua_driver_native__list_apps')
+        loaderEntries.push(...isolatedDesktopNextEntries({ fiberState: 2 }).entries)
+      } else {
+        const loading = isolatedDesktopNextEntries({ fiberState: 1 })
+        loading.providerEntry._initTask = new Promise((resolve) => { resolveIsoTask = resolve })
+        loaderEntries.push(...loading.entries)
+      }
+      const fiber = {
+        state: 3,
+        await: async () => { throw new Error('tool "cua_driver_native__list_apps" is already registered') },
+        dispose: async () => {
+          disposeCount += 1
+          await Promise.resolve()
+          fiber.state = 4
+          // Main-realm seat is only released once fiber disposal actually finishes.
+          services.computerUse.providerName = undefined
+        },
+      }
+      return fiber
+    }
+
+    await rt.load()
+    await rt.computerEndpoint('set-enabled', { enabled: true })
+    await rt.computerEndpoint('provider-retry', {})
+
+    assert.equal(disposeCount, 1, `${mode}: failed self-mount fiber must be disposed before reading live seat`)
+    if (mode === 'active') {
+      assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true },
+        'ACTIVE late isolated provider must be adopted instead of falsely adopting dying dsh-cua')
+    } else {
+      assert.equal(rt.computerStatus().state, 'loading',
+        'LOADING late isolated provider must enter loading with task watch instead of exposing collision error')
+      const isoProvider = loaderEntries.find(e => e.options?.name === '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native')
+      isoProvider.fiber.state = 2
+      toolNames.add('cua_driver_native__list_apps')
+      resolveIsoTask()
+      await new Promise(r => setTimeout(r, 20))
+      assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true },
+        'LOADING late isolated provider must converge to ready once its init task settles')
+    }
+  }
+})

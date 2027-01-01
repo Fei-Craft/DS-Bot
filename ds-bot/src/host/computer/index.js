@@ -106,6 +106,26 @@ const entryIsDisabled = (entry) => {
   } catch {}
   return entry.options?.disabled === true
 }
+const entryOrAncestorDisabled = (entry) => {
+  let cur = entry
+  const seen = new Set()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    if (entryIsDisabled(cur)) return true
+    cur = cur.parent?.ctx?.fiber?.entry
+  }
+  return false
+}
+const nearestGroupEntryOf = (entry) => {
+  let cur = entry?.parent?.ctx?.fiber?.entry
+  const seen = new Set()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    if (Array.isArray(cur.options?.config)) return cur
+    cur = cur.parent?.ctx?.fiber?.entry
+  }
+  return undefined
+}
 const providerKindForPackage = packageName => (
   packageName === ISOLATED_DRIVER_PACKAGE ? PROVIDERS.driver : PROVIDERS.cua
 )
@@ -1220,16 +1240,22 @@ export function install(rt) {
           discardFiber(fiber)
           return
         }
-        // A registration collision means someone else claimed the seat first — which is
-        // exactly what adoption exists for: re-classify instead of reporting a failure.
-        if (adoptAfterCollision()) return
+        // Tear down our failed self-mount BEFORE reading `seatOf()` or calling
+        // `adoptAfterCollision()`. A provider that claimed the main-realm seat
+        // (`dsh-cua` or `cua-driver-native`) before throwing during activation or
+        // colliding on global `tools.register` with a late isolated Desktop Next
+        // provider (#4998) only frees that main-realm seat once disposal settles.
         await unmountProvider().catch(() => {})
         if (stopped || !enabled()) return
-        // Re-check after tearing down our failed self-mount: a driver that claimed
-        // the main-realm seat before colliding on global `tools.register` with a late
-        // isolated Desktop Next provider (#4998) only frees that main-realm seat once
-        // `unmountProvider()` finishes.
         if (adoptAfterCollision()) return
+        if (service('computerUse')?.providerName === undefined) {
+          const lateComp = compositionProviderRows()
+          if (lateComp.present) {
+            if (lateComp.isolated === true) watchIsolatedComposition(lateComp)
+            setProviderStatus(builtinAvailability(lateComp))
+            return
+          }
+        }
         if (cuaEnabledOn === false && service('computerUse')?.providerName === BUILTIN_PROVIDER_NAME) {
           setProviderStatus({ ...BUILTIN_OFF_STATUS })
           return
@@ -1354,13 +1380,13 @@ export function install(rt) {
       if (realm === undefined) continue
       const registryEntry = entries.find(item =>
         item?.options?.name === REGISTRY_PACKAGE && isolatedRealmOf(item) === realm)
-      const entryDisabled = entryIsDisabled(entry)
-      const disabled = entryDisabled || (registryEntry !== undefined && entryIsDisabled(registryEntry))
+      const entryDisabled = entryOrAncestorDisabled(entry)
+      const disabled = entryDisabled || (registryEntry !== undefined && entryOrAncestorDisabled(registryEntry))
       seenConcrete.add(entry)
       consider({
         entry,
         registryEntry,
-        groupEntry: undefined,
+        groupEntry: nearestGroupEntryOf(entry),
         realm,
         packageName: options.name,
         disabled,
@@ -1381,7 +1407,7 @@ export function install(rt) {
         if (realm === undefined) continue
         let hasConcrete = false
         for (const item of seenConcrete) {
-          if (item?.options?.name === row.name && isolatedRealmOf(item) === realm) {
+          if (item?.options?.name === row.name && (isolatedRealmOf(item) === realm || item?.options === row)) {
             hasConcrete = true
             break
           }
@@ -1446,13 +1472,14 @@ export function install(rt) {
     return {
       present: true,
       isolated: true,
-      disabled: entryIsDisabled(providerEntry) || (registryEntry !== undefined && entryIsDisabled(registryEntry)),
+      disabled: entryOrAncestorDisabled(providerEntry) || (registryEntry !== undefined && entryOrAncestorDisabled(registryEntry)),
       realm: adopted.realm,
       packageName: adopted.packageName,
       providerKind: adopted.providerKind,
       seatName: isolatedSeatName(providerEntry, registryEntry),
       providerEntry,
       registryEntry,
+      ...(nearestGroupEntryOf(providerEntry) !== undefined ? { groupEntry: nearestGroupEntryOf(providerEntry) } : {}),
       entries,
     }
   }
