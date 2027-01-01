@@ -1,6 +1,22 @@
 import { stripReasoning, textOf } from './text.js'
 
+export const RECEIPT_SUMMARY_MAX = 4000
+export const RECEIPT_FIELD_MAX = 1200
+export const INSPECT_DEFAULT_LIMIT = 20_000
+export const INSPECT_MAX_LIMIT = 100_000
+
 const replaced = event => event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
+
+function parseToolArgs(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
 
 // Whether a tool result reports success, for the receipt and the history alike.
 const succeeded = ({ data }) => {
@@ -80,6 +96,16 @@ export function workerTurn(events, runId) {
   return events.slice(at, end + 1)
 }
 
+// Settled turn when available; otherwise the still-running turn for this delivery.
+export function workerCurrentTurn(events, runId) {
+  const settled = workerTurn(events, runId)
+  if (settled) return settled
+  const at = events.findLastIndex(e => e.type === 'user/message' && !replaced(e) && e.data?.source?.idempotencyKey === runId)
+  if (at < 0) return undefined
+  const nextStart = events.findIndex((e, i) => i > at && e.type === 'turn/start')
+  return nextStart < 0 ? events.slice(at) : events.slice(at, nextStart)
+}
+
 // A successful shell tool result can be just a job handle. Its terminal
 // event may arrive after turn/end, or be absent after a crash.
 export function workerJobOutcome(turn, events) {
@@ -109,22 +135,181 @@ const closingText = (content) => {
   return textOf(blocks.slice(last + 1)) || textOf(blocks)
 }
 
+// Extract the full, untruncated Worker output from the turn so worker_inspect can
+// page through verbatim deliverables without losing content to receipt caps.
+const EN_ACK_CLAUSES = [
+  /^(?:all\s+)?(?:done|finished|completed?|ok(?:ay)?)$/,
+  /^(?:(?:i\s+have|i've|now|just)\s+)?(?:reported|submitted|sent)(?:\s+(?:the\s+)?(?:report|results?|summary|findings|status|update|work|task))?(?:\s+(?:above|back|now))?(?:\s+to\s+(?:the\s+)?router)?$/,
+  /^(?:now|let\s+me|i\s+will|i'll|i\s+am|i'm)\s+(?:now\s+)?(?:report|reporting|submit|submitting|send|sending)(?:\s+(?:the\s+)?(?:report|results?|summary|findings|status|update))?(?:\s+(?:above|back|now))?(?:\s+to\s+(?:the\s+)?router)?$/,
+]
+const CJK_ACK_TOKENS = [
+  '已向主助手汇报', '已向路由汇报', '已向router汇报',
+  '已完成', '已结束', '已提交', '已汇报', '已发送', '已上报',
+  '正在汇报', '现在汇报', '汇报完毕', '好的', '并已',
+  '完成', '提交', '汇报', '发送', '结果', '完毕', '好', '并', '了',
+]
+const CJK_CONTINUATION_ONLY = new Set(['并已', '并', '了', '结果', '完毕'])
+
+function isCjkAckClause(clause) {
+  if (!clause) return false
+  let pos = 0
+  let started = false
+  while (pos < clause.length) {
+    let matched = ''
+    for (const token of CJK_ACK_TOKENS) {
+      if (!started && CJK_CONTINUATION_ONLY.has(token)) continue
+      if (clause.startsWith(token, pos)) {
+        matched = token
+        break
+      }
+    }
+    if (!matched) return false
+    started = true
+    pos += matched.length
+  }
+  return started
+}
+
+function isClosingAck(text) {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.includes('\n') || trimmed.length > 120) return false
+  const clauses = trimmed
+    .toLowerCase()
+    .split(/\s*[.,!;，。！？；]+\s*|\s+and\s+/)
+    .map(part => part.trim())
+    .filter(Boolean)
+  if (clauses.length === 0 || clauses.length > 4) return false
+  return clauses.every(clause => isCjkAckClause(clause) || EN_ACK_CLAUSES.some(re => re.test(clause)))
+}
+
+function extractFullOutputParts(turn, candidate, redact = value => value, { fallbackSummary } = {}) {
+  const preserve = value => {
+    if (typeof value !== 'string') return ''
+    const text = redact(stripReasoning(value))
+    return text.trim() === '' ? '' : text
+  }
+  const reportCalls = new Map()
+  let lastReportText = ''
+  let lastReportIndex = -1
+  if (Array.isArray(turn)) {
+    for (let i = 0; i < turn.length; i++) {
+      const e = turn[i]
+      if (replaced(e)) continue
+      if ((e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start')
+        && (e.data?.name === 'worker_report' || e.data?.name === 'worker_ask_router')) {
+        const id = e.data?.subCallId ?? e.data?.callId
+        if (id) reportCalls.set(id, { index: i, name: e.data.name, args: e.data.arguments })
+      } else if (['tool/result', 'tool/ptc-dispatch'].includes(e.type)) {
+        const call = reportCalls.get(callIdOf(e))
+        if (!call || !succeeded(e)) continue
+        const parsed = parseToolArgs(call.args)
+        const raw = call.name === 'worker_ask_router' ? parsed?.question : parsed?.summary
+        const text = preserve(raw)
+        if (text) {
+          lastReportText = text
+          lastReportIndex = call.index
+        }
+      }
+    }
+  }
+  const directReportText = preserve(candidate?.summary) || lastReportText
+  const fallbackText = !directReportText ? preserve(fallbackSummary) : ''
+  const reportText = directReportText || fallbackText
+  const usedFallbackSummary = Boolean(fallbackText)
+  const answerOf = event => preserve(closingText(event?.data?.message?.content))
+  const lastAssistantIndex = Array.isArray(turn)
+    ? turn.findLastIndex(e => e.type === 'assistant/message' && !replaced(e))
+    : -1
+  // When a succeeded worker_report exists, only accept an assistant/message from the same
+  // step (`stepAnswer`) or after the report (`lastAssistantIndex > lastReportIndex`), never
+  // earlier tool-narration prose from preceding steps.
+  const lastAnswer = lastAssistantIndex >= 0 && (lastReportIndex < 0 || lastAssistantIndex > lastReportIndex)
+    ? answerOf(turn[lastAssistantIndex])
+    : ''
+  let stepAnswer = ''
+  if (Array.isArray(turn) && lastReportIndex > 0) {
+    for (let i = lastReportIndex - 1; i >= 0; i--) {
+      const e = turn[i]
+      if (replaced(e)) continue
+      if (e.type === 'assistant/message') {
+        const candidateStep = answerOf(e)
+        const trimmedStep = candidateStep.trim()
+        // Brief single-line text emitted immediately before a succeeding worker_report in
+        // the same step is routine tool-call narration ("I will submit the summary...");
+        // retain only multi-line or long substantive deliverables from the pre-report text.
+        if (trimmedStep.includes('\n') || trimmedStep.length > 160) {
+          stepAnswer = candidateStep
+        }
+        break
+      }
+      if (['tool/result', 'tool/ptc-dispatch', 'user/message'].includes(e.type)) break
+    }
+  }
+  const bestAnswer = stepAnswer.length >= lastAnswer.length ? stepAnswer : lastAnswer
+  const reportTrim = reportText.trim()
+  const answerTrim = bestAnswer.trim()
+  let fullOutput
+  let hasUnreportedAnswer = false
+  if (!reportText) {
+    fullOutput = bestAnswer
+  } else if (!bestAnswer) {
+    fullOutput = reportText
+  } else if (reportTrim.includes(answerTrim)) {
+    fullOutput = reportText
+  } else if (answerTrim.includes(reportTrim)) {
+    if (answerTrim.length > reportTrim.length) {
+      let residual = answerTrim
+      if (answerTrim.startsWith(reportTrim)) {
+        residual = answerTrim.slice(reportTrim.length).replace(/^[\s.,!;，。！？；:-]+/, '')
+      } else if (answerTrim.endsWith(reportTrim)) {
+        residual = answerTrim.slice(0, answerTrim.length - reportTrim.length).replace(/[\s.,!;，。！？；:-]+$/, '')
+      }
+      if (residual.length > 0 && !isClosingAck(residual)) {
+        fullOutput = bestAnswer
+        hasUnreportedAnswer = true
+      } else {
+        fullOutput = reportText
+      }
+    } else {
+      fullOutput = reportText
+    }
+  } else if (isClosingAck(answerTrim)) {
+    fullOutput = reportText
+  } else {
+    fullOutput = `${reportText}\n\n${bestAnswer}`
+    hasUnreportedAnswer = true
+  }
+  return { fullOutput, hasUnreportedAnswer, usedFallbackSummary }
+}
+
+export function workerFullOutputDetail(turn, candidate, redact = value => value, options) {
+  const { fullOutput, usedFallbackSummary } = extractFullOutputParts(turn, candidate, redact, options)
+  return { fullOutput, usedFallbackSummary }
+}
+
+export function workerFullOutput(turn, candidate, redact = value => value, options) {
+  return extractFullOutputParts(turn, candidate, redact, options).fullOutput
+}
+
 // The host observes execution. Conclusions, checks and artifact references
 // belong to the Worker, not to an interpretation of its tool arguments.
 export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {}) {
   const end = turn.at(-1)?.data?.reason
-  const clean = value => typeof value === 'string' ? redact(stripReasoning(value)).trim().slice(0, 1200) : ''
+  const normalize = value => typeof value === 'string' ? redact(stripReasoning(value)).trim() : ''
+  const clean = (value, max = RECEIPT_FIELD_MAX) => normalize(value).slice(0, max)
   // A failed command can be exactly why the Worker needs a decision. It
   // contradicts a success claim, not a question from a completed model turn.
   const waiting = job?.status === 'failed' && end?.kind === 'completed'
-    && ['blocked', 'needs_input'].includes(candidate?.status) && clean(candidate.summary)
+    && ['blocked', 'needs_input'].includes(candidate?.status) && clean(candidate.summary, RECEIPT_SUMMARY_MAX)
   if (end?.kind !== 'completed') {
     if (job) return job
     if (end?.kind === 'error') return { status: 'failed', summary: clean(end.error?.code) || 'Worker failed' }
     return { status: 'needs_verification', summary: 'Execution interrupted. Check for partial changes before continuing.' }
   }
-  const final = clean(closingText(turn.findLast(e => e.type === 'assistant/message' && !replaced(e))?.data?.message?.content))
-  const summary = clean(candidate?.summary) || final
+  const { fullOutput, hasUnreportedAnswer } = extractFullOutputParts(turn, candidate, redact)
+  const finalRaw = normalize(closingText(turn.findLast(e => e.type === 'assistant/message' && !replaced(e))?.data?.message?.content))
+  const summaryRaw = normalize(candidate?.summary) || finalRaw
+  const summary = summaryRaw.slice(0, RECEIPT_SUMMARY_MAX)
   const calls = new Map()
   const results = []
   const dispatchRoots = new Set()
@@ -162,10 +347,15 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
     const failedNames = [...new Set(failures.map(r => clean(r.name)).filter(Boolean))].join(', ')
     gap = `Not confirmed: ${failedNames || 'a tool'} failed or was denied.`
   }
+  const jobOverridesSummary = Boolean(job && !waiting)
+  const fullChars = Math.max(summaryRaw.length, fullOutput.length)
+  const truncated = !jobOverridesSummary && Boolean(summary)
+    && (summaryRaw.length > summary.length || (hasUnreportedAnswer && fullOutput.trim().length > summary.length))
   return {
     status, tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results,
     ...(job?.status === 'failed' ? { failedJobs: job.errors } : {}),
-    summary: job && !waiting ? job.summary : summary || 'No result was returned. Check the execution before continuing.',
+    summary: jobOverridesSummary ? job.summary : summary || 'No result was returned. Check the execution before continuing.',
+    ...(truncated ? { truncated: true, fullChars } : {}),
     ...(gap ? { gap } : {}),
     ...(candidate?.askRouter && status === 'blocked' ? { askRouter: true } : {}),
     ...(verification ? { verification } : {}),
@@ -175,7 +365,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
 }
 
 export function compactResult(w) {
-  const { summary, gap, verification, artifacts, tools, errors, reported } = w.report
+  const { summary, gap, verification, artifacts, tools, errors, reported, truncated: reportTruncated, fullChars } = w.report
   // The full receipt stays accessible through worker_inspect. Keep each field
   // independently so a long summary cannot crowd out a failure or an open issue.
   const short = (text, budget = 150) => {
@@ -190,10 +380,15 @@ export function compactResult(w) {
     }
     return `${value}...`
   }
+  const shortSummary = short(summary, 420)
+  const truncated = reportTruncated === true || (Boolean(summary) && shortSummary !== summary)
+  const full_chars = truncated ? Math.max(Number.isInteger(fullChars) ? fullChars : 0, summary?.length ?? 0) : undefined
   return {
     worker_id: w.id, title: short(w.title, 90), revision: w.revision, status: w.status,
     ...(w.edits?.length ? { queued_edits: w.edits.length } : {}),
-    summary: short(summary, 420), gap: short(gap, 180), artifacts: short(artifacts, 120),
+    summary: shortSummary,
+    ...(truncated ? { truncated: true, full_chars } : {}),
+    gap: short(gap, 180), artifacts: short(artifacts, 120),
     worker_check: short(verification, 120),
     // Older SQLite receipts may still include an independently measured artifact.
     measured: w.report.measured && { ...w.report.measured, file: short(w.report.measured.file, 90) },

@@ -27,6 +27,7 @@ import {
   TASK_HIDDEN_TEAM_TOOLS,
   TEXT_KEPT,
   VAULT_SHELL_TOOL,
+  WORKER_HIDDEN_GLOBAL_TOOLS,
 } from './constants.js'
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
@@ -2597,10 +2598,10 @@ export function install(rt) {
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
-  const hiddenTeamToolsFor = (id, scope) => {
+  const hiddenTeamToolsFor = (id, scope, { ignoreRouterFilter = false } = {}) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
-    if (rt.workerToolAllowed) {
+    if (!ignoreRouterFilter && rt.workerToolAllowed) {
       for (const def of rt.teamTools) if (!rt.workerToolAllowed(id, def.name)) hidden.add(def.name)
     }
     const s = scopeOf(id)
@@ -2633,13 +2634,14 @@ export function install(rt) {
     }
     return hidden
   }
-  const hiddenSessionTools = (id, scope) => {
-    const hidden = hiddenTeamToolsFor(id, scope)
+  const hiddenSessionTools = (id, scope, options) => {
+    const hidden = hiddenTeamToolsFor(id, scope, options)
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
     if (rt.workerOwners?.has(id) || (s.isTask && !s.preserveTaskPrefix)) {
-      for (const name of TASK_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
+      const taskHidden = rt.workerOwners?.has(id) ? WORKER_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS
+      for (const name of taskHidden) hidden.add(name)
     }
     return hidden
   }
@@ -2812,7 +2814,8 @@ export function install(rt) {
           const router = rt.isRouterPrimarySession?.(id)
           if ((router || isTaskGlobalMasked(id)) && !maskingTaskGlobals.has(agent)) {
             const denied = (held.taskGlobalDenied ??= new Set())
-            const toDeny = fresh.filter(name => !denied.has(name) && (router ? !rt.workerToolAllowed(id, name) : TASK_HIDDEN_GLOBAL_TOOLS.includes(name)))
+            const hiddenGlobals = rt.workerOwners?.has(id) ? WORKER_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS
+            const toDeny = fresh.filter(name => !denied.has(name) && (router ? !rt.workerToolAllowed(id, name) : hiddenGlobals.includes(name)))
             addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
           }
         } catch (error) {
@@ -3504,6 +3507,15 @@ export function install(rt) {
       const id = scope?.session?.id ?? scope?.id
       if (id === undefined) return false
       if (rt.isBotSession(id) && isConnectorDeniedTool(rt.selfOf(id), name)) return true
+      if (rt.inScheduledCheck?.() === true && !rt.workerOwners?.has(id) && !rt.taskOwners?.has(id)) {
+        const botId = rt.selfOf(id)
+        if (botId && rt.isPluginToolBlockedForBot?.(botId, name) === true) return true
+        // Preserve PTC container visibility for owning Bot/Router sessions so buildToolBindings
+        // can detect an active PTC root and read scoped registrations; DISALLOWED_SCRIPT_TOOLS
+        // and guardWorkerTools still prevent scripts from binding or invoking run_code / cua_run_code.
+        if (name === 'run_code' || name === 'cua_run_code') return false
+        return rt.isScheduledCheckToolAllowed?.(name, { isGroup: rt.groupOwners?.has(id) === true }) === false
+      }
       return (rt.isBotSession(id) || rt.workerOwners?.has(id) === true) && rt.workerToolAllowed?.(id, name) === false
     }
     try {
@@ -3965,7 +3977,7 @@ export function install(rt) {
       // of the prompt schemas. Mask them at the Agent scope, not only in prose.
       const candidates = router
         ? served ?? [...ROUTER_HIDDEN_TRANSPORTS, ...TASK_HIDDEN_GLOBAL_TOOLS, ...(held.taskGlobalDenied ?? [])]
-        : TASK_HIDDEN_GLOBAL_TOOLS
+        : (rt.workerOwners?.has(agent.session?.id) ? WORKER_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS)
       for (const name of candidates) {
         if (router && rt.workerToolAllowed(agent.session.id, name)) continue
         if ((served === undefined || served.has(name)) && !held.added?.has(name)) deny.add(name)
@@ -4308,10 +4320,14 @@ export function install(rt) {
       return `Tool "${exec.name}" is disabled for this Bot: its connector is switched off in DS Bot settings.`
     }
     if (rt.taskOwners?.has(exec.agent?.id) || rt.workerOwners?.has(exec.agent?.id)) {
+      const isWorker = rt.workerOwners?.has(exec.agent?.id) === true
       if (exec.name === 'computer_handoff') return 'Background tasks cannot hand the computer to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
+      if (isWorker && (SCHEDULE_TARGET_TOOLS.includes(exec.name) || ['schedule_delete', 'schedule_list', 'schedule_view', 'group_schedule_create', 'schedule_script'].includes(exec.name))) {
+        return 'Worker sessions cannot manage scheduled tasks. Report back to the Router so the main chat can create or update schedules directly.'
+      }
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
     if (changesSchedule(exec)) {
@@ -5575,7 +5591,101 @@ export function install(rt) {
     }))
   }
 
-  const hiddenToolsFor = (id, scope) => new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope)])
+  const hiddenToolsFor = (id, scope, options) => new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope, options)])
+  // Expose the Bot's non-Router read/query tools to unattended `schedule_script` checks
+  // on Router primary sessions by synchronously lifting ONLY DS Bot's own Router
+  // `taskGlobalLifts` restriction while reading `agent`'s scope, then immediately
+  // restoring it in `finally` (zero `await`, zero race with concurrent Router chat turns,
+  // and full preservation of every external per-Agent `tools.restrict()` denial).
+  const scheduledCheckRouterTools = (agent, sessionId, toolsSvc) => {
+    if (rt.inScheduledCheck?.() !== true
+      || rt.workerOwners?.has(sessionId) === true
+      || rt.isRouterPrimarySession?.(sessionId, { includePeerTurns: true }) !== true) {
+      return undefined
+    }
+    const botId = rt.selfOf(sessionId)
+    const isGroup = rt.groupOwners?.has(sessionId) === true
+    const hidden = hiddenToolsFor(sessionId, agent, { ignoreRouterFilter: true })
+    const scopedDenied = botId ? (rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set()) : new Set()
+    const isBlocked = (name) => hidden.has(name)
+      || rt.isScheduledCheckToolAllowed?.(name, { isGroup }) === false
+      || Boolean(botId && (rt.isPluginToolBlockedForBot?.(botId, name) === true || scopedDenied.has(name) || isConnectorDeniedTool(botId, name)))
+    const extraMap = new Map()
+    const held = scoped.get(sessionId)
+    const agentTools = agentToolsOf(agent)
+    if (held?.taskGlobalDenied?.size > 0
+      && held.taskGlobalLifts?.length > 0
+      && toolsSvc !== undefined
+      && agent !== undefined
+      && typeof agentTools?.restrict === 'function'
+      && !maskingTaskGlobals.has(agent)) {
+      const deniedNames = [...held.taskGlobalDenied]
+      withToolMutation(sessionId, () => {
+        maskingTaskGlobals.add(agent)
+        const prevLifts = held.taskGlobalLifts
+        held.taskGlobalLifts = []
+        try {
+          for (const lift of prevLifts) {
+            try { runSelfToolOp(() => lift()) } catch { /* already lifted */ }
+          }
+          try {
+            const listAgent = typeof toolsSvc.definitions === 'function'
+              ? () => toolsSvc.definitions(agent)
+              : (typeof toolsSvc.getAll === 'function' ? () => toolsSvc.getAll(agent) : undefined)
+            const rawAgentDefs = listAgent ? listAgent() : []
+            const agentHasPtc = Array.isArray(rawAgentDefs) && rawAgentDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
+            const useAgentRegs = typeof toolsSvc.definitions !== 'function'
+              && agentHasPtc
+              && typeof toolsSvc.registrations?.getAll === 'function'
+              && typeof toolsSvc.registrations?.get === 'function'
+            const agentDefs = useAgentRegs ? toolsSvc.registrations.getAll(agent) : rawAgentDefs
+            const resolveAgent = useAgentRegs
+              ? name => toolsSvc.registrations.get(name, agent)
+              : (typeof toolsSvc.executable === 'function'
+                  ? (name, _scope, step) => toolsSvc.executable(name, agent, step)
+                  : (typeof toolsSvc.get === 'function' ? name => toolsSvc.get(name, agent) : undefined))
+            for (const def of agentDefs ?? []) {
+              if (!def || typeof def.name !== 'string') continue
+              if (!held.taskGlobalDenied.has(def.name) || isBlocked(def.name)) continue
+              const resolved = resolveAgent ? resolveAgent(def.name, agent) : def
+              if (!resolved) continue
+              extraMap.set(def.name, { def, resolved })
+            }
+          } catch { /* agent scope enumeration unavailable on this harness */ }
+        } finally {
+          const restoredLifts = []
+          const restoredDenied = new Set()
+          try {
+            const lift = runSelfToolOp(() => agentTools.restrict({ deny: deniedNames }))
+            if (typeof lift === 'function') restoredLifts.push(lift)
+            for (const name of deniedNames) restoredDenied.add(name)
+          } catch {
+            for (const name of deniedNames) {
+              try {
+                const lift = runSelfToolOp(() => agentTools.restrict({ deny: [name] }))
+                if (typeof lift === 'function') restoredLifts.push(lift)
+                restoredDenied.add(name)
+              } catch { /* scoped tool cannot be restricted via inherited deny */ }
+            }
+          }
+          held.taskGlobalLifts = restoredLifts
+          held.taskGlobalDenied = restoredDenied
+          maskingTaskGlobals.delete(agent)
+        }
+      }, { notify: false })
+    }
+    for (const def of rt.teamTools) {
+      if (!def || typeof def.name !== 'string' || extraMap.has(def.name)) continue
+      if (rt.workerToolAllowed?.(sessionId, def.name) !== false) continue
+      if (isBlocked(def.name)) continue
+      extraMap.set(def.name, { def, resolved: def })
+    }
+    return {
+      extras: [...extraMap.values()].map(entry => entry.def),
+      resolveExtra: name => extraMap.get(name)?.resolved,
+      isBlocked,
+    }
+  }
   const scopedToolsOf = (id) => {
     const held = scoped.get(id)
     if (held?.added === undefined || held.added.size === 0) return []
@@ -5597,6 +5707,7 @@ export function install(rt) {
     hiddenTeamToolsFor,
     hiddenSessionTools,
     hiddenToolsFor,
+    scheduledCheckRouterTools,
     scopedToolsOf,
     addTeamTool,
     removeTeamTool,

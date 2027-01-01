@@ -11,7 +11,7 @@ const pending = `status IN ('queued', 'starting', 'running', 'stopping', 'needs_
 const pageSize = 25
 // One Bot can fill half of the team slots. A single synthesis can therefore
 // cover four waves without producing an unbounded prompt or process burst.
-export const WORKER_LIMITS = Object.freeze({ perBot: 4, team: 8, batch: 16 })
+export const WORKER_LIMITS = Object.freeze({ perBot: 4, team: 8, batch: 16, retainedOutputsPerBot: 64 })
 
 export function checkBatchSize(tasks) {
   if (!Array.isArray(tasks) || tasks.length < 2 || tasks.length > WORKER_LIMITS.batch) {
@@ -32,6 +32,10 @@ export const WORKER_SCHEMA = `
   );
   CREATE TABLE IF NOT EXISTS worker_room_receipts (
     run_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES worker_sessions(id) ON DELETE CASCADE, body TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS worker_outputs (
+    worker_id TEXT PRIMARY KEY REFERENCES worker_sessions(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL, text TEXT NOT NULL
   );`
 
 export const activeWorker = w => ['queued', 'starting', 'running', 'stopping'].includes(w?.status)
@@ -45,8 +49,16 @@ function retainUnapplied(w) {
 export function workerJournal(db, transaction) {
   // A read-only window can precede the first writer that installs the additive tables.
   const schema = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_sessions'")
+  const outputsSchema = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_outputs'")
   let installed = false
+  let outputsInstalled = false
   const available = () => installed ||= Boolean(schema.get())
+  const outputsAvailable = () => outputsInstalled ||= Boolean(outputsSchema.get())
+  const readOutput = (id, runId) => {
+    if (!outputsAvailable()) return undefined
+    const row = db.prepare('SELECT text FROM worker_outputs WHERE worker_id=? AND run_id=?').get(id, runId)
+    return typeof row?.text === 'string' ? row.text : undefined
+  }
   const read = row => {
     if (!row) return undefined
     const w = JSON.parse(row.body)
@@ -172,6 +184,7 @@ export function workerJournal(db, transaction) {
       current.restoreBrief = true
       input = ['The earlier launch failed before dispatch. Follow the current request only.', edits.at(-1)]
     }
+    if (outputsAvailable()) db.prepare('DELETE FROM worker_outputs WHERE worker_id=?').run(w.id)
     return put({ ...current, status: 'queued', queuedAt: Date.now(), runId: randomUUID(), runCount: w.runCount + 1, input })
   }
   function amend(worker, message, key, imOrigin, expectedRevision) {
@@ -198,7 +211,7 @@ export function workerJournal(db, transaction) {
       return put({ ...w, ...patch })
     })
   }
-  function settle(worker, report, publish, anchor) {
+  function settle(worker, report, publish, anchor, fullOutput) {
     return transaction(() => {
       const w = get(worker.id)
       if (!activeWorker(w) || w.botId !== worker.botId || w.runId !== worker.runId || w.sessionId !== worker.sessionId) return undefined
@@ -235,6 +248,24 @@ export function workerJournal(db, transaction) {
       delete w.input
       if (!waitingWorker(report) || report.failedJobs) retainUnapplied(w)
       put(w)
+      if (outputsAvailable()) {
+        if (typeof fullOutput === 'string' && fullOutput.length > 0) {
+          db.prepare(`INSERT INTO worker_outputs (worker_id, run_id, text) VALUES (?,?,?)
+            ON CONFLICT(worker_id) DO UPDATE SET run_id=excluded.run_id, text=excluded.text`)
+            .run(w.id, w.runId, fullOutput)
+          // Bound retained SQLite full outputs per Bot; older Workers fall back to
+          // readSessionEvidence() in worker_inspect.
+          db.prepare(`DELETE FROM worker_outputs WHERE worker_id IN (
+            SELECT o.worker_id FROM worker_outputs o
+            JOIN worker_sessions s ON s.id = o.worker_id
+            WHERE s.bot_id = ? AND o.worker_id != ?
+            ORDER BY json_extract(s.body, '$.finishedAt') DESC, s.rowid DESC
+            LIMIT -1 OFFSET ?
+          )`).run(w.botId, w.id, WORKER_LIMITS.retainedOutputsPerBot - 1)
+        } else {
+          db.prepare('DELETE FROM worker_outputs WHERE worker_id=?').run(w.id)
+        }
+      }
       // The last finisher publishes exactly once, in the same transaction as
       // all member seals. Requests for input do not close the batch.
       if (w.batchId && !w.batchClosed && !waitingWorker(w)) {
@@ -256,20 +287,29 @@ export function workerJournal(db, transaction) {
   // A roster change can reach disk before asynchronous Session retirement.
   // Release the slot and revoke delivery atomically, retaining only the
   // Session references needed to finish archiving after another interruption.
-  function retire(worker) {
+  function retire(worker, { dropSchedules = false } = {}) {
     return transaction(() => {
       const w = get(worker.id)
       if (!w || w.runId !== worker.runId) return
-      if (w.status === 'retired') return w
+      if (w.status === 'retired') {
+        if (dropSchedules && w.dropSchedules !== true) return put({ ...w, dropSchedules: true })
+        return w
+      }
       db.prepare('DELETE FROM worker_room_receipts WHERE worker_id=?').run(w.id)
       db.prepare('DELETE FROM worker_actions WHERE worker_id=?').run(w.id)
+      if (outputsAvailable()) db.prepare('DELETE FROM worker_outputs WHERE worker_id=?').run(w.id)
       const { id, botId, roomId, sessionId, previousSessions, model, workDir } = w
-      return put({ id, botId, roomId, sessionId, previousSessions, model, workDir, status: 'retired', runId: randomUUID() })
+      return put({
+        id, botId, roomId, sessionId, previousSessions, model, workDir,
+        status: 'retired', runId: randomUUID(),
+        ...(dropSchedules ? { dropSchedules: true } : {}),
+      })
     })
   }
   function forget(id) {
     transaction(() => {
       db.prepare('DELETE FROM worker_actions WHERE worker_id=?').run(id)
+      if (outputsAvailable()) db.prepare('DELETE FROM worker_outputs WHERE worker_id=?').run(id)
       db.prepare('DELETE FROM worker_sessions WHERE id=?').run(id)
     })
   }
@@ -291,6 +331,6 @@ export function workerJournal(db, transaction) {
   const parkRoomIm = runId => db.prepare(`UPDATE worker_room_receipts SET body=json_set(body, '$.imRetry', 1)
     WHERE run_id=?`).run(runId)
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retire, forget,
+  return { get, list, page, hasPending, pendingRoom, readOutput, accept, acceptBatch, claimReady, amend, change, settle, retire, forget,
     pendingRooms, nextRoom, stageRoomIm, stageDirectIm, pendingRoomIm, parkRoomIm, ackRoom }
 }

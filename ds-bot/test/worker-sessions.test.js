@@ -14,7 +14,15 @@ import { bookFile } from '../src/host/ledger.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { WORKER_LIMITS, WORKER_SCHEMA, workerJournal } from '../src/host/worker-journal.js'
-import { workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import {
+  RECEIPT_SUMMARY_MAX,
+  compactResult,
+  workerEnvelope,
+  workerFullOutput,
+  workerJobOutcome,
+  workerReceipt,
+  workerTurn,
+} from '../src/host/worker-receipt.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
 import { isWorkerResultSource } from '../src/shared/worker-source.js'
@@ -1177,7 +1185,450 @@ test('CJK receipts preserve a blocking question inside the byte budget', () => {
     status: 'needs_input', summary: `Which input? ${large}`, verification: large, artifacts: large, gap: large,
   } })
   assert.ok(Buffer.byteLength(envelope) <= 1500)
-  assert.match(JSON.parse(envelope).summary, /^Which input\?/)
+  const parsed = JSON.parse(envelope)
+  assert.match(parsed.summary, /^Which input\?/)
+  assert.equal(parsed.truncated, true)
+  assert.equal(parsed.full_chars, `Which input? ${large}`.length)
+})
+
+test('long Worker output surfaces truncation explicitly and worker_inspect pages full redacted verbatim text', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  try {
+    const ctx = fakeContext()
+    const marker = 'REDACTED_VALUE_XYZ'
+    const head = `HEAD-${'a'.repeat(5000)}-`
+    const middle = `MID-${marker}-${'b'.repeat(9000)}-`
+    const tail = `TAIL-${'c'.repeat(5000)}-END`
+    const fullOriginal = `${head}${middle}${tail}`
+    const fullRedacted = fullOriginal.replaceAll(marker, '•••')
+
+    const { worker: accepted } = db.workers.accept({ ...brief, delivery: 'synthesize' }, 'verbatim')
+    const w = db.workers.change(accepted, ['queued'], { sessionId: 'ws-verbatim', status: 'running' })
+    const events = [
+      { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: fullOriginal }] } } },
+      { type: 'tool/call', data: { callId: 'rep-1', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Read requested files.' }) } },
+      { type: 'tool/result', seq: 2, data: { message: { toolCallId: 'rep-1', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const redact = value => String(value).replaceAll(marker, '•••')
+    const rt = runtime(ctx, db, {
+      redactSecrets: redact,
+      readSessionEvidence: async sid => (sid === 'ws-verbatim' ? { status: 'ok', events } : { status: 'missing' }),
+    })
+    rt.workerOwners.set('ws-verbatim', w)
+
+    // 1. Receipt marks truncation when full Worker output exceeds report.summary (including
+    //    when verbatim text sits in the Worker's message beside a short worker_report summary).
+    const turn = workerTurn(events, w.runId)
+    const report = workerReceipt(turn, { status: 'completed', summary: 'Read requested files.' }, redact)
+    assert.equal(report.summary, 'Read requested files.')
+    assert.equal(report.truncated, true)
+    assert.equal(report.fullChars, `Read requested files.\n\n${fullRedacted}`.length)
+
+    // 2. When worker_report.summary itself exceeds RECEIPT_SUMMARY_MAX, summary keeps up to
+    //    RECEIPT_SUMMARY_MAX chars while preserving exact fullChars and flagging compactResult.
+    const longReportTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'long-rep' } } },
+      { type: 'tool/call', data: { callId: 'rep-2', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: fullOriginal }) } },
+      { type: 'tool/result', seq: 3, data: { message: { toolCallId: 'rep-2', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const longReport = workerReceipt(longReportTurn, { status: 'completed', summary: fullOriginal }, redact)
+    assert.equal(longReport.summary.length, RECEIPT_SUMMARY_MAX)
+    assert.equal(longReport.truncated, true)
+    assert.equal(longReport.fullChars, fullRedacted.length)
+    assert.equal(workerFullOutput(longReportTurn, undefined, redact), fullRedacted)
+
+    const compact = compactResult({ ...w, status: 'reported', report: longReport })
+    assert.equal(compact.truncated, true)
+    assert.equal(compact.full_chars, fullRedacted.length)
+    assert.ok(Buffer.byteLength(JSON.stringify(compact)) <= 1500)
+
+    // 3. Rejected worker_report arguments are ignored by workerFullOutput, and earlier
+    //    pre-tool narration never leaks into a later step's concise worker_report.
+    const rejectedTurn = [
+      { type: 'tool/call', data: { callId: 'bad', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'BOGUS' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'bad', isError: true } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Real fallback text' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerFullOutput(rejectedTurn, undefined, redact), 'Real fallback text')
+
+    const narrationTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'narr' } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Let me inspect the configuration files before answering.' }] } } },
+      { type: 'tool/call', data: { callId: 'r-1', name: 'read', arguments: '{}' } },
+      { type: 'tool/result', data: { message: { toolCallId: 'r-1', isError: false } } },
+      { type: 'tool/call', data: { callId: 'rep-3', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'All ok.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-3', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const narrationReport = workerReceipt(narrationTurn, { status: 'completed', summary: 'All ok.' }, redact)
+    assert.equal(narrationReport.summary, 'All ok.')
+    assert.equal(narrationReport.truncated, undefined)
+    assert.equal(workerFullOutput(narrationTurn, undefined, redact), 'All ok.')
+
+    // 3b. workerFullOutput preserves leading indentation and trailing newlines verbatim without
+    //     spuriously marking short receipts as truncated; it also retains a shorter distinct final reply.
+    const indentedCode = '    def fib(n):\n        return n\n'
+    const indentedTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'indent' } } },
+      { type: 'tool/call', data: { callId: 'rep-indent', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: indentedCode }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-indent', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerFullOutput(indentedTurn, undefined, redact), indentedCode)
+    const indentedReport = workerReceipt(indentedTurn, { status: 'completed', summary: indentedCode }, redact)
+    assert.equal(indentedReport.truncated, undefined, 'leading/trailing whitespace alone must not trigger spurious truncation')
+
+    const shorterDistinctTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'short-distinct' } } },
+      { type: 'tool/call', data: { callId: 'rep-sd', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Detailed summary covering all checked config files.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-sd', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Appendix: token=ok' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(
+      workerFullOutput(shorterDistinctTurn, undefined, redact),
+      'Detailed summary covering all checked config files.\n\nAppendix: token=ok',
+    )
+    const shortDistinctReport = workerReceipt(shorterDistinctTurn, { status: 'completed', summary: 'Detailed summary covering all checked config files.' }, redact)
+    assert.equal(shortDistinctReport.truncated, true, 'short distinct single-line non-boilerplate answer omitted from summary must flag truncated')
+    assert.equal(shortDistinctReport.fullChars, 'Detailed summary covering all checked config files.\n\nAppendix: token=ok'.length)
+
+    const shortVerbatimTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'short-verbatim' } } },
+      { type: 'tool/call', data: { callId: 'rep-sv', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Reported.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-sv', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'export const MAX_RETRIES = 7;' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerReceipt(shortVerbatimTurn, { status: 'completed', summary: 'Reported.' }, redact).truncated, true)
+
+    const containingDistinctTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'cont-distinct' } } },
+      { type: 'tool/call', data: { callId: 'rep-cd', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Done.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-cd', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done. SHA-256=9f86d081884c' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerReceipt(containingDistinctTurn, { status: 'completed', summary: 'Done.' }, redact).truncated, true)
+
+    const cjkAckTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'cjk-ack' } } },
+      { type: 'tool/call', data: { callId: 'rep-cjk', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: '已完成配置更新。' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-cjk', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '已完成并汇报。' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerReceipt(cjkAckTurn, { status: 'completed', summary: '已完成配置更新。' }, redact).truncated, undefined, 'CJK boilerplate closing ack must not false-positive as truncated')
+    assert.equal(workerFullOutput(cjkAckTurn, { status: 'completed', summary: '已完成配置更新。' }, redact), '已完成配置更新。', 'CJK closing ack must not pollute verbatim workerFullOutput')
+
+    // Repetitive CJK text near the 120-char cap must match in linear time with zero ReDoS.
+    const repeatCjk = `已完成${'并已完成'.repeat(28)}X`
+    const repeatCjkTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'cjk-repeat' } } },
+      { type: 'tool/call', data: { callId: 'rep-cjk-r', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Summary.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-cjk-r', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: repeatCjk }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const t0 = performance.now()
+    const repeatCjkReport = workerReceipt(repeatCjkTurn, { status: 'completed', summary: 'Summary.' }, redact)
+    assert.ok(performance.now() - t0 < 200, 'CJK ack classification must stay strictly linear-time')
+    assert.equal(repeatCjkReport.truncated, true)
+
+    // 3c. Post-report truncation detection: substantive distinct final reply (even if shorter
+    //     than worker_report.summary) triggers truncated:true, whereas a short single-line
+    //     closing acknowledgement (even if longer than a terse summary) does not.
+    const substantiveDistinctTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'sub-distinct' } } },
+      { type: 'tool/call', data: { callId: 'rep-sub', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'A'.repeat(300) }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-sub', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'B'.repeat(250) }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const subReport = workerReceipt(substantiveDistinctTurn, { status: 'completed', summary: 'A'.repeat(300) }, redact)
+    assert.equal(subReport.truncated, true, 'substantive distinct final reply omitted from summary must flag truncated')
+
+    const conciseAckTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'concise-ack' } } },
+      { type: 'tool/call', data: { callId: 'rep-ack', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Updated config.json.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-ack', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'All done, I have submitted the report above.' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const ackReport = workerReceipt(conciseAckTurn, { status: 'completed', summary: 'Updated config.json.' }, redact)
+    assert.equal(ackReport.truncated, undefined, 'short single-line post-report ack must not false-positive as truncated')
+    assert.equal(workerFullOutput(conciseAckTurn, { status: 'completed', summary: 'Updated config.json.' }, redact), 'Updated config.json.', 'closing ack must not pollute verbatim workerFullOutput')
+
+    const preNarrationTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'pre-narr' } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'I will submit the summary of the files I checked to the router.' }] } } },
+      { type: 'tool/call', data: { callId: 'rep-pre', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Tests passed: 12/12.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-pre', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(
+      workerReceipt(preNarrationTurn, { status: 'completed', summary: 'Tests passed: 12/12.' }, redact).truncated,
+      undefined,
+      'short single-line same-step pre-report narration must not false-positive as truncated',
+    )
+    assert.equal(
+      workerFullOutput(preNarrationTurn, { status: 'completed', summary: 'Tests passed: 12/12.' }, redact),
+      'Tests passed: 12/12.',
+      'short pre-report narration must not be appended to formal workerFullOutput',
+    )
+
+    const containingAckTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'cont-ack' } } },
+      { type: 'tool/call', data: { callId: 'rep-cont', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Done.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-cont', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done. Reported to the Router.' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(
+      workerReceipt(containingAckTurn, { status: 'completed', summary: 'Done.' }, redact).truncated,
+      undefined,
+      'short single-line post-report ack containing summary must not false-positive as truncated',
+    )
+    assert.equal(
+      workerFullOutput(containingAckTurn, { status: 'completed', summary: 'Done.' }, redact),
+      'Done.',
+      'trailing closing ack clause after summary must not pollute workerFullOutput',
+    )
+
+    const multilinePostTurn = [
+      { type: 'user/message', data: { source: { idempotencyKey: 'multi-post' } } },
+      { type: 'tool/call', data: { callId: 'rep-multi', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'Summary.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-multi', isError: false } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'key=alpha\nval=beta' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    assert.equal(workerReceipt(multilinePostTurn, { status: 'completed', summary: 'Summary.' }, redact).truncated, true)
+
+    // 3d. Local Agent CLI Worker whose MCP-bridged worker_report leaves no DSH tool/call event
+    //     persists full redacted verbatim output atomically on settle so worker_inspect recovers
+    //     all 12,000+ chars (and never overwrites reports with a short CLI closing message), even
+    //     when session evidence is unavailable.
+    const cliAccepted = db.workers.accept({ ...brief, delivery: 'synthesize' }, 'cli-verbatim').worker
+    const cliLive = db.workers.change(cliAccepted, ['queued'], { sessionId: 'ws-cli-verbatim', status: 'running' })
+    rt.workerOwners.set('ws-cli-verbatim', cliLive)
+    const cliEvents = [
+      { type: 'user/message', data: { source: { idempotencyKey: cliLive.runId } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: '▸ worker_report' }, { type: 'text', text: 'Done, reported.' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const cliTrack = ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')
+    const cliReportTool = rt.teamTools.find(t => t.name === 'worker_report')
+    await cliReportTool.execute({ status: 'completed', summary: fullOriginal }, { agent: { id: 'ws-cli-verbatim' } })
+    cliTrack({ id: 'ws-cli-verbatim', snapshotEvents: () => cliEvents }, cliEvents.at(-1))
+    await settle(() => Boolean(db.workers.get(cliLive.id)?.report))
+    const cliSettled = db.workers.get(cliLive.id)
+    assert.equal(cliSettled.candidate, undefined, 'settle clears w.candidate')
+    assert.equal(cliSettled.report.truncated, true)
+    assert.equal(cliSettled.report.summary.length, RECEIPT_SUMMARY_MAX)
+
+    const cliInspectTool = rt.teamTools.find(t => t.name === 'worker_inspect')
+    const cliPage1 = JSON.parse(await cliInspectTool.execute({ worker_id: cliLive.id, offset: 0, limit: 8000 }, { agent: { id: 'dm' }, callId: 'cli-i-1' }))
+    assert.equal(cliPage1.output_unavailable, undefined)
+    assert.ok(cliPage1.output.startsWith(head), 'persisted CLI report must not be overwritten by closing ack')
+    assert.equal(cliPage1.output.includes(marker), false)
+    let cliAssembled = cliPage1.output
+    let cliNext = cliPage1.next_offset
+    while (cliNext !== undefined) {
+      const page = JSON.parse(await cliInspectTool.execute({ worker_id: cliLive.id, offset: cliNext, limit: 8000 }, { agent: { id: 'dm' }, callId: 'cli-i-n' }))
+      cliAssembled += page.output
+      cliNext = page.has_more ? page.next_offset : undefined
+    }
+    assert.equal(cliAssembled, fullRedacted, 'closing ack must not be appended onto verbatim CLI worker deliverable')
+
+    // 3e. Pre-upgrade truncated Worker lacking persisted output AND unreadable session evidence
+    //     signals output_unavailable: true explicitly instead of silently returning capped summary.
+    const legacyTruncated = db.workers.accept({ ...brief, delivery: 'direct' }, 'legacy-trunc').worker
+    const legacyLive = db.workers.change(legacyTruncated, ['queued'], { sessionId: 'ws-missing-evidence', status: 'running' })
+    db.workers.settle(legacyLive, { status: 'reported', summary: 'X'.repeat(RECEIPT_SUMMARY_MAX), truncated: true, fullChars: 9999, reported: true, tools: 1, errors: 0, evidence: [] }, () => {})
+    const legacyInspect = JSON.parse(await cliInspectTool.execute({ worker_id: legacyLive.id }, { agent: { id: 'dm' }, callId: 'legacy-i' }))
+    assert.equal(legacyInspect.output_unavailable, true, 'fallback to capped summary on missing evidence must flag output_unavailable')
+    assert.equal(legacyInspect.output_length, RECEIPT_SUMMARY_MAX)
+
+    // 3e2. Pre-upgrade CLI Worker with readable session evidence containing only a short closing
+    //      assistant message (no tool/call for MCP worker_report) recovers w.report.summary and
+    //      flags output_unavailable: true when truncated.
+    const preUpgradeCli = db.workers.accept({ ...brief, delivery: 'direct' }, 'legacy-cli-ack').worker
+    const preUpgradeLive = db.workers.change(preUpgradeCli, ['queued'], { sessionId: 'ws-preupgrade-cli', status: 'running' })
+    const preUpgradeEvents = [
+      { type: 'user/message', data: { source: { idempotencyKey: preUpgradeLive.runId } } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const prevReadEv = rt.readSessionEvidence
+    rt.readSessionEvidence = async sid => (sid === 'ws-preupgrade-cli' ? { status: 'ok', events: preUpgradeEvents } : prevReadEv(sid))
+    db.workers.settle(preUpgradeLive, { status: 'reported', summary: 'R'.repeat(RECEIPT_SUMMARY_MAX), truncated: true, fullChars: 9999, reported: true, tools: 1, errors: 0, evidence: [] }, () => {})
+    const preUpgradeInspect = JSON.parse(await cliInspectTool.execute({ worker_id: preUpgradeLive.id }, { agent: { id: 'dm' }, callId: 'legacy-cli-i' }))
+    assert.equal(preUpgradeInspect.output, 'R'.repeat(RECEIPT_SUMMARY_MAX), 'must recover preserved report.summary cleanly without Done. appended')
+    assert.equal(preUpgradeInspect.output_unavailable, true, 'fallback to capped summary without tool/call evidence must flag output_unavailable')
+
+    // 3e2b. Transcript fallback with a real worker_report tool/call does NOT falsely flag
+    //       output_unavailable: true even if a newly registered secret shortens re-redacted text.
+    const laterMarker = 'NEW_LATER_REDACTED_VALUE_1234567890_ABCDEFGH'
+    const fullWithLaterMarker = `${'L'.repeat(5000)}-${laterMarker}-${'M'.repeat(1000)}`
+    const dshEvicted = db.workers.accept({ ...brief, delivery: 'direct' }, 'dsh-evicted-secret').worker
+    const dshEvictedLive = db.workers.change(dshEvicted, ['queued'], { sessionId: 'ws-evicted-secret', status: 'running' })
+    const dshEvictedEvents = [
+      { type: 'user/message', data: { source: { idempotencyKey: dshEvictedLive.runId } } },
+      { type: 'tool/call', data: { callId: 'rep-ev', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: fullWithLaterMarker }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-ev', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    rt.readSessionEvidence = async sid => (sid === 'ws-evicted-secret' ? { status: 'ok', events: dshEvictedEvents } : prevReadEv(sid))
+    const origRedactSecrets = rt.redactSecrets
+    rt.redactSecrets = value => origRedactSecrets(String(value).replaceAll(laterMarker, '•••'))
+    db.workers.settle(dshEvictedLive, { status: 'reported', summary: fullWithLaterMarker.slice(0, RECEIPT_SUMMARY_MAX), truncated: true, fullChars: fullWithLaterMarker.length, reported: true, tools: 1, errors: 0, evidence: [] }, () => {})
+    const evictedInspect = JSON.parse(await cliInspectTool.execute({ worker_id: dshEvictedLive.id }, { agent: { id: 'dm' }, callId: 'evicted-i' }))
+    assert.equal(evictedInspect.output_unavailable, undefined, 'real transcript fallback must not falsely flag output_unavailable when newer secret shortens output')
+    assert.equal(evictedInspect.output.includes(laterMarker), false)
+    assert.equal(evictedInspect.output, fullWithLaterMarker.replaceAll(laterMarker, '•••'))
+    rt.redactSecrets = origRedactSecrets
+    rt.readSessionEvidence = prevReadEv
+
+    // 3e3. worker_inspect pagination never splits UTF-16 surrogate pairs (e.g. emoji) across pages.
+    const emojiText = `${'a'.repeat(19)}🚀${'b'.repeat(10)}`
+    const emojiAccepted = db.workers.accept({ ...brief, delivery: 'direct' }, 'emoji-page').worker
+    const emojiLive = db.workers.change(emojiAccepted, ['queued'], { sessionId: 'ws-emoji', status: 'running' })
+    db.workers.settle(emojiLive, { status: 'reported', summary: emojiText, reported: true, tools: 0, errors: 0, evidence: [] }, () => {}, undefined, emojiText)
+    const ep1 = JSON.parse(await cliInspectTool.execute({ worker_id: emojiLive.id, offset: 0, limit: 20 }, { agent: { id: 'dm' }, callId: 'emoji-1' }))
+    assert.equal(ep1.output, 'a'.repeat(19), 'boundary must step back before high surrogate')
+    assert.equal(ep1.next_offset, 19)
+    const ep2 = JSON.parse(await cliInspectTool.execute({ worker_id: emojiLive.id, offset: ep1.next_offset, limit: 1 }, { agent: { id: 'dm' }, callId: 'emoji-2' }))
+    assert.equal(ep2.output, '🚀', 'limit=1 on surrogate pair emits full pair for forward progress')
+    assert.equal(ep2.next_offset, 21)
+    const ep3 = JSON.parse(await cliInspectTool.execute({ worker_id: emojiLive.id, offset: ep2.next_offset, limit: 20 }, { agent: { id: 'dm' }, callId: 'emoji-3' }))
+    assert.equal(ep3.output, 'b'.repeat(10))
+    assert.equal(ep3.has_more, false)
+    assert.equal(`${ep1.output}${ep2.output}${ep3.output}`, emojiText)
+
+    // 3e4. worker_outputs bounds retained SQLite outputs per Bot to WORKER_LIMITS.retainedOutputsPerBot.
+    const retentionBrief = { ...brief, botId: 'bot-retain', delivery: 'direct' }
+    const totalSettled = WORKER_LIMITS.retainedOutputsPerBot + 3
+    const retainedIds = []
+    for (let idx = 0; idx < totalSettled; idx++) {
+      const acc = db.workers.accept(retentionBrief, `ret-${idx}`).worker
+      const liveW = db.workers.change(acc, ['queued'], { sessionId: `ws-ret-${idx}`, status: 'running' })
+      const settledW = db.workers.settle(liveW, { status: 'reported', summary: `S-${idx}`, reported: true, tools: 0, errors: 0, evidence: [] }, () => {}, undefined, `FULL-${idx}`)
+      retainedIds.push({ id: settledW.id, runId: settledW.runId })
+    }
+    let storedCount = 0
+    for (const row of retainedIds) {
+      if (db.workers.readOutput(row.id, row.runId) !== undefined) storedCount += 1
+    }
+    assert.equal(storedCount, WORKER_LIMITS.retainedOutputsPerBot, 'SQLite worker_outputs must stay bounded per Bot')
+    assert.equal(db.workers.readOutput(retainedIds.at(-1).id, retainedIds.at(-1).runId), `FULL-${totalSettled - 1}`, 'newest output stays persisted')
+
+    // 3f. A group Worker settling while the vault is locked must NOT persist the lock notice into
+    //     worker_outputs; after unlock, worker_inspect reads the real session transcript cleanly.
+    let vaultLocked = true
+    const grpAccepted = db.workers.accept({ ...brief, roomId: 'room-lock', delivery: 'direct' }, 'grp-lock').worker
+    const grpLive = db.workers.change(grpAccepted, ['queued'], { sessionId: 'ws-grp-lock', status: 'running' })
+    const grpEvents = [
+      { type: 'user/message', data: { source: { idempotencyKey: grpLive.runId } } },
+      { type: 'tool/call', data: { callId: 'rep-grp', name: 'worker_report', arguments: JSON.stringify({ status: 'completed', summary: 'The build passed cleanly.' }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'rep-grp', isError: false } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const origRoomOf = rt.roomOf
+    const origGroupOwners = rt.groupOwners
+    const origSelfOf = rt.selfOf
+    const origVaultUnavailable = rt.groupVaultUnavailable
+    const origRedactGroup = rt.redactGroupVaultScope
+    const origReadEvidence = rt.readSessionEvidence
+    rt.roomOf = id => (id === 'room-lock' ? { id: 'room-lock', members: [bot.id] } : origRoomOf?.(id))
+    rt.groupOwners = new Map([['gm-lock', { botId: bot.id, roomId: 'room-lock' }]])
+    rt.selfOf = id => (id === 'gm-lock' ? bot.id : origSelfOf(id))
+    rt.groupVaultUnavailable = () => vaultLocked
+    rt.redactGroupVaultScope = (_scope, val) => (vaultLocked ? '[hidden until vault unlocks]' : String(val))
+    rt.readSessionEvidence = async sid => (sid === 'ws-grp-lock' ? { status: 'ok', events: grpEvents } : origReadEvidence(sid))
+    rt.workerOwners.set('ws-grp-lock', grpLive)
+    try {
+      await cliReportTool.execute({ status: 'completed', summary: 'The build passed cleanly.' }, { agent: { id: 'ws-grp-lock' } })
+      cliTrack({ id: 'ws-grp-lock', snapshotEvents: () => grpEvents }, grpEvents.at(-1))
+      await settle(() => Boolean(db.workers.get(grpLive.id)?.report))
+      assert.equal(db.workers.readOutput(grpLive.id, grpLive.runId), undefined, 'must not persist lock notice in worker_outputs')
+      const whileLocked = JSON.parse(await cliInspectTool.execute({ worker_id: grpLive.id }, { agent: { id: 'gm-lock' }, callId: 'grp-i-locked' }))
+      assert.equal(whileLocked.output, '[hidden until vault unlocks]')
+      vaultLocked = false
+      const afterUnlock = JSON.parse(await cliInspectTool.execute({ worker_id: grpLive.id }, { agent: { id: 'gm-lock' }, callId: 'grp-i-unlocked' }))
+      assert.equal(afterUnlock.output, 'The build passed cleanly.', 'unlocking restores real transcript output')
+    } finally {
+      rt.roomOf = origRoomOf
+      rt.groupOwners = origGroupOwners
+      rt.selfOf = origSelfOf
+      rt.groupVaultUnavailable = origVaultUnavailable
+      rt.redactGroupVaultScope = origRedactGroup
+      rt.readSessionEvidence = origReadEvidence
+    }
+
+    // 4. Settle through real session/event trackWorkerTurn -> publish() and verify the Router
+    //    wakeup explicitly flags truncation and instructs calling worker_inspect.
+    const track = ctx.listeners.get('session/event').find(fn => fn.name === 'trackWorkerTurn')
+    const reportTool = rt.teamTools.find(t => t.name === 'worker_report')
+    await reportTool.execute({ status: 'completed', summary: 'Read requested files.' }, { agent: { id: 'ws-verbatim' } })
+    track({ id: 'ws-verbatim', snapshotEvents: () => events }, events.at(-1))
+    await settle(() => Boolean(db.workers.get(w.id)?.report))
+    const settled = db.workers.get(w.id)
+    assert.equal(settled.report.truncated, true)
+    const [wakeMsg] = db.listInbox('fg:b', { includeNotes: true })
+    assert.match(wakeMsg.payload.renderedText, /truncated.*worker_inspect/i)
+    assert.match(wakeMsg.payload.renderedText, /"truncated":true/)
+
+    // 5. worker_inspect pages through the entire redacted verbatim output losslessly.
+    const inspectTool = rt.teamTools.find(t => t.name === 'worker_inspect')
+    const exec = { agent: { id: 'dm' }, callId: 'inspect-1' }
+    const expectedFull = `Read requested files.\n\n${fullRedacted}`
+    const page1 = JSON.parse(await inspectTool.execute({ worker_id: w.id, offset: 0, limit: 8000 }, exec))
+    assert.equal(page1.output_length, expectedFull.length)
+    assert.equal(page1.output_offset, 0)
+    assert.equal(page1.has_more, true)
+    assert.equal(page1.next_offset, 8000)
+    assert.equal(page1.output.includes(marker), false, 'worker_inspect must redact secrets')
+
+    let assembled = page1.output
+    let next = page1.next_offset
+    while (next !== undefined) {
+      const page = JSON.parse(await inspectTool.execute({ worker_id: w.id, offset: next, limit: 8000 }, exec))
+      assert.equal(page.output.includes(marker), false)
+      assembled += page.output
+      next = page.has_more ? page.next_offset : undefined
+    }
+    assert.equal(assembled, expectedFull)
+
+    // 6. Invalid pagination inputs are rejected clearly.
+    await assert.rejects(() => inspectTool.execute({ worker_id: w.id, offset: -1 }, exec), /offset/)
+    await assert.rejects(() => inspectTool.execute({ worker_id: w.id, limit: 0 }, exec), /limit/)
+
+    // 7. Router exposes read-only file & schedule tools while still blocking writes/shell/code-mode;
+    //    Worker blocks all schedule tools; ACP bridge instructions reflect Router schedule ownership.
+    for (const name of ['read', 'glob', 'grep', 'read_image', 'read_document', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_delete', 'group_schedule_create', 'schedule_script']) {
+      assert.equal(rt.workerToolAllowed('dm', name), true, `Router allows ${name}`)
+    }
+    for (const name of ['bash', 'write', 'edit', 'apply_patch', 'run_code']) {
+      assert.equal(rt.workerToolAllowed('dm', name), false, `Router blocks ${name}`)
+    }
+    rt.workerOwners.set('ws-verbatim', settled)
+    for (const name of ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_delete', 'group_schedule_create', 'schedule_script']) {
+      assert.equal(rt.workerToolAllowed('ws-verbatim', name), false, `Worker blocks ${name}`)
+    }
+    const acpAdapter = new LocalAgentAdapter({ rt, specs: () => [], state: { sessions: {} }, save() {} })
+    const acpLive = { spec: { kind: 'acp', id: 'local-acp-fake' } }
+    const workerPrompt = acpAdapter.scopeSystem(acpLive, 'ws-verbatim', 'Base prompt')
+    const regularPrompt = acpAdapter.scopeSystem(acpLive, 'dm', 'Base prompt')
+    assert.match(workerPrompt, /managed by the main chat Router/i)
+    assert.doesNotMatch(workerPrompt, /schedule_create/)
+    assert.match(regularPrompt, /schedule_create/)
+  } finally {
+    db.close()
+  }
 })
 
 test('PTC receipts count nested operations once and retain failures at either layer', () => {

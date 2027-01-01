@@ -590,12 +590,19 @@ test('Main Router guidance matches scoped management tools without Direct execut
   }
   assert.ok(!scopedNames(host, 'b').includes('delete_section'))
   assert.doesNotMatch(identity('b'), /delete_section/)
-  for (const name of ['mcp_call', 'bash', 'run_code', 'read', 'write', 'browser_exec']) assert.equal(rt.workerToolAllowed('a', name), false)
+  for (const name of ['mcp_call', 'bash', 'run_code', 'write', 'edit', 'apply_patch', 'browser_exec']) assert.equal(rt.workerToolAllowed('a', name), false, name)
+  for (const name of ['read', 'glob', 'grep', 'read_image', 'read_document']) {
+    assert.equal(rt.workerToolAllowed('a', name), true, `Router reads files with ${name}`)
+  }
   rt.workerOwners.set('research', { id: 'w', sessionId: 'research', botId: 'a', status: 'running', model: 'test/model' })
   await host.agentCreated('research')
   for (const name of ['watch', 'unwatch', 'list_watches', 'read_event', 'come_back']) {
     assert.ok(tools.includes(name), `Router manages ${name}`)
     assert.equal(rt.workerToolAllowed('research', name), false)
+  }
+  for (const name of ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'schedule_delete', 'group_schedule_create', 'schedule_script']) {
+    assert.equal(rt.workerToolAllowed('a', name), true, `Router manages ${name}`)
+    assert.equal(rt.workerToolAllowed('research', name), false, `Worker refuses ${name}`)
   }
   for (const name of LAZY_MCP_TOOLS) {
     assert.equal(rt.workerToolAllowed('a', name), false)
@@ -711,7 +718,7 @@ test('Worker execution refuses hidden global tools even for nested calls', async
   await host.call('state', {})
   rt.workerOwners.set('ws', { id: 'w', sessionId: 'ws', botId: 'a', status: 'running', model: 'test/a' })
   await host.agentCreated('ws')
-  for (const name of ['plugin_manager', 'browser_handoff', 'browser_resume', 'computer_handoff', 'schedule_create', 'schedule_edit']) {
+  for (const name of ['plugin_manager', 'browser_handoff', 'browser_resume', 'computer_handoff', 'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view', 'schedule_delete']) {
     const exec = { agent: host.agentOf('ws'), name, arguments: { target: 'this_session' }, parent: 'ptc' }
     assert.equal(rt.workerToolAllowed('ws', name), false, name)
     assert.ok(host.ctx.guards.some(guard => guard(exec)), name)

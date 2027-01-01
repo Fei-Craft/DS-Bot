@@ -13,7 +13,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
-import { VAULT_SHELL_TOOL } from './constants.js'
+import { VAULT_SHELL_TOOL, WORKER_TOOLS } from './constants.js'
 import { removeFileWithRetry, replaceFile, writeFileFlushed } from './files.js'
 import { GROUP_SCHEDULE_LOCKED, redactDeep } from './secrets.js'
 import { serviceOf } from './services.js'
@@ -44,7 +44,7 @@ const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/
 // Allowed read/query/MCP tools still run through DSH's ToolExecutionPipeline and
 // privacy/secret guards.
 const DISALLOWED_SCRIPT_TOOLS = new Set([
-  'run_code', 'browser_exec',
+  'run_code', 'cua_run_code', 'wait_for_script', 'browser_exec',
   'bash', 'pwsh', VAULT_SHELL_TOOL,
   'write', 'edit', 'apply_patch', 'str_replace_editor', 'working_directory',
   'terminal_open', 'terminal_send', 'terminal_close', 'terminal_signal',
@@ -54,7 +54,8 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'create_bot', 'update_bot', 'delete_bot', 'stop_bot', 'note_bot',
   'create_group', 'update_group', 'delete_group', 'delete_section', 'group_relay',
   'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'post_to_group', 'send_message', 'session_send_message', 'timeline_reply',
-  'ask_user', 'show_view', 'present', 'open_canvas', 'open_reader', 'prepare_ds_bot_issue',
+  ...WORKER_TOOLS,
+  'ask_user', 'show_view', 'present', 'open_canvas', 'open_reader', 'open_browser', 'prepare_ds_bot_issue',
   'request_secret', 'request_connector', 'retry_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'use_pack', 'drop_pack',
@@ -62,11 +63,15 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'install_plugin', 'uninstall_plugin', 'plugin_manager',
   'bot_remember', 'bot_forget',
   'group_goal', 'group_task', 'group_todo', 'come_back',
-  'mail_send', 'browser_handoff', 'browser_resume', 'computer_handoff',
+  'mail_send', 'mail_draft', 'mail_update', 'browser_handoff', 'browser_resume', 'computer_handoff',
 ])
 
 const GROUP_DISALLOWED_SCRIPT_TOOLS = new Set(['read_own_chat'])
 const FORBIDDEN_STATE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+export const isScheduledCheckToolAllowed = (name, { isGroup = false } = {}) => typeof name === 'string'
+  && !DISALLOWED_SCRIPT_TOOLS.has(name)
+  && !(isGroup && GROUP_DISALLOWED_SCRIPT_TOOLS.has(name))
 
 // Comment- and string-aware stripping so static escape checks never false-positive
 // on ordinary text like `"Message from 'CI'"` or `// import (later)`.
@@ -701,7 +706,13 @@ export function createScriptSchedules(rt) {
     const resolveTool = typeof toolsSvc.executable === 'function'
       ? (name, scope, step) => toolsSvc.executable(name, scope, step)
       : (typeof toolsSvc.get === 'function' ? (name, scope) => toolsSvc.get(name, scope) : undefined)
-    const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId)
+    const isRouterPrimary = sessionId !== undefined
+      && rt.isRouterPrimarySession?.(sessionId, { includePeerTurns: true }) === true
+    const hidden = sessionId === undefined
+      ? undefined
+      : (isRouterPrimary
+          ? rt.hiddenToolsFor?.(sessionId, agent, { ignoreRouterFilter: true })
+          : rt.hiddenToolsFor?.(sessionId, agent))
     const rawDefs = listTools()
     const hasPtcContainer = Array.isArray(rawDefs) && rawDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
     // On DSH 0.3.0 when an agent's active root is PTC (`run_code` / `cua_run_code`),
@@ -713,10 +724,33 @@ export function createScriptSchedules(rt) {
       && hasPtcContainer
       && typeof toolsSvc.registrations?.getAll === 'function'
       && typeof toolsSvc.registrations?.get === 'function'
-    const defs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
-    const effectiveResolve = useScopedRegistrations
+    const agentDefs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
+    const baseResolve = useScopedRegistrations
       ? (name, scope) => toolsSvc.registrations.get(name, scope)
       : resolveTool
+    const routerExtras = isRouterPrimary
+      ? rt.scheduledCheckRouterTools?.(agent, sessionId, toolsSvc)
+      : undefined
+    const seenNames = new Set()
+    const defs = []
+    for (const def of agentDefs ?? []) {
+      if (!def || typeof def.name !== 'string' || seenNames.has(def.name)) continue
+      if (routerExtras?.isBlocked?.(def.name)) continue
+      seenNames.add(def.name)
+      defs.push(def)
+    }
+    for (const def of routerExtras?.extras ?? []) {
+      if (!def || typeof def.name !== 'string' || seenNames.has(def.name)) continue
+      seenNames.add(def.name)
+      defs.push(def)
+    }
+    const effectiveResolve = baseResolve !== undefined
+      ? (name, scope, step) => {
+          const direct = baseResolve(name, scope, step)
+          if (direct !== undefined) return direct
+          return routerExtras?.resolveExtra?.(name)
+        }
+      : undefined
     const hasPipeline = effectiveResolve !== undefined && typeof ctx.waterfall === 'function'
     const pipeline = hasPipeline ? new ToolExecutionPipeline(ctx, { get: effectiveResolve }) : null
     const rootCallId = `sc-run:${randomUUID()}`
@@ -904,7 +938,7 @@ export function createScriptSchedules(rt) {
           throw new Error(`Could not activate target session ${sessionId ?? ''}`.trim())
         }
         await scriptCheckScope.run(true, () => checkScriptPolicy(script, task.title, agent, controller.signal, 'read-only'))
-        const toolFunctions = buildToolBindings(agent, sessionId, isGroup, controller.signal)
+        const toolFunctions = scriptCheckScope.run(true, () => buildToolBindings(agent, sessionId, isGroup, controller.signal))
         const stateBox = buildStateBindings(task.state)
         const taskFunctions = Object.assign(Object.create(null), {
           async info() {
