@@ -187,6 +187,7 @@ export function createWebFetchBridge({
     const policy = createOriginPolicy(parsedInitial, { requirePublic, initialPrivateIps })
     const taskAbort = new AbortController()
     let win
+    let wc
     let ses
     let timer
     let settleTimer
@@ -227,13 +228,17 @@ export function createWebFetchBridge({
       abortPendingWait?.()
       abortPendingWait = null
       detachSessionListeners(ses)
-      if (win) {
-        activeWindowLoginHandlers.delete(win.webContents)
-        if (!win.isDestroyed?.()) {
-          try { win.destroy() } catch {}
-        }
+      if (wc) {
+        activeWindowLoginHandlers.delete(wc)
+        wc = undefined
       }
-      win = undefined
+      if (win) {
+        const targetWin = win
+        win = undefined
+        try {
+          if (!targetWin.isDestroyed?.()) targetWin.destroy()
+        } catch {}
+      }
       if (publicProxyScope) {
         try { publicProxyScope.dispose?.() } catch {}
         publicProxyScope = null
@@ -499,13 +504,23 @@ export function createWebFetchBridge({
         const isMain = details?.resourceType === 'mainFrame'
         let reqHost = ''
         let reqUrl = ''
+        let reqProtocol = ''
         try {
           const parsed = new URL(String(details?.url ?? ''))
           reqHost = parsed.hostname
           reqUrl = parsed.toString()
+          reqProtocol = parsed.protocol
         } catch {}
-        if (publicProxySession && isMain && details?.statusCode === 403
-          && readHeaderValue(details?.responseHeaders, 'x-ds-bot-proxy-block').trim().toLowerCase() === 'ssrf') {
+        // Never trust X-DS-Bot-Proxy-Block on decrypted https: responses (a remote HTTPS server
+        // can spoof any response header inside TLS; real HTTPS proxy blocks arrive via CONNECT
+        // -> in-process scope onSsrfBlock). On plain http:, proxy-bridge strips upstream
+        // x-ds-bot-proxy-block in cleanResponseHeaders, and scoped sessions additionally require
+        // an in-process onSsrfBlock verdict for this host.
+        const hasProxySsrfHeader = readHeaderValue(details?.responseHeaders, 'x-ds-bot-proxy-block').trim().toLowerCase() === 'ssrf'
+        const verifiedHttpBridgeBlock = reqProtocol === 'http:'
+          && hasProxySsrfHeader
+          && (!publicProxyScope || scopeBlockedHosts.has(normalizeHost(reqHost)))
+        if (publicProxySession && isMain && details?.statusCode === 403 && verifiedHttpBridgeBlock) {
           proxyBlockedHost = reqHost || 'private address'
           proxyBlockedIsRedirect = redirected || normalizeUrlForCompare(reqUrl) !== normalizeUrlForCompare(url)
           callback({ cancel: true })
@@ -562,7 +577,7 @@ export function createWebFetchBridge({
           autoplayPolicy: 'document-user-activation-required',
         },
       })
-      const wc = win.webContents
+      wc = win.webContents
       if (publicProxyScope?.answerLogin) {
         activeWindowLoginHandlers.set(wc, authInfo => publicProxyScope?.answerLogin?.(authInfo) ?? null)
       }

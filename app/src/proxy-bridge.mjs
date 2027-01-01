@@ -589,20 +589,20 @@ const DNS_TIMEOUT_FALLBACK_CODES = new Set(['ETIMEDOUT', 'EAI_AGAIN', 'EAI_FAIL'
 //   (untrusted Bot Browser guest HTTP/HTTPS and ALL guest SOCKS schemes, plus `socks5:`/`socks4:`)
 //   pin the verified IP(s) and eliminate DNS-rebinding TOCTOU while keeping Host/SNI intact
 //   inside the tunnel.
-// - Remote-DNS-capable trusted hops (trusted desktop HTTP/HTTPS forward proxies per RFC 9110
-//   §9.3.6, plus explicit trusted `socks5h:`/`socks4a:`/`socks:` and PAC SOCKS) cap the local
-//   pre-check at `PROXY_LOCAL_DNS_TIMEOUT_MS`, reject any local metadata/loopback hit with 403,
-//   and allow remote-DNS hostname forwarding (falling back only on explicit DNS timeout/transient
+// - Remote-DNS-capable hops (trusted desktop HTTP/HTTPS forward proxies per RFC 9110 §9.3.6,
+//   `dsbot-public` / `publicServer` public-only upstream proxy hops, plus `socks5h:`/`socks4a:`/
+//   `socks:` and PAC SOCKS) cap the local pre-check at `PROXY_LOCAL_DNS_TIMEOUT_MS`, reject any
+//   local metadata/loopback/private (and non-TUN benchmark) hit with 403, and allow remote-DNS
+//   hostname forwarding (falling back only on explicit DNS timeout/transient
 //   `ETIMEDOUT`/`EAI_AGAIN`/`EAI_FAIL` or not-found `ENOTFOUND`/`EAI_NONAME`/`ENODATA` codes)
 //   so DNS-poisoned networks (Clash/Mihomo/Surge/V2Ray), Squid domain ACLs / `SSL_ports 443`,
 //   and corporate proxy-only-DNS (#3548) keep working.
 // - Strict fail-closed hops (untrusted Bot Browser `guestServer` across HTTP/HTTPS and ALL SOCKS
-//   schemes, plus `socks5:`/`socks4:`) and public-only web-fetch traffic (`publicServer` /
-//   `blockPrivate: true`) use the full `timeoutMs` budget and fail closed on DNS errors (including
+//   schemes, explicit `pinnedAllowlist` intranet hops, plus local-DNS `socks5:`/`socks4:`) use
+//   the full `timeoutMs` budget, pin verified IPs, and fail closed on DNS errors (including
 //   empty/NXDOMAIN/ENODATA/timeout) so attacker-controlled DNS cannot force unpinned hostname
-//   forwarding to an upstream proxy and slow (>1s) legitimate DNS does not spuriously 502
-//   (matches `ds-bot/src/host/browser/proxy.js`). Public-only traffic pins verified public IPs and
-//   only forwards raw hostnames for pure TUN fake-IP DNS answers.
+//   forwarding and slow (>1s) legitimate DNS does not spuriously 502 (matches
+//   `ds-bot/src/host/browser/proxy.js`).
 async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   blockLoopback = false,
   blockPrivate = false,
@@ -973,10 +973,9 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
 } = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
-  const strictPinned = strictHttpProxy || blockPrivate || Boolean(pinnedAllowlist)
+  const strictPinned = strictHttpProxy || Boolean(pinnedAllowlist)
   const allowLocalTunBenchmark = blockPrivate
-    && !strictHttpProxy
-    && !pinnedAllowlist
+    && !strictPinned
     && isLoopbackHost(candidate.host)
     && Boolean(hasLocalFakeIpTun?.())
   const targetInfo = resolvedTarget ?? await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
@@ -1002,23 +1001,18 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
     throw privateBlockedError()
   }
   // Trust boundary:
-  // - Untrusted Bot Browser guest traffic (`guestServer`, `strictHttpProxy: true`), public-only
-  //   web-fetch traffic (`publicServer`, `blockPrivate: true`), explicit IP-allowlisted intranet
-  //   fetches (`pinnedAllowlist`), and all `direct` hops fail closed on local DNS errors and pin
-  //   verified IPs (`CONNECT <pinned-ip>:<port>`) so attacker DNS cannot rebind to
-  //   metadata/loopback/private hosts while keeping the original Host header and TLS SNI.
-  // - Public-only traffic ONLY forwards raw hostnames for pure TUN fake-IP DNS answers
-  //   (198.18.0.0/15 or 2001:2::/48) when a real local fake-IP TUN interface is active AND the
-  //   upstream proxy candidate resolves strictly to loopback; untrusted remote DNS answers alone
-  //   never disable IP pinning.
-  // - Trusted desktop/Host/updater traffic (`bridgePort`, `strictHttpProxy: false`, `blockPrivate:
-  //   false`, no `pinnedAllowlist`) talking to a user-configured upstream HTTP/HTTPS proxy runs
-  //   the bounded `resolveTargetForProxy` pre-check to reject local metadata/loopback hits (403),
-  //   then forwards `[targetHost]` so DNS-poisoned networks, Squid domain ACLs, and corporate
-  //   proxy-only-DNS (#3548) continue working.
-  const pinToVerifiedIp = strictPinned
-    && targetInfo.pinnedAddresses?.length
-    && !(allowLocalTunBenchmark && verifiedLoopbackProxy && targetInfo.allBenchmark)
+  // - Untrusted Bot Browser guest traffic (`guestServer`, `strictHttpProxy: true`), explicit
+  //   IP-allowlisted intranet fetches (`pinnedAllowlist`), and all `direct` hops fail closed
+  //   on local DNS errors and pin verified IPs (`CONNECT <pinned-ip>:<port>`) so attacker DNS
+  //   cannot rebind to metadata/loopback/other private hosts while keeping Host/SNI intact.
+  // - Public-only traffic (`dsbot-public` / `publicServer`, `blockPrivate: true`, `!strictPinned`)
+  //   and trusted desktop traffic (`bridgePort`, `strictHttpProxy: false`, no `pinnedAllowlist`)
+  //   talking to a user-configured upstream HTTP/HTTPS proxy run the bounded local DNS pre-check
+  //   to fail closed (403) on any locally resolved private/loopback/metadata target (and on
+  //   benchmark IPs whenever no active local fake-IP TUN + verified loopback proxy is present),
+  //   then forward `[targetHost]` so corporate proxy-only DNS (#3548), GFW non-TUN proxies
+  //   (Clash/Mihomo/Surge/V2Ray), and Squid `dstdomain`/`SSL_ports` ACLs continue working.
+  const pinToVerifiedIp = strictPinned && Boolean(targetInfo.pinnedAddresses?.length)
   const targetHosts = pinToVerifiedIp
     ? targetInfo.pinnedAddresses.map(entry => entry.address)
     : [targetHost]
@@ -1088,16 +1082,16 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
 } = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
-  const strictPinned = strictHttpProxy || blockPrivate || Boolean(pinnedAllowlist)
+  const strictPinned = strictHttpProxy || Boolean(pinnedAllowlist)
   const remoteDnsScheme = candidate.protocol === 'socks5h:' || candidate.protocol === 'socks:' || !candidate.protocol
-  // Public-only and pinned-allowlist traffic must resolve and pin locally; only trusted
-  // non-public remote-DNS schemes forward the raw hostname without pinning.
+  // Guest (`strictHttpProxy`), explicit IP-allowlisted (`pinnedAllowlist`), and local-DNS
+  // `socks5:` hops always resolve and pin locally; remote-DNS `socks5h:`/`socks:` hops run the
+  // bounded local SSRF pre-check and forward hostnames so #3548 proxy-only DNS and GFW rules work.
   const preferRemoteDns = !strictPinned && remoteDnsScheme
   // Explicit socks5: is always local-DNS; only remote-DNS loopback companion proxies on hosts
   // with an active local fake-IP TUN interface may forward pure fake-IP hostnames.
   const allowLocalTunBenchmark = blockPrivate
-    && !strictHttpProxy
-    && !pinnedAllowlist
+    && !strictPinned
     && remoteDnsScheme
     && isLoopbackHost(candidate.host)
     && Boolean(hasLocalFakeIpTun?.())
@@ -1111,7 +1105,7 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
     cancelToken,
   })
   cancelToken?.throwIfCanceled()
-  if (strictPinned && !targetInfo.pinnedAddresses?.length) {
+  if (!preferRemoteDns && !targetInfo.pinnedAddresses?.length) {
     throw Object.assign(new Error(`DNS lookup returned no records for ${stripBrackets(targetHost)}`), { code: 'ENOTFOUND' })
   }
   const proxyDnsTimeoutMs = deadline - Date.now()
@@ -1122,9 +1116,7 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   if (allowLocalTunBenchmark && targetInfo.allBenchmark && !verifiedLoopbackProxy) {
     throw privateBlockedError()
   }
-  const pinToResolved = !preferRemoteDns
-    && targetInfo.pinnedAddresses?.length
-    && !(allowLocalTunBenchmark && verifiedLoopbackProxy && targetInfo.allBenchmark)
+  const pinToResolved = !preferRemoteDns && Boolean(targetInfo.pinnedAddresses?.length)
   const targetHosts = pinToResolved
     ? targetInfo.pinnedAddresses.map(entry => entry.address)
     : [targetHost]
@@ -1237,12 +1229,11 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
 } = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
-  const strictPinned = strictHttpProxy || blockPrivate || Boolean(pinnedAllowlist)
+  const strictPinned = strictHttpProxy || Boolean(pinnedAllowlist)
   const remoteDnsScheme = candidate.protocol === 'socks4a:' || !candidate.protocol
   const allowRemoteDns = !strictPinned && remoteDnsScheme
   const allowLocalTunBenchmark = blockPrivate
-    && !strictHttpProxy
-    && !pinnedAllowlist
+    && !strictPinned
     && remoteDnsScheme
     && isLoopbackHost(candidate.host)
     && Boolean(hasLocalFakeIpTun?.())
@@ -1268,7 +1259,7 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   const ipv4Targets = (targetInfo.pinnedAddresses ?? [])
     .filter(entry => isIP(entry.address) === 4)
     .map(entry => entry.address)
-  const forwardHostname = allowRemoteDns || (allowLocalTunBenchmark && verifiedLoopbackProxy && targetInfo.allBenchmark)
+  const forwardHostname = allowRemoteDns
   if (!forwardHostname && ipv4Targets.length === 0) {
     throw new Error('SOCKS4 requires an IPv4 target address')
   }
@@ -1446,8 +1437,9 @@ function cleanResponseHeaders(headers, { forceClose = false, forceKeepAlive = fa
       continue
     }
     // Strip hop-by-hop headers (especially upstream `connection: close`, which otherwise tears
-    // down the local client keep-alive socket and resets in-flight POST uploads).
-    if (HOP_BY_HOP_HEADERS.has(lower) || dynamicHopByHop.has(lower)) continue
+    // down the local client keep-alive socket and resets in-flight POST uploads) and strip the
+    // bridge's internal SSRF verdict header so remote servers can never spoof a proxy SSRF block.
+    if (HOP_BY_HOP_HEADERS.has(lower) || dynamicHopByHop.has(lower) || lower === 'x-ds-bot-proxy-block') continue
     out[key] = value
   }
   const bodyless = method === 'HEAD' || statusCode === 204 || statusCode === 304 || (statusCode >= 100 && statusCode < 200)
@@ -2077,10 +2069,9 @@ export async function createProxyBridge({
             }
             if ((candidate.type === 'http' || candidate.type === 'https') && target.protocol === 'http:') {
               const candidateDeadline = Date.now() + timeoutMs
-              const strictPinned = strictHttpProxy || dialOptions.blockPrivate || Boolean(dialOptions.pinnedAllowlist)
+              const strictPinned = strictHttpProxy || Boolean(dialOptions.pinnedAllowlist)
               const allowLocalTunBenchmark = dialOptions.blockPrivate
-                && !strictHttpProxy
-                && !dialOptions.pinnedAllowlist
+                && !strictPinned
                 && isLoopbackHost(candidate.host)
                 && Boolean(hasLocalFakeIpTun?.())
               const resolvedTarget = await resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
@@ -2100,21 +2091,18 @@ export async function createProxyBridge({
                 throw privateBlockedError()
               }
               // Trust boundary:
-              // - Untrusted Bot Browser guests (`strictHttpProxy: true`), public-only web-fetch
-              //   traffic (`blockPrivate: true`), and explicit IP-allowlisted intranet fetches
-              //   (`pinnedAllowlist`) pin locally-resolved hostnames via IP-pinned CONNECT so the
-              //   upstream HTTP/HTTPS proxy cannot re-resolve DNS into cloud metadata, loopback, or
-              //   different private hosts while preserving the original Host header.
-              // - Public-only traffic ONLY forwards pure TUN fake-IP hostnames via absolute-form
-              //   HTTP when a real local fake-IP TUN interface is active AND the upstream proxy
-              //   resolves strictly to loopback.
-              // - Trusted desktop traffic (`strictHttpProxy: false`, `blockPrivate: false`, no
-              //   `pinnedAllowlist`) keeps the bounded `resolveTargetForProxy` local
-              //   metadata/loopback pre-check above and forwards via standard absolute-form HTTP.
+              // - Untrusted Bot Browser guests (`strictHttpProxy: true`) and explicit IP-allowlisted
+              //   intranet fetches (`pinnedAllowlist`) pin locally-resolved hostnames via IP-pinned
+              //   CONNECT so the upstream HTTP/HTTPS proxy cannot re-resolve DNS into cloud metadata,
+              //   loopback, or different private hosts while preserving the original Host header.
+              // - Public-only (`blockPrivate: true`, `!strictPinned`) and trusted desktop traffic
+              //   keep the bounded local DNS SSRF pre-check above (blocking private/loopback/metadata
+              //   and non-TUN benchmark IPs with 403) and forward via standard absolute-form HTTP so
+              //   corporate proxy-only DNS (#3548), Squid `dstdomain`/`SSL_ports 443`, and GFW
+              //   non-TUN proxies (Clash/Mihomo/Surge/V2Ray) continue working.
               const pinViaConnect = strictPinned
                 && !resolvedTarget.isLiteralIp
-                && resolvedTarget.pinnedAddresses?.length
-                && !(allowLocalTunBenchmark && verifiedLoopbackProxy && resolvedTarget.allBenchmark)
+                && Boolean(resolvedTarget.pinnedAddresses?.length)
               if (pinViaConnect) {
                 const connectBudgetMs = candidateDeadline - Date.now()
                 if (connectBudgetMs <= 0) throw new Error('Connection timed out')
@@ -2846,7 +2834,13 @@ export async function createProxyBridge({
       const set = new Set()
       for (const rawIp of allowedPrivateIps) {
         const canonical = canonicalizeIp(rawIp)
-        if (!canonical || isMetadataHost(canonical) || isLoopbackHost(canonical)) continue
+        if (!canonical
+          || isMetadataHost(canonical)
+          || isLoopbackHost(canonical)
+          || isBenchmarkIp(canonical)
+          || !isPrivateIp(canonical, { allowBenchmarkIp: false })) {
+          continue
+        }
         set.add(canonical)
       }
       if (set.size > 0) validatedAllowlist = set

@@ -1028,6 +1028,7 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
         const matchedPublicBridge = proxied ? selectPublicBridgeProxyUrl(currentUrl, routeProxy) : null
         if (proxied && !isInitialDnsPrivateHost) {
           publicProxyUrl = matchedPublicBridge
+          if (publicProxyUrl && tier1State) tier1State.usedPublicBridge = true
         } else if (proxied && isInitialDnsPrivateHost && matchedPublicBridge && routeProxy) {
           bridgePinProxyUrl = routeProxy
           bridgePinIps = policy.getInitialDnsPrivateIps()
@@ -1084,7 +1085,11 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
       }
 
       try {
-        if (usedBridgeSsrfProxy && response.status === 403
+        // Only inspect x-ds-bot-proxy-block on plain http: responses (proxy-bridge strips any
+        // upstream x-ds-bot-proxy-block in cleanResponseHeaders). On https:, real bridge SSRF
+        // blocks are caught on the outer CONNECT reply above; decrypted TLS responses come from
+        // the remote origin and must not be able to spoof a proxy SSRF block.
+        if (usedBridgeSsrfProxy && currentUrl.protocol === 'http:' && response.status === 403
           && String(response.headers.get('x-ds-bot-proxy-block') ?? '').toLowerCase() === 'ssrf') {
           await response.body?.cancel?.()
           throw new WebError(
@@ -1671,7 +1676,7 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
       // stalled direct connection or DNS query still leaves room inside dsh-tool-web's 30s budget
       // for Tier 2 (e.g. OS system proxy) to run.
       const tier1TimeoutMs = canFallback ? Math.min(options.timeoutMs, options.httpTimeoutMs) : options.timeoutMs
-      const tier1State = { initialDnsResolvedPublic: false, initialDnsPrivateIps: null }
+      const tier1State = { initialDnsResolvedPublic: false, initialDnsPrivateIps: null, usedPublicBridge: false }
 
       let httpResult
       let httpError
@@ -1707,11 +1712,12 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
       // a WAF redirect-to-block URL; for an empty SPA shell, keep the redirected canonical URL.
       const targetUrl = fallback.reason === 'spa-shell' && httpResult?.url ? httpResult.url : initialUrl.toString()
       const redirectedCrossHost = normalizeHost(new URL(targetUrl).hostname) !== normalizeHost(initialUrl.hostname)
-      // Never let a Tier 1 public host or cross-host redirect target (e.g. public -> SPA shell)
-      // be promoted to initialPrivateDns in Tier 2 if its DNS subsequently rebinds to a private IP.
+      // Never let a Tier 1 public host, public-bridge request, or cross-host redirect target
+      // (e.g. public -> SPA shell) be promoted to initialPrivateDns in Tier 2 if DNS rebinds.
       const requirePublic = !initialPrivate && (
         redirectedCrossHost
         || tier1State.initialDnsResolvedPublic
+        || tier1State.usedPublicBridge
         || (Boolean(httpResult) && !tier1State.initialDnsPrivateIps)
       )
       const initialPrivateIps = !initialPrivate && !requirePublic && !redirectedCrossHost

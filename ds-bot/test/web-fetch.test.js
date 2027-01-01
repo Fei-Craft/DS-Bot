@@ -525,6 +525,11 @@ describe('createAutoFetchProvider Tier 1 & Tier 2 behavior', () => {
         res.end('<html><body><h1>Intranet HTTPS Wiki</h1><p>Pinned over dsbot CONNECT.</p></body></html>')
         return
       }
+      if (req.url === '/spoof-origin-403') {
+        res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'x-ds-bot-proxy-block': 'ssrf' })
+        res.end('<html><body>Access Denied by Remote Origin WAF</body></html>')
+        return
+      }
       res.writeHead(404).end('not found')
     })
     httpsOrigin.on('connection', (sock) => {
@@ -561,6 +566,10 @@ describe('createAutoFetchProvider Tier 1 & Tier 2 behavior', () => {
       }
       if (String(req.url).startsWith('acl-403.example:')) {
         clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        return
+      }
+      if (String(req.url).startsWith('transient-502.example:')) {
+        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
         return
       }
       if (String(req.url).startsWith('wiki.corp:') && wikiRebound) {
@@ -664,6 +673,39 @@ describe('createAutoFetchProvider Tier 1 & Tier 2 behavior', () => {
       () => nonSsrfProvider.fetch({ url: `https://acl-403.example:${originPort}/blocked` }),
       err => err instanceof WebError && err.code === 'WEB_PROVIDER_ERROR',
     )
+
+    // 6. Remote HTTPS origin returning 403 + spoofed X-DS-Bot-Proxy-Block: ssrf inside TLS must NOT
+    //    be misclassified as a proxy SSRF block; it triggers Tier 2 browser fallback like any WAF 403.
+    const spoofBrowserCalls = []
+    const spoofProvider = createAutoFetchProvider({
+      lookup: publicAndPrivateLookup,
+      tlsOptions: { ca: [publicCert.cert] },
+      browserFetch: async (req) => {
+        spoofBrowserCalls.push(req)
+        return { url: req.url, statusCode: 200, body: { kind: 'html', content: '<h1>Browser Bypassed Spoofed WAF 403</h1>' }, truncated: false }
+      },
+    })
+    const spoofRes = await spoofProvider.fetch({ url: `https://public.example:${originPort}/spoof-origin-403` })
+    assert.equal(spoofBrowserCalls.length, 1, 'spoofed origin HTTPS 403 must still trigger Tier 2 WAF fallback')
+    assert.equal(spoofRes.statusCode, 200)
+    assert.match(spoofRes.body.content, /Browser Bypassed Spoofed WAF 403/)
+
+    // 7. Tier 1 transient local DNS failure (ENOTFOUND) + dsbot-public 502 keeps requirePublic: true
+    //    monotonically when falling back to Tier 2.
+    const transientBrowserCalls = []
+    const transientProvider = createAutoFetchProvider({
+      lookup: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) },
+      tlsOptions: { ca: [publicCert.cert] },
+      browserFetch: async (req) => {
+        transientBrowserCalls.push(req)
+        return { url: req.url, statusCode: 200, body: { kind: 'html', content: '<h1>Tier 2 Rescued</h1>' }, truncated: false }
+      },
+    })
+    const transientRes = await transientProvider.fetch({ url: `https://transient-502.example:${originPort}/page` })
+    assert.equal(transientRes.statusCode, 200)
+    assert.equal(transientBrowserCalls.length, 1)
+    assert.equal(transientBrowserCalls[0].requirePublic, true, 'Tier 1 public-bridge 502 after transient DNS failure must preserve requirePublic: true')
+    assert.equal(transientBrowserCalls[0].initialPrivateIps, null)
   })
 
   test('Tier 1 spa-shell cross-host redirect and public WAF fallback propagate requirePublic to Tier 2 and block private rebinding', async () => {

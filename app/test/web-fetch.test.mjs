@@ -1041,15 +1041,15 @@ describe('createWebFetchBridge', () => {
     }
   })
 
-  test('classifies x-ds-bot-proxy-block: ssrf 403 responses on public proxy sessions as WEB_BLOCKED_URL or WEB_REDIRECT_BLOCKED', async () => {
+  test('classifies plain-HTTP x-ds-bot-proxy-block: ssrf 403 responses while ignoring spoofed HTTPS/unverified origin headers', async () => {
     const publicConfig = {
       mode: 'fixed_servers',
       proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555',
       proxyBypassRules: '<-loopback>',
     }
     const scenarios = [
-      { id: 'ssrf-initial', url: 'https://public.example/blocked', responseUrl: 'https://public.example/blocked', code: 'WEB_BLOCKED_URL' },
-      { id: 'ssrf-redirect', url: 'https://public.example/start', responseUrl: 'https://private.example/secret', code: 'WEB_REDIRECT_BLOCKED' },
+      { id: 'ssrf-initial', url: 'http://public.example/blocked', responseUrl: 'http://public.example/blocked', code: 'WEB_BLOCKED_URL' },
+      { id: 'ssrf-redirect', url: 'http://public.example/start', responseUrl: 'http://private.example/secret', code: 'WEB_REDIRECT_BLOCKED' },
     ]
     for (const scenario of scenarios) {
       const electron = createFakeElectron({
@@ -1062,7 +1062,7 @@ describe('createWebFetchBridge', () => {
             ip: '127.0.0.1',
             responseHeaders: { 'X-DS-Bot-Proxy-Block': ['ssrf'], 'content-type': ['text/plain'] },
           }, ({ cancel }) => { canceled = cancel })
-          assert.equal(canceled, true, 'bridge SSRF header must cancel the mainFrame response')
+          assert.equal(canceled, true, 'plain-HTTP bridge SSRF header must cancel the mainFrame response')
           queueMicrotask(() => wc.emit('did-fail-load', {}, -3, 'ERR_ABORTED', scenario.responseUrl, true))
         },
       })
@@ -1086,6 +1086,120 @@ describe('createWebFetchBridge', () => {
       assert.match(res.error, /private address/i)
       bridge.close()
     }
+
+    // Remote HTTPS origin spoofing X-DS-Bot-Proxy-Block: ssrf inside TLS (or HTTP origin without
+    // an in-process scope onSsrfBlock callback) must NEVER be misclassified as a proxy SSRF block.
+    for (const spoofUrl of ['https://public.example/spoof-tls', 'http://public.example/spoof-http']) {
+      const electron = createFakeElectron({
+        async onLoad({ win, wc, ses, url }) {
+          let canceled = false
+          ses.headersReceivedHandler({
+            resourceType: 'mainFrame',
+            url,
+            statusCode: 403,
+            ip: '127.0.0.1',
+            responseHeaders: { 'X-DS-Bot-Proxy-Block': ['ssrf'], 'content-type': ['text/html'] },
+          }, ({ cancel }) => { canceled = cancel })
+          assert.equal(canceled, false, `spoofed origin header on ${url} must not cancel mainFrame`)
+          ses.completedHandler?.({ resourceType: 'mainFrame', statusCode: 403, responseHeaders: { 'content-type': ['text/html'] } })
+          win._eval = () => ({ url, contentType: 'text/html', html: '<html><body>Origin 403</body></html>', text: 'Origin 403' })
+          queueMicrotask(() => wc.emit('did-finish-load'))
+        },
+      })
+      const bridge = createWebFetchBridge({
+        BrowserWindow: electron.BrowserWindow,
+        session: electron.session,
+        configureSession: async (ses) => {
+          ses.proxyConfig = publicConfig
+          return {
+            publicProxy: true,
+            scope: { answerLogin: () => ({ username: 'dsbot-public', password: 's' }), dispose: () => {} },
+          }
+        },
+        lookup: publicLookup,
+        maxConcurrent: 1,
+        settlePollMs: 5,
+        maxSettleWaitMs: 20,
+      })
+      const res = await withDeadline(
+        new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: `spoof-${spoofUrl}`, url: spoofUrl, timeoutMs: 5000 }, resolve)),
+        `spoofed header on ${spoofUrl}`,
+      )
+      assert.equal(res.result.statusCode, 403)
+      assert.match(res.result.body.content, /Origin 403/)
+      bridge.close()
+    }
+  })
+
+  test('teardown when BrowserWindow is already destroyed does not throw on win.webContents, delivers IPC reply, disposes scope, and cleans partition', async () => {
+    let scopeDisposed = 0
+    let firstWindow = true
+    let destroyedWc = null
+    let closeAllConnectionsCalls = 0
+    const electron = createFakeElectron({
+      async onLoad({ win, wc, ses, url }) {
+        ses.closeAllConnections = async () => { closeAllConnectionsCalls += 1 }
+        if (firstWindow) {
+          firstWindow = false
+          destroyedWc = wc
+          // Simulate real Electron: once BrowserWindow is destroyed, reading `win.webContents` throws.
+          Object.defineProperty(win, 'webContents', {
+            configurable: true,
+            get() {
+              if (this.destroyed) throw new TypeError('Object has been destroyed')
+              return wc
+            },
+          })
+          queueMicrotask(() => {
+            win.destroyed = true
+            wc.emit('destroyed')
+          })
+          return
+        }
+        ses.completedHandler?.({ resourceType: 'mainFrame', statusCode: 200, responseHeaders: { 'content-type': ['text/html'] } })
+        win._eval = () => ({ url, contentType: 'text/html', html: '<h1>Recovered After Destroy</h1>', text: 'Recovered After Destroy' })
+        queueMicrotask(() => wc.emit('did-finish-load'))
+      },
+    })
+    const authInfo = { isProxy: true, scheme: 'basic', host: '127.0.0.1', port: 5555, realm: 'DS Bot' }
+    const bridge = createWebFetchBridge({
+      BrowserWindow: electron.BrowserWindow,
+      session: electron.session,
+      configureSession: async (ses) => {
+        ses.proxyConfig = { mode: 'fixed_servers', proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555' }
+        return {
+          publicProxy: true,
+          scope: {
+            answerLogin: () => ({ username: 'dsbot-public', password: 'ephemeral' }),
+            dispose: () => { scopeDisposed += 1 },
+          },
+        }
+      },
+      lookup: publicLookup,
+      maxConcurrent: 1,
+      settlePollMs: 5,
+      maxSettleWaitMs: 20,
+    })
+
+    const r1 = await withDeadline(
+      new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: 'destroyed-1', url: 'https://example.com/gone', timeoutMs: 5000 }, resolve)),
+      'destroyed BrowserWindow IPC reply',
+    )
+    assert.equal(r1.code, 'WEB_PROVIDER_ERROR')
+    assert.equal(scopeDisposed, 1, 'publicProxyScope.dispose() must run even when BrowserWindow is already destroyed')
+    assert.equal(bridge.answerProxyLogin(destroyedWc, authInfo), null, 'activeWindowLoginHandlers must be cleared on destroyed window')
+
+    // Slot must be released and partition cleaned so the subsequent request succeeds immediately.
+    const r2 = await withDeadline(
+      new Promise(resolve => bridge.handle({ type: 'ds-bot:web-fetch', id: 'destroyed-2', url: 'https://example.com/ok', timeoutMs: 5000 }, resolve)),
+      'recovery fetch after destroyed BrowserWindow',
+    )
+    assert.equal(r2.result.statusCode, 200)
+    assert.match(r2.result.body.content, /Recovered After Destroy/)
+    await new Promise(r => setImmediate(r))
+    const slot0 = electron.partitionMap.get('web-fetch-slot-0')
+    assert.ok(slot0.clearStorageCount >= 2 && slot0.clearAuthCacheCount >= 2 && closeAllConnectionsCalls >= 2)
+    bridge.close()
   })
 
   test('public proxy session still returns ordinary WAF 403 responses without an SSRF block header', async () => {

@@ -5647,14 +5647,15 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
     assert.deepEqual(dialedDirectHosts, ['93.184.216.34', '10.0.0.5', '93.184.216.34'])
 
     // 5. With an active upstream HTTP CONNECT proxy and a local fake-IP TUN interface present,
-    //    dsbot-public pins verified public DNS to the resolved public IP, tolerates pure TUN fake-IP
-    //    DNS by forwarding the hostname to the loopback proxy, and STILL blocks literal fake-IPs and
-    //    real private/metadata DNS rebinds with 403 and 0 upstream proxy connects.
+    //    dsbot-public forwards hostnames after passing local SSRF pre-checks (preserving #3548
+    //    proxy-only DNS, GFW non-TUN proxies, and Squid dstdomain/SSL_ports ACLs), tolerates pure
+    //    TUN fake-IP DNS on loopback companion proxies, and STILL blocks literal fake-IPs and real
+    //    private/metadata DNS rebinds with 403 and 0 upstream proxy connects.
     prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxyPort)}`, bypass: '' }
     assert.equal(await sendConnect(publicAuth, `fakeip.example:${String(originPort)}`), 200)
     assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`])
     assert.equal(await sendConnect(publicAuth, `public-ok.example:${String(originPort)}`), 200)
-    assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`, `93.184.216.34:${String(originPort)}`])
+    assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`, `public-ok.example:${String(originPort)}`])
 
     for (const blocked of [
       `198.18.0.1:${String(originPort)}`,
@@ -5667,23 +5668,20 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
     }
     assert.equal(upstreamConnects.length, 2, 'blocked private/literal targets must never reach upstream proxy')
 
-    // 6. Plain HTTP dsbot-public through the active upstream proxy pins verified public hosts via
-    //    IP-pinned CONNECT (preserving the original Host header), forwards pure TUN fake-IP hosts in
-    //    absolute-form, and blocks private ones locally.
+    // 6. Plain HTTP dsbot-public through the active upstream proxy runs local DNS SSRF pre-checks
+    //    and forwards verified public and pure local-TUN fake-IP hosts in standard absolute-form
+    //    HTTP (never forcing CONNECT :80 against Squid SSL_ports), while blocking private targets.
     assert.equal(await sendHttp(publicAuth, `http://public-ok.example:${String(originPort)}/`, `public-ok.example:${String(originPort)}`), 200)
-    assert.deepEqual(upstreamHttp, [])
-    assert.deepEqual(upstreamConnects, [
-      `fakeip.example:${String(originPort)}`,
-      `93.184.216.34:${String(originPort)}`,
-      `93.184.216.34:${String(originPort)}`,
-    ])
     assert.equal(await sendHttp(publicAuth, `http://fakeip.example:${String(originPort)}/`, `fakeip.example:${String(originPort)}`), 200)
-    assert.deepEqual(upstreamHttp, [{ url: `http://fakeip.example:${String(originPort)}/`, authorization: undefined }])
+    assert.deepEqual(upstreamHttp, [
+      { url: `http://public-ok.example:${String(originPort)}/`, authorization: undefined },
+      { url: `http://fakeip.example:${String(originPort)}/`, authorization: undefined },
+    ])
     for (const blocked of [`lan-10.example:${String(originPort)}`, `meta.example:${String(originPort)}`]) {
       assert.equal(await sendHttp(publicAuth, `http://${blocked}/`, blocked), 403, `proxied dsbot-public plain HTTP request to ${blocked} must return 403`)
     }
-    assert.equal(upstreamHttp.length, 1, 'blocked private plain HTTP targets must never reach upstream proxy')
-    assert.equal(upstreamConnects.length, 3, 'blocked private plain HTTP targets must never reach upstream proxy')
+    assert.equal(upstreamHttp.length, 2, 'blocked private plain HTTP targets must never reach upstream proxy')
+    assert.equal(upstreamConnects.length, 2, 'blocked private plain HTTP targets must never reach upstream proxy')
   } finally {
     await bridge.close()
     for (const sock of upstreamProxySockets) sock.destroy()
@@ -6033,6 +6031,7 @@ test('dsbot-public pins verified public IPs through upstream HTTP/SOCKS proxies,
     if (bare === 'nxdomain.example') throw Object.assign(new Error(`ENOTFOUND ${bare}`), { code: 'ENOTFOUND' })
     if (bare === 'timedout.example') throw Object.assign(new Error('DNS timed out'), { code: 'ETIMEDOUT' })
     if (bare === 'eai-again.example') throw Object.assign(new Error('DNS transient'), { code: 'EAI_AGAIN' })
+    if (bare === 'servfail.example') throw Object.assign(new Error('DNS SERVFAIL'), { code: 'SERVFAIL' })
     throw Object.assign(new Error(`ENOTFOUND ${bare}`), { code: 'ENOTFOUND' })
   }
 
@@ -6105,9 +6104,10 @@ test('dsbot-public pins verified public IPs through upstream HTTP/SOCKS proxies,
     assert.equal(upstreamConnects.length, 0, 'benchmark DNS without local TUN must never reach upstream HTTP proxy CONNECT')
     assert.equal(upstreamHttp.length, 0, 'benchmark DNS without local TUN must never reach upstream HTTP proxy')
 
-    // 1. Upstream HTTP proxy: verified public DNS is always pinned to the resolved public IP.
+    // 1. Upstream HTTP proxy: verified public DNS forwards the hostname (preserving GFW non-TUN
+    //    domain rules and Squid dstdomain/SSL_ports ACLs, never forcing CONNECT <ip>:80).
     //    With a real local fake-IP TUN interface AND a loopback upstream proxy, pure 198.18.0.0/15
-    //    and 2001:2::/48 may forward hostnames, while embedded IPv6 forms (mapped/NAT64/6to4) stay 403.
+    //    and 2001:2::/48 also forward hostnames, while embedded IPv6 forms (mapped/NAT64/6to4) stay 403.
     localFakeIpTunActive = true
     assert.equal((await sendConnectDetail(`pinned-public.example:${String(originPort)}`)).status, 200)
     assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 200)
@@ -6117,7 +6117,7 @@ test('dsbot-public pins verified public IPs through upstream HTTP/SOCKS proxies,
       assert.equal((await sendHttpDetail(`http://${embedded}:${String(originPort)}/emb`, `${embedded}:${String(originPort)}`)).status, 403)
     }
     assert.deepEqual(upstreamConnects, [
-      `93.184.216.34:${String(originPort)}`,
+      `pinned-public.example:${String(originPort)}`,
       `fakeip.example:${String(originPort)}`,
       `fakeip-v6.example:${String(originPort)}`,
     ])
@@ -6128,26 +6128,31 @@ test('dsbot-public pins verified public IPs through upstream HTTP/SOCKS proxies,
     assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/remote`, `fakeip.example:${String(originPort)}`)).status, 403)
     prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxyPort)}`, bypass: '' }
 
-    const pinnedHttp = await sendHttpDetail(`http://pinned-public.example:${String(originPort)}/pinned`, `pinned-public.example:${String(originPort)}`)
-    assert.equal(pinnedHttp.status, 200)
-    assert.equal(pinnedHttp.body, `pinned-public.example:${String(originPort)}|/pinned`)
-    assert.equal(upstreamConnects.at(-1), `93.184.216.34:${String(originPort)}`)
-    assert.equal(upstreamHttp.length, 0, 'verified public plain HTTP must use IP-pinned CONNECT, not absolute-form hostname forwarding')
+    const publicHttp = await sendHttpDetail(`http://pinned-public.example:${String(originPort)}/public`, `pinned-public.example:${String(originPort)}`)
+    assert.equal(publicHttp.status, 200)
+    assert.equal(publicHttp.body, 'upstream-http-ok')
+    assert.deepEqual(upstreamHttp, [{ url: `http://pinned-public.example:${String(originPort)}/public`, host: `pinned-public.example:${String(originPort)}` }])
 
     const fakeHttp = await sendHttpDetail(`http://fakeip.example:${String(originPort)}/fake`, `fakeip.example:${String(originPort)}`)
     assert.equal(fakeHttp.status, 200)
     assert.equal(fakeHttp.body, 'upstream-http-ok')
-    assert.deepEqual(upstreamHttp, [{ url: `http://fakeip.example:${String(originPort)}/fake`, host: `fakeip.example:${String(originPort)}` }])
+    assert.deepEqual(upstreamHttp.at(-1), { url: `http://fakeip.example:${String(originPort)}/fake`, host: `fakeip.example:${String(originPort)}` })
 
-    // 2. ENOTFOUND / ETIMEDOUT / EAI_AGAIN fail closed with 502 and never contact the upstream proxy.
+    // 2. Corporate proxy-only DNS (#3548): ENOTFOUND / ETIMEDOUT / EAI_AGAIN fall back cleanly
+    //    to forwarding the hostname to the user's upstream HTTP proxy, while non-fallback DNS
+    //    errors (SERVFAIL) still fail closed with 502 and never touch the upstream proxy.
+    for (const host of ['nxdomain.example', 'timedout.example', 'eai-again.example']) {
+      assert.equal((await sendConnectDetail(`${host}:${String(originPort)}`)).status, 200, `CONNECT to proxy-only ${host} must forward hostname (#3548)`)
+      assert.equal(upstreamConnects.at(-1), `${host}:${String(originPort)}`)
+      assert.equal((await sendHttpDetail(`http://${host}:${String(originPort)}/x`, `${host}:${String(originPort)}`)).status, 200, `HTTP to proxy-only ${host} must forward hostname (#3548)`)
+      assert.equal(upstreamHttp.at(-1)?.url, `http://${host}:${String(originPort)}/x`)
+    }
     const connectsBeforeDnsFailures = upstreamConnects.length
     const httpBeforeDnsFailures = upstreamHttp.length
-    for (const host of ['nxdomain.example', 'timedout.example', 'eai-again.example']) {
-      assert.equal((await sendConnectDetail(`${host}:${String(originPort)}`)).status, 502, `CONNECT to ${host} must fail closed`)
-      assert.equal((await sendHttpDetail(`http://${host}:${String(originPort)}/x`, `${host}:${String(originPort)}`)).status, 502, `HTTP to ${host} must fail closed`)
-    }
-    assert.equal(upstreamConnects.length, connectsBeforeDnsFailures, 'DNS failures must not forward hostnames to upstream CONNECT')
-    assert.equal(upstreamHttp.length, httpBeforeDnsFailures, 'DNS failures must not forward hostnames to upstream HTTP')
+    assert.equal((await sendConnectDetail(`servfail.example:${String(originPort)}`)).status, 502, 'non-fallback SERVFAIL must fail closed')
+    assert.equal((await sendHttpDetail(`http://servfail.example:${String(originPort)}/x`, `servfail.example:${String(originPort)}`)).status, 502)
+    assert.equal(upstreamConnects.length, connectsBeforeDnsFailures, 'SERVFAIL must not reach upstream CONNECT')
+    assert.equal(upstreamHttp.length, httpBeforeDnsFailures, 'SERVFAIL must not reach upstream HTTP')
 
     // 3. Mixed fake-IP + real public DNS stays blocked and never contacts the upstream proxy.
     const mixedHttp = await sendHttpDetail(`http://mixed-fake-public.example:${String(originPort)}/mixed`, `mixed-fake-public.example:${String(originPort)}`)
@@ -6173,9 +6178,11 @@ test('dsbot-public pins verified public IPs through upstream HTTP/SOCKS proxies,
     assert.equal(upstreamHttp.length, httpBeforeDnsFailures)
 
     // 5. Upstream SOCKS5 & SOCKS4 proxies:
-    //    - Explicit socks5: and socks4: NEVER disable IP pinning or forward hostnames even with local TUN active.
-    //    - socks5h:/socks4a: pin verified public DNS, reject benchmark DNS without local TUN, and only
-    //      forward pure TUN fake-IP hostnames on loopback when local TUN is active.
+    //    - Explicit local-DNS socks5: and socks4: always pin verified public IPs, reject benchmark
+    //      DNS (even with local TUN active), and fail closed on ENOTFOUND/ETIMEDOUT (502).
+    //    - Remote-DNS socks5h:/socks4a: run local SSRF pre-checks (blocking private/metadata and
+    //      non-TUN benchmark DNS with 403), and forward hostnames (ATYP 0x03) for verified public
+    //      hosts, proxy-only DNS (#3548), and local-TUN loopback fake-IPs.
     prefs = { mode: 'custom', url: `socks4://127.0.0.1:${String(socks5Port)}`, bypass: '' }
     assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 403, 'explicit socks4: must reject benchmark DNS even with local TUN')
     assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/s4`, `fakeip.example:${String(originPort)}`)).status, 403, 'explicit socks4: HTTP must reject benchmark DNS')
@@ -6188,33 +6195,38 @@ test('dsbot-public pins verified public IPs through upstream HTTP/SOCKS proxies,
     prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Port)}`, bypass: '' }
     assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 403, 'explicit socks5: must reject benchmark DNS even with local TUN')
     assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/s5`, `fakeip.example:${String(originPort)}`)).status, 403, 'explicit socks5: HTTP must reject benchmark DNS')
-    assert.equal(socks5Seen.length, 0, 'explicit socks5:/socks4: must never forward benchmark hostname to upstream')
+    assert.equal((await sendConnectDetail(`nxdomain.example:${String(originPort)}`)).status, 502, 'explicit socks5: must fail closed on ENOTFOUND')
+    assert.equal((await sendConnectDetail(`pinned-public.example:${String(originPort)}`)).status, 200, 'explicit socks5: pins verified public IPv4')
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x01, host: '93.184.216.34', port: originPort })
 
     prefs = { mode: 'custom', url: `socks5h://127.0.0.1:${String(socks5Port)}`, bypass: '' }
     localFakeIpTunActive = false
+    const socksSeenBeforeNoTun = socks5Seen.length
     assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 403, 'socks5h: without local TUN must reject benchmark DNS')
     assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/s5h`, `fakeip.example:${String(originPort)}`)).status, 403)
-    assert.equal(socks5Seen.length, 0)
+    assert.equal(socks5Seen.length, socksSeenBeforeNoTun)
 
+    // Without local TUN, socks5h: still forwards hostnames for verified public DNS and proxy-only DNS (#3548).
+    const socksPubHttp = await sendHttpDetail(`http://pinned-public.example:${String(originPort)}/via-socks5h`, `pinned-public.example:${String(originPort)}`)
+    assert.equal(socksPubHttp.status, 200)
+    assert.equal(socksPubHttp.body, `pinned-public.example:${String(originPort)}|/via-socks5h`)
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x03, host: 'pinned-public.example', port: originPort })
+
+    assert.equal((await sendHttpDetail(`http://nxdomain.example:${String(originPort)}/x`, `nxdomain.example:${String(originPort)}`)).status, 200)
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x03, host: 'nxdomain.example', port: originPort })
+    assert.equal((await sendConnectDetail(`timedout.example:${String(originPort)}`)).status, 200)
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x03, host: 'timedout.example', port: originPort })
+
+    // With local TUN active, socks5h: also forwards pure fake-IP hostnames on loopback, while SERVFAIL fails closed.
     localFakeIpTunActive = true
-    const socksHttp = await sendHttpDetail(`http://pinned-public.example:${String(originPort)}/via-socks`, `pinned-public.example:${String(originPort)}`)
-    assert.equal(socksHttp.status, 200)
-    assert.equal(socksHttp.body, `pinned-public.example:${String(originPort)}|/via-socks`)
-    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x01, host: '93.184.216.34', port: originPort })
-
     const socksFake = await sendHttpDetail(`http://fakeip.example:${String(originPort)}/via-socks`, `fakeip.example:${String(originPort)}`)
     assert.equal(socksFake.status, 200)
     assert.equal(socksFake.body, `fakeip.example:${String(originPort)}|/via-socks`)
     assert.deepEqual(socks5Seen.at(-1), { atyp: 0x03, host: 'fakeip.example', port: originPort })
 
-    const socksSeenBeforeFail = socks5Seen.length
-    assert.equal((await sendConnectDetail(`pinned-public.example:${String(originPort)}`)).status, 200)
-    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x01, host: '93.184.216.34', port: originPort })
-    const socksSeenAfterPin = socks5Seen.length
-    assert.equal((await sendHttpDetail(`http://nxdomain.example:${String(originPort)}/x`, `nxdomain.example:${String(originPort)}`)).status, 502)
-    assert.equal((await sendConnectDetail(`timedout.example:${String(originPort)}`)).status, 502)
-    assert.equal(socks5Seen.length, socksSeenAfterPin, 'SOCKS5 upstream must not be contacted on local DNS failures')
-    assert.ok(socksSeenAfterPin > socksSeenBeforeFail)
+    const socksSeenBeforeServfail = socks5Seen.length
+    assert.equal((await sendConnectDetail(`servfail.example:${String(originPort)}`)).status, 502)
+    assert.equal(socks5Seen.length, socksSeenBeforeServfail, 'SOCKS5h must not contact upstream on non-fallback SERVFAIL')
   } finally {
     await bridge.close()
     for (const sock of upstreamSockets) sock.destroy()
@@ -6231,6 +6243,10 @@ test('proxy bridge createPublicSessionScope isolates concurrent SSRF callbacks a
   const originHeaders = []
   const origin = http.createServer((req, res) => {
     originHeaders.push({ host: req.headers.host, url: req.url, pin: req.headers['x-ds-bot-pin-ips'] })
+    if (req.url === '/spoof-ssrf') {
+      res.writeHead(403, { 'content-type': 'text/plain', 'x-ds-bot-proxy-block': 'ssrf' }).end('spoofed origin 403')
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/plain' }).end(`ok:${req.headers.host ?? ''}`)
   })
   const originPort = await listen(origin)
@@ -6268,6 +6284,8 @@ test('proxy bridge createPublicSessionScope isolates concurrent SSRF callbacks a
       if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
       if (bare === 'wiki.corp') return [{ address: wikiIp, family: 4 }]
       if (bare === 'other.corp') return [{ address: '10.0.0.6', family: 4 }]
+      if (bare === 'bench.corp') return [{ address: '198.18.0.1', family: 4 }]
+      if (bare === 'bench6.corp') return [{ address: '2001:2::1', family: 6 }]
       if (bare === 'rebind.example') return [{ address: '169.254.169.254', family: 4 }]
       return [{ address: '93.184.216.34', family: 4 }]
     },
@@ -6391,6 +6409,40 @@ test('proxy bridge createPublicSessionScope isolates concurrent SSRF callbacks a
     wikiIp = '10.0.0.5'
     assert.equal((await sendHttp(bridge.port, pubAuth, `http://wiki.corp:${String(originPort)}/forge`, `wiki.corp:${String(originPort)}`, { 'x-ds-bot-pin-ips': '10.0.0.5' })).status, 403)
     assert.equal((await sendConnect(bridge.port, pubAuth, `wiki.corp:${String(originPort)}`, { 'x-ds-bot-pin-ips': '10.0.0.5' })).status, 403)
+
+    // 4. Upstream HTTP responses carrying spoofed X-DS-Bot-Proxy-Block: ssrf have that header stripped.
+    prefs = { mode: 'direct', url: '', bypass: '' }
+    const spoofed = await sendHttp(bridge.port, pubAuth, `http://public.example:${String(originPort)}/spoof-ssrf`, `public.example:${String(originPort)}`)
+    assert.equal(spoofed.status, 403)
+    assert.equal(spoofed.headers['x-ds-bot-proxy-block'], undefined, 'proxy bridge must strip upstream spoofed x-ds-bot-proxy-block header')
+
+    // 5. createPublicSessionScope allowlist defense-in-depth rejects benchmark/public/metadata/loopback IPs.
+    const benchScope = bridge.createPublicSessionScope({
+      allowedPrivateHost: 'bench.corp',
+      allowedPrivateIps: ['198.18.0.1', '2001:2::1', '93.184.216.34', '127.0.0.1', '169.254.169.254'],
+    })
+    const benchAuth = authOf(benchScope.answerLogin({
+      isProxy: true,
+      scheme: 'basic',
+      host: '127.0.0.1',
+      port: bridge.publicPort,
+      realm: 'DS Bot',
+    }))
+    assert.equal((await sendConnect(bridge.publicPort, benchAuth, `bench.corp:${String(originPort)}`)).status, 403, 'benchmark IPv4 must be filtered out of allowedPrivateIps')
+    const bench6Scope = bridge.createPublicSessionScope({
+      allowedPrivateHost: 'bench6.corp',
+      allowedPrivateIps: ['2001:2::1'],
+    })
+    const bench6Auth = authOf(bench6Scope.answerLogin({
+      isProxy: true,
+      scheme: 'basic',
+      host: '127.0.0.1',
+      port: bridge.publicPort,
+      realm: 'DS Bot',
+    }))
+    assert.equal((await sendConnect(bridge.publicPort, bench6Auth, `bench6.corp:${String(originPort)}`)).status, 403, 'benchmark IPv6 must be filtered out of allowedPrivateIps')
+    benchScope.dispose()
+    bench6Scope.dispose()
   } finally {
     await bridge.close()
     for (const sock of upstreamSockets) sock.destroy()
