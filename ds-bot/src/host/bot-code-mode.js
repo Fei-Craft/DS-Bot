@@ -14,7 +14,7 @@ import {
   projectDirectToolCallsForCodeMode,
   projectMessagesFromScriptRuns,
 } from './code-mode/projection.js'
-import { hasPtcExecutorSection, isPtcToolRoot } from './dsh-tools-compat.js'
+import { hasPtcExecutorSection, routerHasPtcRoot } from './dsh-tools-compat.js'
 import { isProviderGateRewritten } from './provider-gate.js'
 import { serviceOf } from './services.js'
 import { estimateTokens } from './text.js'
@@ -265,8 +265,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         // cannot be restricted. Override only the Router's own Agent scope.
         if (!routerSession(id) || !hasPtcExecutorSection(selected?.sections)) return
       } else {
-        const entries = scopeCtx.tools.getAll(key)
-        if (!routerSession(id) || !isPtcToolRoot(entries)) return
+        const ptcRoot = routerHasPtcRoot(rt, scopeCtx.tools, key)
+        if (!routerSession(id) || !ptcRoot) return
       }
     } catch { /* expected: scope is currently unavailable and needs a native fallback */ }
     try {
