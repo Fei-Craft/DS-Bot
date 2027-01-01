@@ -384,11 +384,13 @@ test('cwdPerProcess workers share the probe evidence: a live notice in any folde
 
   // A live session in dirA: its worker shares the family's catalog, so the notice
   // its model switch emits parses against the merged evidence, not an empty list.
+  // Pick a model different from the CLI's default (`fake-large`) so open() sends
+  // the switch that triggers `--emit-config-update`.
   // The open writes the catalog once and the notice once more: wait for both.
   const epochA = Math.max(adapter.nextModelEpoch, adapter.modelEpochs.get('local-acp-agyfake') ?? 0)
   const turnA = await collect(adapter.stream({
     provider: 'local-acp-agyfake',
-    model: 'fake-large',
+    model: 'fake-small',
     sessionId: 's1',
     messages: [user('m1', 'hello')],
     tools: [],
@@ -403,7 +405,7 @@ test('cwdPerProcess workers share the probe evidence: a live notice in any folde
   const epochB = Math.max(adapter.nextModelEpoch, adapter.modelEpochs.get('local-acp-agyfake') ?? 0)
   const turnB = await collect(adapter.stream({
     provider: 'local-acp-agyfake',
-    model: 'fake-large',
+    model: 'fake-small',
     sessionId: 's2',
     messages: [user('m1', 'hello again')],
     tools: [],
