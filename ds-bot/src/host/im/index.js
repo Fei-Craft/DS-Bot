@@ -16,7 +16,7 @@ import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { isSilentTurnText, isTakenBack, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
-import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
+import { isOtherImTopic, normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_FILES, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
@@ -2024,12 +2024,14 @@ export function install(rt) {
     const chat = conn.chats?.[entry.chatKey]
     if (chat === undefined) return undefined
     if (entry.binding === undefined || bindingOf(conn, entry.chatKey) !== entry.binding) return undefined
-    return { conn, chatKey: entry.chatKey, chat }
+    // Keep the reply target on this request. The next mention in the same
+    // group may belong to another topic before this turn has been delivered.
+    return { conn, chatKey: entry.chatKey, chat: entry.topic ? { ...chat, topic: entry.topic } : chat }
   }
   const peekImOrigin = (sessionId, token) => {
     const entry = token === undefined ? undefined : resumedOrigins.get(token)
     if (entry === undefined) return
-    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding, { accountEpoch: entry.accountEpoch ?? 0, skipRoomActiveCheck: true })
+    claimOrigin(sessionId, entry, { skipRoomActiveCheck: true })
     if (!mixed.has(sessionId)) entry.activeOn = sessionId
   }
   const dropImOrigin = (token) => {
@@ -2040,14 +2042,12 @@ export function install(rt) {
   }
   const claimOrigin = (
     sessionId,
-    connId,
-    chatKey,
-    senderId,
-    binding,
-    { accountEpoch = connections()[connId]?.accountEpoch ?? 0, excludeSessionId, excludeWorkIds, excludeInboxEventSeq, excludeInboxRpcId, skipRoomActiveCheck = false } = {},
+    entry,
+    { excludeSessionId, excludeWorkIds, excludeInboxEventSeq, excludeInboxRpcId, skipRoomActiveCheck = false } = {},
   ) => {
+    const { connId, chatKey, senderId, binding, topic, accountEpoch = 0 } = entry
     if (sessionId === undefined || connId === undefined) return
-    if (!currentAccount({ connId, accountEpoch })) return dropOrigin(sessionId)
+    if (!currentAccount(entry)) return dropOrigin(sessionId)
     if (apiOrigins.has(sessionId)) {
       markWithheldOrigin(sessionId, 'API turn cannot claim an IM origin', platformOfOrigin(connId))
       return
@@ -2057,7 +2057,7 @@ export function install(rt) {
       return
     }
     const previous = origins.get(sessionId)
-    if (previous !== undefined && (!sameImChat(previous, { connId, chatKey, accountEpoch }) || previous.senderId !== senderId)) {
+    if (previous !== undefined && (!sameImChat(previous, entry) || previous.senderId !== senderId)) {
       dropOrigin(sessionId)
       return
     }
@@ -2066,7 +2066,7 @@ export function install(rt) {
       const conn = Object.values(connections()).find(item => item.id === connId)
       bound = conn === undefined ? undefined : bindingOf(conn, chatKey)
     }
-    const nextOrigin = { connId, chatKey, senderId, binding: bound, accountEpoch }
+    const nextOrigin = { connId, chatKey, senderId, binding: bound, topic, accountEpoch }
     const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) {
       const freshRoomClaim = previous === undefined && !skipRoomActiveCheck
@@ -2122,7 +2122,7 @@ export function install(rt) {
       }
     }
     for (const [token, held] of resumedOrigins) {
-      if (held.activeOn === sessionId && (held.connId !== connId || held.chatKey !== chatKey || held.senderId !== senderId)) {
+      if (held.activeOn === sessionId && (!sameImChat(held, entry) || held.senderId !== senderId)) {
         resumedOrigins.delete(token)
       }
     }
@@ -2434,16 +2434,9 @@ export function install(rt) {
    */
   const originOf = (sessionId) => {
     const entry = sessionId === undefined ? undefined : origins.get(sessionId)
-    if (!currentAccount(entry)) return undefined
-    const conn = Object.values(connections()).find(item => item.id === entry.connId)
-    if (conn === undefined || !runners.has(conn.id)) return undefined
-    if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
-    const chat = conn.chats?.[entry.chatKey]
-    if (chat === undefined) return undefined
-    // The chat may have been unbound or pointed at another Bot or group while the work
-    // it started keeps running; that work's late lines must not follow the old origin.
-    if (entry.binding === undefined || bindingOf(conn, entry.chatKey) !== entry.binding) return undefined
-    return { conn, chatKey: entry.chatKey, chat, senderId: entry.senderId, binding: entry.binding }
+    const origin = originFromSaved(entry)
+    if (origin === undefined) return undefined
+    return { ...origin, senderId: entry.senderId, binding: entry.binding }
   }
   const untaintCoordReport = (workId) => {
     if (typeof workId === 'string' && workId !== '') taintedCoordWorks.delete(workId)
@@ -2540,14 +2533,17 @@ export function install(rt) {
     const origin = cardOrigin(sessionId, card)
     return origin !== undefined && origin.conn.id === conn.id && origin.chatKey === chat.key
   }
-  const rememberRequest = (requestId, conn, chatKey, senderId, { roomCardOrigin, sessionId, attribution } = {}) => {
+  const rememberRequest = (requestId, conn, { key: chatKey, topic }, senderId, { roomCardOrigin, sessionId, attribution } = {}) => {
     // The binding is captured when the message arrives, not when it is admitted: a chat
     // rebound while the message waits in the queue still answers the target that asked.
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
     rememberRequestChannel(requestId, conn, attribution)
-    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), accountEpoch: conn.accountEpoch ?? 0,
-      at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
+    requests.set(requestId, {
+      connId: conn.id, chatKey, senderId, topic, binding: bindingOf(conn, chatKey), accountEpoch: conn.accountEpoch ?? 0, at: Date.now(),
+      ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }),
+      ...(sessionId === undefined ? {} : { sessionId }),
+    })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
   const restoreCardRoomOrigin = (sessionId, saved) => {
@@ -2571,7 +2567,7 @@ export function install(rt) {
     }
     const live = origins.get(roomSid)
     if (live === undefined && !mixed.has(roomSid) && !hasActiveWebWork(room, sessionId, saved)) {
-      claimOrigin(roomSid, saved.connId, saved.chatKey, saved.senderId, saved.binding, { accountEpoch: saved.accountEpoch ?? 0, skipRoomActiveCheck: true })
+      claimOrigin(roomSid, saved, { skipRoomActiveCheck: true })
     } else if (live === undefined || !sameImChat(live, saved)) {
       dropOrigin(roomSid)
       dropOrigin(sessionId)
@@ -2788,7 +2784,7 @@ export function install(rt) {
   const claimChat = (conn, chat, senderId) => {
     const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
     const sessionId = target?.roomId !== undefined ? (rt.roomOf(target.roomId)?.sessionId ?? target.roomId) : chatOfBot(target?.botId)
-    claimOrigin(sessionId, conn.id, chat.key, senderId)
+    claimOrigin(sessionId, { connId: conn.id, chatKey: chat.key, senderId, topic: chat.topic, accountEpoch: conn.accountEpoch })
   }
 
   const failClass = (error) => {
@@ -3133,7 +3129,8 @@ export function install(rt) {
         let attempted = false
         workerSends.set(runId, 'queued')
         enqueueAfterStage(conn, saved.chatKey, {
-          chat: { ...conn.chats[saved.chatKey], key: saved.chatKey },
+          // The shared group record has no topic, even when retrying a saved receipt.
+          chat: outboundChat(saved.chatKey, { ...conn.chats[saved.chatKey], topic: saved.topic }),
           text: w.imText, deliveryKey: runId,
           beforeSend: () => {
             if (!current() || workerSends.get(runId) !== 'queued') return false
@@ -3190,9 +3187,10 @@ export function install(rt) {
     if (binding !== undefined && bindingOf(liveConn, chatKey) !== binding) return undefined
     return liveConn
   }
+  const outboundChat = (key, { kind, title, topic }) => ({ key, kind, title, ...(topic ? { topic } : {}) })
   const sendReply = (origin, body, { sessionId, botId, prefix = '' } = {}) => {
     const { conn, chatKey, chat, senderId, binding } = origin
-    const where = { key: chatKey, kind: chat.kind, title: chat.title }
+    const where = outboundChat(chatKey, chat)
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
     const imageLinks = extractLocalMarkdownImages(body)
@@ -3250,7 +3248,7 @@ export function install(rt) {
   const sendNotice = (origin, body, { prefix = '' } = {}) => {
     if (typeof body !== 'string' || body.trim() === '') return
     const { conn, chatKey, chat, senderId, binding } = origin
-    const where = { key: chatKey, kind: chat.kind, title: chat.title }
+    const where = outboundChat(chatKey, chat)
     const runner = runners.get(conn.id)
     const textBody = `${prefix}${body}`
     const stageKey = `${conn.id}:${chatKey}`
@@ -3434,7 +3432,7 @@ export function install(rt) {
   const sendPresented = (origin, files, { sessionId, botId, prefix = '' } = {}) => {
     if (!Array.isArray(files) || files.length === 0) return
     const { conn, chatKey, chat, senderId, binding } = origin
-    const where = { key: chatKey, kind: chat.kind, title: chat.title }
+    const where = outboundChat(chatKey, chat)
     const runner = runners.get(conn.id)
     afterStage(conn, chatKey, async () => {
       if (runner !== undefined && runner.handle === undefined && runner.ready !== undefined) {
@@ -3854,7 +3852,7 @@ export function install(rt) {
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
+    rememberRequest(requestId, conn, chat, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerView(found.sessionId, found.view.id, choice.action, choice.values, requestId)
@@ -3922,7 +3920,8 @@ export function install(rt) {
       return true
     }
     const delivery = held[1].find(entry => entry.code === code && entry.chatKey === chat.key)
-    if (binding === undefined || delivery.binding !== binding || (delivery.answer === undefined && !isCardDelivered(delivery))) {
+    if (binding === undefined || delivery.binding !== binding || delivery.topic?.threadId !== chat.topic?.threadId
+      || (delivery.answer === undefined && !isCardDelivered(delivery))) {
       const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
@@ -3996,7 +3995,7 @@ export function install(rt) {
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
+    rememberRequest(requestId, conn, chat, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerQuestion(found.sessionId, found.question.id, { selected: valid }, requestId)
@@ -4056,23 +4055,23 @@ export function install(rt) {
     }
     return 'answered'
   }
-  const sendCardReply = async (conn, chat, body) => sendText(conn, { key: chat.key, kind: chat.kind, title: chat.title }, body)
+  const sendCardReply = async (conn, chat, body) => sendText(conn, outboundChat(chat.key, chat), body)
 
   // The chat's newest still-open card, questions and approvals together: a bare
   // number answers whatever arrived last, not always a question.
-  const newestOpenCard = (conn, chatKey) => {
+  const newestOpenCard = (conn, { key: chatKey, topic }) => {
     const data = runtimes.get(conn.id)?.data
     if (data === undefined) return undefined
     for (const cardKey of Object.keys(data.cards).reverse()) {
       if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
       if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) continue
       const entry = openCard(conn, chatKey, cardKey, { requireDelivered: true })?.entry
-      if (entry === undefined) continue
+      if (entry === undefined || entry.topic?.threadId !== topic?.threadId) continue
       if (entry.numbered ?? !cardKey.startsWith('v:')) return { cardKey, entry }
     }
     return undefined
   }
-  const openLocalOnlyCardKind = (conn, chatKey) => {
+  const openLocalOnlyCardKind = (conn, { key: chatKey, topic }) => {
     const binding = bindingOf(conn, chatKey)
     const data = runtimes.get(conn.id)?.data
     if (binding === undefined || data === undefined) return null
@@ -4083,7 +4082,7 @@ export function install(rt) {
       const isPrivacy = isPrivacyApprovalId(id)
       const isLocalOnly = isPrivacy || isLocalOnlyApprovalId(id)
       if (!isLocalOnly) continue
-      if (entries?.some(item => item.chatKey === chatKey && item.answer === undefined
+      if (entries?.some(item => item.chatKey === chatKey && item.topic?.threadId === topic?.threadId && item.answer === undefined
         && (item.binding ?? legacyCardBinding(cardKey)) === binding)) {
         if (isPrivacy) return 'privacy'
         foundLocal = true
@@ -4443,9 +4442,9 @@ export function install(rt) {
       }
       if (NUMBERS.test(body) && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
         const picked = body.trim().split(/\s+/).map(Number)
-        const held = newestOpenCard(conn, msg.chat.key)
+        const held = newestOpenCard(conn, msg.chat)
         const localOnlyKind = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
-          ? openLocalOnlyCardKind(conn, msg.chat.key)
+          ? openLocalOnlyCardKind(conn, msg.chat)
           : null
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
@@ -4562,10 +4561,10 @@ export function install(rt) {
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         if (conn.platform === 'weixin') await rememberWeixinRequest(liveConnNow, requestId, msg.chat.key, msg.sender.id, attribution)
-        else rememberRequest(requestId, liveConnNow, msg.chat.key, msg.sender.id, { attribution })
+        else rememberRequest(requestId, liveConnNow, msg.chat, msg.sender.id, { attribution })
         assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         // Busy-turn default for Bot targets is `steer` (#4090) ONLY when this exact
-        // connection, chat, and sender still own a clean live IM turn on that Bot's
+        // connection, chat, topic, and sender still own a clean live IM turn on that Bot's
         // current foreground session at dispatch time (after all async I/O). Idle turns,
         // other IM users/chats, Desktop/Web turns, API turns, and group rooms default to
         // `queue` so ordinary IM messages never trigger cross-user `mixed` reply drops or
@@ -4587,8 +4586,9 @@ export function install(rt) {
             && !nonImTurn.has(targetSid)
             && !nonImInput.has(targetSid)
             && !apiOrigins.has(targetSid)
-            && liveOrigin.connId === currentConn.id
-            && liveOrigin.chatKey === msg.chat.key
+            && sameImChat(liveOrigin, {
+              connId: currentConn.id, chatKey: msg.chat.key, topic: msg.chat.topic, accountEpoch: currentConn.accountEpoch,
+            })
             && liveOrigin.senderId === msg.sender.id
         }
         const promptMode = explicitPromptMode === 'queue'
@@ -4596,15 +4596,21 @@ export function install(rt) {
           : explicitPromptMode === 'steer'
             ? (liveTarget.botId !== undefined ? 'steer' : 'queue')
             : (canDefaultSteerFor(liveTarget.botId) ? 'steer' : 'queue')
-        const canSteer = explicitPromptMode === undefined && promptMode === 'steer'
-          ? (sid) => canDefaultSteerFor(liveTarget.botId, sid)
-          : undefined
+        const canSteer = (sid) => {
+          // Explicit /steer can override the default, but mixing topics drops the
+          // active reply. Check the live origin again when sendUser dispatches.
+          if (explicitPromptMode === 'steer') {
+            const active = origins.get(sid)
+            if (active === undefined || (!active.topic && !msg.chat.topic)) return true
+          }
+          return canDefaultSteerFor(liveTarget.botId, sid)
+        }
         const delivered = await rt.sendUser({
           sessionId,
           content,
           requestId,
           mode: promptMode,
-          ...(canSteer === undefined ? {} : { canSteer }),
+          ...(promptMode === 'steer' ? { canSteer } : {}),
           beforePrompt: () => assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner),
         })
         if (!waitingForUser(liveTarget)) pulseTyping(liveConnNow, msg.chat.key, liveChatNow)
@@ -4735,6 +4741,31 @@ export function install(rt) {
     const cut = data.lastIndexOf(':')
     const cardKey = data.slice(0, cut)
     const choice = data.slice(cut + 1)
+    // A settled copy can still have clickable buttons. Its delivery tells us
+    // where to reply; only openCard can authorize an answer.
+    if (conn.platform === 'feishu' && cut > 2 && /^[qvap]:/.test(data)) {
+      const delivery = runtimes.get(conn.id)?.data?.cards[cardKey]?.find(entry => entry.chatKey === chat.key)
+      if (delivery?.topic) chat.topic = delivery.topic
+      // A timed-out POST can land twice under different message IDs. Compare
+      // the logical delivery when possible, and keep the ID check for old cards.
+      const superseded = action.deliveryKey
+        ? action.deliveryKey !== delivery?.deliveryKey
+        : delivery?.topic && action.messageId && delivery.messageId && delivery.messageId !== action.messageId
+      if (superseded) {
+        // Check the old click's receipt without settling the replacement under the same card key.
+        const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, undefined, actionEpoch, actionRunner)
+        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
+        if (consumed === 'answered') return
+        if (action.deliveryKey) {
+          // Only the clicked message identifies the old topic. A chat-level
+          // fallback would start another topic if the callback omitted it.
+          if (!action.messageId) return
+          chat.topic = { messageId: action.messageId }
+        }
+        await sendCardReply(conn, chat, text('stale'))
+        return
+      }
+    }
     if (data.startsWith('q:') && cut > 2) {
       const found = questionById(cardKey.slice(2))
       const label = found?.question.options?.[Number(choice)]?.label
@@ -4813,11 +4844,12 @@ export function install(rt) {
     if (pending.length === 0) return
     // Reserve pending chats synchronously before enqueueing so concurrent diffs cannot double-send.
     const reserved = new Map()
-    for (const { chatKey } of pending) {
+    for (const { chatKey, chat } of pending) {
       const interrupted = entries.find(entry => entry.chatKey === chatKey && resendCards.has(entry))
       if (interrupted !== undefined) {
         resendCards.delete(interrupted)
         interrupted.delivered = false
+        interrupted.topic = chat.topic
         if (tokenView !== undefined) {
           const replaced = interrupted.replyVersion !== VIEW_REPLY_VERSION ? 'This card replaces the earlier reply instructions.\n' : ''
           interrupted.replyVersion = VIEW_REPLY_VERSION
@@ -4832,7 +4864,11 @@ export function install(rt) {
       }
       const code = tokenView === undefined ? undefined : `V${++data.viewCodeSeq}`
       const message = code === undefined ? body : `${body}\n${imViewFormText(tokenView, code)}`
-      const created = { chatKey, binding: bindingOf(conn, chatKey), numbered, messageId: undefined, text: message, delivered: false, ...(code === undefined ? {} : { code, replyVersion: VIEW_REPLY_VERSION }) }
+      const created = {
+        chatKey, binding: bindingOf(conn, chatKey), numbered, messageId: undefined, text: message, delivered: false,
+        ...(chat.topic ? { topic: chat.topic } : {}),
+        ...(code === undefined ? {} : { code, replyVersion: VIEW_REPLY_VERSION }),
+      }
       entries.push(created)
       reserved.set(chatKey, created)
     }
@@ -4874,8 +4910,19 @@ export function install(rt) {
         releaseUnsentReservations()
         return
       }
+      const entry = reserved.get(chatKey)
       reserved.delete(chatKey)
-      const message = entries.find(entry => entry.chatKey === chatKey).text
+      const message = entry.text
+      // An unknown send drops its reservation. Rebuild the same key for an
+      // identical retry, but never reuse it across targets or changed choices.
+      if (conn.platform === 'feishu' && chat.topic && buttons?.length) {
+        entry.deliveryKey = createHash('sha256').update(JSON.stringify([
+          conn.id, conn.accountEpoch ?? 0, chatKey, entry.binding, chat.topic.threadId, chat.topic.messageId,
+          cardKey, message, buttons,
+        ])).digest('hex').slice(0, 32)
+      } else {
+        delete entry.deliveryKey
+      }
       const flightKey = inFlightCardKey(conn.id, cardKey, chatKey)
       const cardAliveBeforeSend = () => {
         if (!cardEpochStillLive()) return false
@@ -4939,9 +4986,10 @@ export function install(rt) {
       stopTypingFor(conn, chatKey, chat)
       inFlightCards.add(flightKey)
       enqueueAfterStage(conn, chatKey, {
-        chat: { key: chatKey, kind: chat.kind, title: chat.title },
+        chat: outboundChat(chatKey, chat),
         text: message,
         buttons,
+        ...(entry.deliveryKey ? { deliveryKey: entry.deliveryKey } : {}),
         inFlightCard: flightKey,
         cardEpoch,
         beforeSend: cardAliveBeforeSend,
@@ -7223,7 +7271,7 @@ export function install(rt) {
         if (live === undefined && !mixed.has(roomSid) && !hasActiveWebWork(room, sessionId, saved, { excludeWorkIds })) {
           // Restore after restart even while sibling IM tasks run, but never reopen
           // an active round, live Web work, or a round blocked by conflicting IM claims.
-          claimOrigin(roomSid, saved.connId, saved.chatKey, saved.senderId, saved.binding, { accountEpoch: saved.accountEpoch ?? 0, skipRoomActiveCheck: true })
+          claimOrigin(roomSid, saved, { skipRoomActiveCheck: true })
           const restored = origins.get(roomSid)
           if (restored === undefined || mixed.has(roomSid) || !sameImChat(restored, saved)) {
             failRoomRestore()
@@ -7388,7 +7436,7 @@ export function install(rt) {
       }
       return
     }
-    claimOrigin(sessionId, saved.connId, saved.chatKey, saved.senderId, saved.binding, { accountEpoch: saved.accountEpoch ?? 0 })
+    claimOrigin(sessionId, saved)
   }
   // The reply of a turn that a late background job or subagent settlement notice
   // joins must reach the chat whose IM turn launched that work. `turnWork` is gone
@@ -7402,7 +7450,7 @@ export function install(rt) {
   // record is consumed whatever the outcome: the notice it explains is already
   // inside this turn, and a later settlement is a different notice with no
   // recorded launch basis, which must fail closed.
-  const restoreLateNoticeOrigin = (sessionId, message) => {
+  const handleLateNotice = (sessionId, message) => {
     const { kind, id, progress } = noticeIdentity(message)
     if (id === undefined) return false
     const key = `${kind}:${id}`
@@ -7412,6 +7460,12 @@ export function install(rt) {
     if (rt.groupOwners.has(sessionId)) {
       return memberProvenanceMatchesRoom(sessionId, record.origin, { restore: true, updateMemberRound: true })
     }
+    // DSH has already admitted this notice into the shared turn. Returning
+    // false here would withhold the same sender's active reply and cards,
+    // not move the notice to a separate turn in the launching topic.
+    const active = origins.get(sessionId)
+    if (turnWork.has(sessionId) && !nonImTurn.has(sessionId) && isOtherImTopic(active, record.origin)
+      && originOf(sessionId) !== undefined) return true
     const roomId = rt.roomOf(sessionId)?.id
     restoreSavedOrigin(sessionId, record.origin, { roomId, requireBinding: true, dropWhenUnsaved: true })
     const live = origins.get(sessionId)
@@ -7438,7 +7492,7 @@ export function install(rt) {
       const { conn, entry } = savedRequest
       entry.consumedOn = sessionId
       void rt.save().catch(() => {})
-      claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding, { accountEpoch: entry.accountEpoch ?? 0, excludeInboxEventSeq: eventSeq, excludeInboxRpcId: rpcId })
+      claimOrigin(sessionId, { ...entry, connId: conn.id }, { excludeInboxEventSeq: eventSeq, excludeInboxRpcId: rpcId })
     } else if (asked === undefined) dropOrigin(sessionId, platform)
     else {
       consumedRequests.add(rpcId)
@@ -7446,7 +7500,7 @@ export function install(rt) {
       if (!currentAccount(asked)) {
         dropOrigin(sessionId)
       } else if (restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)) {
-        claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding, { accountEpoch: asked.accountEpoch ?? 0, excludeInboxEventSeq: eventSeq, excludeInboxRpcId: rpcId })
+        claimOrigin(sessionId, asked, { excludeInboxEventSeq: eventSeq, excludeInboxRpcId: rpcId })
       }
     }
     pulseTypingForSession(sessionId)
@@ -7615,7 +7669,7 @@ export function install(rt) {
         } else if (source?.kind === 'tool-jobs' || source?.kind === 'subagent-settled') {
           const owned = ownsNotice(session.id, event.data)
           consumeNoticeLaunch(session.id, event.data)
-          if (!owned && !restoreLateNoticeOrigin(session.id, event.data)) {
+          if (!owned && !handleLateNotice(session.id, event.data)) {
             dropOrigin(session.id)
             const member = rt.groupOwners.get(session.id)
             if (member !== undefined) {
@@ -7635,7 +7689,7 @@ export function install(rt) {
           // Still what the Bot started itself: the user may yet join it from elsewhere.
           if (resumed?.selfStarted === true) selfStarted.add(session.id)
           if (resumed === undefined) dropOrigin(session.id)
-          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding, { accountEpoch: resumed.accountEpoch ?? 0, skipRoomActiveCheck: true })
+          else claimOrigin(session.id, resumed, { skipRoomActiveCheck: true })
         } else if (isTaskReport) {
           poisonDelegationTurn(session.id)
           // Resolve the persisted `imOrigin` from `rt.coordDb` (`works`) or legacy `task.imOrigin`
