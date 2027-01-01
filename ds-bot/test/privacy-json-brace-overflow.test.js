@@ -129,12 +129,16 @@ test('benign JSON payloads exceeding 64 brace variants are not misclassified as 
     a: 1,
     c: 'ok',
     date: '2026/12/31',
-    url: 'https://api.example.com/v1/quote?s=000001',
+    fmt: '%Y-%m-%d',
+    url: 'https://api.example.com/v1/quote?s=000001&q=a%20b',
+    promo: '50%off',
+    tpl: '%s=%d',
     pct: '+3.5%',
     range: '10~20',
     approx: '~10',
     desc: 'loading...',
     span: '1..10',
+    escaped: 'line1\nline2\\sub\\"ok\\"',
     tags: ['AI', 'quant'],
     empty: {},
     nestedSingle: { only: 1 },
@@ -167,12 +171,24 @@ test('benign JSON payloads exceeding 64 brace variants are not misclassified as 
   assert.deepEqual(await run('glob', { path: project, pattern: json68Rich }), { ran: true })
   assert.deepEqual(await run('grep', { path: project, pattern: 'field_1', glob: pool7 }), { ran: true })
 
+  // Complete character classes that cannot match `.` stay relative on brace overflow (no `/**` regression).
+  const safeClass128 = '[ab][cd]/{jan,feb}{01,02}{a,b}{x,y}{v,w}{1,2}{p,q}.txt'
+  assert.deepEqual(await run('bash', { command: `ls ${safeClass128}` }), { ran: true })
+  assert.deepEqual(await run('glob', { path: project, pattern: safeClass128 }), { ran: true })
+  assert.deepEqual(await run('glob', { path: project, pattern: '[0-9][0-9]/{jan,feb}{01,02}{a,b}{x,y}{v,w}{1,2}{p,q}.txt' }), { ran: true })
+  assert.deepEqual(await run('glob', { path: project, pattern: '[[:alpha:]][[:digit:]]/{jan,feb}{01,02}{a,b}{x,y}{v,w}{1,2}{p,q}.txt' }), { ran: true })
+  assert.deepEqual(await run('glob', { path: project, pattern: '[]ab][cd]/{jan,feb}{01,02}{a,b}{x,y}{v,w}{1,2}{p,q}.txt' }), { ran: true })
+
   // JSON arrays containing objects (including small synthetic test payloads) must not be misclassified
   // as `..` parent traversal in default `<home>/workspace` (whose `..` is `<home>`) or with Private Bots.
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"a":1}]'` }, team), { ran: true })
+  assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"range":"1..10"}]'` }, team), { ran: true })
+  assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"desc":"loading..."}]'` }, team), { ran: true })
+  assert.deepEqual(await run('glob', { path: team, pattern: '[{"range":"1..10"}]' }, team), { ran: true })
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"a":1,"b":2}]'` }, team), { ran: true })
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"a":[1],"price":12.34}]'` }, team), { ran: true })
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"url":"https://example.com/a"}]'` }, team), { ran: true })
+  assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"a":{"b":1},"url":"https://example.com/x?k=/v"}]'` }, team), { ran: true })
   assert.deepEqual(await run('pwsh', { command: `python -c 'data=[{"a":1,"b":2}]'` }, team), { ran: true })
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '${pool7}'` }, team), { ran: true })
 
@@ -181,10 +197,12 @@ test('benign JSON payloads exceeding 64 brace variants are not misclassified as 
   rt.state.bots[PRIVATE_BOT_ID].private = false
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '${json68}'` }, root), { ran: true })
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '${json68Rich}'` }, root), { ran: true })
+  const json68HashEq = JSON.stringify({ ...obj68, color: '#fff', query: 'a=1&next=/home', flag: '-Path:C:/foo' })
+  assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '${json68HashEq}'` }, root), { ran: true })
 })
 
 test('brace-overflow escape, traversal, drive, env, tilde, Zsh BRACE_CCL, and malformed vectors stay blocked', async (t) => {
-  const { root, home, project, diary, run, stop } = await startHarness({ privateBot: true })
+  const { rt, root, home, project, diary, run, stop } = await startHarness({ privateBot: true })
   t.after(stop)
 
   const posixHome = home.replace(/\\/g, '/')
@@ -193,11 +211,22 @@ test('brace-overflow escape, traversal, drive, env, tilde, Zsh BRACE_CCL, and ma
   const pad2x7 = '{,1}{,2}{,3}{,4}{,5}{,6}{,7}'
 
   const mustBlock = [
-    // Unquoted Bash JSON/array attacks
+    // Unquoted Bash JSON/array attacks + non-vacuous glob overflow hidden-path checks
     ['unquoted bash JSON array hiding api-tokens', 'bash', { command: `cat {"a":["x","${posixHome}/api-tokens.json","y"]}` }, project],
     ['unquoted bash JSON array hiding globbed api-tokens past 65 fields', 'bash', { command: `cat {${fields65},"x":["a","${posixHome}/a?i-t?kens.json","b"]}` }, project],
     ['unquoted bash JSON hiding Windows drive C:/ past 65 fields', 'bash', { command: `cat {${fields65},"C":"/data/dsh/bot/a?i-t?kens.json"}` }, project],
     ['inline bash -c unquoted JSON array hiding globbed api-tokens', 'bash', { command: `bash -c 'cat {${fields65},"x":["a","${posixHome}/a?i-t?kens.json","b"]}'` }, project],
+    ['glob overflow hidden rooted path past 65 colon-free branches (non-vacuous)', 'glob', { path: project, pattern: `{${pad65},${posixHome}/a?i-t?kens.json}` }, project],
+    // Backslash-escaped drive, dot-dot, tilde, env, and brace-structure escapes (pre-normalization)
+    ['bash backslash-escaped drive C\\:/ past 65 colon-free branches', 'bash', { command: `cat {${pad65},C\\:/data/dsh/bot/a?i-t?kens.json}` }, project],
+    ['glob backslash-escaped drive C\\:/ past 65 colon-free branches', 'glob', { path: project, pattern: `{${pad65},C\\:/data/dsh/bot/a?i-t?kens.json}` }, project],
+    ['bash backslash-escaped dot-dot .\\./ past 65 colon-free branches', 'bash', { command: `cat {${pad65},.\\./a?i-t?kens.json}` }, project],
+    ['glob backslash-escaped dot-dot .\\./ past 65 colon-free branches', 'glob', { path: project, pattern: `{${pad65},.\\./a?i-t?kens.json}` }, project],
+    ['glob backslash-escaped tilde \\~/ past 65 colon-free branches', 'glob', { path: project, pattern: `{${pad65},\\~/a?i-t?kens.json}` }, project],
+    ['glob backslash-escaped env \\%HOME\\% past 65 colon-free branches', 'glob', { path: project, pattern: `{${pad65},\\%HOME\\%/a?i-t?kens.json}` }, project],
+    ['glob backslash-escaped brace \\{ past 65 colon-free branches', 'glob', { path: project, pattern: `{${pad65},\\{x,y\\}}` }, project],
+    ['glob Windows backslash traversal ..\\ past 65 colon-free branches', 'glob', { path: project, pattern: `{${pad65},..\\a?i-t?kens.json}` }, project],
+    ['glob Windows UNC \\\\server\\share past 65 colon-free branches', 'glob', { path: project, pattern: `{${pad65},\\\\server\\share\\a?i-t?kens.json}` }, project],
     // Rooted, traversal, and cross-brace dot-dot
     ['rooted 65-branch overflow', 'bash', { command: `cat {${pad65},${posixHome}/a?i-t?kens.json}` }, project],
     ['empty-prefix rooted overflow', 'bash', { command: `cat ${pad2x7}${posixHome}/a?i-t?kens.json` }, project],
@@ -205,19 +234,37 @@ test('brace-overflow escape, traversal, drive, env, tilde, Zsh BRACE_CCL, and ma
     ['slash-dot + dot-slash cross-brace dot-dot overflow', 'bash', { command: `cat {${pad65},./.}{./a?i-t?kens.json,x}` }, project],
     ['trailing /.. after Cartesian overflow', 'bash', { command: `cat {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}/..` }, project],
     ['POSIX bracket []a.][!x] dot-dot overflow', 'bash', { command: `cat []a.][!x]/a?i-t?kens.json${pad2x7}` }, project],
+    ['POSIX [:punct:] dot-dot overflow', 'bash', { command: `cat [[:punct:]][[:punct:]]/a?i-t?kens.json${pad2x7}` }, project],
+    ['bracket range [,-0][.-9] dot-dot overflow', 'bash', { command: `cat [,-0][.-9]/a?i-t?kens.json${pad2x7}` }, project],
+    ['negated bracket [!a][!b] dot-dot overflow', 'bash', { command: `cat [!a][!b]/a?i-t?kens.json${pad2x7}` }, project],
+    ['negated bracket [^a][^b] dot-dot overflow', 'bash', { command: `cat [^a][^b]/a?i-t?kens.json${pad2x7}` }, project],
     ['brace-split double bracket [{a,b}][{c,d}] dot-dot overflow', 'bash', { command: `cat [{a,b}][{c,d}]/a?i-t?kens.json${pad2x7}` }, project],
-    // Drive, env, tilde, and shell expansion escapes
+    ['brace-split outer [ closed by inner [cd] followed by dot', 'bash', { command: `cat [{.,a}[cd]./a?i-t?kens.json${pad2x7}` }, project],
+    // Drive, env, tilde, flag/assignment, and shell expansion escapes
     ['drive colon across brace boundary', 'bash', { command: `cat c{:,_}/x${pad2x7}` }, project],
     ['PowerShell provider drive across brace boundary', 'bash', { command: `cat {env,foo}{:DSH_HOME,bar}${pad2x7}` }, project],
+    ['short-flag attached root path inside brace overflow', 'bash', { command: `grep {${pad65},-f${posixHome}/a?i-t?kens.json}` }, project],
+    ['assignment root path inside brace overflow', 'bash', { command: `dd {${pad65},if=${posixHome}/a?i-t?kens.json}` }, project],
+    ['PowerShell -Path:C: drive inside brace overflow', 'pwsh', { command: `Get-Content {${pad65},-Path:C:/data/dsh/a?i-t?kens.json}` }, project],
     ['Windows %VAR% across brace boundary', 'bash', { command: `cat {%,x}{HOME,FOO}%${pad2x7}` }, project],
+    ['Windows %V1% alphanumeric env var across brace boundary', 'bash', { command: `cat {%,x}{V1,FOO}%${pad2x7}` }, project],
+    ['Windows batch %~dp0 across brace boundary', 'bash', { command: `cat {%,x}{~dp0,foo}${pad2x7}` }, project],
+    ['Windows batch %%i across brace boundary', 'bash', { command: `cat {%,x}{%i,foo}${pad2x7}` }, project],
     ['tilde at start via empty leading braces', 'bash', { command: `cat ${pad2x7}~nonexistent/*` }, project],
     ['tilde after = across empty braces', 'bash', { command: `cat p=${pad2x7}~/a?i-t?kens.json` }, project],
     ['dollar var inside brace overflow', 'bash', { command: `cat {${pad65},$HOME/a?i-t?kens.json}` }, project],
     ['backtick inside brace overflow (glob)', 'glob', { path: project, pattern: `{${pad65},\`pwd\`/a?i-t?kens.json}` }, project],
+    // Bracket + unexpanded brace traversal (including slash inside `{...}` under Zsh BRACE_CCL)
     ['bracket + brace dot-dot glob [.]{foo}/secrets.json from team workspace', 'bash', { command: `cat [.]{foo}/secrets.json` }, join(root, 'dsh', 'bot', 'workspace')],
-    ['bracket + Zsh range [{.-0}]/secrets.json from team workspace', 'bash', { command: `cat [{.-0}]/secrets.json` }, join(root, 'dsh', 'bot', 'workspace')],
-    ['bracket + brace range [{a..z}]/secrets.json from team workspace', 'bash', { command: `cat [{a..z}]/secrets.json` }, join(root, 'dsh', 'bot', 'workspace')],
-    // Zsh BRACE_CCL single-char & ASCII-range escapes
+    ['bracket + Zsh slash brace [.]{./a}/a?i-t?kens.json from team workspace', 'bash', { command: `cat [.]{./a}/a?i-t?kens.json` }, join(root, 'dsh', 'bot', 'workspace')],
+    ['bracket + Zsh slash brace [{./a}][.]/a?i-t?kens.json from team workspace', 'bash', { command: `cat [{./a}][.]/a?i-t?kens.json` }, join(root, 'dsh', 'bot', 'workspace')],
+    ['glob bracket + Zsh slash brace [{./a}][.]/a?i-t?kens.json from team workspace', 'glob', { path: join(root, 'dsh', 'bot', 'workspace'), pattern: '[{./a}][.]/a?i-t?kens.json' }, join(root, 'dsh', 'bot', 'workspace')],
+    ['bracket + Zsh ? range [.]{>-@}/a?i-t?kens.json from team workspace', 'bash', { command: `cat [.]{>-@}/a?i-t?kens.json` }, join(root, 'dsh', 'bot', 'workspace')],
+    ['bracket + Zsh * range [.]{)-+}/a?i-t?kens.json from team workspace', 'bash', { command: `cat [.]{)-+}/a?i-t?kens.json` }, join(root, 'dsh', 'bot', 'workspace')],
+    ['bracket + Zsh range [{.-0}][.]/a?i-t?kens.json from team workspace', 'bash', { command: `cat [{.-0}][.]/a?i-t?kens.json` }, join(root, 'dsh', 'bot', 'workspace')],
+    ['bracket + Zsh range [.]{.-0}/a?i-t?kens.json from team workspace', 'bash', { command: `cat [.]{.-0}/a?i-t?kens.json` }, join(root, 'dsh', 'bot', 'workspace')],
+    ['bracket + brace sequence [{!..0}][.]/a?i-t?kens.json from team workspace', 'bash', { command: `cat [{!..0}][.]/a?i-t?kens.json` }, join(root, 'dsh', 'bot', 'workspace')],
+    // Zsh BRACE_CCL single-char & ASCII-range escapes (including *, =, ?, [, A-Z, %VAR%)
     ['Zsh BRACE_CCL c{!:}/x colon escape', 'bash', { command: `cat c{!:}/x${pad2x7}` }, project],
     ['Zsh BRACE_CCL {!c}:/x drive letter escape', 'bash', { command: `cat {!c}:/x${pad2x7}` }, project],
     ['Zsh BRACE_CCL {!~}/x tilde escape', 'bash', { command: `cat {!~}/x${pad2x7}` }, project],
@@ -225,6 +272,22 @@ test('brace-overflow escape, traversal, drive, env, tilde, Zsh BRACE_CCL, and ma
     ['Zsh BRACE_CCL {.-0}{.-0} ASCII dot/slash range', 'bash', { command: `cat {.-0}{.-0}/a?i-t?kens.json${pad2x7}` }, project],
     ['Zsh BRACE_CCL c{9-;}/x ASCII colon range', 'bash', { command: `cat c{9-;}/x${pad2x7}` }, project],
     ['Zsh BRACE_CCL {!a.}{!b.} dot-dot single-char escape', 'bash', { command: `cat {!a.}{!b.}/a?i-t?kens.json${pad2x7}` }, project],
+    ['Zsh BRACE_CCL ..{)-+} * range escape', 'bash', { command: `cat ..{)-+}/a?i-t?kens.json${pad2x7}` }, project],
+    ['Zsh BRACE_CCL .{)-+} * range escape', 'bash', { command: `cat .{)-+}/a?i-t?kens.json${pad2x7}` }, project],
+    ['Zsh BRACE_CCL .{>-@} ? range escape', 'bash', { command: `cat .{>-@}/a?i-t?kens.json${pad2x7}` }, project],
+    ['Zsh BRACE_CCL {@-[}:/x A-Z/[ range drive escape', 'bash', { command: `cat {@-[}:/x${pad2x7}` }, project],
+    ['Zsh BRACE_CCL {@-Z}:/x A-Z range drive escape', 'bash', { command: `cat {@-Z}:/x${pad2x7}` }, project],
+    ['Zsh BRACE_CCL %{@-Z}% A-Z range env escape', 'bash', { command: `cat %{@-Z}{@-Z}{@-Z}{@-Z}%/a?i-t?kens.json${pad2x7}` }, project],
+    ['Zsh BRACE_CCL p{<->}~/x = range tilde escape', 'bash', { command: `cat p{<->}~/a?i-t?kens.json${pad2x7}` }, project],
+    ['Zsh BRACE_CCL nested {{@-Z}}:/x drive escape', 'bash', { command: `cat {{@-Z}}:/x${pad2x7}` }, project],
+    // Bash extglob / Zsh EXTENDED_GLOB prefixes must not narrow safePrefix in ancestor dirs
+    ['extglob @(dsh|x) overflow from ancestor root', 'glob', { path: root, pattern: `@(dsh|x)/bot/{a?i-t?kens.json,${pad65}}` }, root],
+    ['extglob +(d)sh overflow from ancestor root', 'glob', { path: root, pattern: `+(d)sh/bot/{a?i-t?kens.json,${pad65}}` }, root],
+    ['extglob !(unrelated) overflow from ancestor root', 'glob', { path: root, pattern: `!(unrelated)/diary/{n?tes.txt,${pad65}}` }, root],
+    ['extglob !(x) overflow from <home>', 'bash', { command: `bash -c 'shopt -s extglob; cat !(x)${pad2x7}'` }, home],
+    ['Zsh EXTENDED_GLOB ^unrelated overflow from ancestor root', 'bash', { command: `cat ^unrelated/diary/{n?tes.txt,${pad65}}` }, root],
+    ['Zsh EXTENDED_GLOB x# zero-or-more prefix overflow from ancestor root', 'glob', { path: root, pattern: `x#dsh/bot/{a?i-t?kens.json,${pad65}}` }, root],
+    ['Zsh EXTENDED_GLOB x{#,y} prefix overflow from ancestor root', 'glob', { path: root, pattern: `x{#,y}dsh/bot/{a?i-t?kens.json,${pad65}}` }, root],
     // Malformed / depth-capped braces fail closed
     ['unbalanced open brace overflow', 'bash', { command: `cat {{${pad65},foo}` }, project],
     ['unbalanced close brace overflow', 'bash', { command: `cat {${pad65},foo}}` }, project],
@@ -250,6 +313,26 @@ test('brace-overflow escape, traversal, drive, env, tilde, Zsh BRACE_CCL, and ma
     const symRes = await run('pwsh', { command: `Set-Content -Path pool.json -Value '${JSON.stringify(build68FieldJson())}'` }, project)
     assert.equal(symRes.ran, false, 'expected symlink starting with matching safe prefix to be blocked')
     assert.match(symRes.error, /private Bot/)
+
+    // Extglob `!(x)` must not narrow safePrefix and miss symlinks in project.
+    symlinkSync(diary, join(project, 'diary-link'))
+    const extSymRes = await run('bash', { command: `bash -c 'shopt -s extglob; cat !(x)${pad2x7}'` }, project)
+    assert.equal(extSymRes.ran, false, 'expected extglob !(x) overflow to catch symlink in project')
+    assert.match(extSymRes.error, /private Bot/)
+  }
+
+  // Verify extglob / Zsh `#` overflow catches apiProtectedSet in ancestor `root` even without Private Bots.
+  rt.state.bots[PRIVATE_BOT_ID].private = false
+  for (const [label, pattern] of [
+    ['extglob @(dsh|x) without privateBot', `@(dsh|x)/bot/{a?i-t?kens.json,${pad65}}`],
+    ['extglob +(d)sh without privateBot', `+(d)sh/bot/{a?i-t?kens.json,${pad65}}`],
+    ['extglob !(unrelated) without privateBot', `!(unrelated)/bot/{a?i-t?kens.json,${pad65}}`],
+    ['Zsh x# without privateBot', `x#dsh/bot/{a?i-t?kens.json,${pad65}}`],
+    ['Zsh x{#,y} without privateBot', `x{#,y}dsh/bot/{a?i-t?kens.json,${pad65}}`],
+  ]) {
+    const res = await run('glob', { path: root, pattern }, root)
+    assert.equal(res.ran, false, `expected apiProtectedSet block for: ${label}`)
+    assert.match(res.error, /API token, audit, or telemetry consent/)
   }
 })
 
