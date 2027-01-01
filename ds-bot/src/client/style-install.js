@@ -23,7 +23,7 @@ export function installStyles(text, tag) {
   const style = document.createElement('style')
   style.dataset.dshBot = tag
   style.dataset.plugin = PLUGIN_ID
-  style.textContent = scaleCss(text)
+  style.textContent = text === '' ? '' : scaleCss(text)
   document.head.appendChild(style)
   syncTailOrder()
   return style

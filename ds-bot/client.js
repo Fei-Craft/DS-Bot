@@ -47315,7 +47315,7 @@ function installStyles(text, tag) {
   const style = document.createElement("style");
   style.dataset.dshBot = tag;
   style.dataset.plugin = PLUGIN_ID;
-  style.textContent = scaleCss(text);
+  style.textContent = text === "" ? "" : scaleCss(text);
   document.head.appendChild(style);
   syncTailOrder();
   return style;
@@ -48253,9 +48253,9 @@ function syncHeadWatchers() {
   }
 }
 function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(source);
+  const style = installStyles(needsCompile ? "" : source, tag);
+  const text = needsCompile ? scaleCss(source) : style.textContent;
   const entry = { style, text, needsCompile, disposed: false };
   compiledEntries.add(entry);
   if (needsCompile) {
