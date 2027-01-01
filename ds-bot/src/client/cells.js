@@ -42,7 +42,7 @@ import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade-measure.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
-import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
+import { EarlierUserAttachments, PresentedFiles, SendState, ViaTag } from './user-message.js'
 import { botReactionIdentity, firstPendingLegacyKey, postReactionIdentity, readReactionsFor } from './reaction-key.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -927,13 +927,14 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
     : ''
   const showBubble = Boolean(body || code !== undefined || uiPlaceholder !== undefined || (!hasRich && (row.images || fileNames)))
-  return h('div', { className: 'bt-urow', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
+  const bubble = showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
+    control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
+    control,
+    !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
+    fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null
+  return h('div', { className: 'bt-urow', 'data-sending': row.sending, title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
     attachments,
-    showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
-      control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
-      control,
-      !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
-      fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
+    bubble && h('div', { className: 'bt-uline' }, row.sending ? h(SendState, { state: row.sending }) : null, bubble),
     row.via !== undefined ? h('div', { className: 'bt-utime' }, h(ViaTag, { via: row.via })) : null)
 }
 
@@ -1021,11 +1022,23 @@ function earlierCursorKey(cursor) {
 // Pages load from the host as the user scrolls up; a thin line marks where each
 // part begins, the last one where the current part begins.
 export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards, roster.closedCardSeqs)
-  const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null
+  const bot = roster.byId[sessionId]
+  const room = roster.roomsById[sessionId]
+  const closedEarlier = earlierClosedKey(bot?.parts, sessionId, roster.closedCards, roster.closedCardSeqs)
+  const ownerId = bot?.id ?? room?.id ?? null
+  // The DSH node opener is scoped to the current part. Use a session-aware opener
+  // when available, or download from the archived event directly.
+  const renderFiles = renderDeliverables ?? (bot !== undefined && room === undefined
+    ? row => h(PresentedFiles, {
+      actions,
+      files: (Array.isArray(row.files) ? row.files : [])
+        .filter(file => typeof file?.path === 'string' && file.path.trim() !== '')
+        .map(file => ({ ...file, sessionId: row.sessionId ?? sessionId, seq: row.seq })),
+    })
+    : undefined)
+  const includeDeliverables = typeof renderFiles === 'function'
   const partIndexFor = (cursor) => {
-    const room = roster.roomsById[sessionId]
-    const owner = roster.byId[sessionId] ?? (room === undefined ? undefined : { parts: room.ownParts, sessionId: room.sessionId })
+    const owner = bot ?? (room === undefined ? undefined : { parts: room.ownParts, sessionId: room.sessionId })
     return partIndexOf(owner, sessionId, cursor)
   }
   const initialPrimed = useRef(undefined)
@@ -1064,7 +1077,7 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     if (!auto) autoScan.current = { empty: 0, tried: new Set() }
     busy.current = true
     if (!silent) setView(current => ({ ...current, loading: true, failed: false }))
-    actions.earlier(sessionId, cursor, typeof renderDeliverables === 'function').then((page) => {
+    actions.earlier(sessionId, cursor, includeDeliverables).then((page) => {
       if (mine !== generation.current) return
       busy.current = false
       const hasVisible = (Array.isArray(page?.items) && page.items.some(item => item?.kind !== 'divider'))
@@ -1137,8 +1150,8 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     setView({ sessionId, pages: [], cursor: undefined, loading: true, failed: false, startedAt: null })
     load(undefined)
     return () => { generation.current += 1 }
-  }, [sessionId, closedEarlier])
-  // Runs AFTER the [sessionId, closedEarlier] reset effect and gates on both
+  }, [sessionId, closedEarlier, includeDeliverables])
+  // Runs AFTER the history reset effect and gates on both
   // `view.sessionId === sessionId` and `!busy.current` so switching chats or silently
   // rolling over to a new part never lets stale previous-session `view` trigger a false
   // 'done' verdict before the new session's first page loads.
@@ -1240,7 +1253,7 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
       view.loading ? h(Shimmer, null, t('Loading earlier messages…'))
         : view.failed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Couldn’t load earlier messages · Retry'))
           : view.cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(view.cursor) }, t('Load earlier')) : null),
-    h(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }),
+    h(ChatRows, { items, sessionId, roster, actions, useUi, openFile, onBtwDelete: removeBtw, renderUserAttachments, renderUserText, renderDeliverables: renderFiles, wrapBotReply }),
     hasContent ? h(PartLine, { time: view.startedAt }) : null)
 }
 
@@ -1260,6 +1273,9 @@ function stableChatRowBaseKey(row) {
   const segId = safeKeyPart(row.sessionId)
   const seg = segId !== '' ? `${segId}:` : ''
   const kind = safeKeyPart(row.kind) || 'row'
+  // A sent message keeps its row from the moment it is drawn until the group has it.
+  const requestId = row.kind === 'user' ? safeKeyPart(row.requestId) : ''
+  if (requestId !== '') return `${seg}user:rpc:${requestId}`
   const id = safeKeyPart(row.id)
   if (id !== '') return `${seg}${kind}:id:${id}`
   switch (row.kind) {
@@ -1502,7 +1518,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const reply = row.reply
       if (!reply || typeof reply !== 'object') return null
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
-      return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
+      return h(MemoRelayEvent, { key, reply, bot: speaker, roster: reply.kind === 'worker' ? roster : undefined, sessionId, actions, locale })
     }
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
@@ -1745,7 +1761,12 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
   function triggerBody() {
     if (source.kind === 'bot') {
       // A part opens with its handoff package, so the earlier parts go right above it.
-      if (source.handoff === true) return h(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments })
+      if (source.handoff === true) {
+        // The new part can arrive before its roster entry. Wait for its owner so the
+        // first page requests the right files without resetting pagination on the next poll.
+        if (!roster.byId[sessionId] && !roster.roomsById[sessionId]) return null
+        return h(EarlierParts, { sessionId, roster, actions, openFile, useUi, renderUserAttachments: renderEarlierAttachments })
+      }
       // Group turns belong to the group chat; the member's own chat stays one-to-one.
       // Background task handoff notices and computer handback notices are model-only context.
       if (source.role === 'kickoff' || source.role === 'room' || source.role === 'goal' || source.role === 'task-handoff' || source.role === 'handback') return null
@@ -2359,6 +2380,9 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
+    case 'worker_start':
+    case 'worker_batch':
+      return done ? h(MemoRelayEvent, { reply: { kind: 'worker', call }, roster, sessionId, actions }) : h(CellEmpty)
     case 'create_bot': {
       const created = findBot(arg('name'))
       if (!done || created === undefined) return h(CellEmpty)
