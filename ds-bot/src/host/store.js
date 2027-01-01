@@ -7,7 +7,7 @@ import { copyFile, mkdir, open as openFile, readdir, readFile, stat, unlink, wri
 import { dirname, join } from 'node:path'
 import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
 import { warnPersistenceError } from './errors.js'
-import { replaceFile, syncDir, syncDirRequired } from './files.js'
+import { replaceFile, replaceFileSync, syncDir, syncDirRequired, writeFileFlushedSync } from './files.js'
 import { homeLock } from './home-lock.js'
 import { cleanDuty, cleanPace } from './pace.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
@@ -1837,7 +1837,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
   )
 
   let queued
-  const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
+  const save = ({ required = false, stage, commit, lease, beforeCommit, beforeReplace, syncRename = false, requireDurable = false } = {}) => {
     if (stopped) {
       if (lease !== undefined) {
         try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
@@ -1884,12 +1884,13 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     // never joining or letting concurrent `save()` calls coalesce onto uncommitted state.
     // A durability barrier is transactional by nature: joining it onto a queued write
     // would settle it on a flush timing the caller cannot tie to its own mutation.
-    if (typeof stage === 'function' || typeof commit === 'function' || lease !== undefined || typeof beforeCommit === 'function' || requireDurable === true) {
+    if (typeof stage === 'function' || typeof commit === 'function' || lease !== undefined || typeof beforeCommit === 'function' || typeof beforeReplace === 'function' || requireDurable === true) {
       queued = undefined
       const job = queueWrite({
         stage,
         commit,
         beforeCommit,
+        beforeReplace,
         syncRename,
         requireDurable,
         expectedEpoch: required ? epoch : undefined,
@@ -1913,7 +1914,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       return queued.then(settle)
     })
   }
-  const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
+  const queueWrite = ({ stage, commit, beforeCommit, beforeReplace, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
       if (lease !== undefined) assertTeamWriteLease(lease)
@@ -2005,7 +2006,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         // it reopens exactly the race window, so the write itself fails instead
         // (before anything is published — the error keeps its honest "never written"
         // meaning).
-        const published = await openFile(temp, 'r').then(async fh => {
+        let published = await openFile(temp, 'r').then(async fh => {
           try {
             return await fh.stat()
           } finally {
@@ -2023,8 +2024,28 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
             indexSessions()
           }
         }
-        const sync = lease !== undefined || syncRename === true
-        await replaceFile(temp, statePath, ensureLock, { sync, onReplaced: sync ? applyCommit : undefined })
+        if (beforeReplace) {
+          // Fallible synchronous effects (Session presets) must run exactly once,
+          // after the flush but before publication. Never yield before undo/commit.
+          ensureLock()
+          // A best-effort Session write may have failed. Correct just that
+          // part of the staged snapshot, never resnapshot the live team here.
+          let revised
+          const undo = beforeReplace(edit => edit(revised ??= JSON.parse(snapshot)))
+          try {
+            if (revised) {
+              writeFileFlushedSync(temp, JSON.stringify(revised))
+              published = statSync(temp)
+            }
+            replaceFileSync(temp, statePath, ensureLock)
+          } catch (error) {
+            undo()
+            throw error
+          }
+        } else {
+          const sync = lease !== undefined || syncRename === true
+          await replaceFile(temp, statePath, ensureLock, { sync, onReplaced: sync ? applyCommit : undefined })
+        }
         applyCommit()
         // The pre-rename stamp is final: rename(2) preserves dev, inode, mtime
         // and size, so refreshing it from statePath after the rename could only
