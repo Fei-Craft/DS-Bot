@@ -1120,6 +1120,9 @@ export function install(rt) {
   // Model catalog checks run before anything changes; the rest applies in one step so a
   // refused change cannot roll back another request's save.
   async function setPrefs(body, requests = {}, { remote = false } = {}) {
+    if (remote && body.localAgentAutoQuota !== undefined) {
+      throw Object.assign(new Error('Automatic local agent quota checks can only be changed on this computer'), { code: 'bot/refused' })
+    }
     if (remote && body.appearance !== null && typeof body.appearance === 'object' && !Array.isArray(body.appearance)) {
       const blocked = Object.keys(body.appearance).filter(field => COMPUTER_APPEARANCE_FIELDS.has(field))
       if (blocked.length > 0) {
@@ -1324,6 +1327,12 @@ export function install(rt) {
       // may grow more states later.
       if (body.thinking === true) state.prefs.thinking = true
       else if (body.thinking === false || body.thinking === null) delete state.prefs.thinking
+    }
+    if (body.localAgentAutoQuota !== undefined) {
+      // Off unless the user opts in. Unknown values are ignored rather than refused,
+      // like `thinking`, so a newer client cannot break an older host.
+      if (body.localAgentAutoQuota === true) state.prefs.localAgentAutoQuota = true
+      else if (body.localAgentAutoQuota === false || body.localAgentAutoQuota === null) delete state.prefs.localAgentAutoQuota
     }
     if (body.enterToSend !== undefined) {
       if (body.enterToSend === false) state.prefs.enterToSend = false

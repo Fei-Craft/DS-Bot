@@ -3695,6 +3695,9 @@ var init_zh = __esm({
       "Preparing card…": "正在准备卡片…",
       "Loading card…": "正在加载卡片…",
       "Search plugins": "搜索插件",
+      "Check quotas automatically": "自动查询额度",
+      "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "打开本地 Agent 或用量页时自动刷新额度。关闭后，仅在点击刷新时查询。",
+      "Not checked yet": "尚未查询",
       "Try typing": "试试输入",
       "Guide steps": "引导步骤",
       "Step {current} of {total}: {title}": "第 {current} / {total} 步：{title}",
@@ -4789,7 +4792,10 @@ var init_zh_tw = __esm({
       "Remaining quota unknown": "剩餘額度未知",
       "Quota exhausted": "額度已用盡",
       "{percent} remaining": "剩餘 {percent}",
-      "Resets: {time}": "重設時間：{time}"
+      "Resets: {time}": "重設時間：{time}",
+      "Check quotas automatically": "自動查詢額度",
+      "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "開啟本地 Agent 或用量頁時自動重新整理額度。關閉後，僅在點擊重新整理時查詢。",
+      "Not checked yet": "尚未查詢"
     };
   }
 });
@@ -8934,6 +8940,9 @@ var init_ja = __esm({
       "Preparing card…": "カードを準備中…",
       "Loading card…": "カードを読み込み中…",
       "Search plugins": "プラグインを検索",
+      "Check quotas automatically": "利用枠を自動確認",
+      "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "ローカルエージェントや利用状況ページを開いている間、利用枠を自動更新します。オフ時は手動更新のみ行います。",
+      "Not checked yet": "未確認",
       "Try typing": "入力してみる",
       "Guide steps": "ガイドのステップ",
       "Step {current} of {total}: {title}": "ステップ {current} / {total}: {title}",
@@ -14138,6 +14147,9 @@ var init_ko = __esm({
       "Preparing card…": "카드 준비 중…",
       "Loading card…": "카드 불러오는 중…",
       "Search plugins": "플러그인 검색",
+      "Check quotas automatically": "할당량 자동 확인",
+      "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "로컬 Agent 또는 사용량 페이지를 연 동안 할당량을 자동으로 새로 고칩니다. 끄면 새로 고침을 누를 때만 확인합니다.",
+      "Not checked yet": "아직 확인 안 함",
       "Try typing": "입력해 보기",
       "Guide steps": "가이드 단계",
       "Step {current} of {total}: {title}": "{total}단계 중 {current}단계: {title}",
@@ -19343,6 +19355,9 @@ var init_es = __esm({
       "Preparing card…": "Preparando tarjeta…",
       "Loading card…": "Cargando tarjeta…",
       "Search plugins": "Buscar plugins",
+      "Check quotas automatically": "Comprobar cuotas automáticamente",
+      "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "Actualiza las cuotas mientras Agentes locales o Uso están abiertos. Si está desactivado, solo al pulsar Actualizar.",
+      "Not checked yet": "Aún no comprobado",
       "Try typing": "Prueba a escribir",
       "Guide steps": "Pasos de la guía",
       "Step {current} of {total}: {title}": "Paso {current} de {total}: {title}",
@@ -24504,6 +24519,9 @@ var init_fr = __esm({
       "Preparing card…": "Préparation de la carte…",
       "Loading card…": "Chargement de la carte…",
       "Search plugins": "Rechercher des extensions",
+      "Check quotas automatically": "Vérifier les quotas automatiquement",
+      "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "Actualise les quotas lorsque Agents locaux ou Utilisation est ouvert. Désactivé, actualisation manuelle uniquement.",
+      "Not checked yet": "Pas encore vérifié",
       "Try typing": "Essayez de saisir",
       "Guide steps": "Étapes du guide",
       "Step {current} of {total}: {title}": "Étape {current} sur {total} : {title}",
@@ -29708,6 +29726,9 @@ var init_de = __esm({
       "Preparing card…": "Karte wird vorbereitet…",
       "Loading card…": "Karte wird geladen…",
       "Search plugins": "Plugins durchsuchen",
+      "Check quotas automatically": "Kontingente automatisch prüfen",
+      "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "Aktualisiert Kontingente, solange Lokale Agenten oder Nutzung geöffnet sind. Wenn deaktiviert, nur auf Klick.",
+      "Not checked yet": "Noch nicht geprüft",
       "Try typing": "Probiere zu tippen",
       "Guide steps": "Anleitungsschritte",
       "Step {current} of {total}: {title}": "Schritt {current} von {total}: {title}",
@@ -97075,13 +97096,10 @@ var AUTO_REFRESH_MS = 12e4;
 var RETURN_REFETCH_MS = 6e4;
 var CLOCK_TICK_MS = 3e4;
 var CLIENT_CACHE_TTL_MS = 55e3;
-var QUOTA_WARM_DEBOUNCE_MS = 45e3;
 var isVisiblePage = () => typeof document === "undefined" ? true : document.visibilityState !== "hidden";
 var nextQuotaSeq = 1;
 var globalMinSeq = 0;
 var globalInvalidatedAt = 0;
-var lastQuotaWarmAt = 0;
-var quotaWarmDisabled = false;
 var routeMinSeq = /* @__PURE__ */ new Map();
 var routeInvalidatedAt = /* @__PURE__ */ new Map();
 var quotaCache = /* @__PURE__ */ new Map();
@@ -97166,31 +97184,6 @@ function invalidateClientQuotas(routes = null) {
   }
   notifyQuotaListeners();
 }
-function warmClientQuotas() {
-  if (quotaWarmDisabled) return;
-  if (typeof window === "undefined" || typeof document === "undefined" || typeof fetch !== "function") return;
-  const origin = typeof window.location?.origin === "string" ? window.location.origin : "";
-  if (!/^https?:/i.test(origin)) return;
-  const now3 = Date.now();
-  if (now3 - lastQuotaWarmAt < QUOTA_WARM_DEBOUNCE_MS) return;
-  lastQuotaWarmAt = now3;
-  const seq = nextQuotaSeq++;
-  void call("local-agent-quotas").then((response) => {
-    const entries3 = response?.quotas;
-    if (!entries3 || typeof entries3 !== "object") return;
-    let changed = false;
-    for (const [route, value] of Object.entries(entries3)) {
-      if (!route || value === null || value === void 0) continue;
-      if (seq < minSeqFor(route)) continue;
-      if (seedQuotaEntry(route, value)) changed = true;
-    }
-    if (changed) notifyQuotaListeners();
-  }, (failure) => {
-    if (failure?.code === "bot/refused" || failure?.code === "bot/not-found") {
-      quotaWarmDisabled = true;
-    }
-  });
-}
 function formatResetCountdown(resetAt, now3 = Date.now()) {
   if (typeof resetAt !== "number" || !Number.isFinite(resetAt)) return null;
   const diff = resetAt - now3;
@@ -97226,7 +97219,7 @@ function formatPlanBadge(planType) {
   const raw = planType.trim().replace(/_/g, " ");
   return raw.charAt(0).toUpperCase() + raw.slice(1);
 }
-function useAutoQuotas(routes, initialByRoute = {}) {
+function useAutoQuotas(routes, initialByRoute = {}, { autoRefresh = false } = {}) {
   const [, bump] = (0, import_react85.useState)(0);
   const mounted2 = (0, import_react85.useRef)(true);
   const lastFetchedAt = (0, import_react85.useRef)(0);
@@ -97271,7 +97264,7 @@ function useAutoQuotas(routes, initialByRoute = {}) {
     void fetchRoutes(routesRef.current, { refresh: force });
   }, [fetchRoutes]);
   (0, import_react85.useEffect)(() => {
-    if (routesRef.current.length === 0) return void 0;
+    if (!autoRefresh || routesRef.current.length === 0) return void 0;
     void fetchRoutes(routesRef.current, { refresh: false });
     const timer3 = typeof setInterval === "function" ? setInterval(() => {
       if (!mounted2.current || !isVisiblePage()) return;
@@ -97292,7 +97285,7 @@ function useAutoQuotas(routes, initialByRoute = {}) {
         document.removeEventListener("visibilitychange", onVisibility3);
       }
     };
-  }, [routeKey, fetchRoutes]);
+  }, [autoRefresh, routeKey, fetchRoutes]);
   const quotas = {};
   const loadingByRoute = {};
   for (const route of routes) {
@@ -97578,6 +97571,7 @@ function QuotaHoverRow({
   onRefresh = void 0,
   paths = [],
   disabled = false,
+  autoFetch = false,
   children
 }) {
   const popId = (0, import_react85.useId)();
@@ -97652,9 +97646,10 @@ function QuotaHoverRow({
   const result = !supportsQuota ? null : managed ? quota : quotaCache.get(route)?.result ?? initialQuota ?? null;
   const loading = !supportsQuota ? false : managed ? controlledLoading === true : quotaInFlight.has(route);
   const hasQuota = supportsQuota && quotaVisible(result, loading);
+  const notChecked = supportsQuota && !hasQuota && !loading && (result === null || result === void 0) && !autoFetch;
   const hasPaths = Array.isArray(paths) && paths.length > 0;
-  const canShow = hasQuota || hasPaths;
-  const canOpen = !disabled && (canShow || supportsQuota && result === null && !loading);
+  const canShow = hasQuota || hasPaths || notChecked;
+  const canOpen = !disabled && (canShow || supportsQuota && (result === null || result === void 0) && !loading);
   (0, import_react85.useEffect)(() => {
     if (open && !canShow && !loading) closeNow();
   }, [open, canShow, loading, closeNow]);
@@ -97666,7 +97661,7 @@ function QuotaHoverRow({
     }
     void readSharedQuota(route, { refresh });
   }, [supportsQuota, route, onRefresh]);
-  const pathsOnly = !hasQuota && hasPaths;
+  const pathsOnly = !hasQuota && !notChecked && hasPaths;
   const openNow = (0, import_react85.useCallback)((pin = false) => {
     if (!canOpen) return;
     if (!pin && otherPinned(closeNow)) {
@@ -97682,8 +97677,8 @@ function QuotaHoverRow({
     const rect = anchorRef.current?.getBoundingClientRect?.();
     setPlace(computePopoverPlace(rect, pathsOnly));
     if (pin) setPinned(true);
-    if (supportsQuota && route) check(false);
-  }, [canOpen, closeNow, hover, pathsOnly, supportsQuota, route, check]);
+    if (autoFetch && supportsQuota && route) check(false);
+  }, [autoFetch, canOpen, closeNow, hover, pathsOnly, supportsQuota, route, check]);
   openNowRef.current = openNow;
   const isRowInteractive = (event) => {
     const target = event?.target;
@@ -97700,7 +97695,7 @@ function QuotaHoverRow({
   };
   const scheduleClose = () => {
     if (pinnedRef.current) return;
-    if (!hasQuota) {
+    if (!hasQuota && !notChecked) {
       hover.scheduleClose(0);
       return;
     }
@@ -97796,8 +97791,8 @@ function QuotaHoverRow({
     "data-side": place.side,
     "data-paths-only": pathsOnly ? "true" : void 0,
     "data-pinned": pinned ? "true" : void 0,
-    role: hasQuota || pinned ? "region" : "tooltip",
-    "aria-label": hasQuota ? t("Quotas") : void 0,
+    role: hasQuota || notChecked || pinned ? "region" : "tooltip",
+    "aria-label": hasQuota || notChecked ? t("Quotas") : void 0,
     style: place.style,
     ...passThrough ? {} : {
       onMouseEnter: (event) => {
@@ -97815,10 +97810,25 @@ function QuotaHoverRow({
   }, (0, import_react85.createElement)(
     "div",
     { ref: popBodyRef, className: "bt-la-q-body" },
-    hasQuota ? (0, import_react85.createElement)(QuotaStrip, { result, loading, onRefresh: () => check(true), compact: true }) : null,
+    hasQuota ? (0, import_react85.createElement)(QuotaStrip, { result, loading, onRefresh: () => check(true), compact: true }) : notChecked ? (0, import_react85.createElement)(
+      "div",
+      { className: "bt-la-quota bt-la-quota-compact" },
+      (0, import_react85.createElement)(
+        "div",
+        { className: "bt-la-q-status" },
+        (0, import_react85.createElement)("span", { className: "bt-la-q-hint", role: "status" }, t("Not checked yet")),
+        (0, import_react85.createElement)("button", {
+          type: "button",
+          className: "bt-la-q-refresh",
+          title: t("Refresh quota"),
+          "aria-label": t("Refresh quota"),
+          onClick: () => check(true)
+        }, (0, import_react85.createElement)(ResetIcon))
+      )
+    ) : null,
     hasPaths ? (0, import_react85.createElement)(
       "div",
-      { className: hasQuota ? "bt-la-pop-paths bt-la-pop-paths-sep" : "bt-la-pop-paths" },
+      { className: hasQuota || notChecked ? "bt-la-pop-paths bt-la-pop-paths-sep" : "bt-la-pop-paths" },
       paths.map((item, idx) => (0, import_react85.createElement)("div", { key: idx, className: "bt-la-pop-path" }, item))
     ) : null
   )) : null;
@@ -97846,7 +97856,7 @@ function QuotaHoverRow({
     onMouseLeave: scheduleClose
   }, children, portal);
 }
-function UsageQuotasCard() {
+function UsageQuotasCard({ autoQuota = false }) {
   const [agents, setAgents] = (0, import_react85.useState)(null);
   (0, import_react85.useEffect)(() => {
     let active = true;
@@ -97871,7 +97881,7 @@ function UsageQuotasCard() {
     }
     return map;
   }, [agents]);
-  const { quotas, loadingByRoute, refreshAll } = useAutoQuotas(routes, initialByRoute);
+  const { quotas, loadingByRoute, refreshAll } = useAutoQuotas(routes, initialByRoute, { autoRefresh: autoQuota });
   if (!agents || agents.length === 0) return null;
   const visible = agents.filter((item) => {
     const q2 = quotas[item.route];
@@ -97905,22 +97915,30 @@ function UsageQuotasCard() {
     (0, import_react85.createElement)(
       "div",
       { className: "bt-us-quota-list" },
-      visible.map((item) => (0, import_react85.createElement)(
-        "div",
-        { key: item.route, className: "bt-us-quota-item" },
-        (0, import_react85.createElement)(
+      visible.map((item) => {
+        const result = quotas[item.route] ?? null;
+        const loading = loadingByRoute[item.route] === true;
+        return (0, import_react85.createElement)(
           "div",
-          { className: "bt-us-quota-who" },
-          (0, import_react85.createElement)(AgentLogo, { route: item.route, name: item.name, size: 20, className: "bt-us-quota-logo" }),
-          (0, import_react85.createElement)("span", { className: "bt-us-quota-name" }, item.name),
-          item.accountLabel ? (0, import_react85.createElement)("span", { className: "bt-us-quota-sub", title: item.accountLabel }, item.accountLabel) : null
-        ),
-        (0, import_react85.createElement)(QuotaStrip, {
-          result: quotas[item.route] ?? null,
-          loading: loadingByRoute[item.route] === true,
-          compact: true
-        })
-      ))
+          { key: item.route, className: "bt-us-quota-item" },
+          (0, import_react85.createElement)(
+            "div",
+            { className: "bt-us-quota-who" },
+            (0, import_react85.createElement)(AgentLogo, { route: item.route, name: item.name, size: 20, className: "bt-us-quota-logo" }),
+            (0, import_react85.createElement)("span", { className: "bt-us-quota-name" }, item.name),
+            item.accountLabel ? (0, import_react85.createElement)("span", { className: "bt-us-quota-sub", title: item.accountLabel }, item.accountLabel) : null
+          ),
+          !autoQuota && result === null && !loading ? (0, import_react85.createElement)(
+            "div",
+            { className: "bt-la-quota bt-la-quota-compact" },
+            (0, import_react85.createElement)(
+              "div",
+              { className: "bt-la-q-status" },
+              (0, import_react85.createElement)("span", { className: "bt-la-q-hint", role: "status" }, t("Not checked yet"))
+            )
+          ) : (0, import_react85.createElement)(QuotaStrip, { result, loading, compact: true })
+        );
+      })
     )
   );
 }
@@ -105501,7 +105519,7 @@ function quotaEligibleRoutesOf(viewData) {
   }
   return routes;
 }
-function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, onLocalSubview = null }) {
+function LocalAgentsPage({ run: run2, readOnly = false, Switch: Switch2, autoQuota: savedAutoQuota = false, onAutoQuotaChange, onDismissTour = null, onLocalSubview = null }) {
   const [view, setView] = (0, import_react100.useState)(null);
   const [editing, setEditing] = (0, import_react100.useState)(null);
   const addingAgent = editing === "new";
@@ -105524,6 +105542,15 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
   const latestViewRef = (0, import_react100.useRef)(null);
   const latestLoadPromiseRef = (0, import_react100.useRef)(null);
   const droppedRoutesRef = (0, import_react100.useRef)(/* @__PURE__ */ new Set());
+  const [disabling, setDisabling] = (0, import_react100.useState)(false);
+  const autoQuota = savedAutoQuota && !disabling;
+  const autoQuotaRef = (0, import_react100.useRef)(autoQuota);
+  (0, import_react100.useLayoutEffect)(() => {
+    autoQuotaRef.current = autoQuota;
+    return () => {
+      autoQuotaRef.current = false;
+    };
+  }, [autoQuota]);
   const loadAccounts = () => {
     const mine = ++accountsSeq.current;
     return call("local-agent-accounts").then((next) => {
@@ -105605,7 +105632,7 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
     }
     return { quotaRoutes: routes, initialQuotas: initial };
   }, [groups]);
-  const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas);
+  const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas, { autoRefresh: autoQuota });
   const refresh = () => {
     if (readOnly) return Promise.resolve(null);
     setRefreshing(true);
@@ -105623,7 +105650,7 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
     else droppedRoutesRef.current.add(route);
     invalidateClientQuotas([route]);
     return load("local-agents").then((next) => {
-      if (next !== null && refetch && !droppedRoutesRef.current.has(route) && quotaEligibleRoutesOf(next).includes(route)) {
+      if (next !== null && refetch && autoQuotaRef.current && !droppedRoutesRef.current.has(route) && quotaEligibleRoutesOf(next).includes(route)) {
         refreshRoutes([route], true);
       }
       return next;
@@ -105742,7 +105769,8 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
       loading,
       onRefresh: supportsQuota ? () => refreshOne(account.route) : void 0,
       paths,
-      disabled: loginOpenRoutes.has(account.route)
+      disabled: loginOpenRoutes.has(account.route),
+      autoFetch: autoQuota
     }, row);
   };
   return (0, import_react100.createElement)(
@@ -105751,6 +105779,35 @@ function LocalAgentsPage({ run: run2, readOnly = false, onDismissTour = null, on
     (0, import_react100.createElement)(
       "div",
       { className: "bt-set-card" },
+      Switch2 && onAutoQuotaChange ? (0, import_react100.createElement)(
+        "div",
+        { className: "bt-set-row bt-la-auto-quota" },
+        (0, import_react100.createElement)(
+          "div",
+          { className: "bt-set-copy" },
+          (0, import_react100.createElement)("span", null, t("Check quotas automatically")),
+          (0, import_react100.createElement)("span", { className: "bt-set-hint" }, t("Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh."))
+        ),
+        (0, import_react100.createElement)(
+          "div",
+          { className: "bt-set-control" },
+          (0, import_react100.createElement)(Switch2, {
+            label: t("Check quotas automatically"),
+            on: autoQuota,
+            disabled: readOnly || disabling,
+            onChange: async (next) => {
+              if (readOnly || disabling) return;
+              if (next) return onAutoQuotaChange(true);
+              setDisabling(true);
+              try {
+                await onAutoQuotaChange(false);
+              } finally {
+                setDisabling(false);
+              }
+            }
+          })
+        )
+      ) : null,
       accountsError ? (0, import_react100.createElement)(
         "div",
         { className: "bt-set-row" },
@@ -116523,6 +116580,7 @@ ${normalizedFocusId ?? ""}`;
   const queryFailed = failed.key === queryKey && failed.message !== "";
   const error = failed.key === null || failed.key === queryKey ? failed.message : "";
   const readOnly = Boolean(roster?.readOnly);
+  const autoQuota = active && roster?.prefs?.localAgentAutoQuota === true;
   const canEditColors = !readOnly && typeof actions?.setPrefs === "function";
   const showColorEditor = editingColors && canEditColors;
   useEscape(() => setEditingColors(false), showColorEditor, { priority: ESCAPE_PRIORITY.MENU });
@@ -116769,7 +116827,7 @@ ${normalizedFocusId ?? ""}`;
         (0, import_react115.createElement)("b", null, view.scanning ? t("Reading your chats…") : t("No usage yet.")),
         (0, import_react115.createElement)("span", null, t("Token usage shows up here after a model is called."))
       ),
-      (0, import_react115.createElement)(UsageQuotasCard, { key: "quotas" })
+      (0, import_react115.createElement)(UsageQuotasCard, { key: "quotas", autoQuota })
     );
   }
   const { faces, models: models2, ownerAt, modelAt, face: face2, all, part, series, tipSeries, fillOf, columns: columns2, ranked, isBot, activeDays, oldest } = shaped;
@@ -116887,7 +116945,7 @@ ${normalizedFocusId ?? ""}`;
           (0, import_react115.createElement)(ListCard, { title: t("Models"), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)
         ),
         (0, import_react115.createElement)(Heat, { key: "heat", view, ownerAt: -1, modelAt: -1, focusId: null, paint: "var(--bt-accent)", index: 4 }),
-        (0, import_react115.createElement)(UsageQuotasCard, { key: "quotas" })
+        (0, import_react115.createElement)(UsageQuotasCard, { key: "quotas", autoQuota })
       )
     ];
   }
@@ -120056,7 +120114,16 @@ function settingsPage(page, id, env) {
     case "models":
       return (0, import_react119.createElement)(ProvidersPage, { actions, roster, Section: SettingSection });
     case "local-agents":
-      return (0, import_react119.createElement)(LocalAgentsPage, { run: run2, ...parts, readOnly, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange });
+      return (0, import_react119.createElement)(LocalAgentsPage, {
+        run: run2,
+        ...parts,
+        readOnly,
+        Switch,
+        onDismissTour: env.dismissTour,
+        onLocalSubview: env.onLocalSubviewChange,
+        autoQuota: roster?.prefs?.localAgentAutoQuota === true,
+        onAutoQuotaChange: (value) => run2(actions.setPrefs({ localAgentAutoQuota: value }))
+      });
     // A preset opens the page afresh each time search offers it.
     case "bot-models":
       return (0, import_react119.createElement)(BotModelsPage, { key: env.requestKey ?? id ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: id });
@@ -120385,12 +120452,8 @@ var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.(
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
 function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react121.useEffect)(() => {
-    if (leaving) {
-      closeActiveQuotaPopover();
-      return;
-    }
-    if (hostActions.providers !== void 0) warmClientQuotas();
-  }, [leaving, hostActions.providers]);
+    if (leaving) closeActiveQuotaPopover();
+  }, [leaving]);
   const [error, setError] = (0, import_react121.useState)("");
   const [advancedToken, setAdvancedToken] = (0, import_react121.useState)(0);
   const [moreColorsToken, setMoreColorsToken] = (0, import_react121.useState)(0);

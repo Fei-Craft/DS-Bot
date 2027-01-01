@@ -2,7 +2,7 @@
 // and named accounts, and custom ACP agents the user added. A Bot runs on one of these
 // when the user chooses it: on the Create Bot form, or later under Runs on in the Bot's
 // settings.
-import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentLogo } from './agent-cards.js'
 import { AccountRow, RowMenu, accountGroups, signedInOf, uniquePaths, usesOf } from './local-agent-accounts.js'
 import { ResetIcon } from './icons.js'
@@ -144,7 +144,7 @@ function quotaEligibleRoutesOf(viewData) {
   return routes
 }
 
-export function LocalAgentsPage({ run, readOnly = false, onDismissTour = null, onLocalSubview = null }) {
+export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota: savedAutoQuota = false, onAutoQuotaChange, onDismissTour = null, onLocalSubview = null }) {
   const [view, setView] = useState(null)
   const [editing, setEditing] = useState(null) // 'new' | custom.id | 'add:' + CLI route | 'profile:' + route
   const addingAgent = editing === 'new'
@@ -167,6 +167,14 @@ export function LocalAgentsPage({ run, readOnly = false, onDismissTour = null, o
   const latestViewRef = useRef(null)
   const latestLoadPromiseRef = useRef(null)
   const droppedRoutesRef = useRef(new Set())
+  // Account reloads can finish after leaving this page or while the opt-out is saving.
+  const [disabling, setDisabling] = useState(false)
+  const autoQuota = savedAutoQuota && !disabling
+  const autoQuotaRef = useRef(autoQuota)
+  useLayoutEffect(() => {
+    autoQuotaRef.current = autoQuota
+    return () => { autoQuotaRef.current = false }
+  }, [autoQuota])
   // run() reports a failure and resolves to whether it worked, so the page's
   // data is taken from the call itself.
   // Only a host that does not know the endpoint falls back to the copy-command sign-in; any
@@ -239,8 +247,9 @@ export function LocalAgentsPage({ run, readOnly = false, onDismissTour = null, o
     if (!editing?.startsWith('add:')) return
     if (!groups.some(group => group.canAdd && editing === `add:${group.agent.route}`)) setEditing(null)
   }, [editing, groups])
-  // Prefetch quotas for every signed-in quota-capable account as soon as Models → Local agents
-  // loads, so every row shows what is left without waiting for a cold CLI probe.
+  // Quota readings are collected for signed-in quota-capable accounts. They are prefetched
+  // only when the user opted into automatic checks; otherwise Refresh or an explicit row
+  // refresh is the only thing that probes a CLI.
   const { quotaRoutes, initialQuotas } = useMemo(() => {
     const routes = []
     const initial = {}
@@ -259,7 +268,7 @@ export function LocalAgentsPage({ run, readOnly = false, onDismissTour = null, o
     return { quotaRoutes: routes, initialQuotas: initial }
   }, [groups])
 
-  const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas)
+  const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas, { autoRefresh: autoQuota })
 
   const refresh = () => {
     if (readOnly) return Promise.resolve(null)
@@ -279,7 +288,7 @@ export function LocalAgentsPage({ run, readOnly = false, onDismissTour = null, o
     else droppedRoutesRef.current.add(route)
     invalidateClientQuotas([route])
     return load('local-agents').then((next) => {
-      if (next !== null && refetch && !droppedRoutesRef.current.has(route) && quotaEligibleRoutesOf(next).includes(route)) {
+      if (next !== null && refetch && autoQuotaRef.current && !droppedRoutesRef.current.has(route) && quotaEligibleRoutesOf(next).includes(route)) {
         refreshRoutes([route], true)
       }
       return next
@@ -386,10 +395,29 @@ export function LocalAgentsPage({ run, readOnly = false, onDismissTour = null, o
       onRefresh: supportsQuota ? () => refreshOne(account.route) : undefined,
       paths,
       disabled: loginOpenRoutes.has(account.route),
+      autoFetch: autoQuota,
     }, row)
   }
   return h('section', { className: 'bt-set-section', 'data-tour': 'la-detected' },
     h('div', { className: 'bt-set-card' },
+      Switch && onAutoQuotaChange
+        ? h('div', { className: 'bt-set-row bt-la-auto-quota' },
+          h('div', { className: 'bt-set-copy' },
+            h('span', null, t('Check quotas automatically')),
+            h('span', { className: 'bt-set-hint' }, t('Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.'))),
+          h('div', { className: 'bt-set-control' },
+            h(Switch, {
+              label: t('Check quotas automatically'),
+              on: autoQuota,
+              disabled: readOnly || disabling,
+              onChange: async next => {
+                if (readOnly || disabling) return
+                if (next) return onAutoQuotaChange(true)
+                setDisabling(true)
+                try { await onAutoQuotaChange(false) } finally { setDisabling(false) }
+              },
+            })))
+        : null,
       accountsError ? h('div', { className: 'bt-set-row' },
         h('span', { className: 'bt-set-hint bt-danger', role: 'alert' }, t('Could not load account details.')),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { accountsLoadRef.current = loadAccounts() } }, t('Try again'))) : null,
