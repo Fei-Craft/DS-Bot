@@ -42785,7 +42785,8 @@ function createFeedController({
 
 // src/client/bot-browsers-model.js
 var SEARCH_URL = "https://www.bing.com/search?q=";
-var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[(?:fd00:ec2::254|(?:64:ff9b(?::1)?::|::(?:ffff:(?:0:)?)?)(?:a9fe:[\da-f]{1,4}|169\.254\.\d+\.\d+))\]|metadata\.google\.internal\.?)$/i;
+var META_V4 = "169\\.254\\.\\d+\\.\\d+|168\\.63\\.129\\.16|100\\.100\\.100\\.200";
+var METADATA_HOST = new RegExp(`^(${META_V4}|\\[(?:fd00:ec2::254|(?:64:ff9b(?:::|:1(?::[\\da-f]{1,4}){0,3}::?)|::(?:ffff:(?:0:)?)?)(?:a9fe:[\\da-f]{1,4}|a83f:8110|6464:64c8|${META_V4}))\\]|metadata\\.google\\.internal\\.*)$`, "i");
 var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname.replace(/\.+$/, ""));
 function browserAddress(input) {
   const text = String(input ?? "").trim();

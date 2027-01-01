@@ -160,7 +160,8 @@ export function createSessionFeedbackController(sessionId, onUpdate, rpc = defau
       } catch (failure) {
         if (disposed) return { ok: false, stale: true }
         const code = failure?.code
-        const message = (code && feedbackErrorMessage(failure, fallbackMessage)) || fallbackMessage
+        const formatted = feedbackErrorMessage(failure, fallbackMessage)
+        const message = (typeof formatted === 'string' && formatted.trim() !== '' ? formatted : '') || fallbackMessage
         return {
           ok: false,
           ...(code ? { code } : {}),

@@ -11,30 +11,11 @@ const loadBotBrowsersChunk = createChunkLoader(
   /\/bot-browsers(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
-let cachedModule = null
-let inflightModule = null
+let botBrowsersMod = null
 let loadAttempt = 0
-
-function loadBotBrowsersModule() {
-  if (cachedModule !== null) return Promise.resolve(cachedModule)
-  if (inflightModule === null) {
-    const attempt = loadAttempt
-    inflightModule = loadBotBrowsersChunk(attempt)
-      .catch(() => loadBotBrowsersChunk(attempt + 1))
-      .then((mod) => {
-        cachedModule = mod
-        return mod
-      })
-      .catch((err) => {
-        loadAttempt = attempt + 2
-        throw err
-      })
-      .finally(() => {
-        inflightModule = null
-      })
-  }
-  return inflightModule
-}
+const loadBotBrowsersModule = () => (botBrowsersMod ??= loadBotBrowsersChunk(loadAttempt)
+  .catch(() => loadBotBrowsersChunk(loadAttempt + 1))
+  .catch((err) => { botBrowsersMod = null; loadAttempt += 2; throw err }))
 
 export function createBotBrowsers(options) {
   const { createSource } = options

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { blockedAddress, browserAddress, createBotBrowsers, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
+import { blockedAddress, browserAddress, createBotBrowsers, METADATA_HOST, PREVIEW_SCRIPT, serveBrowserReads } from '../src/client/bot-browsers.js'
 import { createBrowserController } from '../src/client/team-core/actions.js'
 import { READ_PAGE_SCRIPT } from '../src/client/read-page.js'
 import { migrateStorage, STORAGE } from '../src/client/storage.js'
@@ -689,20 +689,33 @@ test('browserAddress opens hosts over https, local addresses over http, and sear
 
 test('blockedAddress refuses cloud metadata hosts including trailing-dot DNS and embedded-IPv4 IPv6 forms', () => {
   assert.equal(blockedAddress('http://169.254.169.254/latest/meta-data'), true)
+  assert.equal(blockedAddress('http://168.63.129.16/metadata/instance'), true)
+  assert.equal(blockedAddress('http://100.100.100.200/latest/meta-data'), true)
   assert.equal(blockedAddress('http://[fd00:ec2::254]/latest/meta-data'), true)
   assert.equal(blockedAddress('http://metadata.google.internal/computeMetadata/v1/'), true)
   assert.equal(blockedAddress('http://metadata.google.internal./computeMetadata/v1/'), true)
   assert.equal(blockedAddress('http://metadata.google.internal../'), true)
+  assert.equal(METADATA_HOST.test('metadata.google.internal..'), true)
+  assert.equal(METADATA_HOST.test('metadata.google.internal...'), true)
   assert.equal(blockedAddress('http://[::ffff:169.254.169.254]/latest/meta-data'), true)
   assert.equal(blockedAddress('http://[::ffff:169.254.0.1]/'), true)
   assert.equal(blockedAddress('http://[::ffff:a9fe:a9fe]/'), true)
+  assert.equal(blockedAddress('http://[::ffff:168.63.129.16]/'), true)
+  assert.equal(blockedAddress('http://[::ffff:100.100.100.200]/'), true)
   assert.equal(blockedAddress('http://[::ffff:0:169.254.169.254]/latest/meta-data'), true)
   assert.equal(blockedAddress('http://[::169.254.169.254]/latest/meta-data'), true)
   assert.equal(blockedAddress('http://[64:ff9b::169.254.169.254]/'), true)
   assert.equal(blockedAddress('http://[64:ff9b:1::169.254.169.254]/'), true)
+  assert.equal(blockedAddress('http://[64:ff9b:1:42::169.254.169.254]/'), true)
+  assert.equal(blockedAddress('http://[64:ff9b:1:1:2:3:a9fe:a9fe]/'), true)
+  assert.equal(blockedAddress('http://[64:ff9b:1:42::168.63.129.16]/'), true)
+  assert.equal(blockedAddress('http://[64:ff9b:1:42::100.100.100.200]/'), true)
   assert.equal(blockedAddress('http://[::ffff:192.168.1.8]/'), false)
   assert.equal(blockedAddress('http://[::192.168.1.8]/'), false)
   assert.equal(blockedAddress('http://[64:ff9b::192.168.1.8]/'), false)
+  assert.equal(blockedAddress('http://[64:ff9b:1:42::192.168.1.8]/'), false)
+  assert.equal(blockedAddress('http://168.63.129.17/'), false)
+  assert.equal(blockedAddress('http://100.100.100.201/'), false)
   assert.equal(blockedAddress('https://example.com/'), false)
 })
 

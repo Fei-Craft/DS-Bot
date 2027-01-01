@@ -807,7 +807,8 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     assert.equal(rejectedSubmit.code, 'rpc/fail')
     assert.equal(rejectedSubmit.message, 'submit crashed')
     assert.equal(rejectedRetract.ok, false)
-    assert.equal(rejectedRetract.message, 'Could not remove feedback')
+    assert.equal('code' in rejectedRetract, false)
+    assert.equal(rejectedRetract.message, 'retract crashed')
     assert.equal(latest.pendingIds.size, 0)
 
     // 4. Consecutive queued submit/retract/conflict mutations on the same messageId must
@@ -1183,15 +1184,17 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     assert.equal(unmountRpcCalls, 0)
 
     // 14. Custom RPC rejection with a known error code maps through feedbackErrorMessage,
-    // while an empty message with an unknown code falls back to fallbackMessage.
+    // a codeless rejection with a readable message preserves hostText(failure.message),
+    // and empty/blank messages fall back to fallbackMessage.
     const mappedErrLoader = wrapRpc(() => Promise.resolve({
       listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
-      submitSessionFeedbackRpc: (_sid, mid) => Promise.reject(
-        mid === 'm-busy'
-          ? Object.assign(new Error('raw busy error'), { code: 'session/agent-busy' })
-          : Object.assign(new Error(''), { code: 'rpc/empty' }),
-      ),
-      retractSessionFeedbackRpc: async () => ({ ok: true, absent: true }),
+      submitSessionFeedbackRpc: (_sid, mid) => {
+        if (mid === 'm-busy') return Promise.reject(Object.assign(new Error('raw busy error'), { code: 'session/agent-busy' }))
+        if (mid === 'm-codeless') return Promise.reject(new Error('custom rpc detail'))
+        if (mid === 'm-blank') return Promise.reject(new Error('   '))
+        return Promise.reject(Object.assign(new Error(''), { code: 'rpc/empty' }))
+      },
+      retractSessionFeedbackRpc: () => Promise.reject(new Error('')),
     }))
     await React.act(async () => {
       root.render(React.createElement(Harness, { sessionId: 's14', enabled: true, loadController: mappedErrLoader }))
@@ -1199,9 +1202,15 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
     let busySubmit
     let emptyCodeSubmit
+    let codelessSubmit
+    let blankSubmit
+    let emptyRetract
     await React.act(async () => {
       busySubmit = await latest.submit('m-busy', { rating: 'up' })
       emptyCodeSubmit = await latest.submit('m-empty', { rating: 'up' })
+      codelessSubmit = await latest.submit('m-codeless', { rating: 'up' })
+      blankSubmit = await latest.submit('m-blank', { rating: 'up' })
+      emptyRetract = await latest.retract('m-empty')
     })
     assert.equal(busySubmit.ok, false)
     assert.equal(busySubmit.code, 'session/agent-busy')
@@ -1209,6 +1218,15 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     assert.equal(emptyCodeSubmit.ok, false)
     assert.equal(emptyCodeSubmit.code, 'rpc/empty')
     assert.equal(emptyCodeSubmit.message, 'Could not submit feedback')
+    assert.equal(codelessSubmit.ok, false)
+    assert.equal('code' in codelessSubmit, false)
+    assert.equal(codelessSubmit.message, 'custom rpc detail')
+    assert.equal(blankSubmit.ok, false)
+    assert.equal('code' in blankSubmit, false)
+    assert.equal(blankSubmit.message, 'Could not submit feedback')
+    assert.equal(emptyRetract.ok, false)
+    assert.equal('code' in emptyRetract, false)
+    assert.equal(emptyRetract.message, 'Could not remove feedback')
 
     // 15. Changing only loadController (same sessionId and enabled=true) invalidates retained
     // old closures synchronously in useLayoutEffect before passive useEffect cleanup runs.
