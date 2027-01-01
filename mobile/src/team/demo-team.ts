@@ -33,6 +33,11 @@ const QUESTIONS: Record<string, Question> = {
   },
 }
 
+const SECTION_OF: Record<string, string> = {
+  'b-writer': 'sec-launch', 'r-launch': 'sec-launch',
+  'b-designer': 'sec-studio', 'r-weekly': 'sec-studio',
+}
+
 const APPROVALS: Approval[] = [
   { id: 'a-1', sessionId: 's-coder', botId: 'b-coder', tool: 'run_command', reason: 'Coder wants to run the migration script on the staging database.', detail: { code: 'node scripts/migrate.mjs --env staging' }, answerable: true, at: T - 600e3 },
 ]
@@ -41,8 +46,12 @@ export function demoData(): DemoData {
   const s = seq()
   const state: TeamState = {
     revision: 1,
-    bots: BOTS.map(bot => ({ ...bot })),
-    rooms: ROOMS.map(room => ({ ...room })),
+    bots: BOTS.map(bot => ({ ...bot, sectionId: SECTION_OF[bot.id] })),
+    rooms: ROOMS.map(room => ({ ...room, sectionId: SECTION_OF[room.id] })),
+    sections: [
+      { id: 'sec-launch', name: 'Launch', color: 'blue' },
+      { id: 'sec-studio', name: 'Studio', color: 'violet', collapsed: true },
+    ],
     questions: { 's-researcher': { ...QUESTIONS['s-researcher'], options: QUESTIONS['s-researcher'].options?.map(o => ({ ...o })) } },
     secretRequests: {
       'b-coder': [

@@ -21,6 +21,12 @@ const MOBILE_SENSE = new Set(['New', 'Light', 'Back', 'Unknown', 'Verified',
   'Files', 'Active', 'Blocked', 'Month', 'Steps', 'System', 'Private', 'Status'])
 
 const MOBILE_ZH: Record<string, string> = {
+  'Section': '分组',
+  'Ungrouped': '未分组',
+  'Manage section {name}': '管理分组 {name}',
+  'Manage members': '管理分组成员',
+  'No conversations to move': '没有可移动的对话',
+  'Conversations in {name} will return to the ungrouped list.': '{name} 中的对话将移回未分组列表。',
   'queued': '排队中',
   'answer': '回答',
   'view': '卡片',

@@ -5,6 +5,7 @@ import { demoData } from './demo-team.ts'
 import { engineOfRef, isEngineSwitch } from './model-picker.ts'
 import { demoFolderListing, demoUpdateBot, demoUpdateRoom } from './demo-folders.ts'
 import { demoSideAsk, demoSideCancel, demoSideClose, demoSideNew } from './demo-side.ts'
+import { isSectionColor, mainBotIdsOf, SECTION_NAME_MAX, sidebarEntries, type TeamSection } from './sections.ts'
 import { ensureUnlock } from './gate'
 import { validateViewAnswer } from '../../../ds-bot/src/deep-view/core-lite.js'
 import type { ChatItem } from '../screens/chat/items.tsx'
@@ -50,8 +51,11 @@ const DEMO_IMG_2 = 'iVBORw0KGgoAAAANSUhEUgAAAPAAAADwCAYAAAA+VemSAAAACXBIWXMAAAsT
 const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Promise<unknown> => {
     const body = payload as Record<string, unknown>
     const DEMO_NATIVE_READ = endpoint === 'local-agents' || endpoint === 'local-agent-models' || endpoint === 'local-agent-refresh'
-    if (!DEMO_NATIVE_READ) await ensureUnlock(endpoint)
+    const demoSectionWrite = endpoint === 'section-save' || endpoint === 'section-order' || endpoint === 'section-delete' ||
+      (endpoint === 'set-flags' && body.sectionId !== undefined)
+    if (!DEMO_NATIVE_READ && !demoSectionWrite) await ensureUnlock(endpoint)
     const state = stateRef.current
+    if (demoSectionWrite && state.readOnly) throw Object.assign(new Error(state.readOnly), { code: 'bot/read-only' })
     const bots = state.bots ?? []
     const sessionOf = (id: string) => bots.find(bot => bot.id === id)?.sessionId ?? id
     const chatOf = (id: string) => chatsRef.current[id] ?? chatsRef.current[bots.find(bot => bot.sessionId === id)?.id ?? '']
@@ -533,7 +537,74 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'avatar-library': return { entries: [], done: true }
       case 'avatar-import': return { ok: true }
       case 'avatar-delete': return { ok: true }
-      case 'set-flags': return { ok: true }
+      case 'set-flags': {
+        if (body.sectionId === undefined) return { ok: true }
+        const entry = sidebarEntries(state).find(({ item }) => item.id === body.id)?.item
+        if (!entry) throw new Error('Unknown conversation')
+        if (body.sectionId === null || body.sectionId === '' || mainBotIdsOf(state).includes(entry.id)) delete entry.sectionId
+        else {
+          const section = state.sections?.find(section => section.id === body.sectionId)
+          if (!section) throw new Error('Unknown section')
+          entry.sectionId = section.id
+        }
+        touch()
+        return { ...entry }
+      }
+      case 'section-save': {
+        const sections = state.sections ?? []
+        const { id, name, color, collapsed, add, remove } = body
+        if (color !== undefined && color !== null && color !== '' && !isSectionColor(color)) throw new Error('Unknown section color')
+        const previous = sections.find(section => section.id === id)
+        if (id && !previous) throw new Error('Unknown section')
+        const next: TeamSection = previous ? { ...previous } : { id: `sec-${state.revision}` }
+        const hasName = (value: string) => sections.some(section => section.id !== next.id && section.name?.toLowerCase() === value.toLowerCase())
+        if (!previous && (name === undefined || String(name).trim() === '')) {
+          let n = 2
+          next.name = 'New section'
+          while (hasName(next.name)) next.name = `New section ${n++}`
+        } else if (name !== undefined) {
+          const clean = String(name).trim().replace(/^["'“”「『《]+|["'“”」』》]+$/g, '').trim().replace(/\s+/g, ' ').slice(0, SECTION_NAME_MAX)
+          if (!clean) throw new Error('Enter a section name')
+          if (hasName(clean)) throw new Error(`Another section is already called "${clean}"`)
+          next.name = clean
+        }
+        if (collapsed === true) next.collapsed = true
+        if (collapsed === false) delete next.collapsed
+        if (isSectionColor(color)) next.color = color
+        if (color === null || color === '') delete next.color
+        state.sections = previous ? sections.map(section => section === previous ? next : section) : [...sections, next]
+        const mains = new Set(mainBotIdsOf(state))
+        const items = Array.isArray(body.items) ? new Set(body.items) : undefined
+        const additions = new Set(Array.isArray(add) ? add : [])
+        const removals = new Set(Array.isArray(remove) ? remove : [])
+        for (const { item } of sidebarEntries(state)) {
+          if (mains.has(item.id)) continue
+          if (additions.has(item.id) || items?.has(item.id)) item.sectionId = next.id
+          if ((removals.has(item.id) || (items && !items.has(item.id) && !additions.has(item.id))) && item.sectionId === next.id) delete item.sectionId
+        }
+        touch()
+        return body.withRevision === true ? { section: next, revision: state.revision } : next
+      }
+      case 'section-order': {
+        if (!Array.isArray(body.ids)) throw new Error('Section order must be an array of section ids')
+        const sections = new Map((state.sections ?? []).map(section => [section.id, section]))
+        const ordered: TeamSection[] = []
+        for (const id of body.ids) {
+          const section = sections.get(id)
+          if (section) ordered.push(section)
+          sections.delete(id)
+        }
+        state.sections = [...ordered, ...sections.values()]
+        touch()
+        return { ...state }
+      }
+      case 'section-delete': {
+        if (!state.sections?.some(section => section.id === body.id)) throw new Error('Unknown section')
+        state.sections = state.sections.filter(section => section.id !== body.id)
+        for (const { item } of sidebarEntries(state)) if (item.sectionId === body.id) delete item.sectionId
+        touch()
+        return { ...state }
+      }
       case 'stop-member-work': {
         const roomId = String(body.roomId ?? '')
         const list = state.work?.rooms?.[roomId]

@@ -173,7 +173,10 @@ export interface CapabilityItem {
 }
 
 // The team's DSH Agent (agents.js): plain DSH Sessions, newest last, not a Bot.
-export interface Agent { id: string; name?: string; sessions: string[]; createdAt?: number }
+export interface Agent {
+  id: string; name?: string; sessions: string[]; createdAt?: number
+  sectionId?: string; hidden?: boolean; pinned?: boolean; pinOrder?: number
+}
 
 export interface TeamState {
   revision: number

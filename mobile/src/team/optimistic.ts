@@ -5,11 +5,16 @@ import { engineOfRef } from './model-picker.ts'
 // remote edit feels instant. Only the writes the screens fire often are
 // mirrored here; anything else (or an unknown id) returns the same object.
 // The reply's state, or a full reload after a failure, always wins afterwards.
-export const OPTIMISTIC = new Set(['update-bot', 'set-main', 'bot-capability', 'update-room'])
+export const OPTIMISTIC = new Set(['update-bot', 'set-main', 'bot-capability', 'update-room', 'section-save'])
 
 export function optimistic(team: TeamState | null, endpoint: string, payload: Record<string, unknown>): TeamState | null {
   if (team === null) return null
   switch (endpoint) {
+    case 'section-save': {
+      const { id, collapsed } = payload
+      if (team.readOnly || typeof collapsed !== 'boolean' || !team.sections?.some(section => section.id === id)) return team
+      return { ...team, sections: team.sections.map(section => section.id === id ? { ...section, collapsed } : section) }
+    }
     case 'update-bot': {
       const index = team.bots.findIndex(bot => bot.id === payload.id)
       if (index === -1) return team

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
+import type { TeamState } from '../connection.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let demoLinkFn: () => { team: { bots: { id: string; name: string; workDir?: string; instructions?: string; permission?: string }[] }; call: (endpoint: string, payload?: unknown) => Promise<unknown> }
@@ -44,6 +45,37 @@ const render = () => {
   ;(globalThis as { __demoLinkReset?: () => void }).__demoLinkReset?.()
   return demoLinkFn()
 }
+
+test('demo sections round trip through the same endpoints as a paired team', async () => {
+  const read = () => render().team as unknown as TeamState
+  const { call } = render()
+  assert.deepEqual(read().sections?.map(section => !!section.collapsed), [false, true])
+  const launch = read().sections![0].id
+  const { id } = await call('section-save', { name: 'Mobile', color: 'green' }) as { id: string }
+  await call('section-save', { id, name: 'Mobile tools', color: null })
+  await call('section-save', { id, collapsed: true, add: ['b-chief', 'b-writer', 'r-launch'] })
+  assert.equal(read().bots.find(bot => bot.id === 'b-chief')?.sectionId, undefined)
+  assert.equal(read().bots.find(bot => bot.id === 'b-writer')?.sectionId, id)
+  assert.equal(read().rooms?.find(room => room.id === 'r-launch')?.sectionId, id)
+  assert.deepEqual(read().sections?.find(section => section.id === id), { id, name: 'Mobile tools', collapsed: true })
+  await call('section-order', { ids: [id, launch] })
+  assert.deepEqual(read().sections?.map(section => section.id), [id, launch, 'sec-studio'])
+  await call('set-flags', { id: 'r-launch', sectionId: null })
+  assert.equal(read().rooms?.find(room => room.id === 'r-launch')?.sectionId, undefined)
+  await call('set-flags', { id: 'r-launch', sectionId: id })
+  await call('section-save', { id, remove: ['b-writer'], collapsed: false })
+  assert.equal(read().bots.find(bot => bot.id === 'b-writer')?.sectionId, undefined)
+  assert.equal(read().sections?.find(section => section.id === id)?.collapsed, undefined)
+  const revision = read().revision
+  await assert.rejects(call('section-save', { id, name: 'launch' }), /already called/)
+  await assert.rejects(call('section-save', { id, color: 'purple' }), /Unknown section color/)
+  await assert.rejects(call('set-flags', { id: 'r-launch', sectionId: 'missing' }), /Unknown section/)
+  assert.equal(read().revision, revision)
+  await call('section-delete', { id })
+  assert.equal(read().rooms?.find(room => room.id === 'r-launch')?.sectionId, undefined)
+  assert.equal(read().sections?.some(section => section.id === id), false)
+  await assert.rejects(call('section-delete', { id }), /Unknown section/)
+})
 
 test('a demo permission pick changes only the permission, and every Bot keeps its name', async () => {
   const before = render().team.bots.find(bot => bot.id === 'b-chief')!

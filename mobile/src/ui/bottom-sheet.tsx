@@ -163,11 +163,11 @@ export function BottomSheet({ visible, onClose, onWindow, title, locked = false,
 
 // One line of a sheet's menu.
 export function SheetRow({ icon, label, hint, checked, danger, disabled, end, onPress, role = 'button' }: {
-  icon?: ReactNode; label: string; hint?: string; checked?: boolean; danger?: boolean; disabled?: boolean; end?: ReactNode; onPress: () => void; role?: 'button' | 'radio'
+  icon?: ReactNode; label: string; hint?: string; checked?: boolean; danger?: boolean; disabled?: boolean; end?: ReactNode; onPress: () => void; role?: 'button' | 'radio' | 'checkbox'
 }) {
   const { p } = useTheme()
   return (
-    <Press accessibilityRole={role} accessibilityState={{ disabled, ...(role === 'radio' ? { checked: checked === true } : {}) }} disabled={disabled} onPress={onPress} style={[styles.row, disabled ? styles.off : null]}>
+    <Press accessibilityRole={role} accessibilityState={{ disabled, ...(role !== 'button' ? { checked: checked === true } : {}) }} disabled={disabled} onPress={onPress} style={[styles.row, disabled ? styles.off : null]}>
       {icon !== undefined ? <View style={styles.rowIcon}>{icon}</View> : null}
       <View style={styles.rowText}>
         <Text style={[typeScale.settingsRow, { color: danger ? p.danger : p.ink, fontWeight: checked ? '500' : '400' }]}>{label}</Text>
