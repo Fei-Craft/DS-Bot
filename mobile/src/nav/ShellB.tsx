@@ -334,6 +334,8 @@ function NeedsSheet({ navigation }: any) {
             navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false })
           }
         }}
+        onViewBrowser={bot => navigation.navigate('BotBrowser', { bot })}
+        onOpenBotDetails={botId => navigation.navigate('BotDetails', { botId })}
       />
     </Sheet>
   )
