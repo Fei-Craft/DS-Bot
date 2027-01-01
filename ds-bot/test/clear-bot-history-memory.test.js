@@ -430,3 +430,57 @@ test('a non-private Bot can remember again a fact removed before its memory was 
   const view = await rt.channelCall('memory-view', { botId: 'b1' })
   assert.ok(view.value.entries.some(entry => entry.text.includes('CANARY_READD_FACT')))
 })
+
+test('an updateBot racing the start of a clear is refused before mutating the Bot', async (t) => {
+  const h = openMemoryHost(t)
+  const { rt } = h
+  await rt.load()
+  let parked
+  const parkedPromise = new Promise(resolve => { parked = resolve })
+  let releaseUpdate
+  const updateGate = new Promise(resolve => { releaseUpdate = resolve })
+  let clearReached
+  const clearStarted = new Promise(resolve => { clearReached = resolve })
+  let releaseClear
+  const clearGate = new Promise(resolve => { releaseClear = resolve })
+  // updateBot parks at its in-loop privacy check; the clear parks at its own
+  // resolveAgent so the bot-level marker is set while the session markers are not.
+  const origPrivacy = rt.checkPrivacyChange
+  let updateParked = false
+  rt.checkPrivacyChange = async () => {
+    if (!updateParked) {
+      updateParked = true
+      parked()
+      await updateGate
+    }
+    // The privacy verdict is not this test's subject: the racing clear is.
+    return () => undefined
+  }
+  t.after(() => { rt.checkPrivacyChange = origPrivacy })
+  let clearInitiated = false
+  const origLoad = rt.load
+  rt.load = async (...args) => {
+    if (clearInitiated) {
+      clearReached()
+      await clearGate
+    }
+    return origLoad.apply(rt, args)
+  }
+  t.after(() => { rt.load = origLoad })
+  const updating = rt.updateBot('b2', { private: true, name: 'Renamed' }).then(() => undefined, error => error)
+  await parkedPromise
+  clearInitiated = true
+  const clearing = rt.clearBotHistory('b2').then(() => undefined, error => error)
+  await clearStarted
+  // The Bot-level marker is set while the session markers are not: the refused
+  // update must not leave its half-applied fields behind for the clear to save.
+  releaseUpdate()
+  const updateError = await updating
+  assert.equal(updateError?.code, 'bot/busy', 'updateError=' + String(updateError))
+  assert.notEqual(rt.state.bots.b2.name, 'Renamed', 'the refused update leaves no half-applied name')
+  assert.equal(rt.state.bots.b2.private, undefined)
+  assert.equal(rt.state.bots.b2.mentionNames, undefined)
+  releaseClear()
+  const clearError = await clearing
+  if (clearError instanceof Error) throw clearError
+})

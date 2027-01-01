@@ -1181,6 +1181,11 @@ export function install(rt) {
         if ((patch.section !== undefined || patch.sectionId !== undefined) && id !== state.mainBotIds[0]) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
+        // A clear that started mid-update must not land half-applied: the fields
+        // mutated below would sit unrolled-back until a later save persisted them.
+        if (flag !== undefined && rt.isClearingBot?.(id) === true) {
+          throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+        }
         verifyPrivacy?.()
         permissionRestarts = permission?.apply()
       } while (permission !== undefined && permissionRestarts === undefined)
@@ -1243,9 +1248,6 @@ export function install(rt) {
     if (browserGrants !== undefined) {
       if (browserGrants === null) delete bot.browserGrants
       else bot.browserGrants = browserGrants
-    }
-    if (flag !== undefined && rt.isClearingBot?.(id) === true) {
-      throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     }
     if (flag === true) bot.private = true
     else if (flag === false) delete bot.private
