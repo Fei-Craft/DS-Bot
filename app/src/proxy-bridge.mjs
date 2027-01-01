@@ -12,6 +12,7 @@ import { lookup as defaultDnsLookup } from 'node:dns/promises'
 import http from 'node:http'
 import https from 'node:https'
 import net, { isIP } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import tls from 'node:tls'
 import {
   formatHost,
@@ -76,21 +77,21 @@ function isPrivateIp(rawIp, { allowBenchmarkIp = false } = {}) {
   const allZero5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
   if (allZero5 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true
   if (allZero5 && (h[5] === 0xffff || h[5] === 0)) {
-    return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp })
+    return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp: false })
   }
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
-    return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp })
+    return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp: false })
   }
   if (h[0] === 0x0064 && h[1] === 0xff9b) {
     if (h[2] === 0x0001) return true
     if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
-      return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp })
+      return isPrivateIpv4Parts(v6[12], v6[13], v6[14], v6[15], { allowBenchmarkIp: false })
     }
   }
   if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true
   if (h[0] === 0x2001 && (h[1] === 0 || h[1] === 0x0db8)) return true
   if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0) return !allowBenchmarkIp // RFC 5180 benchmarking / TUN fake-IP
-  if (h[0] === 0x2002) return isPrivateIpv4Parts(v6[2], v6[3], v6[4], v6[5], { allowBenchmarkIp })
+  if (h[0] === 0x2002) return isPrivateIpv4Parts(v6[2], v6[3], v6[4], v6[5], { allowBenchmarkIp: false })
   if ((h[0] & 0xfe00) === 0xfc00) return true // ULA fc00::/7
   if ((h[0] & 0xffc0) === 0xfe80) return true // link-local fe80::/10
   if ((h[0] & 0xffc0) === 0xfec0) return true // deprecated site-local fec0::/10
@@ -108,24 +109,59 @@ function isBenchmarkIp(rawIp) {
   }
   const v6 = parseIpv6Bytes(raw)
   if (!v6) return false
-  const h = [
-    (v6[0] << 8) | v6[1],
-    (v6[2] << 8) | v6[3],
-    (v6[4] << 8) | v6[5],
-    (v6[6] << 8) | v6[7],
-    (v6[8] << 8) | v6[9],
-    (v6[10] << 8) | v6[11],
-    (v6[12] << 8) | v6[13],
-    (v6[14] << 8) | v6[15],
-  ]
-  const isBenchV4 = (a, b) => a === 198 && (b === 18 || b === 19)
-  const allZero5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
-  if (allZero5 && (h[5] === 0xffff || h[5] === 0)) return isBenchV4(v6[12], v6[13])
-  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) return isBenchV4(v6[12], v6[13])
-  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) return isBenchV4(v6[12], v6[13])
-  if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0) return true // RFC 5180 benchmarking / TUN fake-IP
-  if (h[0] === 0x2002) return isBenchV4(v6[2], v6[3])
+  const h0 = (v6[0] << 8) | v6[1]
+  const h1 = (v6[2] << 8) | v6[3]
+  const h2 = (v6[4] << 8) | v6[5]
+  return h0 === 0x2001 && h1 === 0x0002 && h2 === 0 // RFC 5180 benchmarking / IPv6 TUN fake-IP
+}
+
+function canonicalizeIp(rawIp) {
+  const raw = String(rawIp ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!raw || raw.includes('%')) return ''
+  const kind = isIP(raw)
+  if (kind === 4) return raw
+  if (kind === 6) {
+    const v6 = parseIpv6Bytes(raw)
+    if (!v6) return ''
+    const parts = []
+    for (let i = 0; i < 16; i += 2) parts.push(((v6[i] << 8) | v6[i + 1]).toString(16))
+    return parts.join(':')
+  }
+  return ''
+}
+
+function defaultHasLocalFakeIpTun() {
+  try {
+    const ifaces = networkInterfaces()
+    for (const entries of Object.values(ifaces)) {
+      if (!Array.isArray(entries)) continue
+      for (const entry of entries) {
+        if (!entry || entry.internal) continue
+        if (isBenchmarkIp(entry.address)) return true
+      }
+    }
+  } catch {
+    // Fail closed if interface enumeration is unavailable.
+  }
   return false
+}
+
+function parsePinnedAllowlistHeader(rawHeader, { blockLoopback = false } = {}) {
+  if (rawHeader === undefined) return { present: false, allowlist: null, valid: true }
+  const values = Array.isArray(rawHeader) ? rawHeader : [String(rawHeader)]
+  const set = new Set()
+  for (const value of values) {
+    for (const token of String(value ?? '').split(',')) {
+      const trimmed = token.trim()
+      if (!trimmed) return { present: true, allowlist: null, valid: false }
+      const canonical = canonicalizeIp(trimmed)
+      if (!canonical || isMetadataHost(canonical)) return { present: true, allowlist: null, valid: false }
+      if (blockLoopback && isLoopbackHost(canonical)) return { present: true, allowlist: null, valid: false }
+      set.add(canonical)
+    }
+  }
+  if (set.size === 0) return { present: true, allowlist: null, valid: false }
+  return { present: true, allowlist: set, valid: true }
 }
 
 function isPrivateHostOrIp(hostname, { allowBenchmarkIp = false } = {}) {
@@ -223,25 +259,32 @@ function createCancelToken(onTrackSocket) {
   }
 }
 
-async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = false, blockPrivate = false, allowBenchmarkIp = false } = {}) {
+async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = false, blockPrivate = false, allowBenchmarkIp = false, pinnedAllowlist = null } = {}) {
   const lookupHost = String(host ?? '').trim().replace(/^\[|\]$/g, '')
   const bare = lookupHost.toLowerCase().replace(/\.+$/u, '')
   if (!bare || isMetadataHost(bare)) throw metadataBlockedError()
   if (blockLoopback && isLoopbackHost(bare)) throw loopbackBlockedError()
   if (blockPrivate && isPrivateHostOrIp(bare, { allowBenchmarkIp: false })) throw privateBlockedError()
   const family = isIP(bare)
-  if (family !== 0) return [{ address: bare, family }]
+  if (family !== 0) {
+    if (pinnedAllowlist && !pinnedAllowlist.has(canonicalizeIp(bare))) throw privateBlockedError()
+    return [{ address: bare, family }]
+  }
   // Pass `lookupHost` with any trailing dot intact so absolute FQDNs skip OS DNS search domains.
   const records = await dnsLookup(lookupHost, { all: true, verbatim: true })
   const valid = Array.isArray(records) ? records.filter(r => typeof r?.address === 'string') : []
   if (valid.length === 0) throw Object.assign(new Error(`DNS lookup returned no records for ${bare}`), { code: 'ENOTFOUND' })
   if (valid.some(r => isMetadataHost(r.address))) throw metadataBlockedError()
   if (blockLoopback && valid.some(r => isLoopbackHost(r.address))) throw loopbackBlockedError()
-  if (blockPrivate) {
-    // Distinguish a DNS-only RFC 2544 fake-IP answer (198.18.0.0/15 or 2001:2::/48) on a
-    // direct/local-DNS hop from literal/genuine/mixed private targets. Direct hops either
-    // allow a pure fake-IP answer for pure-TUN dialing or let `dialWithFallback` advance to a
-    // subsequent hostname-forwarding proxy candidate (e.g. PAC `DIRECT; PROXY host:port`).
+  if (pinnedAllowlist) {
+    if (valid.some(r => !pinnedAllowlist.has(canonicalizeIp(r.address)))) {
+      throw privateBlockedError()
+    }
+  } else if (blockPrivate) {
+    // Distinguish a DNS-only RFC 2544/5180 fake-IP answer (198.18.0.0/15 or 2001:2::/48) on a
+    // direct/local-DNS hop from literal/genuine/mixed private targets: direct hops never dial
+    // benchmark IPs, while `dialWithFallback` may advance past DIRECT to a local loopback
+    // companion proxy ONLY when a real local fake-IP TUN interface is present.
     // Mixed fake-IP + real public/private/loopback/metadata answers stay blocked.
     const hasBenchmark = valid.some(r => isBenchmarkIp(r.address))
     if (hasBenchmark) {
@@ -410,13 +453,14 @@ async function connectPinnedAddresses(addresses, targetPort, remainingMs, dial =
   })
 }
 
-async function connectDirectPinned(targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, { blockLoopback = false, blockPrivate = false, allowBenchmarkIp = false, cancelToken = null } = {}) {
+async function connectDirectPinned(targetHost, targetPort, timeoutMs, dnsLookup, dial = net.connect, { blockLoopback = false, blockPrivate = false, pinnedAllowlist = null, cancelToken = null } = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
   const addresses = await resolvePinnedAddressesWithTimeout(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     blockPrivate,
-    allowBenchmarkIp,
+    allowBenchmarkIp: false,
+    pinnedAllowlist,
     cancelToken,
   })
   cancelToken?.throwIfCanceled()
@@ -563,6 +607,7 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   blockLoopback = false,
   blockPrivate = false,
   allowBenchmarkIp = false,
+  pinnedAllowlist = null,
   allowTimeoutFallback = false,
   allowNotFoundFallback = false,
   cancelToken = null,
@@ -574,6 +619,7 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   if (blockPrivate && isPrivateHostOrIp(bare, { allowBenchmarkIp: false })) throw privateBlockedError()
   const family = isIP(bare)
   if (family !== 0) {
+    if (pinnedAllowlist && !pinnedAllowlist.has(canonicalizeIp(bare))) throw privateBlockedError()
     return { pinnedAddresses: [{ address: bare, family }], pinnedHost: bare, isLiteralIp: true, allBenchmark: isBenchmarkIp(bare) }
   }
   const dnsBudgetMs = allowTimeoutFallback
@@ -583,14 +629,15 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
     const addresses = await resolvePinnedAddressesWithTimeout(rawTargetHost, dnsLookup, dnsBudgetMs, {
       blockLoopback,
       blockPrivate,
-      allowBenchmarkIp,
+      allowBenchmarkIp: pinnedAllowlist ? false : allowBenchmarkIp,
+      pinnedAllowlist,
       cancelToken,
     })
     return {
       pinnedAddresses: addresses,
       pinnedHost: addresses[0].address,
       isLiteralIp: false,
-      allBenchmark: addresses.length > 0 && addresses.every(entry => isBenchmarkIp(entry.address)),
+      allBenchmark: !pinnedAllowlist && addresses.length > 0 && addresses.every(entry => isBenchmarkIp(entry.address)),
     }
   } catch (error) {
     if (isSecurityBlockedError(error) || isCanceledError(error) || cancelToken?.isCanceled()) {
@@ -615,6 +662,7 @@ const HOP_BY_HOP_HEADERS = new Set([
   'te',
   'trailer',
   'upgrade',
+  'x-ds-bot-pin-ips',
 ])
 
 // Guards a pre-dialed socket against uncaught 'error' events between connect/handshake
@@ -914,6 +962,8 @@ function ipv6ToBuffer(address) {
 async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dnsLookup, {
   blockLoopback = false,
   blockPrivate = false,
+  pinnedAllowlist = null,
+  hasLocalFakeIpTun = defaultHasLocalFakeIpTun,
   bridgePort = 0,
   bridgePorts = null,
   strictHttpProxy = false,
@@ -923,42 +973,55 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
 } = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
+  const strictPinned = strictHttpProxy || blockPrivate || Boolean(pinnedAllowlist)
+  const allowLocalTunBenchmark = blockPrivate
+    && !strictHttpProxy
+    && !pinnedAllowlist
+    && isLoopbackHost(candidate.host)
+    && Boolean(hasLocalFakeIpTun?.())
   const targetInfo = resolvedTarget ?? await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     blockPrivate,
-    allowBenchmarkIp: blockPrivate && !strictHttpProxy,
-    allowTimeoutFallback: !strictHttpProxy && !blockPrivate,
-    allowNotFoundFallback: !strictHttpProxy && !blockPrivate,
+    allowBenchmarkIp: allowLocalTunBenchmark,
+    pinnedAllowlist,
+    allowTimeoutFallback: !strictPinned,
+    allowNotFoundFallback: !strictPinned,
     cancelToken,
   })
   cancelToken?.throwIfCanceled()
-  if ((strictHttpProxy || blockPrivate) && !targetInfo.pinnedAddresses?.length) {
+  if (strictPinned && !targetInfo.pinnedAddresses?.length) {
     throw Object.assign(new Error(`DNS lookup returned no records for ${stripBrackets(targetHost)}`), { code: 'ENOTFOUND' })
   }
-  // Trust boundary:
-  // - Untrusted Bot Browser guest traffic (`guestServer`, `strictHttpProxy: true`), public-only
-  //   web-fetch traffic (`publicServer`, `blockPrivate: true`), and all `direct` hops fail closed
-  //   on local DNS errors and pin verified public IPs (`CONNECT <pinned-ip>:<port>`) so attacker
-  //   DNS cannot rebind to metadata/loopback while keeping the original Host header and TLS SNI.
-  // - Public-only traffic still forwards the raw hostname to the upstream proxy when local DNS
-  //   returns pure TUN fake-IP addresses (198.18.0.0/15 or 2001:2::/48), since the fake-IP is
-  //   only meaningful on the local TUN interface.
-  // - Trusted desktop/Host/updater traffic (`bridgePort`, `strictHttpProxy: false`, `blockPrivate:
-  //   false`) talking to a user-configured upstream HTTP/HTTPS proxy runs the bounded
-  //   `resolveTargetForProxy` pre-check to reject local metadata/loopback hits (403), then forwards
-  //   `[targetHost]` (consistent with `dialSocks5`/`dialSocks4` remote-DNS schemes) so DNS-poisoned
-  //   networks (GFW/Clash/Mihomo/Surge/V2Ray), Squid domain ACLs, and corporate proxy-only-DNS
-  //   (#3548) continue working without breaking on poisoned local IPs.
-  const pinToVerifiedIp = (strictHttpProxy || blockPrivate)
-    && targetInfo.pinnedAddresses?.length
-    && !(blockPrivate && targetInfo.allBenchmark)
-  const targetHosts = pinToVerifiedIp
-    ? targetInfo.pinnedAddresses.map(entry => entry.address)
-    : [targetHost]
   const proxyDnsTimeoutMs = deadline - Date.now()
   if (proxyDnsTimeoutMs <= 0) throw new Error('Connection timed out')
   const resolvedProxyAddresses = proxyAddresses
     ?? await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
+  const verifiedLoopbackProxy = resolvedProxyAddresses.length > 0
+    && resolvedProxyAddresses.every(entry => isLoopbackHost(entry.address))
+  if (allowLocalTunBenchmark && targetInfo.allBenchmark && !verifiedLoopbackProxy) {
+    throw privateBlockedError()
+  }
+  // Trust boundary:
+  // - Untrusted Bot Browser guest traffic (`guestServer`, `strictHttpProxy: true`), public-only
+  //   web-fetch traffic (`publicServer`, `blockPrivate: true`), explicit IP-allowlisted intranet
+  //   fetches (`pinnedAllowlist`), and all `direct` hops fail closed on local DNS errors and pin
+  //   verified IPs (`CONNECT <pinned-ip>:<port>`) so attacker DNS cannot rebind to
+  //   metadata/loopback/private hosts while keeping the original Host header and TLS SNI.
+  // - Public-only traffic ONLY forwards raw hostnames for pure TUN fake-IP DNS answers
+  //   (198.18.0.0/15 or 2001:2::/48) when a real local fake-IP TUN interface is active AND the
+  //   upstream proxy candidate resolves strictly to loopback; untrusted remote DNS answers alone
+  //   never disable IP pinning.
+  // - Trusted desktop/Host/updater traffic (`bridgePort`, `strictHttpProxy: false`, `blockPrivate:
+  //   false`, no `pinnedAllowlist`) talking to a user-configured upstream HTTP/HTTPS proxy runs
+  //   the bounded `resolveTargetForProxy` pre-check to reject local metadata/loopback hits (403),
+  //   then forwards `[targetHost]` so DNS-poisoned networks, Squid domain ACLs, and corporate
+  //   proxy-only-DNS (#3548) continue working.
+  const pinToVerifiedIp = strictPinned
+    && targetInfo.pinnedAddresses?.length
+    && !(allowLocalTunBenchmark && verifiedLoopbackProxy && targetInfo.allBenchmark)
+  const targetHosts = pinToVerifiedIp
+    ? targetInfo.pinnedAddresses.map(entry => entry.address)
+    : [targetHost]
   let lastError
   for (let i = 0; i < targetHosts.length; i += 1) {
     cancelToken?.throwIfCanceled()
@@ -1016,6 +1079,8 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
 async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLookup, {
   blockLoopback = false,
   blockPrivate = false,
+  pinnedAllowlist = null,
+  hasLocalFakeIpTun = defaultHasLocalFakeIpTun,
   bridgePort = 0,
   bridgePorts = null,
   strictHttpProxy = false,
@@ -1023,33 +1088,46 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
 } = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
+  const strictPinned = strictHttpProxy || blockPrivate || Boolean(pinnedAllowlist)
   const remoteDnsScheme = candidate.protocol === 'socks5h:' || candidate.protocol === 'socks:' || !candidate.protocol
-  // Public-only traffic must resolve and pin locally; only trusted non-public remote-DNS
-  // schemes forward the raw hostname without pinning.
-  const preferRemoteDns = !strictHttpProxy && !blockPrivate && remoteDnsScheme
+  // Public-only and pinned-allowlist traffic must resolve and pin locally; only trusted
+  // non-public remote-DNS schemes forward the raw hostname without pinning.
+  const preferRemoteDns = !strictPinned && remoteDnsScheme
+  // Explicit socks5: is always local-DNS; only remote-DNS loopback companion proxies on hosts
+  // with an active local fake-IP TUN interface may forward pure fake-IP hostnames.
+  const allowLocalTunBenchmark = blockPrivate
+    && !strictHttpProxy
+    && !pinnedAllowlist
+    && remoteDnsScheme
+    && isLoopbackHost(candidate.host)
+    && Boolean(hasLocalFakeIpTun?.())
   const targetInfo = await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     blockPrivate,
-    allowBenchmarkIp: blockPrivate && !strictHttpProxy,
+    allowBenchmarkIp: allowLocalTunBenchmark,
+    pinnedAllowlist,
     allowTimeoutFallback: preferRemoteDns,
     allowNotFoundFallback: preferRemoteDns,
     cancelToken,
   })
   cancelToken?.throwIfCanceled()
-  if ((strictHttpProxy || blockPrivate) && !targetInfo.pinnedAddresses?.length) {
+  if (strictPinned && !targetInfo.pinnedAddresses?.length) {
     throw Object.assign(new Error(`DNS lookup returned no records for ${stripBrackets(targetHost)}`), { code: 'ENOTFOUND' })
   }
-  // Pure TUN fake-IP answers cannot be dialed or sent to a remote HTTP/SOCKS proxy; forward the
-  // original hostname instead so the TUN/proxy DNS layer resolves it.
-  const pinToResolved = !preferRemoteDns
-    && targetInfo.pinnedAddresses?.length
-    && !(blockPrivate && targetInfo.allBenchmark)
-  const targetHosts = pinToResolved
-    ? targetInfo.pinnedAddresses.map(entry => entry.address)
-    : [targetHost]
   const proxyDnsTimeoutMs = deadline - Date.now()
   if (proxyDnsTimeoutMs <= 0) throw new Error('Connection timed out')
   const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
+  const verifiedLoopbackProxy = proxyAddresses.length > 0
+    && proxyAddresses.every(entry => isLoopbackHost(entry.address))
+  if (allowLocalTunBenchmark && targetInfo.allBenchmark && !verifiedLoopbackProxy) {
+    throw privateBlockedError()
+  }
+  const pinToResolved = !preferRemoteDns
+    && targetInfo.pinnedAddresses?.length
+    && !(allowLocalTunBenchmark && verifiedLoopbackProxy && targetInfo.allBenchmark)
+  const targetHosts = pinToResolved
+    ? targetInfo.pinnedAddresses.map(entry => entry.address)
+    : [targetHost]
   let lastError
   for (let i = 0; i < targetHosts.length; i += 1) {
     cancelToken?.throwIfCanceled()
@@ -1150,6 +1228,8 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
 async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLookup, {
   blockLoopback = false,
   blockPrivate = false,
+  pinnedAllowlist = null,
+  hasLocalFakeIpTun = defaultHasLocalFakeIpTun,
   bridgePort = 0,
   bridgePorts = null,
   strictHttpProxy = false,
@@ -1157,30 +1237,43 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
 } = {}) {
   cancelToken?.throwIfCanceled()
   const deadline = Date.now() + timeoutMs
+  const strictPinned = strictHttpProxy || blockPrivate || Boolean(pinnedAllowlist)
   const remoteDnsScheme = candidate.protocol === 'socks4a:' || !candidate.protocol
-  const allowRemoteDns = !strictHttpProxy && !blockPrivate && remoteDnsScheme
+  const allowRemoteDns = !strictPinned && remoteDnsScheme
+  const allowLocalTunBenchmark = blockPrivate
+    && !strictHttpProxy
+    && !pinnedAllowlist
+    && remoteDnsScheme
+    && isLoopbackHost(candidate.host)
+    && Boolean(hasLocalFakeIpTun?.())
   const targetInfo = await resolveTargetForProxy(targetHost, dnsLookup, timeoutMs, {
     blockLoopback,
     blockPrivate,
-    allowBenchmarkIp: blockPrivate && !strictHttpProxy,
+    allowBenchmarkIp: allowLocalTunBenchmark,
+    pinnedAllowlist,
     allowTimeoutFallback: allowRemoteDns,
     allowNotFoundFallback: allowRemoteDns,
     cancelToken,
   })
   cancelToken?.throwIfCanceled()
+  const proxyDnsTimeoutMs = deadline - Date.now()
+  if (proxyDnsTimeoutMs <= 0) throw new Error('Connection timed out')
+  const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
+  const verifiedLoopbackProxy = proxyAddresses.length > 0
+    && proxyAddresses.every(entry => isLoopbackHost(entry.address))
+  if (allowLocalTunBenchmark && targetInfo.allBenchmark && !verifiedLoopbackProxy) {
+    throw privateBlockedError()
+  }
   const bareHost = stripBrackets(targetHost)
   const ipv4Targets = (targetInfo.pinnedAddresses ?? [])
     .filter(entry => isIP(entry.address) === 4)
     .map(entry => entry.address)
-  const forwardHostname = allowRemoteDns || (blockPrivate && targetInfo.allBenchmark)
+  const forwardHostname = allowRemoteDns || (allowLocalTunBenchmark && verifiedLoopbackProxy && targetInfo.allBenchmark)
   if (!forwardHostname && ipv4Targets.length === 0) {
     throw new Error('SOCKS4 requires an IPv4 target address')
   }
   const useSocks4a = forwardHostname && isIP(bareHost) !== 4
   const targetHosts = forwardHostname ? [bareHost] : ipv4Targets
-  const proxyDnsTimeoutMs = deadline - Date.now()
-  if (proxyDnsTimeoutMs <= 0) throw new Error('Connection timed out')
-  const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
   const portBuf = Buffer.alloc(2)
   portBuf.writeUInt16BE(targetPort, 0)
   const userBuf = Buffer.from(candidate.username || '', 'utf8')
@@ -1252,7 +1345,7 @@ async function dialWithFallback(candidates, targetHost, targetPort, timeoutMs, d
         throw requestCanceledError()
       }
       if (isSecurityBlockedError(error)) {
-        if (error.fakeIpDirectOnly && !options.strictHttpProxy) {
+        if (error.fakeIpDirectOnly && !options.strictHttpProxy && !options.pinnedAllowlist && options.hasLocalFakeIpTun?.()) {
           if (!lastError || isSecurityBlockedError(lastError)) lastError = error
           continue
         }
@@ -1436,6 +1529,7 @@ export async function createProxyBridge({
   getEnvProxy = () => readEnvProxyConfig(process.env),
   dnsLookup = defaultDnsLookup,
   dialDirect = net.connect,
+  hasLocalFakeIpTun = defaultHasLocalFakeIpTun,
   timeoutMs = CONNECT_TIMEOUT_MS,
   headersTimeoutMs = DEFAULT_HEADERS_TIMEOUT_MS,
   clientDrainTimeoutMs = CLIENT_FIN_DRAIN_TIMEOUT_MS,
@@ -1460,12 +1554,28 @@ export async function createProxyBridge({
   const activeSockets = new Set()
   const activeDispatchers = new Set()
   const activeRequestCancels = new Set()
+  const publicScopes = new Map()
   let bridgePort = 0
   let guestPort = 0
   let publicPort = 0
   const bridgePorts = new Set()
   const isSelfBridgePort = port => bridgePorts.has(Number(port))
   let closed = false
+
+  const matchPublicScope = (req) => {
+    const auth = String(req.headers['proxy-authorization'] ?? '')
+    if (!auth || publicScopes.size === 0) return null
+    let matched = null
+    for (const [scopeAuth, scope] of publicScopes) {
+      if (safeEqual(auth, scopeAuth)) matched = scope
+    }
+    return matched
+  }
+
+  const notifyScopeSsrfBlock = (scope, payload) => {
+    if (!scope?.onSsrfBlock) return
+    try { scope.onSsrfBlock(payload) } catch { /* ignore listener errors */ }
+  }
 
   const trackSocket = (socket) => {
     if (activeSockets.has(socket)) return socket
@@ -1639,7 +1749,8 @@ export async function createProxyBridge({
 
   const handleHttpRequest = (req, res, { expectContinue = false, strictHttpProxy = false, publicOnly = false } = {}) => {
     if (closed) { res.writeHead(503, { connection: 'close' }).end(); return }
-    const matchesPublic = isAuthorized(req, expectedPublicAuth)
+    const publicScope = publicOnly ? matchPublicScope(req) : null
+    const matchesPublic = Boolean(publicScope) || isAuthorized(req, expectedPublicAuth)
     const isPublicOnly = publicOnly ? matchesPublic : (!strictHttpProxy && matchesPublic)
     if (!isPublicOnly && !isAuthorized(req, publicOnly ? expectedPublicAuth : (strictHttpProxy ? expectedGuestAuth : expectedAuth))) {
       res.writeHead(407, { 'proxy-authenticate': 'Basic realm="DS Bot"', connection: 'close' })
@@ -1659,17 +1770,33 @@ export async function createProxyBridge({
     }
     const rawTargetHost = target.hostname.replace(/^\[|\]$/g, '')
     const targetHost = stripBrackets(target.hostname)
+    const normalizedTargetHost = targetHost.toLowerCase().replace(/\.+$/u, '')
     const targetPort = target.port ? Number(target.port) : (target.protocol === 'https:' ? 443 : 80)
     const allowLoopback = isPublicOnly ? false : (strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets)
+    const blockLoopback = !allowLoopback || isSelfBridgePort(targetPort)
+    let pinnedAllowlist = null
+    if (publicScope?.allowedPrivateIps && normalizedTargetHost === publicScope.allowedPrivateHost) {
+      pinnedAllowlist = publicScope.allowedPrivateIps
+    } else if (!strictHttpProxy && !isPublicOnly && req.headers['x-ds-bot-pin-ips'] !== undefined) {
+      const parsedPin = parsePinnedAllowlistHeader(req.headers['x-ds-bot-pin-ips'], { blockLoopback })
+      if (!parsedPin.valid) {
+        res.writeHead(403, { connection: 'close', 'x-ds-bot-proxy-block': 'ssrf' }).end('Private target refused')
+        return
+      }
+      pinnedAllowlist = parsedPin.allowlist
+    }
     if (isMetadataHost(targetHost)) {
+      notifyScopeSsrfBlock(publicScope, { method: req.method ?? 'HTTP', host: targetHost, port: targetPort, url: target.href, reason: 'metadata' })
       res.writeHead(403, { connection: 'close', 'x-ds-bot-proxy-block': 'ssrf' }).end('Metadata target refused')
       return
     }
     if (isLoopbackHost(targetHost) && (isSelfBridgePort(targetPort) || !allowLoopback)) {
+      notifyScopeSsrfBlock(publicScope, { method: req.method ?? 'HTTP', host: targetHost, port: targetPort, url: target.href, reason: 'loopback' })
       res.writeHead(403, { connection: 'close', 'x-ds-bot-proxy-block': 'ssrf' }).end('Loopback target refused')
       return
     }
     if (isPublicOnly && isPrivateHostOrIp(targetHost, { allowBenchmarkIp: false })) {
+      notifyScopeSsrfBlock(publicScope, { method: req.method ?? 'HTTP', host: targetHost, port: targetPort, url: target.href, reason: 'private' })
       res.writeHead(403, { connection: 'close', 'x-ds-bot-proxy-block': 'ssrf' }).end('Private target refused')
       return
     }
@@ -1913,21 +2040,23 @@ export async function createProxyBridge({
         return undefined
       }
 
-      const blockLoopback = !allowLoopback || isSelfBridgePort(targetPort)
-      const dialOptions = { blockLoopback, blockPrivate: isPublicOnly, bridgePort, bridgePorts, strictHttpProxy, cancelToken }
-      const directCandidatesOnly = candidates.length > 0 && candidates.every(candidate => candidate.type === 'direct')
+      const dialOptions = {
+        blockLoopback,
+        blockPrivate: isPublicOnly,
+        pinnedAllowlist,
+        hasLocalFakeIpTun,
+        bridgePort,
+        bridgePorts,
+        strictHttpProxy,
+        cancelToken,
+      }
       let lastError
       try {
         for (const candidate of candidates) {
           if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
           try {
             if (candidate.type === 'direct') {
-              const socket = await connectDirectPinned(rawTargetHost, targetPort, timeoutMs, dnsLookup, dialDirect, {
-                ...dialOptions,
-                // Pure TUN fake-IP networks have no HTTP/SOCKS proxy candidate to forward to;
-                // allow dialing the TUN fake-IP directly (literal fake-IPs and mixed DNS stay blocked).
-                allowBenchmarkIp: isPublicOnly && !strictHttpProxy && directCandidatesOnly,
-              })
+              const socket = await connectDirectPinned(rawTargetHost, targetPort, timeoutMs, dnsLookup, dialDirect, dialOptions)
               if (closed || aborted || res.destroyed || cancelToken.isCanceled()) { detachPreHandoffGuard(socket); socket.destroy(); return }
               upstreamSocket = trackSocket(socket)
               assertPreHandoffHealthy(socket)
@@ -1948,35 +2077,44 @@ export async function createProxyBridge({
             }
             if ((candidate.type === 'http' || candidate.type === 'https') && target.protocol === 'http:') {
               const candidateDeadline = Date.now() + timeoutMs
+              const strictPinned = strictHttpProxy || dialOptions.blockPrivate || Boolean(dialOptions.pinnedAllowlist)
+              const allowLocalTunBenchmark = dialOptions.blockPrivate
+                && !strictHttpProxy
+                && !dialOptions.pinnedAllowlist
+                && isLoopbackHost(candidate.host)
+                && Boolean(hasLocalFakeIpTun?.())
               const resolvedTarget = await resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
                 ...dialOptions,
-                allowBenchmarkIp: dialOptions.blockPrivate && !strictHttpProxy,
-                allowTimeoutFallback: !strictHttpProxy && !dialOptions.blockPrivate,
-                allowNotFoundFallback: !strictHttpProxy && !dialOptions.blockPrivate,
+                allowBenchmarkIp: allowLocalTunBenchmark,
+                allowTimeoutFallback: !strictPinned,
+                allowNotFoundFallback: !strictPinned,
               })
               if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
               const remainingProxyMs = candidateDeadline - Date.now()
               if (remainingProxyMs <= 0) throw new Error('Connection timed out')
               const proxyAddresses = await resolveProxyAddresses(candidate, remainingProxyMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
               if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
+              const verifiedLoopbackProxy = proxyAddresses.length > 0
+                && proxyAddresses.every(entry => isLoopbackHost(entry.address))
+              if (allowLocalTunBenchmark && resolvedTarget.allBenchmark && !verifiedLoopbackProxy) {
+                throw privateBlockedError()
+              }
               // Trust boundary:
-              // - Untrusted Bot Browser guests (`strictHttpProxy: true`) and public-only
-              //   web-fetch traffic (`blockPrivate: true`) pin locally-resolved public hostnames
-              //   via IP-pinned CONNECT so the upstream HTTP/HTTPS proxy cannot re-resolve DNS
-              //   into cloud metadata or blocked loopback while preserving the original Host
-              //   header (and intentionally never falling back to RFC 9112 §3.2.2 absolute-form
-              //   Host-rewriting when CONNECT is refused).
-              // - Public-only traffic still forwards pure TUN fake-IP hostnames via absolute-form
-              //   HTTP (the fake-IP only exists on the local TUN interface).
-              // - Trusted desktop traffic (`strictHttpProxy: false`, `blockPrivate: false`) keeps
-              //   the bounded `resolveTargetForProxy` local metadata/loopback pre-check above and
-              //   forwards via standard absolute-form HTTP so RFC forward proxies (e.g.
-              //   Squid/Tinyproxy `SSL_ports 443`) and DNS-poisoned/rule-based proxies
-              //   (Clash/Mihomo/Surge/V2Ray) keep working.
-              const pinViaConnect = (strictHttpProxy || dialOptions.blockPrivate)
+              // - Untrusted Bot Browser guests (`strictHttpProxy: true`), public-only web-fetch
+              //   traffic (`blockPrivate: true`), and explicit IP-allowlisted intranet fetches
+              //   (`pinnedAllowlist`) pin locally-resolved hostnames via IP-pinned CONNECT so the
+              //   upstream HTTP/HTTPS proxy cannot re-resolve DNS into cloud metadata, loopback, or
+              //   different private hosts while preserving the original Host header.
+              // - Public-only traffic ONLY forwards pure TUN fake-IP hostnames via absolute-form
+              //   HTTP when a real local fake-IP TUN interface is active AND the upstream proxy
+              //   resolves strictly to loopback.
+              // - Trusted desktop traffic (`strictHttpProxy: false`, `blockPrivate: false`, no
+              //   `pinnedAllowlist`) keeps the bounded `resolveTargetForProxy` local
+              //   metadata/loopback pre-check above and forwards via standard absolute-form HTTP.
+              const pinViaConnect = strictPinned
                 && !resolvedTarget.isLiteralIp
                 && resolvedTarget.pinnedAddresses?.length
-                && !(dialOptions.blockPrivate && resolvedTarget.allBenchmark)
+                && !(allowLocalTunBenchmark && verifiedLoopbackProxy && resolvedTarget.allBenchmark)
               if (pinViaConnect) {
                 const connectBudgetMs = candidateDeadline - Date.now()
                 if (connectBudgetMs <= 0) throw new Error('Connection timed out')
@@ -1998,7 +2136,7 @@ export async function createProxyBridge({
                 })
                 break
               }
-              if ((strictHttpProxy || dialOptions.blockPrivate) && !resolvedTarget.isLiteralIp && !resolvedTarget.pinnedAddresses?.length) {
+              if (strictPinned && !resolvedTarget.isLiteralIp && !resolvedTarget.pinnedAddresses?.length) {
                 throw Object.assign(new Error(`DNS lookup returned no records for ${stripBrackets(rawTargetHost)}`), { code: 'ENOTFOUND' })
               }
               const forwardBudgetMs = candidateDeadline - Date.now()
@@ -2049,7 +2187,7 @@ export async function createProxyBridge({
             }
             if (isCanceledError(error) || closed || aborted || res.destroyed || cancelToken.isCanceled()) return
             if (isSecurityBlockedError(error)) {
-              if (error.fakeIpDirectOnly && !strictHttpProxy) {
+              if (error.fakeIpDirectOnly && !strictHttpProxy && !pinnedAllowlist && hasLocalFakeIpTun?.()) {
                 if (!lastError || isSecurityBlockedError(lastError)) lastError = error
                 continue
               }
@@ -2226,6 +2364,7 @@ export async function createProxyBridge({
       destroyUpstream()
       if (isCanceledError(error) || closed || aborted || res.destroyed) return
       if (isSecurityBlockedError(error)) {
+        notifyScopeSsrfBlock(publicScope, { method: req.method ?? 'HTTP', host: targetHost, port: targetPort, url: target.href, reason: error.code })
         if (!responseReceived && !res.headersSent && !res.destroyed) {
           const reason = error.code === 'LOOPBACK_BLOCKED'
             ? 'Loopback target refused'
@@ -2271,7 +2410,8 @@ export async function createProxyBridge({
       endConnectWithError(clientSocket, 'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
       return
     }
-    const matchesPublic = isAuthorized(req, expectedPublicAuth)
+    const publicScope = publicOnly ? matchPublicScope(req) : null
+    const matchesPublic = Boolean(publicScope) || isAuthorized(req, expectedPublicAuth)
     const isPublicOnly = publicOnly ? matchesPublic : (!strictHttpProxy && matchesPublic)
     if (!isPublicOnly && !isAuthorized(req, publicOnly ? expectedPublicAuth : (strictHttpProxy ? expectedGuestAuth : expectedAuth))) {
       endConnectWithError(clientSocket, 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="DS Bot"\r\nConnection: close\r\n\r\n')
@@ -2289,16 +2429,32 @@ export async function createProxyBridge({
     const connectTargetHost = (isIP(authority.host) === 0 && rawConnectMatch)
       ? rawConnectMatch[1].replace(/^\[|\]$/g, '')
       : authority.host
+    const normalizedAuthorityHost = authority.host.toLowerCase().replace(/\.+$/u, '')
     const allowLoopback = isPublicOnly ? false : (strictHttpProxy ? allowGuestLoopbackTargets : allowLoopbackTargets)
+    const blockLoopback = !allowLoopback || isSelfBridgePort(authority.port)
+    let pinnedAllowlist = null
+    if (publicScope?.allowedPrivateIps && normalizedAuthorityHost === publicScope.allowedPrivateHost) {
+      pinnedAllowlist = publicScope.allowedPrivateIps
+    } else if (!strictHttpProxy && !isPublicOnly && req.headers['x-ds-bot-pin-ips'] !== undefined) {
+      const parsedPin = parsePinnedAllowlistHeader(req.headers['x-ds-bot-pin-ips'], { blockLoopback })
+      if (!parsedPin.valid) {
+        endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
+        return
+      }
+      pinnedAllowlist = parsedPin.allowlist
+    }
     if (isMetadataHost(authority.host)) {
+      notifyScopeSsrfBlock(publicScope, { method: 'CONNECT', host: authority.host, port: authority.port, reason: 'metadata' })
       endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
       return
     }
     if (isLoopbackHost(authority.host) && (isSelfBridgePort(authority.port) || !allowLoopback)) {
+      notifyScopeSsrfBlock(publicScope, { method: 'CONNECT', host: authority.host, port: authority.port, reason: 'loopback' })
       endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
       return
     }
     if (isPublicOnly && isPrivateHostOrIp(authority.host, { allowBenchmarkIp: false })) {
+      notifyScopeSsrfBlock(publicScope, { method: 'CONNECT', host: authority.host, port: authority.port, reason: 'private' })
       endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
       return
     }
@@ -2366,8 +2522,6 @@ export async function createProxyBridge({
         const targetUrl = `https://${formatHost(authority.host)}:${String(authority.port)}`
         const candidates = await resolveCandidates(targetUrl, authority.host, authority.port, 'https:', { allowLoopback })
         if (earlyOverflow || closed || clientSocket.destroyed || clientSocket.readableEnded || cancelToken.isCanceled()) return
-        const blockLoopback = !allowLoopback || isSelfBridgePort(authority.port)
-        const directCandidatesOnly = candidates.length > 0 && candidates.every(candidate => candidate.type === 'direct')
         try {
           ;({ socket: upstream } = await dialWithFallback(
             candidates,
@@ -2379,13 +2533,12 @@ export async function createProxyBridge({
             {
               blockLoopback,
               blockPrivate: isPublicOnly,
+              pinnedAllowlist,
+              hasLocalFakeIpTun,
               bridgePort,
               bridgePorts,
               strictHttpProxy,
               cancelToken,
-              // Pure TUN fake-IP networks have no proxy candidate to forward to; allow dialing
-              // the TUN fake-IP directly (literal fake-IPs and mixed DNS stay blocked).
-              allowBenchmarkIp: isPublicOnly && !strictHttpProxy && directCandidatesOnly,
             },
           ))
         } catch (error) {
@@ -2541,6 +2694,7 @@ export async function createProxyBridge({
       clearEarlyChunks()
       if (earlyOverflow || isCanceledError(error) || closed || clientSocket.destroyed) return
       if (isSecurityBlockedError(error)) {
+        notifyScopeSsrfBlock(publicScope, { method: 'CONNECT', host: authority.host, port: authority.port, reason: error.code })
         endConnectWithError(clientSocket, CONNECT_SSRF_FORBIDDEN_RESPONSE)
         return
       }
@@ -2678,6 +2832,52 @@ export async function createProxyBridge({
         proxyRules: `http=127.0.0.1:${String(publicPort)};https=127.0.0.1:${String(publicPort)}`,
         proxyBypassRules: '<-loopback>',
       })
+  // Create a per-task isolated credential scope on `publicServer` so concurrent Electron
+  // web-fetch tasks receive concurrency-safe in-process CONNECT/HTTP SSRF block callbacks
+  // (which Chromium's webRequest.onHeadersReceived never sees on failed CONNECT tunnels) and
+  // optional initial intranet-domain IP-set pinning without weakening public-only enforcement.
+  const createPublicSessionScope = ({ allowedPrivateHost = '', allowedPrivateIps = null, onSsrfBlock = null } = {}) => {
+    if (closed) return null
+    const scopeSecret = randomBytes(24).toString('hex')
+    const scopeAuth = `Basic ${Buffer.from(`dsbot-public:${scopeSecret}`).toString('base64')}`
+    const normalizedHost = String(allowedPrivateHost ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/u, '')
+    let validatedAllowlist = null
+    if (normalizedHost && !isPrivateHostOrIp(normalizedHost, { allowBenchmarkIp: false }) && allowedPrivateIps) {
+      const set = new Set()
+      for (const rawIp of allowedPrivateIps) {
+        const canonical = canonicalizeIp(rawIp)
+        if (!canonical || isMetadataHost(canonical) || isLoopbackHost(canonical)) continue
+        set.add(canonical)
+      }
+      if (set.size > 0) validatedAllowlist = set
+    }
+    let disposed = false
+    const scope = {
+      allowedPrivateHost: validatedAllowlist ? normalizedHost : '',
+      allowedPrivateIps: validatedAllowlist,
+      onSsrfBlock: typeof onSsrfBlock === 'function' ? onSsrfBlock : null,
+    }
+    publicScopes.set(scopeAuth, scope)
+    return {
+      proxyConfig: publicSessionProxy(),
+      answerLogin(authInfo) {
+        if (closed || disposed
+          || authInfo?.isProxy !== true
+          || String(authInfo.scheme ?? '').toLowerCase() !== 'basic'
+          || authInfo.realm !== 'DS Bot'
+          || stripBrackets(authInfo.host) !== '127.0.0.1'
+          || Number(authInfo.port) !== publicPort) {
+          return null
+        }
+        return { username: 'dsbot-public', password: scopeSecret }
+      },
+      dispose() {
+        if (disposed) return
+        disposed = true
+        publicScopes.delete(scopeAuth)
+      },
+    }
+  }
   const answerLogin = (authInfo) => {
     if (closed
       || authInfo?.isProxy !== true
@@ -2701,6 +2901,7 @@ export async function createProxyBridge({
     for (const cancel of cancels) cancel()
     for (const socket of activeSockets) socket.destroy()
     activeSockets.clear()
+    publicScopes.clear()
     badGatewayLogState.clear()
     for (const dispatcher of activeDispatchers) {
       try { await dispatcher.close() } catch { /* ignore close errors */ }
@@ -2716,5 +2917,5 @@ export async function createProxyBridge({
     ])
   }
 
-  return { port: bridgePort, guestPort, publicPort, proxyUrl, publicProxyUrl, applyHostEnv, createFetch, sessionProxy, guestSessionProxy, publicSessionProxy, answerLogin, close }
+  return { port: bridgePort, guestPort, publicPort, proxyUrl, publicProxyUrl, applyHostEnv, createFetch, sessionProxy, guestSessionProxy, publicSessionProxy, createPublicSessionScope, answerLogin, close }
 }

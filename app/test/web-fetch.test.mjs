@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import http from 'node:http'
+import net from 'node:net'
 import { describe, test } from 'node:test'
+import { createProxyBridge } from '../src/proxy-bridge.mjs'
 import { createWebFetchBridge, createWebFetchSessionProxy } from '../src/web-fetch.mjs'
 
 function createFakeElectron({ onLoad } = {}) {
@@ -733,68 +736,90 @@ describe('createWebFetchBridge', () => {
     bridge.close()
   })
 
-  test('createWebFetchSessionProxy keeps initialPrivateDns sessions on the default proxy and fails closed without public config', async () => {
+  test('createWebFetchSessionProxy routes public and initialPrivateDns via scoped public bridge while literal private uses default', async () => {
     const calls = []
-    const defaultConfig = { mode: 'fixed_servers', proxyRules: 'http=127.0.0.1:7777;https=127.0.0.1:7777' }
+    const scopeOptions = []
     const publicConfig = { mode: 'fixed_servers', proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555', proxyBypassRules: '<-loopback>' }
     const configure = createWebFetchSessionProxy({
       applyDefaultSessionProxy: async () => { calls.push('default') },
       getPublicSessionProxy: () => publicConfig,
+      createPublicSessionScope: (opts) => {
+        scopeOptions.push(opts)
+        return { proxyConfig: publicConfig, answerLogin: () => null, dispose: () => { calls.push('dispose') } }
+      },
     })
     const ses = { setProxy: async (config) => { calls.push(config) } }
 
-    assert.deepEqual(await configure(ses, { initialPrivateLiteral: false, initialPrivateDns: true }), { publicProxy: false })
-    assert.equal(calls[0], 'default')
-    assert.equal(calls.length, 1, 'initialPrivateDns must not call setProxy with the public-only config')
-
-    calls.length = 0
-    assert.deepEqual(await configure(ses, { initialPrivateLiteral: false, initialPrivateDns: false }), { publicProxy: true })
+    // Scoped intranet host routes through publicServer with explicit allowedPrivateHost/Ips.
+    const intranetRes = await configure(ses, {
+      initialPrivateLiteral: false,
+      initialPrivateDns: true,
+      allowedPrivateHost: 'wiki.corp',
+      allowedPrivateIps: ['10.0.0.5'],
+    })
+    assert.equal(intranetRes.publicProxy, true)
+    assert.ok(intranetRes.scope)
     assert.deepEqual(calls, [publicConfig])
+    assert.equal(scopeOptions[0].allowedPrivateHost, 'wiki.corp')
+    assert.deepEqual(scopeOptions[0].allowedPrivateIps, ['10.0.0.5'])
 
+    // requirePublic strips any private host exemption even if initialPrivateDns/initialPrivateLiteral were passed.
+    calls.length = 0
+    scopeOptions.length = 0
+    const strictRes = await configure(ses, {
+      initialPrivateLiteral: false,
+      initialPrivateDns: true,
+      requirePublic: true,
+      allowedPrivateHost: 'wiki.corp',
+      allowedPrivateIps: ['10.0.0.5'],
+    })
+    assert.equal(strictRes.publicProxy, true)
+    assert.equal(scopeOptions[0].allowedPrivateHost, '')
+    assert.equal(scopeOptions[0].allowedPrivateIps, null)
+
+    // Literal private fetch stays on default proxy.
     calls.length = 0
     assert.deepEqual(await configure(ses, { initialPrivateLiteral: true }), { publicProxy: false })
     assert.deepEqual(calls, ['default'])
 
+    // Fails closed and disposes scope if setProxy fails or bridge is unready.
     const unready = createWebFetchSessionProxy({
       applyDefaultSessionProxy: async () => {},
-      getPublicSessionProxy: () => null,
+      createPublicSessionScope: () => null,
     })
     await assert.rejects(
       () => unready(ses, { initialPrivateLiteral: false, initialPrivateDns: false }),
       /public proxy bridge is not ready/,
     )
+    calls.length = 0
+    await assert.rejects(
+      () => configure({ setProxy: async () => { throw new Error('setProxy boom') } }, { initialPrivateLiteral: false }),
+      /setProxy boom/,
+    )
+    assert.deepEqual(calls, ['dispose'])
   })
 
-  test('DNS-private intranet initial host keeps the default session proxy, pins details.ip, and blocks private redirects', async () => {
-    const loadedConfigs = []
+  test('DNS-private intranet initial host routes through scoped publicServer, tolerates loopback proxy details.ip, and blocks private redirects/rebinds', async () => {
+    const scopeArgs = []
+    let disposedCount = 0
     const publicConfig = {
       mode: 'fixed_servers',
       proxyRules: 'http=127.0.0.1:5555;https=127.0.0.1:5555',
       proxyBypassRules: '<-loopback>',
     }
-    const defaultConfig = { mode: 'fixed_servers', proxyRules: 'http=127.0.0.1:7777;https=127.0.0.1:7777' }
     const electron = createFakeElectron({
       async onLoad({ wc, ses, url }) {
-        loadedConfigs.push(ses.proxyConfig)
-        let wrongIpBlocked = false
+        // Because the intranet fetch now runs through publicServer with pinned initial IPs,
+        // details.ip reports the loopback bridge IP (127.0.0.1) and must NOT be false-rejected.
+        let proxyIpBlocked = false
         ses.headersReceivedHandler({
           resourceType: 'mainFrame',
           url,
           statusCode: 200,
-          ip: '10.0.0.6',
+          ip: '127.0.0.1',
           responseHeaders: { 'content-type': ['text/html'] },
-        }, ({ cancel }) => { wrongIpBlocked = cancel })
-        assert.equal(wrongIpBlocked, true, 'DNS-private intranet host must reject a private IP outside its initial DNS set')
-
-        let rightIpBlocked = false
-        ses.headersReceivedHandler({
-          resourceType: 'mainFrame',
-          url,
-          statusCode: 200,
-          ip: '10.0.0.5',
-          responseHeaders: { 'content-type': ['text/html'] },
-        }, ({ cancel }) => { rightIpBlocked = cancel })
-        assert.equal(rightIpBlocked, false, 'DNS-private intranet host must accept its initial private IP')
+        }, ({ cancel }) => { proxyIpBlocked = cancel })
+        assert.equal(proxyIpBlocked, false, 'scoped publicServer intranet host must not false-reject loopback proxy details.ip')
 
         const redirectBlocked = await new Promise((resolve) => {
           ses.beforeRequestHandler({ url: 'http://other.corp/secret', resourceType: 'mainFrame' }, ({ cancel }) => resolve(cancel))
@@ -807,8 +832,15 @@ describe('createWebFetchBridge', () => {
       BrowserWindow: electron.BrowserWindow,
       session: electron.session,
       configureSession: createWebFetchSessionProxy({
-        applyDefaultSessionProxy: async (ses) => { ses.proxyConfig = defaultConfig },
-        getPublicSessionProxy: () => publicConfig,
+        applyDefaultSessionProxy: async () => { throw new Error('must not fall back to unpinned default proxy') },
+        createPublicSessionScope: (opts) => {
+          scopeArgs.push(opts)
+          return {
+            proxyConfig: publicConfig,
+            answerLogin: () => ({ username: 'dsbot-public', password: 'scoped-secret' }),
+            dispose: () => { disposedCount += 1 },
+          }
+        },
       }),
       lookup: async (host) => host === 'wiki.corp'
         ? [{ address: '10.0.0.5', family: 4 }]
@@ -823,8 +855,190 @@ describe('createWebFetchBridge', () => {
       'DNS-private intranet initial fetch',
     )
     assert.equal(res.code, 'WEB_REDIRECT_BLOCKED')
-    assert.deepEqual(loadedConfigs, [defaultConfig], 'DNS-private intranet session must use the default proxy config, not the public-only listener')
+    assert.equal(scopeArgs.length, 1)
+    assert.equal(scopeArgs[0].allowedPrivateHost, 'wiki.corp')
+    assert.deepEqual(scopeArgs[0].allowedPrivateIps, ['10.0.0.5'])
+    assert.equal(disposedCount, 1)
+
+    // Tier-1-to-Tier-2 rebind on an intranet host (Tier 1 saw 10.0.0.5, Tier 2 DNS now returns 10.0.0.99)
+    // is rejected pre-window when initialPrivateIps is propagated.
+    const rebindRes = await withDeadline(
+      new Promise(resolve => bridge.handle({
+        type: 'ds-bot:web-fetch',
+        id: 'intranet-rebind',
+        url: 'http://wiki.corp/start',
+        initialPrivateIps: ['10.0.0.99'],
+        timeoutMs: 5000,
+      }, resolve)),
+      'DNS-private intranet rebind',
+    )
+    assert.equal(rebindRes.code, 'WEB_REDIRECT_BLOCKED')
     bridge.close()
+  })
+
+  test('requirePublic forbids initialPrivateDns promotion when a Tier 1 SPA redirect target rebinds to a private IP', async () => {
+    let defaultProxyCalls = 0
+    const electron = createFakeElectron({
+      async onLoad() {
+        throw new Error('must never open a window when requirePublic blocks initial private DNS')
+      },
+    })
+    const bridge = createWebFetchBridge({
+      BrowserWindow: electron.BrowserWindow,
+      session: electron.session,
+      configureSession: createWebFetchSessionProxy({
+        applyDefaultSessionProxy: async () => { defaultProxyCalls += 1 },
+        createPublicSessionScope: () => ({ proxyConfig: { mode: 'fixed_servers', proxyRules: 'http=127.0.0.1:5555' }, answerLogin: () => null, dispose: () => {} }),
+      }),
+      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+      maxConcurrent: 1,
+      settlePollMs: 5,
+      maxSettleWaitMs: 20,
+    })
+
+    const resRedirect = await withDeadline(
+      new Promise(resolve => bridge.handle({
+        type: 'ds-bot:web-fetch',
+        id: 'spa-rebind-redir',
+        url: 'http://rebind.attacker.com/app',
+        requirePublic: true,
+        redirected: true,
+        timeoutMs: 5000,
+      }, resolve)),
+      'requirePublic redirected SPA rebind',
+    )
+    assert.equal(resRedirect.code, 'WEB_REDIRECT_BLOCKED')
+    assert.equal(defaultProxyCalls, 0)
+    assert.equal(electron.windows.length, 0)
+
+    const resDirect = await withDeadline(
+      new Promise(resolve => bridge.handle({
+        type: 'ds-bot:web-fetch',
+        id: 'pub-rebind-direct',
+        url: 'https://rebind.attacker.com/app',
+        requirePublic: true,
+        redirected: false,
+        timeoutMs: 5000,
+      }, resolve)),
+      'requirePublic initial host rebind',
+    )
+    assert.equal(resDirect.code, 'WEB_BLOCKED_URL')
+    assert.equal(defaultProxyCalls, 0)
+    assert.equal(electron.windows.length, 0)
+    bridge.close()
+  })
+
+  test('correlates real proxy-bridge HTTPS CONNECT 403 SSRF blocks across concurrent Tier 2A fetches without cross-request bleed', async () => {
+    const origin = http.createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/plain' }).end('ok'))
+    await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve))
+    const originPort = origin.address().port
+
+    const proxyBridge = await createProxyBridge({
+      getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+      resolveSystemProxy: async () => 'DIRECT',
+      getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+      dnsLookup: async (host) => {
+        const bare = String(host).replace(/\.$/, '')
+        if (bare === 'rebind.attacker.com' || bare === 'sub-private.example') return [{ address: '169.254.169.254', family: 4 }]
+        return [{ address: '93.184.216.34', family: 4 }]
+      },
+      dialDirect: () => net.connect({ host: '127.0.0.1', port: originPort }),
+      hasLocalFakeIpTun: () => false,
+      timeoutMs: 3000,
+      log: { warn: () => {} },
+    })
+
+    const sendRealConnect = (port, auth, authority) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        method: 'CONNECT',
+        path: authority,
+        headers: { host: authority, 'proxy-authorization': auth },
+      })
+      req.once('connect', (res, socket) => { socket.destroy(); resolve({ status: res.statusCode, headers: res.headers }) })
+      req.once('response', (res) => { res.resume(); resolve({ status: res.statusCode, headers: res.headers }) })
+      req.once('error', reject)
+      req.end()
+    })
+
+    let fetchBridge
+    const electron = createFakeElectron({
+      async onLoad({ win, wc, ses, url }) {
+        const authInfo = { isProxy: true, scheme: 'basic', host: '127.0.0.1', port: proxyBridge.publicPort, realm: 'DS Bot' }
+        const creds = fetchBridge.answerProxyLogin(wc, authInfo)
+        assert.ok(creds, 'answerProxyLogin must return per-task publicServer credentials')
+        const auth = `Basic ${Buffer.from(`${creds.username}:${creds.password}`).toString('base64')}`
+
+        if (url.includes('rebind.attacker.com')) {
+          // Real HTTPS CONNECT to publicServer returns 403 + X-DS-Bot-Proxy-Block: ssrf;
+          // Chromium NEVER fires onHeadersReceived on CONNECT failures, only did-fail-load -111.
+          const reply = await sendRealConnect(proxyBridge.publicPort, auth, `rebind.attacker.com:${String(originPort)}`)
+          assert.equal(reply.status, 403)
+          assert.equal(reply.headers['x-ds-bot-proxy-block'], 'ssrf')
+          wc.emit('did-fail-load', {}, -111, 'ERR_TUNNEL_CONNECTION_FAILED', url, true)
+          return
+        }
+        if (url.includes('/redirect-to-rebind')) {
+          const target = `https://rebind.attacker.com:${String(originPort)}/secret`
+          await new Promise(resolve => ses.beforeRequestHandler({ url: target, resourceType: 'mainFrame' }, () => resolve()))
+          const reply = await sendRealConnect(proxyBridge.publicPort, auth, `rebind.attacker.com:${String(originPort)}`)
+          assert.equal(reply.status, 403)
+          wc.emit('did-fail-load', {}, -111, 'ERR_TUNNEL_CONNECTION_FAILED', target, true)
+          return
+        }
+        if (url.includes('/unrelated-tunnel-fail')) {
+          // No SSRF block occurred on this scope: -111 must remain WEB_PROVIDER_ERROR.
+          wc.emit('did-fail-load', {}, -111, 'ERR_TUNNEL_CONNECTION_FAILED', url, true)
+          return
+        }
+        // Healthy mainFrame (even with a blocked HTTPS subresource on the same scope!)
+        const subReply = await sendRealConnect(proxyBridge.publicPort, auth, `sub-private.example:${String(originPort)}`)
+        assert.equal(subReply.status, 403)
+        const mainReply = await sendRealConnect(proxyBridge.publicPort, auth, `public.example:${String(originPort)}`)
+        assert.equal(mainReply.status, 200)
+        ses.completedHandler?.({ resourceType: 'mainFrame', statusCode: 200, responseHeaders: { 'content-type': ['text/html'] } })
+        win._eval = () => ({ url, contentType: 'text/html', html: '<h1>Healthy Concurrent Page</h1>', text: 'Healthy Concurrent Page' })
+        queueMicrotask(() => wc.emit('did-finish-load'))
+      },
+    })
+
+    fetchBridge = createWebFetchBridge({
+      BrowserWindow: electron.BrowserWindow,
+      session: electron.session,
+      configureSession: createWebFetchSessionProxy({
+        applyDefaultSessionProxy: async () => { throw new Error('unexpected default proxy') },
+        createPublicSessionScope: opts => proxyBridge.createPublicSessionScope(opts),
+      }),
+      // TTL=0 simulation: Tier 2A's own pre-check sees a public IP, while proxyBridge resolves 169.254.169.254.
+      lookup: publicLookup,
+      maxConcurrent: 3,
+      settlePollMs: 5,
+      maxSettleWaitMs: 20,
+    })
+
+    try {
+      const [initialBlocked, healthyConcurrent, unrelatedFail] = await Promise.all([
+        withDeadline(new Promise(resolve => fetchBridge.handle({ type: 'ds-bot:web-fetch', id: 'c-init', url: `https://rebind.attacker.com:${String(originPort)}/p`, timeoutMs: 5000 }, resolve)), 'initial HTTPS CONNECT SSRF'),
+        withDeadline(new Promise(resolve => fetchBridge.handle({ type: 'ds-bot:web-fetch', id: 'c-ok', url: `https://public.example:${String(originPort)}/ok`, timeoutMs: 5000 }, resolve)), 'concurrent healthy HTTPS fetch'),
+        withDeadline(new Promise(resolve => fetchBridge.handle({ type: 'ds-bot:web-fetch', id: 'c-err', url: `https://public.example:${String(originPort)}/unrelated-tunnel-fail`, timeoutMs: 5000 }, resolve)), 'concurrent unrelated -111'),
+      ])
+      assert.equal(initialBlocked.code, 'WEB_BLOCKED_URL')
+      assert.equal(healthyConcurrent.result.statusCode, 200)
+      assert.match(healthyConcurrent.result.body.content, /Healthy Concurrent Page/)
+      assert.equal(unrelatedFail.code, 'WEB_PROVIDER_ERROR', 'unrelated -111 on another concurrent task must never bleed SSRF block state')
+
+      const redirectBlocked = await withDeadline(
+        new Promise(resolve => fetchBridge.handle({ type: 'ds-bot:web-fetch', id: 'c-redir', url: `https://public.example:${String(originPort)}/redirect-to-rebind`, timeoutMs: 5000 }, resolve)),
+        'redirect HTTPS CONNECT SSRF',
+      )
+      assert.equal(redirectBlocked.code, 'WEB_REDIRECT_BLOCKED')
+    } finally {
+      fetchBridge.close()
+      await proxyBridge.close()
+      origin.closeAllConnections?.()
+      await new Promise(resolve => origin.close(() => resolve()))
+    }
   })
 
   test('classifies x-ds-bot-proxy-block: ssrf 403 responses on public proxy sessions as WEB_BLOCKED_URL or WEB_REDIRECT_BLOCKED', async () => {

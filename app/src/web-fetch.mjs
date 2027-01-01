@@ -104,10 +104,37 @@ function normalizeUrlForCompare(raw) {
 export function createWebFetchSessionProxy({
   applyDefaultSessionProxy,
   getPublicSessionProxy,
+  createPublicSessionScope,
 } = {}) {
-  return async function configureWebFetchSessionProxy(ses, { initialPrivateLiteral = false, initialPrivateDns = false } = {}) {
+  return async function configureWebFetchSessionProxy(ses, {
+    initialPrivateLiteral = false,
+    initialPrivateDns = false,
+    requirePublic = false,
+    allowedPrivateHost = '',
+    allowedPrivateIps = null,
+    onSsrfBlock = null,
+  } = {}) {
     if (!ses?.setProxy) return { publicProxy: false }
-    if (initialPrivateLiteral || initialPrivateDns) {
+    if (initialPrivateLiteral && !requirePublic) {
+      await applyDefaultSessionProxy?.(ses)
+      return { publicProxy: false }
+    }
+    if (typeof createPublicSessionScope === 'function') {
+      const scope = createPublicSessionScope({
+        allowedPrivateHost: !requirePublic && initialPrivateDns ? allowedPrivateHost : '',
+        allowedPrivateIps: !requirePublic && initialPrivateDns ? allowedPrivateIps : null,
+        onSsrfBlock,
+      })
+      if (!scope?.proxyConfig) throw new Error('public proxy bridge is not ready')
+      try {
+        await ses.setProxy(scope.proxyConfig)
+      } catch (error) {
+        try { scope.dispose?.() } catch {}
+        throw error
+      }
+      return { publicProxy: true, scope }
+    }
+    if (initialPrivateDns && !requirePublic) {
       await applyDefaultSessionProxy?.(ses)
       return { publicProxy: false }
     }
@@ -138,6 +165,7 @@ export function createWebFetchBridge({
   const freeSlots = Array.from({ length: maxConcurrent }, (_, index) => `web-fetch-slot-${index}`)
   const queue = []
   const active = new Map()
+  const activeWindowLoginHandlers = new Map()
 
   const pump = () => {
     while (!closed && freeSlots.length > 0 && queue.length > 0) {
@@ -154,9 +182,9 @@ export function createWebFetchBridge({
   }
 
   async function runTask(task, partition) {
-    const { id, url, timeoutMs, maxBodyChars, reply } = task
+    const { id, url, timeoutMs, maxBodyChars, requirePublic = false, redirected = false, initialPrivateIps = null, reply } = task
     const parsedInitial = new URL(url)
-    const policy = createOriginPolicy(parsedInitial)
+    const policy = createOriginPolicy(parsedInitial, { requirePublic, initialPrivateIps })
     const taskAbort = new AbortController()
     let win
     let ses
@@ -174,6 +202,8 @@ export function createWebFetchBridge({
     let onDownload = null
     let abortPendingWait = null
     let publicProxySession = false
+    let publicProxyScope = null
+    const scopeBlockedHosts = new Set()
     let cleaned = false
     let cleanOk = true
 
@@ -197,10 +227,17 @@ export function createWebFetchBridge({
       abortPendingWait?.()
       abortPendingWait = null
       detachSessionListeners(ses)
-      if (win && !win.isDestroyed?.()) {
-        try { win.destroy() } catch {}
+      if (win) {
+        activeWindowLoginHandlers.delete(win.webContents)
+        if (!win.isDestroyed?.()) {
+          try { win.destroy() } catch {}
+        }
       }
       win = undefined
+      if (publicProxyScope) {
+        try { publicProxyScope.dispose?.() } catch {}
+        publicProxyScope = null
+      }
     }
 
     const releaseSession = async () => {
@@ -211,8 +248,8 @@ export function createWebFetchBridge({
       ses = undefined
       if (target) {
         detachSessionListeners(target)
-        // Storage/cache cleanup must never hang the slot: if the session's IPC stalls,
-        // bound it and retire the partition since the wipe is unconfirmed.
+        // Storage/cache/auth/connection cleanup must never hang the slot: if the session's IPC
+        // stalls, bound it and retire the partition since the wipe is unconfirmed.
         let cleanupTimer
         const timeout = new Promise((resolve) => {
           cleanupTimer = setTimeout(() => resolve('timeout'), Math.max(1, cleanupTimeoutMs))
@@ -223,6 +260,7 @@ export function createWebFetchBridge({
             Promise.resolve().then(() => target.clearStorageData?.()),
             Promise.resolve().then(() => target.clearCache?.()),
             Promise.resolve().then(() => target.clearAuthCache?.()),
+            Promise.resolve().then(() => target.closeAllConnections?.()),
           ]),
           timeout,
         ])
@@ -259,17 +297,37 @@ export function createWebFetchBridge({
     }, timeoutMs)
 
     const runBody = async () => {
+      if (policy.requirePublic && !policy.isTargetHostAllowed(policy.initialHost)) {
+        finish({
+          type: 'ds-bot:web-fetch-response',
+          id,
+          code: redirected ? 'WEB_REDIRECT_BLOCKED' : 'WEB_BLOCKED_URL',
+          error: redirected
+            ? `redirect from public host to private address (${policy.initialHost}) is blocked`
+            : `private address (${policy.initialHost}) is blocked`,
+        })
+        return
+      }
       if (!policy.initialPrivateLiteral && isIP(policy.initialHost) === 0) {
         try {
           const records = await resolveRecords(policy.initialHost, lookup, taskAbort.signal)
           if (task.aborted || settled) return
           const classification = policy.classifyInitialRecords(records)
           if (!classification.allowed) {
+            const code = (classification.reason === 'private-blocked' && redirected)
+              || classification.reason === 'private-rebind'
+              ? 'WEB_REDIRECT_BLOCKED'
+              : 'WEB_BLOCKED_URL'
+            const error = classification.reason === 'mixed'
+              ? `mixed public/private DNS resolution (${policy.initialHost}) is blocked`
+              : redirected
+                ? `redirect from public host to private address (${policy.initialHost}) is blocked`
+                : `private address (${policy.initialHost}) is blocked`
             finish({
               type: 'ds-bot:web-fetch-response',
               id,
-              code: 'WEB_BLOCKED_URL',
-              error: `mixed public/private DNS resolution (${policy.initialHost}) is blocked`,
+              code,
+              error,
             })
             return
           }
@@ -288,12 +346,28 @@ export function createWebFetchBridge({
       let configureSettled = false
       let configureFailed = false
       let configureResult
+      const allowedPrivateIps = policy.hasInitialDnsPrivateIps() ? policy.getInitialDnsPrivateIps() : null
+      const onSsrfBlock = ({ host } = {}) => {
+        const normalized = normalizeHost(host)
+        if (normalized) scopeBlockedHosts.add(normalized)
+      }
       const configurePromise = Promise.resolve()
         .then(() => configureSession?.(ses, {
           initialPrivateLiteral: policy.initialPrivateLiteral,
           initialPrivateDns: policy.hasInitialDnsPrivateIps(),
+          requirePublic: policy.requirePublic,
+          allowedPrivateHost: allowedPrivateIps ? policy.initialHost : '',
+          allowedPrivateIps,
+          onSsrfBlock,
         }))
-        .then((result) => { configureResult = result; configureSettled = true }, () => { configureSettled = true; configureFailed = true })
+        .then((result) => {
+          configureSettled = true
+          if (taskAbort.signal.aborted || settled || cleaned) {
+            try { result?.scope?.dispose?.() } catch {}
+            return
+          }
+          configureResult = result
+        }, () => { configureSettled = true; configureFailed = true })
       await raceWithSignal(configurePromise, taskAbort.signal).catch(() => {})
       if (taskAbort.signal.aborted && !configureSettled) cleanOk = false
       if (configureFailed) {
@@ -308,8 +382,12 @@ export function createWebFetchBridge({
         }
         return
       }
-      if (task.aborted || settled) return
+      if (task.aborted || settled) {
+        try { configureResult?.scope?.dispose?.() } catch {}
+        return
+      }
       publicProxySession = configureResult?.publicProxy === true
+      publicProxyScope = configureResult?.scope ?? null
       ses.setPermissionRequestHandler?.((_wc, _permission, callback) => { callback(false) })
       ses.setPermissionCheckHandler?.(() => false)
 
@@ -429,7 +507,7 @@ export function createWebFetchBridge({
         if (publicProxySession && isMain && details?.statusCode === 403
           && readHeaderValue(details?.responseHeaders, 'x-ds-bot-proxy-block').trim().toLowerCase() === 'ssrf') {
           proxyBlockedHost = reqHost || 'private address'
-          proxyBlockedIsRedirect = normalizeUrlForCompare(reqUrl) !== normalizeUrlForCompare(url)
+          proxyBlockedIsRedirect = redirected || normalizeUrlForCompare(reqUrl) !== normalizeUrlForCompare(url)
           callback({ cancel: true })
           return
         }
@@ -485,11 +563,16 @@ export function createWebFetchBridge({
         },
       })
       const wc = win.webContents
+      if (publicProxyScope?.answerLogin) {
+        activeWindowLoginHandlers.set(wc, authInfo => publicProxyScope?.answerLogin?.(authInfo) ?? null)
+      }
       wc.setAudioMuted?.(true)
       wc.setWindowOpenHandler?.(() => ({ action: 'deny' }))
       wc.on?.('login', (event, details, authInfo, callback) => {
         event.preventDefault?.()
-        const creds = authInfo?.isProxy ? onProxyLogin?.(details, authInfo) : null
+        const creds = authInfo?.isProxy
+          ? (publicProxyScope?.answerLogin?.(authInfo) ?? onProxyLogin?.(details, authInfo))
+          : null
         if (creds) callback?.(creds.username, creds.password)
         else callback?.()
       })
@@ -510,6 +593,21 @@ export function createWebFetchBridge({
         }
         const onFinish = () => settleLoad(resolve)
         const onGone = () => settleLoad(reject, new Error('renderer closed'))
+        const latchProxyConnectBlock = (failedUrl) => {
+          if (proxyBlockedHost || !publicProxySession || scopeBlockedHosts.size === 0) return
+          const candidates = [failedUrl, currentMainUrl, url].filter(u => typeof u === 'string' && u.length > 0)
+          for (const candidateUrl of candidates) {
+            try {
+              const parsed = new URL(candidateUrl)
+              const host = normalizeHost(parsed.hostname)
+              if (host && scopeBlockedHosts.has(host)) {
+                proxyBlockedHost = parsed.hostname || host
+                proxyBlockedIsRedirect = redirected || normalizeUrlForCompare(candidateUrl) !== normalizeUrlForCompare(url)
+                return
+              }
+            } catch {}
+          }
+        }
         const blockedErrorMessage = () => proxyBlockedHost
           ? (proxyBlockedIsRedirect
               ? `redirect from public host to private address (${proxyBlockedHost}) is blocked`
@@ -517,8 +615,9 @@ export function createWebFetchBridge({
           : blockedRedirectHost
             ? `redirect from public host to private address (${blockedRedirectHost}) is blocked`
             : ''
-        const onFail = (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+        const onFail = (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
           if (isMainFrame === false) return
+          latchProxyConnectBlock(validatedURL)
           // -3 is ERR_ABORTED, emitted routinely during redirects unless we deliberately blocked/cancelled.
           if (errorCode === -3 && !blockedRedirectHost && !proxyBlockedHost && !cancelledMainFrame && !unsupportedContentType && !downloadTriggered && !task.aborted) return
           settleLoad(reject, new Error(blockedErrorMessage() || (cancelledMainFrame
@@ -535,6 +634,7 @@ export function createWebFetchBridge({
         wc.once?.('destroyed', onGone)
         wc.once?.('render-process-gone', onGone)
         void Promise.resolve(wc.loadURL(url)).catch((error) => {
+          latchProxyConnectBlock(currentMainUrl)
           if (error?.code === 'ERR_ABORTED' && !blockedRedirectHost && !proxyBlockedHost && !cancelledMainFrame && !unsupportedContentType && !downloadTriggered && !task.aborted) return
           settleLoad(reject, blockedErrorMessage() ? new Error(blockedErrorMessage()) : error)
         })
@@ -676,6 +776,9 @@ export function createWebFetchBridge({
         url: parsedUrl.toString(),
         timeoutMs: clamp(message.timeoutMs, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS, 15_000),
         maxBodyChars: clamp(message.maxBodyChars, MIN_BODY_CHARS, MAX_BODY_CHARS, 100_000),
+        requirePublic: message.requirePublic === true,
+        redirected: message.redirected === true,
+        initialPrivateIps: Array.isArray(message.initialPrivateIps) ? message.initialPrivateIps.filter(ip => typeof ip === 'string') : null,
         aborted: false,
         reply,
         cancel: null,
@@ -690,6 +793,11 @@ export function createWebFetchBridge({
       pump()
       return true
     },
+    answerProxyLogin(webContents, authInfo) {
+      if (!webContents || authInfo?.isProxy !== true) return null
+      const handler = activeWindowLoginHandlers.get(webContents)
+      return handler ? handler(authInfo) : null
+    },
     close() {
       closed = true
       queue.length = 0
@@ -698,6 +806,7 @@ export function createWebFetchBridge({
         task.cancel?.('WEB_ABORTED', 'web fetch bridge closed')
       }
       active.clear()
+      activeWindowLoginHandlers.clear()
     },
   }
 }
