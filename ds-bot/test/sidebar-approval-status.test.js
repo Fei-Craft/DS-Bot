@@ -16,6 +16,7 @@ const { outputFiles } = await build({
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
 
+let pendingEffects = null
 const react = {
   Component: class {},
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
@@ -23,13 +24,15 @@ const react = {
   useCallback: fn => fn,
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: Symbol('Fragment'),
-  useEffect() {}, useLayoutEffect() {}, useState: initial => [initial, () => {}],
+  useEffect(fn) { if (pendingEffects) pendingEffects.push(fn) }, useLayoutEffect() {}, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
   useMemo: make => make(), useRef: current => ({ current }), useId: () => 'id',
 }
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
-  module, exports: module.exports, window: { innerWidth: 1280 },
-  document: { body: {}, documentElement: { hasAttribute: () => false }, querySelector: () => null },
+  module, exports: module.exports,
+  window: { innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+  document: { body: {}, documentElement: { hasAttribute: () => false }, querySelector: () => null, addEventListener: () => {}, removeEventListener: () => {} },
+  setTimeout: () => 0, clearTimeout: () => {},
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: child => child } : {}),
 })
 const { TeamSidebar, HeaderPill, DetailsDrawer, waitsOf, waitLineOf } = module.exports
@@ -961,7 +964,16 @@ test('the row keeps the engine badge next to the name and puts the role tag afte
   assert.deepEqual(order, ['bt-row-title', 'bt-agent-badge', 'bt-tag'])
 })
 
-test('UpdateButton aria-label and title reflect failed rollback or failed update instead of falling back to undefined DSH version', () => {
+test('UpdateButton aria-label and title reflect failed rollback or failed update instead of falling back to undefined DSH version', async () => {
+  pendingEffects = []
+  try {
+    renderSidebar({ update: { available: true, phase: 'idle' } })
+    for (const fn of pendingEffects) fn()
+  } finally {
+    pendingEffects = null
+  }
+  await new Promise(resolve => setImmediate(resolve))
+
   const buttonFor = (update) => walk(
     renderSidebar({ update }),
     node => node.type === 'button' && classes(node).includes('bt-update'),

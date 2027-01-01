@@ -17,6 +17,7 @@ import { useTeam } from '../team/context.tsx'
 import { Sheet } from '../nav/sheet.tsx'
 import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pending.ts'
 import { markSeen } from '../team/seen.ts'
+import { ActionFeedbackToast } from '../ui/action-feedback.tsx'
 import { t } from '../ui/i18n.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
 import { afterSheets } from '../ui/sheet-exit.ts'
@@ -1214,11 +1215,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         onClose={() => setMenuText(null)}
         onSelect={() => { const text = menuText; setMenuText(null); afterSheets(() => { setReaderTitle(null); setReaderText(text) }) }} />
       <Modal visible={readerText !== null} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setReaderText(null)}>
-        <Sheet>
+        <Sheet toastActive={false}>
           <TopBar title={readerTitle ?? t('Select text')} leave="close" onBack={() => setReaderText(null)} />
           <ScrollView contentContainerStyle={{ padding: 20, paddingTop: 8, paddingBottom: insets.bottom + 24 }}>
             <Text selectable style={[type.bubble, { color: p.ink, fontFamily: readerTitle === null || readerTitle.match(/\.(md|markdown|txt)$/i) ? undefined : 'monospace' }]}>{readerText ?? ''}</Text>
           </ScrollView>
+          <ActionFeedbackToast inModal active={readerText !== null} />
         </Sheet>
       </Modal>
       <Modal visible={preview !== null} animationType="slide" onRequestClose={closePreview}>
@@ -1229,6 +1231,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
               : preview.body === undefined ? <ActivityIndicator style={styles.loading} color={p.accent} />
                 : preview.body.kind === 'html' ? <DocumentView content={preview.body.content} p={p} />
                   : <ScrollView contentContainerStyle={{ padding: 20 }}><Text selectable style={[type.bubble, { color: p.ink }]}>{preview.body.content}</Text></ScrollView>}
+            <ActionFeedbackToast inModal active={preview !== null} />
           </View>
         ) : null}
       </Modal>

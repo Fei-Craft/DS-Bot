@@ -1349,6 +1349,7 @@ export const KO = {
   'Restart DSH to start using DSH {version}.': 'DSH {version} 사용을 시작하려면 DSH를 재시작하세요.',
   'Update DS Bot {version} first.': '먼저 DS Bot {version}을(를) 업데이트하세요.',
   'Open updates': '업데이트 열기',
+  'Could not open updates': '업데이트를 열 수 없습니다',
 
   // Command palette
   Messages: '메시지',

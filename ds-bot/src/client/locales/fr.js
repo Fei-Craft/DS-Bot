@@ -1346,6 +1346,7 @@ export const FR = {
   "Restart DSH to start using DSH {version}.": "Redémarrez DSH pour commencer à utiliser DSH {version}.",
   "Update DS Bot {version} first.": "Mettez d’abord à jour DS Bot {version}.",
   "Open updates": "Ouvrir les mises à jour",
+  "Could not open updates": "Impossible d’ouvrir les mises à jour",
   "Messages": "Messages",
   "Commands": "Commandes",
   "Search Bots, chats and messages": "Rechercher des Bots, discussions et messages",

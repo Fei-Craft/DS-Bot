@@ -12,6 +12,7 @@ import { openMobileReleaseNotes } from '../team/release-notes.ts'
 import { openMobileAnnouncements, setMobileAnnouncementsEnabled, useMobileAnnouncements } from '../team/announcements.ts'
 import { AnnouncementModal } from '../ui/AnnouncementModal.tsx'
 import { ReleaseNotesModal } from '../ui/ReleaseNotesModal.tsx'
+import { useAsyncAction } from '../ui/async-action.ts'
 import { t } from '../ui/i18n.ts'
 import { Button, ButtonRow, ChoiceRow, ErrorNote, InputRow, Page, PageScroll, Row, Section, Segmented, SwitchRow } from '../ui/form.tsx'
 import { CheckIcon, ChevronRightIcon } from '../ui/icons.tsx'
@@ -540,12 +541,76 @@ export function Updates({ navigation }: any) {
   const [diag, setDiag] = useState<{ total?: number; entries?: { text?: string }[] } | null>(null)
   const [log, setLog] = useState<string[] | null>(null)
   const [copied, setCopied] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const check = () => { setBusy(true); void call('update-check').then(v => { const r = v as { update?: typeof update; dsh?: typeof dsh } | typeof update; setUpdate((r as { update?: typeof update }).update ?? (r as typeof update)); setDsh((r as { dsh?: typeof dsh }).dsh ?? null) }).catch(() => {}).finally(() => setBusy(false)) }
+  const checkAction = useAsyncAction({ latestOnly: true })
+  const pollAction = useAsyncAction({ showFeedback: false, latestOnly: true })
+  const diagAction = useAsyncAction({ latestOnly: true })
+  const logAction = useAsyncAction()
+  const clearAction = useAsyncAction({ surfaceAfterDispose: true })
+  const installAction = useAsyncAction({ surfaceAfterDispose: true })
+  const installDshAction = useAsyncAction({ surfaceAfterDispose: true })
+  const diagGenRef = useRef(0)
+  const appliedDiagGenRef = useRef(0)
+  const checkGenRef = useRef(0)
+  const appliedCheckGenRef = useRef(0)
+  const loadDiagnostics = () => {
+    void diagAction.execute(async () => {
+      const gen = ++diagGenRef.current
+      try {
+        const v = await call('diagnostics')
+        return { gen, v, stale: false }
+      } catch (err) {
+        if (gen <= appliedDiagGenRef.current) return { gen, v: undefined, stale: true }
+        throw err
+      }
+    }, { dedupe: false }, ({ gen, v, stale }) => {
+      if (!stale && gen > appliedDiagGenRef.current) {
+        appliedDiagGenRef.current = gen
+        setDiag(v as typeof diag)
+      }
+    })
+  }
+  const applyCheckResult = (v: unknown) => {
+    const r = v as { update?: typeof update; dsh?: typeof dsh } | typeof update
+    setUpdate((r as { update?: typeof update }).update ?? (r as typeof update))
+    setDsh((r as { dsh?: typeof dsh }).dsh ?? null)
+  }
+  const refreshUpdate = (action = checkAction) => {
+    void action.execute(async () => {
+      const gen = ++checkGenRef.current
+      if (action === checkAction && gen - 1 > appliedCheckGenRef.current) {
+        appliedCheckGenRef.current = gen - 1
+      }
+      try {
+        const v = await call('update-check')
+        return { gen, v, stale: false }
+      } catch (err) {
+        if (gen <= appliedCheckGenRef.current) return { gen, v: undefined, stale: true }
+        if (action === checkAction) appliedCheckGenRef.current = gen
+        throw err
+      }
+    }, { dedupe: false }, ({ gen, v, stale }) => {
+      if (!stale && gen > appliedCheckGenRef.current) {
+        appliedCheckGenRef.current = gen
+        checkAction.clearError()
+        applyCheckResult(v)
+      }
+    })
+  }
+  const check = () => {
+    refreshUpdate(checkAction)
+  }
   useEffect(() => {
     check()
-    void call('diagnostics').then(v => setDiag(v as typeof diag)).catch(() => {})
+    loadDiagnostics()
   }, [])
+  const installing = update?.phase === 'installing' || dsh?.phase === 'installing'
+  useEffect(() => {
+    if (!installing) return undefined
+    const timer = setInterval(() => {
+      refreshUpdate(pollAction)
+    }, 2000)
+    return () => clearInterval(timer)
+  }, [installing])
   const updateText = (u: typeof update) => {
     if (u === null) return '—'
     if (u.phase === 'installing') return t('Updating DS Bot…')
@@ -568,25 +633,86 @@ export function Updates({ navigation }: any) {
     if (d.available) return t('DSH {version} is available', { version: d.verified ?? d.latest ?? '' })
     return t('Up to date')
   }
-  const loadLog = () => { if (log !== null) { setLog(null); return } void call('diagnostics-log').then(v => setLog(typeof v === 'string' ? v.split('\n') : [])).catch(() => {}) }
-  const clearDiag = () => { void call('diagnostics-clear').catch(() => {}) }
+  const loadLog = () => {
+    if (log !== null) { setLog(null); return }
+    void logAction.once('diagnostics-log', undefined, v => setLog(typeof v === 'string' ? v.split('\n') : []))
+  }
+  const clearDiag = () => {
+    void clearAction.once('diagnostics-clear', undefined, () => {
+      appliedDiagGenRef.current = diagGenRef.current
+      diagAction.clearError()
+      logAction.reset()
+      setLog(null)
+      loadDiagnostics()
+    })
+  }
+  const installUpdate = () => {
+    void installAction.once('update-install', undefined, (v) => {
+      if (v && typeof v === 'object') {
+        appliedCheckGenRef.current = checkGenRef.current
+        const r = v as { update?: typeof update; dsh?: typeof dsh } | NonNullable<typeof update>
+        if ('update' in r) {
+          if (r.update !== undefined) setUpdate(r.update)
+          if (r.dsh !== undefined) setDsh(r.dsh)
+        } else {
+          setUpdate(r as typeof update)
+        }
+      }
+      refreshUpdate()
+    })
+  }
+  const installDshUpdate = () => {
+    void installDshAction.once('dsh-update-install', undefined, (v) => {
+      if (v && typeof v === 'object') {
+        appliedCheckGenRef.current = checkGenRef.current
+        const r = v as { dsh?: typeof dsh } | NonNullable<typeof dsh>
+        setDsh('dsh' in r ? (r.dsh ?? null) : (r as typeof dsh))
+      }
+      refreshUpdate()
+    })
+  }
+  const botInstalling = installAction.busy || update?.phase === 'installing'
+  const dshInstalling = installDshAction.busy || dsh?.phase === 'installing'
   return (
     <Page><TopBar title={t('Updates & diagnostics')} onBack={() => navigation.goBack()} />
       <PageScroll>
         <Section>
           <Row label={update?.current ? `DS Bot ${update.current}` : t('DS Bot')} hint={updateText(update)} />
           {update?.notes ? <Row label={t('What is new')} hint={update.notes} /> : null}
-          {update?.available === true ? <Row action label={t('Install update')} onPress={() => void call('update-install')} /> : null}
-          <Row action={!busy} disabled={busy} label={busy ? t('Checking for updates…') : t('Check for updates')} onPress={busy ? undefined : check} />
+          {update?.available === true ? (
+            <Row
+              action={!botInstalling}
+              disabled={botInstalling}
+              label={botInstalling ? t('Updating DS Bot…') : t('Install update')}
+              onPress={botInstalling ? undefined : installUpdate}
+            />
+          ) : null}
+          <Row
+            action={!checkAction.busy}
+            disabled={checkAction.busy}
+            label={checkAction.busy ? t('Checking for updates…') : t('Check for updates')}
+            onPress={checkAction.busy ? undefined : check}
+          />
         </Section>
         <Section>
           <Row label={dsh?.current ? `DSH ${dsh.current}` : t('DSH')} hint={dshText(dsh)} />
-          {dsh?.available === true ? <Row action label={t('Install DSH update')} onPress={() => void call('dsh-update-install')} /> : null}
+          {dsh?.available === true ? (
+            <Row
+              action={!dshInstalling}
+              disabled={dshInstalling}
+              label={dshInstalling ? t('Updating DSH…') : t('Install DSH update')}
+              onPress={dshInstalling ? undefined : installDshUpdate}
+            />
+          ) : null}
         </Section>
         <Section label={t('Diagnostics')}>
           <Row label={t('Log entries')} value={diag !== null ? String(diag.total ?? diag.entries?.length ?? 0) : '—'} />
           {diag?.entries?.length ? <Row label={t('Last entry')} hint={diag.entries[diag.entries.length - 1]?.text ?? ''} /> : null}
-          <Row label={log === null ? t('Diagnostics log') : t('Hide log')} onPress={loadLog} />
+          <Row
+            disabled={logAction.busy}
+            label={logAction.busy ? t('Loading…') : log === null ? t('Diagnostics log') : t('Hide log')}
+            onPress={logAction.busy ? undefined : loadLog}
+          />
           {log !== null ? (
             <View style={[styles.unfold, { backgroundColor: p.hover }]}>
               <ScrollView nestedScrollEnabled style={styles.source} contentContainerStyle={{ padding: 16, paddingBottom: 4 }}>
@@ -595,7 +721,12 @@ export function Updates({ navigation }: any) {
               <ButtonRow><Button label={copied ? t('Copied') : t('Copy all')} onPress={() => { void Clipboard.setStringAsync(log.join('\n')); setCopied(true); setTimeout(() => setCopied(false), 1500) }} /></ButtonRow>
             </View>
           ) : null}
-          <Row danger label={t('Clear diagnostics')} onPress={() => confirmDanger(t('Clear diagnostics?'), t('Clear'), clearDiag)} />
+          <Row
+            danger
+            disabled={clearAction.busy}
+            label={clearAction.busy ? t('Clearing…') : t('Clear diagnostics')}
+            onPress={clearAction.busy ? undefined : () => confirmDanger(t('Clear diagnostics?'), t('Clear'), clearDiag)}
+          />
         </Section>
       </PageScroll>
     </Page>

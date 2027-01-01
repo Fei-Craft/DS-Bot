@@ -14,11 +14,10 @@ export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, stepMenuFocus, useAutoHideScrollbar, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
-import { clientErrors } from './diagnostics.js'
+import { clientErrors, markNoted, noteClientError, quietly } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
-import { quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
 import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -26,6 +25,7 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
+import { requestWindowReload } from './reload-action.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -1702,114 +1702,148 @@ export function TeamSidebar(props) {
 // or a newer verified DSH — is available, then the install's progress and
 // result. Its card has one row each for the bot and DSH, with their versions,
 // the release notes link, and each row's own button.
+let loadedUpdateButton = null
+let lastUpdateChunkUrl = null
+let loadErrorToastToken = null
+
+function findUpdateChunkUrl(err) {
+  const msg = String(err?.message ?? err ?? '')
+  const match = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]*update-button[^\s'")]*\.js(?:[?#][^\s'")]*)?/i)
+  if (match) return match[0]
+  try {
+    const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const name = String(entries[i]?.name ?? '')
+      if (/\/update-button(?:-[^/?#]+)?\.js(?:$|[?#])/i.test(name)) return name
+    }
+  } catch { /* ignore */ }
+  return null
+}
+
+function bustUpdateChunkUrl(url, attempt) {
+  const raw = String(url ?? '')
+  if (!raw || attempt <= 0) return raw
+  const hashIdx = raw.indexOf('#')
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : ''
+  const withoutHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw
+  const queryIdx = withoutHash.indexOf('?')
+  if (queryIdx < 0) return `${withoutHash}?retry=${attempt}${hash}`
+  const base = withoutHash.slice(0, queryIdx)
+  const params = new URLSearchParams(withoutHash.slice(queryIdx + 1))
+  params.set('retry', String(attempt))
+  return `${base}?${params.toString()}${hash}`
+}
+
+function resolveUpdateChunkRetryUrl(attempt) {
+  const url = lastUpdateChunkUrl || findUpdateChunkUrl(null)
+  if (url) return bustUpdateChunkUrl(url, attempt)
+  try {
+    const selfUrl = import.meta?.url
+    if (typeof selfUrl === 'string' && /\/sidebar\.js(?:$|[?#])/i.test(selfUrl)) {
+      return bustUpdateChunkUrl(new URL('./update-button.js', selfUrl).href, attempt)
+    }
+  } catch { /* ignore */ }
+  return null
+}
+
+function loadUpdateButtonChunk(attempt) {
+  if (attempt > 0) {
+    const retryUrl = resolveUpdateChunkRetryUrl(attempt)
+    if (retryUrl) return import(/* @vite-ignore */ retryUrl)
+  }
+  return import('./update-button.js')
+}
+
 function UpdateButton({ useUpdate, actions }) {
   const update = useUpdate(value => value)
-  const [open, setOpen] = useState(false)
-  const [shown, leaving] = useLinger(open, 120)
-  const [box, setBox] = useState(null)
-  const [error, setError] = useState('')
-  const [dshError, setDshError] = useState('')
-  const button = useRef(null)
-  useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
-  useEffect(() => {
-    if (!open) return undefined
-    const onDown = (event) => {
-      if (event.target instanceof Element && (event.target.closest('.bt-update-pop') || button.current?.contains(event.target))) return
-      setOpen(false)
-    }
-    window.addEventListener('mousedown', onDown)
-    return () => { window.removeEventListener('mousedown', onDown) }
-  }, [open])
   const phase = update?.phase ?? 'idle'
   const dsh = update?.dsh
   const dshPhase = dsh?.phase ?? 'idle'
-  const dshRow = showsDshRow(dsh, update?.app)
-  // Hooks first: an update that turns visible after the sidebar mounted would
-  // otherwise add hooks on a later render and crash the slot.
-  const tick = useViewport(open)
-  useLayoutEffect(() => {
-    if (!open) return
-    const rect = button.current?.getBoundingClientRect()
-    if (rect) setBox({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 })
-  }, [open, tick])
-  if (!update?.available && !dshRow && phase === 'idle' && dshPhase === 'idle') return null
-  const cloudPhase = phase === 'installing' || dshPhase === 'installing' ? 'installing' : phase !== 'idle' ? phase : dshPhase
-  const toggle = () => setOpen(value => !value)
-  const start = () => {
-    setError('')
-    void actions.installUpdate().catch(failure => setError(hostText(failure?.message ?? String(failure))))
+  const visible = Boolean(update?.available || showsDshRow(dsh, update?.app) || phase !== 'idle' || dshPhase !== 'idle')
+  const [Comp, setComp] = useState(() => loadedUpdateButton)
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const myTokenRef = useRef(null)
+  const dismissLoadErrorToast = useCallback(() => {
+    if (loadErrorToastToken !== null) {
+      const token = loadErrorToastToken
+      loadErrorToastToken = null
+      if (myTokenRef.current === token) myTokenRef.current = null
+      actions?.dismissToast?.(token)
+    }
+  }, [actions])
+  const retryLoad = useCallback(() => {
+    dismissLoadErrorToast()
+    if (loadedUpdateButton) {
+      setLoadFailed(false)
+      setComp(() => loadedUpdateButton)
+      return
+    }
+    // Without a discoverable chunk URL to cache-bust, retrying the exact same
+    // dynamic import specifier hits the browser's cached rejected module record;
+    // reload the window safely (preserving drafts / confirming unsent files).
+    if (!resolveUpdateChunkRetryUrl(loadAttempt + 1) && typeof globalThis.location?.reload === 'function') {
+      requestWindowReload({
+        onBlocked: (reason) => {
+          const message = (typeof reason === 'string' && reason.trim()) || t('Could not open updates')
+          const token = actions?.reportError?.(markNoted(new Error(message)), 'update-button', {
+            action: { label: t('Try again'), run: retryLoad },
+          })
+          myTokenRef.current = token ?? null
+          loadErrorToastToken = myTokenRef.current
+        },
+      })
+      return
+    }
+    setLoadFailed(false)
+    setLoadAttempt(n => n + 1)
+  }, [actions, dismissLoadErrorToast, loadAttempt])
+  useEffect(() => {
+    if (!visible) {
+      dismissLoadErrorToast()
+      return undefined
+    }
+    if (Comp) return undefined
+    let live = true
+    void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
+      loadedUpdateButton = Loaded
+      if (live) {
+        dismissLoadErrorToast()
+        setLoadFailed(false)
+        setComp(() => Loaded)
+      }
+    }).catch((err) => {
+      lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl
+      if (!live) return
+      setLoadFailed(true)
+      noteClientError('update-button', err)
+      const token = actions?.reportError?.(markNoted(new Error(t('Could not open updates'))), 'update-button', {
+        action: { label: t('Try again'), run: retryLoad },
+      })
+      myTokenRef.current = token ?? null
+      loadErrorToastToken = myTokenRef.current
+    })
+    return () => {
+      live = false
+      if (myTokenRef.current !== null && loadErrorToastToken === myTokenRef.current) {
+        dismissLoadErrorToast()
+      }
+    }
+  }, [visible, Comp, loadAttempt, actions, retryLoad, dismissLoadErrorToast])
+  if (!visible) return null
+  if (Comp) return h(Comp, { useUpdate, actions })
+  if (loadFailed) {
+    const label = t('Try again')
+    return h('button', {
+      type: 'button',
+      className: 'bt-round bt-update',
+      'data-phase': 'failed',
+      'aria-label': label,
+      title: label,
+      onClick: retryLoad,
+    }, h(CloudDownloadIcon, { done: false }), h('span', { className: 'bt-update-dot', 'aria-hidden': true }))
   }
-  const startRollback = () => {
-    if (!update?.targetVersion || typeof actions.rollbackUpdate !== 'function') return
-    setError('')
-    void actions.rollbackUpdate(update.targetVersion).catch(failure => setError(hostText(failure?.message ?? String(failure))))
-  }
-  const startDsh = () => {
-    setDshError('')
-    void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
-  }
-  const isRollback = phase !== 'idle' && update?.action === 'rollback'
-  const botTargetVersion = phase === 'idle' ? update?.latest : (update?.installed ?? update?.targetVersion ?? update?.latest)
-  const message = error || (phase === 'failed' ? update.error : '')
-  const dshMessage = dshError || (dshPhase === 'failed' ? dsh?.error : '')
-  const label = phase === 'installing' ? (isRollback ? t('Rolling back DS Bot…') : t('Updating DS Bot…'))
-    : dshPhase === 'installing' ? t('Updating DSH…')
-      : phase === 'installed' ? t('DS Bot {version} is installed. Restart DSH to use it.', { version: botTargetVersion })
-        : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
-          : dshPhase === 'installed' ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
-            : phase === 'failed' ? (isRollback
-                ? (botTargetVersion ? t('Could not roll back to {version}.', { version: botTargetVersion }) : t('Could not roll back.'))
-                : (message ? t('The update did not finish: {reason}', { reason: hostText(message) }) : t('DS Bot update')))
-              : dshPhase === 'failed' ? (dshMessage ? t('The update did not finish: {reason}', { reason: hostText(dshMessage) }) : t('DSH update'))
-                : update?.available ? t('DS Bot {version} is available', { version: update.latest })
-                  : dsh?.verified ? t('DSH {version} is available', { version: dsh.verified }) : t('DS Bot update')
-  const dshText = dshPhase === 'installed'
-    ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
-    : dsh?.available === false && dsh?.blockedBy
-      ? t('Update DS Bot {version} first.', { version: dsh.blockedBy })
-      : t('You have {version}.', { version: dsh?.current })
-  return h(Fragment, null,
-    h('button', {
-      ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
-      'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
-    }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, className: 'bt-update-pop' },
-      update?.available || phase !== 'idle' ? h(Fragment, null,
-        h('div', { className: 'bt-update-title' }, (phase === 'installed' || phase === 'updated') && !isRollback ? t('Update installed') : t('DS Bot {version}', { version: botTargetVersion })),
-        h('div', { className: 'bt-update-text' }, phase === 'installed'
-          ? t('Restart DSH to start using DS Bot {version}.', { version: botTargetVersion })
-          : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
-            : t('You have {version}.', { version: update.current })),
-        message ? h('div', { className: 'bt-update-error', role: 'alert' }, isRollback ? t('The rollback did not finish: {reason}', { reason: hostText(message) }) : t('The update did not finish: {reason}', { reason: hostText(message) })) : null,
-        h('div', { className: 'bt-update-actions' },
-          update.notesUrl ? h('a', { className: 'bt-update-notes', href: update.notesUrl, target: '_blank', rel: 'noopener noreferrer' }, t("What's new")) : null,
-          phase === 'installed' || phase === 'updated'
-            ? null
-            : isRollback && phase === 'failed'
-              ? (update.targetVersion && typeof actions.rollbackUpdate === 'function'
-                  ? h('button', { type: 'button', className: 'bt-update-go', onClick: startRollback }, t('Try again'))
-                  : null)
-              : h('button', {
-                  type: 'button', className: 'bt-update-go', disabled: phase === 'installing', onClick: start,
-                }, phase === 'installing' ? (isRollback ? t('Rolling back…') : t('Updating…')) : phase === 'failed' ? t('Try again') : t('Update')))) : null,
-      isRollback && phase === 'failed' && update?.available && update?.latest ? h('div', { className: 'bt-update-dsh' },
-        h('div', { className: 'bt-update-title' }, t('DS Bot {version}', { version: update.latest })),
-        h('div', { className: 'bt-update-text' }, t('You have {version}.', { version: update.current })),
-        h('div', { className: 'bt-update-actions' },
-          h('button', { type: 'button', className: 'bt-update-go', onClick: start }, t('Update')))) : null,
-      dshRow ? h('div', { className: 'bt-update-dsh' },
-        h('div', { className: 'bt-update-title' }, t('DSH {version}', { version: dsh.verified })),
-        h('div', { className: 'bt-update-text' }, dshText),
-        dshMessage ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: hostText(dshMessage) })) : null,
-        h('div', { className: 'bt-update-actions' },
-          dsh.kind === 'app' ? (dsh.available
-            ? h('button', { type: 'button', className: 'bt-update-go', onClick: () => void actions.openAppUpdates(dsh.verified).catch(() => {}) }, t('Open updates'))
-            : null)
-            : !dsh.available && dshPhase === 'idle' ? null
-              : dshPhase === 'installed' ? null
-                : h('button', {
-                  type: 'button', className: 'bt-update-go', disabled: dshPhase === 'installing', onClick: startDsh,
-                }, dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update')))) : null) : null)
+  return null
 }
 
 // Account seat of the Settings trigger: the visible label stays for assistive tech only.

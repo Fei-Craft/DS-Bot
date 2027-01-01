@@ -483,6 +483,7 @@ function mountViewer() {
     shareImage: async (photo: unknown) => { shared.push(photo) },
     saveFailure: () => 'Could not save this photo to the gallery',
     photoUnavailable,
+    ActionFeedbackToast: () => null,
   }) as { PhotoViewer: (props: unknown) => unknown }
   return {
     saved,

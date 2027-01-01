@@ -2,7 +2,7 @@
 // settings forms: Bot details, Edit Bot, Create Bot, group settings, and the
 // "new" sheet. Every write goes through the same endpoints the desktop calls.
 import { useCallback, useContext, useEffect, useRef, useState, type ComponentRef } from 'react'
-import { Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { confirmDanger, Sheet, SheetHeader } from '../nav/sheet.tsx'
 import { openChat } from '../nav/open-chat.ts'
@@ -25,6 +25,7 @@ import { IconButton, Press } from '../ui/press.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
 import { lookOf, PICKER_SHAPES, SHAPES as CHARACTERS } from '../../../ds-bot/src/shared/characters.js'
 import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
+import { useAsyncAction } from '../ui/async-action.ts'
 import { inkColor, radius, type as typeScale, typedRow, useTheme } from '../ui/tokens.ts'
 import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
@@ -52,38 +53,6 @@ const isMain = (team: TeamState | null, id: string) => mainsOf(team).has(id)
 // The last segment of a host path, Windows or POSIX; a root keeps its own spelling.
 const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
-function useWrite(navigation: any) {
-  const { call } = useTeam()
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const inflight = useRef(false)
-  const here = useRef(true)
-  useEffect(() => { here.current = true; return () => { here.current = false } }, [])
-  // Answers whether it landed. A page that is gone has nowhere to say why it did not, and
-  // nothing left to close: what `done` would leave is by then another page.
-  const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void): Promise<boolean> => {
-    try { const value = await call(name, body); setError(null); if (here.current) done?.(value); return true }
-    catch (failure) {
-      const code = (failure as { code?: string })?.code
-      if (code === 'unlock/canceled') return false
-      const reason = t((failure as Error)?.message ?? String(failure))
-      if (here.current) setError(reason)
-      else if (Platform.OS === 'web') window.alert(`${t('Not saved')}\n\n${reason}`)
-      else Alert.alert(t('Not saved'), reason)
-      return false
-    }
-  }
-  // For a write that leaves the screen when it lands: a second tap while the first is
-  // in flight would write twice and go back twice. A failure frees it to be tried again.
-  const once: typeof run = async (...args) => {
-    if (inflight.current) return false
-    inflight.current = true
-    setBusy(true)
-    try { return await run(...args) } finally { inflight.current = false; setBusy(false) }
-  }
-  const clear = () => setError(null)
-  return { run, once, error, clear, busy }
-}
 
 // Like the desktop, a Bot or group the user just made (or duplicated) opens
 // its chat, once the team lists it.
@@ -106,7 +75,12 @@ function useOpenWhenListed(navigation: any) {
 export function BotDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, refresh } = useTeam()
-  const { run, once, error, busy } = useWrite(navigation)
+  const editAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const newPartAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const runEdit = (endpoint: string, body: Record<string, unknown>) => {
+    newPartAction.clearError()
+    return editAction.run(endpoint, body)
+  }
   const shown = useContext(MarksShown)
   const avatarBottom = useRef(0)
   const scrollY = useRef(0)
@@ -141,7 +115,7 @@ export function BotDetails({ route, navigation }: any) {
           </MarksShown.Provider>
         </View>
         <Identity name={bot.name} under={bot.role} />
-        <ErrorNote text={error} />
+        <ErrorNote text={newPartAction.error || editAction.error} />
         <Section>
           <Paragraph text={bot.instructions} empty={t('Add instructions in Bot settings')} onPress={() => navigation.navigate('BotEdit', { botId: bot.id })} />
         </Section>
@@ -151,21 +125,21 @@ export function BotDetails({ route, navigation }: any) {
         <Section label={t('Work')}>
           {permissions?.options && permissions.options.length > 0 ? (
             <PermissionRow options={permissions.options} saved={bot.permission ?? permissions.defaultPreset} disabled={Boolean(team?.readOnly)}
-              onPick={permission => { if (!readOnlyNow.current) pickPreset(permission, () => { if (!readOnlyNow.current) void run('update-bot', { id: bot.id, permission }) }) }} />
+              onPick={permission => { if (!readOnlyNow.current) pickPreset(permission, () => { if (!readOnlyNow.current) void runEdit('update-bot', { id: bot.id, permission }) }) }} />
           ) : null}
           <Row label={t('Working folder')} value={bot.workDir ? folderName(bot.workDir) : t('Team workspace')} onPress={() => navigation.navigate('Folder', { current: bot.workDir, onPick: 'bot', botId: bot.id })} />
           <Row label={t('Browser')} onPress={() => navigation.navigate('BotBrowser', { bot })} />
           <ScheduleRow bot={bot} onOpen={() => navigation.navigate('Schedules', { botId: bot.id, name: bot.name, sessionId: bot.sessionId })} />
         </Section>
-        <Duty bot={bot} disabled={busy || Boolean(team?.readOnly)} run={run} onEdit={() => navigation.navigate('BotEdit', { botId: bot.id })} />
+        <Duty bot={bot} disabled={editAction.busy || Boolean(team?.readOnly)} run={runEdit} onEdit={() => navigation.navigate('BotEdit', { botId: bot.id })} />
         <Section label={t('Records')}>
           {team?.memory === false ? null : <MemoryRow bot={bot} onOpen={() => navigation.navigate('Memory', { id: bot.id, name: bot.name, group: false })} />}
           <UsageRow bot={bot} onOpen={() => navigation.navigate('Usage', { botId: bot.id, name: bot.name, sessionId: bot.sessionId })} />
         </Section>
         {canCallEndpoint('new-part', Platform.OS) ? (
           <Section>
-            <Row action label={t('Start a new part')} disabled={busy}
-              onPress={() => void once('new-part', { botId: bot.id, ...(bot.sessionId ? { sessionId: bot.sessionId } : {}), manual: true, clean: true }, () => navigation.goBack()).then(landed => { if (landed) refresh?.() })} />
+            <Row action label={t('Start a new part')} disabled={newPartAction.busy}
+              onPress={() => { editAction.clearError(); void newPartAction.once('new-part', { botId: bot.id, ...(bot.sessionId ? { sessionId: bot.sessionId } : {}), manual: true, clean: true }, () => navigation.goBack()).then(res => { if (res.ok) refresh?.() }) }} />
           </Section>
         ) : null}
       </PageScroll>
@@ -277,7 +251,7 @@ function ScheduleRow({ bot, onOpen }: { bot: Bot; onOpen: () => void }) {
 
 // The desktop's DutyRow (details-drawer.js): what the Bot takes care of by itself, when it
 // looks next and what today came to, and the return it set.
-function Duty({ bot, disabled, run, onEdit }: { bot: Bot; disabled: boolean; run: (endpoint: string, body: Record<string, unknown>) => Promise<boolean>; onEdit: () => void }) {
+function Duty({ bot, disabled, run, onEdit }: { bot: Bot; disabled: boolean; run: (endpoint: string, body: Record<string, unknown>) => Promise<unknown>; onEdit: () => void }) {
   const { p } = useTheme()
   const { duty, nextLook: look, comeBack: back, ownToday: today } = bot
   const on = duty?.on === true
@@ -298,7 +272,7 @@ function Duty({ bot, disabled, run, onEdit }: { bot: Bot; disabled: boolean; run
 
 // The desktop's BotCapabilitiesCard: packs first, then by name; a switch per
 // library item, with its status for this Bot while attached.
-function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null; run: (endpoint: string, body: Record<string, unknown>) => Promise<boolean> }) {
+function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null; run: (endpoint: string, body: Record<string, unknown>) => Promise<unknown> }) {
   const library = (team as { capabilities?: { name: string; kind?: string }[] } | null)?.capabilities ?? []
   if (library.length === 0) return null
   const items = [...library].sort((a, b) => Number(b.kind === 'pack') - Number(a.kind === 'pack') || a.name.localeCompare(b.name))
@@ -319,11 +293,15 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
 export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, once, error, busy } = useWrite(navigation)
+  const editAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const duplicateAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const deleteAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [photoError, setPhotoError] = useState('')
   const [open, opening] = useOpenWhenListed(navigation)
   // What is still being typed goes with the Bot, not after it.
   const deleting = useRef(false)
+  const duplicatingNow = useRef(false)
+  duplicatingNow.current = duplicateAction.busy || opening
   // A text sent alone switches the duty on; one still being typed when it is switched off must not.
   const dutyOn = useRef(false)
   const bot = botOf(team, route.params?.botId ?? '')
@@ -337,11 +315,20 @@ export function BotEdit({ route, navigation }: any) {
   if (bot === undefined) return <Page><TopBar title="" onBack={() => navigation.goBack()} /></Page>
   // The switch shows its new state at once (optimistic.ts), so this follows it with no wait for the computer.
   dutyOn.current = bot.duty?.on === true
-  const save = async (patch: Record<string, unknown>) => !readOnlyNow.current && !deleting.current && !gone.current && await run('update-bot', { id: bot.id, ...patch })
+  const runEdit = (endpoint: string, body: Record<string, unknown>) => {
+    setPhotoError('')
+    duplicateAction.clearError()
+    deleteAction.clearError()
+    return editAction.run(endpoint, body)
+  }
+  const save = async (patch: Record<string, unknown>) => !readOnlyNow.current && !deleting.current && !gone.current && (await runEdit('update-bot', { id: bot.id, ...patch })).ok
   const remove = () => {
-    if (readOnlyNow.current || deleting.current || gone.current) return
+    if (readOnlyNow.current || deleting.current || duplicatingNow.current || gone.current) return
     deleting.current = true
-    void once('delete-bot', { id: bot.id }, () => openChat(navigation)).then(done => { deleting.current = done })
+    setPhotoError('')
+    editAction.clearError()
+    duplicateAction.clearError()
+    void deleteAction.once('delete-bot', { id: bot.id }, () => openChat(navigation)).then(res => { deleting.current = res.ok })
   }
   const upload = async () => {
     setPhotoError('')
@@ -361,7 +348,7 @@ export function BotEdit({ route, navigation }: any) {
         <View style={{ alignItems: 'center', paddingTop: 4 }}>
           <Avatar bot={bot} dark={dark} size={72} ring={dark ? p.main : p.sidebar} live />
         </View>
-        <ErrorNote text={error || photoError} />
+        <ErrorNote text={deleteAction.error || duplicateAction.error || editAction.error || photoError} />
         <Section label={t('Profile')}>
           <Field label={t('Name')} value={bot.name} placeholder="Bob" required disabled={readOnly} onSave={name => save({ name })} />
           <Field label={t('Label')} value={bot.role} placeholder={t('Research, admin…')} disabled={readOnly} onSave={role => save({ role })} />
@@ -391,13 +378,13 @@ export function BotEdit({ route, navigation }: any) {
             on={bot.private === true} disabled={readOnly} onChange={next => save({ private: next })} />
           {bot.private === true ? null : (
             <SwitchRow label={t('Main Bot')} hint={t('Can create and change Bots, and runs every group chat.')}
-              on={main} disabled={readOnly} onChange={next => void run('set-main', { id: bot.id, main: next })} />
+              on={main} disabled={readOnly} onChange={next => void runEdit('set-main', { id: bot.id, main: next })} />
           )}
         </Section>
-        <BotCapabilities bot={bot} team={team} run={run} />
+        <BotCapabilities bot={bot} team={team} run={runEdit} />
         <Section>
-          {bot.private === true ? null : <Row action disabled={busy || opening || readOnly} label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => void once('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id }))} />}
-          <Row danger label={t('Delete Bot')} disabled={readOnly || busy} onPress={() => confirmDanger(t('Delete {name}?', { name: bot.name }), t('Delete Bot'), remove)} />
+          {bot.private === true ? null : <Row action disabled={duplicateAction.busy || deleteAction.busy || opening || readOnly} label={t('Duplicate')} hint={t('A copy with the same job and model, and fresh memory.')} onPress={() => { if (deleting.current) return; setPhotoError(''); editAction.clearError(); deleteAction.clearError(); void duplicateAction.once('duplicate-bot', { id: bot.id }, value => open({ kind: 'bot', id: (value as Bot).id })) }} />}
+          <Row danger label={t('Delete Bot')} disabled={readOnly || deleteAction.busy || duplicateAction.busy || opening} onPress={() => confirmDanger(t('Delete {name}?', { name: bot.name }), t('Delete Bot'), remove)} />
         </Section>
       </PageScroll>
     </Page>
@@ -431,7 +418,7 @@ function PickGrid({ columns, ids, name, picked, disabled = false, onPick, draw }
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { once, error, busy } = useWrite(navigation)
+  const { once, error, clearError, busy } = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [name, setName] = useState('')
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
@@ -458,17 +445,17 @@ export function NewBot({ navigation }: any) {
           <Avatar bot={{ id: '', name: finalName, avatar: { shape }, color } as Bot} dark={dark} size={88} ring={dark ? p.main : p.sidebar} />
         </View>
         <Section label={t('Name')}>
-          <InputRow value={name} onChangeText={setName} placeholder={t('New Bot')} autoCapitalize="none" error={clash ? t('Another Bot has this name.') : undefined} />
+          <InputRow value={name} onChangeText={(next) => { clearError(); setName(next) }} placeholder={t('New Bot')} autoCapitalize="none" error={clash ? t('Another Bot has this name.') : undefined} />
         </Section>
         <Section label={t('Model')}>
-          <ModelPicker current={model} onPick={setModel} />
+          <ModelPicker current={model} onPick={(next) => { clearError(); setModel(next) }} />
         </Section>
         <Section label={t('Character shape')}>
-          <PickGrid columns={5} ids={SHAPES} name={shapeName} picked={shape} onPick={setShape}
+          <PickGrid columns={5} ids={SHAPES} name={shapeName} picked={shape} onPick={(next) => { clearError(); setShape(next) }}
             draw={(id, size) => <Avatar bot={{ id: '', name: finalName, avatar: { shape: id }, color } as Bot} dark={dark} size={size * 0.72} ring={p.card} />} />
         </Section>
         <Section label={t('Character color')}>
-          <PickGrid columns={6} ids={COLORS} name={colorName} picked={color} onPick={setColor}
+          <PickGrid columns={6} ids={COLORS} name={colorName} picked={color} onPick={(next) => { clearError(); setColor(next) }}
             draw={(id, size) => <View style={{ width: size * 0.52, height: size * 0.52, borderRadius: size, backgroundColor: COLOR_PAINT[id] ?? inkColor(id, dark) }} />} />
         </Section>
       </PageScroll>
@@ -537,7 +524,8 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const { run, once, error, busy } = useWrite(navigation)
+  const editAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const deleteAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
@@ -560,11 +548,18 @@ export function GroupSettings({ route, navigation }: any) {
   // group cannot keep ('auto'); fall back to the first choice the group may take.
   const defaultPreset = permissionOptions?.some(option => option.value === permissions?.defaultPreset) ? permissions?.defaultPreset : undefined
   // A read-only host keeps every edit off, as the desktop group settings do.
-  const update = async (patch: Record<string, unknown>) => !readOnlyNow.current && !deleting.current && !gone.current && await run('update-room', { id: room.id, ...patch })
+  const update = async (patch: Record<string, unknown>) => {
+    if (readOnlyNow.current || deleting.current || gone.current) return false
+    setPhotoError('')
+    deleteAction.clearError()
+    return (await editAction.run('update-room', { id: room.id, ...patch })).ok
+  }
   const remove = () => {
     if (readOnlyNow.current || deleting.current || gone.current) return
     deleting.current = true
-    void once('delete-room', { id: room.id }, () => openChat(navigation)).then(done => { deleting.current = done })
+    setPhotoError('')
+    editAction.clearError()
+    void deleteAction.once('delete-room', { id: room.id }, () => openChat(navigation)).then(res => { deleting.current = res.ok })
   }
   const setPermission = (permission: string | null) => {
     if (!readOnlyNow.current) pickPreset(permission, () => update({ permission }))
@@ -585,7 +580,7 @@ export function GroupSettings({ route, navigation }: any) {
     <Page>
       <TopBar title={t('Group settings')} onBack={() => navigation.goBack()} />
       <PageScroll key={room.id}>
-        <ErrorNote text={error || photoError} />
+        <ErrorNote text={deleteAction.error || editAction.error || photoError} />
         <View style={{ alignItems: 'center', paddingVertical: 16 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t('Edit group avatar')} disabled={!canSetAvatar || readOnly} accessibilityState={{ disabled: !canSetAvatar || readOnly }} onPress={() => { void upload() }}>
             <RoomAvatar room={room} bots={bots} dark={dark} size={72} ring={dark ? p.main : p.sidebar} />
@@ -658,7 +653,7 @@ export function GroupSettings({ route, navigation }: any) {
           })}
         </Section>
         <Section>
-          <Row danger label={t('Delete group')} disabled={readOnly || busy} onPress={() => confirmDanger(t('Delete {name}?', { name: title }), t('Delete group'), remove)} />
+          <Row danger label={t('Delete group')} disabled={readOnly || deleteAction.busy} onPress={() => confirmDanger(t('Delete {name}?', { name: title }), t('Delete group'), remove)} />
         </Section>
       </PageScroll>
     </Page>
@@ -668,7 +663,7 @@ export function GroupSettings({ route, navigation }: any) {
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { once, error, busy } = useWrite(navigation)
+  const { once, error, clearError, busy } = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [admin, setAdmin] = useState<string | null>(null)
   const bots = team?.bots ?? []
@@ -693,7 +688,7 @@ export function NewGroup({ navigation }: any) {
           {bots.map(bot => {
             const on = picked.has(bot.id)
             const leads = on && lead === bot.id
-            const togglePick = () => setPicked(prev => { const next = new Set(prev); if (next.has(bot.id)) next.delete(bot.id); else next.add(bot.id); return next })
+            const togglePick = () => { clearError(); setPicked(prev => { const next = new Set(prev); if (next.has(bot.id)) next.delete(bot.id); else next.add(bot.id); return next }) }
             return (
               <View key={bot.id} style={styles.row}>
                 <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: on }} onPress={togglePick}
@@ -703,7 +698,7 @@ export function NewGroup({ navigation }: any) {
                 </Pressable>
                 {leads ? <AdminTag />
                   : on && picked.size > 1 ? (
-                    <Pressable accessibilityRole="button" onPress={() => setAdmin(bot.id)} hitSlop={6}>
+                    <Pressable accessibilityRole="button" onPress={() => { clearError(); setAdmin(bot.id) }} hitSlop={6}>
                       <Text style={[typeScale.small, { color: p.ink3, paddingHorizontal: 6, paddingVertical: 8 }]}>{t('Make admin')}</Text>
                     </Pressable>
                   ) : null}
@@ -725,43 +720,155 @@ export function NewGroup({ navigation }: any) {
 
 export function Memory({ route, navigation }: any) {
   const { p } = useTheme()
-  const { call } = useTeam()
   const id = String(route.params?.id ?? '')
   const name = String(route.params?.name ?? '')
   const isGroup = route.params?.group === true
   const [view, setView] = useState<{ summary?: { text?: string; at?: number } | string | null; entries?: { scope: string; topic: string | null; text: string; added?: string | null; by?: string | null; source?: string | null }[]; error?: string | null } | null>(null)
-  const [asking, setAsking] = useState(false)
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<string | null>(null)
-  const { run, once, error, clear, busy } = useWrite(navigation)
   // `was` is the entry's text as it was opened, which names it to the computer with its topic; none for a new one.
   const [editor, setEditor] = useState<{ was: string | null; scope: string; topic: string; text: string } | null>(null)
   const words = useRef<ComponentRef<typeof TextInput>>(null)
+  const editorRef = useRef(editor)
+  editorRef.current = editor
+  const questionRef = useRef(question)
+  questionRef.current = question
+  const loadGenRef = useRef(0)
+  const appliedLoadGenRef = useRef(0)
+  const ownerGenRef = useRef(0)
+  const prevOwnerKeyRef = useRef<string | null>(null)
+  const loadAction = useAsyncAction()
+  const forgetAction = useAsyncAction({ surfaceAfterDispose: true })
+  const saveAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const askAction = useAsyncAction()
+  const { call } = useTeam()
   const owner = isGroup ? { roomId: id } : { botId: id }
+  const ownerKey = `${isGroup ? 'room' : 'bot'}:${id}`
   const load = useCallback(() => {
-    void call('memory-view', isGroup ? { roomId: id } : { botId: id }).then(v => setView(v as typeof view)).catch(() => {})
-  }, [call, id, isGroup])
-  useEffect(() => { load() }, [load])
+    const reqOwnerGen = ownerGenRef.current
+    const targetOwner = isGroup ? { roomId: id } : { botId: id }
+    void loadAction.execute(async () => {
+      const gen = ++loadGenRef.current
+      try {
+        const v = await call('memory-view', targetOwner)
+        return { gen, v, stale: false }
+      } catch (err) {
+        if (reqOwnerGen !== ownerGenRef.current || gen <= appliedLoadGenRef.current) {
+          return { gen, v: undefined, stale: true }
+        }
+        throw err
+      }
+    }, { dedupe: false }, ({ gen, v, stale }) => {
+      if (!stale && reqOwnerGen === ownerGenRef.current && gen > appliedLoadGenRef.current) {
+        appliedLoadGenRef.current = gen
+        setView(v as typeof view)
+      }
+    })
+  }, [loadAction.execute, call, id, isGroup])
+  useEffect(() => {
+    const switched = prevOwnerKeyRef.current !== null && prevOwnerKeyRef.current !== ownerKey
+    prevOwnerKeyRef.current = ownerKey
+    ownerGenRef.current += 1
+    appliedLoadGenRef.current = loadGenRef.current
+    loadAction.reset()
+    forgetAction.reset()
+    saveAction.reset()
+    askAction.reset()
+    if (switched) {
+      setView(null)
+      setAnswer(null)
+      setEditor(null)
+    }
+    load()
+  }, [load, ownerKey, loadAction.reset, forgetAction.reset, saveAction.reset, askAction.reset])
   const forget = (entry: { scope: string; topic: string | null; text: string }) =>
-    confirmDanger(t('Remove from memory'), t('Remove'), () => void run('memory-forget', { ...owner, scope: entry.scope, topic: entry.topic, text: entry.text }).then(load), entry.text)
-  const edit = (entry: NonNullable<typeof editor>) => { clear(); setEditor(entry) }
-  const saveEditor = () => {
-    if (editor === null || !editor.text.trim()) return
-    const entry = { ...owner, scope: editor.scope, topic: editor.topic.trim() || null }
-    const text = editor.text.trim()
-    const saved = () => setEditor(null)
-    void (editor.was === null ? once('memory-add', { ...entry, text }, saved) : once('memory-edit', { ...entry, text: editor.was, next: text }, saved)).then(load)
+    confirmDanger(t('Remove from memory'), t('Remove'), () => {
+      const taskOwnerGen = ownerGenRef.current
+      const targetOwner = owner
+      void forgetAction.execute(async () => {
+        if (taskOwnerGen !== ownerGenRef.current) return
+        try {
+          await call('memory-forget', { ...targetOwner, scope: entry.scope, topic: entry.topic, text: entry.text })
+        } catch (err) {
+          if (taskOwnerGen !== ownerGenRef.current) return
+          throw err
+        }
+        if (taskOwnerGen !== ownerGenRef.current) return
+        load()
+      })
+    }, entry.text)
+  const edit = (entry: NonNullable<typeof editor>) => {
+    saveAction.clearError()
+    setEditor(entry)
   }
-  const ask = () => { if (!question.trim()) return; setAsking(true); void call('memory-ask', { ...owner, text: question.trim() }).then(v => { const r = v as { reply?: string; view?: typeof view }; setAnswer(typeof r.reply === 'string' ? r.reply : null); if (r.view !== undefined) setView(r.view) }).catch(() => {}).finally(() => setAsking(false)) }
+  const closeEditor = () => {
+    if (saveAction.busy) return
+    saveAction.clearError()
+    setEditor(null)
+  }
+  const updateEditorField = (patch: Partial<{ topic: string; text: string }>) => {
+    saveAction.clearError()
+    setEditor(prev => (prev === null ? null : { ...prev, ...patch }))
+  }
+  const saveEditor = () => {
+    if (editorRef.current === null || !editorRef.current.text.trim() || saveAction.busy) return
+    const taskOwnerGen = ownerGenRef.current
+    const targetOwner = owner
+    void saveAction.execute(async () => {
+      if (taskOwnerGen !== ownerGenRef.current) return
+      const current = editorRef.current
+      if (current === null || !current.text.trim()) return
+      const endpoint = current.was === null ? 'memory-add' : 'memory-edit'
+      const payload = current.was === null
+        ? { ...targetOwner, scope: current.scope, topic: current.topic.trim() || null, text: current.text.trim() }
+        : { ...targetOwner, scope: current.scope, topic: current.topic.trim() || null, text: current.was, next: current.text.trim() }
+      try {
+        await call(endpoint, payload)
+      } catch (err) {
+        if (taskOwnerGen !== ownerGenRef.current) return
+        throw err
+      }
+      if (taskOwnerGen !== ownerGenRef.current) return
+      setEditor(null)
+      load()
+    })
+  }
+  const ask = () => {
+    if (!questionRef.current.trim() || askAction.busy) return
+    const taskOwnerGen = ownerGenRef.current
+    const targetOwner = owner
+    void askAction.execute(async () => {
+      if (taskOwnerGen !== ownerGenRef.current) return
+      const text = questionRef.current.trim()
+      if (!text) return
+      const askStartGen = loadGenRef.current
+      let v: unknown
+      try {
+        v = await call('memory-ask', { ...targetOwner, text })
+      } catch (err) {
+        if (taskOwnerGen !== ownerGenRef.current) return
+        throw err
+      }
+      if (taskOwnerGen !== ownerGenRef.current) return
+      const r = v as { reply?: string; view?: typeof view }
+      setAnswer(typeof r.reply === 'string' ? r.reply : null)
+      const hadConcurrentLoad = loadGenRef.current > askStartGen
+      if (hadConcurrentLoad) {
+        load()
+      } else if (r.view !== undefined) {
+        appliedLoadGenRef.current = ++loadGenRef.current
+        setView(r.view)
+      }
+    })
+  }
   const summary = memorySummaryText(view?.summary)
   return (
     <Page>
       <TopBar title={t('Memory')} onBack={() => navigation.goBack()} />
       <PageScroll>
-        <ErrorNote text={editor === null ? error : null} />
         <Section>
-          <InputRow value={question} onChangeText={setQuestion} placeholder={t('Ask memory')} returnKeyType="search" onSubmitEditing={ask}
-            end={<Button label={t('Ask')} busy={asking} disabled={!question.trim()} onPress={ask} />} />
+          <InputRow value={question} onChangeText={(next) => { askAction.clearError(); setQuestion(next) }} placeholder={t('Ask memory')} editable={!askAction.busy} returnKeyType="search" onSubmitEditing={ask}
+            end={<Button label={t('Ask')} busy={askAction.busy} disabled={!question.trim()} onPress={ask} />} />
           {answer !== null ? <Text selectable style={[typeScale.rowPreview, { color: p.ink, padding: 16 }]}>{answer}</Text> : null}
         </Section>
         {summary !== null ? <Section label={t('Summary')}><Text selectable style={[typeScale.rowPreview, { color: p.ink2, padding: 16 }]}>{summary}</Text></Section> : null}
@@ -776,7 +883,7 @@ export function Memory({ route, navigation }: any) {
                   <Text style={[typeScale.settingsRow, { color: p.ink }]}>{entry.text}</Text>
                   {meta !== '' ? <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{meta}</Text> : null}
                 </Press>
-                <IconButton label={t('Remove from memory')} onPress={() => forget(entry)} style={styles.splitEnd}><TrashIcon /></IconButton>
+                <IconButton label={t('Remove from memory')} disabled={forgetAction.busy} onPress={() => forget(entry)} style={styles.splitEnd}><TrashIcon /></IconButton>
               </View>
             )
           })}
@@ -784,15 +891,15 @@ export function Memory({ route, navigation }: any) {
           <Row action label={t('Add')} onPress={() => edit({ was: null, scope: 'own', topic: '', text: '' })} />
         </Section>
       </PageScroll>
-      <BottomSheet visible={editor !== null} title={editor?.was === null ? t('Add to memory') : t('Edit memory')} locked={busy}
-        onWindow={() => words.current?.focus()} onClose={() => { clear(); setEditor(null) }}>
+      <BottomSheet visible={editor !== null} title={editor?.was === null ? t('Add to memory') : t('Edit memory')} locked={saveAction.busy}
+        onWindow={() => words.current?.focus()} onClose={closeEditor}>
         <ScrollView style={styles.sheetForm} bounces={false} keyboardShouldPersistTaps="handled">
           {/* The computer keeps an entry in the topic it was saved under. */}
-          {editor?.was === null ? <InputRow label={t('Topic')} value={editor.topic} onChangeText={topic => setEditor(prev => prev === null ? null : { ...prev, topic })} /> : null}
-          <InputRow label={t('Text')} value={editor?.text ?? ''} onChangeText={text => setEditor(prev => prev === null ? null : { ...prev, text })} multiline ref={words} autoFocus={Platform.OS !== 'android'} style={{ maxHeight: 180 }} />
+          {editor?.was === null ? <InputRow label={t('Topic')} value={editor.topic} disabled={saveAction.busy} onChangeText={topic => updateEditorField({ topic })} /> : null}
+          <InputRow label={t('Text')} value={editor?.text ?? ''} disabled={saveAction.busy} onChangeText={text => updateEditorField({ text })} multiline ref={words} autoFocus={Platform.OS !== 'android'} style={{ maxHeight: 180 }} />
         </ScrollView>
-        <ErrorNote text={error} />
-        <View style={styles.sheetCta}><Button wide variant="primary" label={t('Save')} busy={busy} disabled={!editor?.text.trim()} onPress={saveEditor} /></View>
+        <ErrorNote text={saveAction.error} />
+        <View style={styles.sheetCta}><Button wide variant="primary" label={saveAction.busy ? t('Saving…') : t('Save')} busy={saveAction.busy} disabled={!editor?.text.trim()} onPress={saveEditor} /></View>
       </BottomSheet>
     </Page>
   )
@@ -829,7 +936,11 @@ const whenText = (task: { kind: string; time?: string; everySeconds?: number; mi
 export function Schedules({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
-  const { run, once, error, busy: adding } = useWrite(navigation)
+  const loadAction = useAsyncAction({ latestOnly: true })
+  const createAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const mutateAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const loadGenRef = useRef(0)
+  const appliedLoadGenRef = useRef(0)
   const botId = String(route.params?.botId ?? '')
   const sessionId = String(route.params?.sessionId ?? '')
   const [tasks, setTasks] = useState<{ id: string; botId?: string; sessionId: string; title: string; prompt?: string; kind: string; status: string; time?: string; everySeconds?: number; weekdays?: number[]; expression?: string; scheduledAt?: string }[]>([])
@@ -843,24 +954,43 @@ export function Schedules({ route, navigation }: any) {
   const [count, setCount] = useState('1')
   const [unit, setUnit] = useState('hours')
   const [canPause, setCanPause] = useState(false)
-  const load = () => void call('schedules').then((v) => {
-    const view = v as { tasks?: typeof tasks, canPause?: boolean }
-    setCanPause(view?.canPause === true)
-    setTasks((view?.tasks ?? []).filter(t2 => t2.botId === undefined || t2.botId === botId))
-  }).catch(() => {})
+  const load = () => {
+    void loadAction.execute(async () => {
+      const gen = ++loadGenRef.current
+      const v = await call('schedules')
+      return { gen, v }
+    }, { dedupe: false }, ({ gen, v }) => {
+      if (gen <= appliedLoadGenRef.current) return
+      appliedLoadGenRef.current = gen
+      const view = v as { tasks?: typeof tasks, canPause?: boolean }
+      setCanPause(view?.canPause === true)
+      setTasks((view?.tasks ?? []).filter(t2 => t2.botId === undefined || t2.botId === botId))
+    })
+  }
   // As on the desktop: a one-time task whose time has passed is neither paused nor resumed.
   const pausable = (task: typeof tasks[number]) => canPause && (task.status === 'active' || task.status === 'paused')
     && !((task.kind === 'at' || task.kind === 'after') && Date.parse(task.scheduledAt ?? '') <= Date.now())
-  useEffect(() => { load() }, [botId])
+  useEffect(() => {
+    appliedLoadGenRef.current = loadGenRef.current
+    loadAction.reset()
+    createAction.reset()
+    mutateAction.reset()
+    load()
+  }, [botId])
   const when = () => {
     if (kind === 'at') { const at = new Date(`${atDate}T${atTime}`); return Number.isNaN(at.getTime()) ? null : { kind, at: at.toISOString() } }
     if (kind === 'every') { const minutes = Math.round(Number(count) * (UNITS.find(([id]) => id === unit)?.[1] ?? 60)); return minutes > 0 ? { kind, minutes } : null }
     return { kind, time, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(kind === 'weekly' ? { weekdays } : {}) }
   }
-  const create = () => {
+  const create = async () => {
     const timing = when()
-    if (!title.trim() || !prompt.trim() || timing === null) return
-    void once('schedule-create', { target: botId, title: title.trim(), prompt: prompt.trim(), when: timing }, () => { setTitle(''); setPrompt(''); load() })
+    if (!title.trim() || !prompt.trim() || timing === null || createAction.busy) return
+    await createAction.once('schedule-create', { target: botId, title: title.trim(), prompt: prompt.trim(), when: timing }, () => {
+      mutateAction.clearError()
+      setTitle('')
+      setPrompt('')
+      load()
+    })
   }
   return (
     <Page>
@@ -874,32 +1004,33 @@ export function Schedules({ route, navigation }: any) {
                 <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{task.status === 'paused' ? `${whenText(task)} · ${t('Paused')}` : whenText(task)}</Text>
               </View>
               {pausable(task) ? (
-                <IconButton label={task.status === 'active' ? t('Pause task') : t('Resume task')} onPress={() => void run('schedule-pause', { sessionId: task.sessionId ?? sessionId, id: task.id, active: task.status !== 'active' }).then(load)}>
+                <IconButton label={task.status === 'active' ? t('Pause task') : t('Resume task')} disabled={mutateAction.busy} onPress={() => void mutateAction.once('schedule-pause', { sessionId: task.sessionId ?? sessionId, id: task.id, active: task.status !== 'active' }, load)}>
                   {task.status === 'active' ? <PauseIcon /> : <PlayIcon />}
                 </IconButton>
               ) : null}
-              <IconButton label={t('Delete task')} onPress={() => confirmDanger(t('Delete {name}?', { name: task.title }), t('Delete'), () => void run('schedule-delete', { sessionId: task.sessionId ?? sessionId, id: task.id }, load))} style={styles.rowEnd}><TrashIcon /></IconButton>
+              <IconButton label={t('Delete task')} disabled={mutateAction.busy} onPress={() => confirmDanger(t('Delete {name}?', { name: task.title }), t('Delete'), () => void mutateAction.once('schedule-delete', { sessionId: task.sessionId ?? sessionId, id: task.id }, load))} style={styles.rowEnd}><TrashIcon /></IconButton>
             </View>
           ))}
           {tasks.length === 0 ? <Row label={t('No scheduled tasks yet.')} disabled /> : null}
         </Section>
+        <ErrorNote text={mutateAction.error} />
         <Section label={t('New task')}>
-          <InputRow label={t('Title')} value={title} onChangeText={setTitle} placeholder={t('Morning briefing')} />
-          <InputRow label={t('What to do')} value={prompt} onChangeText={setPrompt} placeholder={t('Sum up what changed since yesterday and what needs me today.')} multiline />
+          <InputRow label={t('Title')} value={title} onChangeText={(next) => { createAction.clearError(); setTitle(next) }} placeholder={t('Morning briefing')} />
+          <InputRow label={t('What to do')} value={prompt} onChangeText={(next) => { createAction.clearError(); setPrompt(next) }} placeholder={t('Sum up what changed since yesterday and what needs me today.')} multiline />
           <View style={styles.control}>
             <Text style={[typeScale.small, { color: p.ink3, marginBottom: 8 }]}>{t('When')}</Text>
-            <Segmented value={kind} onPick={id => setKind(id)} options={KINDS.map(([id, label]) => ({ id, label: t(label) }))} />
+            <Segmented value={kind} onPick={id => { createAction.clearError(); setKind(id) }} options={KINDS.map(([id, label]) => ({ id, label: t(label) }))} />
           </View>
           {kind === 'at' ? (
             <View style={styles.row}>
-              <TextInput style={[typedRow, styles.bareInput, { color: p.ink, flex: 1 }]} value={atDate} onChangeText={setAtDate} placeholder="YYYY-MM-DD" placeholderTextColor={p.ink3} autoCapitalize="none" />
-              <TextInput style={[typedRow, styles.bareInput, { color: p.ink, width: 70, textAlign: 'right' }]} value={atTime} onChangeText={setAtTime} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" />
+              <TextInput style={[typedRow, styles.bareInput, { color: p.ink, flex: 1 }]} value={atDate} onChangeText={(next) => { createAction.clearError(); setAtDate(next) }} placeholder="YYYY-MM-DD" placeholderTextColor={p.ink3} autoCapitalize="none" />
+              <TextInput style={[typedRow, styles.bareInput, { color: p.ink, width: 70, textAlign: 'right' }]} value={atTime} onChangeText={(next) => { createAction.clearError(); setAtTime(next) }} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" />
             </View>
           ) : null}
           {kind === 'weekly' ? (
             <View style={[styles.row, { justifyContent: 'space-between', gap: 4 }]}>
               {[1, 2, 3, 4, 5, 6, 7].map(day => (
-                <Pressable key={day} accessibilityRole="button" accessibilityState={{ selected: weekdays.includes(day) }} onPress={() => setWeekdays(days => days.includes(day) ? days.filter(d => d !== day) : [...days, day].sort())}
+                <Pressable key={day} accessibilityRole="button" accessibilityState={{ selected: weekdays.includes(day) }} onPress={() => { createAction.clearError(); setWeekdays(days => days.includes(day) ? days.filter(d => d !== day) : [...days, day].sort()) }}
                   style={[styles.dayBtn, { backgroundColor: weekdays.includes(day) ? p.accent : p.hover }]}>
                   <Text style={[typeScale.small, { color: weekdays.includes(day) ? p.accentInk : p.ink2 }]}>{weekdayShort(day)}</Text>
                 </Pressable>
@@ -908,20 +1039,20 @@ export function Schedules({ route, navigation }: any) {
           ) : null}
           {kind === 'daily' || kind === 'weekly' ? (
             <View style={styles.row}><Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]}>{t('Time')}</Text>
-              <TextInput style={[typedRow, styles.bareInput, { color: p.ink2, minWidth: 70, textAlign: 'right' }]} value={time} onChangeText={setTime} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" /></View>
+              <TextInput style={[typedRow, styles.bareInput, { color: p.ink2, minWidth: 70, textAlign: 'right' }]} value={time} onChangeText={(next) => { createAction.clearError(); setTime(next) }} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" /></View>
           ) : null}
           {kind === 'every' ? (
             <View style={[styles.control, { gap: 10 }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Every')}</Text>
-                <TextInput style={[typedRow, styles.count, { color: p.ink, backgroundColor: p.hover }]} value={count} onChangeText={setCount} placeholder="1" placeholderTextColor={p.ink3} keyboardType="number-pad" />
+                <TextInput style={[typedRow, styles.count, { color: p.ink, backgroundColor: p.hover }]} value={count} onChangeText={(next) => { createAction.clearError(); setCount(next) }} placeholder="1" placeholderTextColor={p.ink3} keyboardType="number-pad" />
               </View>
-              <Segmented value={unit} onPick={setUnit} options={UNITS.map(([id, , label]) => ({ id, label: t(label) }))} />
+              <Segmented value={unit} onPick={(next) => { createAction.clearError(); setUnit(next) }} options={UNITS.map(([id, , label]) => ({ id, label: t(label) }))} />
             </View>
           ) : null}
         </Section>
-        <ErrorNote text={error} />
-        <View style={styles.cta}><Button wide variant="primary" label={t('Create task')} disabled={!title.trim() || !prompt.trim()} busy={adding} onPress={create} /></View>
+        <ErrorNote text={createAction.error} />
+        <View style={styles.cta}><Button wide variant="primary" label={createAction.busy ? t('Saving…') : t('Create task')} disabled={!title.trim() || !prompt.trim()} busy={createAction.busy} onPress={() => { void create() }} /></View>
       </PageScroll>
     </Page>
   )
@@ -933,7 +1064,7 @@ export function Folder({ route, navigation }: any) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const { call, team } = useTeam()
-  const { once, error, busy } = useWrite(navigation)
+  const { once, error, busy } = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   // Read live: the computer can turn read-only while this page is open.
   const readOnly = Boolean(team?.readOnly)
   const [path, setPath] = useState(String(route.params?.current ?? ''))
@@ -1107,11 +1238,32 @@ export function Computers({ navigation }: any) {
 export function Secrets({ navigation }: any) {
   const { p } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const saveAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
+  const deleteAction = useAsyncAction({ showFeedback: false, surfaceAfterDispose: true })
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const secrets = (team as { secrets?: { name: string; description?: string; scope?: string | string[] }[] } | null)?.secrets ?? []
-  const save = () => { if (!name.trim() || !value) return; const next = value; setValue(''); void run('secret-set', { name: name.trim(), value: next }, () => setName('')) }
+  const error = saveAction.error ?? deleteAction.error
+  const clearErrors = () => {
+    saveAction.clearError()
+    deleteAction.clearError()
+  }
+  const save = () => {
+    if (!name.trim() || !value) return
+    deleteAction.clearError()
+    const next = value
+    setValue('')
+    void saveAction.run('secret-set', { name: name.trim(), value: next }, () => {
+      deleteAction.clearError()
+      setName('')
+    })
+  }
+  const remove = (secretName: string) => {
+    saveAction.clearError()
+    void deleteAction.run('secret-delete', { name: secretName }, () => {
+      saveAction.clearError()
+    })
+  }
   return (
     <Page>
       <TopBar title={t('Secrets')} onBack={() => navigation.goBack()} />
@@ -1124,14 +1276,14 @@ export function Secrets({ navigation }: any) {
                 <Text style={[typeScale.settingsRow, { color: p.ink }]}>{secret.name}</Text>
                 {secret.scope !== undefined ? <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{secret.scope === 'all' ? t('All Bots') : (Array.isArray(secret.scope) ? secret.scope : [secret.scope]).map(id => botOf(team, id)?.name ?? id).join(', ')}</Text> : null}
               </View>
-              <IconButton label={t('Delete {name}?', { name: secret.name })} onPress={() => confirmDanger(t('Delete {name}?', { name: secret.name }), t('Delete'), () => void run('secret-delete', { name: secret.name }))} style={styles.rowEnd}><TrashIcon /></IconButton>
+              <IconButton label={t('Delete {name}?', { name: secret.name })} onPress={() => confirmDanger(t('Delete {name}?', { name: secret.name }), t('Delete'), () => remove(secret.name))} style={styles.rowEnd}><TrashIcon /></IconButton>
             </View>
           ))}
           {secrets.length === 0 ? <Row label={t('Nothing saved yet')} disabled /> : null}
         </Section>
         <Section label={t('Add')}>
-          <InputRow label={t('Name')} value={name} onChangeText={setName} placeholder="GITHUB_TOKEN" autoCapitalize="characters" autoCorrect={false} />
-          <InputRow label={t('Value')} value={value} onChangeText={setValue} placeholder={t('Paste or type the key')} autoCapitalize="none" autoCorrect={false} secureTextEntry />
+          <InputRow label={t('Name')} value={name} onChangeText={(next) => { clearErrors(); setName(next) }} placeholder="GITHUB_TOKEN" autoCapitalize="characters" autoCorrect={false} />
+          <InputRow label={t('Value')} value={value} onChangeText={(next) => { clearErrors(); setValue(next) }} placeholder={t('Paste or type the key')} autoCapitalize="none" autoCorrect={false} secureTextEntry />
         </Section>
         <View style={styles.cta}><Button wide variant="primary" label={t('Save')} disabled={!name.trim() || !value} onPress={save} /></View>
       </PageScroll>
@@ -1213,10 +1365,12 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   useEffect(() => {
     pollerRef.current?.setActive(active, { immediate: true })
   }, [active, call, bot.id])
-  const act = (endpoint: string, payload: Record<string, unknown>) =>
-    void call(endpoint, payload).catch(() => {}).then(() => {
+  const action = useAsyncAction({ surfaceAfterDispose: true })
+  const act = (endpoint: string, payload: Record<string, unknown>) => {
+    void action.once(endpoint, payload, () => {
       pollerRef.current?.trigger()
     })
+  }
   return (
     <Page>
       <TopBar title={t('Browser')} onBack={() => navigation.goBack()} />
@@ -1232,15 +1386,15 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
         {(team as { browser?: unknown } | null)?.browser === false ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16 }}>
           {hold?.callId !== undefined ? (
             <>
-              <Button variant="primary" label={t('Done')} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'done', callId: hold.callId })} />
-              <Button label={t('Skip')} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'skip', callId: hold.callId })} />
+              <Button variant="primary" label={t('Done')} disabled={action.busy} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'done', callId: hold.callId })} />
+              <Button label={t('Skip')} disabled={action.busy} onPress={() => act('browser-give-back', { botId: bot.id, outcome: 'skip', callId: hold.callId })} />
             </>
           ) : hold?.by === 'user' ? (
-            <Button variant="primary" label={t('Give back')} onPress={() => act('browser-give-back', { botId: bot.id })} />
+            <Button variant="primary" label={t('Give back')} disabled={action.busy} onPress={() => act('browser-give-back', { botId: bot.id })} />
           ) : (
-            <Button label={t('Take over')} onPress={() => act('browser-takeover', { botId: bot.id })} />
+            <Button label={t('Take over')} disabled={action.busy} onPress={() => act('browser-takeover', { botId: bot.id })} />
           )}
-          <Button variant="danger" label={t('Stop')} onPress={() => act('browser-stop', { botId: bot.id })} />
+          <Button variant="danger" label={t('Stop')} disabled={action.busy} onPress={() => act('browser-stop', { botId: bot.id })} />
         </View>}
       </ScrollView>
     </Page>

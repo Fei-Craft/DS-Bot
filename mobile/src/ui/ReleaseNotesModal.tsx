@@ -19,6 +19,7 @@ import {
   type MobileReleaseSponsorNote,
 } from '../team/release-notes.ts'
 import { ReleaseFoil } from './ReleaseFoil.tsx'
+import { ActionFeedbackToast } from './action-feedback.tsx'
 import { getLang, t } from './i18n.ts'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
@@ -350,6 +351,7 @@ export function ReleaseNotesModal({
             </Pressable>
           </View>
         </View>
+        <ActionFeedbackToast inModal active={modal.open} />
       </View>
     </Modal>
   )

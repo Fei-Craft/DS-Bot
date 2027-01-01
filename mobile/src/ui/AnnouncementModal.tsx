@@ -13,6 +13,7 @@ import {
   useMobileAnnouncements,
 } from '../team/announcements.ts'
 import { useMobileReleaseNotes } from '../team/release-notes.ts'
+import { ActionFeedbackToast } from './action-feedback.tsx'
 import { getLang, t } from './i18n.ts'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
@@ -274,6 +275,7 @@ export function AnnouncementModal({
             </View>
           </View>
         </View>
+        <ActionFeedbackToast inModal active={visible} />
       </View>
     </Modal>
   )

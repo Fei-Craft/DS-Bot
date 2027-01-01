@@ -1349,6 +1349,7 @@ export const DE = {
   'Restart DSH to start using DSH {version}.': 'Starte DSH neu, um DSH {version} zu verwenden.',
   'Update DS Bot {version} first.': 'Aktualisiere zuerst DS Bot {version}.',
   'Open updates': 'Updates öffnen',
+  'Could not open updates': 'Updates konnten nicht geöffnet werden',
 
   // Command palette
   Messages: 'Nachrichten',

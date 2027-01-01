@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import * as characters from '../../../ds-bot/src/shared/characters.js'
 import { roomTitle } from '../ui/phrases.ts'
+import { createAsyncActionController } from '../ui/async-action-core.ts'
 import { memorySummaryText } from './memory.ts'
 
 type Node = { type: unknown; props: Record<string, any> }
@@ -67,6 +68,37 @@ function screen(
     '../../../ds-bot/src/shared/characters.js': characters,
     '../../../ds-bot/src/shared/browser-endpoints.js': { canCallEndpoint: () => true },
     '../ui/phrases.ts': { roomTitle },
+    '../ui/async-action.ts': {
+      useAsyncAction: () => {
+        const index = cursor++
+        if (!(index in states)) {
+          states[index] = createAsyncActionController({ ownerId: `test-${index}`, defaultFallback: () => 'Something went wrong' })
+        }
+        const controller = states[index] as ReturnType<typeof createAsyncActionController>
+        const state = controller.getState()
+        return {
+          run: (name: string, body?: Record<string, unknown>, done?: (value: unknown) => void, options?: Record<string, unknown>) =>
+            controller.execute(async () => {
+              const value = await call(name, body)
+              done?.(value)
+              return value
+            }, { dedupe: false, ...options }),
+          once: (name: string, body?: Record<string, unknown>, done?: (value: unknown) => void, options?: Record<string, unknown>) =>
+            controller.execute(async () => {
+              const value = await call(name, body)
+              done?.(value)
+              return value
+            }, { dedupe: true, ...options }),
+          execute: controller.execute,
+          retry: controller.retry,
+          clearError: controller.clearError,
+          reset: controller.reset,
+          busy: state.busy,
+          error: state.error,
+          canRetry: state.canRetry,
+        }
+      },
+    },
     '../team/memory.ts': { memorySummaryText },
   }
   const animated = {

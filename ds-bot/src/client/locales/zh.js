@@ -1412,6 +1412,7 @@ export const ZH = {
   'Restart DSH to start using DSH {version}.': '重启 DSH 后开始使用 DSH {version}。',
   'Update DS Bot {version} first.': '先更新 DS Bot {version}。',
   'Open updates': '打开更新',
+  'Could not open updates': '无法打开更新',
 
   // Command palette
   Messages: '消息',

@@ -4,6 +4,7 @@ import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, Sty
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
 import { t, clockLabel } from '../../ui/i18n.ts'
+import { ActionFeedbackToast } from '../../ui/action-feedback.tsx'
 import { BottomSheet, SheetRow } from '../../ui/bottom-sheet.tsx'
 import { CheckIcon, CopyIcon, SelectTextIcon } from '../../ui/icons.tsx'
 import { Avatar } from '../../ui/marks.tsx'
@@ -459,6 +460,7 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
             bottom={insets.bottom + 18}
           />
         )}
+        <ActionFeedbackToast inModal active={open !== null} />
       </View>
     </Modal>
   )
