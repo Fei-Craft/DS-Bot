@@ -63,11 +63,14 @@ function patchMainApplication(contents) {
   }
   // The manifest flag is what React Native 0.88 checks through
   // ApplicationInfo.FLAG_SUPPORTS_RTL, and turning I18nUtil off as well keeps
-  // React Native's own layout direction LTR from the very first render.
-  if (!next.includes(I18N_ALLOW_RTL)) {
+  // React Native's own layout direction LTR from the very first render. Each
+  // line is guarded on its own so a partially patched file heals on the next
+  // prebuild.
+  for (const line of [I18N_ALLOW_RTL, I18N_FORCE_LTR]) {
+    if (next.includes(line)) continue
     const anchor = /(^[ \t]*loadReactNative\(this\)[ \t]*$)/mu
     if (!anchor.test(next)) throw new Error('android-native: MainApplication.kt has no loadReactNative call')
-    next = next.replace(anchor, `${I18N_ALLOW_RTL}\n${I18N_FORCE_LTR}\n$1`)
+    next = next.replace(anchor, `${line}\n$1`)
   }
   return next
 }

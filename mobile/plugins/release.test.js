@@ -123,6 +123,10 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.match(patched, /import io\.github\.fei2411\.dsbot\.system\.DsBotRelaySockets/)
   assert.match(patched, /DsBotRelaySockets\.install\(\)\n    com\.facebook\.react\.modules\.i18nmanager\.I18nUtil\.instance\.allowRTL\(this, false\)\n    com\.facebook\.react\.modules\.i18nmanager\.I18nUtil\.instance\.forceRTL\(this, false\)\n    loadReactNative\(this\)/)
   assert.equal(patchMainApplication(patched), patched)
+  // A partially patched file still gets the missing line on the next prebuild.
+  const partial = patched.replace(/\n {4}com\.facebook\.react\.modules\.i18nmanager\.I18nUtil\.instance\.forceRTL\(this, false\)/u, '')
+  assert.notEqual(partial, patched)
+  assert.equal(patchMainApplication(partial), patched)
   assert.throws(() => patchMainApplication('class Broken {}'), /package declaration/)
 
   const manifest = {
