@@ -160,6 +160,13 @@ test('normalizeWslDirInput rejects POSIX outside WSL, cross-distro UNC, drive-re
     hostStat: async () => ({ isDirectory: () => true }),
   })
   assert.equal(canonicalMount, 'H:\\Code\\foo')
+  assert.equal(await normalizeWslDirInput('/mnt/d', {
+    ...baseOpts,
+    distribution: 'Ubuntu',
+    execWsl: async (_, args) => ({ ok: true, stdout: args.includes('-u') ? '/mnt/d/\n' : '/mnt/d\0D:\\\0' }),
+    hostRealpath: async p => p,
+    hostStat: async () => ({ isDirectory: () => true }),
+  }), 'D:\\')
 
   // Control characters and invalid segment names remain rejected by folderNameOk.
   assert.equal(folderNameOk('bad\x00name', 'win32'), false)
@@ -374,6 +381,16 @@ test('normalizeWslDirInput rejects /, /mnt, and winMounts ancestor directories w
     () => normalizeWslDirInput('/mnt', { ...baseOpts, execWsl: mkExec('/mnt', '\\\\wsl.localhost\\Ubuntu\\mnt') }),
     Error,
   )
+  const alias = '\\\\wsl.localhost\\Ubuntu\\custom'
+  await assert.rejects(() => normalizeWslDirInput('D:\\link', {
+    ...baseOpts,
+    hostRealpath: async () => alias,
+    execWsl: mkExec('/custom', `${alias}\0/custom/c`),
+  }), /mount container/)
+  await assert.rejects(() => normalizeWslDirInput('/my files', {
+    ...baseOpts,
+    execWsl: mkExec('/my files', `${alias}\0/my\\040files/c`),
+  }), /mount container/)
   // Any ancestor of a custom Windows mount (`winMounts`) must also be rejected.
   await assert.rejects(
     () => normalizeWslDirInput('/custom', {
@@ -384,11 +401,14 @@ test('normalizeWslDirInput rejects /, /mnt, and winMounts ancestor directories w
     Error,
   )
 
-  // Cross-boundary containment checks between WSL UNC and Windows drive paths (platform: 'win32').
-  assert.equal(withinCanonicalPath('C:\\Users\\Public\\.dsh', '\\\\wsl.localhost\\Ubuntu\\mnt', 'win32'), true)
-  assert.equal(withinCanonicalPath('C:\\Users\\Public\\.dsh', '\\\\wsl.localhost\\Ubuntu', 'win32'), true)
-  assert.equal(withinCanonicalPath('\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh', 'C:\\Users\\Public\\.dsh', 'win32'), true)
-  assert.equal(withinCanonicalPath('C:\\Users\\Public\\.dsh', '\\\\wsl.localhost\\Ubuntu\\mnt\\c', 'win32'), true)
+  const data = 'C:\\Users\\Public\\.dsh'
+  for (const root of ['\\\\wsl.localhost\\Ubuntu', '\\\\wsl.localhost\\Ubuntu\\mnt', '\\\\wsl.localhost\\Ubuntu\\mnt\\c']) {
+    assert.equal(withinCanonicalPath(data, root, 'win32'), false)
+    assert.equal(withinCanonicalPath(data, root, 'win32', { protectData: true }), true)
+  }
+  const mounted = '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh'
+  assert.equal(withinCanonicalPath(mounted, data, 'win32'), false)
+  assert.equal(withinCanonicalPath(mounted, data, 'win32', { protectData: true }), true)
   assert.equal(withinCanonicalPath('D:\\project', '\\\\wsl.localhost\\Ubuntu\\mnt\\c', 'win32'), false)
   assert.equal(withinCanonicalPath('C:\\Users\\Public\\.dsh', '\\\\wsl.localhost\\Ubuntu\\home\\user', 'win32'), false)
 })

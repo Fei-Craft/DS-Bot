@@ -46,6 +46,7 @@ export function folderCrumbs(folderPath) {
 }
 
 export const within = (inner, outer) => withinCanonicalPath(inner, outer, process.platform)
+export const withinProtected = (inner, outer) => withinCanonicalPath(inner, outer, process.platform, { protectData: true })
 
 export const expandHome = text => (text === '~' ? homedir() : /^~[\\/]/.test(text) ? join(homedir(), text.slice(2)) : text)
 
@@ -137,8 +138,8 @@ export function install(rt) {
     const team = await realTeam()
     for (const root of dataRoots()) {
       const data = await real(root)
-      if (within(data, path)) return true
-      if (within(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
+      if (withinProtected(data, path)) return true
+      if (withinProtected(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
     }
     return false
   }
@@ -150,7 +151,7 @@ export function install(rt) {
     const team = await realTeam()
     for (const root of dataRoots()) {
       const data = await real(root)
-      if (within(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
+      if (withinProtected(path, data) && !(team !== undefined && within(path, team) && team !== data && within(team, data))) return true
     }
     return false
   }
@@ -182,7 +183,13 @@ export function install(rt) {
       throw new Error(`There is no folder at ${text}`)
     }
     if (!(await isFolder(path))) throw new Error(`${text} is a file, not a folder`)
-    return workFolder(path)
+    return workFolder(await normalizeResolvedFolder(path))
+  }
+
+  // A drive path can resolve through a Windows directory link into WSL.
+  async function normalizeResolvedFolder(path) {
+    if (process.platform !== 'win32' || !looksLikeWslUncPath(path)) return path
+    return (rt.normalizeWslDirInput ?? normalizeWslDirInput)(path)
   }
 
   // A folder, as a real path, as a working folder: undefined for the team workspace.
@@ -206,10 +213,11 @@ export function install(rt) {
     const fallback = resolve(defaultTeamFolder())
     const own = join(await realBeyond(dirname(fallback)), basename(fallback))
     const holdsData = async (path) => {
+      if (looksLikeWslUncPath(path)) throw new Error(`Team workspace must be a local folder, not a WSL path: ${text}`)
       const roots = await Promise.all(dataRoots().map(real))
-      if (roots.some(data => within(data, path))) return true
+      if (roots.some(data => withinProtected(data, path))) return true
       if (path === own && await realBeyond(fallback) === own) return false
-      return roots.some(data => within(path, data))
+      return roots.some(data => withinProtected(path, data))
     }
     // A folder to be made counts where it would be made: a link above it can lead into the data.
     if (await holdsData(await realBeyond(resolve(expanded)))) throw new Error(`${text} holds DeepSeek Harness data, so it cannot be the team workspace`)
@@ -362,7 +370,7 @@ export function install(rt) {
           throw new Error(`There is no folder at ${text}`)
         }
         if (!info.isDirectory()) throw new Error(`${text} is a file, not a folder`)
-        folder = await realpath(expanded).catch(() => expanded)
+        folder = await normalizeResolvedFolder(await realpath(expanded).catch(() => expanded))
       }
     } else {
       folder = await realpath(home).catch(() => home)
@@ -426,6 +434,7 @@ export function install(rt) {
       } catch {
         throw new Error(`There is no folder at ${parentText}`)
       }
+      realParent = await normalizeResolvedFolder(realParent)
       if (!(await isFolder(realParent))) throw new Error(`${parentText} is a file, not a folder`)
     }
     const target = join(realParent, name)

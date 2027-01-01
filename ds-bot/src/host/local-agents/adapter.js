@@ -563,6 +563,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     const wslIdentityNow = typeof this.deps.wslRuntimeIdentity === 'function'
       ? this.deps.wslRuntimeIdentity(route, spec)
       : undefined
+    // A cold driver's first launch can populate the inventory itself. Adopt that
+    // first identity so the next lookup doesn't tear down the active turn.
+    if (baked && baked.wslIdentity === undefined && wslIdentityNow !== undefined) baked.wslIdentity = wslIdentityNow
     const wslChanged = !isDeepStrictEqual(baked?.wslIdentity, wslIdentityNow)
     const specChanged = spec === undefined
       || baked === undefined

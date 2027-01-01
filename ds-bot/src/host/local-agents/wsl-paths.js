@@ -141,7 +141,7 @@ function isDisallowedWslRootOrMountParent(guestPath, winMounts = []) {
 // Linux subpath strictly case-sensitive); cross-checks WSL UNC `/`, `/mnt`, and
 // `/mnt/<drive>/...` against Windows drive paths so `guarded()` / `isProtectedData()`
 // fail closed across the host/WSL mount boundary.
-export function withinCanonicalPath(inner, outer, platform = process.platform) {
+export function withinCanonicalPath(inner, outer, platform = process.platform, { protectData = false } = {}) {
   if (typeof inner !== 'string' || typeof outer !== 'string' || inner === '' || outer === '') return false
   const innerLooksWsl = looksLikeWslUncPath(inner)
   const outerLooksWsl = looksLikeWslUncPath(outer)
@@ -156,7 +156,8 @@ export function withinCanonicalPath(inner, outer, platform = process.platform) {
       if (b === '/') return true
       return a === b || a.startsWith(`${b}/`)
     }
-    if (platform === 'win32') {
+    // Mount aliases may deny access, but never establish an access grant.
+    if (protectData && platform === 'win32') {
       if (outerWsl !== null && WIN_DRIVE_ABS_RE.test(inner)) {
         if (outerWsl.guestPath === '/' || outerWsl.guestPath === '/mnt') return true
         const outerDrive = wslGuestToWinDrivePath(outerWsl.guestPath)
@@ -334,7 +335,9 @@ if [ -z "$win" ]; then
   printf 'ERR:map-failed\\n'
   exit 1
 fi
-printf '%s\\0%s\\0' "$real" "$win"
+# Inventory can predate this distro's launch or a change of automount root.
+mounts=$(awk '$3 == "9p" || $3 == "drvfs" {print $2}' /proc/mounts) || exit 1
+printf '%s\\0%s\\0%s' "$real" "$win" "$mounts"
 `.trim()
 
 // Normalizes a user/API/tool directory input for a WSL context (or explicit WSL UNC).
@@ -393,6 +396,12 @@ export async function normalizeWslDirInput(rawInput, {
   } catch {
     throw new Error(`There is no folder at ${trimmed}`)
   }
+  if (looksLikeWslUncPath(hostReal)) {
+    if (!parseWslUncPath(hostReal)) throw new Error(`Invalid WSL folder path: ${hostReal}`)
+    return normalizeWslDirInput(hostReal, {
+      distribution, platform, env, wslExe, execWsl, isDistroRunning, winMounts, hostRealpath, hostStat, signal,
+    })
+  }
   const st = await hostStat(hostReal).catch(() => null)
   if (!st?.isDirectory?.()) throw new Error(`${trimmed} is a file, not a folder`)
   if (distribution) {
@@ -426,14 +435,15 @@ async function resolveLinuxDirInDistro(guestInput, distribution, displayInput, {
     if (out.includes('ERR:missing')) throw new Error(`There is no folder at ${displayInput}`)
     throw new Error(`Could not resolve folder ${displayInput} in WSL distribution "${distribution}"`)
   }
-  const [realGuest = '', rawWin = ''] = out.split('\0')
+  const [realGuest = '', rawWin = '', mounts = ''] = out.split('\0')
+  const liveMounts = mounts.split('\n').map(path => path.replace(/\\([0-7]{3})/gu, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
   if (!isPosixAbsolutePath(realGuest) || hasControlChars(realGuest)) {
     throw new Error(`Could not resolve folder ${displayInput} in WSL distribution "${distribution}"`)
   }
   if (isPseudoLinuxPath(realGuest)) {
     throw new Error(`Pseudo-filesystem folder is not allowed: ${realGuest}`)
   }
-  if (isDisallowedWslRootOrMountParent(realGuest, winMounts)) {
+  if (isDisallowedWslRootOrMountParent(realGuest, liveMounts) || isDisallowedWslRootOrMountParent(realGuest, winMounts)) {
     throw new Error(`WSL root or mount container folder is not allowed: ${realGuest}`)
   }
   const cleanWin = rawWin.trim()
@@ -454,7 +464,7 @@ async function resolveLinuxDirInDistro(guestInput, distribution, displayInput, {
     const roundTrip = await toGuestPath(hostReal, distribution, {
       platform, env, wslExe: exe, execWsl, isDistroRunning: async () => true, signal,
     })
-    if (roundTrip.toLowerCase() !== realGuest.toLowerCase()) {
+    if (!WIN_DRIVE_ABS_RE.test(hostReal) || normalizePosixLexical(roundTrip).toLowerCase() !== realGuest.toLowerCase()) {
       throw new Error(`Folder ${displayInput} has an inconsistent mount mapping in WSL distribution "${distribution}"`)
     }
     return hostReal

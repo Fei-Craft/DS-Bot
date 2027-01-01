@@ -139,8 +139,10 @@ export function decodeWslOutput(buffer) {
       }
     }
     const evenLength = buffer.length >= 2 && buffer.length % 2 === 0
-    const looksUtf16Be = evenLength && evenNuls > 0 && evenNuls > oddNuls * 2
-    const looksUtf16Le = !looksUtf16Be && evenLength && oddNuls > 0 && oddNuls >= evenNuls
+    // A CJK name can contain more low-byte NULs than ASCII separators.
+    const ending = evenLength && buffer.length >= 4 ? buffer.readUInt32LE(buffer.length - 4) : 0
+    const looksUtf16Be = ending === 0x0a000d00 || (ending !== 0x000a000d && evenLength && evenNuls > 0 && evenNuls > oddNuls * 2)
+    const looksUtf16Le = ending === 0x000a000d || (!looksUtf16Be && evenLength && oddNuls > 0 && oddNuls >= evenNuls)
     if (looksUtf16Be) {
       const swapped = Buffer.from(buffer)
       swapped.swap16()

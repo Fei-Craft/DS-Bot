@@ -78,6 +78,7 @@ run_id=$1
 safe_path=$2
 env_count=$3
 shift 3
+original_umask=$(umask)
 umask 077
 
 export PATH="$safe_path"
@@ -110,6 +111,8 @@ chmod 700 "$base_dir" 2>/dev/null || { printf 'ds-bot-wsl: failed to secure priv
 run_dir="$base_dir/$run_id"
 mkdir -m 700 "$run_dir" 2>/dev/null || { printf 'ds-bot-wsl: failed to create private run dir\\n' >&2; exit 126; }
 meta="$run_dir/meta"
+# The private directory already protects metadata. Project files need the user's mask.
+umask "$original_umask"
 
 inner='
   meta=$1

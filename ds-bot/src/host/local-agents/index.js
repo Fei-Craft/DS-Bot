@@ -355,6 +355,8 @@ export function install(rt, {
     if (cachedVersionOf(entry) === undefined) void probeEntryVersion(entry).catch(() => {})
   }
 
+  // A distro may restart under a different default user between scans.
+  const offlineWslUsers = new Map()
   const applyWslScan = (snapshot) => {
     if (disposed || platform !== 'win32') return Promise.resolve()
     const nextByRoute = snapshot?.byRoute ?? new Map()
@@ -367,6 +369,7 @@ export function install(rt, {
       if (!nextByRoute.has(route)) {
         prev.versionAbort?.abort()
         prev.signInAbort?.abort()
+        offlineWslUsers.set(route, { uid: prev.wsl.uid, home: prev.wsl.home })
         found.delete(route)
         removedRoutes.push(route)
         changed = true
@@ -383,15 +386,17 @@ export function install(rt, {
         prev.wsl = wslEntry
         continue
       }
-      if (prev !== undefined) {
-        prev.versionAbort?.abort()
-        prev.signInAbort?.abort()
-        const userIdentityChanged = prev.wsl.uid !== wslEntry.uid || prev.wsl.home !== wslEntry.home
+      const priorUser = prev?.wsl ?? offlineWslUsers.get(route)
+      offlineWslUsers.delete(route)
+      if (priorUser !== undefined) {
+        prev?.versionAbort?.abort()
+        prev?.signInAbort?.abort()
+        const userIdentityChanged = priorUser.uid !== wslEntry.uid || priorUser.home !== wslEntry.home
         adapter.dropModelCache(route)
         dropPersistedWindows(route)
         adapter.dropWindows(route)
         if (userIdentityChanged) userChangedRoutes.push(route)
-        else binaryChangedRoutes.push(route)
+        else if (prev !== undefined) binaryChangedRoutes.push(route)
       }
       found.set(route, {
         route,
@@ -1130,6 +1135,11 @@ export function install(rt, {
             new Error(`WSL distribution "${wslDistro}" is not running. Start "${wslDistro}" in WSL and try again.`),
             { code: 'LOCAL_AGENT_MISSING', wslCwdError: true },
           )
+        }
+        if (!botId && !worker && !taskEntry && !roomId) {
+          const header = session?.header ?? await rt.readSessionHeader?.(sessionId)
+          const cwd = header?.cwd || rt.sessionFolder?.(session ?? { id: sessionId, header })
+          if (cwd) return verifyDirForSession(cwd, 'Session folder')
         }
         const team = rt.teamFolder?.()
         if (typeof team === 'string' && team !== '') {

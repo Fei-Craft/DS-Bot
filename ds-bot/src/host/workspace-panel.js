@@ -14,7 +14,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relative, resolve, sep, win32 as win32Path } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { expandHome, within } from './folders.js'
+import { expandHome, within, withinProtected } from './folders.js'
 import { looksLikeWslUncPath, parseWslUncPath, withinCanonicalPath } from './local-agents/wsl-paths.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
@@ -1877,12 +1877,12 @@ export function install(rt, hooks = {}) {
     }
     for (const dir of [process.env.DS_BOT_APP_USER_DATA?.trim(), process.env.DS_BOT_SHELL_DATA?.trim()].filter(Boolean)) {
       const realDir = await (rt.realBeyond ? rt.realBeyond(dir) : rt.real(dir))
-      if (withinRoot(target, resolve(dir)) || withinRoot(target, realDir)) return true
+      if (withinProtected(target, resolve(dir)) || withinProtected(target, realDir)) return true
     }
     const home = homedir()
     for (const dir of [join(home, '.dsh'), join(home, '.ds-bot')]) {
       const realDir = await (rt.realBeyond ? rt.realBeyond(dir) : rt.real(dir))
-      if ((withinRoot(target, resolve(dir)) || withinRoot(target, realDir)) && !isExemptWorkspace(realDir) && !isExemptWorkspace(resolve(dir))) {
+      if ((withinProtected(target, resolve(dir)) || withinProtected(target, realDir)) && !isExemptWorkspace(realDir) && !isExemptWorkspace(resolve(dir))) {
         return true
       }
     }

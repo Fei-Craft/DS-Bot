@@ -464,6 +464,7 @@ test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initi
     },
     listDistros: async () => {
       if (scanPhase === 0) await initGate.promise
+      if (scanPhase === -1) return { ok: true, available: true, distributions: [] }
       return { ok: true, available: true, distributions: [{ name: 'Ubuntu' }] }
     },
     scanDistro: async () => {
@@ -541,10 +542,18 @@ test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initi
   // ensureLocalAgentForkCapability and ensureVersionForBase await initialWslScan before returning.
   const adapter = adaptersRegistered[0]?.adapter
   assert.ok(adapter, 'LocalAgentAdapter registered')
+  const coldDriver = adapter.engine(UBUNTU_CLAUDE_ROUTE)
   const forkPromise = rt.ensureLocalAgentForkCapability(UBUNTU_CLAUDE_ROUTE)
   const versionPromise = adapter.deps.ensureVersionForBase(UBUNTU_CLAUDE_ROUTE)
   initGate.resolve()
   const [canFork, probedVersion] = await Promise.all([forkPromise, versionPromise])
+  assert.equal(adapter.engine(UBUNTU_CLAUDE_ROUTE), coldDriver, 'first discovery preserves a cold driver')
+  const previousSelfOf = rt.selfOf
+  rt.selfOf = () => undefined
+  rt.sessionFolder = () => home
+  const cwd = '\\\\wsl.localhost\\Ubuntu\\home\\project'
+  assert.equal(await adapter.deps.cwdFor('s1', { id: 's1', header: { cwd } }), cwd)
+  rt.selfOf = previousSelfOf
   assert.equal(canFork, true, 'WSL fork capability waits for initialWslScan and resolves true')
   assert.equal(probedVersion, '2.1.10 (Claude Code)', 'ensureVersionForBase waits for initialWslScan')
   const closedReasons = []
@@ -569,6 +578,14 @@ test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initi
   assert.ok(closedReasons.some(r => r.route === UBUNTU_CLAUDE_ROUTE && /user identity changed/i.test(r.reason)))
   assert.equal(rt.state.localAgents.sessions.s1, undefined, 'user identity change clears persisted session')
   assert.ok(saveCount > savesBefore, 'user identity change persists cleared session via rt.save()')
+
+  rt.state.localAgents.sessions.s1 = { route: UBUNTU_CLAUDE_ROUTE, cliSessionId: 'cli-2' }
+  scanPhase = -1
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.equal(rt.state.localAgents.sessions.s1.cliSessionId, 'cli-2')
+  scanPhase = 1
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.equal(rt.state.localAgents.sessions.s1, undefined, 'restart under another user clears old sessions')
 
   // Non-WSL cwdFor stays tolerant when rt.isFolder is absent and falls back to team folder without throwing.
   const resolvedNonWslCwd = await adapter.deps.cwdFor('s-native', { id: 's-native', header: { cwd: home } })
@@ -678,6 +695,7 @@ test('WslInventory._runCliProbe does not forward the probe abort signal into isD
 test('decodeWslOutput decodes BOM-less short non-ASCII UTF-16LE buffers without corrupting UTF-8', () => {
   assert.equal(decodeWslOutput(Buffer.from('开发\r\n', 'utf16le')), '开发\n')
   assert.equal(decodeWslOutput(Buffer.from('开发机\r\n', 'utf16le')), '开发机\n')
+  assert.equal(decodeWslOutput(Buffer.from('开怀刀\r\n', 'utf16le')), '开怀刀\n')
   assert.equal(decodeWslOutput(Buffer.from('Ubuntu\r\n', 'utf8')), 'Ubuntu\n')
   assert.equal(decodeWslOutput(Buffer.from('开发机\r\n', 'utf8')), '开发机\n')
 })

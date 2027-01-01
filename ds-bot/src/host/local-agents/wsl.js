@@ -530,6 +530,10 @@ async function runBounded(items, concurrency, worker) {
 export const WSL_FILE_SIGNIN_SCRIPT = `
 set -u
 HOME_DIR=\${HOME:-}
+if [ -z "$HOME_DIR" ] || [ ! -d "$HOME_DIR" ]; then
+  HOME_DIR=$(awk -F: -v uid="$(id -u)" '$3==uid {print $6; exit}' /etc/passwd 2>/dev/null)
+  if [ -z "$HOME_DIR" ]; then printf 'null'; exit 0; fi
+fi
 kind=$1
 shift
 check_file_nonempty() {
@@ -592,24 +596,41 @@ case "$kind" in
         printf 'null'
         exit 0
       fi
+      has_credentials_table=0
       for db in "$data_dir"/opencode.db "$data_dir"/opencode-*.db; do
         [ -f "$db" ] || continue
         tbl=$(sqlite3 -readonly "$db" "SELECT name FROM sqlite_master WHERE type='table' AND name='credential';" 2>/dev/null || printf 'ERR')
         if [ "$tbl" = "ERR" ]; then printf 'null'; exit 0; fi
         if [ "$tbl" = "credential" ]; then
+          has_credentials_table=1
           cnt=$(sqlite3 -readonly "$db" "SELECT COUNT(*) FROM credential;" 2>/dev/null || printf 'ERR')
           if [ "$cnt" = "ERR" ]; then printf 'null'; exit 0; fi
           if [ "$cnt" -gt 0 ] 2>/dev/null; then printf 'true'; exit 0; fi
         fi
       done
-      printf 'null'
-      exit 0
+      # Session-only databases on v1 coexist with auth.json. A v2 table is authoritative.
+      if [ "$has_credentials_table" -eq 1 ]; then printf 'null'; exit 0; fi
     fi
-    if [ -f "$auth_json" ] && [ -s "$auth_json" ] && grep -Eq '"[^"]+"[[:space:]]*:[[:space:]]*\\{' "$auth_json" 2>/dev/null; then
-      printf 'true'
-    else
-      printf 'null'
+    if check_file_nonempty "$auth_json"; then
+      if command -v node >/dev/null 2>&1; then
+        node -e '
+          const map = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+          const object = v => v && typeof v === "object" && !Array.isArray(v)
+          const valid = object(map) && Object.values(map).some(v => object(v) && Object.entries(v).some(([k,x]) => k !== "type" && typeof x === "string" && x.trim()))
+          process.stdout.write(valid ? "true" : "null")
+        ' "$auth_json" 2>/dev/null || printf 'null'
+        exit 0
+      elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import json, sys
+m = json.load(open(sys.argv[1]))
+valid = isinstance(m, dict) and any(k != "type" and isinstance(x, str) and x.strip() for v in m.values() if isinstance(v, dict) for k,x in v.items())
+print("true" if valid else "null", end="")
+        ' "$auth_json" 2>/dev/null || printf 'null'
+        exit 0
+      fi
     fi
+    printf 'null'
     ;;
   kimi)
     f1="$HOME_DIR/.kimi-code/credentials/kimi-code.json"

@@ -339,10 +339,11 @@ export function signInFor(spec, path, { platform = process.platform, version } =
     if (typeof distro !== 'string' || distro === '' || hasControlChars(distro)) return undefined
     const tokens = base.split(/\s+/u).filter(Boolean)
     if (tokens.length === 0) return undefined
-    const exeToken = typeof path === 'string' && path.startsWith('/') ? quotePosixSingle(path) : tokens[0]
-    const restTokens = tokens.slice(1).map(tok => (/^[A-Za-z0-9._=/-]+$/.test(tok) ? tok : quotePosixSingle(tok)))
-    const linuxCmd = [exeToken, ...restTokens].join(' ')
-    return `wsl -d ${quoteWslArg(distro)} -- ${linuxCmd}`
+    // PowerShell owns argument quoting. Pass the executable as data so the
+    // distro shell only evaluates the fixed PATH setup for toolchain shims.
+    if (typeof path === 'string' && path.startsWith('/')) tokens[0] = path
+    const launch = 'PATH="${1%/*}:$PATH"; export PATH; exec "$@"'
+    return `wsl -d ${quoteWslArg(distro)} --exec /bin/sh -c ${quotePowerShellSingle(launch)} -- ${tokens.map(quoteWslArg).join(' ')}`
   }
   if (platform === 'win32' && isBundledExecutable(spec.command, path)) {
     base = `& ${quotePowerShellSingle(path)}${base.slice(spec.command.length)}`
