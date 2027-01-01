@@ -25,7 +25,7 @@ import {
   stat as statAsync,
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { within } from '../folders.js'
+import { within, withinProtected } from '../folders.js'
 import { getsThrough } from './only.js'
 import { foldHostPath, pathsOverlap, realOrResolve, redactUrlForBot, sameHostPath, writeJsonAtomic } from './router.js'
 import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
@@ -577,8 +577,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const team = teamWorkspaceReal()
     for (const root of dataRoots()) {
       const data = realOrResolve(root)
-      if (within(data, candidate)) return true
-      if (within(candidate, data) && !(team !== undefined && within(candidate, team) && !sameHostPath(team, data) && within(team, data))) {
+      if (withinProtected(data, candidate)) return true
+      if (withinProtected(candidate, data) && !(team !== undefined && within(candidate, team) && !sameHostPath(team, data) && within(team, data))) {
         return true
       }
     }

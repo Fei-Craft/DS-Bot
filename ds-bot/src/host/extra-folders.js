@@ -349,7 +349,7 @@ export function install(rt) {
     const cleaned = await cleanExtraDirs([...current, ...incoming])
     for (const dir of cleaned) {
       // Guest symlinks and drive aliases may resolve above the user's home.
-      if (await isRootOrHome(dir) || await rt.privateClash?.(dir, clashOpts)) throw refused()
+      if (await isRootOrHome(dir) || await rt.guarded(dir) || await rt.privateClash?.(dir, clashOpts)) throw refused()
     }
     const snapshot = JSON.stringify(current)
     const verifySync = () => {

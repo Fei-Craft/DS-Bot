@@ -951,6 +951,35 @@ test('images.js skips repeated idle offload scans, handles tool/result message.c
   assert.equal(surfaceWalks, walksAfterDispose + 1, 'new agent.session instance after agent/disposed must not be skipped by WeakSet')
 })
 
+test('privacy denies WSL drive aliases of private regions without widening workspace grants', { skip: process.platform !== 'win32' }, async t => {
+  const { ctx } = minimalCtx()
+  t.after(() => ctx.dispose())
+  const rt = {
+    ctx,
+    home: 'C:\\data',
+    dshHome: 'C:\\harness',
+    statePath: 'C:\\data\\state.json',
+    config: { workspace: 'C:\\team' },
+    state: seedState({ bots: {
+      open: { id: 'open', sessionId: 'open' },
+      closed: { id: 'closed', sessionId: 'closed', private: true, workDir: 'C:\\private' },
+    } }),
+    botOf: id => rt.state.bots[id],
+    roomOf: () => undefined,
+    groupSessionsOf: () => [],
+    chatOf: id => id,
+    selfOf: id => id,
+    isBotSession: () => true,
+    onAdopted: () => () => {},
+  }
+  installFolders(rt)
+  rt.realBeyond = async path => path
+  installPrivacy(rt)
+  const alias = '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\private'
+  assert.equal(await rt.isPrivatePathBlocked(`${alias}\\notes.txt`, 'open'), true)
+  assert.equal((await rt.privateClash(alias))?.id, 'closed')
+})
+
 test('privacy.js catches newly created/redirected symlinks without bumping state.revision and deduplicates per-call realBeyond', async (t) => {
   const base = tempDir(t, 'ds-bot-perf-privacy-')
   const home = join(base, 'data')

@@ -614,7 +614,7 @@ case "$kind" in
     if check_file_nonempty "$auth_json"; then
       if command -v node >/dev/null 2>&1; then
         node -e '
-          const map = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+          const map = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").replace(/^\\uFEFF/, ""))
           const object = v => v && typeof v === "object" && !Array.isArray(v)
           const valid = object(map) && Object.values(map).some(v => object(v) && Object.entries(v).some(([k,x]) => k !== "type" && typeof x === "string" && x.trim()))
           process.stdout.write(valid ? "true" : "null")
@@ -623,7 +623,7 @@ case "$kind" in
       elif command -v python3 >/dev/null 2>&1; then
         python3 -c '
 import json, sys
-m = json.load(open(sys.argv[1]))
+m = json.load(open(sys.argv[1], encoding="utf-8-sig"))
 valid = isinstance(m, dict) and any(k != "type" and isinstance(x, str) and x.strip() for v in m.values() if isinstance(v, dict) for k,x in v.items())
 print("true" if valid else "null", end="")
         ' "$auth_json" 2>/dev/null || printf 'null'

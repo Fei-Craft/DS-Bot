@@ -708,6 +708,8 @@ test('WSL sign-in probes align OpenCode 2.x no-sqlite3 fallback, Grok expiry/emp
   // OpenCode 2.x: when opencode.db / opencode-*.db exists and sqlite3 is missing, output null without falling back to auth.json.
   const opencodeBlock = WSL_FILE_SIGNIN_SCRIPT.match(/opencode\)[\s\S]*?;;/u)?.[0] ?? ''
   assert.ok(opencodeBlock.includes('found_db=1'), 'detects OpenCode 2.x SQLite database')
+  assert.ok(opencodeBlock.includes('replace(/^\\uFEFF/'), 'Node strips a Windows BOM')
+  assert.ok(opencodeBlock.includes('encoding="utf-8-sig"'), 'Python accepts a Windows BOM')
   assert.match(opencodeBlock, /if \[ "\$found_db" -eq 1 \]; then[\s\S]*?! command -v sqlite3[\s\S]*?printf 'null'[\s\S]*?exit 0/u)
 
   // Grok: validates auth_mode === "oidc", non-empty key, refresh triple or non-expired expires_at, never blindly greps auth_mode.

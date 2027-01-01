@@ -9,7 +9,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { GROUP_SECRET_REF_PREFIXES, SECRET_FILE_ENV_PREFIX, VAULT_SHELL_TOOL } from './constants.js'
 import { sanitizeLogSegment } from './code-mode/output.js'
 import { manualDirectory } from './manual-skills.js'
-import { within } from './folders.js'
+import { within, withinProtected } from './folders.js'
 import { receivedAttachmentAtPath } from './received-attachments.js'
 import { unquote } from './text.js'
 import { openSessions, retiredTaskSessionIds, toolCallerBotId } from './threads.js'
@@ -522,7 +522,8 @@ function referencesApiFileInCode(code, { powerShell = false, comments = undefine
 
 // Windows and macOS file systems ignore case.
 const fold = text => (process.platform === 'linux' ? text : text.toLowerCase())
-const overlap = (a, b) => within(a, b) || within(b, a)
+// Deny overlapping private regions even when the caller uses a mounted drive alias.
+const overlap = (a, b) => withinProtected(a, b) || withinProtected(b, a)
 function concatHomePath(homeDir, rest) {
   if (!rest) return homeDir
   const base = homeDir.replace(/[\\/]+$/, '')
@@ -5792,7 +5793,7 @@ export function install(rt) {
       ])]
       const regions = await regionsOf(bot, memo)
       for (const key of keys) {
-        if (regions.some(region => within(key, region) || (search && within(region, key)))) return bot
+        if (regions.some(region => withinProtected(key, region) || (search && withinProtected(region, key)))) return bot
         if (needles.some(needle => key.includes(needle))) return bot
       }
     }
@@ -5800,10 +5801,10 @@ export function install(rt) {
     if (other !== undefined) {
       const [files, dirs] = await Promise.all([sharedFiles(memo), sharedDirs(memo)])
       for (const file of files) {
-        if (keys.some(key => key === file || key.startsWith(`${file}.`) || key.startsWith(`${file}-`) || (search && within(file, key)))) return other
+        if (keys.some(key => key === file || key.startsWith(`${file}.`) || key.startsWith(`${file}-`) || (search && withinProtected(file, key)))) return other
       }
       for (const dir of dirs) {
-        if (keys.some(key => within(key, dir) || (search && within(dir, key)))) return other
+        if (keys.some(key => withinProtected(key, dir) || (search && withinProtected(dir, key)))) return other
       }
       const ownBot = rt.botOf(self)
       const ownRawIds = [...new Set([
@@ -5823,12 +5824,12 @@ export function install(rt) {
         // Direct reads are closed too, not only walks: an index, pending record or log
         // can hold the same private text without naming the Session in its file name.
         for (const root of roots) {
-          if (within(key, root)) {
+          if (withinProtected(key, root)) {
             if (!search && !globDir && (matchesOwnIdUnderRoot(key, root, ownIds) || matchesOwnOfficeOutput(key, root, ownOfficeDirs) || matchesOwnScriptLog(key, root, ownScriptLogDirs))) continue
             if (!search && !globDir && await readAttachment?.()) continue
             return other
           }
-          if (search && within(root, key)) return other
+          if (search && withinProtected(root, key)) return other
         }
       }
     }
@@ -6850,13 +6851,13 @@ export function install(rt) {
 
   const matchesProtectedSet = (keys, protectedSet, { search = false } = {}) => (
     (protectedSet.files?.length > 0 && keys.some(key => protectedSet.files.some(file => (
-      key === file || key.startsWith(`${file}.`) || key.startsWith(`${file}-`) || (search && within(file, key))
+      key === file || key.startsWith(`${file}.`) || key.startsWith(`${file}-`) || (search && withinProtected(file, key))
     ))))
     || (protectedSet.filePrefixes?.length > 0 && keys.some(key => protectedSet.filePrefixes.some(prefix => (
-      key.startsWith(prefix) || (search && within(prefix, key))
+      key.startsWith(prefix) || (search && withinProtected(prefix, key))
     ))))
     || (protectedSet.dirs?.length > 0 && keys.some(key => protectedSet.dirs.some(dir => (
-      within(key, dir) || (search && within(dir, key))
+      withinProtected(key, dir) || (search && withinProtected(dir, key))
     ))))
   )
 
@@ -7570,8 +7571,8 @@ export function install(rt) {
         },
         onPath: async (resolved, cand) => {
           const keys = await spellings(resolved, memo)
-          if (keys.some(key => refsRoot.some(dir => within(key, dir) || (cand.search && within(dir, key))))) throw closedSecret()
-          if (keys.some(key => filesRoot.some(dir => within(key, dir) || (cand.search && within(dir, key))))) {
+          if (keys.some(key => refsRoot.some(dir => withinProtected(key, dir) || (cand.search && withinProtected(dir, key))))) throw closedSecret()
+          if (keys.some(key => filesRoot.some(dir => withinProtected(key, dir) || (cand.search && withinProtected(dir, key))))) {
             const ownDir = await getOwnDir()
             if (!allOwnSecretFiles(keys, ownDir)) throw closedSecret()
           }
