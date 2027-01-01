@@ -1439,6 +1439,7 @@ export function install(rt) {
     sessionId,
     deferSessionBind = false,
     assignRef = true,
+    executionKind: executionKindOverride,
   }) {
     if (!writableCoordDb()) {
       throw new CoordinationError('coordination/readonly', 'Coordination database is not writable')
@@ -1565,12 +1566,13 @@ export function install(rt) {
         visibility: childPrivacy ? 'private' : effectiveScope,
         privacyScoped: childPrivacy,
         ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
-        executionKind: executionKindOf(calleeBotId),
+        executionKind: executionKindOverride ?? executionKindOf(calleeBotId),
         workspaceDir: workspaceDir ?? calleeBot?.workDir ?? rt.teamFolder?.(),
         workspaceMode: workspaceMode ?? ((workspaceDir ?? calleeBot?.workDir ?? rt.teamFolder?.()) ? 'write' : 'isolated'),
         meta: {
           ...(meta ?? {}),
-          ...(deferSessionBind ? { pendingSessionBind: true } : {}),
+          // Remote work has no local session to bind; never mark it as awaiting a session bind.
+          ...(deferSessionBind && executionKindOverride !== 'remote' ? { pendingSessionBind: true } : {}),
           callerBotId,
           returnAddress: effectiveReturn,
           ...(goalKey !== undefined ? { goalKey } : {}),
@@ -1861,6 +1863,12 @@ export function install(rt) {
         },
       },
     })
+    // A local stop of a remote W# (direct cancel, parent cascade, stop_bot, user cancel) must
+    // tell the provider once. `res.stoppedChildren` covers cascaded remote children; terminal
+    // provider-reported stops set `meta.remote.state` to the terminal status and are skipped.
+    const cancelledRemote = [res.work, ...(res.stoppedChildren ?? []).map(childId => rt.coordDb.getWork(childId))]
+      .filter(candidate => candidate?.executionKind === 'remote')
+    if (cancelledRemote.length > 0) rt.notifyRemoteCancelled?.(cancelledRemote, { reason: cleanReason })
     deleteWhole(work.workId)
     if (res.wokenParents?.length > 0 || res.wokenAskers?.length > 0) {
       void rt.kickScheduler?.().catch(() => {})
@@ -2168,6 +2176,7 @@ export function install(rt) {
       ...(reason === 'gone' && (work.roomId == null || rt.botOf?.(work.botId) === undefined) && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}),
     })
     if (res.settled) void rt.abortWorkExecution?.(work, { reason: `abandoned:${reason}`, by: reason }).catch(() => {})
+    if (res.settled && work.executionKind === 'remote') rt.notifyRemoteCancelled?.([res.work ?? work], { reason: `abandoned:${reason}` })
     const woke = res.wokenParents?.length > 0 || res.wokenAskers?.length > 0
     if (woke) {
       onWake?.()
@@ -2556,6 +2565,9 @@ export function install(rt) {
     let wokeAny = false
     for (const work of active) {
       if (work.kind === 'foreground' || work.originKind === 'request_dedup') continue
+      // Remote work has a synthetic bot id and is owned by a provider; it is neither abandoned
+      // nor considered target-gone here. Recovery on provider registration handles it.
+      if (work.executionKind === 'remote') continue
       const targetGone = work.roomId ? rt.roomOf(work.roomId) === undefined : rt.botOf(work.botId) === undefined
       if (targetGone) abandonWork(work.workId, 'gone', { kick: false, onWake: () => { wokeAny = true } })
     }

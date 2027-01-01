@@ -502,6 +502,10 @@ export interface HostRuntime {
   defaults: any
   /** @owner src/host/folders.js */
   defaultTeamFolder: any
+  /** @owner src/host/plugins/index.js */
+  delegateProviderById: any
+  /** @owner src/host/plugins/index.js */
+  delegateProviderRegistrationById: any
   /** @owner src/host/roster.js */
   deleteBot: any
   /** @owner src/host/roster.js */
@@ -626,6 +630,8 @@ export interface HostRuntime {
   ensureGroupMemberSession: any
   /** @owner src/host/local-agents/index.js */
   ensureLocalAgentForkCapability: any
+  /** @owner src/host/tools.js */
+  ensureRemoteSettledHook: any
   /** @owner src/host/groups.js */
   ensureRoomLog: any
   /** @owner src/host/handoffs.js */
@@ -1124,6 +1130,8 @@ export interface HostRuntime {
   ledger: any
   /** @owner src/host/groups.js */
   lineWriteKeysOf: any
+  /** @owner src/host/plugins/index.js */
+  listDelegateTargets: any
   /** @owner src/host/turns.js */
   live: any
   /** @owner src/host/session-pool.js */
@@ -1290,6 +1298,8 @@ export interface HostRuntime {
   notifyLive: any
   /** @owner src/host/local-agents/index.js */
   notifyLocalAgentToolsChanged: any
+  /** @owner src/host/tools.js */
+  notifyRemoteCancelled: any
   /** @owner src/host/dsh-adapter.js */
   notifyTurnLifecycle: any
   /** @owner src/host/groups.js */
@@ -1314,6 +1324,8 @@ export interface HostRuntime {
   onCapabilityDelete: any
   /** @owner src/host/store.js */
   onCardClosed: any
+  /** @owner src/host/tools.js */
+  onDelegateProviderUnregistered: any
   /** @owner src/host/dsh-adapter.js */
   onDispatchedSessionEnded: any
   /** @owner src/host/inbox.js */
@@ -1584,6 +1596,8 @@ export interface HostRuntime {
   recoverNewPart: any
   /** @owner src/host/groups.js */
   recoverPendingRoomLedgerDispatches: any
+  /** @owner src/host/tools.js */
+  recoverRemoteWorks: any
   /** @owner src/host/dsh-adapter.js */
   recoverStrandedForegroundWork: any
   /** @owner src/host/dsh-adapter.js */
@@ -1622,6 +1636,8 @@ export interface HostRuntime {
   registerApprovalSource: any
   /** @owner src/host/channel.js */
   registerChannelRoutes: any
+  /** @owner src/host/plugins/index.js */
+  registerDelegateProvider: any
   /** @owner src/host/store.js */
   registerPartRetirementHook: any
   /** @owner src/host/dsh-adapter.js */
@@ -1680,6 +1696,8 @@ export interface HostRuntime {
   resolvableExtraDirs: any
   /** @owner src/host/session-pool.js */
   resolveAgent: any
+  /** @owner src/host/plugins/index.js */
+  resolveDelegateTarget: any
   /** @owner src/host/resolved-views.js */
   resolvedViewsOf: any
   /** @owner src/host/resolved-views.js */

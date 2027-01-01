@@ -444,7 +444,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'list_bots',
-    description: 'List every Bot on the user\'s team with its role, attached capabilities (MCP servers, skills, packs), what it does and what it is doing right now, and the group chats you can see. Give bot or group to list only that Bot or that group\'s members; with both, the Bot must be in the group.',
+    description: 'List every Bot on the user\'s team with its role, attached capabilities (MCP servers, skills, packs), what it does and what it is doing right now, and the group chats you can see. Registered remote delegate targets are listed as remote Bots (远程 · <name> @ <server>) and can be passed to delegate_work. Give bot or group to list only that Bot or that group\'s members; with both, the Bot must be in the group.',
     parameters: {
       bot: { type: 'string', description: 'Exact name of one Bot to list, with the group chats you can see that it is in' },
       group: { type: 'string', description: 'Exact group chat name: list only its members and that group' },
@@ -454,12 +454,29 @@ export function install(rt) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
       if (Object.keys(state.bots).length === 0) return 'No Bots yet.'
+      // Remote delegate targets live in registered host-plugin providers, never in state.bots.
+      // With no provider this list is empty and the local Bot output is byte-for-byte unchanged.
+      let remoteTargets = []
+      if (typeof rt.listDelegateTargets === 'function') {
+        try { remoteTargets = await rt.listDelegateTargets() } catch { remoteTargets = [] }
+      }
+      const remoteLine = target => `- 远程 · ${target.name} @ ${target.serverId} (remote delegate target; provider ${target.providerId})`
+      if (args.bot !== undefined && String(args.bot).trim() !== '' && rt.findBot(args.bot) === undefined) {
+        const wanted = String(args.bot).trim().replace(/^@/, '')
+        const remoteHit = remoteTargets.find(target => target.name === wanted || target.id === wanted || target.remoteBotId === wanted)
+        if (remoteHit !== undefined) {
+          if (args.group !== undefined) return `${remoteHit.name} is a remote Bot and is not a member of a local group chat.`
+          return ['Bots:', remoteLine(remoteHit), '', 'Group chats:', `Group chats: ${remoteHit.name} is a remote Bot and is in no local group chat.`].join('\n')
+        }
+      }
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
       const byName = new Map((rt.capabilityLibraryView?.() ?? []).map(item => [item.name, item]))
+      const showRemote = remoteTargets.length > 0 && args.bot === undefined && args.group === undefined
       const lines = [
         'Bots:',
         ...bots.map(bot => botLine(bot, self, byName)),
+        ...(showRemote ? remoteTargets.map(remoteLine) : []),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
@@ -753,6 +770,9 @@ export function install(rt) {
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
   async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
+    if (target?.kind === 'remote') {
+      return dispatchRemoteDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, when, request })
+    }
     const status = rt.statusOf(target.id)
     const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
@@ -1103,6 +1123,500 @@ export function install(rt) {
       : `Delegated${workRef ? ` work #${workRef}` : ''} to ${target.name}. Its result returns automatically when done; do not wait or poll.`
   }
 
+  // --- Remote delegate engine -------------------------------------------------------------
+  // A registered host-plugin provider owns remote transport; the core owns the W# row, the
+  // immediate async receipt, progress/waiting transitions, cancellation and restart recovery.
+  // No remote event ever triggers a local model turn: only a terminal result settles closeWork.
+  const REMOTE_TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
+  const REMOTE_PROGRESS_STATUSES = new Set(['idle', 'queued', 'running', 'waiting'])
+  const activeRemoteWatches = new Map() // workId -> provider registration token
+  const remoteCancelNotified = new Set()
+  let remoteSettledHookDb = null
+  let remoteSettledHookOff = null
+
+  const isTerminalWork = work => work === undefined || work === null || REMOTE_TERMINAL_STATUSES.has(work.status)
+  const isProgressableWork = work => work !== undefined && work !== null && REMOTE_PROGRESS_STATUSES.has(work.status)
+  const workNow = workId => {
+    try { return rt.coordDb?.getWork?.(workId) } catch { return undefined }
+  }
+
+  const registrationIsCurrent = registration => {
+    if (registration === undefined || registration === null) return true
+    if (registration.active === false) return false
+    if (typeof rt.delegateProviderRegistrationById === 'function') {
+      return rt.delegateProviderRegistrationById(registration.pluginId) === registration
+    }
+    return true
+  }
+
+  const watchToken = registration => registration ?? null
+
+  function providerForRemote(remote) {
+    const registration = typeof rt.delegateProviderRegistrationById === 'function'
+      ? rt.delegateProviderRegistrationById(remote?.providerId)
+      : undefined
+    const provider = registration?.provider ?? rt.delegateProviderById?.(remote?.providerId)
+    return { provider, registration }
+  }
+
+  // A plugin unmount/reload retires the old provider registration; pending watches are
+  // detached from activeRemoteWatches so a remount can resume them. A stale watcher that
+  // later rejects/returns is ignored by registrationIsCurrent (the work stays active).
+  function retireRemoteWatches(pluginId, registration) {
+    for (const [workId, token] of [...activeRemoteWatches.entries()]) {
+      if (registration !== undefined ? token === registration : token?.pluginId === pluginId) {
+        activeRemoteWatches.delete(workId)
+      }
+    }
+  }
+
+  function onRemoteWorkSettled(payload) {
+    if (payload?.outcome !== 'stopped') return
+    const work = payload.work
+    if (!work || work.executionKind !== 'remote') return
+    const state = work.meta?.remote?.state
+    if (state === 'done' || state === 'failed' || state === 'stopped' || state === 'cancelled') return
+    void notifyRemoteCancel(work, { reason: work.error?.message ?? payload.summary ?? 'Work was stopped' })
+  }
+
+  // Unified stop settlement hook: catches remote work stopped by any local path (user Stop,
+  // abortWorkExecution cascade, stopWork cascade, Bot/group deletion, ...). Attached to the
+  // live coordDb handle lazily and re-attached if the handle is reopened.
+  function ensureRemoteSettledHook() {
+    const db = rt.coordDb
+    if (!db || db.isClosed?.() || typeof db.onWorkSettled !== 'function') return
+    if (remoteSettledHookDb === db) return
+    try { remoteSettledHookOff?.() } catch { /* ignore */ }
+    remoteSettledHookDb = db
+    remoteSettledHookOff = db.onWorkSettled(onRemoteWorkSettled)
+  }
+
+  function remoteTargetOf(work) {
+    const remote = work?.meta?.remote
+    if (!remote || typeof remote !== 'object') return undefined
+    return {
+      kind: 'remote',
+      id: work.botId,
+      name: remote.name ?? work.title ?? work.botId,
+      providerId: remote.providerId,
+      serverId: remote.serverId,
+      remoteBotId: remote.remoteBotId,
+    }
+  }
+
+  function remoteFailureMessage(error, fallback = 'Remote delegation failed.') {
+    if (typeof error === 'string' && error.trim() !== '') return error
+    if (typeof error?.message === 'string' && error.message.trim() !== '') return error.message
+    return fallback
+  }
+
+  function remoteErrorOf(error, fallbackCode = 'remote/failed') {
+    return {
+      code: typeof error?.code === 'string' && error.code !== '' ? error.code : fallbackCode,
+      message: remoteFailureMessage(error),
+    }
+  }
+
+  function remoteTerminalStatusOf(terminal) {
+    const raw = typeof terminal?.status === 'string' ? terminal.status.toLowerCase() : ''
+    if (raw === 'done' || raw === 'completed') return 'done'
+    if (raw === 'failed') return 'failed'
+    if (raw === 'stopped' || raw === 'cancelled' || raw === 'canceled') return 'stopped'
+    return undefined
+  }
+
+  // Progress events only touch metadata/status. Deltas and progress snapshots are not written
+  // to SQLite unless the provider supplies a sparse checkpoint cursor.
+  function recordRemoteProgress(workId, event, registration) {
+    if (!event || typeof event !== 'object') return
+    if (!registrationIsCurrent(registration)) return
+    try {
+      const work = workNow(workId)
+      if (!isProgressableWork(work)) return
+      const lastEventId = typeof event.lastEventId === 'string' && event.lastEventId !== '' ? event.lastEventId : undefined
+      if (event.state === 'waiting') {
+        rt.coordDb?.updateRemoteWorkState?.(workId, {
+          state: 'waiting',
+          ...(event.pendingAction !== undefined ? { pendingAction: event.pendingAction } : {}),
+          ...(lastEventId !== undefined ? { lastEventId } : {}),
+        })
+      } else if (event.state === 'running') {
+        rt.coordDb?.updateRemoteWorkState?.(workId, {
+          state: 'running',
+          ...(lastEventId !== undefined ? { lastEventId } : {}),
+        })
+      } else if (event.checkpoint === true && lastEventId !== undefined) {
+        rt.coordDb?.updateRemoteWorkState?.(workId, { checkpoint: true, lastEventId })
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: recording remote progress failed: %s', error?.message ?? error)
+    }
+  }
+
+  function finishRemoteFailure(workId, error, { code = 'remote/failed', label = 'Remote delegation' } = {}) {
+    const work = workNow(workId)
+    if (isTerminalWork(work)) return
+    const target = remoteTargetOf(work)
+    const name = target?.name ?? work?.botId ?? 'remote Bot'
+    const failure = remoteErrorOf(error, code)
+    const message = failure.message || 'Remote delegation failed.'
+    rt.warn?.('ds-bot: remote delegation %s failed: %s', workId, message)
+    try {
+      rt.coordDb?.updateWorkMeta?.(workId, meta => ({ ...meta, remote: { ...meta?.remote, state: 'failed' } }))
+    } catch { /* closeWork records the terminal outcome */ }
+    rt.closeWork?.(workId, name, `${label} failed: ${message}`, { failed: true, error: failure })
+  }
+
+  async function watchRemoteToTerminal(workId, provider, { runId, resume = false, lastEventId, registration } = {}) {
+    if (!registrationIsCurrent(registration)) return
+    const work = workNow(workId)
+    if (isTerminalWork(work)) return
+    const target = remoteTargetOf(work)
+    if (target === undefined) return
+    let terminal
+    try {
+      terminal = await provider.watch({
+        workId,
+        target,
+        runId,
+        resume: resume === true,
+        ...(typeof lastEventId === 'string' && lastEventId !== '' ? { lastEventId } : {}),
+        onEvent: event => recordRemoteProgress(workId, event, registration),
+      })
+    } catch (error) {
+      // A provider unload/reload aborts the in-flight watch: leave the W# active so the
+      // remounted provider's recovery can resume it instead of marking remote/watch_failed.
+      if (!registrationIsCurrent(registration)) return
+      finishRemoteFailure(workId, error, { code: 'remote/watch_failed' })
+      return
+    }
+    if (!registrationIsCurrent(registration)) return
+    const latest = workNow(workId)
+    if (isTerminalWork(latest)) return
+    const outcome = remoteTerminalStatusOf(terminal)
+    if (outcome === undefined) {
+      finishRemoteFailure(workId, { code: 'remote/no_terminal', message: 'Remote watch ended without a terminal status.' }, { code: 'remote/no_terminal' })
+      return
+    }
+    const replyText = typeof terminal.replyText === 'string' ? terminal.replyText : ''
+    const terminalLastEventId = typeof terminal.lastEventId === 'string' && terminal.lastEventId !== '' ? terminal.lastEventId : undefined
+    try {
+      rt.coordDb?.updateWorkMeta?.(workId, meta => ({
+        ...meta,
+        remote: {
+          ...meta?.remote,
+          ...(typeof runId === 'string' && runId !== '' ? { remoteRunId: runId } : {}),
+          ...(terminalLastEventId !== undefined ? { lastEventId: terminalLastEventId } : {}),
+          state: outcome,
+          ...(terminal.usage !== undefined ? { usage: terminal.usage } : {}),
+        },
+      }))
+    } catch { /* closeWork records the terminal outcome */ }
+    if (outcome === 'failed') {
+      const failure = remoteErrorOf(terminal.error, 'remote/failed')
+      const body = replyText !== '' ? replyText : failure.message
+      rt.closeWork?.(workId, target.name, body, { failed: true, error: failure })
+    } else if (outcome === 'stopped') {
+      rt.closeWork?.(workId, target.name, replyText !== '' ? replyText : 'Remote run stopped.', { abandoned: true })
+    } else {
+      rt.closeWork?.(workId, target.name, replyText, {
+        ...(terminal.usage !== undefined ? { resultMeta: { usage: terminal.usage } } : {}),
+      })
+    }
+  }
+
+  async function startRemoteWatch(workId, { text, priority }) {
+    if (activeRemoteWatches.has(workId)) return
+    const work = workNow(workId)
+    if (isTerminalWork(work)) return
+    const remote = work?.meta?.remote
+    const { provider, registration } = providerForRemote(remote)
+    if (provider === undefined) {
+      finishRemoteFailure(workId, { code: 'remote/provider_missing', message: 'The remote delegate provider is not available.' })
+      return
+    }
+    const target = remoteTargetOf(work)
+    if (target === undefined) return
+    const token = watchToken(registration)
+    activeRemoteWatches.set(workId, token)
+    try {
+      let runId
+      try {
+        const submitted = await provider.submit({ workId, target, text, priority })
+        if (typeof submitted?.runId === 'string' && submitted.runId !== '') runId = submitted.runId
+      } catch (error) {
+        if (!registrationIsCurrent(registration)) return
+        finishRemoteFailure(workId, error, { code: 'remote/submit_failed', label: 'Remote submit' })
+        return
+      }
+      const latest = workNow(workId)
+      const stoppedNow = isTerminalWork(latest) || latest?.status === 'stopping'
+      const lockedNow = stoppedNow || latest?.status === 'paused' || latest?.status === 'needs_verification'
+      if (typeof runId === 'string') {
+        try {
+          rt.coordDb?.updateWorkMeta?.(workId, meta => ({
+            ...meta,
+            remote: {
+              ...meta?.remote,
+              remoteRunId: runId,
+              ...(lockedNow
+                ? {}
+                : { state: meta?.remote?.state === 'waiting' ? meta.remote.state : 'running' }),
+            },
+          }))
+        } catch { /* watch below still carries runId */ }
+      }
+      if (stoppedNow) {
+        // Cancelled while submit was in flight: record the run id only (never restore running)
+        // and cancel the run that just appeared; do not watch it.
+        if (typeof runId === 'string' && provider.cancel !== undefined) {
+          try {
+            await provider.cancel({ workId, target: remoteTargetOf(latest) ?? target, runId, reason: 'work stopped while submitting' })
+          } catch (error) {
+            rt.warn?.('ds-bot: cancelling late remote run %s failed: %s', runId, error?.message ?? error)
+          }
+        }
+        return
+      }
+      await watchRemoteToTerminal(workId, provider, { runId, resume: false, registration })
+    } finally {
+      if (activeRemoteWatches.get(workId) === token) activeRemoteWatches.delete(workId)
+      if (isTerminalWork(workNow(workId))) remoteCancelNotified.delete(workId)
+    }
+  }
+
+  async function resumeRemoteWatch(provider, work, registration) {
+    const workId = work.workId
+    if (activeRemoteWatches.has(workId)) return
+    if (isTerminalWork(work)) return
+    const token = watchToken(registration)
+    activeRemoteWatches.set(workId, token)
+    try {
+      const remote = work.meta?.remote
+      await watchRemoteToTerminal(workId, provider, {
+        runId: remote?.remoteRunId,
+        resume: true,
+        lastEventId: typeof remote?.lastEventId === 'string' ? remote.lastEventId : undefined,
+        registration,
+      })
+    } finally {
+      if (activeRemoteWatches.get(workId) === token) activeRemoteWatches.delete(workId)
+      if (isTerminalWork(workNow(workId))) remoteCancelNotified.delete(workId)
+    }
+  }
+
+  // Restart/mount recovery: resume unfinished remote works that have a recorded remoteRunId by
+  // watching them again (provider uses `resume:true` + lastEventId, never submit), and close
+  // those without a remoteRunId as failed without resending. Called after a provider registers.
+  async function recoverRemoteWorks(providerId) {
+    await rt.load?.()
+    if (rt.readOnly?.() !== undefined) return
+    ensureRemoteSettledHook()
+    if (typeof rt.coordDb?.listWorks !== 'function') return
+    let works
+    try { works = rt.coordDb.listWorks({ activeOnly: true, limit: null }) } catch { return }
+    for (const work of works) {
+      if (work.executionKind !== 'remote') continue
+      const remote = work.meta?.remote
+      if (!remote || typeof remote !== 'object') continue
+      if (providerId !== undefined && remote.providerId !== providerId) continue
+      const { provider, registration } = providerForRemote(remote)
+      if (provider === undefined) continue
+      if (activeRemoteWatches.has(work.workId)) continue
+      const runId = typeof remote.remoteRunId === 'string' && remote.remoteRunId !== '' ? remote.remoteRunId : undefined
+      if (runId === undefined) {
+        try {
+          rt.coordDb?.updateWorkMeta?.(work.workId, meta => ({
+            ...meta,
+            remote: { ...meta?.remote, state: 'failed' },
+          }))
+        } catch { /* closeWork records the failed outcome */ }
+        rt.closeWork?.(work.workId, remote.name ?? work.title ?? work.botId,
+          'DS Bot restarted before the remote run was recorded; the task was not sent again.',
+          { failed: true, error: { code: 'remote/not_started', message: 'DS Bot restarted before the remote run was recorded; the task was not sent again.' } })
+        continue
+      }
+      void resumeRemoteWatch(provider, work, registration)
+    }
+  }
+
+  // Remote target delegation: the core opens a normal W# child work (`kind='task'`,
+  // `execution_kind='remote'`, synthetic `remote:<server>:<bot>` id, no local session) and
+  // returns the receipt immediately. The registered provider owns submit/watch/cancel; its
+  // terminal result is written through the normal closeWork path so the parent work's result
+  // inbox wakes the caller exactly as a local delegation does. Intermediate events only touch
+  // work metadata and never trigger a model turn.
+  async function dispatchRemoteDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, when = 'now', request }) {
+    const markUnsent = (err) => {
+      if (err && typeof err === 'object' && request !== undefined) request.unsent = true
+      return err
+    }
+    if (imOrigin !== undefined) {
+      if (request !== undefined) request.unsent = true
+      refuse('Remote Bot targets cannot be delegated from an IM-originated turn yet.')
+    }
+    ensureRemoteSettledHook()
+    const { provider } = providerForRemote({ providerId: target.providerId })
+    if (provider === undefined) {
+      if (request !== undefined) request.unsent = true
+      refuse(`Remote delegate provider "${target.providerId}" is not available.`)
+    }
+    const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
+    if (long === undefined) {
+      if (request !== undefined) request.unsent = true
+      return tooLong(text)
+    }
+    if (long.files?.length > 0) {
+      if (request !== undefined) request.unsent = true
+      refuse('Remote Bot targets accept text only (attachments are not supported yet). Shorten or split the message.')
+    }
+    const exchangeId = randomUUID()
+    const senderReturn = rt.returnAddress?.({ sessionId: fromSessionId, fromPart, botId: sender.id, workId: parentWorkId })
+      ?? foregroundAddress(sender.id)
+    const remoteTarget = {
+      kind: 'remote',
+      serverId: target.serverId,
+      remoteBotId: target.remoteBotId,
+      name: target.name,
+      providerId: target.providerId,
+    }
+    let created
+    try {
+      created = rt.openCall({
+        workId: exchangeId,
+        parentWorkId,
+        callerBotId: sender.id,
+        calleeBotId: target.id,
+        returnAddr: senderReturn,
+        title: text,
+        visibleScope: 'direct',
+        sessionId: undefined,
+        deferSessionBind: true,
+        executionKind: 'remote',
+        priority: when === 'queue' ? 'background' : 'interactive',
+        initialMessage: {
+          dedupKey: request?.dedupKey ?? `call:${exchangeId}:request`,
+          senderAddress: senderReturn,
+          senderBotId: sender.id,
+          bodyPreview: oneLine(text, 400),
+          // The provider drives this work: never enqueue it for the local DSH scheduler.
+          wake: false,
+          payload: {
+            role: 'request',
+            fromId: sender.id,
+            fromName: sender.name,
+            toId: target.id,
+            ...(fromPart ? { fromPart } : {}),
+            text: long.text,
+            source: {
+              senderName: sender.name,
+              ...(fromPart ? { senderPart: fromPart } : {}),
+              ...(follows ? { follows } : {}),
+              remote: true,
+            },
+            ...(follows ? { follows } : {}),
+            when,
+            exchangeId,
+            remote: remoteTarget,
+          },
+        },
+        meta: {
+          ...(fromPart ? { fromPart } : {}),
+          when,
+          ...rt.givenBy?.(fromSessionId),
+          remote: {
+            ...remoteTarget,
+            workId: exchangeId,
+            state: 'submitting',
+          },
+        },
+      })
+    } catch (error) {
+      if (error?.code === 'coordination/wait_cycle') {
+        if (request !== undefined) request.unsent = true
+        refuse(`Not sent: ${target.name} is already waiting on your work chain. Finish your work and reply, or use ask_back to ask a blocking question.`)
+      }
+      if (error?.code === 'coordination/privacy_escalation') {
+        if (request !== undefined) request.unsent = true
+        refuse(`Not sent: privacy boundary prevents delegating this work to ${target.name}.`)
+      }
+      throw markUnsent(error)
+    }
+    const workId = created.workId
+    const workRef = created.workRef
+    if (fromSessionId !== undefined && workId !== undefined) {
+      rt.noteMemberDelegation?.(fromSessionId, [workId, created.call?.callId, created.callId, `c_${workId}`])
+    }
+    try {
+      rt.coordDb?.markRemoteWorkRunning?.(workId)
+    } catch (error) {
+      rt.warn?.('ds-bot: marking remote work running failed: %s', error?.message ?? error)
+    }
+
+    void startRemoteWatch(workId, {
+      text: long.text,
+      priority: when === 'queue' ? 'background' : 'interactive',
+    })
+
+    const label = workRef ? ` work #${workRef}` : ''
+    const theWork = label || ' the work'
+    return `Delegated${label} to ${target.name}. Its result returns automatically and closes${theWork} when done; do not wait or poll.`
+  }
+
+  // Notify the provider once when a remote work is stopped locally (cancel_work, user cancel,
+  // parent cascade, stop_bot, ...). Terminal provider-reported stops set `meta.remote.state`
+  // to the terminal status before closeWork and are skipped here. Fire-and-forget so a slow
+  // cancel POST never blocks the local stop; the work is already settled stopped.
+  async function notifyRemoteCancel(work, { reason = '' } = {}) {
+    if (work === undefined || work === null || work.executionKind !== 'remote') return false
+    const remote = work.meta?.remote
+    if (!remote || typeof remote !== 'object') return false
+    if (remoteCancelNotified.has(work.workId)) return false
+    if (remote.state === 'done' || remote.state === 'failed' || remote.state === 'stopped' || remote.state === 'cancelled') return false
+    const provider = rt.delegateProviderById?.(remote.providerId)
+    if (provider === undefined || typeof provider.cancel !== 'function') return false
+    ensureRemoteSettledHook()
+    remoteCancelNotified.add(work.workId)
+    // Bound the dedupe set for long-lived hosts; terminal cleanup also deletes entries.
+    if (remoteCancelNotified.size > 2048) {
+      const excess = remoteCancelNotified.size - 2048
+      let removed = 0
+      for (const id of remoteCancelNotified) {
+        if (removed >= excess) break
+        remoteCancelNotified.delete(id)
+        removed += 1
+      }
+    }
+    // Persist the local-stop terminal state before the provider POST so a replay, cascade or
+    // restart sees a terminal remote state and never sends a second cancel. A provider-reported
+    // stop sets `meta.remote.state = 'stopped'` before closeWork and is filtered out above.
+    try {
+      rt.coordDb?.updateWorkMeta?.(work.workId, meta => ({
+        ...meta,
+        remote: { ...meta?.remote, state: 'stopped' },
+      }))
+    } catch { /* best effort; the in-memory Set still dedupes this runtime */ }
+    try {
+      await provider.cancel({
+        workId: work.workId,
+        target: remoteTargetOf(work),
+        runId: typeof remote.remoteRunId === 'string' && remote.remoteRunId !== '' ? remote.remoteRunId : undefined,
+        reason: typeof reason === 'string' && reason !== '' ? reason : 'Work was stopped',
+      })
+      return true
+    } catch (error) {
+      rt.warn?.('ds-bot: remote delegate cancel failed for %s: %s', work.workId, error?.message ?? error)
+      return false
+    }
+  }
+
+  function notifyRemoteCancelled(works, { reason = '' } = {}) {
+    ensureRemoteSettledHook()
+    for (const work of Array.isArray(works) ? works : []) {
+      if (work?.executionKind === 'remote') void notifyRemoteCancel(work, { reason })
+    }
+  }
+
   // Prevents concurrent resume-work clicks from double-resuming the same paused work.
   const resumingWorks = new Set()
   async function resumePausedWork(id) {
@@ -1128,7 +1642,9 @@ export function install(rt) {
     if (resolved === undefined) return false
     const snapshot = rt.cancelWork?.(resolved.id, { by: 'user', reason, cascadeChildren: true })
     if (snapshot === undefined) return false
-    await rt.abortWorkExecution?.(snapshot, { reason, by: 'user' }).catch(() => {})
+    if (snapshot.work?.meta?.remote === undefined) {
+      await rt.abortWorkExecution?.(snapshot, { reason, by: 'user' }).catch(() => {})
+    }
     if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
       await sendSilentNote({
         senderName: 'The user',
@@ -1173,8 +1689,14 @@ export function install(rt) {
       await rt.load()
       const sender = callerBot(exec)
       if (sender === undefined) return 'Only Bots on the team can use delegate_work.'
-      const target = rt.findBot(args.to)
-      if (target === undefined) return `No Bot named ${args.to}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`
+      let target = rt.findBot(args.to)
+      if (target === undefined && typeof rt.resolveDelegateTarget === 'function') {
+        target = await rt.resolveDelegateTarget(args.to)
+      }
+      if (target === undefined) {
+        const remoteNames = typeof rt.listDelegateTargets === 'function' ? (await rt.listDelegateTargets()).map(item => item.name) : []
+        return `No Bot named ${args.to}. Team: ${[...Object.values(state.bots).map(bot => bot.name), ...remoteNames].join(', ')}`
+      }
       if (target.id === sender.id) return 'You cannot delegate work to yourself.'
       const rawGoal = String(args.goal ?? args.message ?? '')
       if (rawGoal.trim() === '') return 'Specify a concrete goal or question to delegate.'
@@ -1191,6 +1713,9 @@ export function install(rt) {
         refuse('Specify deliver_to: "me" (tracked work whose final reply returns privately to you) or "user" (direct handoff where the receiving Bot replies to the user in its own chat and nothing comes back to you).')
       }
       const deliverTo = rawDeliver === 'user' ? 'user' : 'me'
+      if (target.kind === 'remote' && (room !== undefined || deliverTo !== 'me')) {
+        refuse('Remote Bot targets can only be delegated from a Bot private chat with deliver_to "me".')
+      }
       const when = args.when === 'queue' ? 'queue' : 'now'
       const trigger = rt.live.get(exec.agent?.id)?.info
       const resultRef = trigger?.resultRef ?? (trigger?.role === 'reply' ? trigger.workRef ?? rt.workRefOf?.(trigger.replyTo) ?? trigger.replyTo : undefined)
@@ -1523,7 +2048,9 @@ export function install(rt) {
         const snapshot = rt.cancelWork?.(item.id, { by: sender.id, reason, cascadeChildren: true })
         if (snapshot === undefined) continue
         cancelledRefs.push(snapshot.ref ? `#${snapshot.ref}` : snapshot.id)
-        await rt.abortWorkExecution?.(snapshot, { reason, by: sender.id }).catch(() => {})
+        if (snapshot.work?.meta?.remote === undefined) {
+          await rt.abortWorkExecution?.(snapshot, { reason, by: sender.id }).catch(() => {})
+        }
         if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
           const note = reason || `Work ${snapshot.ref ? `#${snapshot.ref} ` : ''}was cancelled.`
           await sendSilentNote({
@@ -1599,8 +2126,18 @@ export function install(rt) {
       const { running } = activeSessions(target.id)
       const activeTasks = (target.tasks ?? []).filter(task => task && ['running', 'waiting_work', 'waiting_approval'].includes(task.status))
       const openWorks = hasCoordDb()
-        ? rt.coordDb.listWorks({ botId: target.id, activeOnly: true, limit: 200 })
-            .filter(w => w.kind !== 'foreground' && w.originKind !== 'request_dedup')
+        ? (() => {
+            const local = rt.coordDb.listWorks({ botId: target.id, activeOnly: true, limit: 200 })
+              .filter(w => w.kind !== 'foreground' && w.originKind !== 'request_dedup')
+            // Remote W# work is owned by a synthetic `remote:...` bot id, so it is not returned
+            // by `botId: target.id`. Include remote work started by this Bot (or parented to its
+            // foreground chat) so stop_bot cancels the remote run too.
+            const remote = rt.coordDb.listWorks({ activeOnly: true, limit: null })
+              .filter(w => w.executionKind === 'remote'
+                && (w.meta?.callerBotId === target.id || w.parentWorkId === `fg:${target.id}`))
+            const seen = new Set(local.map(w => w.workId))
+            return [...local, ...remote.filter(w => !seen.has(w.workId))]
+          })()
         : []
       if (running.length === 0 && activeTasks.length === 0 && openWorks.length === 0) {
         refuse(`${target.name} is not running right now, so there is nothing to stop. Use delegate_work to assign work.`)
@@ -1611,9 +2148,11 @@ export function install(rt) {
       for (const work of openWorks) {
         const snapshot = rt.cancelWork?.(work.workId, { by: sender.id, reason: why, cascadeChildren: true })
         if (snapshot === undefined) continue
-        const result = await rt.abortWorkExecution?.(snapshot, { reason: why, by: sender.id }).catch(() => {})
-        for (const { sessionId, turn } of result?.cancelledTurns ?? []) {
-          if (originalTurns.get(sessionId) === turn) originalTurns.delete(sessionId)
+        if (snapshot.work?.meta?.remote === undefined) {
+          const result = await rt.abortWorkExecution?.(snapshot, { reason: why, by: sender.id }).catch(() => {})
+          for (const { sessionId, turn } of result?.cancelledTurns ?? []) {
+            if (originalTurns.get(sessionId) === turn) originalTurns.delete(sessionId)
+          }
         }
       }
       const places = nonTaskRunning.map(whereOf)
@@ -5604,5 +6143,9 @@ export function install(rt) {
     flushPendingToolMasks,
     resumePausedWork,
     cancelWorkByUser,
+    recoverRemoteWorks,
+    notifyRemoteCancelled,
+    ensureRemoteSettledHook,
+    onDelegateProviderUnregistered: (pluginId, registration) => retireRemoteWatches(pluginId, registration),
   })
 }

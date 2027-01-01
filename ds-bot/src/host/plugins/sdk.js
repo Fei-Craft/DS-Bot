@@ -15,6 +15,16 @@ function cleanPrefixes(list) {
   return [...new Set(list.map(item => String(item ?? '').trim()).filter(Boolean))]
 }
 
+// Explicit allowlist of Secrets this plugin may read via `host.resolveSecret(name)`.
+// Plugins can also authorize dynamically configured references via their own
+// `pluginDataDir()/config.json` (`secretRef`/`tokenRef` fields or `$DSH_SECRET_*`).
+function cleanSecretRefs(list) {
+  if (!Array.isArray(list)) return []
+  return [...new Set(list
+    .map(item => String(item ?? '').trim())
+    .filter(name => /^[A-Z][A-Z0-9_]{0,63}$/.test(name)))]
+}
+
 /**
  * Define a native DS Bot plugin descriptor.
  *
@@ -78,6 +88,7 @@ export function defineBotPlugin(spec) {
     controlsPane: spec.controlsPane === true,
     packageName: spec.packageName ? String(spec.packageName).trim() : undefined,
     replaces: cleanPrefixes(spec.replaces),
+    secretRefs: cleanSecretRefs(spec.secretRefs),
     locales: spec.locales && typeof spec.locales === 'object' ? spec.locales : undefined,
     mount: spec.mount,
   })

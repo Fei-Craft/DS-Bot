@@ -446,6 +446,51 @@ For browser slot providers, use `defineBrowserProvider(...)` and register on `ct
 | `host.pluginDataDir(botId?)` | Isolated storage path under `<botHome>/plugin-data/<pluginId>[/<botId>]` |
 | `host.resolveSessionContext(execOrSessionId)` | Resolve `{ sessionId, botId, botName, roomId, roomName }` |
 | `host.deliver({ text, botId \| roomId \| sessionId, mode?, silent?, requestId? })` | Deliver a message to a team Bot or group (`mode: 'queue' \| 'steer'`, `silent: true` for Bot notes only); strictly confined to sessions owned by the current Bot team |
+| `host.registerDelegateProvider(provider)` | Register a remote delegate target provider (`listTargets`, `resolve`, `submit`, `watch`, `cancel`) so `delegate_work` can resolve and track remote targets as remote W# work; returns a disposer and is removed when the plugin unmounts |
+| `host.resolveSecret(name)` | Read a saved secret's value for the plugin's own outbound requests (never log or return it to a Bot); returns `undefined` when absent. Requires the plugin to still be mounted and the name to be authorized by `descriptor.secretRefs` or referenced in its own `pluginDataDir()/config.json` (`secretRef`/`secretRefs`/`tokenRef` fields or `$DSH_SECRET_*` placeholders); unauthorized names reject with `bot/forbidden` |
+
+### 4.2.1 Remote delegate provider contract
+
+`host.registerDelegateProvider(provider)` plugs an external target source into `delegate_work`. The core owns the remote `W#` row (`kind='task'`, `execution_kind='remote'`, a synthetic `remote:<server>:<remoteBotId>` bot id, no local session, no roster entry), the immediate receipt, waiting/progress persistence, cancellation and restart recovery. The provider owns all remote details (HTTP/SSE, token lookup via `host.resolveSecret`, reconnects, audit); no remote detail belongs in the core.
+
+```js
+provider = {
+  // Targets shown by list_bots (as `远程 · <name> @ <server>`) and resolvable by delegate_work.
+  listTargets?(): Array<{ serverId?, remoteBotId, name }> | Promise<...>,
+  resolve(name): { serverId?, remoteBotId, name } | undefined | Promise<...>,
+
+  // Start the remote run. Return its run id when the remote API assigns one.
+  submit({ workId, target, text, priority }): Promise<{ runId?: string }>,
+
+  // Follow the run until a terminal state. With resume:true (host restart / provider
+  // mount recovery) continue an existing run from lastEventId; never POST the message again.
+  // A stream that ends without a terminal result may throw or resolve without a status:
+  // the core settles the W# failed with a readable error and does not retry.
+  watch({
+    workId, target, runId, resume, lastEventId, onEvent,
+  }): Promise<{
+    status: 'done' | 'failed' | 'stopped',
+    replyText?: string,
+    usage?: object,
+    error?: string | { code?: string, message: string },
+    lastEventId?: string,
+  }>,
+
+  // Best-effort cancel of the remote run when the local W# is stopped (cancel_work, user
+  // cancel, parent cascade, stop_bot, ...). May be called once before `runId` is known.
+  cancel({ workId, target, runId?, reason? }): Promise<void> | void,
+}
+```
+
+- `target` always carries `{ kind: 'remote', id, name, providerId, serverId, remoteBotId }`.
+- `onEvent(event)` is for coarse progress, not per-token streaming: `{ state: 'waiting', pendingAction, lastEventId }` pauses the W# as `waiting` and persists `pendingAction`/summary; `{ state: 'running', lastEventId }` (after `run.resumed`) returns it to `running` and clears the pending action; progress deltas may call `{ state: 'running', delta }`, and sparse cursors may use `{ checkpoint: true, lastEventId }`. No `onEvent` call ever wakes a Bot or runs a local model turn.
+- Only the terminal return value settles the W# through `closeWork`: `done` → result inbox of the parent work and wakes the caller; `failed` → `failed` with the provider error; `stopped` → `stopped`. Intermediate events never close the work.
+- On provider registration (plugin mount / host restart), the core scans unfinished remote W# for that provider. A work with a persisted `remoteRunId` is watched again with `resume: true` and the persisted `lastEventId` (no `submit`); a work without a `remoteRunId` is settled `failed` with `remote/not_started` and is never resent.
+- Cancellation is reported once per stopped remote work. A provider-reported `stopped` terminal is not echoed back to `cancel()`.
+- Provider errors should be already sanitized (never include tokens/Authorization headers); the core stores `error.message`/`error.code` on the W# and the parent result inbox. Errors from `submit`/`watch` or a missing terminal settle the W# `failed` without retry.
+- Remote targets are only valid for Bot private chat `delegate_work(..., deliver_to: 'me')`; group chats, `deliver_to: 'user'`, IM-originated turns and attachments remain unsupported.
+- Provider lifecycle: a plugin unmount/reload retires the old registration. An in-flight `watch` aborted by that unload is ignored (it does not settle the W# failed); the W# stays active and the next provider registration resumes it with `resume: true`. Remote W# stopped by any local cascade path (`stopWork`/`abortWorkExecution`/Bot deletion/...) calls `cancel()` once; a provider-reported `stopped` terminal is not echoed back to `cancel()`.
+- Secret authorization: `host.resolveSecret(name)` rejects after the plugin is unmounted and rejects names not declared in `descriptor.secretRefs` or referenced by the plugin's own `pluginDataDir()/config.json` (`secretRef`/`tokenRef` fields or `$DSH_SECRET_*`). This lets connectors read dynamically configured token references without exposing the rest of the vault.
 
 ### 4.3 Pairing Host + Side App in One Package
 
