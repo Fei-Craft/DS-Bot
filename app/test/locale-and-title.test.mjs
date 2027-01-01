@@ -217,6 +217,18 @@ test('main.mjs never imports unshipped renderer sources under ../ui/src/ and loc
   assert.equal(shared.resolveLocale('zh-Hant-TW'), 'zh-TW')
 })
 
+test('app/node_modules/ds-bot/src/shared/locale-match.js matches ds-bot/src/shared/locale-match.js (no main/renderer drift)', () => {
+  const sourceTree = readFileSync(new URL('../../ds-bot/src/shared/locale-match.js', import.meta.url), 'utf8')
+    .replaceAll('\r\n', '\n')
+  const installedCopy = readFileSync(new URL('../node_modules/ds-bot/src/shared/locale-match.js', import.meta.url), 'utf8')
+    .replaceAll('\r\n', '\n')
+  assert.equal(
+    installedCopy,
+    sourceTree,
+    'app/node_modules/ds-bot/src/shared/locale-match.js is out of sync with ds-bot/src/shared/locale-match.js — re-run `npm ci` (or `npm install`) in `app/` so Electron main and renderer run the same locale-match implementation.',
+  )
+})
+
 test('preload onSystemLanguage preserves sibling listeners and only unsubscribes its own handler', () => {
   const preloadSrc = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
   const ipc = new EventEmitter()

@@ -30,7 +30,7 @@ import {
   normalizeUpdateChannel,
   parseVersion,
   summarizeReleaseNotes,
-} from './updates.mjs'
+} from './update-version.mjs'
 
 export { parseGitHubAtomEntries }
 

@@ -3,7 +3,7 @@
 // per-app consent (`AppAccessCall`) cards while giving every action a clear card
 // with action, target, screenshot thumbnail (click to enlarge), status, and panel link.
 import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef } from 'react'
-import { classify } from '../../../ds-bot/src/host/computer/catalog.js'
+import { classify } from '../../../ds-bot/src/shared/computer-catalog.js'
 import { callMarks, holdIdOf, isRequestOf } from '../../../ds-bot/src/shared/closed-cards.js'
 import { AppAccessCall, ComputerHandoffCall } from '../../../ds-bot/src/client/computer.js'
 import { HandoffCall } from '../../../ds-bot/src/client/handoff-card.js'

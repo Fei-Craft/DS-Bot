@@ -1,5 +1,5 @@
 import type { Approval, Bot, Question, Room, SecretRequest, TeamState } from '../connection.ts'
-import type { ChatItem } from '../screens/chat/items.tsx'
+import type { ChatItem } from './chat-types.ts'
 
 export interface DemoChatPage { sessionId: string; items: ChatItem[]; cursor: { part: number; beforeSeq?: number } | null }
 

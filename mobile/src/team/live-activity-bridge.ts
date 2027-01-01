@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { AppState, Platform } from 'react-native'
 import type { TeamState } from '../connection.ts'
-import type { ChatTarget } from '../screens/TeamList.tsx'
+import type { ChatTarget } from './chat-types.ts'
 import { onPrefsChange, readPrefs } from '../store.ts'
 import { resolvedLang } from '../ui/i18n.ts'
 import { useTeam } from './context.tsx'
