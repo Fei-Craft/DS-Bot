@@ -1105,7 +1105,7 @@ export function install(rt) {
   const dataOf = async (id) => (await runtimeOf(id)).data
   // Sent cards: cardKey → [{ chatKey, messageId, answer? }]. Persisted so a restart
   // does not send a card twice; an `answer` marks it settled from this side.
-  const markCard = async (id, cardKey, chatKey, messageId, body, expectedEpoch, expectedHeld) => {
+  const markCard = async (id, cardKey, chatKey, messageId, body, expectedEpoch, expectedHeld, onDelivered) => {
     const flightKey = inFlightCardKey(id, cardKey, chatKey)
     if (expectedEpoch !== undefined && runtimeEpoch !== expectedEpoch) return
     try {
@@ -1127,6 +1127,9 @@ export function install(rt) {
         entries.push({ chatKey, messageId, text: safeBody, delivered: true })
       }
       data.cards[cardKey] = entries
+      // A runner can stop while its send is in flight. Accept the question
+      // receipt under the same runtime/lease checks as the delivery record.
+      onDelivered?.()
       // Persist acknowledged card delivery immediately (not after RUNTIME_SAVE_MS)
       // so a lock loss or crash right after platform acknowledgement cannot leave
       // the pre-send `delivered: false` reservation on disk and duplicate the card.
@@ -2212,7 +2215,7 @@ export function install(rt) {
     if (cardOrigin(sessionId, question) !== undefined) return undefined
     const withheld = withheldOrigins.get(sessionId)
     const liveOrigin = origins.get(sessionId)
-    if (withheld === undefined && liveOrigin === undefined) return undefined
+    if (withheld === undefined && (liveOrigin === undefined || question.imOrigin === null)) return undefined
     const reason = withheld?.reason ?? 'IM origin is no longer routable'
     const rawPlatform = withheld?.platform ?? platformOfOrigin(liveOrigin?.connId)
     const platform = imPlatform(rawPlatform)?.id
@@ -2467,6 +2470,41 @@ export function install(rt) {
     }
   }
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
+  // Revocation is final for this private question, even if the chat is
+  // paired again later. A missing runner alone is only a transport outage.
+  const invalidQuestionRoute = (sessionId, question) => {
+    const saved = question.imOrigin
+    if (!saved?.connId || !saved.chatKey || rt.groupOwners.has(sessionId)) return undefined
+    const conn = connections()[saved.connId]
+    if (!conn || ((saved.senderId === undefined || paired(conn, saved.senderId))
+      && bindingOf(conn, saved.chatKey) === saved.binding)) return undefined
+    return conn
+  }
+  // A send can have passed its last pairing check when the route is lost.
+  // Fail closed while waiting. Only the successful send that took this exact
+  // origin may restore it; queued, dropped or replaced questions never can.
+  const revokedOrigins = new WeakMap()
+  let questionRoutesDirty = false
+  const saveQuestionRoutes = async () => {
+    if (!questionRoutesDirty || stopped || !hasWriteLease()) return
+    const epoch = runtimeEpoch
+    // save() itself triggers a card diff. Consume the flag before awaiting.
+    questionRoutesDirty = false
+    try {
+      await rt.save()
+    } catch (error) {
+      if (epoch === runtimeEpoch) questionRoutesDirty = true
+      rt.warn('ds-bot: could not persist IM question routes; will retry: %s', error)
+    }
+  }
+  const revokeQuestionRoute = (question, conn) => {
+    if (!conn || sentQuestions.has(question.id)) return false
+    revokedOrigins.set(question, question.imOrigin)
+    question.imOrigin = null
+    questionRoutesDirty = true
+    withheldQuestions.set(question.id, { reason: 'unroutable', platform: conn.platform })
+    return true
+  }
   const cardOrigin = (sessionId, card) => {
     if (card === undefined || card === null) return undefined
     const owner = rt.groupOwners.get(sessionId)
@@ -4798,6 +4836,16 @@ export function install(rt) {
     approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
   }
 
+  // Reservations prevent duplicate sends but can be dropped while staging the preceding message.
+  // Only an adapter acknowledgement or a delivered record survives a route change.
+  const hasQuestionReceipt = (entries, chatKey, binding) => entries?.some(entry =>
+    entry.chatKey === chatKey && entry.binding === binding && entry.answer === undefined
+    && (entry.delivered === true || (entry.delivered === undefined && entry.messageId != null)))
+  const rememberQuestionDelivery = id => {
+    sentQuestions.add(id)
+    withheldQuestions.delete(id)
+  }
+
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
     const cardHeld = await runtimeOf(conn.id)
     const cardEpoch = cardHeld.epoch
@@ -4809,6 +4857,10 @@ export function install(rt) {
     const data = cardHeld.data
     const entries = data.cards[cardKey] = (data.cards[cardKey] ?? []).filter(entry => entry.binding !== undefined && (tokenView === undefined || entry.code !== undefined))
     const recorded = new Set(entries.filter(entry => !resendCards.has(entry)).map(entry => entry.chatKey))
+    if (cardKey.startsWith('q:') && targets.some(({ chatKey }) =>
+      hasQuestionReceipt(entries, chatKey, bindingOf(conn, chatKey)))) {
+      rememberQuestionDelivery(cardKey.slice(2))
+    }
     const pending = targets.filter(({ chatKey }) => !recorded.has(chatKey))
     if (pending.length === 0) return
     // Reserve pending chats synchronously before enqueueing so concurrent diffs cannot double-send.
@@ -4876,9 +4928,21 @@ export function install(rt) {
       }
       reserved.delete(chatKey)
       const message = entries.find(entry => entry.chatKey === chatKey).text
+      const questionId = cardKey.startsWith('q:') ? cardKey.slice(2) : undefined
+      let sendingQuestion
+      let sendingOrigin
       const flightKey = inFlightCardKey(conn.id, cardKey, chatKey)
       const cardAliveBeforeSend = () => {
         if (!cardEpochStillLive()) return false
+        if (questionId !== undefined) {
+          const found = questionById(questionId)
+          if (found === undefined) return false
+          const invalid = invalidQuestionRoute(found.sessionId, found.question)
+          if (invalid !== undefined) {
+            revokeQuestionRoute(found.question, invalid)
+            return false
+          }
+        }
         const liveConn = fresh(conn.id)
         if (liveConn === undefined || liveConn.chats?.[chatKey] === undefined) return false
         if (senderId !== undefined && !paired(liveConn, senderId)) return false
@@ -4944,15 +5008,66 @@ export function install(rt) {
         buttons,
         inFlightCard: flightKey,
         cardEpoch,
-        beforeSend: cardAliveBeforeSend,
-        after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message, cardEpoch, cardHeld),
-        onDrop: () => unmarkCard(conn.id, cardKey, chatKey, cardEpoch, cardHeld),
+        beforeSend: () => {
+          if (!cardAliveBeforeSend()) return false
+          if (questionId !== undefined) {
+            sendingQuestion = questionById(questionId)?.question
+            sendingOrigin = sendingQuestion?.imOrigin
+          }
+          return true
+        },
+        after: async (sent) => {
+          try {
+            await markCard(conn.id, cardKey, chatKey, sent?.messageId, message, cardEpoch, cardHeld, () => {
+              if (stopped || !sendingQuestion || questionById(questionId)?.question !== sendingQuestion) return
+              if (sendingOrigin && !currentAccount(sendingOrigin)) return
+              rememberQuestionDelivery(questionId)
+              if (sendingOrigin && sendingQuestion.imOrigin === null && revokedOrigins.get(sendingQuestion) === sendingOrigin) {
+                sendingQuestion.imOrigin = sendingOrigin
+                revokedOrigins.delete(sendingQuestion)
+                questionRoutesDirty = true
+              }
+            })
+          } finally {
+            // A failed receipt write has its own retry. Do not lose the
+            // restored route in state.json while waiting for that retry.
+            await saveQuestionRoutes()
+          }
+        },
+        onDrop: async () => {
+          await unmarkCard(conn.id, cardKey, chatKey, cardEpoch, cardHeld)
+          await saveQuestionRoutes()
+        },
       })
     }
   }
 
   const dispatchCards = async () => {
     if (!hasWriteLease()) return
+    // Snapshot lost routes before any await: a rapid re-pair must not revive
+    // an unsent card. On cold start the adapter may not have loaded its receipts.
+    const pending = []
+    const epoch = runtimeEpoch
+    for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
+      if (sentQuestions.has(question.id)) continue
+      const conn = invalidQuestionRoute(sessionId, question)
+      if (!conn) continue
+      const saved = question.imOrigin
+      const checkReceipt = data => {
+        if (question.imOrigin !== saved || stopped || runtimeEpoch !== epoch || !hasWriteLease()) return
+        if (hasQuestionReceipt(data.cards[`q:${question.id}`], saved.chatKey, saved.binding)) {
+          rememberQuestionDelivery(question.id)
+        } else revokeQuestionRoute(question, conn)
+      }
+      const held = runtimes.get(conn.id)
+      if (held) checkReceipt(held.data)
+      else pending.push(dataOf(conn.id).then(checkReceipt))
+    }
+    // An unreadable runtime is not evidence of non-delivery. loadRuntime
+    // reports the error; preserve that route and process the other connections.
+    if (pending.length) await Promise.allSettled(pending)
+    await saveQuestionRoutes()
+    if (stopped || epoch !== runtimeEpoch || !hasWriteLease()) return
     for (const conn of Object.values(connections())) {
       const runner = runners.get(conn.id)
       if (runner === undefined) continue
@@ -4967,8 +5082,6 @@ export function install(rt) {
         // A card follows its own turn: only the chat that asked for it gets one.
         const origin = cardOrigin(sessionId, question)
         if (origin === undefined || origin.conn.id !== conn.id) continue
-        sentQuestions.add(question.id)
-        withheldQuestions.delete(question.id)
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.question(bot.name, question), buttons, true)
       }

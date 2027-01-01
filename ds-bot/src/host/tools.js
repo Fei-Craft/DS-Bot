@@ -2320,9 +2320,12 @@ export function install(rt) {
         options,
         multiSelect: args.multiSelect === true,
         ...(args.allowCustom === true ? { allowCustom: true } : {}),
-        // Group question cards intentionally only forward to the group's own `room:<roomId>` IM binding,
-        // never cross-channel `room-report` callers (enforced by `cardOrigin` / `restoreCardRoomOrigin`).
-        ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(id, owner.roomId) }),
+        // Pin even the absence of a private route: a later IM turn must not
+        // adopt a Web-only question. Group questions follow the member's
+        // assignment, never a cross-channel room-report caller.
+        imOrigin: owner === undefined
+          ? rt.captureImOrigin?.(id) ?? null
+          : rt.captureImOrigin?.(id, owner.roomId),
         askedAt: Date.now(),
       }
       state.questions[id] = card
