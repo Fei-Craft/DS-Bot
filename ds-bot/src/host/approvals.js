@@ -211,17 +211,60 @@ export function install(rt) {
     return rt.redactGroupVault?.(owner.ownerSessionId ?? owner.sessionId, value) ?? value
   }
 
+  const foregroundWork = (db, owner) => {
+    if (owner.archived === true || owner.botId === undefined || owner.roomId !== undefined || owner.taskId !== undefined) return undefined
+    const fg = db.getForegroundWork(owner.botId)
+      ?? db.ensureForegroundWork({ botId: owner.botId, sessionId: owner.ownerSessionId ?? owner.sessionId }).work
+    return fg && !TERMINAL_WORK_STATUSES.has(fg.status) ? fg : undefined
+  }
+  const foregroundTurn = (owner, live) => live?.userInput === true
+    || (owner.botId !== undefined && owner.roomId === undefined && owner.taskId === undefined
+      && live?.adopted !== true && (live?.opened === true || live?.hadUserMessage === true))
+
+  const subagentWorkId = owner => {
+    const lineage = [owner.sessionId, ...(owner.lineageSessionIds ?? []).filter(id => id && id !== owner.sessionId && id !== owner.ownerSessionId)]
+    for (const sid of lineage) {
+      const resolved = rt.subagentOwnerWorkId?.(sid)
+      if (resolved !== undefined) return resolved // null identifies a foreground turn
+    }
+    return undefined
+  }
+
   // Resolve the active coordination-db work that owns this approval request.
-  const coordWorkOf = (owner) => {
-    if (owner.workerId) return undefined
-    const db = writableCoordDb()
-    if (!db) return undefined
+  const coordWorkOf = (db, owner, live) => {
     try {
+      // Attribute subagent approvals to the subagent's own owning work rather than
+      // whichever unrelated work happens to be running on the parent session.
+      if (owner.sessionId !== undefined && owner.sessionId !== owner.ownerSessionId && typeof rt.subagentOwnerWorkId === 'function') {
+        const subWorkId = subagentWorkId(owner)
+        const directChat = owner.roomId === undefined && owner.taskId === undefined
+        if (directChat && subWorkId === null) return foregroundWork(db, owner)
+        if (typeof subWorkId === 'string' && subWorkId !== '') {
+          const bySub = db.getWork(subWorkId)
+          if (bySub && !TERMINAL_WORK_STATUSES.has(bySub.status)) return bySub
+          return undefined
+        }
+        // Prefer the child's own row. A direct chat may have an unrelated delegation
+        // on the parent session, but room and task approvals still need their owner lookup.
+        const bySelf = db.getWorkBySessionId(owner.sessionId)
+        if (bySelf && !TERMINAL_WORK_STATUSES.has(bySelf.status)) {
+          if (owner.archived !== true || bySelf.status === 'running' || bySelf.kind === 'foreground') return bySelf
+        }
+        if (directChat && owner.archived !== true) return undefined
+      }
+      // A parked delegation can be the most recently updated row on a shared DM.
+      // The active turn is authoritative, even if its work has already settled.
+      const liveWorkId = live?.info?.coordWorkId
+      if (typeof liveWorkId === 'string' && liveWorkId !== '') {
+        const active = db.getWork(liveWorkId)
+        return active && !TERMINAL_WORK_STATUSES.has(active.status) ? active : undefined
+      }
       if (owner.taskId !== undefined && owner.archived !== true) {
         const byTask = db.getWork(`task:${owner.taskId}`) ?? db.getWork(owner.taskId)
         if (byTask && !TERMINAL_WORK_STATUSES.has(byTask.status)) return byTask
       }
-      for (const sid of [owner.sessionId, owner.ownerSessionId, ...(owner.lineageSessionIds ?? [])]) {
+      const sessions = foregroundTurn(owner, live) ? [] : [owner.sessionId, owner.ownerSessionId, ...(owner.lineageSessionIds ?? [])]
+      for (const sid of sessions) {
         if (!sid) continue
         const bySid = db.getWorkBySessionId(sid)
         if (!bySid || TERMINAL_WORK_STATUSES.has(bySid.status)) continue
@@ -239,20 +282,27 @@ export function install(rt) {
         const byAddr = db.getWorkByLogicalAddress(`room:${owner.roomId}:${owner.botId}`)
         if (byAddr && !TERMINAL_WORK_STATUSES.has(byAddr.status)) return byAddr
       }
-      if (owner.botId !== undefined && owner.roomId === undefined && owner.taskId === undefined) {
-        const fg = db.getForegroundWork(owner.botId)
-          ?? db.ensureForegroundWork({ botId: owner.botId, sessionId: owner.ownerSessionId ?? owner.sessionId }).work
-        if (fg && !TERMINAL_WORK_STATUSES.has(fg.status)) return fg
-      }
+      return foregroundWork(db, owner)
     } catch { /* best-effort */ }
     return undefined
   }
 
   const openCoordWait = (entry, owner) => {
+    if (owner.workerId) return undefined
     const db = writableCoordDb()
-    if (!db) return undefined
-    const work = coordWorkOf(owner)
-    if (!work) return undefined
+    const live = owner.archived !== true && owner.sessionId === owner.ownerSessionId
+      ? rt.live?.get(owner.sessionId) : undefined
+    const liveWorkId = live?.info?.coordWorkId
+    const work = db && coordWorkOf(db, owner, live)
+    if (!work) {
+      // Without a writable DB the prompt still belongs to the originating turn.
+      // A writable DB may already have rejected a terminal owner above.
+      let workId = liveWorkId
+      if (!db && !workId && owner.sessionId !== undefined && owner.sessionId !== owner.ownerSessionId) {
+        try { workId = subagentWorkId(owner) } catch { /* best-effort */ }
+      }
+      return typeof workId === 'string' && workId !== '' ? { workId } : undefined
+    }
     const waitId = `wt_appr_${entry.id}`
     try {
       db.addWait({
@@ -280,13 +330,17 @@ export function install(rt) {
       return { waitId, workId: work.workId, botId: work.botId }
     } catch (error) {
       rt.warn?.('ds-bot: failed to record approval wait %s: %s', entry.id, error?.message ?? error)
-      return undefined
+      // Keep ownership on the pending entry until it closes, even without a SQLite wait.
+      // Session lookup can point at a parked delegation during a plain user turn.
+      if (liveWorkId) return { workId: liveWorkId }
+      if (foregroundTurn(owner, live)) return undefined
+      return { workId: work.workId }
     }
   }
 
   const settleCoordWait = (coordWait, entry, outcome, reviewed) => {
     const db = writableCoordDb()
-    if (!db || !coordWait) return
+    if (!db || !coordWait?.waitId) return
     try {
       db.transaction(() => {
         const summary = `[Approval ${outcome}] ${entry.tool || 'tool'}${entry.reason ? `: ${entry.reason}` : ''}`
@@ -1084,11 +1138,12 @@ export function install(rt) {
     }
     return false
   }
-  const hasPendingApproval = sessionId => [...pending.values()].some(
-    entry => entry.sessionId === sessionId
-      || entry.ownerSessionId === sessionId
-      || entry.lineageSessionIds?.includes(sessionId),
-  )
+  // Session-only sources still participate in waitsForApproval. Asking them about
+  // a specific work would block every delegation sharing that session.
+  const hasPendingApproval = (sessionId, { workId } = {}) => [...pending.values()].some(entry => {
+    if (workId !== undefined && (entry.coordWait?.workId !== workId || entry.coordWait.waitId !== undefined)) return false
+    return entry.sessionId === sessionId || entry.ownerSessionId === sessionId || entry.lineageSessionIds?.includes(sessionId)
+  }) || (workId !== undefined && [...approvalSources].some(source => source.waitsForWorkApproval?.(workId) === true))
   function answerApproval(id, choice, options) {
     const key = String(id ?? '')
     const channel = options?.channel

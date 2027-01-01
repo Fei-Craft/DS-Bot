@@ -870,6 +870,8 @@ export interface HostRuntime {
   hasSubagents: any
   /** @owner src/host/local-agents/index.js */
   hasWarmLocalAgentSession: any
+  /** @owner src/host/dsh-adapter.js */
+  hasWorkExternalWaits: any
   /** @owner src/host/parts.js */
   heldBack: any
   /** @owner src/host/builtin-packs.js */
@@ -964,6 +966,8 @@ export interface HostRuntime {
   isAdmittedForSend: any
   /** @owner src/host/bot-tasks.js */
   isAdmittedOn: any
+  /** @owner src/host/turns.js */
+  isAdoptedTurn: any
   /** @owner src/host/resume.js */
   isAdoptingLiveWork: any
   /** @owner src/host/store.js */
@@ -1080,6 +1084,8 @@ export interface HostRuntime {
   isWorkStopping: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
+  /** @owner src/host/turns.js */
+  jobsForWork: any
   /** @owner src/host/handoffs.js */
   keepResultAsync: any
   /** @owner src/host/handoffs.js */
@@ -2038,6 +2044,8 @@ export interface HostRuntime {
   stopWorker: any
   /** @owner src/host/groups.js */
   subagentFailureNotice: any
+  /** @owner src/host/turns.js */
+  subagentOwnerWorkId: any
   /** @owner src/host/turns.js */
   subagentsForWork: any
   /** @owner src/host/feed.js */

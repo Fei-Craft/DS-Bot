@@ -1489,7 +1489,7 @@ test('PR #4709 P1-1: background run_code create_session after turn/end avoids v4
   const turn1Ended = Promise.withResolvers()
   const bgDone = Promise.withResolvers()
   const inProcessDispatches = []
-  let bgJobRunning = true
+  let bgJob
 
   const { root, agents, tools } = await bootRealSessionRuntime(t, {
     storageRoot,
@@ -1523,6 +1523,14 @@ test('PR #4709 P1-1: background run_code create_session after turn/end avoids v4
             },
           },
         }
+      }
+      // The mock jobs list needs the same ownership events as the DSH registry.
+      if (step === 3) {
+        bgJob = {
+          owner: 'b', jobId: 'bg-ptc-job', kind: 'script', label: 'background create_session', startedAt: Date.now(),
+          toolCall: { callId: 'rc-bg-work-1', rootCallId: 'rc-bg-work-1' },
+        }
+        agentB.session.append('job/registered', bgJob)
       }
       return { text: 'Launched background review script.' }
     },
@@ -1625,7 +1633,7 @@ test('PR #4709 P1-1: background run_code create_session after turn/end avoids v4
   })
   await rt.load()
   const origRunningJobs = rt.runningJobs
-  rt.runningJobs = sid => (sid === 'b' && bgJobRunning ? [{ id: 'bg-ptc-job', status: 'running' }] : (origRunningJobs?.(sid) ?? []))
+  rt.runningJobs = sid => (sid === 'b' && bgJob ? [{ id: bgJob.jobId, status: 'running' }] : (origRunningJobs?.(sid) ?? []))
   root.on('ds-bot/ptc-dispatch', payload => inProcessDispatches.push(payload))
 
   // Delegate tracked work #W1 from Chief (a) -> Writer (b).
@@ -1686,7 +1694,10 @@ test('PR #4709 P1-1: background run_code create_session after turn/end avoids v4
   assert.deepEqual(rt.dispatchedSessionsForWork('b', workId), ['bg-ptc-child-1'])
   assert.equal(rt.coordDb.getWork(workId).meta?.dispatchedSessions?.[0]?.childSessionId, 'bg-ptc-child-1')
   assert.equal(rt.state.foregroundDispatchedSessions?.['bg-ptc-child-1'], undefined, 'must NOT be misclassified as foreground')
-  bgJobRunning = false
+  agentB.session.append('job/settled', {
+    ...bgJob, finishedAt: Date.now(), status: 'completed', cause: 'producer', producerReported: true,
+  })
+  bgJob = undefined
   assert.equal(rt.coordDb.getWork(workId).status, 'waiting', '#W1 stays waiting on bg-ptc-child-1 after bg job ends')
 
   // (c) On-disk v4 log is 100% valid and cold resume succeeds cleanly!

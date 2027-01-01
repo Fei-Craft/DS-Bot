@@ -578,7 +578,12 @@ export function install(rt) {
   const bumpSubagentWork = () => rt.bumpLive?.('work', 'activity')
   const subagentsByParent = createTrackedMap(bumpSubagentWork)
   const stoppedRoomBackgroundTurns = new Map()
-  const roomJobTurns = new Map()
+  const sessionJobs = new Map()
+  // Bounded per-session origin map for outer `run_code` / `cua_run_code` calls so nested
+  // `tools.bash` / `tools.pwsh` jobs registered after backgrounding, `step/end`, or `turn/end`
+  // keep their originating `{ turn, workId, room }` attribution.
+  /** @type {Map<string, Map<string, {turn:number|undefined, workId:string|undefined, room:boolean}>>} */
+  const programCallOrigins = new Map()
   /** @type {Map<string, string>} childId -> parentSessionId */
   const subagentParent = new Map()
   // Subagent child IDs and parent Sessions whose subagents were stopped by the user;
@@ -614,9 +619,12 @@ export function install(rt) {
     }
   }
 
+  const isTurnSession = id => rt.isBotSession(id) || rt.roomOf(id) !== undefined
+  const isSubagentParent = id => isTurnSession(id) || rt.pastOwners?.has(id) === true
+
   const noteSubagentStart = (parentId, childId, label, since = Date.now(), explicitWorkId) => {
     if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
-    if (stoppedSubagents.has(childId) || (!rt.isBotSession(parentId) && !rt.roomOf(parentId) && !dispatchedSessionParent.has(parentId))) return
+    if (stoppedSubagents.has(childId) || (!isSubagentParent(parentId) && !dispatchedSessionParent.has(parentId))) return
     subagentParent.set(childId, parentId)
     let map = subagentsByParent.get(parentId)
     if (map === undefined) subagentsByParent.set(parentId, map = createTrackedMap(bumpSubagentWork))
@@ -628,17 +636,20 @@ export function install(rt) {
       : undefined
     const taskRecord = rt.taskBySession?.(parentId)?.task
     const taskWorkId = taskRecord?.workId ?? (taskRecord?.origin === 'bot-handoff' ? taskRecord.exchangeId : undefined)
-    const workId = explicitWorkId
-      ?? existing?.workId
-      ?? entryWorkId
-      ?? taskWorkId
-      ?? rt.subWorkRun?.(childId, new Set())?.parent
+      ?? (typeof taskRecord?.id === 'string' && taskRecord.id !== '' ? `task:${taskRecord.id}` : undefined)
+    const foreground = parentEntry?.turn !== undefined && parentEntry.adopted !== true
+      && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId)
+    const workId = explicitWorkId !== undefined
+      ? explicitWorkId
+      : (existing !== undefined && 'workId' in existing)
+          ? existing.workId
+          : (entryWorkId ?? taskWorkId ?? (foreground ? null : rt.subWorkRun?.(childId, new Set())?.parent))
     map.set(childId, {
       childId,
       label: redact(label) || existing?.label || subagentLabelFromCall(parentEntry, redact),
       since: existing?.since ?? since,
       parentTurn: existing?.parentTurn ?? parentEntry?.turn,
-      ...(typeof workId === 'string' && workId !== '' ? { workId } : {}),
+      ...(typeof workId === 'string' && workId !== '' ? { workId } : workId === null ? { workId: null } : {}),
     })
     if (rt.groupOwners.has(parentId)) {
       rt.workRoomTurn?.(parentId, 'subagent')
@@ -684,7 +695,14 @@ export function install(rt) {
       .catch(error => rt.warn('ds-bot: background helper failure not posted: %s', error))
   }
 
-  const hasSubagents = id => (subagentsByParent.get(id)?.size ?? 0) > 0
+  const hasSubagents = (id, { excludedIds } = {}) => {
+    const active = subagentsByParent.get(id)
+    if (!excludedIds?.size) return (active?.size ?? 0) > 0
+    for (const childId of active?.keys() ?? []) {
+      if (!excludedIds.has(childId)) return true
+    }
+    return false
+  }
 
   // Dispatched external/out-of-band work sessions created via `create_session`:
   // parentSessionId -> Map<childKey, record>, and childKey -> parentSessionId.
@@ -1735,13 +1753,13 @@ export function install(rt) {
     return undefined
   }
   rt.liveRoomActivityJobTurn = (id, { except } = {}) => {
-    const jobTurns = roomJobTurns.get(id)
-    if (jobTurns === undefined) return undefined
+    const jobs = sessionJobs.get(id)
+    if (jobs === undefined) return undefined
     const running = new Set((rt.runningJobs?.(id) ?? []).map(job => job.id))
     let found
-    for (const [jobId, jobTurn] of jobTurns) {
-      if (!running.has(jobId) || jobTurn === except) continue
-      found = jobTurn
+    for (const [jobId, activity] of jobs) {
+      if (!activity.room || !running.has(jobId) || activity.turn === except) continue
+      found = activity.turn
     }
     return found
   }
@@ -1755,9 +1773,54 @@ export function install(rt) {
   }
   rt.stoppedRoomBackgroundAt = (id, turn) => stoppedRoomBackgroundTurns.get(`${id}:${turn}`)
   const roomActivityJobIds = (id, turn) => {
-    const jobTurns = roomJobTurns.get(id)
-    return jobTurns === undefined ? [] : (rt.runningJobs?.(id) ?? [])
-      .filter(job => jobTurns.get(job.id) === turn).map(job => job.id)
+    const jobs = sessionJobs.get(id)
+    return jobs === undefined ? [] : (rt.runningJobs?.(id) ?? [])
+      .filter(job => {
+        const activity = jobs.get(job.id)
+        return activity?.room === true && activity.turn === turn
+      }).map(job => job.id)
+  }
+  rt.jobsForWork = (sessionId, workId, { turn, savedIds = [], adopted = false } = {}) => {
+    if (typeof workId !== 'string' || workId === '') return []
+    const jobs = sessionJobs.get(sessionId)
+    const entry = live.get(sessionId)
+    // A newer live turn owns entry.since, even while the previous turn is settling.
+    const previous = entry?.adoptedTurns?.get(turn)
+    let turnSince
+    if (turn !== undefined && entry?.turn === turn) turnSince = entry.since
+    else if (previous) {
+      turnSince = previous.since ?? (entry.turn === undefined ? entry.since : undefined)
+    }
+    const unknownAdoptedSince = adopted && (
+      (entry?.adopted === true && entry.adoptedUnknownSince === true && (turn === undefined || entry.turn === turn || entry.turn === RECOVERED_TURN))
+      || previous?.unknownSince === true
+    )
+    return (rt.runningJobs?.(sessionId) ?? [])
+      .filter(job => {
+        const activity = jobs?.get(job.id)
+        if (savedIds.includes(job.id) || activity?.workId === workId) return true
+        if (turn !== undefined && activity?.turn === turn && activity.workId === undefined) return true
+        if (adopted && activity?.turn === RECOVERED_TURN && activity.workId === undefined) return true
+        // On an adopted in-place-reloaded turn, sessionJobs provenance for pre-reload jobs
+        // is gone. Only persist an untracked job into a fresh externalWaits snapshot when
+        // its own start timestamp falls inside this turn; pre-existing untracked session
+        // jobs are never frozen into fresh externalWaits.jobIds. When adoptLiveTurnMaps
+        // lacked snapshotEvents (no real turn/start time), entry.since is only adoption
+        // time, so fall back conservatively instead of settling early.
+        if (adopted && activity === undefined) {
+          if (unknownAdoptedSince) return true
+          const startedAt = Number.isFinite(job?.startedAt) ? job.startedAt : (Number.isFinite(job?.since) ? job.since : undefined)
+          return Number.isFinite(turnSince) && startedAt !== undefined && startedAt >= turnSince
+        }
+        return false
+      })
+      .map(job => job.id)
+  }
+  const isAdoptedTurn = (sessionId, turn) => {
+    const entry = live.get(sessionId)
+    if (entry === undefined) return false
+    return (entry.adopted === true && (turn === undefined || entry.turn === turn))
+      || (turn !== undefined && entry.adoptedTurns?.has(turn) === true)
   }
   const pendingRoomActivityFlushes = new Map()
   const notePendingRoomActivityFlush = (key, patch) => {
@@ -1797,15 +1860,54 @@ export function install(rt) {
       || (liveTurn === undefined && (rt.activeRoomSubagentTurn(id, { turn }) === turn || rt.hasRoomActivityJobs(id, turn)))
   }
 
-  const subagentsForWork = (sessionId, workId) => {
+  const subagentsForWork = (sessionId, workId, { turn, savedIds = [], excludedIds, adopted = false } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '' || typeof workId !== 'string' || workId === '') return []
     const map = subagentsByParent.get(sessionId)
     if (map === undefined) return []
     const owned = []
     for (const [childId, info] of map) {
-      if (info?.workId === workId) owned.push(childId)
+      if (excludedIds?.has(childId)) continue
+      if (info?.workId === workId) {
+        owned.push(childId)
+      } else if (info?.workId === undefined && (
+        // A known new turn can reuse an older work's child ID.
+        (savedIds.includes(childId) && (info?.parentTurn === undefined || info.parentTurn === RECOVERED_TURN || isAdoptedTurn(sessionId, info.parentTurn)))
+        || (turn !== undefined && info?.parentTurn === turn)
+        || (adopted && info?.parentTurn === RECOVERED_TURN)
+      )) {
+        owned.push(childId)
+      }
     }
     return owned
+  }
+
+  const subagentOwnerWorkId = (childSessionId) => {
+    if (typeof childSessionId !== 'string' || childSessionId === '') return undefined
+    let cur = childSessionId
+    const visited = new Set()
+    for (let depth = 0; depth < 16 && !visited.has(cur); depth += 1) {
+      visited.add(cur)
+      const parentId = subagentParent.get(cur) ?? subagentJobParents.get(cur)
+      if (parentId !== undefined) {
+        const info = subagentsByParent.get(parentId)?.get(cur)
+        if (info !== undefined && 'workId' in info) return info.workId
+        const curRunParent = rt.subWorkRun?.(cur, new Set())?.parent
+        if (typeof curRunParent === 'string' && curRunParent !== '') return curRunParent
+        cur = parentId
+        continue
+      }
+      const curRunParent = rt.subWorkRun?.(cur, new Set())?.parent
+      if (typeof curRunParent === 'string' && curRunParent !== '') return curRunParent
+      // Multi-hop native subagents (e.g. Y -> X -> S) may not be recorded in `subagentParent`
+      // because `noteSubagentStart` only tracks direct children of Bot/room/past-owner sessions.
+      const header = ctx.get?.('agents')?.get?.(cur)?.session?.header
+      if (header?.origin === 'subagent' && typeof header.parentSession === 'string' && header.parentSession !== '') {
+        cur = header.parentSession
+        continue
+      }
+      break
+    }
+    return undefined
   }
 
   const subagentDoingOf = (id) => {
@@ -2121,13 +2223,20 @@ export function install(rt) {
           }
         }
       }
-      if (typeof options.workId === 'string' && options.workId !== '' && map !== undefined) {
+      // An explicit list already excludes helpers released by earlier attempts.
+      if (options.childIds === undefined && typeof options.workId === 'string' && options.workId !== '' && map !== undefined) {
         for (const [childId, info] of map) {
           if (info?.workId === options.workId) addWithDescendants(childId)
         }
       }
       if (options.childIds !== undefined) {
-        for (const childId of options.childIds) addWithDescendants(childId)
+        for (const childId of options.childIds) {
+          if (typeof options.workId === 'string' && options.workId !== '') {
+            const info = map?.get(childId)
+            if (info?.workId !== undefined && info.workId !== options.workId) continue
+          }
+          addWithDescendants(childId)
+        }
       }
       childIds = found
     } else {
@@ -2500,18 +2609,17 @@ export function install(rt) {
     const agents = ctx.get?.('agents')
     if (agents?.list === undefined) return
     await rt.load()
-    const known = id => rt.isBotSession(id) || rt.roomOf(id) !== undefined
     const runningSubagents = []
     for (const agent of agents.list()) {
       if (agent?.status !== 'running') continue
       const sessionId = agent?.session?.id ?? agent?.id
       const header = agent?.session?.header
       const parentId = header?.parentSession
-      if (typeof parentId === 'string' && header?.origin === 'subagent' && known(parentId)) {
+      if (typeof parentId === 'string' && header?.origin === 'subagent' && isSubagentParent(parentId)) {
         runningSubagents.push({ parentId, childId: sessionId })
         continue
       }
-      if (typeof sessionId !== 'string' || !known(sessionId)) continue
+      if (typeof sessionId !== 'string' || !isTurnSession(sessionId)) continue
       const entry = liveOf(sessionId)
       if (entry.turn !== undefined) continue
 
@@ -2524,6 +2632,8 @@ export function install(rt) {
         const startEvent = activeEvents[0]
         const realTurn = Number.isInteger(startEvent?.data?.turn) ? startEvent.data.turn : undefined
         entry.turn = realTurn ?? RECOVERED_TURN
+        entry.adopted = true
+        entry.adoptedUnknownSince = false
         bumpTurnGen(sessionId)
         if (realTurn !== undefined) recordTurn(sessionId, realTurn)
         entry.since ??= startEvent?.time ?? Date.now()
@@ -2600,7 +2710,9 @@ export function install(rt) {
         }
       } else {
         entry.turn = RECOVERED_TURN
-      bumpTurnGen(sessionId)
+        entry.adopted = true
+        entry.adoptedUnknownSince = true
+        bumpTurnGen(sessionId)
         entry.opened = true
         entry.since ??= Date.now()
       }
@@ -4311,12 +4423,45 @@ export function install(rt) {
 
   function handleJobRegistered({ id, entry, event }) {
     const { owner, jobId, toolCall } = event.data ?? {}
-    if (owner !== id || !rt.groupOwners.has(id) || entry.turn === undefined || typeof jobId !== 'string'
-      || !entry.calls?.has(toolCall?.rootCallId ?? toolCall?.callId)) return
-    let jobTurns = roomJobTurns.get(id)
-    if (jobTurns === undefined) roomJobTurns.set(id, jobTurns = new Map())
-    jobTurns.set(jobId, entry.turn)
-    if (jobTurns.size > STOPPED_KEPT) jobTurns.delete(jobTurns.keys().next().value)
+    if (owner !== id || typeof jobId !== 'string') return
+    const rootCallId = typeof toolCall?.rootCallId === 'string' ? toolCall.rootCallId : undefined
+    const callId = typeof toolCall?.callId === 'string' ? toolCall.callId : undefined
+    const trackedCall = (rootCallId !== undefined && entry.calls?.has(rootCallId) === true)
+      || (callId !== undefined && entry.calls?.has(callId) === true)
+    const origins = programCallOrigins.get(id)
+    const programOrigin = (rootCallId !== undefined ? origins?.get(rootCallId) : undefined)
+      ?? (callId !== undefined ? origins?.get(callId) : undefined)
+    const useLiveCall = entry.turn !== undefined && trackedCall
+    const useProgramOrigin = !useLiveCall && programOrigin !== undefined
+    const useAdopted = !useLiveCall && !useProgramOrigin && entry.turn !== undefined && entry.adopted === true
+    if (!useLiveCall && !useProgramOrigin && !useAdopted) return
+    const turn = useProgramOrigin ? programOrigin.turn : entry.turn
+    const workId = useProgramOrigin
+      ? programOrigin.workId
+      : (entry.info?.coordWorkId ?? (entry.info === undefined ? undefined : rt.workOf?.(entry.info)))
+    const room = useProgramOrigin ? programOrigin.room : rt.groupOwners.has(id)
+    let jobs = sessionJobs.get(id)
+    if (jobs === undefined) sessionJobs.set(id, jobs = new Map())
+    jobs.set(jobId, { turn, workId, room })
+    if (jobs.size > STOPPED_KEPT) {
+      const running = rt.runningJobs?.(id)
+      if (running !== undefined) {
+        const runningIds = new Set(running.map(job => job.id))
+        // The registration can reach us before the new job appears in the running list.
+        runningIds.add(jobId)
+        for (const trackedId of jobs.keys()) {
+          if (!runningIds.has(trackedId)) jobs.delete(trackedId)
+        }
+      }
+      if (jobs.size > STOPPED_KEPT) jobs.delete(jobs.keys().next().value)
+    }
+  }
+
+  function handleJobSettled({ id, event }) {
+    const jobs = sessionJobs.get(id)
+    if (event.data?.owner !== id || jobs === undefined) return
+    jobs.delete(event.data.jobId)
+    if (jobs.size === 0) sessionJobs.delete(id)
   }
 
   function handleSubagentCatalog({ id, event }) {
@@ -4336,6 +4481,14 @@ export function install(rt) {
     if (PROGRAM_TOOLS.has(name)) {
       if (callId !== undefined) {
         guardOf(id).pendingArgs.set(callId, { name, sig: callSignatureOf(name, rawArgs), program: true })
+        if (typeof callId === 'string' && callId !== '') {
+          const workId = entry.info?.coordWorkId ?? (entry.info === undefined ? undefined : rt.workOf?.(entry.info))
+          let origins = programCallOrigins.get(id)
+          if (origins === undefined) programCallOrigins.set(id, origins = new Map())
+          origins.set(callId, { turn: entry.turn, workId, room: rt.groupOwners.has(id) })
+          while (origins.size > STOPPED_KEPT) origins.delete(origins.keys().next().value)
+          while (programCallOrigins.size > STOPPED_KEPT) programCallOrigins.delete(programCallOrigins.keys().next().value)
+        }
         rememberPtcCallWorkOwner(id, callId, {
           workId: resolveActiveWorkId(id, entry),
           parentTurn: entry.turn,
@@ -4555,6 +4708,9 @@ export function install(rt) {
     const quietStart = entry.pending === undefined && entry.carry === undefined && entry.pendingUserInput !== true && hasQuietEngineSwitchFor(id)
     if (!quietStart) setActivity(id, 'thinking')
     entry.turn = event.data.turn
+    entry.adopted = false
+    entry.adoptedUnknownSince = false
+    entry.adoptedTurns?.delete(entry.turn)
     bumpTurnGen(id)
     recordTurn(id, event.data?.turn)
     entry.since = event.time ?? Date.now()
@@ -5356,7 +5512,18 @@ export function install(rt) {
       turn: Number.isInteger(event.data?.turn) ? event.data.turn : entry.turn,
       since: entry.since,
     }
+    const { since, turn } = snap
+    const wasAdopted = entry.adopted === true
+    const wasAdoptedUnknownSince = entry.adoptedUnknownSince === true
     entry.turn = undefined
+    entry.adopted = false
+    entry.adoptedUnknownSince = false
+    // Settlement can read this turn after another turn has started on the same session.
+    if (wasAdopted && turn !== undefined) {
+      const history = entry.adoptedTurns ??= new Map()
+      history.set(turn, { since, unknownSince: wasAdoptedUnknownSince })
+      if (history.size > 8) history.delete(history.keys().next().value)
+    }
     entry.info = undefined
     entry.dispatchedWorkId = undefined
     entry.dispatchedAdopted = undefined
@@ -6156,6 +6323,7 @@ export function install(rt) {
   const sessionEventHandlers = Object.assign(Object.create(null), {
     'workspace/changes': handleWorkspaceChanges,
     'job/registered': handleJobRegistered,
+    'job/settled': handleJobSettled,
     'subagent/catalog': handleSubagentCatalog,
     'tool/call': handleToolCall,
     'tool/ptc-dispatch-start': handlePtcDispatchStart,
@@ -6331,7 +6499,8 @@ export function install(rt) {
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
-    roomJobTurns.delete(sessionId)
+    sessionJobs.delete(sessionId)
+    programCallOrigins.delete(sessionId)
     if (preparing.delete(sessionId)) rt.notifyLive?.('work', 'activity')
     if ((rt.runningJobs?.(sessionId)?.length ?? 0) === 0) subagentJobParents.delete(sessionId)
     settledCreateSessionCalls.delete(sessionId)
@@ -6360,5 +6529,5 @@ export function install(rt) {
   const callStep = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.step
   const callTime = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.since
 
-  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, subagentOwnerWorkId, isAdoptedTurn, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

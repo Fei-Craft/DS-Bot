@@ -471,7 +471,7 @@ export function install(rt) {
   // whole drop back atomically. Swallowing it once committed the child as `stopped` while
   // its caller stayed `waiting` with zero open waits — a silent permanent deadlock.
   const unstarveCaller = (coordDb, workId) => {
-    coordDb.unstarveWaitingWork(workId, { reason: 'empty_shell_dropped' })
+    coordDb.unstarveWaitingWork(workId, { reason: 'empty_shell_dropped', throwOnError: true })
   }
 
   // Silently retire one empty shell: the call closes without waking or notifying anyone,
@@ -1334,17 +1334,23 @@ export function install(rt) {
       try {
         rt.hydrateDispatchedSessions?.()
         const busySessionIds = new Set()
+        // An absent probe must leave the DB's recorded-wait fallback enabled.
+        const busyWorkIds = typeof rt.hasWorkExternalWaits === 'function' ? new Set() : undefined
         const agents = rt.ctx?.get?.('agents')
         for (const work of coordDb.listWorks({ statuses: ['running', 'waiting', 'idle'], limit: null })) {
           const sid = work.sessionId
-          if (!sid || busySessionIds.has(sid)) continue
-          const agentStatus = agents?.get?.(sid)?.status
-          if ((agentStatus !== undefined && agentStatus !== 'idle')
-            || (rt.runningJobs?.(sid)?.length ?? 0) > 0
-            || rt.hasSubagents?.(sid) === true
-            || rt.hasDispatchedSessions?.(sid, work.workId) === true
-            || rt.waitsForApproval?.(sid) === true) {
-            busySessionIds.add(sid)
+          try {
+            const agentStatus = sid ? agents?.get?.(sid)?.status : undefined
+            if (agentStatus !== undefined && agentStatus !== 'idle') busySessionIds.add(sid)
+            if (busyWorkIds && work.kind !== 'foreground'
+              && (rt.hasWorkExternalWaits(work)
+                || (sid && rt.hasDispatchedSessions?.(sid, work.workId) === true)
+                || rt.hasDispatchedSessions?.(undefined, work.workId) === true)) {
+              busyWorkIds.add(work.workId)
+            }
+          } catch (error) {
+            busyWorkIds?.add(work.workId)
+            rt.warn?.('ds-bot: startup activity check failed for %s: %s', work.workId, error?.message ?? error)
           }
         }
         const pendingSecretTargetIds = new Set()
@@ -1378,7 +1384,7 @@ export function install(rt) {
             ...(typeof card.callId === 'string' && card.callId !== '' ? { callId: card.callId } : {}),
           })
         }
-        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, pendingSecretTargetIds, pendingQuestionCards })
+        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, busyWorkIds, pendingSecretTargetIds, pendingQuestionCards })
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
