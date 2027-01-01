@@ -328,19 +328,24 @@ const CJK_OPEN_PUNCT_RE = /[「『（【《〈〔｛［“‘〝〖〘〚]/
 const CJK_CLOSE_PUNCT_RE = /[」』）】》〉〕｝］”’〟〗〙〛！？。，、：；]/
 
 function isCjkCharacter(code) {
-  return code !== null && code >= 0 && CJK_CHARACTER_RE.test(String.fromCodePoint(code))
+  if (typeof code !== 'number' || !(code >= 0xB7)) return false
+  return CJK_CHARACTER_RE.test(String.fromCodePoint(code))
 }
 
 function isOpenPunct(code) {
-  return code !== null && code >= 0 && OPEN_PUNCT_RE.test(String.fromCodePoint(code))
+  if (typeof code !== 'number' || !(code >= 0)) return false
+  if (code < 0x80) return code === 40 || code === 91 || code === 123 || code === 34 || code === 39 || code === 96
+  return OPEN_PUNCT_RE.test(String.fromCodePoint(code))
 }
 
 function isCjkOpenPunct(code) {
-  return code !== null && code >= 0 && CJK_OPEN_PUNCT_RE.test(String.fromCodePoint(code))
+  if (typeof code !== 'number' || !(code >= 0x2018)) return false
+  return CJK_OPEN_PUNCT_RE.test(String.fromCodePoint(code))
 }
 
 function isCjkClosePunct(code) {
-  return code !== null && code >= 0 && CJK_CLOSE_PUNCT_RE.test(String.fromCodePoint(code))
+  if (typeof code !== 'number' || !(code >= 0x2019)) return false
+  return CJK_CLOSE_PUNCT_RE.test(String.fromCodePoint(code))
 }
 
 function tokenizeCjkFriendlyAttention(effects, ok, nok) {

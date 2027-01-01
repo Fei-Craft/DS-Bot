@@ -31522,9 +31522,34 @@ function mentionSpans(text, bots, { references = [] } = {}) {
   return spans;
 }
 function historicalMentionSpans(text, bots, time, options) {
-  if (!Number.isFinite(time)) return mentionSpans(text, bots, options);
+  if (!text || !String(text).includes("@")) return [];
+  if (!Number.isFinite(time) || !Array.isArray(bots) || bots.length === 0) return mentionSpans(text, bots, options);
+  let needsRewrite = false;
+  for (let i = 0; i < bots.length; i += 1) {
+    const bot = bots[i];
+    if (!bot) continue;
+    if (Number.isFinite(bot.createdAt) && bot.createdAt > time) {
+      needsRewrite = true;
+      break;
+    }
+    const priors = bot.mentionNames;
+    if (Array.isArray(priors)) {
+      for (let j = 0; j < priors.length; j += 1) {
+        if (time < priors[j].until) {
+          needsRewrite = true;
+          break;
+        }
+      }
+      if (needsRewrite) break;
+    }
+  }
+  if (!needsRewrite) {
+    const spans = mentionSpans(text, bots, options);
+    return spans.length === 0 ? spans : spans.map((span) => span.bot ? { ...span, renamed: false } : span);
+  }
   const names2 = [];
-  for (const bot of bots) {
+  for (let i = 0; i < bots.length; i += 1) {
+    const bot = bots[i];
     if (!bot || Number.isFinite(bot.createdAt) && bot.createdAt > time) continue;
     const prior = bot.mentionNames?.find((entry) => time < entry.until);
     names2.push(prior ? { name: prior.name, bot } : { name: bot.name, bot });

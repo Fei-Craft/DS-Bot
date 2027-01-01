@@ -15,30 +15,49 @@ export const entryWords = entry => searchWordsOf(`${entry.text} ${entry.file?.to
 // An entry may bring its words along, worked out once while its file is unchanged.
 export function rankEntries(entries, query) {
   const asked = searchWordsOf(query)
-  if (asked.size === 0) return []
-  const docs = entries.map(entry => ({ entry, words: entry.words ?? entryWords(entry), hits: [] }))
-  const average = docs.reduce((sum, doc) => sum + doc.words.size, 0) / Math.max(docs.length, 1)
+  const askedSize = asked.size
+  if (askedSize === 0) return []
+  const docs = []
   const seenIn = new Map()
-  for (const doc of docs) for (const word of doc.words) if (asked.has(word)) {
-    doc.hits.push(word)
-    seenIn.set(word, (seenIn.get(word) ?? 0) + 1)
+  let totalWords = 0
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]
+    const words = entry.words ?? entryWords(entry)
+    totalWords += words.size
+    const hits = []
+    for (const word of words) {
+      if (asked.has(word)) {
+        hits.push(word)
+        seenIn.set(word, (seenIn.get(word) ?? 0) + 1)
+      }
+    }
+    docs.push({ entry, words, hits })
   }
-  const idf = word => Math.log(1 + (docs.length - seenIn.get(word) + 0.5) / (seenIn.get(word) + 0.5))
-  return docs.flatMap((doc) => {
+  const corpusSize = docs.length
+  const average = totalWords / Math.max(corpusSize, 1)
+  const idfMap = new Map()
+  for (const [word, df] of seenIn) {
+    idfMap.set(word, Math.log(1 + (corpusSize - df + 0.5) / (df + 0.5)))
+  }
+  const out = []
+  for (let i = 0; i < corpusSize; i += 1) {
+    const doc = docs[i]
     const hits = doc.hits
-    if (hits.length === 0) return []
+    if (hits.length === 0) continue
     const norm = K1 * (1 - B + B * doc.words.size / Math.max(average, 1))
     let score = 0
     let bestDf = Infinity
-    for (const word of hits) {
+    for (let j = 0; j < hits.length; j += 1) {
+      const word = hits[j]
       const df = seenIn.get(word)
-      score += idf(word) * (K1 + 1) / (1 + norm)
+      score += idfMap.get(word) * (K1 + 1) / (1 + norm)
       if (df < bestDf) bestDf = df
     }
     const item = { entry: doc.entry, score, hits: hits.length, covers: hits.length / doc.words.size }
-    Object.defineProperty(item, RANK_META, { value: { corpusSize: docs.length, bestDf } })
-    return [item]
-  }).sort((a, b) => b.score - a.score)
+    Object.defineProperty(item, RANK_META, { value: { corpusSize, bestDf, askedSize, query } })
+    out.push(item)
+  }
+  return out.sort((a, b) => b.score - a.score)
 }
 
 // What the turn's first step brings along: only what shares enough signal with what was said,
@@ -65,8 +84,13 @@ const singleEntityFloor = corpusSize => Math.min(AUTO_SINGLE_ENTITY_MAX_SCORE, 0
 
 export function pickRecalled(ranked, max, query) {
   if (ranked.length === 0) return []
-  const askedSize = query === undefined ? 0 : searchWordsOf(query).size
-  const defaultCorpusSize = ranked[0]?.[RANK_META]?.corpusSize ?? ranked.length
+  const firstMeta = ranked[0]?.[RANK_META]
+  const askedSize = query === undefined
+    ? 0
+    : (firstMeta?.query === query && Number.isInteger(firstMeta.askedSize)
+      ? firstMeta.askedSize
+      : searchWordsOf(query).size)
+  const defaultCorpusSize = firstMeta?.corpusSize ?? ranked.length
   return ranked.filter((hit) => {
     const meta = hit[RANK_META]
     const corpusSize = meta?.corpusSize ?? defaultCorpusSize
