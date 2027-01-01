@@ -124149,6 +124149,34 @@ function ReleasePreview({ preview, connectors, prefs, actions, disabled, channel
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
   {
+    "version": "0.5.1-alpha.1",
+    "date": "2027-01-01",
+    "notes": {
+      "zh": {
+        "items": [
+          "包含 6 项开发更新，含 4 项问题修复",
+          "主要涉及宿主核心",
+          "同步包含重新构建的 Android 安装包"
+        ],
+        "intro": "基于 v0.5.0-alpha.5 的预览更新",
+        "outro": "完整提交记录可点击下方完整更新日志查看。"
+      },
+      "en": {
+        "items": [
+          "6 development updates since v0.5.0-alpha.5 (including 4 fixes, 1 test & maintenance update)",
+          "Updated areas: host core",
+          "Skip docx field codes, pick single AlternateContent branch, ignore pretty-print whitespace",
+          "Skip OOXML phonetic runs (<rPh>) in xlsx cell text",
+          "Inline local $ref/$defs before plainToolSchema flattens schemas",
+          "Require slash/boundary around ** globstar in workspace-search .gitignore matcher",
+          "Includes a rebuilt Android APK"
+        ],
+        "intro": "Alpha preview build with updates since v0.5.0-alpha.5.",
+        "outro": "Open Full changelog below to view every commit."
+      }
+    }
+  },
+  {
     "version": "0.5.0",
     "date": "2026-12-31",
     "notes": {
