@@ -24,9 +24,10 @@ const QUOTE_LINE_COLUMN0 = /^>[ \t]?/
 // split their language token at whitespace.
 const BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/
 const TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/
-// Registered interactive/visual card fences (both built-in Deep View and third-party dsh-ui).
+// GenUI uses `ui`. Folding through a card strips its language before Markdown can render it.
 const UI_FENCE_LANGUAGES = new Set([
   'dsh-ui',
+  'ui',
   ...DEEP_VIEW_FENCE_LANGUAGES,
   ...DEEP_VIEW_HTML_FENCE_LANGUAGES,
 ])
@@ -53,10 +54,9 @@ function parseFenceOpen(line) {
 // A short prose lead plus a complete UI card stays unfolded up to FOLD_HUGE so its
 // verbose HTML/JSON source never triggers auto-folding, while genuinely long prose
 // around a card still folds cleanly without exposing raw UI source.
-function analyzeUiFences(text) {
-  if (typeof text !== 'string' || (!text.includes('```') && !text.includes('~~~'))) {
-    return { hasCompleteUi: false, nonUiChars: typeof text === 'string' ? text.length : 0, nonUiLines: 0 }
-  }
+function shouldExemptUiMessage(text, limit) {
+  if (limit !== FOLD_AT || typeof text !== 'string' || text.length > FOLD_HUGE.chars) return false
+  if (!text.includes('```') && !text.includes('~~~')) return false
   const lines = text.split('\n')
   let open = null
   let hasCompleteUi = false
@@ -104,14 +104,7 @@ function analyzeUiFences(text) {
     nonUiChars += pendingChars
     nonUiLines += pendingLines
   }
-  return { hasCompleteUi, nonUiChars, nonUiLines }
-}
-
-function shouldExemptUiMessage(text, limit) {
-  if (limit !== FOLD_AT || text.length > FOLD_HUGE.chars) return false
-  const info = analyzeUiFences(text)
-  if (!info.hasCompleteUi) return false
-  return info.nonUiChars <= limit.chars && info.nonUiLines <= limit.lines
+  return hasCompleteUi && nonUiChars <= limit.chars && nonUiLines <= limit.lines
 }
 
 function findFenceClose(lines, fromLine, openMarker) {

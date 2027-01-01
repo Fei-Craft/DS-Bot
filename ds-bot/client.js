@@ -85785,6 +85785,7 @@ var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([^\s`]*)(?:[ \t][^`]*)?$/;
 var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[ \t]*(\S*)/;
 var UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
   "dsh-ui",
+  "ui",
   ...DEEP_VIEW_FENCE_LANGUAGES,
   ...DEEP_VIEW_HTML_FENCE_LANGUAGES
 ]);
@@ -85802,10 +85803,9 @@ function parseFenceOpen(line) {
   const lang = (match[2] ?? "").toLowerCase();
   return { marker, lang, isUi: UI_FENCE_LANGUAGES.has(lang) };
 }
-function analyzeUiFences(text) {
-  if (typeof text !== "string" || !text.includes("```") && !text.includes("~~~")) {
-    return { hasCompleteUi: false, nonUiChars: typeof text === "string" ? text.length : 0, nonUiLines: 0 };
-  }
+function shouldExemptUiMessage(text, limit) {
+  if (limit !== FOLD_AT || typeof text !== "string" || text.length > FOLD_HUGE.chars) return false;
+  if (!text.includes("```") && !text.includes("~~~")) return false;
   const lines = text.split("\n");
   let open = null;
   let hasCompleteUi = false;
@@ -85853,13 +85853,7 @@ function analyzeUiFences(text) {
     nonUiChars += pendingChars;
     nonUiLines += pendingLines;
   }
-  return { hasCompleteUi, nonUiChars, nonUiLines };
-}
-function shouldExemptUiMessage(text, limit) {
-  if (limit !== FOLD_AT || text.length > FOLD_HUGE.chars) return false;
-  const info = analyzeUiFences(text);
-  if (!info.hasCompleteUi) return false;
-  return info.nonUiChars <= limit.chars && info.nonUiLines <= limit.lines;
+  return hasCompleteUi && nonUiChars <= limit.chars && nonUiLines <= limit.lines;
 }
 function findFenceClose(lines, fromLine, openMarker) {
   for (let i = fromLine; i < lines.length; i += 1) {
