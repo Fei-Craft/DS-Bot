@@ -554,6 +554,57 @@ test('an entry from a custom provider hides a bare model name that is not in bot
   await rt.stop()
 })
 
+test('built-in local agent routes stay visible while profile and unregistered local routes stay hidden', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-local-models-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const rt = host(home, {
+    state: {
+      bots: {
+        a: { id: 'a', name: 'Chief', model: 'local-antigravity/gemini-3-pro' },
+        b: { id: 'b', name: 'Helper', model: 'local-unregistered/private-model-xyz' },
+      },
+      mainBotIds: ['a'],
+      rooms: {},
+    },
+  })
+  rt.noteFailure({
+    source: 'turn',
+    text: 'local-antigravity/gemini-3-pro failed; also local-unregistered/private-model-xyz failed',
+    bot: 'Chief',
+    provider: 'local-antigravity',
+    model: 'local-antigravity/gemini-3-pro',
+    appliedModel: 'local-antigravity/gemini-3-pro',
+    modelRef: 'local-antigravity/gemini-3-pro',
+  })
+  const [entry] = await rt.diagnostics.entries()
+  assert.equal(entry.provider, 'local-antigravity')
+  assert.equal(entry.model, 'local-antigravity/gemini-3-pro')
+  assert.equal(entry.appliedModel, 'local-antigravity/gemini-3-pro')
+  assert.equal(entry.modelRef, 'local-antigravity/gemini-3-pro')
+  assert.match(entry.text, /local-antigravity\/gemini-3-pro failed/)
+  assert.equal(entry.text.includes('private-model-xyz'), false)
+
+  // A named profile route is still a private deployment: the account name must not leak.
+  rt.noteFailure({
+    source: 'turn',
+    text: 'call failed',
+    bot: 'Chief',
+    provider: 'local-antigravity@work',
+    model: 'local-antigravity@work/other-model',
+  })
+  const [, profiled] = await rt.diagnostics.entries()
+  assert.equal(profiled.provider, 'custom/[hidden]')
+  assert.equal(profiled.model, 'custom/[hidden]')
+  assert.equal(profiled.text.includes('local-antigravity@work'), false)
+  assert.equal(profiled.text.includes('other-model'), false)
+
+  const report = await rt.diagnostics.report({ client: { surface: 'Web', language: 'en' } })
+  assert.match(report.markdown, /local-antigravity\/gemini-3-pro/)
+  assert.equal(report.markdown.includes('private-model-xyz'), false)
+  await rt.stop()
+})
+
 test('warnings send only cleaned text to the logger and stderr', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))

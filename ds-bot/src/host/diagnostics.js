@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { redactSecretsForLog } from '../shared/secret-mask.js'
+import { ENGINES } from './local-agents/engines.js'
 
 export const KEEP = 200
 const LOG_MAX_BYTES = 1 << 20
@@ -1562,9 +1563,10 @@ const KNOWN_MODEL_PROVIDERS = new Set([
   'azure', 'bedrock', 'vertex', 'claude-code', 'codex', 'gemini', 'antigravity',
   'opencode', 'cursor', 'devin', 'qoder',
 ])
+const isKnownModelProvider = provider => KNOWN_MODEL_PROVIDERS.has(provider) || Object.hasOwn(ENGINES, provider)
 const diagnosticModel = (ref) => {
   const provider = String(ref ?? '').split('/')[0].trim().toLowerCase()
-  return KNOWN_MODEL_PROVIDERS.has(provider) ? ref : 'custom/[hidden]'
+  return isKnownModelProvider(provider) ? ref : 'custom/[hidden]'
 }
 
 export function install(rt) {
@@ -1685,7 +1687,7 @@ export function install(rt) {
     const addProvider = (provider) => {
       if (typeof provider !== 'string' || provider.trim() === '') return
       const key = provider.trim().toLowerCase()
-      if (!KNOWN_MODEL_PROVIDERS.has(key)) providers.add(provider.trim())
+      if (!isKnownModelProvider(key)) providers.add(provider.trim())
     }
     const addRef = (ref) => {
       if (typeof ref !== 'string' || ref.trim() === '' || diagnosticModel(ref) !== 'custom/[hidden]') return
@@ -1867,7 +1869,7 @@ export function install(rt) {
     let providerIsCustom = false
     if (typeof out.provider === 'string') {
       const provider = cleanTechnical(out.provider)
-      out.provider = KNOWN_MODEL_PROVIDERS.has(provider.trim().toLowerCase()) ? provider : 'custom/[hidden]'
+      out.provider = isKnownModelProvider(provider.trim().toLowerCase()) ? provider : 'custom/[hidden]'
       providerIsCustom = out.provider === 'custom/[hidden]'
     }
     for (const key of ['model', 'appliedModel', 'modelRef']) {
