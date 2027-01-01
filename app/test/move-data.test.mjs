@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, parse } from 'node:path'
 import { test } from 'node:test'
 import { copyTree } from '../src/copy-tree.mjs'
+import { chosen } from '../src/folder-picker.mjs'
 import { copyData, installFolder, moveProblem } from '../src/move-data.mjs'
 
 const write = (path, text) => {
@@ -57,6 +59,39 @@ test('the new data location is an empty or new folder apart from the data, the t
   write(join(root, 'full', 'note.txt'), 'x')
   assert.equal(problem(join(root, 'full')), 'notEmpty')
   assert.equal(problem(join(root, 'full', 'note.txt')), 'notEmpty')
+})
+
+test('picking a substituted drive root refuses the move but a folder on it is allowed', { skip: process.platform !== 'win32' }, async (t) => {
+  const { root, from } = setup(t)
+  const target = join(root, 'volume')
+  mkdirSync(target)
+  if (!process.env.SystemRoot) return t.skip('SystemRoot is not set')
+  const subst = join(process.env.SystemRoot, 'System32', 'subst.exe')
+  // A taken letter can look free when nothing answers there (a mapping whose folder is
+  // gone, a network drive that is away), so subst decides: it refuses a letter in use.
+  const drive = [...'ZYXWVUTSRQPONMLKJIHGFED'].map(letter => `${letter}:`).find((path) => {
+    if (existsSync(`${path}\\`)) return false
+    try {
+      execFileSync(subst, [path, target], { stdio: 'ignore' })
+      return true
+    } catch {
+      return false
+    }
+  })
+  if (drive === undefined) return t.skip('no free drive letter')
+  try {
+    const problem = async (path) => {
+      const pick = await chosen(path, 'folder')
+      assert.equal(pick.path, path)
+      return moveProblem({ from, to: pick.path, dshHome: join(root, 'dsh') })
+    }
+    assert.equal(await problem(`${drive}\\`), 'drive')
+    mkdirSync(join(target, 'empty'))
+    assert.equal(await problem(`${drive}\\empty`), undefined)
+  } finally {
+    assert.equal(realpathSync.native(`${drive}\\`), realpathSync.native(target), 'only remove the mapping made by this test')
+    execFileSync(subst, [drive, '/d'])
+  }
 })
 
 test('the program folder is the whole app bundle on macOS', () => {
