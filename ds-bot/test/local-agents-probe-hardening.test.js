@@ -30,14 +30,18 @@ function makeNodeScript(dir, name, body) {
   return file
 }
 
+const TEST_CHILD_MAX_LIFETIME_MS = 60_000
+
 // Writes a CommonJS child that pre-opens sigFile and installs its SIGTERM handler
 // before entering the event loop, then publishes pidFile atomically from setImmediate().
 // Pre-opening avoids an open()->SIGKILL->write() split that leaves an empty sigFile,
 // and setImmediate() guarantees the event loop is polling before callers observe pidFile.
-function makeStubbornScript(dir, name, { pidFile, sigFile, stdout, grandchildScript } = {}) {
+function makeStubbornScript(dir, name, { pidFile, sigFile, stdout, grandchildScript, maxLifetimeMs = TEST_CHILD_MAX_LIFETIME_MS } = {}) {
+  const ttlMs = Math.max(50, Math.trunc(Number.isFinite(maxLifetimeMs) ? maxLifetimeMs : TEST_CHILD_MAX_LIFETIME_MS))
   const pidTmp = `${pidFile}.tmp`
   const lines = [
     "const { openSync, renameSync, writeFileSync, writeSync } = require('node:fs')",
+    `setTimeout(() => process.exit(0), ${ttlMs}).unref()`,
     `const sigFd = openSync(${JSON.stringify(sigFile)}, 'a')`,
     "const sigBuf = Buffer.from('SIGTERM\\n')",
     "process.on('SIGTERM', () => { writeSync(sigFd, sigBuf) })",
@@ -242,6 +246,7 @@ test('runProbeCommand force-kills SIGTERM-ignoring child and grandchild processe
 
   // Output overflow terminates noisy probe cleanly and stops accumulating smaller trailing chunks.
   const noisy = makeNodeScript(root, 'noisy.mjs', `
+    setTimeout(() => process.exit(0), ${TEST_CHILD_MAX_LIFETIME_MS}).unref()
     process.stdout.write('FIRST_CHUNK\\n')
     setTimeout(() => {
       process.stdout.write('x'.repeat(2048))
