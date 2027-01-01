@@ -450,6 +450,7 @@ export const ES = {
   "The Server forwards encrypted messages. Browser access also trusts the page it serves.": "El servidor retransmite mensajes cifrados. El acceso desde el navegador también confía en la página que sirve.",
   "The browser runs the page the Server sends. Only use a Server you trust.": "El navegador ejecuta la página que envía el servidor. Usa solo un servidor de confianza.",
   "The code works once. It stops working in {count} min.": "El código sirve una sola vez. Caduca en {count} min.",
+  "Requires DS Bot App ≥ 0.5.0 to pair by QR": "Se requiere DS Bot App ≥ 0.5.0 para vincular por QR",
   "Turn on phone access first": "Activa primero el acceso desde el teléfono",
   "The Server address must start with ws:// or wss://": "La dirección del servidor debe empezar por ws:// o wss://",
   "This phone is not paired": "Este teléfono no está vinculado",

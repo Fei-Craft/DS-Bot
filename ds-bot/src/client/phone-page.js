@@ -753,6 +753,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
         h('div', { className: 'bt-phone-pair-copy' },
           h('span', null, t('Scan this code with the DS Bot app on your phone.')),
           h('span', { className: 'bt-set-hint' }, t('The code works once. It stops working in {count} min.', { count: minutesLeft(phone.pairing.expiresAt) })),
+          h('span', { className: 'bt-set-hint' }, t('Requires DS Bot App ≥ 0.5.0 to pair by QR')),
           phone.server ? h('span', { className: 'bt-set-hint bt-phone-via' }, serverHost(phone.server)) : null,
           browserUrl !== null
             ? h('div', { className: 'bt-phone-pair-actions' },
