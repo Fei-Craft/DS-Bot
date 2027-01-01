@@ -119,9 +119,10 @@ export async function cancelNotificationTag(tag: string): Promise<void> {
   if (m !== null) await m.cancelTag(tag).catch(() => {})
 }
 
-export async function openNotificationChannelSettings(channel: 'needs_you' | 'replies' | 'background' | 'live' | null = null): Promise<void> {
+export async function openNotificationChannelSettings(channel: 'needs_you' | 'replies' | 'background' | 'live' | null = null): Promise<boolean> {
   const m = mod()
-  if (m !== null) await m.openChannelSettings(channel).catch(() => {})
+  if (m === null) return false
+  return m.openChannelSettings(channel).catch(() => false)
 }
 
 export async function requestIgnoreBatteryOptimizations(): Promise<void> {

@@ -41,6 +41,7 @@ import { t } from '../ui/i18n.ts'
 import { CloudProviderIcon } from '../ui/icons.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { CloudSignInPending } from './CloudSignInPending.tsx'
+import { applyCloudAuthReload, executePairAttempt, resolvePendingSignInOffer } from './pair-controller.ts'
 
 const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
   google: 'Google',
@@ -75,6 +76,8 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
   const dshNeedsSignInRef = useRef(false)
   const dshServerRef = useRef(dshServer)
   const reloadSeqRef = useRef(0)
+  const pairAttemptSeqRef = useRef(0)
+  const mountedRef = useRef(true)
   const linkRef = useRef(link)
   const lastOfferRef = useRef<string | null>(null)
   const isWeb = Platform.OS === 'web'
@@ -83,53 +86,51 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
   dshServerRef.current = dshServer
   linkRef.current = link
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
   const pair = useCallback(async (uri: string) => {
     if (busyRef.current) return
-    busyRef.current = true; setBusy(true); setError(null)
-    let parsedServer: string | undefined
-    let parsedIsDsh = false
+    busyRef.current = true; setBusy(true)
+    const attemptSeq = ++pairAttemptSeqRef.current
     try {
-      const parsedOffer = Platform.OS === 'web' ? parseWebPairingInput(uri) : parsePhonePairingInput(uri)
-      parsedServer = parsedOffer.server
-      parsedIsDsh = isDshComputer(parsedOffer)
-      lastOfferRef.current = uri
-      if (parsedIsDsh) setDshServer(parsedOffer.server)
-      const client = await openLink(parsedOffer, identity, parsedOffer.code)
-      await client.close()
-      needsSignInRef.current = false
-      dshNeedsSignInRef.current = false
-      setNeedsSignIn(false)
-      setDshNeedsSignIn(false)
-      onPaired(await addComputer(parsedOffer))
-    } catch (failure) {
-      if (isAccountAuthError(failure)) {
-        lastOfferRef.current = uri
-        if (linkRef.current.trim() === '') setLink(uri)
-        const failureDshServer = typeof (failure as { dshServer?: unknown })?.dshServer === 'string'
-          ? (failure as { dshServer: string }).dshServer
-          : (parsedIsDsh ? parsedServer : undefined)
-        if (failureDshServer) {
-          setDshServer(failureDshServer)
-          dshServerRef.current = failureDshServer
-          dshNeedsSignInRef.current = true
-          setDshNeedsSignIn(true)
-          needsSignInRef.current = false
-          setNeedsSignIn(false)
-        } else {
-          dshNeedsSignInRef.current = false
-          setDshNeedsSignIn(false)
-          needsSignInRef.current = true
-          setNeedsSignIn(true)
-          if (parsedServer) {
-            void fetchRelayAuthInfo(parsedServer).then(info => {
-              if (info.authIssuer) setAuthIssuer(info.authIssuer)
-            })
-          }
-        }
-      }
-      setError(errorText(failure))
+      await executePairAttempt(uri, {
+        isWeb: Platform.OS === 'web',
+        identity,
+        parseWebPairingInput,
+        parsePhonePairingInput,
+        isDshComputer,
+        openLink,
+        addComputer,
+        isAccountAuthError,
+        fetchRelayAuthInfo,
+        errorText,
+        getCurrentLink: () => linkRef.current,
+        setLink,
+        setLastOffer: value => { lastOfferRef.current = value },
+        setNeedsSignIn: value => {
+          needsSignInRef.current = value
+          setNeedsSignIn(value)
+        },
+        setDshServer: value => {
+          dshServerRef.current = value
+          setDshServer(value)
+        },
+        setDshNeedsSignIn: value => {
+          dshNeedsSignInRef.current = value
+          setDshNeedsSignIn(value)
+        },
+        setAuthIssuer,
+        isStale: () => !mountedRef.current || attemptSeq !== pairAttemptSeqRef.current,
+        setError,
+        onPaired,
+      })
+    } finally {
+      busyRef.current = false
+      setBusy(false)
     }
-    finally { busyRef.current = false; setBusy(false) }
   }, [identity, onPaired])
 
   useEffect(() => {
@@ -141,24 +142,29 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
         loadPendingCloudSignIn(isWeb),
       ]).then(([nextSession, nextPending]) => {
         if (!active || seq !== reloadSeqRef.current) return
-        setCloudSession(nextSession)
-        setPendingSignIn(nextSession ? null : nextPending)
-        if (!nextSession && nextPending) {
-          setAuthIssuer(nextPending.issuer)
-          if (nextPending.pendingOffer && lastOfferRef.current === null) {
-            lastOfferRef.current = nextPending.pendingOffer
-          }
-        }
-        const authErr = getLastCloudAuthError()
-        if (authErr) {
-          setError(t(authErr))
-        } else if (nextSession && needsSignInRef.current) {
-          needsSignInRef.current = false
-          setNeedsSignIn(false)
-          setError(null)
-          const pendingUri = linkRef.current.trim() || lastOfferRef.current || ''
-          if (pendingUri !== '') void pair(pendingUri)
-        }
+        applyCloudAuthReload(
+          {
+            nextSession,
+            nextPending,
+            authError: getLastCloudAuthError(),
+            needsSignIn: needsSignInRef.current,
+            currentLink: linkRef.current,
+            lastOffer: lastOfferRef.current,
+          },
+          {
+            translate: t,
+            setCloudSession,
+            setPendingSignIn,
+            setAuthIssuer,
+            setLastOffer: value => { lastOfferRef.current = value },
+            setNeedsSignIn: value => {
+              needsSignInRef.current = value
+              setNeedsSignIn(value)
+            },
+            setError,
+            retryPair: pendingUri => { void pair(pendingUri) },
+          },
+        )
       })
     }
     reload()
@@ -262,7 +268,7 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
   const handlePendingCompleted = useCallback(({ pendingOffer }: { pendingOffer: string | null }) => {
     needsSignInRef.current = false
     setNeedsSignIn(false)
-    const target = pendingOffer || linkRef.current.trim() || lastOfferRef.current || ''
+    const target = resolvePendingSignInOffer(pendingOffer, linkRef.current, lastOfferRef.current)
     if (target) {
       setLink(target)
       void pair(target)
