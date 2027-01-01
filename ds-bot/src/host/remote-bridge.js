@@ -46,7 +46,8 @@
 //     (remote roster fields are data, never markup or instructions). Identifiers (bot id,
 //     room id, server id, session id) are validated strictly instead of being silently
 //     rewritten, so the producer never emits an entry its own consumer would reject.
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { isLoopbackHost } from './api/auth.js'
 
@@ -178,6 +179,7 @@ function rosterFingerprint(roster, virtualize = null) {
   const canonical = {
     protocolVersion: roster.protocolVersion ?? null,
     revision: roster.revision ?? null,
+    incarnation: roster.incarnation ?? null,
     liveRevision: roster.liveRevision ?? null,
     virtualize: virtualize ?? null,
     workspaceId: roster.workspaceId ?? null,
@@ -205,9 +207,8 @@ function rosterFingerprint(roster, virtualize = null) {
 
 // Process-monotonic live epoch: `state.revision` only advances when the host saves, while
 // sessionId/activity/name/privacy can change before that write. The epoch advances whenever
-// the roster content digest changes and is seeded from the wall clock so a host restart does
-// not move it backwards. Consumers use it to order two snapshots that share a persisted
-// revision; the fingerprint alone cannot express "newer vs older".
+// the roster content digest changes; across host restarts the persisted incarnation below
+// is the primary ordering key, so a wall-clock rollback cannot hide a newer snapshot.
 const liveStates = new WeakMap()
 let liveCounter = 0
 
@@ -222,6 +223,64 @@ function liveRevisionFor(rt, digest) {
   const liveRevision = nextLiveRevision()
   liveStates.set(rt, { digest, liveRevision })
   return liveRevision
+}
+
+// Host incarnation (generation counter): persisted under state.remoteBridge AND in a
+// small remote-bridge state file next to it so every process start / plugin reload
+// increments it, even when the wall clock is rolled back (NTP correction, VM snapshot
+// restore, container clock) or the team state file is deleted/reset. Consumers order
+// snapshots by (incarnation, liveRevision): a newer incarnation is a newer generation
+// regardless of its liveRevision, while liveRevision only orders snapshots within the
+// same incarnation. Only deleting both persisted copies resets the generation, which
+// consumers treat as a rewind (STALE until allowRewind/forget).
+const INCARNATION_FILE = 'remote-bridge-state.json'
+const incarnationByRt = new WeakMap()
+const incarnationPersisted = new WeakSet()
+
+function readIncarnationFile(rt) {
+  if (typeof rt.home !== 'string' || rt.home === '') return 0
+  try {
+    const parsed = JSON.parse(readFileSync(join(rt.home, INCARNATION_FILE), 'utf8'))
+    return Number.isInteger(parsed?.incarnation) && parsed.incarnation >= 0 ? parsed.incarnation : 0
+  } catch { return 0 }
+}
+
+function writeIncarnationFile(rt, incarnation) {
+  if (typeof rt.home !== 'string' || rt.home === '') return
+  try {
+    mkdirSync(rt.home, { recursive: true })
+    writeFileSync(join(rt.home, INCARNATION_FILE), JSON.stringify({ version: 1, incarnation }))
+  } catch { /* state.remoteBridge + rt.save remains the secondary persistence path */ }
+}
+
+function bumpIncarnation(rt) {
+  const cached = incarnationByRt.get(rt)
+  if (cached !== undefined) return cached
+  const state = rt.state !== null && typeof rt.state === 'object' ? rt.state : undefined
+  const record = state?.remoteBridge !== null && typeof state?.remoteBridge === 'object' ? state.remoteBridge : undefined
+  const storedState = Number.isInteger(record?.incarnation) && record.incarnation >= 0 ? record.incarnation : 0
+  const next = Math.max(storedState, readIncarnationFile(rt)) + 1
+  if (state !== undefined) state.remoteBridge = { ...(record ?? {}), incarnation: next }
+  writeIncarnationFile(rt, next)
+  incarnationByRt.set(rt, next)
+  return next
+}
+
+async function persistIncarnation(rt, { allowLoad = true } = {}) {
+  if (allowLoad && incarnationByRt.get(rt) === undefined
+    && typeof rt.hasLoaded === 'function' && !rt.hasLoaded() && typeof rt.load === 'function') {
+    try { await rt.load() } catch { /* fall through to the current in-memory state */ }
+  }
+  const incarnation = bumpIncarnation(rt)
+  if (!incarnationPersisted.has(rt)) {
+    incarnationPersisted.add(rt)
+    if (typeof rt.save === 'function') {
+      try { await rt.save() } catch {
+        incarnationPersisted.delete(rt)
+      }
+    }
+  }
+  return incarnation
 }
 
 // The answer. `prune` keeps this honest: adding a field here is a reviewed decision, not a
@@ -258,9 +317,11 @@ export function rosterView(rt) {
     .map(room => ({ ...room, members: room.members.filter(id => visibleIds.has(id)) }))
   const workspaceId = cleanOrDrop(state.workspaceId)
   const build = cleanOrDrop(process.env.DS_BOT_APP_VERSION)
+  const incarnation = bumpIncarnation(rt)
   const base = {
     protocolVersion: PROTOCOL_VERSION,
     revision: state.revision,
+    incarnation,
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     host: {
       app: 'ds-bot',
@@ -276,6 +337,7 @@ export function rosterView(rt) {
   const roster = {
     protocolVersion: base.protocolVersion,
     revision: base.revision,
+    incarnation,
     liveRevision,
     ...(base.workspaceId !== undefined ? { workspaceId: base.workspaceId } : {}),
     host: base.host,
@@ -357,16 +419,35 @@ function virtualSessionId(serverId, sessionId, virtualize) {
 // message into an archived conversation part.
 // ---------------------------------------------------------------------------
 
+const normalizedIncarnation = value => Number.isInteger(value) && value >= 0 ? value : undefined
+
+// Lexicographic ordering of (incarnation, liveRevision): a newer incarnation is a
+// newer generation regardless of its liveRevision (host restart + clock rollback),
+// while liveRevision only orders snapshots once the incarnations match (or both
+// sides are legacy snapshots carrying none). Returns 1/0/-1, or null when the two
+// sides cannot be compared (missing ordering fields).
+function compareGeneration(aInc, aLive, bInc, bLive) {
+  if (aInc !== undefined && bInc !== undefined) {
+    if (aInc !== bInc) return aInc > bInc ? 1 : -1
+    if (aLive !== undefined && bLive !== undefined) return aLive === bLive ? 0 : (aLive > bLive ? 1 : -1)
+    return null
+  }
+  if (aInc !== undefined) return 1
+  if (bInc !== undefined) return -1
+  if (aLive !== undefined && bLive !== undefined) return aLive === bLive ? 0 : (aLive > bLive ? 1 : -1)
+  return null
+}
+
 export function createTeamIdentity() {
-  /** serverId → { revision, liveRevision, fingerprint, bots: Map, rooms: Map, stale, staleReason, staleKind, staleFloorLiveRevision } */
+  /** serverId → { revision, incarnation, liveRevision, fingerprint, bots: Map, rooms: Map, stale, staleReason, staleKind, staleFloorIncarnation, staleFloorLiveRevision } */
   const teams = new Map()
 
   const snapshotOf = serverId => {
     let team = teams.get(serverId)
     if (team === undefined) {
       team = {
-        revision: -1, liveRevision: undefined, fingerprint: undefined, bots: new Map(), rooms: new Map(),
-        stale: false, staleReason: undefined, staleKind: undefined, staleFloorLiveRevision: undefined,
+        revision: -1, incarnation: undefined, liveRevision: undefined, fingerprint: undefined, bots: new Map(), rooms: new Map(),
+        stale: false, staleReason: undefined, staleKind: undefined, staleFloorIncarnation: undefined, staleFloorLiveRevision: undefined,
       }
       teams.set(serverId, team)
     }
@@ -414,16 +495,32 @@ export function createTeamIdentity() {
     return true
   }
 
-  const markStale = (team, reason, { kind = 'conflict', floorLiveRevision } = {}) => {
+  const markStale = (team, reason, { kind = 'conflict', floorLiveRevision, floorIncarnation } = {}) => {
     team.stale = true
     team.staleReason = reason
     team.staleKind = kind
-    const floor = Math.max(
-      Number.isInteger(team.staleFloorLiveRevision) ? team.staleFloorLiveRevision : -1,
-      Number.isInteger(team.liveRevision) ? team.liveRevision : -1,
-      Number.isInteger(floorLiveRevision) ? floorLiveRevision : -1,
-    )
-    team.staleFloorLiveRevision = floor >= 0 ? floor : undefined
+    // Keep the strongest barrier per dimension: a later snapshot must exceed
+    // BOTH the incarnation floor (when present) and the liveRevision floor.
+    const incs = [team.staleFloorIncarnation, team.incarnation, floorIncarnation].filter(Number.isInteger)
+    team.staleFloorIncarnation = incs.length > 0 ? Math.max(...incs) : undefined
+    const lives = [team.staleFloorLiveRevision, team.liveRevision, floorLiveRevision].filter(Number.isInteger)
+    team.staleFloorLiveRevision = lives.length > 0 ? Math.max(...lives) : undefined
+  }
+
+  // Whether a snapshot is strictly beyond the stale barrier. A higher incarnation
+  // always clears a conflict/rewind barrier (even if its wall-clock liveRevision
+  // went backwards); within the same incarnation a higher liveRevision is required.
+  const beyondStaleFloor = (team, rosterInc, rosterLive) => {
+    const floorInc = team.staleFloorIncarnation
+    const floorLive = team.staleFloorLiveRevision
+    if (!Number.isInteger(floorInc) && !Number.isInteger(floorLive)) return true
+    if (Number.isInteger(floorInc)) {
+      if (rosterInc === undefined) return false
+      if (rosterInc !== floorInc) return rosterInc > floorInc
+      if (Number.isInteger(floorLive)) return rosterLive !== undefined && rosterLive > floorLive
+      return true
+    }
+    return rosterLive !== undefined && rosterLive > floorLive
   }
 
   const resyncMessage = (serverId, team) => `team "${serverId}" is awaiting resynchronization (${team.staleReason ?? 'snapshot conflict'}); re-follow a newer full snapshot or call forget(${JSON.stringify(serverId)}) then re-discover`
@@ -440,11 +537,13 @@ export function createTeamIdentity() {
     team.bots = next.bots
     team.rooms = next.rooms
     team.revision = roster.revision
+    team.incarnation = normalizedIncarnation(roster.incarnation)
     team.liveRevision = Number.isInteger(roster.liveRevision) ? roster.liveRevision : undefined
     team.fingerprint = typeof roster.fingerprint === 'string' && roster.fingerprint !== '' ? roster.fingerprint : undefined
     team.stale = false
     team.staleReason = undefined
     team.staleKind = undefined
+    team.staleFloorIncarnation = undefined
     team.staleFloorLiveRevision = undefined
     return { changed, revision: roster.revision }
   }
@@ -459,12 +558,16 @@ export function createTeamIdentity() {
         throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry a non-negative integer revision')
       }
       const allowRewind = options?.allowRewind === true
+      const rosterInc = normalizedIncarnation(roster.incarnation)
+      if (roster.incarnation !== undefined && rosterInc === undefined) {
+        throw new RemoteIdentityError('BAD_ROSTER', 'roster incarnation must be a non-negative integer')
+      }
       const rosterLive = Number.isInteger(roster.liveRevision) ? roster.liveRevision : undefined
       const rosterFp = typeof roster.fingerprint === 'string' && roster.fingerprint !== '' ? roster.fingerprint : undefined
       // An `{ unchanged: true }` answer carries no members by shape — replaying it
       // must match both the followed revision AND the followed representation
-      // fingerprint (and live epoch when both sides carry one); never fall through to
-      // the diff, whose removal sweep would wipe the map.
+      // fingerprint (and incarnation/live epoch when both sides carry one); never
+      // fall through to the diff, whose removal sweep would wipe the map.
       if (roster.unchanged === true) {
         const existing = teams.get(serverId)
         if (existing === undefined || existing.revision !== roster.revision) {
@@ -473,6 +576,9 @@ export function createTeamIdentity() {
         if (existing.stale) throw new RemoteIdentityError('STALE', resyncMessage(serverId, existing))
         if (rosterFp === undefined || existing.fingerprint === undefined || existing.fingerprint !== rosterFp) {
           throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer does not match the fingerprint of the followed snapshot for "${serverId}"; fetch a full roster and follow it`)
+        }
+        if (rosterInc !== undefined && existing.incarnation !== undefined && rosterInc !== existing.incarnation) {
+          throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer claims incarnation ${rosterInc} but the followed snapshot is at ${existing.incarnation}; fetch a full roster and follow it`)
         }
         if (rosterLive !== undefined && existing.liveRevision !== undefined && rosterLive !== existing.liveRevision) {
           throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer claims liveRevision ${rosterLive} but the followed snapshot is at ${existing.liveRevision}; fetch a full roster and follow it`)
@@ -487,41 +593,69 @@ export function createTeamIdentity() {
       const next = normalizeEntries(serverId, roster)
       const team = snapshotOf(serverId)
       if (team.revision >= 0) {
+        // (incarnation, liveRevision): newer incarnation is a newer generation
+        // regardless of liveRevision; liveRevision orders within one incarnation.
+        const cmp = compareGeneration(rosterInc, rosterLive, team.incarnation, team.liveRevision)
         // A persisted revision rewind (remote reinstalled/reset/restored from an old
         // backup) is never silently rewound: mark the cache as awaiting resync so
         // resolveBot/resolveRoom stop handing out archived part ids, and name the
         // recovery path explicitly.
         if (roster.revision < team.revision) {
           if (allowRewind) return accept(team, roster, next)
-          if (team.stale) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
-          // A strictly older live epoch alongside a lower revision is a delayed
-          // in-flight poll from before the last normal save, not a remote reset:
-          // ignore it instead of poisoning a healthy cache. A reset after restart
-          // carries a newer live epoch (or none) and still trips the barrier.
-          if (rosterLive !== undefined && Number.isInteger(team.liveRevision) && rosterLive < team.liveRevision) {
-            return { changed: [], revision: team.revision }
+          // A strictly older live epoch alongside a lower revision within the SAME
+          // incarnation is a delayed in-flight poll from before the last normal
+          // save: ignore it instead of poisoning a healthy cache. A lower
+          // incarnation or a higher/missing live epoch can be a reset/rewind, so it
+          // must raise the barrier instead of being ignored.
+          const sameGeneration = rosterInc === team.incarnation
+            || (rosterInc === undefined && team.incarnation === undefined)
+          const delayed = sameGeneration && rosterLive !== undefined
+            && Number.isInteger(team.liveRevision) && rosterLive < team.liveRevision
+          if (team.stale) {
+            // The reset snapshot itself cannot be accepted while stale, but when it
+            // is not the older delayed poll it must raise the stale floor so a
+            // later pre-reset snapshot (e.g. rev8/live101 after a rev2/live5000
+            // reset) cannot clear the barrier and overwrite the cache.
+            if (!delayed) {
+              markStale(team, `roster revision rewound from ${team.revision} to ${roster.revision}`, { kind: 'rewind', floorLiveRevision: rosterLive, floorIncarnation: rosterInc })
+            }
+            throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
           }
-          markStale(team, `roster revision rewound from ${team.revision} to ${roster.revision}`, { kind: 'rewind', floorLiveRevision: rosterLive })
+          if (delayed) return { changed: [], revision: team.revision }
+          markStale(team, `roster revision rewound from ${team.revision} to ${roster.revision}`, { kind: 'rewind', floorLiveRevision: rosterLive, floorIncarnation: rosterInc })
           throw new RemoteIdentityError('STALE', `roster revision ${roster.revision} is older than the followed ${team.revision}; the remote team was reset or restored from an older backup — call forget(${JSON.stringify(serverId)}) then re-discover, or pass { allowRewind: true } to accept the reset snapshot`)
         }
         if (roster.revision === team.revision) {
           const identical = sameMembers(team.bots, next.bots) && sameMembers(team.rooms, next.rooms)
-          const advancesLive = rosterLive !== undefined && team.liveRevision !== undefined && rosterLive > team.liveRevision
-          const staleFloor = Number.isInteger(team.staleFloorLiveRevision) ? team.staleFloorLiveRevision : undefined
-          const beyondStaleFloor = rosterLive !== undefined && (staleFloor === undefined || rosterLive > staleFloor)
           if (team.stale) {
             if (allowRewind) return accept(team, roster, next)
             // A rewind barrier must never be cleared by a delayed pre-reset
             // snapshot at the same persisted revision, even when its live epoch
-            // is higher than the followed one. Only forget/allowRewind recovers it.
-            if (team.staleKind === 'rewind') throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
-            if (!beyondStaleFloor || !advancesLive) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+            // is higher than the followed one. A strictly newer incarnation is a
+            // new generation and may recover it; only forget/allowRewind recovers
+            // a same-generation rewind barrier.
+            if (team.staleKind === 'rewind' && (team.incarnation !== undefined || team.staleFloorIncarnation !== undefined)) {
+              const rewindInc = team.incarnation ?? team.staleFloorIncarnation
+              if (rosterInc === undefined || rosterInc <= rewindInc) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+            } else if (team.staleKind === 'rewind') {
+              throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+            }
+            if (!beyondStaleFloor(team, rosterInc, rosterLive) || cmp !== 1) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
             return accept(team, roster, next)
           }
           if (identical) {
-            if (rosterLive !== undefined && team.liveRevision !== undefined && rosterLive < team.liveRevision) {
+            if (cmp === -1) {
               // Out-of-order replay of an older snapshot with identical content: keep the
-              // followed live epoch/fingerprint, never move them backwards.
+              // followed generation/live epoch/fingerprint, never move them backwards.
+              return { changed: [], revision: roster.revision }
+            }
+            if (cmp === 1) {
+              // A newer incarnation (host restart, even with a rolled-back wall
+              // clock) or a newer liveRevision within this incarnation: adopt it
+              // (and the new representation fingerprint) without wiping members.
+              team.incarnation = rosterInc
+              if (rosterLive !== undefined) team.liveRevision = rosterLive
+              if (rosterFp !== undefined) team.fingerprint = rosterFp
               return { changed: [], revision: roster.revision }
             }
             // Idempotent confirmation of the same content; adopt the new representation
@@ -530,36 +664,39 @@ export function createTeamIdentity() {
             // epoch, an answer without one cannot advance its representation.
             if (rosterLive !== undefined || team.liveRevision === undefined) {
               if (rosterLive !== undefined) team.liveRevision = rosterLive
+              if (rosterInc !== undefined) team.incarnation = rosterInc
               if (rosterFp !== undefined) team.fingerprint = rosterFp
             }
             return { changed: [], revision: roster.revision }
           }
           // Same persisted revision, different content. The host can change live fields
-          // before its async save bumps state.revision; liveRevision orders those.
-          if (rosterLive !== undefined && team.liveRevision !== undefined) {
-            if (rosterLive > team.liveRevision) return accept(team, roster, next)
-            if (rosterLive < team.liveRevision) {
-              throw new RemoteIdentityError('STALE', `roster liveRevision ${rosterLive} is older than the followed ${team.liveRevision} at revision ${roster.revision}; the snapshot is out of order — re-read the roster and follow the newest snapshot`)
-            }
+          // before its async save bumps state.revision; (incarnation, liveRevision) orders those.
+          if (cmp === 1) return accept(team, roster, next)
+          if (cmp === -1) {
+            throw new RemoteIdentityError('STALE', `roster snapshot (incarnation ${rosterInc ?? 'none'}, liveRevision ${rosterLive ?? 'none'}) is older than the followed (incarnation ${team.incarnation ?? 'none'}, liveRevision ${team.liveRevision ?? 'none'}) at revision ${roster.revision}; the snapshot is out of order — re-read the roster and follow the newest snapshot`)
           }
-          // Equal live epoch with different content, or no ordering info at all: a
-          // conflict. Mark for resync so resolve* cannot keep returning the old part.
-          markStale(team, `same-revision snapshot conflict at revision ${roster.revision}`, { kind: 'conflict', floorLiveRevision: rosterLive })
+          // Equal generation/live epoch with different content, or no ordering info at
+          // all: a conflict. Mark for resync so resolve* cannot keep returning the old part.
+          markStale(team, `same-revision snapshot conflict at revision ${roster.revision}`, { kind: 'conflict', floorLiveRevision: rosterLive, floorIncarnation: rosterInc })
           // A content conflict is an ordering/resync condition, same as a rewind:
           // report STALE so callers handle both with one recovery path.
           throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
         }
         // roster.revision > team.revision: a newer persisted snapshot — accept (and clear
         // any stale marker from a previous conflict/rewind), unless it still sits at or
-        // below the stale barrier's live floor (or carries no live epoch at all while the
-        // barrier has one), or is a delayed pre-reset poll that moved live backwards.
-        if (team.stale && !allowRewind && Number.isInteger(team.staleFloorLiveRevision)
-          && (rosterLive === undefined || rosterLive <= team.staleFloorLiveRevision)) {
-          throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+        // below the stale barrier (incarnation/live floor), or is a delayed pre-reset
+        // poll that moved live backwards within the same generation.
+        if (team.stale && !allowRewind) {
+          if (team.staleKind === 'rewind' && team.incarnation !== undefined
+            && (rosterInc === undefined || rosterInc <= team.incarnation)) {
+            throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+          }
+          if (!beyondStaleFloor(team, rosterInc, rosterLive)) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
         }
-        if (rosterLive !== undefined && Number.isInteger(team.liveRevision) && rosterLive < team.liveRevision) {
-          // A delayed snapshot from before an accepted reset (higher persisted revision
-          // but older live epoch) must not overwrite the reset cache.
+        if (cmp === -1) {
+          // A delayed snapshot from before an accepted reset/restart (higher persisted
+          // revision but older generation or older live epoch) must not overwrite the
+          // reset cache.
           return { changed: [], revision: team.revision }
         }
       }
@@ -822,6 +959,9 @@ export function createBridgeHandler(rt, options = {}) {
       // two-process setup only sees disk state after a refresh — without this, the
       // bridge would answer an empty roster or a stale privacy state.
       await rt.refresh?.()
+      // Make sure the incarnation counter is persisted before the first answer;
+      // a crash before this write could otherwise reuse the same epoch.
+      await persistIncarnation(rt)
       let roster = rosterView(rt)
       const virtualizeParam = url.searchParams.get('virtualize')
       if (virtualizeParam !== null) {
@@ -844,7 +984,7 @@ export function createBridgeHandler(rt, options = {}) {
       const unchanged = Number.isFinite(sinceRevision) && sinceRevision === roster.revision
         && sinceFingerprint !== '' && sinceFingerprint === roster.fingerprint
       writeJson(res, 200, unchanged
-        ? { unchanged: true, revision: roster.revision, liveRevision: roster.liveRevision, fingerprint: roster.fingerprint }
+        ? { unchanged: true, revision: roster.revision, incarnation: roster.incarnation, liveRevision: roster.liveRevision, fingerprint: roster.fingerprint }
         : roster)
     } catch (error) {
       // A host-state hiccup must answer as JSON, never as a hung or cut socket —
@@ -917,6 +1057,11 @@ export function install(rt) {
   }
 
   const handler = createBridgeHandler(rt)
+  // Persist the incremented incarnation as soon as the store has loaded, so a
+  // restart cannot reuse the previous generation even if no request arrives yet.
+  if (typeof rt.onLoad === 'function') {
+    rt.onLoad(() => persistIncarnation(rt, { allowLoad: false }))
+  }
 
   const attachWebServer = (sub) => {
     const webServer = sub.webServer ?? sub.get?.('webServer')

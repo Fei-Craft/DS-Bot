@@ -4,6 +4,9 @@
 // the closed-by-default screened HTTP surface (opt-in + Bearer, query secrets, relay
 // markers, failure rate limit), representation-level fingerprints and install gating.
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { createServer } from 'node:http'
 
@@ -38,7 +41,7 @@ const SAMPLE_STATE = () => ({
 const BRIDGE_CONFIG = { remoteBridge: true, remoteBridgeToken: 'bridge-secret' }
 const AUTH_HEADERS = { authorization: 'Bearer bridge-secret' }
 
-function fakeRt(state, { config = BRIDGE_CONFIG, failRoster = false } = {}) {
+function fakeRt(state, { config = BRIDGE_CONFIG, failRoster = false, home } = {}) {
   const registered = { webServer: [], zenRemote: [] }
   const warned = []
   const effects = []
@@ -54,6 +57,7 @@ function fakeRt(state, { config = BRIDGE_CONFIG, failRoster = false } = {}) {
     ctx,
     state,
     config,
+    ...(home !== undefined ? { home } : {}),
     warn: (...args) => warned.push(args),
     chatOf: botId => state.chatOf?.[botId] ?? `part-${botId}`,
     sessionOfRoom: room => `room-part-${room.id}`,
@@ -981,4 +985,156 @@ test('zen-remote refusal during a deferred Cordis setup is caught by the setup c
   assert.doesNotThrow(() => setup.fn())
   assert.equal(warned.length, 1)
   assert.match(String(warned[0][1]), /late refusal/)
+})
+
+// ---- 2026-12-31 review round: host incarnation & stale floor ----
+
+test('roster carries a persisted incarnation that increments across host restarts', () => {
+  const state = SAMPLE_STATE()
+  const host1 = fakeRt(state)
+  const first = rosterView(host1.rt)
+  assert.ok(Number.isInteger(first.incarnation) && first.incarnation >= 1)
+  assert.equal(state.remoteBridge.incarnation, first.incarnation)
+  const again = rosterView(host1.rt)
+  assert.equal(again.incarnation, first.incarnation, 'same host runtime reuses its incarnation')
+  assert.equal(again.liveRevision, first.liveRevision)
+  const host2 = fakeRt(state)
+  const second = rosterView(host2.rt)
+  assert.equal(second.incarnation, first.incarnation + 1, 'a restart increments the incarnation')
+  assert.notEqual(second.fingerprint, first.fingerprint, 'the fingerprint covers the incarnation')
+})
+
+test('a newer incarnation is accepted after a host restart even when the wall clock rolls back', async (t) => {
+  const state = SAMPLE_STATE()
+  const realNow = Date.now
+  t.after(() => { Date.now = realNow })
+  // Fresh module instances simulate a real host process restart (a new liveCounter).
+  const host1Module = await import('../src/host/remote-bridge.js?clock-rollback-restart-1')
+  Date.now = () => 5_000_000
+  const first = host1Module.rosterView(fakeRt(state).rt)
+  const identity = createTeamIdentity()
+  identity.follow('38', first)
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-1')
+
+  Date.now = () => 1_000_000 // clock rolled back across the restart
+  state.chatOf.dev = 'part-dev-2'
+  const host2Module = await import('../src/host/remote-bridge.js?clock-rollback-restart-2')
+  const second = host2Module.rosterView(fakeRt(state).rt)
+  assert.equal(second.incarnation, first.incarnation + 1)
+  assert.equal(second.revision, first.revision)
+  assert.ok(second.liveRevision < first.liveRevision, 'the new host wall clock went backwards')
+  // Same revision, new incarnation, lower liveRevision: accepted as the newer generation.
+  assert.deepEqual(identity.follow('38', second), { changed: ['dev'], revision: second.revision })
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-2')
+  // The previous incarnation is older even though its liveRevision is higher: it cannot roll the cache back.
+  assert.throws(() => identity.follow('38', first), isCode('STALE'))
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-2')
+  // A delayed old-incarnation snapshot with a higher revision is ignored instead of overwriting the new cache.
+  assert.deepEqual(
+    identity.follow('38', { ...first, revision: first.revision + 1 }),
+    { changed: [], revision: second.revision },
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-2')
+
+  // A later save on the new incarnation is accepted even though its liveRevision is still below the old wall clock.
+  Date.now = () => 900_000
+  state.chatOf.dev = 'part-dev-3'
+  state.revision = 8
+  const host3Module = await import('../src/host/remote-bridge.js?clock-rollback-restart-3')
+  const third = host3Module.rosterView(fakeRt(state).rt)
+  assert.equal(third.incarnation, second.incarnation + 1)
+  assert.ok(third.liveRevision < first.liveRevision)
+  assert.deepEqual(identity.follow('38', third), { changed: ['dev'], revision: 8 })
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-3')
+})
+
+test('a team state reset keeps the incarnation monotonic and needs an explicit rewind without allowing delayed old snapshots back in', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-bridge-reset-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const mod = await import('../src/host/remote-bridge.js?state-reset-incarnation')
+  const state1 = SAMPLE_STATE()
+  const first = mod.rosterView(fakeRt(state1, { home }).rt)
+  assert.equal(first.incarnation, 1)
+  const identity = createTeamIdentity()
+  identity.follow('38', first)
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-1')
+
+  // The team state file was deleted/reset (no remoteBridge, revision 0, new session ids),
+  // while the bridge state file under home survives and keeps the generation monotonic.
+  const state2 = SAMPLE_STATE()
+  state2.revision = 0
+  state2.chatOf.dev = 'part-dev-reset'
+  const reset = mod.rosterView(fakeRt(state2, { home }).rt)
+  assert.equal(reset.incarnation, 2, 'the bridge state file keeps the incarnation monotonic across a team state reset')
+  assert.equal(reset.revision, 0)
+  assert.equal(state2.remoteBridge.incarnation, 2)
+  // A revision rewind is still a rewind (STALE) even though the incarnation went up.
+  assert.throws(() => identity.follow('38', reset), isCode('STALE', /forget\("38"\)/))
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+  // A delayed pre-reset snapshot (even with a higher revision) cannot clear the rewind barrier.
+  assert.throws(() => identity.follow('38', { ...first, revision: first.revision + 1 }), isCode('STALE', /forget\("38"\)/))
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+  // Explicit allowRewind recovers the reset baseline.
+  assert.deepEqual(identity.follow('38', reset, { allowRewind: true }), { changed: ['dev'], revision: 0 })
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-reset')
+  // After allowRewind the old incarnation is older and is ignored rather than rolling the reset cache back.
+  assert.deepEqual(identity.follow('38', first), { changed: [], revision: 0 })
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-reset')
+  // forget + re-discover is the other recovery path.
+  const recovered = createTeamIdentity()
+  recovered.follow('38', first)
+  recovered.forget('38')
+  recovered.follow('38', reset)
+  assert.equal(recovered.resolveBot('38', 'dev').sessionId, 'part-dev-reset')
+})
+
+test('a reset snapshot while already stale raises the stale floor so a delayed pre-reset snapshot cannot clear it', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 7, liveRevision: 100, bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] })
+  // Same-revision content conflict: stale with floor liveRevision=100.
+  assert.throws(
+    () => identity.follow('38', { revision: 7, liveRevision: 100, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+  // The reset snapshot (rev2/live5000) is rejected while stale but must raise the floor to 5000.
+  assert.throws(
+    () => identity.follow('38', { revision: 2, liveRevision: 5000, bots: [{ id: 'dev', sessionId: 'p-new-2', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  // A delayed pre-reset snapshot (rev8/live101) must not clear the barrier or overwrite the cache.
+  assert.throws(
+    () => identity.follow('38', { revision: 8, liveRevision: 101, bots: [{ id: 'dev', sessionId: 'p-old-8', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+  // forget + re-discover the reset snapshot recovers.
+  identity.forget('38')
+  identity.follow('38', { revision: 2, liveRevision: 5000, bots: [{ id: 'dev', sessionId: 'p-new-2', name: 'D' }], rooms: [] })
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p-new-2')
+})
+
+test('the stale floor records the incarnation: a delayed same-incarnation snapshot cannot clear it while a new incarnation can', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 7, incarnation: 1, liveRevision: 100, bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] })
+  assert.throws(
+    () => identity.follow('38', { revision: 7, incarnation: 1, liveRevision: 100, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  assert.throws(
+    () => identity.follow('38', { revision: 2, incarnation: 1, liveRevision: 5000, bots: [{ id: 'dev', sessionId: 'p-reset', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  // Delayed pre-reset snapshot in the same incarnation is still trapped behind the floor.
+  assert.throws(
+    () => identity.follow('38', { revision: 8, incarnation: 1, liveRevision: 101, bots: [{ id: 'dev', sessionId: 'p-old-8', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+  // A newer host incarnation is a new generation and can clear the rewind barrier even with a rolled-back liveRevision.
+  assert.deepEqual(
+    identity.follow('38', { revision: 8, incarnation: 2, liveRevision: 50, bots: [{ id: 'dev', sessionId: 'p-new', name: 'D' }], rooms: [] }),
+    { changed: ['dev'], revision: 8 },
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p-new')
 })
