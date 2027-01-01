@@ -3321,6 +3321,9 @@ var init_zh = __esm({
       "{count} issues": "{count} 个问题",
       "Confirmed": "已确认",
       "Screenshot": "截图",
+      "Drag to select a region · Esc to cancel": "拖动框选区域 · Esc 取消",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "需要屏幕录制权限。请在系统设置 > 隐私与安全性 > 录屏与系统录音中启用 DS Bot。",
+      "Couldn’t capture screen": "无法截取屏幕",
       "{count} steps": "{count} 步",
       "Script": "脚本",
       "Steps": "步骤",
@@ -8302,6 +8305,9 @@ var init_ja = __esm({
       "{count} issues": "{count} 件の問題",
       "Confirmed": "確認済み",
       "Screenshot": "スクリーンショット",
+      "Drag to select a region · Esc to cancel": "ドラッグして範囲を選択 · Esc でキャンセル",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "画面収録の権限が必要です。システム設定 > プライバシーとセキュリティ > 画面収録で DS Bot を有効にしてください。",
+      "Couldn’t capture screen": "画面をキャプチャできませんでした",
       "{count} steps": "{count} ステップ",
       "Script": "スクリプト",
       "Steps": "ステップ",
@@ -13506,6 +13512,9 @@ var init_ko = __esm({
       "{count} issues": "문제 {count}개",
       "Confirmed": "확인됨",
       "Screenshot": "스크린샷",
+      "Drag to select a region · Esc to cancel": "드래그하여 영역 선택 · Esc로 취소",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "화면 기록 권한이 필요합니다. 시스템 설정 > 개인정보 보호 및 보안 > 화면 기록에서 DS Bot을 활성화하세요.",
+      "Couldn’t capture screen": "화면을 캡처할 수 없습니다",
       "{count} steps": "{count}단계",
       "Script": "스크립트",
       "Steps": "단계",
@@ -18711,6 +18720,9 @@ var init_es = __esm({
       "{count} issues": "{count} problemas",
       "Confirmed": "Confirmado",
       "Screenshot": "Captura de pantalla",
+      "Drag to select a region · Esc to cancel": "Arrastra para seleccionar un área · Esc para cancelar",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "Se requiere permiso de grabación de pantalla. Activa DS Bot en Ajustes del Sistema > Privacidad y seguridad > Grabación de pantalla.",
+      "Couldn’t capture screen": "No se pudo capturar la pantalla",
       "{count} steps": "{count} pasos",
       "Script": "Script",
       "Steps": "Pasos",
@@ -23872,6 +23884,9 @@ var init_fr = __esm({
       "{count} issues": "{count} problèmes",
       "Confirmed": "Confirmé",
       "Screenshot": "Capture d’écran",
+      "Drag to select a region · Esc to cancel": "Glissez pour sélectionner une zone · Échap pour annuler",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "L’autorisation d’enregistrement d’écran est requise. Activez DS Bot dans Réglages Système > Confidentialité et sécurité > Enregistrement de l’écran.",
+      "Couldn’t capture screen": "Impossible de capturer l’écran",
       "{count} steps": "{count} étapes",
       "Script": "Script",
       "Steps": "Étapes",
@@ -29076,6 +29091,9 @@ var init_de = __esm({
       "{count} issues": "{count} Probleme",
       "Confirmed": "Bestätigt",
       "Screenshot": "Screenshot",
+      "Drag to select a region · Esc to cancel": "Bereich durch Ziehen auswählen · Esc zum Abbrechen",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "Die Berechtigung für Bildschirmaufnahmen ist erforderlich. Aktiviere DS Bot unter Systemeinstellungen > Datenschutz & Sicherheit > Bildschirmaufnahme.",
+      "Couldn’t capture screen": "Bildschirm konnte nicht aufgenommen werden",
       "{count} steps": "{count} Schritte",
       "Script": "Skript",
       "Steps": "Schritte",
@@ -31614,6 +31632,34 @@ var init_worker_source = __esm({
   }
 });
 
+// src/client/text-summary.js
+function summaryBlocks(text) {
+  const blocks2 = [];
+  let paragraph = [];
+  const flush = () => {
+    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
+    paragraph = [];
+  };
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trim().replace(/\*\*|__/g, "");
+    const heading = /^#{1,6}\s+(.+)$/.exec(line);
+    if (heading) {
+      flush();
+      blocks2.push({ kind: "h", text: heading[1].trim() });
+    } else if (line === "") {
+      flush();
+    } else {
+      paragraph.push(line.replace(/^[-*•]\s+/, ""));
+    }
+  }
+  flush();
+  return blocks2;
+}
+var init_text_summary = __esm({
+  "src/client/text-summary.js"() {
+  }
+});
+
 // src/client/text.js
 function linkMentions(text, bots, selfId, time, refs) {
   if (!text || !text.includes("@")) return text;
@@ -31885,28 +31931,6 @@ function latestMemoryChange(news, ids) {
   const at3 = (id) => news?.[id]?.seen ? news[id].at ?? 0 : 0;
   return ids.reduce((best, id) => at3(id) > at3(best) ? id : best, ids[0] ?? null);
 }
-function summaryBlocks(text) {
-  const blocks2 = [];
-  let paragraph = [];
-  const flush = () => {
-    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
-    paragraph = [];
-  };
-  for (const raw of String(text ?? "").split("\n")) {
-    const line = raw.trim().replace(/\*\*|__/g, "");
-    const heading = /^#{1,6}\s+(.+)$/.exec(line);
-    if (heading) {
-      flush();
-      blocks2.push({ kind: "h", text: heading[1].trim() });
-    } else if (line === "") {
-      flush();
-    } else {
-      paragraph.push(line.replace(/^[-*•]\s+/, ""));
-    }
-  }
-  flush();
-  return blocks2;
-}
 function isHiddenTurn(roster, sessionId, turn) {
   if (sessionId === void 0 || turn === void 0) return false;
   return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
@@ -32024,6 +32048,7 @@ var init_text = __esm({
     init_assistant_text();
     init_live_voice_header();
     init_worker_source();
+    init_text_summary();
     MENTION_ORIGIN = "https://bots.local/";
     DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
     isEscaped = (text, index) => {
@@ -32479,6 +32504,74 @@ var init_read_page = __esm({
     };
     readPageScript = (limits = READ_LIMITS) => `(${readPage})(${JSON.stringify(limits)})`;
     READ_PAGE_SCRIPT = readPageScript();
+  }
+});
+
+// src/client/screen-capture-client.js
+var screen_capture_client_exports = {};
+__export(screen_capture_client_exports, {
+  captureResultToFile: () => captureResultToFile,
+  runScreenCapture: () => runScreenCapture
+});
+function captureResultToFile(result) {
+  if (!result || result.ok !== true || typeof File !== "function") return null;
+  let bytes = null;
+  if (result.bytes instanceof Uint8Array) {
+    bytes = result.bytes;
+  } else if (result.bytes instanceof ArrayBuffer) {
+    bytes = new Uint8Array(result.bytes);
+  } else if (ArrayBuffer.isView(result.bytes)) {
+    bytes = new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength);
+  } else if (typeof result.base64 === "string" && result.base64 !== "" && typeof atob === "function") {
+    const bin = atob(result.base64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  }
+  if (!bytes || bytes.length === 0) return null;
+  const name = typeof result.name === "string" && result.name.trim() !== "" ? result.name.trim() : "screenshot.png";
+  const type = typeof result.mime === "string" && result.mime.trim() !== "" ? result.mime.trim() : "image/png";
+  return new File([bytes], name, { type });
+}
+async function runScreenCapture({ onFile, fileInput, onError, onFinally } = {}) {
+  try {
+    const capture = typeof window !== "undefined" ? window.dsBotApp?.captureScreen : null;
+    if (typeof capture !== "function") return;
+    const result = await capture({
+      labels: {
+        instruction: t("Drag to select a region · Esc to cancel"),
+        cancel: t("Cancel"),
+        confirm: t("Confirm")
+      }
+    });
+    if (!result || result.canceled || result.busy) return;
+    if (!result.ok) {
+      onError?.(result.error === "permission-denied" ? t("Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.") : t("Couldn’t capture screen"));
+      return;
+    }
+    const file = captureResultToFile(result);
+    if (!file) {
+      onError?.(t("Couldn’t capture screen"));
+      return;
+    }
+    if (typeof onFile === "function") {
+      onFile(file);
+    } else if (typeof fileInput === "function" && typeof DataTransfer === "function") {
+      const input = fileInput();
+      if (!input) return;
+      const dt2 = new DataTransfer();
+      dt2.items.add(file);
+      input.files = dt2.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  } catch {
+    onError?.(t("Couldn’t capture screen"));
+  } finally {
+    onFinally?.();
+  }
+}
+var init_screen_capture_client = __esm({
+  "src/client/screen-capture-client.js"() {
+    init_i18n();
   }
 });
 
@@ -33129,6 +33222,31 @@ function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
   return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
 }
 
+// src/client/diagnostics-report.js
+init_i18n();
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+var URL_LIMIT = 7e3;
+var WHAT_MAX = 2e3;
+var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
+var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+function issueUrl(base, { what = "", diagnostics }) {
+  const text = what.trim().slice(0, WHAT_MAX);
+  const title = text.split("\n")[0].slice(0, 80);
+  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
+  const full2 = build(diagnostics);
+  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
+  const facts2 = build(`${diagnostics.split("\n\n")[0]}
+
+${REST_NOTE}`);
+  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
+}
+
 // src/client/diagnostics.js
 init_i18n();
 var MAX = 30;
@@ -33162,13 +33280,6 @@ var clearClientErrors = () => {
   entries.length = 0;
 };
 var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
 var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
 function extractProviderReason(raw, code, status) {
   if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
@@ -33188,21 +33299,6 @@ function failureLabelWithStatus(code, status, message) {
   if (status === void 0 || status === null || status === "") return base;
   const codeText = String(status);
   return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
-}
-var URL_LIMIT = 7e3;
-var WHAT_MAX = 2e3;
-var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
-var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
-function issueUrl(base, { what = "", diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX);
-  const title = text.split("\n")[0].slice(0, 80);
-  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
-  const full2 = build(diagnostics);
-  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
-  const facts2 = build(`${diagnostics.split("\n\n")[0]}
-
-${REST_NOTE}`);
-  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
 }
 
 // src/client/rpc-error.js
@@ -45928,18 +46024,7 @@ function resolveThemes(prefs, custom = {}) {
   return { ...BUILT_IN_THEMES, ...custom, ...own };
 }
 
-// src/client/themes.js
-var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
-var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
-.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
-var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
-var SIDEBAR_TINT = 0.4;
-var FLOATING = 0.94;
-var round = (alpha) => Math.round(alpha * 100) / 100;
-var washColor = (mode, alpha) => rgba(mode.bg, alpha);
-var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
-var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
-var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+// src/shared/theme-edit.js
 var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
 var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
@@ -46042,9 +46127,24 @@ function deriveThemeMode(canvasHex, accentHex, appearance) {
     userText: accentInk(accent)
   };
 }
+
+// src/client/themes.js
+var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
+var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
+.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
+var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
+var SIDEBAR_TINT = 0.4;
+var FLOATING = 0.94;
+var round = (alpha) => Math.round(alpha * 100) / 100;
+var washColor = (mode, alpha) => rgba(mode.bg, alpha);
+var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
+var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
+var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+var channels2 = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var distance2 = (a, b2) => Math.max(...channels2(a).map((value, index) => Math.abs(value - channels2(b2)[index])));
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
-  const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
+  const taken = (ink) => isHex(accent) && distance2(INKS[ink][dark ? 1 : 0], accent) < 40;
   return [
     ...CHART_INKS.filter((ink) => !taken(ink)).map((ink) => `var(--bt-ink-${ink})`),
     ...CHART_INKS.filter(taken).map((ink) => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`)
@@ -46535,6 +46635,23 @@ function mountUserStylesheet(doc, css) {
   }
 }
 
+// src/client/appearance-actions.js
+var morphTimer = 0;
+function triggerColorMorph(durationMs = 280, targetDocument = globalThis.document, targetWindow = globalThis.window) {
+  const body = targetDocument?.body;
+  if (!body || typeof body.setAttribute !== "function") return false;
+  if (body.dataset?.btEffects === "off") return false;
+  if (targetWindow?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return false;
+  body.setAttribute("data-bt-color-morph", "");
+  clearTimeout(morphTimer);
+  morphTimer = setTimeout(() => {
+    body.removeAttribute?.("data-bt-color-morph");
+    morphTimer = 0;
+  }, durationMs);
+  return true;
+}
+var DEFAULT_APPEARANCE_CHANGE = { theme: "deepseek", accent: null, appearance: { radius: null, density: null, background: null, css: null, mode: null, uiFont: null, codeFont: null, fontSize: null, lineHeight: null, material: null } };
+
 // src/client/appearance.js
 var DENSITY = {
   compact: `.bt-row{min-height:44px;padding:5px 8px;--bt-q-top:1px;--bt-q-hop:-2px}
@@ -46840,21 +46957,6 @@ function watchSafeAppearance(target = globalThis.window, now3 = () => Date.now()
     stop();
   };
 }
-var morphTimer = 0;
-function triggerColorMorph(durationMs = 280, targetDocument = globalThis.document, targetWindow = globalThis.window) {
-  const body = targetDocument?.body;
-  if (!body || typeof body.setAttribute !== "function") return false;
-  if (body.dataset?.btEffects === "off") return false;
-  if (targetWindow?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return false;
-  body.setAttribute("data-bt-color-morph", "");
-  clearTimeout(morphTimer);
-  morphTimer = setTimeout(() => {
-    body.removeAttribute?.("data-bt-color-morph");
-    morphTimer = 0;
-  }, durationMs);
-  return true;
-}
-var DEFAULT_APPEARANCE_CHANGE = { theme: "deepseek", accent: null, appearance: { radius: null, density: null, background: null, css: null, mode: null, uiFont: null, codeFont: null, fontSize: null, lineHeight: null, material: null } };
 
 // src/client/appearance-dsh.js
 function dshAppearanceCss({ appearance, fonts = false } = {}) {
@@ -47535,7 +47637,7 @@ function springEasing(stiffness, damping, velocity = 0) {
   const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
   return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
 }
-var springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+var springFrom = (curve, distance3, velocity) => Math.abs(distance3) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance3);
 function launch(node, frames, options) {
   const animation = node.animate(frames, options);
   const now3 = globalThis.document?.timeline?.currentTime;
@@ -50643,6 +50745,9 @@ var SwitchIcon = lineIcon(["M4 7h9.5M10.5 3.5L14 7l-3.5 3.5", "M16 13H6.5M9.5 9.
 var SignOutIcon = lineIcon(["M8.5 17H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h2.5", "M10 10h6.5", "M13.5 7l3 3-3 3"]);
 var SignInIcon = lineIcon(["M11.5 3H14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2.5", "M3.5 10H10", "M7 7l3 3-3 3"]);
 var PaperclipIcon = lineIcon(["M15.5 9.5l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l6.1-6.1a2.25 2.25 0 0 1 3.2 3.2l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.5-5.5"]);
+var ScreenshotIcon = lineIcon([
+  "M3.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2M13 3.5h2A1.5 1.5 0 0 1 16.5 5v2M16.5 13v2a1.5 1.5 0 0 1-1.5 1.5h-2M7 16.5H5A1.5 1.5 0 0 1 3.5 15v-2M10 7.75v4.5M7.75 10h4.5"
+]);
 var ClockIcon = lineIcon(["M10 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", "M10 6.5V10l2.5 1.5"]);
 var GearIcon = lineIcon(["M10 7.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2z", "M7.85 4.4l.29-1.87a7.7 7.7 0 0 1 3.72 0l.29 1.87a6 6 0 0 1 1.63.94l1.76-.69a7.7 7.7 0 0 1 1.86 3.23l-1.47 1.18a6 6 0 0 1 0 1.88l1.47 1.18a7.7 7.7 0 0 1-1.86 3.23l-1.76-.69a6 6 0 0 1-1.63.94l-.29 1.87a7.7 7.7 0 0 1-3.72 0l-.29-1.87a6 6 0 0 1-1.63-.94l-1.76.69a7.7 7.7 0 0 1-1.86-3.23l1.47-1.18a6 6 0 0 1 0-1.88L2.6 7.88a7.7 7.7 0 0 1 1.86-3.23l1.76.69a6 6 0 0 1 1.63-.94z"]);
 function PinMarkIcon() {
@@ -57117,6 +57222,7 @@ function createSpeechController() {
 var speechController = createSpeechController();
 
 // src/client/speech.js
+init_i18n();
 var VOICE_BUNDLE = "@deepseek-ai/dsh-experimental-voice-input-bundle";
 var USABLE = /* @__PURE__ */ new Set(["ready", "standby", "waking"]);
 var isExplicitLocalProvider = (item) => typeof item?.id === "string" && item.id.trim() !== "" && item.location === "host-local";
@@ -57393,6 +57499,53 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
     if (level < quiet2) quietSince ||= now3;
     return quietSince && now3 - quietSince >= quietMs ? "done" : "speech";
   };
+}
+function dictationLimitMs(catalog) {
+  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120;
+  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : byDuration;
+  return Math.max(1e3, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1e3));
+}
+async function startHostDictation({ speech, allowDeepseekAsr, preferredEngine, isActive, onFallback, onStarted }) {
+  const { catalog, usable } = await speechCatalog(speech, { allowDeepseekAsr, preferredEngine });
+  if (!isActive()) return;
+  if (!usable) {
+    onFallback();
+    return;
+  }
+  const cap = await openCapture();
+  if (!isActive()) {
+    cap.cancel();
+    return;
+  }
+  onStarted(catalog, cap, dictationLimitMs(catalog));
+}
+async function completeHostDictation({
+  cap,
+  catalog,
+  mode,
+  speech,
+  transcribeVoice,
+  signal,
+  allowDeepseekAsr,
+  preferredEngine,
+  limitReached,
+  isMounted,
+  onText,
+  onNotice
+}) {
+  const maxSec = mode === "openai" ? 120 : Math.min(
+    Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120,
+    Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : 120
+  );
+  const wave2 = await cap.finish(maxSec);
+  if (!wave2 || signal.aborted || !isMounted()) return;
+  const text = mode === "openai" ? await transcribeOpenAiWave(transcribeVoice, wave2, signal) : await transcribeWave(speech, catalog, wave2, signal, { allowDeepseekAsr, preferredEngine });
+  if (text && !signal.aborted && isMounted()) {
+    onText(text);
+  } else if (!text && !limitReached && isMounted() && !signal.aborted) {
+    onNotice(t("Couldn't hear that"));
+  }
+  if (limitReached && isMounted()) onNotice(t("That was too long to recognize"));
 }
 
 // src/shared/secret-mask.js
@@ -87378,6 +87531,33 @@ var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compact
   group: (items) => ({ kind: "event-group", index: items[0].index, items })
 });
 
+// src/client/goal-events.js
+init_i18n();
+function goalEventText(reply) {
+  switch (reply?.event) {
+    case "draft":
+      return t("Setting a goal");
+    case "start":
+      return t("Goal set: {title} · {count} stages", { title: reply.title, count: reply.count });
+    case "pass":
+      return reply.next === void 0 ? t("All {count} stages passed", { count: reply.count }) : t("Stage {n} passed · now stage {m}: {next}", { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next });
+    case "rework":
+      return t("Stage {n} sent back for rework", { n: reply.stage });
+    case "revise":
+      return t("Goal updated");
+    case "pause":
+      return t("Goal paused");
+    case "resume":
+      return t("Goal resumed");
+    case "complete":
+      return t("Goal reached: {title}", { title: reply.title });
+    case "stop":
+      return t("Goal stopped");
+    default:
+      return reply?.title ?? "";
+  }
+}
+
 // src/client/goal-model.js
 init_i18n();
 var REPORTED = /* @__PURE__ */ new Set(["reported", "done"]);
@@ -87425,30 +87605,6 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
     faces,
     stages: stageViews
   };
-}
-function goalEventText(reply) {
-  switch (reply?.event) {
-    case "draft":
-      return t("Setting a goal");
-    case "start":
-      return t("Goal set: {title} · {count} stages", { title: reply.title, count: reply.count });
-    case "pass":
-      return reply.next === void 0 ? t("All {count} stages passed", { count: reply.count }) : t("Stage {n} passed · now stage {m}: {next}", { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next });
-    case "rework":
-      return t("Stage {n} sent back for rework", { n: reply.stage });
-    case "revise":
-      return t("Goal updated");
-    case "pause":
-      return t("Goal paused");
-    case "resume":
-      return t("Goal resumed");
-    case "complete":
-      return t("Goal reached: {title}", { title: reply.title });
-    case "stop":
-      return t("Goal stopped");
-    default:
-      return reply?.title ?? "";
-  }
 }
 
 // src/shared/failure-recovery.js
@@ -114709,6 +114865,112 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   ];
 }
 
+// src/client/shortcuts-format.js
+var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+var resolveMods = (binding, mac) => ({
+  meta: mac ? Boolean(binding.mod) : false,
+  ctrl: mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl),
+  alt: Boolean(binding.alt),
+  shift: Boolean(binding.shift)
+});
+var isMouseCode = (code) => code === "MouseBack" || code === "MouseForward";
+var SHORTCUT_GROUPS = [
+  { id: "navigation", label: "Navigation" },
+  { id: "panels", label: "Panels" },
+  { id: "conversation", label: "Conversation" },
+  { id: "application", label: "Application" },
+  { id: "chats", label: "Quick switch" }
+];
+function bindingToDshModifiers(binding) {
+  if (!binding) return [];
+  const mods = [];
+  if (binding.mod) mods.push("primary");
+  if (binding.ctrl) mods.push("control");
+  if (binding.alt) mods.push("alt");
+  if (binding.shift) mods.push("shift");
+  return mods;
+}
+function pluginShortcutDefaults(def) {
+  const code = def?.defaultBinding?.code;
+  if (!code || isMouseCode(code)) return {};
+  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
+  const webModifiers = def?.plugin?.webModifiers;
+  return {
+    "desktop:macos": { code, modifiers: desktopModifiers },
+    "desktop:windows": { code, modifiers: desktopModifiers },
+    "desktop:linux": { code, modifiers: desktopModifiers },
+    ...webModifiers ? {
+      "web:macos": { code, modifiers: webModifiers },
+      "web:windows": { code, modifiers: webModifiers }
+    } : {}
+  };
+}
+var CODE_LABELS = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Space: "Space",
+  Enter: "Enter",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Escape: "Esc",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Home: "Home",
+  End: "End",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  MouseBack: "Mouse Back",
+  MouseForward: "Mouse Forward"
+};
+function codeLabel(code) {
+  if (!code) return "";
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
+  return CODE_LABELS[code] ?? code;
+}
+function formatBindingCaps(binding, mac = isMac()) {
+  if (!binding || !binding.code) return [];
+  const mods = resolveMods(binding, mac);
+  const caps = [];
+  if (mac) {
+    if (mods.ctrl) caps.push("⌃");
+    if (mods.alt) caps.push("⌥");
+    if (mods.shift) caps.push("⇧");
+    if (mods.meta) caps.push("⌘");
+  } else {
+    if (mods.ctrl) caps.push("Ctrl");
+    if (mods.alt) caps.push("Alt");
+    if (mods.shift) caps.push("Shift");
+    if (mods.meta) caps.push("Meta");
+  }
+  caps.push(codeLabel(binding.code));
+  return caps;
+}
+function formatBindingAria(binding, mac = isMac()) {
+  if (!binding || !binding.code || isMouseCode(binding.code)) return void 0;
+  const mods = resolveMods(binding, mac);
+  const parts = [];
+  if (mods.ctrl) parts.push("Control");
+  if (mods.alt) parts.push("Alt");
+  if (mods.shift) parts.push("Shift");
+  if (mods.meta) parts.push("Meta");
+  parts.push(codeLabel(binding.code));
+  return parts.join("+");
+}
+
 // src/client/shortcuts-model.js
 init_text();
 var STORAGE_KEY = STORAGE.shortcuts;
@@ -114721,13 +114983,6 @@ var MOUSE_FORWARD_CODE = "MouseForward";
 var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
 var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
 var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
-var SHORTCUT_GROUPS = [
-  { id: "navigation", label: "Navigation" },
-  { id: "panels", label: "Panels" },
-  { id: "conversation", label: "Conversation" },
-  { id: "application", label: "Application" },
-  { id: "chats", label: "Quick switch" }
-];
 var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
   code,
   mod: Boolean(mod),
@@ -114820,30 +115075,6 @@ var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]
 function shortcutsForHost(host = "desktop") {
   return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
 }
-function bindingToDshModifiers(binding) {
-  if (!binding) return [];
-  const mods = [];
-  if (binding.mod) mods.push("primary");
-  if (binding.ctrl) mods.push("control");
-  if (binding.alt) mods.push("alt");
-  if (binding.shift) mods.push("shift");
-  return mods;
-}
-function pluginShortcutDefaults(def) {
-  const code = def?.defaultBinding?.code;
-  if (!code || isMouseBindingCode(code)) return {};
-  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
-  const webModifiers = def?.plugin?.webModifiers;
-  return {
-    "desktop:macos": { code, modifiers: desktopModifiers },
-    "desktop:windows": { code, modifiers: desktopModifiers },
-    "desktop:linux": { code, modifiers: desktopModifiers },
-    ...webModifiers ? {
-      "web:macos": { code, modifiers: webModifiers },
-      "web:windows": { code, modifiers: webModifiers }
-    } : {}
-  };
-}
 var MODIFIER_CODES = /* @__PURE__ */ new Set([
   "ShiftLeft",
   "ShiftRight",
@@ -114873,35 +115104,35 @@ var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
 ]);
 var RESERVED_MAC_MOD_CODES = /* @__PURE__ */ new Set(["KeyM", "KeyR", "Minus", "Equal"]);
 var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
-var CODE_LABELS = {
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-  Space: "Space",
-  Enter: "Enter",
-  Tab: "Tab",
-  Backspace: "Backspace",
-  Delete: "Delete",
-  Escape: "Esc",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  Home: "Home",
-  End: "End",
-  PageUp: "PgUp",
-  PageDown: "PgDn",
-  MouseBack: "Mouse Back",
-  MouseForward: "Mouse Forward"
-};
+var NAMED_EVENT_CODES = /* @__PURE__ */ new Set([
+  "Backquote",
+  "Minus",
+  "Equal",
+  "BracketLeft",
+  "BracketRight",
+  "Backslash",
+  "Semicolon",
+  "Quote",
+  "Comma",
+  "Period",
+  "Slash",
+  "Space",
+  "Enter",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "MouseBack",
+  "MouseForward"
+]);
 var KEY_TO_CODE = {
   "`": "Backquote",
   "~": "Backquote",
@@ -114937,7 +115168,7 @@ function codeOfEvent(event) {
     if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
   }
   if (FUNCTION_CODE.test(key)) return key;
-  if (key in CODE_LABELS) return key;
+  if (NAMED_EVENT_CODES.has(key)) return key;
   return "";
 }
 function resolveModifiers(binding, mac = isMacPlatform()) {
@@ -114978,42 +115209,6 @@ function bindingsEqual(a, b2, mac = isMacPlatform()) {
   if (a === b2) return true;
   if (!a || !b2) return false;
   return bindingKey(a, mac) === bindingKey(b2, mac);
-}
-function codeLabel(code) {
-  if (!code) return "";
-  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
-  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
-  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
-  return CODE_LABELS[code] ?? code;
-}
-function formatBindingCaps(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code) return [];
-  const mods = resolveModifiers(binding, mac);
-  const caps = [];
-  if (mac) {
-    if (mods.ctrl) caps.push("⌃");
-    if (mods.alt) caps.push("⌥");
-    if (mods.shift) caps.push("⇧");
-    if (mods.meta) caps.push("⌘");
-  } else {
-    if (mods.ctrl) caps.push("Ctrl");
-    if (mods.alt) caps.push("Alt");
-    if (mods.shift) caps.push("Shift");
-    if (mods.meta) caps.push("Meta");
-  }
-  caps.push(codeLabel(binding.code));
-  return caps;
-}
-function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
-  const mods = resolveModifiers(binding, mac);
-  const parts = [];
-  if (mods.ctrl) parts.push("Control");
-  if (mods.alt) parts.push("Alt");
-  if (mods.shift) parts.push("Shift");
-  if (mods.meta) parts.push("Meta");
-  parts.push(codeLabel(binding.code));
-  return parts.join("+");
 }
 function isCommandAvailable(def, {
   hasSurface = true,
@@ -122866,7 +123061,7 @@ function ensureIntentStyles() {
   ensureManagedStyle(INTENT_PROPERTY_CSS, "liquid-property");
   ensureManagedStyle(intentRulesCss, "settings-intent", { afterLazy: true });
 }
-var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
+var isMac2 = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
 var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
 function useWindowSize() {
@@ -123356,7 +123551,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   }, [paged]);
   (0, import_react123.useEffect)(() => {
     if (leaving) return void 0;
-    const mac = isMac();
+    const mac = isMac2();
     const onKeyDown = (event) => {
       latest.current.catchLetter(event);
       if (event.defaultPrevented || event.repeat || isImeComposing(event) || isShortcutRecording()) return;
@@ -123693,7 +123888,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       readOnly: phase === "saving" || phase === "thinking",
       placeholder: t("What would you like to change?"),
       "aria-label": t("What would you like to change?"),
-      "aria-keyshortcuts": isMac() ? "Meta+K" : "Control+K",
+      "aria-keyshortcuts": isMac2() ? "Meta+K" : "Control+K",
       onChange: (event) => type(event.target.value),
       onKeyDown: (event) => {
         if (event.key === "Enter" && (isImeComposing(event) || event.repeat)) event.preventDefault();
@@ -123703,7 +123898,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     paged ? (0, import_react123.createElement)(
       import_react123.Fragment,
       null,
-      phase === "done" ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react123.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac() ? "⌘K" : "Ctrl K"),
+      phase === "done" ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react123.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac2() ? "⌘K" : "Ctrl K"),
       (0, import_react123.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), onClick: onClose }, (0, import_react123.createElement)(CloseIcon))
     ) : phase === "plan" || phase === "saving" ? round2("drop", t("Cancel"), CloseIcon, { disabled: phase === "saving", onClick: stop }) : ready ? send() : round2("all", t("All settings"), SlidersIcon, { onClick: () => open(null) })
   );
@@ -123921,15 +124116,15 @@ function useReleaseArc(cards, leaving) {
     function paint() {
       slides.forEach((node, i) => {
         const d = deltaTo(i);
-        const distance2 = Math.abs(d);
-        const edge = Math.max(0, Math.min(1, (1.5 - distance2) * 2));
+        const distance3 = Math.abs(d);
+        const edge = Math.max(0, Math.min(1, (1.5 - distance3) * 2));
         node.style.visibility = edge ? "" : "hidden";
         if (!edge) return;
-        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance2));
+        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance3));
         const radius = step / Math.sin(angle);
         const x = radius * Math.sin(angle * d);
         const y = radius * (1 - Math.cos(angle * d));
-        node.style.transform = distance2 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
+        node.style.transform = distance3 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
         node.style.opacity = String(edge);
         node.style.setProperty("--rn-light", String(0.75 + 0.25 * focus));
       });
@@ -123949,17 +124144,17 @@ function useReleaseArc(cards, leaving) {
       stop();
       target = count < 3 ? Math.max(0, Math.min(count - 1, next)) : next;
       setIndex(wrap3(target, count));
-      const from = position, distance2 = target - from;
-      const curve = springFrom(SPRING_SLIDE, distance2 * step, speed * step);
+      const from = position, distance3 = target - from;
+      const curve = springFrom(SPRING_SLIDE, distance3 * step, speed * step);
       const start = window.performance.now();
       function tick2(now3) {
         const elapsed = now3 - start;
-        if (!distance2 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
+        if (!distance3 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
           target = position = wrap3(target, count);
           speed = animation = 0;
         } else {
-          position = from + distance2 * curve.progress(elapsed);
-          speed = distance2 * curve.speed(elapsed);
+          position = from + distance3 * curve.progress(elapsed);
+          speed = distance3 * curve.speed(elapsed);
           animation = window.requestAnimationFrame(tick2);
         }
         paint();
@@ -126690,8 +126885,8 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
   }
   const platforms = normalizeStringEnumList(raw.platforms, ANNOUNCEMENT_PLATFORMS, { strict, field: "platforms", context: entryCtx });
   if (platforms === null) return null;
-  const channels2 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
-  if (channels2 === null) return null;
+  const channels3 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
+  if (channels3 === null) return null;
   let minVersion;
   if (raw.minVersion !== void 0) {
     minVersion = cleanSemver(raw.minVersion);
@@ -126740,7 +126935,7 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
       rawSeverity
     ),
     ...platforms ? { platforms } : {},
-    ...channels2 ? { channels: channels2 } : {},
+    ...channels3 ? { channels: channels3 } : {},
     ...minVersion ? { minVersion } : {},
     ...maxVersion ? { maxVersion } : {},
     locales
@@ -135666,11 +135861,6 @@ function spacedDictation(text, beforeChar = "", afterChar = "") {
   return `${needBefore ? " " : ""}${text}${needAfter ? " " : ""}`;
 }
 var DEFAULT_DICTATION_LIMIT_MS = 119500;
-function dictationLimitMs(catalog) {
-  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120;
-  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : byDuration;
-  return Math.max(1e3, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1e3));
-}
 function useDictation(onText) {
   const [listening2, setListening] = (0, import_react143.useState)(false);
   const [note, setNote] = (0, import_react143.useState)("");
@@ -135898,25 +136088,29 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     setHostBusy(true);
     const ctl = new AbortController();
     hostAbort.current = ctl;
-    const maxSec = mode === "openai" ? 120 : Math.min(
-      Number.isFinite(cat?.maxDurationSeconds) ? cat.maxDurationSeconds : 120,
-      Number.isFinite(cat?.maxAudioBytes) ? Math.max(1, (cat.maxAudioBytes - 44) / 32e3) : 120
-    );
-    void cap.finish(maxSec).then(async (wave2) => {
-      if (!wave2 || ctl.signal.aborted || !mounted2.current) return;
-      const text = mode === "openai" ? await transcribeOpenAiWave(actions.transcribeVoice, wave2, ctl.signal) : await transcribeWave(speech, cat, wave2, ctl.signal, { allowDeepseekAsr, preferredEngine: preferredAsrEngine });
-      if (text && inputActions && !ctl.signal.aborted && mounted2.current) {
+    void completeHostDictation({
+      cap,
+      catalog: cat,
+      mode,
+      speech,
+      transcribeVoice: actions.transcribeVoice,
+      signal: ctl.signal,
+      allowDeepseekAsr,
+      preferredEngine: preferredAsrEngine,
+      limitReached,
+      isMounted: () => mounted2.current,
+      onText: (text) => {
+        if (!inputActions) return;
         const at3 = inputActions.captureInsertion();
         const area = composerRoot.current?.closest?.("[data-bt-composer]")?.querySelector?.("textarea");
         const value = typeof area?.value === "string" ? area.value : "";
         const beforeChar = at3 && at3.start > 0 ? value[at3.start - 1] ?? "" : "";
         const afterChar = at3 && at3.end < value.length ? value[at3.end] ?? "" : "";
         inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at3);
-      } else if (!text && !limitReached && mounted2.current && !ctl.signal.aborted) {
-        actions.notice?.(t("Couldn't hear that"), { tone: "warn" });
-      }
-      if (limitReached && mounted2.current) actions.notice?.(t("That was too long to recognize"), { tone: "warn" });
+      },
+      onNotice: (msg) => actions.notice?.(msg, { tone: "warn" })
     }).catch((error) => {
+      cap.cancel?.();
       if (ctl.signal.aborted || !mounted2.current) return;
       const kind = error?.kind;
       const detail = typeof error?.message === "string" && error.message.trim() !== "" ? error.message.trim() : "";
@@ -136010,29 +136204,28 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     }
     const gen = ++hostGen.current;
     setHostBusy(true);
-    void speechCatalog(speech, { allowDeepseekAsr, preferredEngine: preferredAsrEngine }).then(async ({ catalog, usable }) => {
-      if (!mounted2.current || hostGen.current !== gen) return;
-      if (!usable) {
+    void startHostDictation({
+      speech,
+      allowDeepseekAsr,
+      preferredEngine: preferredAsrEngine,
+      isActive: () => mounted2.current && hostGen.current === gen,
+      onFallback: () => {
         if (preferredAsrEngine === "auto" && browserDictationUsable()) {
           dictation.start();
           return;
         }
         notifyMissingSpeechModel();
-        return;
+      },
+      onStarted: (catalog, cap, limitMs) => {
+        hostMode.current = "speech";
+        hostCatalog.current = catalog;
+        hostCapture.current = cap;
+        setHostListening(true);
+        clearHostTimer();
+        hostTimer.current = setTimeout(() => {
+          finishHostDictation(true);
+        }, limitMs);
       }
-      const cap = await openCapture();
-      if (!mounted2.current || hostGen.current !== gen) {
-        cap.cancel();
-        return;
-      }
-      hostMode.current = "speech";
-      hostCatalog.current = catalog;
-      hostCapture.current = cap;
-      setHostListening(true);
-      clearHostTimer();
-      hostTimer.current = setTimeout(() => {
-        finishHostDictation(true);
-      }, dictationLimitMs(catalog));
     }).catch((error) => {
       if (!mounted2.current || hostGen.current !== gen) return;
       if (error?.kind === "blocked") notifyMicBlocked();
@@ -136185,7 +136378,34 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+var screenCaptureMod = null;
+var screenCaptureAttempt = 0;
+var runScreenCapture2 = async (options = {}) => {
+  try {
+    if (!screenCaptureMod) {
+      try {
+        screenCaptureMod = await Promise.resolve().then(() => (init_screen_capture_client(), screen_capture_client_exports));
+      } catch (err) {
+        screenCaptureAttempt += 1;
+        const match = String(err?.message ?? "").match(/(?:https?|dsh-app|file):\/\/[^\s'")]+screen-capture-client[^\s'")]+/i);
+        if (match) {
+          const sep = match[0].includes("?") ? "&" : "?";
+          screenCaptureMod = await import(
+            /* @vite-ignore */
+            `${match[0]}${sep}retry=${screenCaptureAttempt}`
+          );
+        } else {
+          throw err;
+        }
+      }
+    }
+    return await screenCaptureMod.runScreenCapture(options);
+  } catch {
+    options?.onError?.(t("Couldn’t capture screen"));
+    options?.onFinally?.();
+  }
+};
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen, disabled = false }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
   const isRoom = Boolean(roster.roomsById?.[sessionId]);
@@ -136194,6 +136414,17 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
   const [shown, leaving] = useLinger(open, 120);
   const button = (0, import_react143.useRef)(null);
   const menu = (0, import_react143.useRef)(null);
+  const mountedRef = (0, import_react143.useRef)(true);
+  const sessionIdRef = (0, import_react143.useRef)(sessionId);
+  sessionIdRef.current = sessionId;
+  const disabledRef = (0, import_react143.useRef)(disabled);
+  disabledRef.current = disabled;
+  (0, import_react143.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const tick2 = useViewport(Boolean(shown));
   const inputNow = (0, import_react143.useRef)(void 0);
   const ready = useInput?.((state) => {
@@ -136272,11 +136503,31 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
       setOpen(null);
       return;
     }
-    setOpen({ files: Boolean(fileInput()) });
+    const hasFiles = Boolean(fileInput());
+    setOpen({
+      files: hasFiles,
+      screenshot: !disabled && (hasFiles || typeof onCaptureScreen === "function") && typeof window !== "undefined" && typeof window.dsBotApp?.captureScreen === "function"
+    });
   };
   const attach = () => {
     setOpen(null);
     fileInput()?.click();
+  };
+  const screenshot = () => {
+    setOpen(null);
+    if (disabledRef.current) return;
+    if (typeof onCaptureScreen === "function") {
+      onCaptureScreen();
+      return;
+    }
+    const originSessionId = sessionIdRef.current;
+    const isSameOrigin = () => mountedRef.current && !disabledRef.current && sessionIdRef.current === originSessionId;
+    void runScreenCapture2({
+      fileInput: () => isSameOrigin() ? fileInput() : null,
+      onError: (m) => {
+        if (isSameOrigin()) actions.notice?.(m, { tone: "warn" });
+      }
+    });
   };
   const schedule = () => {
     setOpen(null);
@@ -136317,6 +136568,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
         "data-leaving": leaving || void 0
       },
       shown.files ? (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onClick: attach }, (0, import_react143.createElement)(PaperclipIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Add files"))) : null,
+      shown.screenshot ? (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onClick: screenshot }, (0, import_react143.createElement)(ScreenshotIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Screenshot"))) : null,
       canReference ? (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onMouseDown: keepComposerFocus, onClick: reference }, (0, import_react143.createElement)(ChatsIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Reference a chat"))) : null,
       canSetGoal(room2, roster) ? (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onClick: goal }, (0, import_react143.createElement)(GoalIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Set a goal"))) : null,
       (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onClick: schedule }, (0, import_react143.createElement)(ClockIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Scheduled task")))

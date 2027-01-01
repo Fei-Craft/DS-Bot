@@ -7,7 +7,7 @@
 // window is up (docs/plans/2026-10-26-start-window.md §11).
 import './install-socket-tos-guard.mjs'
 import './install-h2-idle-guard.mjs'
-import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, crashReporter, desktopCapturer, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
 import {
   MAIN_RENDERER_READY_MS,
@@ -23,6 +23,7 @@ import { readEnvProxyConfig, readProxyPrefs, stripBrackets, toChromiumProxyConfi
 import { createWebFetchBridge } from './web-fetch.mjs'
 import { createComputerIndicator, indicatorHtml } from './computer-indicator.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
+import { createScreenCapture, MACOS_SCREEN_RECORDING_URL } from './screen-capture.mjs'
 import { badgeCount, createNotifications } from './notifications.mjs'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -111,6 +112,7 @@ const IPC = {
   reloadTeam: 'ds-bot:reload-team', reloadTeamReply: 'ds-bot:reload-team-reply',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
   startDrag: 'ds-bot:start-drag', copyText: 'ds-bot:copy-text', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
+  captureScreen: 'ds-bot:capture-screen',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
   microphoneStatus: 'ds-bot:microphone-status',
@@ -382,6 +384,7 @@ const copyAbort = new AbortController()
 let modulesLoading
 let browserGuests
 let botViews
+let screenCapture
 let activeShortcuts = []
 const pendingCloseActions = new Map()
 const pendingReloadActions = new Map()
@@ -405,6 +408,8 @@ const shell = createShell({
   window: () => mainWindow,
   build: () => rebuildWindow(),
   reveal: (target) => {
+    screenCapture?.clearPendingRestore(target)
+    if (screenCapture?.isActive()) screenCapture.cancelActive({ restore: true })
     if (startWindow?.focus() || failed) return
     if (showPendingRecoveryFailure?.(target)) return
     // macOS: the application menu's Hide hides the app itself, so it comes back first.
@@ -1408,27 +1413,61 @@ function handleIpc() {
     if (!fromWindow(event)) return
     void computerCursor.update(entry)
   })
+  screenCapture = createScreenCapture({
+    BrowserWindow,
+    desktopCapturer,
+    screen,
+    systemPreferences,
+    nativeTheme,
+    ipcMain,
+    openExternal: (url) => {
+      if (url === MACOS_SCREEN_RECORDING_URL) return electronShell.openExternal(url)
+    },
+    getMainWindow: () => mainWindow,
+    isQuitting: () => shell.isQuitting(),
+    shouldRestoreWindow: (win) => !shell.isHidden(win),
+    platform: process.platform,
+    preload: join(here, 'screen-capture-preload.cjs'),
+    log: logs,
+  })
   let systemSuspended = false
   let systemLocked = false
   const syncSystemPaused = () => {
     botViews?.setSystemPaused(systemSuspended || systemLocked)
   }
-  const onSuspend = () => { systemSuspended = true; computerCursor.pause(); syncSystemPaused() }
-  const onResume = () => { systemSuspended = false; syncSystemPaused() }
-  const onLockScreen = () => { systemLocked = true; computerCursor.pause(); syncSystemPaused() }
-  const onUnlockScreen = () => { systemLocked = false; syncSystemPaused() }
+  const maybeRestoreScreenCapture = () => {
+    if (systemSuspended || systemLocked) return
+    if (mainWindow && shell.isHidden(mainWindow)) {
+      screenCapture.clearPendingRestore(mainWindow)
+      return
+    }
+    screenCapture.restorePending()
+  }
+  const onSuspend = () => { systemSuspended = true; computerCursor.pause(); screenCapture.cancelActive({ restore: false, deferRestore: true }); syncSystemPaused() }
+  const onResume = () => { systemSuspended = false; syncSystemPaused(); maybeRestoreScreenCapture() }
+  const onLockScreen = () => { systemLocked = true; computerCursor.pause(); screenCapture.cancelActive({ restore: false, deferRestore: true }); syncSystemPaused() }
+  const onUnlockScreen = () => { systemLocked = false; syncSystemPaused(); maybeRestoreScreenCapture() }
   powerMonitor.on('suspend', onSuspend)
   powerMonitor.on('lock-screen', onLockScreen)
   powerMonitor.on('resume', onResume)
   powerMonitor.on('unlock-screen', onUnlockScreen)
+  const onBeforeQuitCapture = () => {
+    if (shell.isQuitting()) {
+      screenCapture.clearPendingRestore()
+      screenCapture.cancelActive({ restore: false })
+    }
+  }
+  app.on('before-quit', onBeforeQuitCapture)
   app.once('will-quit', () => {
     pendingMainAction = undefined
+    app.off?.('before-quit', onBeforeQuitCapture)
     powerMonitor.off?.('suspend', onSuspend)
     powerMonitor.off?.('lock-screen', onLockScreen)
     powerMonitor.off?.('resume', onResume)
     powerMonitor.off?.('unlock-screen', onUnlockScreen)
     computerIndicator.dispose()
     computerCursor.dispose()
+    screenCapture.dispose()
   })
   ipcMain.handle(IPC.systemLanguage, (event) => {
     if (!fromWindow(event)) return ''
@@ -2021,6 +2060,10 @@ function handleIpc() {
     await writeFile(picked, buf)
     return { ok: true, path: picked }
   })
+  ipcMain.handle(IPC.captureScreen, async (event, options) => {
+    assertWindow(event)
+    return await screenCapture.capture(options)
+  })
   if (process.platform === 'win32') {
     // Windows ignores the alpha of the caption buttons' color, so they take the opaque color
     // of the surface under them, which the page measures.
@@ -2587,6 +2630,8 @@ function createWindow() {
     app.off('before-quit', flushBounds)
     boundsWatcher.dispose()
     if (mainWindow !== win) return
+    screenCapture?.clearPendingRestore(win)
+    screenCapture?.cancelActive({ restore: false })
     mainWindow = undefined
     mainReady = false
     mainHadRenderer = false
@@ -2698,6 +2743,7 @@ function createWindow() {
   })
   contents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
     if (mainWindow !== win || !(event.isMainFrame ?? isMainFrame) || (event.isSameDocument ?? isInPlace)) return
+    screenCapture?.cancelActive({ restore: true })
     const navUrl = typeof event?.url === 'string' ? event.url : (typeof _url === 'string' ? _url : '')
     if (!navUrl.startsWith('chrome-error:')) {
       clearTimeout(recoveryBackoffTimer)
@@ -2791,6 +2837,7 @@ function createWindow() {
   }
   contents.on('render-process-gone', (_event, details) => {
     if (mainWindow !== win) return
+    screenCapture?.cancelActive({ restore: true })
     const wasReady = mainReady
     const uptimeMs = recovery.uptimeMs(wasReady)
     if (mainReady) { recoveryFailure = undefined; recoveryCause = undefined }
@@ -3043,6 +3090,7 @@ function createWindow() {
   // The window that is shown again asks for the update that waited for it. A window that was
   // minimized asks for it when it comes back.
   win.on('show', () => {
+    screenCapture?.clearPendingRestore(win)
     if (mainReady) botViews?.setWindowHidden(false)
     showRecoveryFailure()
     void flushDeferredUpdate().catch((error) => { console.error(error) })

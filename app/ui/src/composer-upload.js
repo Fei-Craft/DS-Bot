@@ -36,7 +36,32 @@ async function fileToBase64(file, signal, { bytesToBase64, makeUploadAbortError 
   return ''
 }
 
-export async function stageSingleAttachment(item, actions, { sessionId = '', idempotencyKey = '', onProgress, signal } = {}, helpers) {
+const UPLOAD_TRANSIENT_RETRY_DELAY_MS = 250
+
+function isTransientUploadFailure(error, signal) {
+  if (!error || signal?.aborted) return false
+  if (error.name === 'AbortError') return true
+  if (error.transport === true) return true
+  return error.code === 'bot/network' || error.code === 'bot/unavailable'
+}
+
+function waitAbortable(ms, signal, makeUploadAbortError) {
+  if (signal?.aborted) return Promise.reject(makeUploadAbortError())
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(makeUploadAbortError())
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    timer?.unref?.()
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
+
+async function stageSingleAttempt(item, actions, { sessionId = '', idempotencyKey = '', onProgress, signal } = {}, helpers) {
   const { makeUploadAbortError, markPreSendFailure } = helpers
   if (signal?.aborted) throw makeUploadAbortError()
   if (typeof actions?.uploadAttachment === 'function') {
@@ -82,6 +107,21 @@ export async function stageSingleAttachment(item, actions, { sessionId = '', ide
   } catch (error) {
     if (error?.name === 'AbortError' || signal?.aborted) throw makeUploadAbortError()
     throw markPreSendFailure(error)
+  }
+}
+
+export async function stageSingleAttachment(item, actions, opts = {}, helpers) {
+  const { retryTransient = false, isCurrentAttempt, onRetry, signal } = opts
+  try {
+    return await stageSingleAttempt(item, actions, opts, helpers)
+  } catch (firstError) {
+    if (!retryTransient || (isCurrentAttempt && !isCurrentAttempt()) || !isTransientUploadFailure(firstError, signal)) {
+      throw firstError
+    }
+    await waitAbortable(UPLOAD_TRANSIENT_RETRY_DELAY_MS, signal, helpers.makeUploadAbortError)
+    if (isCurrentAttempt && !isCurrentAttempt()) throw helpers.makeUploadAbortError()
+    onRetry?.()
+    return await stageSingleAttempt(item, actions, opts, helpers)
   }
 }
 

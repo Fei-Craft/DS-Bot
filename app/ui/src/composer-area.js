@@ -3,7 +3,7 @@ import { EMPTY_LIST, NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK, NO_CONN_HOOK }
 import { createChunkLoader } from './retryable-lazy.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
+import { ComposerPlus, ComposerVoice, runScreenCapture } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
   clearDraftIfContentMatches,
@@ -74,8 +74,6 @@ const IMAGE_MIME_BY_EXT = Object.freeze({
   webp: 'image/webp',
   gif: 'image/gif',
 })
-const UPLOAD_TRANSIENT_RETRY_DELAY_MS = 250
-
 function normalizeAttachmentMediaType(file) {
   const raw = typeof file?.type === 'string' ? file.type.split(';')[0].trim().toLowerCase() : ''
   if (raw !== '') return raw
@@ -86,29 +84,6 @@ function normalizeAttachmentMediaType(file) {
     if (Object.hasOwn(IMAGE_MIME_BY_EXT, ext)) return IMAGE_MIME_BY_EXT[ext]
   }
   return ''
-}
-
-function isTransientUploadFailure(error, signal) {
-  if (!error || signal?.aborted) return false
-  if (error.name === 'AbortError') return true
-  if (error.transport === true) return true
-  return error.code === 'bot/network' || error.code === 'bot/unavailable'
-}
-
-function waitAbortable(ms, signal) {
-  if (signal?.aborted) return Promise.reject(makeUploadAbortError())
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(makeUploadAbortError())
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener?.('abort', onAbort)
-      resolve()
-    }, ms)
-    timer?.unref?.()
-    signal?.addEventListener?.('abort', onAbort, { once: true })
-  })
 }
 const FALLBACK_MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 // Fallback matching host STAGED_TOTAL_MAX (64 MB) when host limits are not yet hydrated.
@@ -715,6 +690,8 @@ export const Composer = memo(function Composer({
   chatKeyRef.current = chatKey
   const sessionIdRef = useRef(sessionId)
   sessionIdRef.current = sessionId
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
   const rosterRef = useRef(roster)
   rosterRef.current = roster
   const attachmentsRef = useRef(undefined)
@@ -1036,30 +1013,19 @@ export const Composer = memo(function Composer({
       && draftViewRef.current === uploadView
     )
     const idempotencyKey = newSendRequestId()
-    const runAttempt = async () => {
-      const stageOnce = () => stageSingleAttachment(item, actions, {
-        sessionId: sessionIdRef.current ?? '',
-        idempotencyKey,
-        signal: controller?.signal,
-        onProgress: (progress) => {
-          if (!isCurrentAttempt()) return
-          patchAttachment(item.id, { status: 'uploading', progress })
-        },
-      })
-      try {
-        return await stageOnce()
-      } catch (firstError) {
-        if (!isCurrentAttempt() || !isTransientUploadFailure(firstError, controller?.signal)) {
-          throw firstError
-        }
-        await waitAbortable(UPLOAD_TRANSIENT_RETRY_DELAY_MS, controller?.signal)
-        if (!isCurrentAttempt()) throw makeUploadAbortError()
-        patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
-        return await stageOnce()
-      }
-    }
     let promise
-    promise = runAttempt()
+    promise = stageSingleAttachment(item, actions, {
+      sessionId: sessionIdRef.current ?? '',
+      idempotencyKey,
+      signal: controller?.signal,
+      retryTransient: true,
+      isCurrentAttempt,
+      onRetry: () => patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null }),
+      onProgress: (progress) => {
+        if (!isCurrentAttempt()) return
+        patchAttachment(item.id, { status: 'uploading', progress })
+      },
+    })
       .then((stagedId) => {
         if (!isCurrentAttempt()) return stagedId
         const settled = { status: 'ready', progress: 100, stagedId, uploadError: null }
@@ -1369,6 +1335,28 @@ export const Composer = memo(function Composer({
     if (event.target) event.target.value = ''
   }
 
+  const addFilesLatestRef = useRef(addFiles)
+  addFilesLatestRef.current = addFiles
+
+  const captureScreenshot = useCallback(() => {
+    if (disabledRef.current) return
+    const originChatKey = chatKeyRef.current
+    const originSessionId = sessionIdRef.current
+    const originView = draftViewRef.current
+    const isSameOrigin = () => (
+      mountedRef.current
+      && !disabledRef.current
+      && chatKeyRef.current === originChatKey
+      && sessionIdRef.current === originSessionId
+      && draftViewRef.current === originView
+    )
+    return runScreenCapture({
+      onFile: (file) => { if (isSameOrigin()) addFilesLatestRef.current?.([file]) },
+      onError: (msg) => { if (isSameOrigin()) setError(msg) },
+      onFinally: () => { if (isSameOrigin()) field.current?.focus?.({ preventScroll: true }) },
+    })
+  }, [])
+
   const onPaste = (event) => {
     if (disabled) return
     const { files, skippedDirs } = filesFromClipboard(event.clipboardData)
@@ -1388,8 +1376,6 @@ export const Composer = memo(function Composer({
   }
 
   // Document-level clipboard paste: allow Cmd/Ctrl+V for screenshots/files even when focus is on the transcript.
-  const addFilesLatestRef = useRef(addFiles)
-  addFilesLatestRef.current = addFiles
   useEffect(() => {
     if (disabled || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
     const onDocPaste = (event) => {
@@ -3140,7 +3126,7 @@ export const Composer = memo(function Composer({
         h('div', { className: 'dsb-classic-footer' },
           h('div', { className: 'dsb-classic-footer-left' },
             h('div', { className: 'dsb-composer-tools' },
-              h(AgentComposerPlus, { disabled, fileInput, actions })),
+              h(AgentComposerPlus, { disabled, fileInput, actions, onCaptureScreen: captureScreenshot })),
             h(ClassicControls, {
               sessionId,
               controls: classicControls,
@@ -3155,7 +3141,7 @@ export const Composer = memo(function Composer({
           trailingControls))
       : h(Fragment, null,
         h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, disabled, onCaptureScreen: captureScreenshot })),
         inputField,
         trailingControls)))
 })
