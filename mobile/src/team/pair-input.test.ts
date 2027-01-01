@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deviceIdFor, dshDeviceIdFor, generateKeyPair, pairingUri } from '../../../link/src/index.ts'
+import { PairingCompatibilityError, deviceIdFor, dshDeviceIdFor, generateKeyPair, pairingUri } from '../../../link/src/index.ts'
 import { parsePairingInput, parsePhonePairingInput, parseWebPairingInput, resolvePairSignInCard } from './pair-input.ts'
 import { takePairingFragment } from './pair-fragment.ts'
 import { getLang, setLang, t } from '../ui/i18n.ts'
@@ -70,6 +70,31 @@ test('invalid pairing input has friendly English and Chinese copy', context => {
   for (const [lang, expected] of [['en', 'This is not a DS Bot pairing code.'], ['zh', '这不是 DS Bot 配对码。']] as const) {
     setLang(lang)
     assert.throws(() => parsePairingInput('invalid pasted text'), error => error instanceof Error && t(error.message) === expected)
+  }
+})
+
+test('phone and web pairing inputs preserve localized compatibility errors', context => {
+  const previous = getLang()
+  context.after(() => setLang(previous))
+  for (const [lang, expected] of [
+    ['en', 'This DS Bot app is too old for this pairing code. Update the app and try again.'],
+    ['zh', '当前 App 版本过旧，无法识别此配对码，请升级后重试。'],
+  ] as const) {
+    setLang(lang)
+    for (const [[key, value], code, minVersion] of [
+      [['v', '2'], 'unsupported-version', undefined],
+      [['proto', 'future'], 'unsupported-protocol', undefined],
+      [['minv', '0.5.0'], 'app-too-old', '0.5.0'],
+    ] as const) {
+      const raw = new URL(uri)
+      raw.searchParams.set(key, value)
+      const options = { appVersion: '0.4.15' }
+      assert.throws(() => parsePhonePairingInput(raw.href, options),
+        error => error instanceof PairingCompatibilityError && error.code === code && error.minVersion === minVersion && t(error.message) === expected)
+      raw.searchParams.set('device', 'browser')
+      assert.throws(() => parseWebPairingInput(`https://relay.test/web/#pair=${encodeURIComponent(raw.href)}`, options),
+        error => error instanceof PairingCompatibilityError && error.code === code && error.minVersion === minVersion && t(error.message) === expected)
+    }
   }
 })
 

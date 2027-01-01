@@ -441,6 +441,7 @@ export const FR = {
   "Phone app": "App mobile",
   "Phones": "Téléphones",
   "Scan this code with the DS Bot app on your phone.": "Scannez ce code avec l’app DS Bot sur votre téléphone.",
+  "Requires DS Bot App {version} or later.": "Nécessite la version {version} ou ultérieure de l’app DS Bot.",
   "Server": "Serveur",
   "Show a QR code": "Afficher un code QR",
   "Open in a browser": "Ouvrir dans un navigateur",

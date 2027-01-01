@@ -441,6 +441,7 @@ export const JA = {
   "Phone app": "スマートフォンアプリ",
   "Phones": "スマートフォン",
   "Scan this code with the DS Bot app on your phone.": "スマートフォンの DS Bot アプリでこのコードをスキャンしてください。",
+  "Requires DS Bot App {version} or later.": "DS Bot アプリ {version} 以降が必要です。",
   "Server": "サーバー",
   "Show a QR code": "QR コードを表示",
   "Open in a browser": "ブラウザーで開く",

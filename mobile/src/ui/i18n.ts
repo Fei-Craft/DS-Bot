@@ -30,6 +30,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Not available from a browser. Use the phone app or the computer.': '浏览器不支持此操作。请使用手机 App 或电脑。',
   'Start a new part in a group chat from the computer.': '群聊换段请在电脑上操作。',
   'This is not a DS Bot pairing code.': '这不是 DS Bot 配对码。',
+  'This DS Bot app is too old for this pairing code. Update the app and try again.': '当前 App 版本过旧，无法识别此配对码，请升级后重试。',
   'DS Bot is open in another tab': 'DS Bot 已在另一个标签页中打开',
   'This browser cannot keep a single DS Bot tab active. Use a browser with Web Locks over HTTPS or localhost.': '此浏览器无法确保只有一个 DS Bot 标签页处于活动状态。请使用支持 Web Locks 的浏览器，并通过 HTTPS 或 localhost 访问。',
   'On the computer, open DS Bot, go to Settings → Phone and copy the pairing link. Paste it here.': '在电脑上打开 DS Bot，进入设置 → 手机，复制配对链接并粘贴到这里。',

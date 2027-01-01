@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { DeviceRegistry, type PairedDevice } from '../src/pairing.ts'
-import { pairingUri, parsePairingUri } from '../src/pairing.ts'
+import { PairingCompatibilityError, pairingUri, parsePairingUri } from '../src/index.ts'
 import { generateKeyPair, deviceIdFor } from '../src/keys.ts'
 
 test('browser pairing markers round trip while legacy phone offers remain unmarked', () => {
@@ -15,6 +15,33 @@ test('browser pairing markers round trip while legacy phone offers remain unmark
   const markedPhone = parsePairingUri(pairingUri({ ...offer, code, device: 'browser' }))
   assert.equal(registry.authorize('device', 'key', { pairingCode: markedPhone.code }), true)
   assert.equal(registry.list()[0].kind, 'phone')
+})
+
+test('future pairing versions and protocols have distinct compatibility errors', () => {
+  assert.throws(() => parsePairingUri('dsbot://pair?v=2'), { name: 'PairingCompatibilityError', code: 'unsupported-version' })
+  assert.throws(() => parsePairingUri('dsbot://pair?v=1&proto=future'), { name: 'PairingCompatibilityError', code: 'unsupported-protocol' })
+  for (const uri of ['dsbot://pair', 'dsbot://pair?v=0', 'dsbot://pair?v=2.5', 'https://pair?v=2', 'dsbot://other?v=2']) {
+    assert.throws(() => parsePairingUri(uri), { name: 'Error', message: 'This is not a DS Bot pairing code.' })
+  }
+})
+
+test('optional minimum app versions round trip and compare numeric version components', () => {
+  const keys = generateKeyPair()
+  const offer = { server: 'wss://relay.test/v1/link', hostDeviceId: deviceIdFor(keys.publicKey), hostKey: keys.publicKey, code: 'code', name: 'Computer' }
+  const legacy = pairingUri(offer)
+  assert.equal(new URL(legacy).searchParams.has('minv'), false)
+  assert.deepEqual(parsePairingUri(legacy, { appVersion: '0.1.0' }), offer)
+  assert.deepEqual(parsePairingUri(`${legacy}&minv=invalid`, { appVersion: '0.1.0' }), offer)
+
+  const versioned = { ...offer, minVersion: '0.5.10' }
+  const uri = pairingUri(versioned)
+  assert.equal(new URL(uri).searchParams.get('minv'), versioned.minVersion)
+  assert.deepEqual(parsePairingUri(uri), versioned)
+  for (const appVersion of ['0.5.10', '0.5.10-alpha.3', '0.10.0']) {
+    assert.deepEqual(parsePairingUri(uri, { appVersion }), versioned)
+  }
+  assert.throws(() => parsePairingUri(uri, { appVersion: '0.5.9' }),
+    error => error instanceof PairingCompatibilityError && error.code === 'app-too-old' && error.minVersion === versioned.minVersion)
 })
 
 test('pairing codes assign device kind, not the self-reported device name', () => {
