@@ -914,3 +914,426 @@ test('ShortcutsPage records mouse side buttons (bare, modified, and IPC), handle
   assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode] }), 'inbox')
   assert.equal(exports.resolveActiveModal({ inbox: true }, { querySelectorAll: () => [inboxNode, lightboxNode] }), 'dialog')
 })
+
+test('ShortcutsPage renders Global shortcuts section, handles OS conflicts inline, and shows Linux Wayland notice', async () => {
+  const { exports, mount, all, textOf, winListeners } = loadUi()
+  const store = exports.createShortcutStore({ mac: true, storage: null })
+  const Section = ({ title, children }) => ({ type: 'section', props: { title, children: [title, ...(Array.isArray(children) ? children : [children])] } })
+  const Row = ({ label, children }) => ({ type: 'row', props: { label, children: [label, ...(Array.isArray(children) ? children : [children])] } })
+
+  let state = {
+    supported: true,
+    wayland: false,
+    platform: 'darwin',
+    items: {
+      'quick-assistant': {
+        binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true },
+        accelerator: 'Alt+Shift+Space',
+        registered: true,
+        error: null,
+      },
+    },
+  }
+  const listeners = new Set()
+  const emitState = (next) => {
+    state = next
+    for (const fn of listeners) fn(next)
+  }
+  const setCalls = []
+  let resetCalls = 0
+  const globalShortcuts = {
+    getState: async () => state,
+    onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    set: async (id, binding) => {
+      setCalls.push({ id, binding })
+      if (binding?.code === 'KeyK') {
+        return { ok: false, reason: 'os-conflict', accelerator: 'CommandOrControl+Shift+K', state }
+      }
+      if (binding?.code === 'KeyX') {
+        return { ok: false, reason: 'invalid', state }
+      }
+      if (binding?.code === 'KeyU') {
+        return { ok: false, reason: 'unavailable', state }
+      }
+      const next = {
+        ...state,
+        items: {
+          ...state.items,
+          [id]: { binding, accelerator: binding ? 'Alt+Shift+A' : null, registered: Boolean(binding), error: null },
+        },
+      }
+      emitState(next)
+      return { ok: true, state: next }
+    },
+    reset: async () => {
+      resetCalls += 1
+      const next = {
+        ...state,
+        items: {
+          'quick-assistant': {
+            binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true },
+            accelerator: 'Alt+Shift+Space',
+            registered: true,
+            error: null,
+          },
+        },
+      }
+      emitState(next)
+      return { ok: true, state: next }
+    },
+  }
+
+  const pageInst = mount(exports.ShortcutsPage, {
+    roster: { prefs: { enterToSend: true }, browser: true },
+    actions: { setSurface() {}, openBrowser() {}, openInbox() {} },
+    Section,
+    Row,
+    store,
+    globalShortcuts,
+  })
+  try {
+    let tree = pageInst.render()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    assert.match(textOf(tree), /Global shortcuts/)
+    const qaRow = all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0]
+    assert.ok(qaRow)
+
+    // Record a shortcut that triggers an OS conflict -> inline alert is displayed.
+    const qaBtn = all(qaRow, n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
+    qaBtn.props.onClick()
+    tree = pageInst.render()
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'k', code: 'KeyK', metaKey: true, shiftKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    assert.equal(setCalls.length, 1)
+    assert.equal(setCalls[0].binding.code, 'KeyK')
+    const alertNode = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(alertNode)
+    assert.match(textOf(alertNode), /already used by another app/i)
+
+    // Non-conflict failure reasons must NOT be misreported as an OS conflict.
+    const qaBtnInvalid = all(all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0], n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
+    qaBtnInvalid.props.onClick()
+    tree = pageInst.render()
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'x', code: 'KeyX', altKey: true, shiftKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    const invalidAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(invalidAlert)
+    assert.match(textOf(invalidAlert), /not supported as a global shortcut/i)
+    assert.doesNotMatch(textOf(invalidAlert), /already used by another app/i)
+
+    const qaBtnUnavailable = all(all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0], n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
+    qaBtnUnavailable.props.onClick()
+    tree = pageInst.render()
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'u', code: 'KeyU', altKey: true, shiftKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    const unavailableAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(unavailableAlert)
+    assert.match(textOf(unavailableAlert), /Could not update global shortcut/i)
+    assert.doesNotMatch(textOf(unavailableAlert), /already used by another app/i)
+
+    // Record a valid shortcut -> updates global shortcut state.
+    const qaBtn2 = all(all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0], n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
+    qaBtn2.props.onClick()
+    tree = pageInst.render()
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'a', code: 'KeyA', altKey: true, shiftKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    assert.equal(setCalls.length, 4)
+    assert.equal(setCalls[3].binding.code, 'KeyA')
+
+    // Reset button calls globalShortcuts.reset.
+    const resetBtn = all(all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0], n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-sc-reset'))[0]
+    assert.ok(resetBtn)
+    resetBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    assert.equal(resetCalls, 1)
+
+    // Linux Wayland state renders the Wayland fallback notice AND surfaces an inline alert
+    // mentioning both app conflict and Wayland restriction (since Electron register() returns only a boolean).
+    emitState({
+      ...state,
+      platform: 'linux',
+      wayland: true,
+      items: {
+        'quick-assistant': {
+          id: 'quick-assistant',
+          binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true },
+          accelerator: 'Alt+Shift+Space',
+          registered: false,
+          error: 'restricted',
+        },
+      },
+    })
+    tree = pageInst.render()
+    assert.match(textOf(tree), /Wayland/i)
+    const waylandAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(waylandAlert)
+    assert.match(textOf(waylandAlert), /already used by another app or restricted on Wayland/i)
+
+    // When main process explicitly reports os-conflict (even on Wayland), surface the conflict alert.
+    emitState({
+      ...state,
+      platform: 'linux',
+      wayland: true,
+      items: {
+        'quick-assistant': {
+          id: 'quick-assistant',
+          binding: { code: 'KeyQ', mod: false, ctrl: false, alt: true, shift: true },
+          accelerator: 'Alt+Shift+Q',
+          registered: false,
+          error: 'os-conflict',
+        },
+      },
+    })
+    tree = pageInst.render()
+    const conflictAlertOnWayland = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(conflictAlertOnWayland)
+    assert.match(textOf(conflictAlertOnWayland), /already used by another app/i)
+  } finally {
+    pageInst.unmount()
+  }
+})
+
+test('ShortcutsPage surfaces inline error notices when globalShortcuts.set or reset rejects', async () => {
+  const { exports, mount, all, textOf, winListeners } = loadUi()
+  const store = exports.createShortcutStore({ storage: null, mac: false })
+  const state = {
+    platform: 'win32',
+    wayland: false,
+    items: {
+      'quick-assistant': {
+        id: 'quick-assistant',
+        binding: { code: 'KeyA', mod: false, ctrl: false, alt: true, shift: true },
+        accelerator: 'Alt+Shift+A',
+        registered: true,
+        error: null,
+      },
+    },
+  }
+  const globalShortcuts = {
+    getState: async () => state,
+    set: async () => { throw new Error('IPC channel closed') },
+    reset: async () => { throw new Error('IPC channel closed') },
+    onChange: () => () => {},
+  }
+  const Section = ({ title, children }) => ({ type: 'section', props: { title, children } })
+  const Row = ({ label, hint, children }) => ({ type: 'row', props: { label, hint, children } })
+
+  const pageInst = mount(exports.ShortcutsPage, {
+    roster: { prefs: {} },
+    actions: {},
+    surfaceMode: 'bot',
+    Section,
+    Row,
+    store,
+    globalShortcuts,
+  })
+  try {
+    let tree = pageInst.render()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+
+    // Rejected set() shows an inline error alert instead of swallowing the failure.
+    const row = all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0]
+    const keyBtn = all(row, n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
+    keyBtn.props.onClick()
+    tree = pageInst.render()
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'k', code: 'KeyK', altKey: true, shiftKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    const setAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(setAlert)
+    assert.match(textOf(setAlert), /Could not update global shortcut/i)
+
+    // Rejected reset() also shows an inline error alert.
+    const resetBtn = all(all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0], n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-sc-reset'))[0]
+    assert.ok(resetBtn)
+    resetBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    const resetAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(resetAlert)
+    assert.match(textOf(resetAlert), /Could not update global shortcut/i)
+  } finally {
+    pageInst.unmount()
+  }
+})
+
+test('ShortcutsPage suspends global shortcuts during recording, checks bidirectional conflicts, surfaces invalid key message, and resets global shortcuts on Reset all', async () => {
+  const { exports, mount, all, textOf, winListeners } = loadUi()
+  const store = exports.createShortcutStore({ storage: null, mac: true })
+  const suspendCalls = []
+  const setCalls = []
+  const resetCalls = []
+  let listener = null
+  let state = {
+    platform: 'darwin',
+    wayland: false,
+    items: {
+      'quick-assistant': {
+        id: 'quick-assistant',
+        binding: { code: 'KeyJ', mod: true, ctrl: false, alt: false, shift: true },
+        accelerator: 'Shift+Command+J',
+        registered: true,
+        error: null,
+      },
+    },
+  }
+  const globalShortcuts = {
+    getState: async () => state,
+    setSuspended: (flag) => { suspendCalls.push(flag) },
+    set: async (id, binding) => {
+      setCalls.push({ id, binding })
+      state = {
+        ...state,
+        items: {
+          ...state.items,
+          [id]: { id, binding, accelerator: 'Command+I', registered: true, error: null },
+        },
+      }
+      listener?.(state)
+      return { ok: true, state }
+    },
+    reset: async (id) => {
+      resetCalls.push(id)
+      state = {
+        ...state,
+        items: {
+          ...state.items,
+          [id]: {
+            id,
+            binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true },
+            accelerator: 'Alt+Shift+Space',
+            registered: true,
+            error: null,
+          },
+        },
+      }
+      listener?.(state)
+      return { ok: true, state }
+    },
+    onChange: (fn) => { listener = fn; return () => { listener = null } },
+  }
+  const Section = ({ title, children }) => ({ type: 'section', props: { title, children } })
+  const Row = ({ label, hint, children }) => ({ type: 'row', props: { label, hint, children } })
+
+  const pageInst = mount(exports.ShortcutsPage, {
+    roster: { prefs: { enterToSend: true }, browser: true },
+    actions: { setSurface() {}, openBrowser() {}, openInbox() {} },
+    surfaceMode: 'bot',
+    Section,
+    Row,
+    store,
+    globalShortcuts,
+  })
+  try {
+    let tree = pageInst.render()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+
+    // 0. Mounting ShortcutsPage clears any stale suspended state from a previous reload.
+    assert.equal(suspendCalls[0], false)
+
+    // 1. Customized global shortcut alone enables "Reset all".
+    assert.match(textOf(tree), /Reset all/)
+
+    // 2. Starting recording on a global shortcut suspends global shortcuts; unmappable key shows invalid message.
+    const qaRow = all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0]
+    const qaKeyBtn = all(qaRow, n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
+    qaKeyBtn.props.onClick()
+    tree = pageInst.render()
+    assert.equal(suspendCalls.at(-1), true)
+
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: '¥', code: 'IntlYen', altKey: true, shiftKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    tree = pageInst.render()
+    const invalidAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(invalidAlert)
+    assert.match(textOf(invalidAlert), /not supported as a global shortcut/i)
+
+    // 3. Pressing Cmd+I (currently held by in-app Inbox) shows conflict alert with Replace.
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'i', code: 'KeyI', metaKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    tree = pageInst.render()
+    assert.match(textOf(tree), /Already used by/)
+    const replaceBtn = all(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-sc-replace'))[0]
+    assert.ok(replaceBtn)
+    replaceBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    assert.equal(store.bindingOf('inbox'), null)
+    assert.equal(setCalls.length, 1)
+    assert.equal(suspendCalls.at(-1), false)
+
+    // 4. Recording an in-app shortcut (browser) to Cmd+I (now held by global Quick Assistant) warns of conflict.
+    const browserRow = all(tree, n => n.props?.['data-shortcut-row'] === 'browser')[0]
+    const browserKeyBtn = all(browserRow, n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0]
+    browserKeyBtn.props.onClick()
+    tree = pageInst.render()
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'i', code: 'KeyI', metaKey: true, preventDefault() {}, stopPropagation() {} })
+    }
+    tree = pageInst.render()
+    const inAppConflictAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(inAppConflictAlert)
+    assert.match(textOf(inAppConflictAlert), /Already used by.*Quick Assistant/i)
+
+    // Cancel recording, then click Reset on Inbox (whose default Cmd+I is now held by Quick Assistant):
+    // must surface conflict prompt with Quick Assistant and resolve cleanly on Replace.
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ key: 'Escape', code: 'Escape', preventDefault() {}, stopPropagation() {} })
+    }
+    tree = pageInst.render()
+    const inboxRow = all(tree, n => n.props?.['data-shortcut-row'] === 'inbox')[0]
+    const inboxResetBtn = all(inboxRow, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-sc-reset'))[0]
+    assert.ok(inboxResetBtn)
+    inboxResetBtn.props.onClick()
+    tree = pageInst.render()
+    const resetConflictAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(resetConflictAlert)
+    assert.match(textOf(resetConflictAlert), /Already used by.*Quick Assistant/i)
+    const replaceResetBtn = all(resetConflictAlert, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-sc-replace'))[0]
+    assert.ok(replaceResetBtn)
+    replaceResetBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    assert.equal(store.bindingOf('inbox')?.code, 'KeyI')
+    assert.equal(setCalls.at(-1)?.binding, null)
+
+    // Click "Reset all" -> resets customized (now unbound) global shortcut too.
+    const resetAllBtn = all(tree, n => n.type === 'button' && /Reset all/.test(textOf(n)))[0]
+    assert.ok(resetAllBtn)
+    resetAllBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    assert.deepEqual(resetCalls, ['quick-assistant'])
+
+    // Window blur while recording cancels recording and immediately unsuspends global shortcuts.
+    const qaRowAfterReset = all(tree, n => n.props?.['data-shortcut-row'] === 'global:quick-assistant')[0]
+    all(qaRowAfterReset, n => n.type === 'button' && n.props?.className === 'bt-sc-keybtn')[0].props.onClick()
+    tree = pageInst.render()
+    assert.equal(suspendCalls.at(-1), true)
+    for (const fn of [...(winListeners.get('blur') ?? [])]) {
+      fn()
+    }
+    tree = pageInst.render()
+    assert.equal(suspendCalls.at(-1), false)
+  } finally {
+    pageInst.unmount()
+  }
+})

@@ -7,7 +7,7 @@
 // window is up (docs/plans/2026-10-26-start-window.md §11).
 import './install-socket-tos-guard.mjs'
 import './install-h2-idle-guard.mjs'
-import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, crashReporter, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
 import {
   MAIN_RENDERER_READY_MS,
@@ -49,6 +49,7 @@ import { locationsFile, readSavedLocations } from './locations.mjs'
 import { Pickers } from './picker-host.mjs'
 import { currentRootOf, driveOf, formatBytes, freeSpace, isEmptyTree, pickFrom, placeOf, rootOf, runningLow } from './place.mjs'
 import { createShell, SHELL_TEXT } from './shell.mjs'
+import { createGlobalShortcutManager, createQuickAssistant } from './quick-assistant.mjs'
 import { readStartFrame, writeStartFrame } from './start-frame.mjs'
 import { explainOf, StartWindow } from './start-window.mjs'
 import { langOf } from './start/text.mjs'
@@ -105,6 +106,18 @@ const IPC = {
   notify: 'ds-bot:notify', notifyStatus: 'ds-bot:notify-status', badge: 'ds-bot:badge',
   trayBots: 'ds-bot:tray-bots', openSession: 'ds-bot:open-session', openSettings: 'ds-bot:open-settings',
   syncShortcuts: 'ds-bot:sync-shortcuts', shortcut: 'ds-bot:shortcut',
+  globalShortcutsState: 'ds-bot:global-shortcuts-state',
+  globalShortcutsSet: 'ds-bot:global-shortcuts-set',
+  globalShortcutsReset: 'ds-bot:global-shortcuts-reset',
+  globalShortcutsSuspend: 'ds-bot:global-shortcuts-suspend',
+  globalShortcutsChanged: 'ds-bot:global-shortcuts-changed',
+  quickAssistantHide: 'ds-bot:quick-assistant-hide',
+  quickAssistantPin: 'ds-bot:quick-assistant-pin',
+  quickAssistantContentProtection: 'ds-bot:quick-assistant-content-protection',
+  quickAssistantTheme: 'ds-bot:quick-assistant-theme',
+  quickAssistantOpenMain: 'ds-bot:quick-assistant-open-main',
+  quickAssistantState: 'ds-bot:quick-assistant-state',
+  quickAssistantShown: 'ds-bot:quick-assistant-shown',
   navigateHistory: 'ds-bot:navigate-history',
   closeActive: 'ds-bot:close-active', closeActiveReply: 'ds-bot:close-active-reply',
   reloadActive: 'ds-bot:reload-active', reloadActiveReply: 'ds-bot:reload-active-reply',
@@ -392,6 +405,8 @@ const activeLiveImports = new Map()
 let liveImportSeq = 0
 // The app's own folder and file picker, on the page of the window that asks (picker-host.mjs).
 const pickers = new Pickers({ ipcMain, getPath: name => app.getPath(name) })
+let quickAssistant
+let globalShortcuts
 
 // The team window and the tray: closing the window hides it, the tray is the way back to it,
 // and quitting goes through the tray (or macOS's application menu Quit / ⌘Q). Until the hand-off
@@ -417,6 +432,8 @@ const shell = createShell({
   computer: (kind, botId) => { sendToMainFrame(mainWindow?.webContents, IPC.computerAction, { kind, botId }) },
   openSession: (sessionId) => { deliverToMain(IPC.openSession, sessionId) },
   openSettings: () => { deliverToMain(IPC.openSettings) },
+  toggleQuickAssistant: () => { quickAssistant?.toggle() },
+  quickAssistantAccelerator: () => globalShortcuts?.getAccelerator('quick-assistant'),
   reloadTeamView: () => {
     if (reloadFromTray) reloadFromTray()
     else startWindow?.reloadView()
@@ -445,6 +462,8 @@ app.on('login', (event, _webContents, details, authInfo, callback) => {
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
 app.once('will-quit', () => {
   if (relaunching || shell.isSessionEnding()) updates?.disarmQuitInstall?.()
+  globalShortcuts?.dispose()
+  quickAssistant?.destroy()
   clearPendingMenuActions()
   chatgptGates.get(host)?.cancel()
   shell.dispose()
@@ -571,6 +590,44 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
     const trayAt = Date.now()
     shell.install()
     startupStep('shell.install', trayAt)
+    quickAssistant = createQuickAssistant({
+      BrowserWindow,
+      screen,
+      app,
+      nativeTheme,
+      platform: process.platform,
+      origin: () => origin,
+      preload: join(here, 'preload.cjs'),
+      windowIcon,
+      ready: () => places !== undefined && origin !== undefined && hostReady,
+      isQuitting: () => shell.isQuitting() || shell.isSessionEnding(),
+      getSystemLanguage: preferredSystemLanguage,
+      isMainVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()),
+      openMain: (sessionId) => {
+        shell.open()
+        if (sessionId) deliverToMain(IPC.openSession, sessionId)
+      },
+      openExternal: openOutside,
+      sendToFrame: sendToMainFrame,
+      log: logs,
+    })
+    globalShortcuts = createGlobalShortcutManager({
+      globalShortcut,
+      platform: process.platform,
+      env: process.env,
+      storageFile: join(app.getPath('userData'), 'global-shortcuts.json'),
+      onTrigger: (id) => {
+        if (id === 'quick-assistant') quickAssistant?.toggle()
+      },
+      onChanged: (state) => {
+        const entry = state?.items?.['quick-assistant']
+        shell.setQuickAssistantAccelerator(entry?.registered ? entry.accelerator : '')
+        sendToMainFrame(mainWindow?.webContents, IPC.globalShortcutsChanged, state)
+        sendToMainFrame(quickAssistant?.window()?.webContents, IPC.globalShortcutsChanged, state)
+      },
+      log: logs,
+    })
+    globalShortcuts.install()
     await start()
   }
   ;(readyAlready ? finishReady() : app.whenReady().then(finishReady)).catch(fail)
@@ -1431,8 +1488,48 @@ function handleIpc() {
     computerCursor.dispose()
   })
   ipcMain.handle(IPC.systemLanguage, (event) => {
-    if (!fromWindow(event)) return ''
+    if (!fromAppWindow(event)) return ''
     return preferredSystemLanguage()
+  })
+  ipcMain.handle(IPC.globalShortcutsState, (event) => {
+    if (!fromAppWindow(event)) return null
+    return globalShortcuts?.getState() ?? null
+  })
+  ipcMain.handle(IPC.globalShortcutsSet, (event, id, binding) => {
+    assertWindow(event)
+    return globalShortcuts?.set(String(id ?? ''), binding) ?? { ok: false, reason: 'unavailable' }
+  })
+  ipcMain.handle(IPC.globalShortcutsReset, (event, id) => {
+    assertWindow(event)
+    return globalShortcuts?.reset(String(id ?? '')) ?? { ok: false, reason: 'unavailable' }
+  })
+  ipcMain.on(IPC.globalShortcutsSuspend, (event, suspended) => {
+    if (!fromWindow(event)) return
+    globalShortcuts?.setSuspended(suspended === true)
+  })
+  ipcMain.on(IPC.quickAssistantHide, (event) => {
+    if (!fromQuickAssistant(event)) return
+    quickAssistant?.hide()
+  })
+  ipcMain.handle(IPC.quickAssistantPin, (event, pinned) => {
+    if (!fromQuickAssistant(event)) return { pinned: false }
+    return quickAssistant?.setPinned(pinned === true) ?? { pinned: false }
+  })
+  ipcMain.handle(IPC.quickAssistantContentProtection, (event, enabled) => {
+    if (!fromQuickAssistant(event)) return { contentProtected: false }
+    return quickAssistant?.setContentProtection(enabled === true) ?? { contentProtected: false }
+  })
+  ipcMain.on(IPC.quickAssistantTheme, (event, mode) => {
+    if (!fromQuickAssistant(event)) return
+    quickAssistant?.setTheme(mode === 'dark' || mode === 'light' ? mode : null)
+  })
+  ipcMain.handle(IPC.quickAssistantState, (event) => {
+    if (!fromAppWindow(event)) return { pinned: false }
+    return quickAssistant?.getState() ?? { pinned: false }
+  })
+  ipcMain.on(IPC.quickAssistantOpenMain, (event, sessionId) => {
+    if (!fromQuickAssistant(event)) return
+    quickAssistant?.openInMain(typeof sessionId === 'string' ? sessionId : '')
   })
   ipcMain.on(IPC.ready, (event, report) => {
     if (!fromWindow(event)) return
@@ -2584,6 +2681,7 @@ function createWindow() {
   }
   win.on('closed', () => {
     clearPendingMenuActions(win)
+    globalShortcuts?.setSuspended(false)
     app.off('before-quit', flushBounds)
     boundsWatcher.dispose()
     if (mainWindow !== win) return
@@ -2712,6 +2810,7 @@ function createWindow() {
     mainFrameLoaded = false
     mainReady = false
     clearPendingMenuActions(win)
+    globalShortcuts?.setSuspended(false)
     dropTrayReloadAsk()
     if (mainHadRenderer) {
       botViews?.setWindowHidden(true)
@@ -2798,6 +2897,7 @@ function createWindow() {
     mainReady = false
     invalidateRecoveryTimers()
     clearPendingMenuActions(win)
+    globalShortcuts?.setSuspended(false)
     stopReloadWatch?.()
     dropTrayReloadAsk()
     unresponsive = false
@@ -3348,6 +3448,21 @@ function assertWindow(event) {
 
 function fromWindow(event) {
   try { assertWindow(event); return true } catch { return false }
+}
+
+function fromQuickAssistant(event) {
+  const contents = quickAssistant?.window()?.webContents
+  return Boolean(
+    contents !== undefined
+    && event.sender === contents
+    && event.senderFrame === contents.mainFrame
+    && typeof origin === 'string'
+    && event.senderFrame.url.startsWith(`${origin}/`),
+  )
+}
+
+function fromAppWindow(event) {
+  return fromWindow(event) || fromQuickAssistant(event)
 }
 
 function openOutside(url) {
