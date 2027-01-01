@@ -117,7 +117,7 @@ export type ChatRow<T = unknown> =
 // readable even inside a long single-part session.
 export const TIME_SEPARATOR_GAP_MS = 30 * 60 * 1000
 
-const RELAY_EVENT_VISIBLE = new Set(['failed', 'lookup', 'missed', 'admin-passed', 'resumed', 'cut', 'approval', 'working', 'stopped', 'done'])
+const RELAY_EVENT_VISIBLE = new Set(['failed', 'lookup', 'missed', 'admin-passed', 'resumed', 'cut', 'approval', 'working', 'stopped', 'done', 'worker'])
 
 // Rows Item draws as null must not own a time separator; otherwise a divider
 // can hang above nothing (especially below the latest transcript row).

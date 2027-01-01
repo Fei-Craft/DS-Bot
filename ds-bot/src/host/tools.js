@@ -11,6 +11,7 @@ import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import { codeModeRegistries } from './code-mode/registry-view.js'
 import { isPtcToolRoot, sameToolDefinition, unwrapToolOrigin } from './dsh-tools-compat.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -4855,7 +4856,7 @@ export function install(rt) {
   const resolvedSchemas = new WeakMap()
   ctx.on('llm/stream', function plainConnectorSchemas(options, next) {
     flushPendingToolMasks()
-    if (rt.isCacheAffinityRewritten?.(options) || !Array.isArray(options.tools)) return next()
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || !Array.isArray(options.tools)) return next()
     const isBot = rt.isBotSession(options.sessionId)
     // A connector can be switched off after the Agent captured its tools.
     const prefixes = isBot ? connectorPrefixesFor(rt.selfOf(options.sessionId)) : []

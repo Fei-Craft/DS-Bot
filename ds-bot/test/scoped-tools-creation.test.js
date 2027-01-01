@@ -1275,7 +1275,17 @@ test('the real DSH loop strips recursive $ref/$defs from cua, Notion MCP, and bu
   assert.ok(Array.isArray(setValue.properties.params.properties.value.anyOf), 'cua setValue.value inlines z.json()')
   const notion = seen.tools.find(tool => tool.name === 'mcp__notion__notion-query-data-sources')
   assert.equal(notion.parameters.type, 'object')
-  assert.deepEqual(notion.parameters.properties.filter, {})
+  assert.equal(notion.parameters.$defs, undefined)
+  // #2657 -> #4985: plainToolSchema now inlines acyclic local $ref/$defs before flattening,
+  // preserving the top-level Notion Filter structure while safely truncating the recursive
+  // self-ref under `and.items` to `{}` with zero residual $ref/$defs.
+  assert.deepEqual(notion.parameters.properties.filter, {
+    type: 'object',
+    properties: {
+      property: { type: 'string' },
+      and: { type: 'array', items: {} },
+    },
+  })
 })
 
 test('reapplying a connector mask keeps tools that the current scope already hides', async (t) => {
