@@ -6,6 +6,7 @@ import ts from 'typescript'
 import * as characters from '../../../ds-bot/src/shared/characters.js'
 import { roomTitle } from '../ui/phrases.ts'
 import { memorySummaryText } from './memory.ts'
+import { primaryMainBotId } from './sections.ts'
 
 type Node = { type: unknown; props: Record<string, any> }
 
@@ -68,6 +69,7 @@ function screen(
     '../../../ds-bot/src/shared/browser-endpoints.js': { canCallEndpoint: () => true },
     '../ui/phrases.ts': { roomTitle },
     '../team/memory.ts': { memorySummaryText },
+    '../team/sections.ts': { primaryMainBotId },
   }
   const animated = {
     default: { View: 'animated-view' }, __esModule: true,

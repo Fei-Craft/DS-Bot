@@ -5,7 +5,7 @@ import { demoData } from './demo-team.ts'
 import { engineOfRef, isEngineSwitch } from './model-picker.ts'
 import { demoFolderListing, demoUpdateBot, demoUpdateRoom } from './demo-folders.ts'
 import { demoSideAsk, demoSideCancel, demoSideClose, demoSideNew } from './demo-side.ts'
-import { isSectionColor, mainBotIdsOf, SECTION_NAME_MAX, sidebarEntries, type TeamSection } from './sections.ts'
+import { isSectionColor, primaryMainBotId, SECTION_NAME_MAX, sidebarEntries, type TeamSection } from './sections.ts'
 import { ensureUnlock } from './gate'
 import { validateViewAnswer } from '../../../ds-bot/src/deep-view/core-lite.js'
 import type { ChatItem } from '../screens/chat/items.tsx'
@@ -541,7 +541,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         if (body.sectionId === undefined) return { ok: true }
         const entry = sidebarEntries(state).find(({ item }) => item.id === body.id)?.item
         if (!entry) throw new Error('Unknown conversation')
-        if (body.sectionId === null || body.sectionId === '' || mainBotIdsOf(state).includes(entry.id)) delete entry.sectionId
+        if (body.sectionId === null || body.sectionId === '' || entry.id === primaryMainBotId(state)) delete entry.sectionId
         else {
           const section = state.sections?.find(section => section.id === body.sectionId)
           if (!section) throw new Error('Unknown section')
@@ -573,12 +573,12 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
         if (isSectionColor(color)) next.color = color
         if (color === null || color === '') delete next.color
         state.sections = previous ? sections.map(section => section === previous ? next : section) : [...sections, next]
-        const mains = new Set(mainBotIdsOf(state))
+        const primary = primaryMainBotId(state)
         const items = Array.isArray(body.items) ? new Set(body.items) : undefined
         const additions = new Set(Array.isArray(add) ? add : [])
         const removals = new Set(Array.isArray(remove) ? remove : [])
         for (const { item } of sidebarEntries(state)) {
-          if (mains.has(item.id)) continue
+          if (item.id === primary) continue
           if (additions.has(item.id) || items?.has(item.id)) item.sectionId = next.id
           if ((removals.has(item.id) || (items && !items.has(item.id) && !additions.has(item.id))) && item.sectionId === next.id) delete item.sectionId
         }

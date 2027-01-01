@@ -9,6 +9,7 @@ export const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose'] as c
 export type SectionColor = typeof SECTION_COLORS[number]
 export const isSectionColor = (value: unknown): value is SectionColor => SECTION_COLORS.some(color => color === value)
 export const mainBotIdsOf = (team: TeamState | null) => team?.mainBotIds ?? (team?.mainBotId ? [team.mainBotId] : [])
+export const primaryMainBotId = (team: TeamState | null) => team?.mainBotIds?.[0] ?? team?.mainBotId
 export const agentName = (agent: Agent) => agent.name ?? 'DSH Agent'
 
 export function sidebarEntries(team: TeamState | null): SectionEntry[] {
@@ -20,8 +21,8 @@ export function sidebarEntries(team: TeamState | null): SectionEntry[] {
 }
 
 export function sectionCandidates(team: TeamState | null): SectionEntry[] {
-  const mains = new Set(mainBotIdsOf(team))
-  return sidebarEntries(team).filter(({ item }) => !item.hidden && !mains.has(item.id))
+  const primary = primaryMainBotId(team)
+  return sidebarEntries(team).filter(({ item }) => !item.hidden && item.id !== primary)
 }
 
 export function groupSections(team: TeamState | null, query: string, roomTitle: (room: Room) => string) {
@@ -31,11 +32,10 @@ export function groupSections(team: TeamState | null, query: string, roomTitle: 
     return needle === '' || (name ?? '').toLowerCase().includes(needle) ||
       (entry.kind === 'room' && roomTitle(entry.item).toLowerCase().includes(needle))
   }
-  const bots = new Map((team?.bots ?? []).filter(bot => !bot.hidden).map(bot => [bot.id, bot]))
-  const mains = mainBotIdsOf(team).flatMap<SectionEntry>(id => {
-    const bot = bots.get(id)
-    return bot ? [{ kind: 'bot', item: bot }] : []
-  }).filter(matches)
+  const primary = primaryMainBotId(team)
+  const bot = team?.bots?.find(bot => bot.id === primary && !bot.hidden)
+  const main: SectionEntry | undefined = bot && { kind: 'bot', item: bot }
+  const mains = main && matches(main) ? [main] : []
   const ungrouped: SectionEntry[] = [], ungroupedAgents: SectionEntry[] = []
   const sections = (team?.sections ?? []).map(section => ({ section, entries: [] as SectionEntry[] }))
   const buckets = new Map(sections.map(bucket => [bucket.section.id, bucket.entries]))

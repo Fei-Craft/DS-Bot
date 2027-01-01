@@ -33,6 +33,7 @@ import { ModelMenu, ModelPicker } from './model-menu.tsx'
 import { startChainedPoll, type ChainedPoller } from './chat/polling.ts'
 import { useForegroundActive } from './use-foreground-active.ts'
 import { isLocalRoute } from '../team/model-picker.ts'
+import { primaryMainBotId } from '../team/sections.ts'
 import { SectionSetting } from './section-controls.tsx'
 
 export const SHAPES = PICKER_SHAPES
@@ -367,7 +368,7 @@ export function BotEdit({ route, navigation }: any) {
           <Field label={t('Name')} value={bot.name} placeholder="Bob" required disabled={readOnly} onSave={name => save({ name })} />
           <Field label={t('Label')} value={bot.role} placeholder={t('Research, admin…')} disabled={readOnly} onSave={role => save({ role })} />
           <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is for…')} disabled={readOnly} onSave={instructions => save({ instructions })} />
-          {!main ? <SectionSetting id={bot.id} sectionId={bot.sectionId} disabled={readOnly || busy} /> : null}
+          {bot.id !== primaryMainBotId(team) ? <SectionSetting id={bot.id} sectionId={bot.sectionId} disabled={readOnly || busy} /> : null}
         </Section>
         <Section label={t('Model')}>
           <ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />

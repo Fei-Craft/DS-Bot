@@ -5,7 +5,7 @@ import { useTeam } from '../team/context.tsx'
 import { roomHasPending } from '../nav/pending.ts'
 import { botMarkState, botPreviewKind, hasUnreadBotReply } from '../team/mark-state.ts'
 import { isUnread, seenVersion, subscribeSeen } from '../team/seen.ts'
-import { agentName, groupSections, mainBotIdsOf, sectionIsCollapsed, type SectionEntry, type TeamSection } from '../team/sections.ts'
+import { agentName, groupSections, mainBotIdsOf, primaryMainBotId, sectionIsCollapsed, type SectionEntry, type TeamSection } from '../team/sections.ts'
 import { getLang, rowClock, t } from '../ui/i18n.ts'
 import { IconButton, Press } from '../ui/press.tsx'
 import { over, type as typeScale, useTheme } from '../ui/tokens.ts'
@@ -112,7 +112,7 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
           const under = selected ? over(p.active, p.sidebar) : p.sidebar
           const live = shown && (inView === null || inView.has(`${entry.kind}-${id}`))
           const tap = () => onOpen({ kind: entry.kind, id })
-          const hold = canEdit && !mains.has(id) && Boolean(team?.sections?.length) ? () => setPickerId(id) : undefined
+          const hold = canEdit && id !== primaryMainBotId(team) && Boolean(team?.sections?.length) ? () => setPickerId(id) : undefined
           if (entry.kind === 'agent') {
             return <ChatRow name={agentName(entry.item)} selected={selected} onPress={tap} onLongPress={hold} pinned={entry.item.pinned === true}
               mark={<View style={[styles.agentMark, { backgroundColor: p.hover }]}><FishLogo size={26} /></View>} />

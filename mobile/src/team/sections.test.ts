@@ -27,13 +27,13 @@ const team: TeamState = {
 const ids = (entries: SectionEntry[]) => entries.map(({ item }) => item.id)
 const roomTitle = (room: Room) => room.name.replace('You, ', '你, ')
 
-test('sections keep host order, mains stay above the roster, and each bucket keeps pin/activity order', () => {
+test('sections keep host order, the primary Main Bot stays above the roster, and each bucket keeps pin/activity order', () => {
   const result = groupSections(team, '', roomTitle)
-  assert.deepEqual(ids(result.mains), ['chief', 'deputy'])
+  assert.deepEqual(ids(result.mains), ['chief'])
   assert.deepEqual(ids(result.ungrouped), ['loose', 'orphan'])
   assert.deepEqual(result.sections.map(bucket => [bucket.section.id, ids(bucket.entries)]), [
     ['launch', ['agent', 'group']],
-    ['design', ['pinned-high', 'pinned-low', 'design-room', 'draft']],
+    ['design', ['pinned-high', 'pinned-low', 'design-room', 'draft', 'deputy']],
     ['blank', []],
   ])
   assert.equal(result.count, 10)
@@ -76,9 +76,9 @@ test('section edits build the existing host payloads and reject invalid targets 
   assert.equal(request({ type: 'save', name: 'x'.repeat(33), color: null }), null)
 })
 
-test('moves and membership patches exclude every Main Bot, hidden entries and invalid destinations', () => {
+test('moves and membership patches exclude the primary Main Bot, hidden entries and invalid destinations', () => {
   const candidates = ids(sectionCandidates(team))
-  for (const id of ['chief', 'deputy', 'hidden', 'gone']) {
+  for (const id of ['chief', 'hidden', 'gone']) {
     assert.ok(!candidates.includes(id))
     assert.equal(sectionRequest(team, { type: 'move', id, sectionId: 'launch' }), null)
   }
@@ -91,6 +91,19 @@ test('moves and membership patches exclude every Main Bot, hidden entries and in
     endpoint: 'section-save', payload: { id: 'design', add: ['group'], remove: ['draft'] },
   })
   assert.equal(sectionRequest(team, { type: 'members', id: 'design', changes: new Map() }), null)
+})
+
+test('a deputy Main Bot appears in its saved section and can change membership', () => {
+  const result = groupSections(team, 'deputy', roomTitle)
+  assert.deepEqual(result.mains, [])
+  assert.deepEqual(result.sections.map(bucket => [bucket.section.id, ids(bucket.entries)]), [['design', ['deputy']]])
+  assert.ok(ids(sectionCandidates(team)).includes('deputy'))
+  assert.deepEqual(sectionRequest(team, { type: 'move', id: 'deputy', sectionId: 'launch' }), {
+    endpoint: 'set-flags', payload: { id: 'deputy', sectionId: 'launch' },
+  })
+  assert.deepEqual(sectionRequest(team, { type: 'members', id: 'design', changes: new Map([['deputy', false]]) }), {
+    endpoint: 'section-save', payload: { id: 'design', add: [], remove: ['deputy'] },
+  })
 })
 
 test('read-only rejects all section writes, but local folding can reveal a section', () => {
