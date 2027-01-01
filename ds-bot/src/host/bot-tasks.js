@@ -1387,7 +1387,7 @@ export function install(rt) {
     return undefined
   }
 
-  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, freshAttempt = false, targetOnly = false, includeMemberSegments = false } = {}) => {
+  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, freshAttempt = false, targetOnly = false, includeMemberSegments = false, includeKnownImReceipt = false } = {}) => {
     if (requestId === undefined) return { admitted: false }
     const owner = logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref)
     const ownerKey = ownerKeyOf(owner)
@@ -1460,7 +1460,10 @@ export function install(rt) {
       }
     }
     const isImRequest = typeof requestId === 'string' && requestId.startsWith('im:')
-    if (isImRequest && !targetOnly) {
+    // A fully qualified inbound ID survives more rebindings than pastTargets
+    // remembers. Revalidate exact in-memory receipts across owners without
+    // widening the cold archive scan or trusting a discarded inbox entry.
+    if (isImRequest && (!targetOnly || includeKnownImReceipt)) {
       for (const [key, map] of admittedLogicalRpcIds.entries()) {
         const hit = map.get(requestId)
         if (hit !== undefined) {

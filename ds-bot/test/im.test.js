@@ -1031,6 +1031,45 @@ test('a bare number answers the newest card, which can be an approval after a qu
   assert.ok(s.rt.state.questions.a !== undefined, 'the older question stays open')
 })
 
+for (const hasQuestion of [false, true]) {
+  test(`an IM retry keeps the original numeric intent (question: ${hasQuestion}) across a receipt timeout (#3619)`, async t => {
+    const s = await start({ platform: 'feishu' })
+    t.after(s.stop)
+    const conn = await add(s)
+    const one = s.rt.state.im.connections[conn.id]
+    one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+    await s.rt.save()
+    await dm(s, 'u1', 'hi')
+    s.imTurn('a')
+    if (hasQuestion) {
+      s.rt.state.questions.a = { id: 'q-retry', question: 'Choose', options: [{ label: 'x' }, { label: 'y' }] }
+      await s.rt.save()
+      await waitFor(() => s.fake.sent.some(job => job.text.includes('Choose')))
+    }
+    const prepared = {
+      chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+      sender: { id: 'u1', name: 'U1' }, text: '1', messageId: 'original-1',
+    }
+    const find = s.rt.findAdmittedForSend
+    s.rt.findAdmittedForSend = async () => { throw Object.assign(new Error('cold scan'), { code: 'SESSION_QUERY_ABORTED' }) }
+    await assert.rejects(s.fake.handlers.onMessage(prepared), { code: 'SESSION_QUERY_ABORTED' })
+    s.rt.findAdmittedForSend = find
+    const signal = new AbortController()
+    t.after(() => signal.abort())
+    void s.fireApprovals({ agent: { id: 'a' }, toolName: 'bash', reason: 'later', signal: signal.signal }, () => new Promise(() => {}))
+    const button = await waitFor(() => s.fake.sent.find(job => job.buttons?.[0]?.data?.startsWith('a:'))?.buttons[0])
+    const approvalId = button.data.split(':')[1]
+    await s.fake.handlers.onMessage(prepared)
+    assert.ok(s.rt.approvalsView().some(entry => entry.id === approvalId), 'the later approval remains open')
+    if (hasQuestion) {
+      assert.equal(s.rt.state.questions.a, undefined)
+      assert.equal(s.agents.get('a')?.followed, 1)
+    } else {
+      assert.equal(s.prompts.at(-1).content[0].text, '1')
+    }
+  })
+}
+
 test('an out-of-range or stale-card number goes to the Bot as a normal message', async (t) => {
   const s = await start({ platform: 'dingtalk', adapter: fakeAdapter({ buttons: false }) })
   t.after(s.stop)
