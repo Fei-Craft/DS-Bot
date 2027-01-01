@@ -281,20 +281,19 @@ async function resolvePinnedDirectAddresses(host, dnsLookup, { blockLoopback = f
       throw privateBlockedError()
     }
   } else if (blockPrivate) {
-    // Distinguish a DNS-only RFC 2544/5180 fake-IP answer (198.18.0.0/15 or 2001:2::/48) on a
-    // direct/local-DNS hop from literal/genuine/mixed private targets: direct hops never dial
-    // benchmark IPs, while `dialWithFallback` may advance past DIRECT to a local loopback
-    // companion proxy ONLY when a real local fake-IP TUN interface is present.
-    // Mixed fake-IP + real public/private/loopback/metadata answers stay blocked.
+    // Distinguish a DNS-only RFC 2544/5180 fake-IP answer (pure or dual-stack fake-IPv4 +
+    // public-IPv6, e.g. Clash/Mihomo mixed-mode TUN) on a direct/local-DNS hop from literal or
+    // genuine/mixed private targets: direct hops never dial benchmark IPs, while
+    // `dialWithFallback` may advance past DIRECT to a local loopback companion proxy ONLY when
+    // an active local fake-IP TUN interface is present and every non-benchmark record is public.
+    // Mixed fake-IP + private/loopback/metadata/embedded-IPv4-benchmark answers stay blocked.
     const hasBenchmark = valid.some(r => isBenchmarkIp(r.address))
-    if (hasBenchmark) {
-      if (!allowBenchmarkIp) {
-        if (valid.every(r => isBenchmarkIp(r.address))) {
-          throw Object.assign(privateBlockedError(), { fakeIpDirectOnly: true })
-        }
-        throw privateBlockedError()
+    if (hasBenchmark && !allowBenchmarkIp) {
+      const allPublicOrBenchmark = valid.every(r => !isPrivateIp(r.address, { allowBenchmarkIp: true }))
+      if (allPublicOrBenchmark) {
+        throw Object.assign(privateBlockedError(), { fakeIpDirectOnly: true })
       }
-      if (!valid.every(r => isBenchmarkIp(r.address))) throw privateBlockedError()
+      throw privateBlockedError()
     }
     if (valid.some(r => isPrivateIp(r.address, { allowBenchmarkIp }))) throw privateBlockedError()
   }
@@ -620,7 +619,7 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
   const family = isIP(bare)
   if (family !== 0) {
     if (pinnedAllowlist && !pinnedAllowlist.has(canonicalizeIp(bare))) throw privateBlockedError()
-    return { pinnedAddresses: [{ address: bare, family }], pinnedHost: bare, isLiteralIp: true, allBenchmark: isBenchmarkIp(bare) }
+    return { pinnedAddresses: [{ address: bare, family }], pinnedHost: bare, isLiteralIp: true, hasBenchmark: isBenchmarkIp(bare) }
   }
   const dnsBudgetMs = allowTimeoutFallback
     ? Math.min(Math.max(1, Math.floor(timeoutMs / 2)), PROXY_LOCAL_DNS_TIMEOUT_MS)
@@ -637,17 +636,17 @@ async function resolveTargetForProxy(rawTargetHost, dnsLookup, timeoutMs, {
       pinnedAddresses: addresses,
       pinnedHost: addresses[0].address,
       isLiteralIp: false,
-      allBenchmark: !pinnedAllowlist && addresses.length > 0 && addresses.every(entry => isBenchmarkIp(entry.address)),
+      hasBenchmark: !pinnedAllowlist && addresses.some(entry => isBenchmarkIp(entry.address)),
     }
   } catch (error) {
     if (isSecurityBlockedError(error) || isCanceledError(error) || cancelToken?.isCanceled()) {
       throw isSecurityBlockedError(error) ? error : requestCanceledError()
     }
     if (allowTimeoutFallback && DNS_TIMEOUT_FALLBACK_CODES.has(error?.code)) {
-      return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false, allBenchmark: false }
+      return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false, hasBenchmark: false }
     }
     if (allowNotFoundFallback && DNS_NOT_FOUND_CODES.has(error?.code)) {
-      return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false, allBenchmark: false }
+      return { pinnedAddresses: null, pinnedHost: null, isLiteralIp: false, hasBenchmark: false }
     }
     throw error
   }
@@ -997,7 +996,7 @@ async function dialHttpConnect(candidate, targetHost, targetPort, timeoutMs, dns
     ?? await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
   const verifiedLoopbackProxy = resolvedProxyAddresses.length > 0
     && resolvedProxyAddresses.every(entry => isLoopbackHost(entry.address))
-  if (allowLocalTunBenchmark && targetInfo.allBenchmark && !verifiedLoopbackProxy) {
+  if (allowLocalTunBenchmark && targetInfo.hasBenchmark && !verifiedLoopbackProxy) {
     throw privateBlockedError()
   }
   // Trust boundary:
@@ -1113,7 +1112,7 @@ async function dialSocks5(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
   const verifiedLoopbackProxy = proxyAddresses.length > 0
     && proxyAddresses.every(entry => isLoopbackHost(entry.address))
-  if (allowLocalTunBenchmark && targetInfo.allBenchmark && !verifiedLoopbackProxy) {
+  if (allowLocalTunBenchmark && targetInfo.hasBenchmark && !verifiedLoopbackProxy) {
     throw privateBlockedError()
   }
   const pinToResolved = !preferRemoteDns && Boolean(targetInfo.pinnedAddresses?.length)
@@ -1252,7 +1251,7 @@ async function dialSocks4(candidate, targetHost, targetPort, timeoutMs, dnsLooku
   const proxyAddresses = await resolveProxyAddresses(candidate, proxyDnsTimeoutMs, dnsLookup, { bridgePort, bridgePorts, cancelToken })
   const verifiedLoopbackProxy = proxyAddresses.length > 0
     && proxyAddresses.every(entry => isLoopbackHost(entry.address))
-  if (allowLocalTunBenchmark && targetInfo.allBenchmark && !verifiedLoopbackProxy) {
+  if (allowLocalTunBenchmark && targetInfo.hasBenchmark && !verifiedLoopbackProxy) {
     throw privateBlockedError()
   }
   const bareHost = stripBrackets(targetHost)
@@ -2087,7 +2086,7 @@ export async function createProxyBridge({
               if (closed || aborted || res.destroyed || cancelToken.isCanceled()) return
               const verifiedLoopbackProxy = proxyAddresses.length > 0
                 && proxyAddresses.every(entry => isLoopbackHost(entry.address))
-              if (allowLocalTunBenchmark && resolvedTarget.allBenchmark && !verifiedLoopbackProxy) {
+              if (allowLocalTunBenchmark && resolvedTarget.hasBenchmark && !verifiedLoopbackProxy) {
                 throw privateBlockedError()
               }
               // Trust boundary:

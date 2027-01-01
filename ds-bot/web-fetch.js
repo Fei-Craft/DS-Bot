@@ -22,6 +22,7 @@ import {
   expandIpv6Hextets,
   isBenchmarkIp,
   isPrivateIp as isPrivateNetIp,
+  isProxyBypassed,
   stripIpBrackets,
 } from './src/host/net-safety.js'
 
@@ -277,9 +278,13 @@ async function resolveOutboundProxyRoute(url) {
     }
   } catch {}
   const env = process.env
-  const raw = env.HTTPS_PROXY || env.https_proxy
-    || env.HTTP_PROXY || env.http_proxy
-    || env.ALL_PROXY || env.all_proxy
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80')
+  if (isProxyBypassed(env.no_proxy ?? env.NO_PROXY ?? '', url.hostname, port)) {
+    return { proxied: false, proxy: null }
+  }
+  const raw = url.protocol === 'http:'
+    ? (env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY)
+    : (env.https_proxy || env.HTTPS_PROXY || env.all_proxy || env.ALL_PROXY)
   return { proxied: Boolean(raw), proxy: typeof raw === 'string' && raw.length > 0 ? raw : null }
 }
 
@@ -1028,7 +1033,9 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
         const matchedPublicBridge = proxied ? selectPublicBridgeProxyUrl(currentUrl, routeProxy) : null
         if (proxied && !isInitialDnsPrivateHost) {
           publicProxyUrl = matchedPublicBridge
-          if (publicProxyUrl && tier1State) tier1State.usedPublicBridge = true
+          if (publicProxyUrl && tier1State && redirectsFollowed === 0) {
+            tier1State.initialHostUsedPublicBridge = true
+          }
         } else if (proxied && isInitialDnsPrivateHost && matchedPublicBridge && routeProxy) {
           bridgePinProxyUrl = routeProxy
           bridgePinIps = policy.getInitialDnsPrivateIps()
@@ -1676,7 +1683,7 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
       // stalled direct connection or DNS query still leaves room inside dsh-tool-web's 30s budget
       // for Tier 2 (e.g. OS system proxy) to run.
       const tier1TimeoutMs = canFallback ? Math.min(options.timeoutMs, options.httpTimeoutMs) : options.timeoutMs
-      const tier1State = { initialDnsResolvedPublic: false, initialDnsPrivateIps: null, usedPublicBridge: false }
+      const tier1State = { initialDnsResolvedPublic: false, initialDnsPrivateIps: null, initialHostUsedPublicBridge: false }
 
       let httpResult
       let httpError
@@ -1717,7 +1724,7 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
       const requirePublic = !initialPrivate && (
         redirectedCrossHost
         || tier1State.initialDnsResolvedPublic
-        || tier1State.usedPublicBridge
+        || tier1State.initialHostUsedPublicBridge
         || (Boolean(httpResult) && !tier1State.initialDnsPrivateIps)
       )
       const initialPrivateIps = !initialPrivate && !requirePublic && !redirectedCrossHost
