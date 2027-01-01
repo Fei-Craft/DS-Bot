@@ -199,11 +199,17 @@ export function PresentationPreview({ file }) {
         ref: (el) => { slideRefs.current[idx] = el },
         className: 'dsb-pv-slide',
         'data-active': idx === safeIdx ? '' : undefined,
-        onClick: () => setActiveSlide(idx),
       },
       h('div', { className: 'dsb-pv-slide-head' },
-        h('span', { className: 'dsb-pv-slide-num' }, String(slide.index ?? idx + 1).padStart(2, '0')),
-        slide.title ? h('h3', { className: 'dsb-pv-slide-title' }, slide.title) : null,
+        h('h3', { className: 'dsb-pv-slide-heading' },
+          h('button', {
+            type: 'button',
+            className: 'dsb-pv-slide-btn',
+            'aria-current': idx === safeIdx ? 'step' : undefined,
+            onClick: () => setActiveSlide(idx),
+          },
+          h('span', { className: 'dsb-pv-slide-num' }, String(slide.index ?? idx + 1).padStart(2, '0')),
+          slide.title ? h('span', { className: 'dsb-pv-slide-title' }, slide.title) : null)),
         slide.hidden ? h('span', { className: 'dsb-pv-badge' }, t('Hidden')) : null),
       h('div', { className: 'dsb-pv-slide-body' },
         (slide.items ?? []).map((item, itemIdx) => {
@@ -451,23 +457,22 @@ export function ArchivePreview({
         : null),
     visible.length === 0
       ? h('div', { className: 'dsb-rp-empty' }, entries.length === 0 ? t('Empty archive') : t('No matching files'))
-      : h('div', { className: 'dsb-pv-arc-list', role: 'list' },
+      : h('ul', { className: 'dsb-pv-arc-list', role: 'list' },
         visible.map((entry) => {
           const isDir = entry.kind === 'dir'
           const clickable = !isDir && entry.previewable === true && typeof onSelectEntry === 'function'
-          return h(clickable ? 'button' : 'div', {
-            key: entry.path,
-            role: 'listitem',
-            type: clickable ? 'button' : undefined,
-            className: clickable ? 'dsb-pv-arc-row is-clickable' : 'dsb-pv-arc-row',
-            onClick: clickable ? () => onSelectEntry(entry.path) : undefined,
-          },
-          h('span', { className: 'dsb-pv-arc-ico', 'aria-hidden': true },
-            isDir ? h(FolderIcon) : (entry.encrypted ? h(LockSmallIcon) : h(FileIcon))),
-          h('span', { className: 'dsb-pv-arc-path', title: entry.path }, entry.path),
-          !isDir && Number.isFinite(entry.size)
-            ? h('span', { className: 'dsb-pv-arc-size' }, fileSizeText(entry.size))
-            : null)
+          return h('li', { key: entry.path },
+            h(clickable ? 'button' : 'div', {
+              type: clickable ? 'button' : undefined,
+              className: clickable ? 'dsb-pv-arc-row is-clickable' : 'dsb-pv-arc-row',
+              onClick: clickable ? () => onSelectEntry(entry.path) : undefined,
+            },
+            h('span', { className: 'dsb-pv-arc-ico', 'aria-hidden': true },
+              isDir ? h(FolderIcon) : (entry.encrypted ? h(LockSmallIcon) : h(FileIcon))),
+            h('span', { className: 'dsb-pv-arc-path', title: entry.path }, entry.path),
+            !isDir && Number.isFinite(entry.size)
+              ? h('span', { className: 'dsb-pv-arc-size' }, fileSizeText(entry.size))
+              : null))
         })))
 }
 
@@ -702,8 +707,9 @@ function renderJsonTreeNode(node, onToggle, onCopyValue) {
           ? 'dsb-pv-json-num'
           : 'dsb-pv-json-bool'
     const formatted = typeof value === 'string' ? JSON.stringify(value) : String(value)
-    return h('div', {
+    return h('button', {
       key: node.path,
+      type: 'button',
       className: 'dsb-pv-json-leaf',
       style: { paddingLeft: `${node.depth * 14 + 16}px` },
       onClick: () => onCopyValue(typeof value === 'string' ? value : formatted),
@@ -773,9 +779,11 @@ export function JsonTreePreview({ value }) {
 
   return h('div', { className: 'dsb-pv-json-shell' },
     h('div', { className: 'dsb-pv-banner dsb-pv-json-bar' },
-      h('span', null, copiedNotice
-        ? t('Copied')
-        : (hitCap ? t('Showing first {count} nodes', { count: MAX_JSON_TREE_NODES }) : t('Click a value to copy'))),
+      h('span', null,
+        h('span', { role: 'status' }, copiedNotice ? t('Copied') : ''),
+        !copiedNotice
+          ? (hitCap ? t('Showing first {count} nodes', { count: MAX_JSON_TREE_NODES }) : t('Click a value to copy'))
+          : null),
       h('div', { className: 'dsb-pv-json-actions' },
         h('button', {
           type: 'button',
