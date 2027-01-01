@@ -36,6 +36,10 @@ test('fresh update-handoff.json marker retries single-instance lock even without
   const startWin = state.windows.find(w => (w.options.webPreferences?.additionalArguments ?? []).some(a => a.startsWith('--ds-bot-start=')))
   assert.ok(startWin, 'expected an open start window before hand-off')
   const focusBefore = startWin.focused
+  if (process.platform === 'win32') {
+    app.emit('second-instance', {}, ['DS Bot.exe', '--start-hidden'], process.cwd(), undefined)
+    assert.equal(startWin.focused, focusBefore, 'a login shortcut must not steal focus')
+  }
   app.emit('second-instance', {}, ['DS Bot.exe'], process.cwd(), undefined)
   assert.equal(startWin.focused, focusBefore + 1, 'normal probe focuses the open start window')
 
