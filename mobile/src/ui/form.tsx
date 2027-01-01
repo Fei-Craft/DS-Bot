@@ -6,6 +6,7 @@ import { useInSheet } from '../nav/in-sheet.ts'
 import { OptionSheet, type SheetOption } from './bottom-sheet.tsx'
 import { CheckIcon, ChevronRightIcon } from './icons.tsx'
 import { Press } from './press.tsx'
+import { SafeScreen } from './safe-area.tsx'
 import { radius, shadow, SPRING_SHAPE, SPRING_TAP, type as typeScale, typedRow, useTheme } from './tokens.ts'
 
 // The pages behind the chat — settings, details, forms — are built from the pieces in
@@ -16,15 +17,18 @@ import { radius, shadow, SPRING_SHAPE, SPRING_TAP, type as typeScale, typedRow, 
 // than a list of cards.
 export function Page({ children, plain = false }: { children: ReactNode; plain?: boolean }) {
   const { p, dark } = useTheme()
-  const insets = useSafeAreaInsets()
   const inSheet = useInSheet()
-  const style = { flex: 1, backgroundColor: plain || dark ? p.main : p.sidebar, paddingTop: inSheet ? 0 : insets.top }
+  const backgroundColor = plain || dark ? p.main : p.sidebar
   // Drawn edge to edge, an Android window keeps its size under the keyboard: the page makes
   // room itself, or a field near the bottom would be typed into unseen. In a sheet, the
   // sheet does it for every page it holds.
-  return Platform.OS === 'android' && !inSheet
-    ? <KeyboardAvoidingView behavior="padding" style={style}>{children}</KeyboardAvoidingView>
-    : <View style={style}>{children}</View>
+  return (
+    <SafeScreen edges={['top', 'left', 'right']} backgroundColor={backgroundColor}>
+      {Platform.OS === 'android' && !inSheet
+        ? <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>{children}</KeyboardAvoidingView>
+        : children}
+    </SafeScreen>
+  )
 }
 
 // What a page holds. On iOS the keyboard slides over the page, so the scroll itself makes

@@ -1,6 +1,6 @@
 import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ActivityIndicator, Dimensions, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Dimensions, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
 import { t, clockLabel } from '../../ui/i18n.ts'
@@ -11,6 +11,8 @@ import type { Bot, ShownView } from '../../connection.ts'
 import { imPlatform } from '../../../../ds-bot/src/shared/im-platforms.js'
 import { inBubble, inkColor, radius, type as typeScale, useTheme, type Palette } from '../../ui/tokens.ts'
 import { DeepViewBadge, DeepViewCard } from '../../ui/DeepViewCard.tsx'
+import { SafeModal } from '../../ui/safe-area.tsx'
+import { useAndroidDarkNavigationBar } from '../../ui/system-bars.ts'
 import { Markdown, Selecting, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, getImageCacheGeneration, isImageCacheInvalidatedError, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, subscribeImageCacheGeneration, type CachedImage } from '../../team/image-cache.ts'
@@ -417,6 +419,7 @@ function ImageGrid({ refs, sessionId, p }: { refs: ImageRef[]; sessionId: string
 // Full-screen photos, swiped side to side: the preview at once, the original once it arrives.
 export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs: ImageRef[]; index: number } | null; onClose: () => void }) {
   const insets = useSafeAreaInsets()
+  useAndroidDarkNavigationBar(open !== null)
   const width = Dimensions.get('window').width
   // The page comes from `open.index` in the very render that opens the viewer, and a swipe
   // moves it from there. Waiting for an effect would let the first frame act on the page the
@@ -430,7 +433,7 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
   const activeName = refs[at]?.name
   const photo = useMemo(() => photoFromCachedImage(whole, activeName), [whole, activeName])
   return (
-    <Modal visible={open !== null} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+    <SafeModal variant="custom" visible={open !== null} animationType="fade" onRequestClose={onClose}>
       <View style={styles.viewer}>
         {open !== null ? (
           <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
@@ -460,7 +463,7 @@ export function PhotoViewer({ open, onClose }: { open: { sessionId: string; refs
           />
         )}
       </View>
-    </Modal>
+    </SafeModal>
   )
 }
 

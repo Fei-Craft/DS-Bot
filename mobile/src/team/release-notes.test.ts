@@ -43,6 +43,9 @@ before(async () => {
         specifier === '../storage'
         || specifier === './ReleaseFoil.tsx'
         || specifier === 'react-native'
+        || specifier === 'react-native-safe-area-context'
+        || specifier === '../nav/in-sheet.ts'
+        || specifier === './root-safe-area.tsx'
         || specifier === '../team/app-version.ts'
         || specifier === '../team/app-update-store.ts'
         || specifier === './i18n.ts'
@@ -70,12 +73,34 @@ before(async () => {
           source: `
             export const Linking = { openURL: async (url) => globalThis.__rnReleaseNotesOpenUrl?.(url) }
             export const Modal = ({ children, visible }) => (visible ? children : null)
+            export const Platform = { OS: 'ios' }
             export const Pressable = ({ children, ...props }) => ({ type: 'Pressable', props, children })
             export const ScrollView = ({ children, ...props }) => ({ type: 'ScrollView', props, children })
             export const Text = ({ children, ...props }) => ({ type: 'Text', props, children })
             export const View = ({ children, ...props }) => ({ type: 'View', props, children })
             export const StyleSheet = { create: s => s, absoluteFill: {}, hairlineWidth: 1 }
           `,
+        }
+      }
+      if (url === 'mock:rn:react-native-safe-area-context') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const initialWindowMetrics = null; export const useSafeAreaInsets = () => ({ top: 0, bottom: 0, left: 0, right: 0 })',
+        }
+      }
+      if (url === 'mock:rn:../nav/in-sheet.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const InSheet = { Provider: ({ children }) => children }; export const useInSheet = () => false',
+        }
+      }
+      if (url === 'mock:rn:./root-safe-area.tsx') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const RootSafeAreaInsetsProvider = ({ children }) => children; export const useRootSafeAreaInsets = () => null',
         }
       }
       if (url === 'mock:rn:../team/app-version.ts') {
@@ -673,6 +698,11 @@ test('ReleaseNotesModal stateful hooks handle optimistic channel switch, { ok: f
       return {
         getLang: () => 'en',
         t: (k: string, vars: Record<string, unknown> = {}) => k.replace(/\{(\w+)\}/g, (_, key) => String(vars[key] ?? '')),
+      }
+    }
+    if (id === './safe-area.tsx') {
+      return {
+        SafeModal: ({ children, visible }: { children?: unknown; visible?: boolean }) => (visible ? children : null),
       }
     }
     if (id === './tokens.ts') {

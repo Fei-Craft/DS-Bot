@@ -7,7 +7,7 @@ import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackPar
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
 import { setLang } from './src/ui/i18n.ts'
-import { SafeAreaProvider } from 'react-native-safe-area-context'
+import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
 import { startAppUpdateMonitor } from './src/team/app-update-store.ts'
@@ -28,6 +28,8 @@ import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.ts
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
 import { avatarClock, noteInput } from './src/ui/avatar/host.ts'
 import { palette, ThemeContext, useTheme } from './src/ui/tokens.ts'
+import { RootSafeAreaInsetsProvider } from './src/ui/root-safe-area.tsx'
+import { useAndroidSystemBars } from './src/ui/system-bars.ts'
 import { Pair } from './src/screens/Pair.tsx'
 import ShellB from './src/nav/ShellB.tsx'
 import { BrowserSession } from './src/team/BrowserSession'
@@ -62,6 +64,12 @@ function useLang(): string | undefined {
   return lang
 }
 
+function AndroidSystemBarsSync() {
+  const { dark, p } = useTheme()
+  useAndroidSystemBars(dark, p.main)
+  return null
+}
+
 function ThemeProvider({ children }: { children: React.ReactNode }) {
   const dark = useDark()
   const { team } = useTeam()
@@ -74,7 +82,12 @@ function ThemeProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dark, theme, accent, themesKey],
   )
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+  return (
+    <ThemeContext.Provider value={value}>
+      <AndroidSystemBarsSync />
+      {children}
+    </ThemeContext.Provider>
+  )
 }
 
 function isOnRootChat(state: NavigationState | undefined): boolean {
@@ -118,6 +131,7 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled, announcementsReady = f
   }), [dark, value])
   return (
     <ThemeContext.Provider value={value}>
+      <AndroidSystemBarsSync />
       <NavigationContainer
         key={lang}
         theme={navTheme}
@@ -326,8 +340,8 @@ function Boot({ lang }: { lang?: string }) {
   if (DEMO && lang !== undefined && seenReady) {
     return <ComputersCtx.Provider value={actions}><DemoProvider><ThemedShell lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} /></DemoProvider></ComputersCtx.Provider>
   }
-  if (bootError !== null) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><Text style={{ color: p.danger }}>{bootError}</Text></View>
-  if (identity === null || computer === undefined || lang === undefined || !seenReady) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><ActivityIndicator color={p.accent} /></View>
+  if (bootError !== null) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><AndroidSystemBarsSync /><Text style={{ color: p.danger }}>{bootError}</Text></View>
+  if (identity === null || computer === undefined || lang === undefined || !seenReady) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><AndroidSystemBarsSync /><ActivityIndicator color={p.accent} /></View>
   if (computer === null || adding) return <ThemeProvider><Pair identity={identity} offer={offer} onPaired={paired} onCancel={computer !== null ? () => { setAdding(false); setOffer(null) } : undefined} /></ThemeProvider>
   return <ComputersCtx.Provider value={actions}><Linked computer={computer} identity={identity} lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} announcementsReady={releaseNotesSettled} /></ComputersCtx.Provider>
 }
@@ -339,13 +353,15 @@ export default function App() {
   return (
     // A touch anywhere keeps the marks awake (avatar/clock.ts rests them after a while).
     <GestureHandlerRootView style={{ flex: 1 }} onTouchStart={noteInput}>
-      <SafeAreaProvider>
-        <ThemeContext.Provider value={rootTheme}>
-          <ErrorBoundary>
-            <BrowserSession><Boot lang={lang} /></BrowserSession>
-          </ErrorBoundary>
-        </ThemeContext.Provider>
-        <StatusBar style={dark ? 'light' : 'dark'} />
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <RootSafeAreaInsetsProvider>
+          <ThemeContext.Provider value={rootTheme}>
+            <ErrorBoundary>
+              <BrowserSession><Boot lang={lang} /></BrowserSession>
+            </ErrorBoundary>
+          </ThemeContext.Provider>
+          <StatusBar style={dark ? 'light' : 'dark'} />
+        </RootSafeAreaInsetsProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   )

@@ -1171,6 +1171,7 @@ interface BrowserFrame { mime: string; data: string; url?: string; title?: strin
 
 export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack: () => void } }) {
   const { p, dark } = useTheme()
+  const insets = useSafeAreaInsets()
   const { team, call } = useTeam()
   const active = useForegroundActive()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
@@ -1220,7 +1221,7 @@ export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack
   return (
     <Page>
       <TopBar title={t('Browser')} onBack={() => navigation.goBack()} />
-      <ScrollView contentContainerStyle={{ padding: PAGE_INSET }}>
+      <ScrollView contentContainerStyle={{ padding: PAGE_INSET, paddingBottom: PAGE_INSET + insets.bottom }}>
         {frame?.data ? (
           <Image source={{ uri: `data:${frame.mime};base64,${frame.data}` }} style={{ width: '100%', aspectRatio: 0.62, borderRadius: radius.card, backgroundColor: p.hover }} resizeMode="contain" />
         ) : null}

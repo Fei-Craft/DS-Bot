@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ActivityIndicator, Animated, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
+import { ActivityIndicator, Animated, AppState, Dimensions, FlatList, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, View, ScrollView, type ListRenderItem } from 'react-native'
 import { useReducedMotion } from 'react-native-reanimated'
 import { useIsFocused, useNavigation } from '@react-navigation/native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -19,6 +19,7 @@ import { computerAsksForChat, questionsForChat, viewsForChat } from '../nav/pend
 import { markSeen } from '../team/seen.ts'
 import { t } from '../ui/i18n.ts'
 import { ErrorBoundary } from '../ui/error-boundary.tsx'
+import { SafeModal as Modal } from '../ui/safe-area.tsx'
 import { afterSheets } from '../ui/sheet-exit.ts'
 import { botPalette, floorOf, shadow, useTheme } from '../ui/tokens.ts'
 import { TopBar } from '../ui/top-bar.tsx'
@@ -1221,9 +1222,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           </ScrollView>
         </Sheet>
       </Modal>
-      <Modal visible={preview !== null} animationType="slide" onRequestClose={closePreview}>
+      <Modal variant="fullscreen" includeBottom visible={preview !== null} animationType="slide" onRequestClose={closePreview}>
         {preview !== null ? (
-          <View style={[styles.reader, { backgroundColor: p.main, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+          <View style={styles.reader}>
             <TopBar title={preview.name} leave="close" onBack={closePreview} />
             {preview.error !== undefined ? <Text accessibilityRole="alert" style={[type.bubble, { color: p.ink, margin: 20 }]}>{preview.error}</Text>
               : preview.body === undefined ? <ActivityIndicator style={styles.loading} color={p.accent} />

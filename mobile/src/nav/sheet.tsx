@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from 'react-native'
-import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context'
 import { Press } from '../ui/press.tsx'
+import { SafeScreen } from '../ui/safe-area.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
 import { type as typeScale, useTheme } from '../ui/tokens.ts'
 import { InSheet } from './in-sheet.ts'
@@ -9,24 +10,37 @@ export { confirmDanger } from './confirm-danger'
 export { useInSheet } from './in-sheet.ts'
 
 // A page that slides up over the chat (Settings, Needs you, Create new Bot, Create
-// group chat). Its own safe-area provider measures the sheet: on iOS a page sheet
-// starts below the status bar, on Android it covers the screen.
+// group chat). On iOS a page sheet starts below the status bar and needs its own
+// SafeAreaProvider seeded with initialWindowMetrics so it measures without a blank
+// first frame; on Android and Web it shares the root window metrics directly.
+// Bottom inset is left to scrollable sheet bodies or nested SafeScreens.
 export function Sheet({ children }: { children: ReactNode }) {
-  return <SafeAreaProvider><InSheet.Provider value={true}><SheetBody>{children}</SheetBody></InSheet.Provider></SafeAreaProvider>
+  const content = (
+    <InSheet.Provider value={true}>
+      <SheetBody>{children}</SheetBody>
+    </InSheet.Provider>
+  )
+  if (Platform.OS === 'ios') {
+    return <SafeAreaProvider initialMetrics={initialWindowMetrics}>{content}</SafeAreaProvider>
+  }
+  return content
 }
+
 function SheetBody({ children }: { children: ReactNode }) {
   const { p, dark } = useTheme()
-  const insets = useSafeAreaInsets()
-  const style = { flex: 1, backgroundColor: dark ? p.main : p.sidebar, paddingTop: Platform.OS === 'ios' ? 0 : insets.top }
-  return Platform.OS === 'android'
-    ? <KeyboardAvoidingView behavior="padding" style={style}>{children}</KeyboardAvoidingView>
-    : (
-        <View style={style}>
-          {/* The sheet's own, so it stays put while pages slide inside it. */}
-          {Platform.OS === 'ios' ? <View style={[styles.grab, { backgroundColor: p.line2 }]} /> : null}
-          {children}
-        </View>
-      )
+  return (
+    <SafeScreen edges={['top', 'left', 'right']} backgroundColor={dark ? p.main : p.sidebar}>
+      {Platform.OS === 'android'
+        ? <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>{children}</KeyboardAvoidingView>
+        : (
+            <>
+              {/* The sheet's own, so it stays put while pages slide inside it. */}
+              {Platform.OS === 'ios' ? <View style={[styles.grab, { backgroundColor: p.line2 }]} /> : null}
+              {children}
+            </>
+          )}
+    </SafeScreen>
+  )
 }
 
 // The sheet's bar: what it is, a close button to leave and, for a form, the action that

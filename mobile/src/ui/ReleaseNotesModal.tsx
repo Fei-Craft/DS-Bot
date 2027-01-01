@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import {
   cleanSemver,
   filterReleaseCards,
@@ -20,6 +20,7 @@ import {
 } from '../team/release-notes.ts'
 import { ReleaseFoil } from './ReleaseFoil.tsx'
 import { getLang, t } from './i18n.ts'
+import { SafeModal } from './safe-area.tsx'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
 const RELEASES_URL = 'https://github.com/Fei-Craft/DS-Bot/releases'
@@ -171,18 +172,14 @@ export function ReleaseNotesModal({
   const sponsorLinkLabel = sponsor?.ctaLabel || (sponsor?.provider ? t('Get API key') : t('Learn more'))
 
   return (
-    <Modal
+    <SafeModal
+      variant="card"
       visible={modal.open}
-      transparent
       animationType="fade"
+      backdropColor="rgba(0,0,0,0.4)"
       onRequestClose={() => closeMobileReleaseNotes()}
     >
-      <View style={styles.backdrop}>
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={() => closeMobileReleaseNotes()}
-        />
-        <View style={[styles.card, { backgroundColor: p.main, borderColor: p.line2 }, shadow(4)]}>
+      <View style={[styles.card, { backgroundColor: p.main, borderColor: p.line2 }, shadow(4)]}>
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
               <Text style={[type.headerTitle, { color: p.ink }]}>{titleText}</Text>
@@ -350,19 +347,11 @@ export function ReleaseNotesModal({
             </Pressable>
           </View>
         </View>
-      </View>
-    </Modal>
+    </SafeModal>
   )
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
   card: {
     width: '100%',
     maxWidth: 440,
