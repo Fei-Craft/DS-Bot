@@ -879,7 +879,7 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
     assert.ok(listbox, 'SelectMenu listbox portal mounts on document.body')
     assert.equal(Boolean(listbox.inert), false, 'open SelectMenu popup stays interactive')
 
-    // Modified Tab shortcuts (Ctrl/Meta/Alt+Tab) while SelectMenu is open must pass through without closing or refocusing trigger.
+    // Modified Tab shortcuts (Ctrl/Meta/Alt+Tab) and already-defaultPrevented Tab events while SelectMenu is open must pass through without closing or refocusing trigger.
     const focusBeforeModTab = doc.activeElement
     for (const mods of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
       act(() => {
@@ -889,6 +889,14 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
       assert.equal(selBtn.getAttribute('aria-expanded'), 'true', `SelectMenu must stay open on Tab with ${Object.keys(mods)[0]}`)
       assert.equal(doc.activeElement, focusBeforeModTab, `SelectMenu must not move focus on Tab with ${Object.keys(mods)[0]}`)
     }
+    const preventedSelectTab = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    preventedSelectTab.preventDefault()
+    act(() => {
+      listbox.dispatchEvent(preventedSelectTab)
+    })
+    assert.equal(listbox.hasAttribute('data-leaving'), false, 'SelectMenu must ignore already-defaultPrevented Tab')
+    assert.equal(selBtn.getAttribute('aria-expanded'), 'true', 'SelectMenu must stay open on already-defaultPrevented Tab')
+    assert.equal(doc.activeElement, focusBeforeModTab, 'SelectMenu must not move focus on already-defaultPrevented Tab')
 
     // If focus moved outside an open SelectMenu (e.g. via a global shortcut), pressing Tab closes the menu without yanking focus back to trigger.
     let activeAfterSelectMenuKey = null

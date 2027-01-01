@@ -52054,7 +52054,7 @@ function SelectMenu({
     };
     const onKey = (event) => {
       if (event.key === "Tab") {
-        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
         const box3 = menu.current;
         const active2 = typeof document === "undefined" ? null : document.activeElement;
         const ownsFocus = !active2 || active2 === box3 || active2 === button.current || Boolean(box3?.contains?.(active2));

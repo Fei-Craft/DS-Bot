@@ -273,7 +273,7 @@ export function SelectMenu({
     }
     const onKey = (event) => {
       if (event.key === 'Tab') {
-        if (event.ctrlKey || event.metaKey || event.altKey) return
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
         const box = menu.current
         const active = typeof document === 'undefined' ? null : document.activeElement
         const ownsFocus = !active || active === box || active === button.current || Boolean(box?.contains?.(active))
