@@ -479,7 +479,7 @@ test('host channel speech-transcribe fails closed on empty/whitespace/null/auto/
 
 // --- 3. Plugin-mode CSS & pendingInteractions bridge ---
 
-test('styles-dsh selectors match BOTH DSH 0.2.2 flat DOM and DSH 0.3.0 [data-slot-item] DOM without nested :has', () => {
+test('styles-dsh selectors match DSH 0.2.2 flat DOM, 0.3.0 [data-slot-item] DOM and the 0.4.0 wrapped attachments slot without nested :has', () => {
   const css = `${DSH_SHELL_CSS}\n${DSH_CONVERSATION_CSS}\n${DSH_RETURN_CSS}`
   assert.doesNotMatch(css, /:has\([^)]*:has\(/, 'CSS Level 4 forbids nested :has()')
   assert.doesNotMatch(css, />:is\([^)]*\[data-slot-item\]>/, 'must not combine child combinator with :is([data-slot-item]>...)')
@@ -501,6 +501,12 @@ test('styles-dsh selectors match BOTH DSH 0.2.2 flat DOM and DSH 0.3.0 [data-slo
       <div data-composer-card id="card3">
         <div data-slot="conversation.input.attachments"><div data-slot-item><div id="rail3" class="x_rail"></div></div></div>
         <div data-input-scroll id="scroll3"></div>
+      </div>
+    </div>
+    <div id="v040">
+      <div data-composer-card id="card4">
+        <div class="x_attachments"><div data-slot="conversation.input.attachments"><div id="rail4" class="x_rail"></div></div></div>
+        <div data-input-scroll id="scroll4"></div>
       </div>
     </div>
   </body>`)
@@ -526,10 +532,14 @@ test('styles-dsh selectors match BOTH DSH 0.2.2 flat DOM and DSH 0.3.0 [data-slo
   assert.equal(doc.querySelector('#v022').querySelector(appearanceSel)?.id, 'first2')
   assert.equal(doc.querySelector('#v030').querySelector(appearanceSel)?.id, 'first3')
 
-  const railSel = '[data-composer-card]>[data-slot="conversation.input.attachments"]>[class*="_rail"],[data-composer-card]>[data-slot="conversation.input.attachments"]>[data-slot-item]>[class*="_rail"]'
+  // DSH 0.4.0 wraps the attachments slot in its own display:contents box
+  // (#5016), so the seat is a descendant of the card while the rail stays the
+  // slot's own child; the flat and the [data-slot-item] shapes keep matching.
+  const railSel = '[data-composer-card] [data-slot="conversation.input.attachments"]>[class*="_rail"],[data-composer-card] [data-slot="conversation.input.attachments"]>[data-slot-item]>[class*="_rail"]'
   assert.ok(css.includes(railSel))
   assert.equal(doc.querySelector('#v022').querySelector(railSel)?.id, 'rail2')
   assert.equal(doc.querySelector('#v030').querySelector(railSel)?.id, 'rail3')
+  assert.equal(doc.querySelector('#v040').querySelector(railSel)?.id, 'rail4')
 })
 
 test('createSessionStatusSource merges DSH 0.3.0 dotted uiSession.pendingInteractions and makeTailContext exposes usePendingInteractions', () => {
