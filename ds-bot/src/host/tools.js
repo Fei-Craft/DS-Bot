@@ -10,7 +10,7 @@ import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import { codeModeRegistries } from './code-mode/registry-view.js'
-import { isPtcToolRoot, sameToolDefinition, unwrapToolOrigin } from './dsh-tools-compat.js'
+import { isPtcToolRoot, observeRouterMask, routerHasPtcRoot, sameToolDefinition, unwrapToolOrigin } from './dsh-tools-compat.js'
 import { isProviderGateRewritten } from './provider-gate.js'
 import {
   CATALOG_PACK_TOOLS,
@@ -3513,7 +3513,10 @@ export function install(rt) {
         }
 
         getAll(scope) {
-          return super.getAll(scope).filter(tool => !denied(scope, tool.name))
+          const entries = super.getAll(scope)
+          const visible = entries.filter(tool => !denied(scope, tool.name))
+          observeRouterMask(rt, scope, entries, visible)
+          return visible
         }
       }())
       if (typeof dispose === 'function') disposeToolHosts = dispose
@@ -4184,7 +4187,7 @@ export function install(rt) {
           const tools = agent.ctx?.tools
           let ptcRoot = false
           if (typeof tools?.setRoot === 'function') {
-            try { ptcRoot = isPtcToolRoot(tools.getAll(agent)) } catch {}
+            try { ptcRoot = routerHasPtcRoot(rt, tools, agent) } catch {}
           }
           if (ptcRoot) {
             const key = dshScopeOf(agent.ctx)

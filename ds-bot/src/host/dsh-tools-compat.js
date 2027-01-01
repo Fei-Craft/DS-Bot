@@ -21,6 +21,29 @@ export function isPtcToolRoot(entries) {
   return Array.isArray(entries) && entries.length === 1 && entries[0]?.name === 'run_code'
 }
 
+// DSH rebuilds the list returned by the host. For the duration of this
+// synchronous read only, let our own filter attest that it hid a PTC root.
+// An empty list alone (including another host's policy) proves nothing.
+const routerLookups = new WeakMap()
+
+export function routerHasPtcRoot(rt, tools, scope) {
+  const previous = routerLookups.get(rt)
+  const lookup = { scope, masked: false }
+  routerLookups.set(rt, lookup)
+  try {
+    const entries = tools.getAll(scope)
+    return isPtcToolRoot(entries) || (lookup.masked && entries.length === 0)
+  } finally {
+    if (previous) routerLookups.set(rt, previous)
+    else routerLookups.delete(rt)
+  }
+}
+
+export function observeRouterMask(rt, scope, entries, visible) {
+  const lookup = routerLookups.get(rt)
+  if (lookup && lookup.scope === scope) lookup.masked = visible.length === 0 && isPtcToolRoot(entries)
+}
+
 // DSH 0.2.2 synthesizes run_code in the PTC executor rather than registering
 // it as a tool. The executor's public prompt sections identify that surface.
 export function hasPtcExecutorSection(sections, activeOnly = false) {
