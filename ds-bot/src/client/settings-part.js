@@ -8,7 +8,7 @@ import { AdminStar, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { modelLine } from './bot-models-page.js'
 import { Collapse } from './ui/collapse.js'
-import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
+import { Choice, MiddleEllipsis, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { WorkerRoutingSection } from './worker-settings.js'
@@ -198,40 +198,155 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   ]
 }
 
-// The desktop app's preload hands its window `dsBotApp` so data can be moved; in browser
-// or standalone DSH sessions, `folders` still reports the live data path as read-only.
+// Shared across LocationsSection mounts so switching Settings tabs while a workspace change,
+// data move, or team import is in flight keeps the controls locked until the operation settles.
+const locationsOp = {
+  busy: false,
+  listeners: new Set(),
+  notify() {
+    for (const listener of this.listeners) listener(this.busy)
+  },
+}
+
+// The desktop app's preload hands its window `dsBotApp` so data can be moved or a DSH team
+// imported; in browser or standalone DSH sessions, `folders` still reports the live data path as read-only.
 function LocationsSection({ actions, run, readOnly = false }) {
   const app = globalThis.dsBotApp
   const [team, setTeam] = useState(null)
   const [data, setData] = useState(null)
+  const [importInfo, setImportInfo] = useState(null)
   // One change at a time: the data move checks the new folder against the team workspace, and
-  // a later team workspace must not finish before an earlier one.
-  const [moving, setMoving] = useState(false)
-  const busy = useRef(false)
+  // a later team workspace or team import must not overlap with an earlier operation.
+  const [moving, setMoving] = useState(locationsOp.busy)
+  const mounted = useRef(true)
+  const statusInFlight = useRef(null)
+  const statusSeq = useRef(0)
+  const lastPassiveStatusAt = useRef(0)
+  const refreshImportStatus = ({ force = false } = {}) => {
+    if (typeof app?.importStatus !== 'function') return Promise.resolve(null)
+    if (!force && statusInFlight.current !== null) return statusInFlight.current
+    const seq = ++statusSeq.current
+    const pending = Promise.resolve(app.importStatus())
+      .then((info) => {
+        if (mounted.current && seq === statusSeq.current) setImportInfo(info)
+        return info
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (statusInFlight.current === pending) statusInFlight.current = null
+      })
+    statusInFlight.current = pending
+    return pending
+  }
   useEffect(() => {
+    mounted.current = true
+    let active = true
+    setMoving(locationsOp.busy)
+    const onBusy = (next) => {
+      if (!active) return
+      setMoving(next)
+      if (!next) {
+        void Promise.resolve(actions.folders()).then((info) => {
+          if (active && info?.team !== undefined) setTeam(info.team ?? null)
+        }).catch(() => {})
+        if (app !== undefined) void refreshImportStatus({ force: true })
+      }
+    }
+    locationsOp.listeners.add(onBusy)
     void Promise.resolve(actions.folders()).then((info) => {
+      if (!active) return
       setTeam(info?.team ?? null)
       if (app === undefined && info?.data) setData({ path: info.data, fixed: true })
     }).catch(() => {})
-    if (app !== undefined) void Promise.resolve(app.dataLocation()).then(setData).catch(() => {})
+    if (app !== undefined) {
+      void Promise.resolve(app.dataLocation()).then((info) => { if (active) setData(info) }).catch(() => {})
+      void refreshImportStatus()
+    }
+    const refreshPassive = () => {
+      const now = Date.now()
+      if (now - lastPassiveStatusAt.current < 1500) return
+      lastPassiveStatusAt.current = now
+      void refreshImportStatus()
+    }
+    const onFocus = () => { refreshPassive() }
+    const onVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') refreshPassive()
+    }
+    if (app !== undefined && typeof app.importStatus === 'function') {
+      globalThis.window?.addEventListener?.('focus', onFocus)
+      globalThis.document?.addEventListener?.('visibilitychange', onVisible)
+    }
+    return () => {
+      active = false
+      mounted.current = false
+      locationsOp.listeners.delete(onBusy)
+      globalThis.window?.removeEventListener?.('focus', onFocus)
+      globalThis.document?.removeEventListener?.('visibilitychange', onVisible)
+    }
   }, [])
-  const pickTeam = (path) => {
-    if (busy.current || readOnly) return undefined
-    busy.current = true
-    setMoving(true)
-    return run(Promise.resolve(actions.setTeamWorkspace(path)).then((answer) => {
-      setTeam(answer.team)
-      app?.teamWorkspaceChanged(answer.team)
-    }).finally(() => {
-      busy.current = false
-      setMoving(false)
+  const runExclusive = (task) => {
+    if (locationsOp.busy || readOnly) return undefined
+    locationsOp.busy = true
+    locationsOp.notify()
+    let pending
+    try {
+      pending = Promise.resolve(task())
+    } catch (error) {
+      pending = Promise.reject(error)
+    }
+    return run(pending.finally(() => {
+      locationsOp.busy = false
+      locationsOp.notify()
     }))
   }
+  const pickTeam = path => runExclusive(() => Promise.resolve(actions.setTeamWorkspace(path)).then((answer) => {
+    if (mounted.current) setTeam(answer.team)
+    app?.teamWorkspaceChanged(answer.team)
+    void refreshImportStatus({ force: true })
+  }))
+  const moveData = () => {
+    if (typeof app?.moveData !== 'function') return
+    void runExclusive(() => app.moveData(team ?? undefined))
+  }
+  const importFixed = Boolean(data?.fixed) || Boolean(importInfo?.fixed)
+  const importDisabled = moving || readOnly || importFixed
+  const startImport = () => {
+    if (importDisabled || typeof app?.importTeam !== 'function') return
+    void runExclusive(() => Promise.resolve(app.importTeam()).then(async (started) => {
+      if (started === false) {
+        const latest = await refreshImportStatus({ force: true })
+        if (latest !== null && !latest.available) {
+          throw new Error(latest.reason === 'workspace'
+            ? t('Choose a different team workspace before importing.')
+            : t('No DeepSeek Harness team found to import.'))
+        }
+      }
+    }))
+  }
+  const importHint = importInfo?.available
+    ? (() => {
+      const fromPath = importInfo.from ?? ''
+      const pathToken = '\u0000PATH\u0000'
+      const template = t('Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot', {
+        bots: t(importInfo.bots === 1 ? '{count} Bot' : '{count} Bots', { count: importInfo.bots ?? 0 }),
+        groups: t(importInfo.rooms === 1 ? '{count} group chat' : '{count} group chats', { count: importInfo.rooms ?? 0 }),
+        path: pathToken,
+      })
+      const parts = template.split(pathToken)
+      return parts.length === 2
+        ? [parts[0], h(MiddleEllipsis, { key: 'path', text: fromPath, kind: 'path' }), parts[1]]
+        : template.replaceAll(pathToken, fromPath)
+    })()
+    : null
   return h(SetSection, { className: 'bt-set-places', tour: 'locations', settingId: 'locations' },
     h(SetRow, { label: t('Team workspace'), settingId: 'team-workspace' },
       team === null ? null : h(FolderMenu, { value: team, team: true, actions, run, onPick: pickTeam, disabled: moving || readOnly })),
     data === null ? null : h(SetRow, { label: t('Data location'), hint: data.path, settingId: 'data-location' },
-      data.fixed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: moving || readOnly, onClick: () => { if (!busy.current && !readOnly) void run(app.moveData(team ?? undefined)) } }, t('Change…'))))
+      data.fixed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: moving || readOnly, onClick: moveData }, t('Change…'))),
+    app !== undefined && importInfo?.available && !importFixed
+      ? h(SetRow, { label: t('DeepSeek Harness team'), hint: importHint, settingId: 'dsh-team-import' },
+        h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: importDisabled, onClick: startImport }, t('Import…')))
+      : null)
 }
 
 const PROXY_OPTIONS = [

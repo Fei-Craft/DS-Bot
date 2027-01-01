@@ -52,8 +52,14 @@ export const dshHomeOf = value => resolve(expandHome(value?.trim() ? value : joi
 
 export function install(rt) {
   const { ctx, state } = rt
+  const hostIpc = rt.hostIpc ?? (process.env.DS_BOT_APP === '1' && typeof process.send === 'function' ? process : null)
+  const notifyTeamWorkspace = (path) => {
+    if (typeof path !== 'string' || !isAbsolute(path)) return
+    try { hostIpc?.send?.({ type: 'ds-bot:team-workspace-changed', path }) } catch { /* IPC closed */ }
+  }
 
   const teamFolder = () => workspacePathOf(ctx.workspaceRegistry, ctx.workspaceRegistry?.get?.(state.workspaceId))
+  notifyTeamWorkspace(teamFolder())
   // The desktop app names the folder the user chose for the Bots' files.
   const defaultTeamFolder = () => rt.config.workspace ?? (process.env.DS_BOT_WORKSPACE?.trim() || join(rt.home, 'workspace'))
   // A member's own pick inside one group, made with working_directory there: a path,
@@ -193,6 +199,7 @@ export function install(rt) {
     const workspace = await ctx.workspaceRegistry.resolveByPath(path) ?? await ctx.workspaceRegistry.create(path, 'DS Bot')
     state.workspaceId = workspace.id
     await rt.save()
+    notifyTeamWorkspace(path)
     return path
   }
 

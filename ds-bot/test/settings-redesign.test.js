@@ -2058,9 +2058,318 @@ test('General Locations shows Data location from folders() fallback when dsBotAp
       const text = textOf(tree)
       assert.match(text, /Data location/)
       assert.match(text, /\/tmp\/dsh-data/)
+      assert.doesNotMatch(text, /DeepSeek Harness team/)
       harness.unmount()
     } finally {
       if (prevApp !== undefined) globalThis.dsBotApp = prevApp
+    }
+  })
+})
+
+test('General Locations renders DeepSeek Harness team import row when detected and invokes dsBotApp.importTeam', async () => {
+  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const prevApp = globalThis.dsBotApp
+    const imported = []
+    globalThis.dsBotApp = {
+      dataLocation: () => Promise.resolve({ path: '/tmp/ds-bot-data', fixed: false }),
+      moveData: () => Promise.resolve(false),
+      importStatus: () => Promise.resolve({ available: true, from: '/tmp/user-dsh', bots: 4, rooms: 2, fixed: false }),
+      importTeam: (...args) => { imported.push(args); return Promise.resolve(true) },
+      teamWorkspaceChanged() {},
+    }
+    try {
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog } = mod.exports
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        folders: () => Promise.resolve({ team: '/tmp/team-ws', data: '/tmp/ds-bot-data' }),
+        setPrefs: () => Promise.resolve(),
+      }
+      const draw = (roster = baseRoster) => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
+        page: 'general', id: null, roster, actions, useUpdate: sel => sel({}),
+      }))
+      draw()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const tree = draw()
+      const text = textOf(tree)
+      assert.match(text, /DeepSeek Harness team/)
+      assert.match(text, /Found 4 Bots, 2 group chats in \/tmp\/user-dsh/)
+      const pathEllipsis = findAll(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('bt-mid-ellipsis') && textOf(n) === '/tmp/user-dsh')[0]
+      assert.ok(pathEllipsis, 'source path rendered with MiddleEllipsis')
+      const importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.ok(importBtn, 'Import… button rendered')
+      assert.equal(importBtn.props.disabled, false)
+      importBtn.props.onClick()
+      assert.deepEqual(imported, [[]])
+
+      // Read-only roster disables the Import… button.
+      const roTree = draw({ ...baseRoster, readOnly: true })
+      const roImportBtn = findAll(roTree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.equal(roImportBtn.props.disabled, true)
+      harness.unmount()
+    } finally {
+      if (prevApp === undefined) delete globalThis.dsBotApp
+      else globalThis.dsBotApp = prevApp
+    }
+  })
+})
+
+test('General Locations refreshes importStatus on false return and recovers when runExclusive task throws synchronously', async () => {
+  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const prevApp = globalThis.dsBotApp
+    const prevAdd = globalThis.window.addEventListener
+    const prevRemove = globalThis.window.removeEventListener
+    const focusListeners = new Set()
+    globalThis.window.addEventListener = (type, fn) => {
+      if (type === 'focus') focusListeners.add(fn)
+    }
+    globalThis.window.removeEventListener = (type, fn) => {
+      if (type === 'focus') focusListeners.delete(fn)
+    }
+    let available = true
+    let throwSync = true
+    let statusCalls = 0
+    globalThis.dsBotApp = {
+      dataLocation: () => Promise.resolve({ path: '/tmp/ds-bot-data', fixed: false }),
+      moveData: () => Promise.resolve(false),
+      importStatus: () => {
+        statusCalls += 1
+        return Promise.resolve(available ? { available: true, from: '/tmp/user-dsh', bots: 2, rooms: 1, fixed: false } : { available: false, fixed: false })
+      },
+      importTeam: () => {
+        if (throwSync) {
+          throwSync = false
+          throw new Error('sync IPC failure')
+        }
+        return Promise.resolve(false)
+      },
+      teamWorkspaceChanged() {},
+    }
+    try {
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog } = mod.exports
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        folders: () => Promise.resolve({ team: '/tmp/team-ws', data: '/tmp/ds-bot-data' }),
+        setPrefs: () => Promise.resolve(),
+      }
+      const frameRef = { current: null }
+      const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef,
+        page: 'general', id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
+      }))
+      draw()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      let tree = draw()
+      let importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.ok(importBtn)
+      assert.equal(importBtn.props.disabled, false)
+
+      // 1. Synchronous throw inside task() must not permanently disable the button.
+      importBtn.props.onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const errTree = draw()
+      assert.match(textOf(errTree), /sync IPC failure/)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = draw()
+      importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.ok(importBtn, 'Import… button remains rendered after synchronous throw')
+      assert.equal(importBtn.props.disabled, false, 'button re-enabled after synchronous task throw')
+
+      // 2. When workspace becomes invalid and importTeam returns false, status refreshes with reason: 'workspace', surfaces workspace error, and hides row.
+      let statusResult = { available: false, fixed: false, reason: 'workspace' }
+      globalThis.dsBotApp.importStatus = () => {
+        statusCalls += 1
+        return Promise.resolve(statusResult)
+      }
+      const beforeWsCalls = statusCalls
+      importBtn.props.onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const wsErrTree = draw()
+      assert.ok(statusCalls > beforeWsCalls, 'importStatus refreshed after false return for invalid workspace')
+      assert.match(textOf(wsErrTree), /Choose a different team workspace before importing\./)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = draw()
+      assert.doesNotMatch(textOf(tree), /DeepSeek Harness team/)
+
+      // 3. When source team disappears and importTeam returns false, status refreshes, row hides, and error displays.
+      await new Promise(resolve => setTimeout(resolve, 0))
+      statusResult = { available: true, from: '/tmp/user-dsh', bots: 2, rooms: 1, fixed: false }
+      const beforeBurst = statusCalls
+      for (const fn of focusListeners) { fn(); fn() }
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert.equal(statusCalls, beforeBurst + 1, 'rapid passive focus refreshes are throttled')
+      tree = draw()
+      importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.ok(importBtn, 'Import… button reappears after focus refresh')
+      statusResult = { available: false, fixed: false }
+      const beforeCalls = statusCalls
+      importBtn.props.onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const errTree2 = draw()
+      assert.ok(statusCalls > beforeCalls, 'importStatus refreshed after false return')
+      assert.match(textOf(errTree2), /No DeepSeek Harness team found to import\./)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = draw()
+      assert.doesNotMatch(textOf(tree), /DeepSeek Harness team/)
+      harness.unmount()
+    } finally {
+      globalThis.window.addEventListener = prevAdd
+      globalThis.window.removeEventListener = prevRemove
+      if (prevApp === undefined) delete globalThis.dsBotApp
+      else globalThis.dsBotApp = prevApp
+    }
+  })
+})
+
+test('General Locations omits DeepSeek Harness team row when data location is fixed', async () => {
+  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const prevApp = globalThis.dsBotApp
+    globalThis.dsBotApp = {
+      dataLocation: () => Promise.resolve({ path: '/tmp/ds-bot-data', fixed: true }),
+      moveData: () => Promise.resolve(false),
+      importStatus: () => Promise.resolve({ available: true, from: '/tmp/user-dsh', bots: 2, rooms: 1, fixed: true }),
+      importTeam: () => Promise.resolve(false),
+      teamWorkspaceChanged() {},
+    }
+    try {
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog } = mod.exports
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        folders: () => Promise.resolve({ team: '/tmp/team-ws', data: '/tmp/ds-bot-data' }),
+        setPrefs: () => Promise.resolve(),
+      }
+      const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
+        page: 'general', id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
+      }))
+      draw()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const tree = draw()
+      assert.doesNotMatch(textOf(tree), /DeepSeek Harness team/)
+      harness.unmount()
+    } finally {
+      if (prevApp === undefined) delete globalThis.dsBotApp
+      else globalThis.dsBotApp = prevApp
+    }
+  })
+})
+
+test('General Locations omits DeepSeek Harness team row when no source team exists', async () => {
+  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const prevApp = globalThis.dsBotApp
+    globalThis.dsBotApp = {
+      dataLocation: () => Promise.resolve({ path: '/tmp/ds-bot-data', fixed: false }),
+      moveData: () => Promise.resolve(false),
+      importStatus: () => Promise.resolve({ available: false, fixed: false }),
+      importTeam: () => Promise.resolve(false),
+      teamWorkspaceChanged() {},
+    }
+    try {
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog } = mod.exports
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        folders: () => Promise.resolve({ team: '/tmp/team-ws', data: '/tmp/ds-bot-data' }),
+        setPrefs: () => Promise.resolve(),
+      }
+      const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
+        page: 'general', id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
+      }))
+      draw()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const tree = draw()
+      assert.doesNotMatch(textOf(tree), /DeepSeek Harness team/)
+      harness.unmount()
+    } finally {
+      if (prevApp === undefined) delete globalThis.dsBotApp
+      else globalThis.dsBotApp = prevApp
+    }
+  })
+})
+
+test('General Locations preserves busy/moving lock across Settings tab switches while an operation is in flight', async () => {
+  const code = await loadBundle("export { SettingsPages as SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const prevApp = globalThis.dsBotApp
+    let importCalls = 0
+    let resolveMove
+    globalThis.dsBotApp = {
+      dataLocation: () => Promise.resolve({ path: '/tmp/ds-bot-data', fixed: false }),
+      moveData: () => new Promise((resolve) => { resolveMove = resolve }),
+      importStatus: () => Promise.resolve({ available: true, from: '/tmp/dsh', bots: 1, rooms: 0, fixed: false }),
+      importTeam: () => { importCalls += 1; return Promise.resolve(true) },
+      teamWorkspaceChanged() {},
+    }
+    try {
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog } = mod.exports
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        folders: () => Promise.resolve({ team: '/tmp/team-ws', data: '/tmp/ds-bot-data' }),
+        setPrefs: () => Promise.resolve(),
+      }
+      const draw = (page = 'general') => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
+        page, id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
+      }))
+      draw('general')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      let tree = draw('general')
+      const changeBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Change…')[0]
+      assert.ok(changeBtn)
+      changeBtn.props.onClick()
+      tree = draw('general')
+      let importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.equal(importBtn?.props?.disabled, true, 'Import button disabled while operation is in flight')
+
+      // Switch to another Settings tab (unmounting LocationsSection) and switch back to General.
+      draw('shortcuts')
+      draw('general')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = draw('general')
+      importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.equal(importBtn?.props?.disabled, true, 'Import button remains disabled after tab round-trip while operation is still in flight')
+      importBtn.props.onClick()
+      assert.equal(importCalls, 0, 'clicking Import while in flight must not start import')
+
+      // Once the in-flight operation settles, controls unlock.
+      resolveMove(false)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = draw('general')
+      importBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Import…')[0]
+      assert.equal(importBtn?.props?.disabled, false, 'Import button re-enables once in-flight operation settles')
+      harness.unmount()
+    } finally {
+      if (prevApp === undefined) delete globalThis.dsBotApp
+      else globalThis.dsBotApp = prevApp
     }
   })
 })

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -13,7 +13,7 @@ import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import { parse } from 'yaml'
 import { createWinProcessTimeProbe as hostCreateWinProcessTimeProbe, processStartDefault as hostProcessStart, procStatStart as hostProcStatStart, psLstart as hostPsLstart, WIN_NATIVE_UNAVAILABLE as HOST_WIN_NATIVE_UNAVAILABLE } from '../../ds-bot/src/host/home-lock.js'
 import { disk } from '../src/copy-tree.mjs'
-import { copySessions, createWinProcessTimeProbe, findTeam, importTeam, processStartDefault, procStatStart, psLstart, restoreSessions, sessionDirs, sessionIdsOf, teamInUse, teamSizes, userDshHome, WIN_NATIVE_UNAVAILABLE } from '../src/import.mjs'
+import { copySessions, createWinProcessTimeProbe, findTeam, importTeam, processStartDefault, procStatStart, psLstart, recoverImportJournals, restoreSessions, sessionDirs, sessionIdsOf, teamInUse, teamSizes, userDshHome, WIN_NATIVE_UNAVAILABLE } from '../src/import.mjs'
 
 const write = (path, text) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -1525,5 +1525,1618 @@ describe('finding the team', () => {
     for (const expected of ['b1', 'b1-p1', 'b1-p2', 't1-p1', 't1-p2', 'b1-inherited', 'r1', 'r1-relay-p1', 'r1-relay-p2', 'r1-b1-p1', 'r1-b1-p2']) {
       assert.ok(ids.includes(expected), `missing ${expected}`)
     }
+  })
+
+  test('replace: true archives an existing bot directory before swapping the staged import into place', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's-dsh' } }, rooms: { r1: { id: 'r1', name: 'Room' } } }))
+    write(join(from, 'sessions', 'g', 's-dsh', 'notes.txt'), 'imported-chat')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing', sessionId: 's-dsh' } }, rooms: {} }))
+    write(join(to, 'bot', 'custom.txt'), 'keep-in-backup')
+    write(join(to, 'sessions', 'g', 's-dsh', 'notes.txt'), 'existing-chat-before-reimport')
+
+    // Default replace: false still refuses to overwrite an existing team.
+    await assert.rejects(() => importTeam({ from, to, workspace }), /already has a Bot team/)
+
+    const summary = await importTeam({ from, to, workspace, replace: true })
+    assert.equal(summary.bots, 1)
+    assert.equal(summary.rooms, 1)
+    assert.ok(typeof summary.backup === 'string' && existsSync(summary.backup), 'backup directory created')
+    assert.ok(typeof summary.backupSessions === 'string' && existsSync(summary.backupSessions), 'replaced same-ID session backup directory created')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's-dsh', 'notes.txt'), 'utf8'), 'imported-chat')
+    assert.equal(readJson(join(summary.backup, 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(summary.backup, 'custom.txt'), 'utf8'), 'keep-in-backup')
+    assert.equal(readFileSync(join(summary.backupSessions, 'g', 's-dsh', 'notes.txt'), 'utf8'), 'existing-chat-before-reimport', 'prior same-ID chat preserved in backup outside stage')
+    assert.deepEqual(staged(to), [])
+    assert.equal(readFileSync(join(from, 'bot', 'state.json'), 'utf8').includes('Imported'), true, 'source DSH untouched')
+  })
+
+  test('replace: true leaves existing bot data and cordis.patch.yml intact on abort and restores backup if final swap or model write fails', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's-dsh' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's-dsh', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    // Mid-import abort (after sessions move starts, before swap) never mutates target bot or cordis.patch.yml.
+    const movedSession = join(to, 'sessions', 'g', 's-dsh')
+    let abortedMid = false
+    const midAbort = {
+      get aborted() { return abortedMid },
+      throwIfAborted() {
+        if (existsSync(movedSession)) abortedMid = true
+        if (abortedMid) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      },
+    }
+    await assert.rejects(() => importTeam({ from, to, workspace, profile: 'desktop', replace: true, signal: midAbort }), { name: 'AbortError' })
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
+
+    // Failure during the second rename restores the backed-up bot directory and leaves cordis.patch.yml untouched.
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (src.includes('.import-') && dst === join(to, 'bot')) throw new Error('simulated swap failure')
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithSwapFailure } = await import('../src/import.mjs?replace-rollback')
+    await assert.rejects(() => importWithSwapFailure({ from, to, workspace, profile: 'desktop', replace: true }), /simulated swap failure/)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+    assert.deepEqual(staged(to), [])
+
+    // Failure while committing cordis.patch.yml rolls back bot/ from backup and preserves original cordis.patch.yml.
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) throw new Error('simulated patch commit failure')
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithPatchFailure } = await import('../src/import.mjs?replace-patch-rollback')
+    await assert.rejects(() => importWithPatchFailure({ from, to, workspace, profile: 'desktop', replace: true }), /simulated patch commit failure/)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+    assert.deepEqual(staged(to), [])
+
+    // Double failure (swap fails AND restoring backup fails) surfaces backupPath in the thrown error message.
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    let seenBackupPath
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (src === join(to, 'bot') && dst.includes('bot-backup-')) {
+        seenBackupPath = dst
+        return realRename(src, dst)
+      }
+      if (src.includes('.import-') && dst === join(to, 'bot')) throw new Error('simulated swap failure')
+      if (src === seenBackupPath && dst === join(to, 'bot')) throw new Error('simulated restore failure')
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithDoubleFailure } = await import('../src/import.mjs?replace-double-failure')
+    await assert.rejects(
+      () => importWithDoubleFailure({ from, to, workspace, profile: 'desktop', replace: true }),
+      (error) => {
+        assert.ok(seenBackupPath, 'backup path was created')
+        assert.match(error.message, /simulated swap failure/u)
+        assert.match(error.message, /simulated restore failure/u)
+        assert.ok(error.message.includes(seenBackupPath), 'error message includes backupPath')
+        return true
+      },
+    )
+  })
+
+  test('replace: true rolls back same-ID sessions, keys, attachments, and workspace on abort or writeModelPatch failure and cleans up temp patch files', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-full-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({
+      bots: {
+        dsh1: { id: 'dsh1', name: 'Imported1', sessionId: 's-shared' },
+        dsh2: { id: 'dsh2', name: 'Imported2', sessionId: 's-new' },
+      },
+      rooms: {},
+    }))
+    write(join(from, 'sessions', 'g', 's-shared', 'notes.txt'), 'imported-shared-session')
+    write(join(from, 'sessions', 'g', 's-new', 'notes.txt'), 'imported-new-session')
+    write(join(from, 'attachments', 'ab', 'new-att'), 'imported-attachment')
+    write(join(from, 'bot', 'workspace', 'new-work.txt'), 'imported-work')
+    write(join(from, 'bot', 'workspace', 'keep-work.txt'), 'imported-overwrite-attempt')
+    write(join(from, '.credentials.yaml'), 'DEEPSEEK_API_KEY: imported-key\n')
+    write(join(from, '.env'), 'IMPORTED=1\n')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's-shared', 'notes.txt'), 'existing-shared-session')
+    write(join(to, 'attachments', 'ab', 'keep-att'), 'existing-attachment')
+    write(join(to, '.credentials.yaml'), HOST_CREDENTIALS)
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+    write(join(workspace, 'keep-work.txt'), 'existing-work')
+
+    const assertCleanOriginalState = () => {
+      assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+      assert.equal(readFileSync(join(to, 'sessions', 'g', 's-shared', 'notes.txt'), 'utf8'), 'existing-shared-session')
+      assert.equal(existsSync(join(to, 'sessions', 'g', 's-new')), false)
+      assert.equal(readFileSync(join(to, 'attachments', 'ab', 'keep-att'), 'utf8'), 'existing-attachment')
+      assert.equal(existsSync(join(to, 'attachments', 'ab', 'new-att')), false)
+      assert.equal(readFileSync(join(to, '.credentials.yaml'), 'utf8'), HOST_CREDENTIALS)
+      assert.equal(existsSync(join(to, '.env')), false)
+      assert.equal(readFileSync(join(workspace, 'keep-work.txt'), 'utf8'), 'existing-work')
+      assert.equal(existsSync(join(workspace, 'new-work.txt')), false)
+      assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+      assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
+      assert.deepEqual(staged(to), [])
+    }
+
+    // 1. Abort mid-commit after the shared-ID session is replaced: everything rolls back cleanly.
+    const sharedSessionFile = join(to, 'sessions', 'g', 's-shared', 'notes.txt')
+    let abortedAfterShared = false
+    const abortMidSession = {
+      get aborted() { return abortedAfterShared },
+      throwIfAborted() {
+        if (existsSync(sharedSessionFile) && readFileSync(sharedSessionFile, 'utf8') === 'imported-shared-session') {
+          abortedAfterShared = true
+        }
+        if (abortedAfterShared) throw Object.assign(new Error('cancelled-mid-session'), { name: 'AbortError' })
+      },
+    }
+    await assert.rejects(
+      () => importTeam({ from, to, workspace, profile: 'desktop', replace: true, signal: abortMidSession }),
+      { name: 'AbortError' },
+    )
+    assertCleanOriginalState()
+
+    // 2. writeFile(temp) failure during writeModelPatch cleans up temp file and rolls back every directory.
+    const realWriteFile = disk.promises.writeFile
+    t.mock.method(disk.promises, 'writeFile', async (path, data, options) => {
+      if (typeof path === 'string' && path.includes('.cordis.patch.yml.import-')) {
+        await realWriteFile(path, 'partial', options)
+        throw Object.assign(new Error('simulated ENOSPC on temp patch'), { code: 'ENOSPC' })
+      }
+      return realWriteFile(path, data, options)
+    })
+    const { importTeam: importWithPatchWriteFailure } = await import('../src/import.mjs?replace-patch-write-failure')
+    await assert.rejects(
+      () => importWithPatchWriteFailure({ from, to, workspace, profile: 'desktop', replace: true }),
+      /simulated ENOSPC on temp patch/u,
+    )
+    assertCleanOriginalState()
+    const leftoverTempPatches = readdirSync(join(to, 'profiles', 'ds-bot')).filter(name => name.includes('.cordis.patch.yml.import-'))
+    assert.deepEqual(leftoverTempPatches, [], 'temp cordis.patch.yml file cleaned up after writeFile failure')
+  })
+
+  test('replace: false writes cordis.patch.yml before swapping bot/ so retrying after writeModelPatch failure succeeds', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-first-run-patch-retry-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: {}, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    let failOnce = true
+    const realWriteFile = disk.promises.writeFile
+    t.mock.method(disk.promises, 'writeFile', async (path, data, options) => {
+      if (failOnce && typeof path === 'string' && path.includes('.cordis.patch.yml.import-')) {
+        failOnce = false
+        throw Object.assign(new Error('simulated first-run ENOSPC'), { code: 'ENOSPC' })
+      }
+      return realWriteFile(path, data, options)
+    })
+    const { importTeam: importWithTransientPatchFailure } = await import('../src/import.mjs?first-run-patch-retry')
+
+    await assert.rejects(
+      () => importWithTransientPatchFailure({ from, to, workspace, profile: 'desktop' }),
+      /simulated first-run ENOSPC/u,
+    )
+    // bot/ was not swapped yet, so the target still has no bots and retrying without replace succeeds.
+    assert.deepEqual(readJson(join(to, 'bot', 'state.json')).bots, {})
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+
+    const summary = await importWithTransientPatchFailure({ from, to, workspace, profile: 'desktop' })
+    assert.equal(summary.bots, 1)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.match(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), /imported-model/u)
+  })
+
+  test('replace: false restores or removes cordis.patch.yml if a later step fails after writeModelPatch succeeds', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-first-run-patch-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const toExisting = join(root, 'data-existing')
+    const toFresh = join(root, 'data-fresh')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+
+    write(join(toExisting, 'bot', 'state.json'), JSON.stringify({ bots: {}, rooms: {} }))
+    write(join(toExisting, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+    write(join(toFresh, 'bot', 'state.json'), JSON.stringify({ bots: {}, rooms: {} }))
+
+    const realRename = disk.promises.rename
+    let failSessionMove = true
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (failSessionMove && typeof dst === 'string' && dst.endsWith(join('sessions', 'g', 's1'))) {
+        throw Object.assign(new Error('simulated session move failure'), { code: 'EIO' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithSessionFailure } = await import('../src/import.mjs?first-run-session-fail-rollback-patch')
+
+    // Case 1: existing cordis.patch.yml is restored to its original content.
+    await assert.rejects(
+      () => importWithSessionFailure({ from, to: toExisting, workspace, profile: 'desktop' }),
+      /simulated session move failure/u,
+    )
+    assert.deepEqual(readJson(join(toExisting, 'bot', 'state.json')).bots, {})
+    assert.equal(readFileSync(join(toExisting, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+
+    // Case 2: when cordis.patch.yml did not exist beforehand, it is removed on failure.
+    await assert.rejects(
+      () => importWithSessionFailure({ from, to: toFresh, workspace, profile: 'desktop' }),
+      /simulated session move failure/u,
+    )
+    assert.deepEqual(readJson(join(toFresh, 'bot', 'state.json')).bots, {})
+    assert.equal(existsSync(join(toFresh, 'profiles', 'ds-bot', 'cordis.patch.yml')), false)
+
+    // Retrying without replace still succeeds once the transient session error clears.
+    failSessionMove = false
+    const summary = await importWithSessionFailure({ from, to: toExisting, workspace, profile: 'desktop' })
+    assert.equal(summary.bots, 1)
+    assert.equal(readJson(join(toExisting, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.match(readFileSync(join(toExisting, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), /imported-model/u)
+  })
+
+  test('replace: true preserves displaced session and key backups outside stage when rollback rename fails', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-restore-fail-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's-shared' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's-shared', 'notes.txt'), 'imported-chat')
+    write(join(from, '.credentials.yaml'), 'DEEPSEEK_API_KEY: imported-key\n')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing', sessionId: 's-shared' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's-shared', 'notes.txt'), 'pre-import-chat')
+    write(join(to, '.credentials.yaml'), HOST_CREDENTIALS)
+
+    const realRename = disk.promises.rename
+    let savedSessionPath
+    let savedKeyPath
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst.includes('-sessions') && src === join(to, 'sessions', 'g', 's-shared')) {
+        savedSessionPath = dst
+        return realRename(src, dst)
+      }
+      if (dst.includes('-keys') && src === join(to, '.credentials.yaml')) {
+        savedKeyPath = dst
+        return realRename(src, dst)
+      }
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        throw new Error('simulated patch commit failure')
+      }
+      if (src === savedSessionPath && dst === join(to, 'sessions', 'g', 's-shared')) {
+        throw Object.assign(new Error('simulated session EBUSY'), { code: 'EBUSY' })
+      }
+      if (src === savedKeyPath && dst === join(to, '.credentials.yaml')) {
+        throw Object.assign(new Error('simulated key EBUSY'), { code: 'EBUSY' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithRestoreFailure } = await import('../src/import.mjs?replace-session-key-restore-fail')
+
+    await assert.rejects(
+      () => importWithRestoreFailure({ from, to, workspace, profile: 'desktop', replace: true }),
+      (error) => {
+        assert.match(error.message, /simulated patch commit failure/u)
+        assert.match(error.message, /simulated session EBUSY/u)
+        assert.match(error.message, /simulated key EBUSY/u)
+        assert.ok(savedSessionPath && error.message.includes(savedSessionPath), 'error surfaces preserved session backup path')
+        assert.ok(savedKeyPath && error.message.includes(savedKeyPath), 'error surfaces preserved key backup path')
+        return true
+      },
+    )
+    // Stage is cleaned up, while un-restored session and key backups survive outside stage.
+    assert.deepEqual(staged(to), [])
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(savedSessionPath, 'notes.txt'), 'utf8'), 'pre-import-chat')
+    assert.equal(readFileSync(savedKeyPath, 'utf8'), HOST_CREDENTIALS)
+  })
+
+  test('replace: true aborts and rolls back when cancelled during attachments copy before bot swap', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-abort-attachments-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, 'attachments', 'a.bin'), 'att-a')
+    write(join(from, 'attachments', 'b.bin'), 'att-b')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'notes.txt'), 'pre-import-chat')
+    write(join(to, 'attachments', 'keep.bin'), 'keep')
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    const controller = new AbortController()
+    const realCopyFile = disk.promises.copyFile
+    t.mock.method(disk.promises, 'copyFile', async (src, dst, ...rest) => {
+      if (typeof dst === 'string' && dst === join(to, 'attachments', 'a.bin')) {
+        controller.abort()
+      }
+      return realCopyFile(src, dst, ...rest)
+    })
+    const { importTeam: importWithAttachmentAbort } = await import('../src/import.mjs?replace-abort-attachments')
+
+    await assert.rejects(
+      () => importWithAttachmentAbort({ from, to, workspace, profile: 'desktop', replace: true, signal: controller.signal }),
+      (error) => error?.name === 'AbortError',
+    )
+
+    assert.deepEqual(staged(to), [])
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'notes.txt'), 'utf8'), 'pre-import-chat')
+    assert.equal(readFileSync(join(to, 'attachments', 'keep.bin'), 'utf8'), 'keep')
+    assert.equal(existsSync(join(to, 'attachments', 'a.bin')), false)
+    assert.equal(existsSync(join(to, 'attachments', 'b.bin')), false)
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
+  })
+
+  test('replace: true does not mark existing attachment as created when lstat throws non-ENOENT', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-lstat-eperm-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'attachments', 'keep.bin'), 'from-dsh')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'attachments', 'keep.bin'), 'original-user-file')
+
+    const realLstat = disk.promises.lstat
+    t.mock.method(disk.promises, 'lstat', async (path, ...rest) => {
+      if (path === join(to, 'attachments', 'keep.bin')) {
+        throw Object.assign(new Error('simulated EPERM'), { code: 'EPERM' })
+      }
+      return realLstat(path, ...rest)
+    })
+    const { importTeam: importWithLstatError } = await import('../src/import.mjs?replace-lstat-eperm')
+
+    await assert.rejects(
+      () => importWithLstatError({ from, to, workspace, replace: true }),
+      (error) => error?.code === 'EPERM',
+    )
+    assert.equal(readFileSync(join(to, 'attachments', 'keep.bin'), 'utf8'), 'original-user-file')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+  })
+
+  test('replace: false keeps existing key when cp throws ERR_FS_CP_EEXIST', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-key-eexist-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, '.env'), 'FROM_KEY=1\n')
+    mkdirSync(to, { recursive: true })
+
+    const realCp = disk.promises.cp
+    t.mock.method(disk.promises, 'cp', async (src, dst, options) => {
+      if (dst === join(to, '.env')) {
+        writeFileSync(dst, 'CONCURRENT_USER_KEY=1\n')
+        throw Object.assign(new Error('file already exists'), { code: 'ERR_FS_CP_EEXIST' })
+      }
+      return realCp(src, dst, options)
+    })
+    const { importTeam: importWithKeyRace } = await import('../src/import.mjs?key-eexist')
+
+    const summary = await importWithKeyRace({ from, to, workspace, replace: false })
+    assert.equal(readFileSync(join(to, '.env'), 'utf8'), 'CONCURRENT_USER_KEY=1\n')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.deepEqual(summary.keys, [])
+    assert.deepEqual(summary.keptKeys, ['.env'])
+    const persisted = readJson(join(to, 'bot', 'imported.json'))
+    assert.deepEqual(persisted.keys, [])
+    assert.deepEqual(persisted.keptKeys, ['.env'])
+  })
+
+  test('writeModelPatch preserves existing file permissions and symlink target', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-patch-perms-symlink-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const externalPatch = join(root, 'external-cordis.patch.yml')
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(externalPatch, '- id: custom-plugin\n  config:\n    keep: true\n')
+    if (process.platform !== 'win32') chmodSync(externalPatch, 0o600)
+    mkdirSync(join(to, 'profiles', 'ds-bot'), { recursive: true })
+    symlinkSync(externalPatch, join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'))
+
+    await importTeam({ from, to, workspace, profile: 'desktop', replace: true })
+
+    const linkStat = lstatSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'))
+    assert.equal(linkStat.isSymbolicLink(), true, 'cordis.patch.yml remains a symlink')
+    assert.match(readFileSync(externalPatch, 'utf8'), /imported-model/u)
+    assert.match(readFileSync(externalPatch, 'utf8'), /custom-plugin/u)
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(externalPatch).mode & 0o777, 0o600, 'original file permissions preserved')
+    }
+  })
+
+  test('replace: true aborts and rolls back bot/ and cordis.patch.yml if cancelled during rename or writeModelPatch', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-abort-commit-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    const controller = new AbortController()
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      const result = await realRename(src, dst)
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        controller.abort()
+      }
+      return result
+    })
+    const { importTeam: importWithPatchAbort } = await import('../src/import.mjs?replace-abort-patch')
+
+    await assert.rejects(
+      () => importWithPatchAbort({ from, to, workspace, profile: 'desktop', replace: true, signal: controller.signal }),
+      (error) => error?.name === 'AbortError',
+    )
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+    assert.equal(readFileSync(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), 'utf8'), originalPatch)
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [])
+  })
+
+  test('replace: true rollback does not delete unrelated sibling files created under missing workspace ancestor', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-ancestor-safe-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const parent = join(root, 'new-parent')
+    const workspace = join(parent, 'team')
+    const siblingFile = join(parent, 'other-app', 'keep.txt')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'bot', 'workspace', 'copied.txt'), 'copied')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'bot')) {
+        write(siblingFile, 'do-not-delete')
+        throw new Error('simulated bot swap failure')
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithAncestorSibling } = await import('../src/import.mjs?replace-ancestor-safe')
+
+    await assert.rejects(
+      () => importWithAncestorSibling({ from, to, workspace, replace: true }),
+      /simulated bot swap failure/u,
+    )
+    assert.equal(existsSync(workspace), false, 'empty workspace directory removed')
+    assert.equal(readFileSync(siblingFile, 'utf8'), 'do-not-delete', 'concurrent sibling under ancestor preserved')
+  })
+
+  test('replace: true surfaces restoreModelPatch failure in rollback error message', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-patch-restore-err-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    const controller = new AbortController()
+    const realRename = disk.promises.rename
+    let patchRenameCalls = 0
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        patchRenameCalls += 1
+        if (patchRenameCalls === 1) {
+          const result = await realRename(src, dst)
+          controller.abort()
+          return result
+        }
+        throw Object.assign(new Error('simulated patch restore EPERM'), { code: 'EPERM' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithPatchRestoreFailure } = await import('../src/import.mjs?replace-patch-restore-err')
+
+    await assert.rejects(
+      () => importWithPatchRestoreFailure({ from, to, workspace, profile: 'desktop', replace: true, signal: controller.signal }),
+      (error) => {
+        assert.match(error.message, /failed to restore model settings at .*cordis\.patch\.yml: simulated patch restore EPERM/u)
+        return true
+      },
+    )
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+  })
+
+  test('dangling symlink cordis.patch.yml rollback removes external target and preserves symlink in both modes', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-dangling-patch-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+
+    for (const replaceMode of [false, true]) {
+      const to = join(root, replaceMode ? 'data-replace' : 'data-first-run')
+      const workspace = join(root, replaceMode ? 'ws-replace' : 'ws-first-run')
+      const patchLink = join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')
+      const externalParent = join(root, replaceMode ? 'ext-replace' : 'ext-first-run')
+      const externalTarget = join(externalParent, 'nested', 'cordis.patch.yml')
+      const relTarget = relative(dirname(patchLink), externalTarget)
+
+      write(
+        join(to, 'bot', 'state.json'),
+        JSON.stringify({ bots: replaceMode ? { old1: { id: 'old1', name: 'Existing' } } : {}, rooms: {} }),
+      )
+      mkdirSync(dirname(patchLink), { recursive: true })
+      symlinkSync(relTarget, patchLink)
+
+      const controller = new AbortController()
+      const realRename = disk.promises.rename
+      t.mock.method(disk.promises, 'rename', async (src, dst) => {
+        if (!replaceMode && typeof dst === 'string' && dst.endsWith(join('sessions', 'g', 's1'))) {
+          throw Object.assign(new Error('simulated session move failure'), { code: 'EIO' })
+        }
+        const result = await realRename(src, dst)
+        if (replaceMode && dst === externalTarget) controller.abort()
+        return result
+      })
+      const { importTeam: importWithDanglingSymlink } = await import(`../src/import.mjs?dangling-patch-${String(replaceMode)}`)
+
+      await assert.rejects(
+        () => importWithDanglingSymlink({ from, to, workspace, profile: 'desktop', replace: replaceMode, signal: controller.signal }),
+        (error) => (replaceMode ? error?.name === 'AbortError' : /simulated session move failure/u.test(error.message)),
+      )
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+
+      assert.equal(lstatSync(patchLink).isSymbolicLink(), true, 'original dangling symlink preserved')
+      assert.equal(readlinkSync(patchLink), relTarget, 'symlink target unchanged')
+      assert.equal(existsSync(externalTarget), false, 'newly created external target removed')
+      assert.equal(existsSync(externalParent), false, 'newly created empty external parent dirs cleaned up')
+    }
+  })
+
+  test('replace: false surfaces restoreModelPatch failure in thrown rollback error', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-first-run-patch-restore-err-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    const originalPatch = '- id: agent-default-model\n  config:\n    model: original-model\n'
+    const importedPatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), importedPatch)
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: {}, rooms: {} }))
+    write(join(to, 'profiles', 'ds-bot', 'cordis.patch.yml'), originalPatch)
+
+    const realRename = disk.promises.rename
+    let patchRenameCalls = 0
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        patchRenameCalls += 1
+        if (patchRenameCalls === 1) return realRename(src, dst)
+        throw Object.assign(new Error('simulated non-replace patch restore EPERM'), { code: 'EPERM' })
+      }
+      if (typeof dst === 'string' && dst.endsWith(join('sessions', 'g', 's1'))) {
+        throw Object.assign(new Error('simulated session move failure'), { code: 'EIO' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithNonReplaceRestoreFailure } = await import('../src/import.mjs?first-run-patch-restore-err')
+
+    await assert.rejects(
+      () => importWithNonReplaceRestoreFailure({ from, to, workspace, profile: 'desktop' }),
+      (error) => {
+        assert.match(error.message, /simulated session move failure/u)
+        assert.match(error.message, /failed to restore model settings at .*cordis\.patch\.yml: simulated non-replace patch restore EPERM/u)
+        assert.ok(error.cause instanceof Error)
+        assert.match(error.cause.message, /simulated session move failure/u)
+        return true
+      },
+    )
+  })
+
+  test('replace: true rejects workspace inside <to>/bot without moving or deleting existing workspace', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-workspace-inside-bot-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(to, 'bot', 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'bot', 'workspace', 'imported.txt'), 'from-dsh')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(workspace, 'existing.txt'), 'keep-me')
+
+    await assert.rejects(
+      () => importTeam({ from, to, workspace, replace: true }),
+      /cannot be inside/u,
+    )
+    assert.equal(readFileSync(join(workspace, 'existing.txt'), 'utf8'), 'keep-me')
+    assert.equal(existsSync(join(workspace, 'imported.txt')), false)
+    assert.equal(JSON.parse(readFileSync(join(to, 'bot', 'state.json'), 'utf8')).bots.old1.name, 'Existing')
+  })
+
+  test('replace: true preserves .env and user-updated .credentials.yaml written after prepareKeys', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-key-race-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, '.env'), 'FROM_KEY=1\n')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  deepseek/default:\n    apiKey: from-key\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, '.credentials.yaml'), 'version: 1\nrecords:\n  client-connection/grant: host-only\n')
+
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      const result = await realRename(src, dst)
+      if (src === join(to, 'bot') && typeof dst === 'string' && dst.includes('bot-backup-')) {
+        writeFileSync(join(to, '.env'), 'CONCURRENT_USER_ENV=1\n')
+        writeFileSync(join(to, '.credentials.yaml'), 'version: 1\nrecords:\n  openai/default:\n    apiKey: user-added\n')
+      }
+      return result
+    })
+    const { importTeam: importWithReplaceKeyRace } = await import('../src/import.mjs?replace-key-race')
+
+    const summary = await importWithReplaceKeyRace({ from, to, workspace, replace: true })
+    assert.equal(readFileSync(join(to, '.env'), 'utf8'), 'CONCURRENT_USER_ENV=1\n')
+    assert.match(readFileSync(join(to, '.credentials.yaml'), 'utf8'), /user-added/u)
+    assert.doesNotMatch(readFileSync(join(to, '.credentials.yaml'), 'utf8'), /from-key/u)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.deepEqual(summary.keys, [])
+    assert.deepEqual(summary.keptKeys, ['.credentials.yaml', '.env'])
+    const persisted = readJson(join(to, 'bot', 'imported.json'))
+    assert.deepEqual(persisted.keys, [])
+    assert.deepEqual(persisted.keptKeys, ['.credentials.yaml', '.env'])
+  })
+
+  test('replace: true avoids colliding with existing -sessions or -keys backup directories', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-backup-suffix-collision-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported-chat')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  deepseek/default:\n    apiKey: from-key\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'notes.txt'), 'existing-chat')
+    write(join(to, '.credentials.yaml'), 'version: 1\nrecords:\n  client-connection/grant: host-only\n')
+
+    const fixedIso = '2026-12-28T00:00:00.000Z'
+    const fixedStamp = fixedIso.replace(/[:.]/gu, '-')
+    const preExistingSessions = join(to, `bot-backup-${fixedStamp}-sessions`)
+    const preExistingKeys = join(to, `bot-backup-${fixedStamp}-keys`)
+    write(join(preExistingSessions, 'keep.txt'), 'prior-sessions-backup')
+    write(join(preExistingKeys, 'keep.txt'), 'prior-keys-backup')
+
+    t.mock.method(Date.prototype, 'toISOString', () => fixedIso)
+    const summary = await importTeam({ from, to, workspace, replace: true })
+
+    assert.equal(readFileSync(join(preExistingSessions, 'keep.txt'), 'utf8'), 'prior-sessions-backup')
+    assert.equal(readFileSync(join(preExistingKeys, 'keep.txt'), 'utf8'), 'prior-keys-backup')
+    assert.equal(summary.backup, join(to, `bot-backup-${fixedStamp}-1`))
+    assert.equal(summary.backupSessions, join(to, `bot-backup-${fixedStamp}-1-sessions`))
+    assert.equal(readFileSync(join(summary.backupSessions, 'g', 's1', 'notes.txt'), 'utf8'), 'existing-chat')
+  })
+
+  test('resolveModelPatchTarget throws ELOOP on symlink cycle or deep symlink chain without overwriting symlinks', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-patch-eloop-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: agent-default-model\n  config:\n    model: imported-model\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+
+    // 1. Two-hop symlink cycle (cordis.patch.yml -> hop.yml -> cordis.patch.yml).
+    const patchDir = join(to, 'profiles', 'ds-bot')
+    mkdirSync(patchDir, { recursive: true })
+    const patchLink = join(patchDir, 'cordis.patch.yml')
+    const hopLink = join(patchDir, 'hop.yml')
+    symlinkSync('hop.yml', patchLink)
+    symlinkSync('cordis.patch.yml', hopLink)
+
+    await assert.rejects(
+      () => importTeam({ from, to, workspace, profile: 'desktop', replace: true }),
+      (error) => error?.code === 'ELOOP',
+    )
+    assert.equal(lstatSync(patchLink).isSymbolicLink(), true)
+    assert.equal(lstatSync(hopLink).isSymbolicLink(), true)
+
+    // 2. Deep dangling symlink chain (>40 hops) must also reject with ELOOP rather than overwriting a link.
+    rmSync(patchDir, { recursive: true, force: true })
+    mkdirSync(patchDir, { recursive: true })
+    symlinkSync('hop-1.yml', patchLink)
+    for (let i = 1; i <= 42; i += 1) {
+      symlinkSync(`hop-${String(i + 1)}.yml`, join(patchDir, `hop-${String(i)}.yml`))
+    }
+    await assert.rejects(
+      () => importTeam({ from, to, workspace, profile: 'desktop', replace: true }),
+      (error) => error?.code === 'ELOOP',
+    )
+    assert.equal(lstatSync(join(patchDir, 'hop-40.yml')).isSymbolicLink(), true)
+  })
+
+  test('replace: true succeeds and backs up when existing target bot/state.json is corrupt', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-corrupt-state-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(to, 'bot', 'state.json'), '{truncated-corrupt-json')
+
+    const summary = await importTeam({ from, to, workspace, replace: true })
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.ok(summary.backup)
+    assert.equal(readFileSync(join(summary.backup, 'state.json'), 'utf8'), '{truncated-corrupt-json')
+  })
+
+  test('replace: true rollback removes newly created empty sessions/<group> and sessions/ directories', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-empty-session-dir-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({
+      bots: {
+        dsh1: { id: 'dsh1', name: 'Imported1', sessionId: 's-1' },
+        dsh2: { id: 'dsh2', name: 'Imported2', sessionId: 's-2' },
+      },
+      rooms: {},
+    }))
+    write(join(from, 'sessions', 'new-group', 's-1', 'notes.txt'), 'chat-1')
+    write(join(from, 'sessions', 'new-group', 's-2', 'notes.txt'), 'chat-2')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: agent-default-model\n  config:\n    model: imported-model\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) throw new Error('simulated patch failure')
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithFailure } = await import('../src/import.mjs?empty-session-group-rollback')
+    await assert.rejects(() => importWithFailure({ from, to, workspace, profile: 'desktop', replace: true }), /simulated patch failure/)
+    assert.equal(existsSync(join(to, 'sessions', 'new-group')), false, 'newly created empty sessions/<group> should be removed on rollback')
+    assert.equal(existsSync(join(to, 'sessions')), false, 'newly created empty sessions/ root should be removed on rollback')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+
+    // If sessions/ already existed with another group, rollback removes only the newly created group directory.
+    write(join(to, 'sessions', 'existing-group', 'keep-s', 'notes.txt'), 'keep')
+    await assert.rejects(() => importWithFailure({ from, to, workspace, profile: 'desktop', replace: true }), /simulated patch failure/)
+    assert.equal(existsSync(join(to, 'sessions', 'new-group')), false)
+    assert.equal(readFileSync(join(to, 'sessions', 'existing-group', 'keep-s', 'notes.txt'), 'utf8'), 'keep')
+  })
+
+  test('teamInUse returns false for released: true lock markers in both fresh and stale branches', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-lock-released-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const lockPath = join(root, 'bot', 'state.lock')
+    write(lockPath, JSON.stringify({ host: 'this-host', pid: 4242, pidStart: 'boot-1', released: true }))
+    const mtimeMs = statSync(lockPath).mtimeMs
+    // Fresh lock (within LOCK_STALE_MS) with live PID and even foreign host is free when released: true.
+    assert.equal(teamInUse(root, { host: 'this-host', now: mtimeMs + 1000, isAlive: () => true }), false)
+    assert.equal(teamInUse(root, { host: 'other-host', now: mtimeMs + 1000, isAlive: () => true }), false)
+    // Stale lock (past LOCK_STALE_MS) with matching pidStart and live PID is also free when released: true.
+    assert.equal(
+      teamInUse(root, { host: 'this-host', now: mtimeMs + 120_000, isAlive: () => true, processStart: () => 'boot-1' }),
+      false,
+    )
+  })
+
+  test('sessionIdsOf rejects path traversal and absolute session IDs so import never deletes parent dirs', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-session-traversal-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    const maliciousTeam = {
+      bots: {
+        b1: {
+          id: '..',
+          name: 'Evil',
+          sessionId: '../escape',
+          segments: [{ sessionId: '.' }, { sessionId: '/etc/passwd' }, { sessionId: 'safe-1' }],
+        },
+      },
+      rooms: {
+        r1: { id: '..\\..\\escape', sessionId: 'a/../b' },
+      },
+    }
+    assert.deepEqual(sessionIdsOf(maliciousTeam), ['safe-1'])
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify(maliciousTeam))
+    write(join(from, 'sessions', 'g', 'safe-1', 'notes.txt'), 'ok')
+    write(join(to, 'sessions', 'other-group', 'untouched', 'keep.txt'), 'must-stay')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Old' } }, rooms: {} }))
+
+    const summary = await importTeam({ from, to, workspace, replace: true })
+    assert.equal(summary.sessions, 1)
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 'safe-1', 'notes.txt'), 'utf8'), 'ok')
+    assert.equal(readFileSync(join(to, 'sessions', 'other-group', 'untouched', 'keep.txt'), 'utf8'), 'must-stay')
+  })
+
+  test('replace: true moveSessionDirs failure restores displaced session without deleting target', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-move-session-fail-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'incoming')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'notes.txt'), 'existing-chat')
+
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (typeof src === 'string' && src.includes('.import-') && dst === join(to, 'sessions', 'g', 's1')) {
+        throw Object.assign(new Error('simulated rename failure'), { code: 'EIO' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithRenameFail } = await import('../src/import.mjs?move-session-rename-fail')
+
+    await assert.rejects(() => importWithRenameFail({ from, to, workspace, replace: true }), /simulated rename failure/)
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'notes.txt'), 'utf8'), 'existing-chat')
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Existing')
+  })
+
+  test('replace: true rollback preserves concurrently created files inside newly created directories and skips EEXIST files', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-concurrent-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'attachments', 'sub', 'imported.bin'), 'from-dsh')
+    write(join(from, 'attachments', 'sub', 'raced.bin'), 'from-dsh-raced')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+
+    const realCopyFile = disk.promises.copyFile
+    t.mock.method(disk.promises, 'copyFile', async (src, dst, ...rest) => {
+      if (dst === join(to, 'attachments', 'sub', 'raced.bin')) {
+        // Simulate a concurrent process creating both `raced.bin` and an unrelated sibling inside `sub/`.
+        writeFileSync(dst, 'concurrent-winner')
+        writeFileSync(join(to, 'attachments', 'sub', 'local-sibling.txt'), 'keep-me')
+      }
+      return realCopyFile(src, dst, ...rest)
+    })
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (typeof src === 'string' && src.includes('.import-') && dst === join(to, 'bot')) {
+        throw new Error('simulated bot swap failure')
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithRace } = await import('../src/import.mjs?concurrent-dir-rollback')
+
+    await assert.rejects(() => importWithRace({ from, to, workspace, replace: true }), /simulated bot swap failure/)
+    assert.equal(existsSync(join(to, 'attachments', 'sub', 'imported.bin')), false, 'newly created imported file removed')
+    assert.equal(readFileSync(join(to, 'attachments', 'sub', 'raced.bin'), 'utf8'), 'concurrent-winner', 'concurrent EEXIST winner preserved')
+    assert.equal(readFileSync(join(to, 'attachments', 'sub', 'local-sibling.txt'), 'utf8'), 'keep-me', 'concurrent sibling in newly created dir preserved')
+  })
+
+  test('staging never mutates read-only source when from/bot or state.json is a symlink', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-symlink-source-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const realSourceBot = join(root, 'real-source-bot')
+    const realState = join(root, 'real-state.json')
+    const originalState = JSON.stringify({ bots: { b1: { id: 'b1', name: 'SourceBot' } }, rooms: {}, workspaceId: 'keep-ws', agents: { a1: {} } })
+    write(realState, originalState)
+    mkdirSync(realSourceBot, { recursive: true })
+    symlinkSync(realState, join(realSourceBot, 'state.json'))
+
+    const from = join(root, 'dsh')
+    mkdirSync(from, { recursive: true })
+    symlinkSync(realSourceBot, join(from, 'bot'), process.platform === 'win32' ? 'junction' : 'dir')
+
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    mkdirSync(to, { recursive: true })
+
+    await importTeam({ from, to, workspace, currentVersion: '1.2.3' })
+    assert.equal(readFileSync(realState, 'utf8'), originalState, 'source state.json must remain untouched')
+    assert.equal(existsSync(join(realSourceBot, 'imported.json')), false, 'imported.json must not be written into source bot/')
+    const imported = readJson(join(to, 'bot', 'state.json'))
+    assert.equal(imported.workspaceId, undefined)
+    assert.equal(imported.lastSeenVersion, '1.2.3')
+  })
+
+  test('prepareModelRows is deferred until after workspace copy and rejects symlinks into source DSH home', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-model-patch-guards-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { b1: { id: 'b1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'bot', 'workspace', 'a.txt'), 'hello')
+    const sourceProfile = join(from, 'profiles', 'desktop', 'cordis.patch.yml')
+    const sourcePatch = '- id: agent-default-model\n  config:\n    model: imported-model\n'
+    write(sourceProfile, sourcePatch)
+
+    // 1. Concurrent edit to cordis.patch.yml during workspace copy is preserved.
+    const destPatch = join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')
+    write(destPatch, '- id: custom-plugin\n  config:\n    value: before\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Old' } }, rooms: {} }))
+    let editedDuringWorkspace = false
+    await importTeam({
+      from,
+      to,
+      workspace,
+      profile: 'desktop',
+      replace: true,
+      onProgress: () => {
+        if (!editedDuringWorkspace && existsSync(workspace)) {
+          editedDuringWorkspace = true
+          writeFileSync(destPatch, '- id: custom-plugin\n  config:\n    value: concurrent-edit\n')
+        }
+      },
+    })
+    assert.equal(editedDuringWorkspace, true)
+    const merged = readFileSync(destPatch, 'utf8')
+    assert.match(merged, /concurrent-edit/, 'concurrent edit made during workspace copy must be preserved')
+    assert.match(merged, /imported-model/)
+
+    // 2. Symlinked cordis.patch.yml pointing into source DSH home is rejected without modifying source.
+    const to2 = join(root, 'data2')
+    mkdirSync(join(to2, 'profiles', 'ds-bot'), { recursive: true })
+    symlinkSync(sourceProfile, join(to2, 'profiles', 'ds-bot', 'cordis.patch.yml'))
+    write(join(to2, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Old' } }, rooms: {} }))
+    await assert.rejects(
+      () => importTeam({ from, to: to2, workspace: join(root, 'ws2'), profile: 'desktop', replace: true }),
+      /Refusing to write model settings into source DSH home/,
+    )
+    assert.equal(readFileSync(sourceProfile, 'utf8'), sourcePatch, 'source DSH profile must remain untouched')
+  })
+
+  test('replace: true persists transaction journal on rollback failure and removes it on clean commit', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-journal-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { b1: { id: 'b1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'notes.txt'), 'imported')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Old', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'notes.txt'), 'existing')
+
+    // Clean commit leaves no journal file behind.
+    await importTeam({ from, to, workspace, replace: true })
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('.import-journal-')), [])
+
+    // Failed rollback retains journal with rollback-failed status, restoreErrors, and backupPaths.
+    const to2 = join(root, 'data2')
+    write(join(to2, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Old', sessionId: 's1' } }, rooms: {} }))
+    write(join(to2, 'sessions', 'g', 's1', 'notes.txt'), 'existing')
+
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (typeof src === 'string' && src.includes('.import-') && dst === join(to2, 'bot')) {
+        throw Object.assign(new Error('simulated swap failure'), { code: 'EBUSY' })
+      }
+      if (typeof src === 'string' && src.includes('bot-backup-') && dst === join(to2, 'bot')) {
+        throw new Error('simulated restore failure')
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithJournalFail } = await import('../src/import.mjs?journal-rollback-fail')
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await importWithJournalFail({ from, to: to2, workspace: join(root, 'ws2'), replace: true })
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /simulated restore failure/)
+    assert.equal(caught?.rollbackFailed, true)
+    assert.equal(caught?.code, 'EBUSY', 'combined rollbackFailed error preserves cause error.code')
+    assert.ok(typeof caught?.journalPath === 'string' && existsSync(caught.journalPath), 'journal persisted on rollback failure')
+    const journal = readJson(caught.journalPath)
+    assert.equal(journal.status, 'rollback-failed')
+    assert.ok(Array.isArray(journal.restoreErrors) && journal.restoreErrors.length > 0)
+    assert.ok(Array.isArray(journal.backupPaths) && journal.backupPaths.length > 0)
+  })
+
+  test('replace: true commitKeys persists journal immediately on backup and marks restoreOnly when inner restore fails', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-commit-keys-restore-only-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { b1: { id: 'b1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'bot', '.keep'), 'ok')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  openai/key:\n    value: from-dsh\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Old' } }, rooms: {} }))
+    write(join(to, '.credentials.yaml'), 'version: 1\nrecords:\n  client-connection/grant:\n    value: host-only\n')
+
+    const targetCreds = join(to, '.credentials.yaml')
+    const realRename = disk.promises.rename
+    let journalBeforeStagedRename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (typeof src === 'string' && src.includes('.import-') && dst === targetCreds) {
+        // Journal must already record keysBackupDir right after rename(target, saved).
+        const journalFile = readdirSync(to).find(name => name.startsWith('.import-journal-'))
+        if (journalFile !== undefined) journalBeforeStagedRename = readJson(join(to, journalFile))
+        // Simulate a concurrent file appearing at target before staged rename fails.
+        writeFileSync(targetCreds, 'concurrent-external-credentials')
+        throw Object.assign(new Error('simulated key rename EBUSY'), { code: 'EBUSY' })
+      }
+      if (typeof src === 'string' && src.includes('-keys') && dst === targetCreds) {
+        throw Object.assign(new Error('simulated key restore EPERM'), { code: 'EPERM' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithKeyRestoreFail } = await import('../src/import.mjs?commit-keys-restore-only')
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await importWithKeyRestoreFail({ from, to, workspace, replace: true })
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /simulated key restore EPERM/)
+
+    assert.ok(journalBeforeStagedRename?.keysBackupDir, 'journal persisted keysBackupDir immediately after rename(target, saved)')
+    assert.equal(caught?.rollbackFailed, true)
+    assert.equal(caught?.code, 'EBUSY')
+    assert.equal(readFileSync(targetCreds, 'utf8'), 'concurrent-external-credentials', 'outer rollback must not delete target when marked restoreOnly')
+    const journal = readJson(caught.journalPath)
+    assert.equal(journal.status, 'rollback-failed')
+    assert.equal(journal.keys.some(entry => entry.target === targetCreds && entry.restoreOnly === true), true)
+    assert.ok(existsSync(join(journal.keysBackupDir, '.credentials.yaml')), 'original key backup preserved in keysBackupDir')
+  })
+
+  test('sessionIdsOf rejects trailing dots, trailing spaces, and colon segments', () => {
+    const ids = sessionIdsOf({
+      bots: {
+        b1: { id: 'ok-bot', sessionId: 'session-ok' },
+        b2: { id: '.. ', sessionId: '...' },
+        b3: { id: '. ', sessionId: 'session-a.' },
+        b4: { id: 'session-a ', sessionId: 'bad:id' },
+      },
+      rooms: {
+        r1: { id: 'room-ok', sessionId: 'nested/.. /child' },
+      },
+    })
+    assert.deepEqual(ids.sort(), ['ok-bot', 'room-ok', 'session-ok'])
+  })
+
+  test('replace: true rollback without prior bot folder does not format backupPath as undefined', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-no-backup-rollback-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { b1: { id: 'b1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: agent-default-model\n  config:\n    model: m1\n')
+    mkdirSync(to, { recursive: true })
+
+    const targetBot = join(to, 'bot')
+    const realWriteFile = disk.promises.writeFile
+    const realRm = disk.promises.rm
+    t.mock.method(disk.promises, 'writeFile', async (path, ...rest) => {
+      if (typeof path === 'string' && path.includes('.cordis.patch.yml.import-')) {
+        throw Object.assign(new Error('simulated patch ENOSPC'), { code: 'ENOSPC' })
+      }
+      return realWriteFile(path, ...rest)
+    })
+    t.mock.method(disk.promises, 'rm', async (path, ...rest) => {
+      if (path === targetBot && existsSync(targetBot)) {
+        throw Object.assign(new Error('simulated targetBot EBUSY'), { code: 'EBUSY' })
+      }
+      return realRm(path, ...rest)
+    })
+    const { importTeam: importWithNoBackupFail } = await import('../src/import.mjs?no-backup-rollback-msg')
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await importWithNoBackupFail({ from, to, workspace, profile: 'desktop', replace: true })
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /failed to revert swapped bot folder/)
+    assert.equal(caught?.rollbackFailed, true)
+    assert.equal(caught.message.includes('from undefined'), false, 'must never interpolate undefined backupPath')
+  })
+
+  test('recoverImportJournals restores bot, sessions, and keys from an interrupted journal and respects restoreOnly', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-recover-journal-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const to = join(root, 'data')
+    const backupBot = join(to, 'bot-backup-2026-01-01')
+    const sessionsBackupDir = `${backupBot}-sessions`
+    const keysBackupDir = `${backupBot}-keys`
+    const journalPath = join(to, '.import-journal-bot-backup-2026-01-01.json')
+
+    // Simulate interrupted replace import: new partial bot in place, old bot in backup,
+    // replaced session in sessionsBackupDir, and a restoreOnly key where target already exists.
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { new1: { id: 'new1', name: 'Partial' } }, rooms: {} }))
+    write(join(backupBot, 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Original' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'log.txt'), 'interrupted-new')
+    write(join(sessionsBackupDir, 'g', 's1', 'log.txt'), 'original-chat')
+    write(join(to, '.credentials.yaml'), 'concurrent-user-creds')
+    write(join(keysBackupDir, '.credentials.yaml'), 'old-host-creds')
+    write(journalPath, JSON.stringify({
+      status: 'in-progress',
+      backupPath: backupBot,
+      botBackedUp: true,
+      botSwapped: true,
+      sessionsBackupDir,
+      sessions: [{ target: join(to, 'sessions', 'g', 's1'), saved: join(sessionsBackupDir, 'g', 's1') }],
+      keysBackupDir,
+      keys: [{ target: join(to, '.credentials.yaml'), saved: join(keysBackupDir, '.credentials.yaml'), restoreOnly: true }],
+    }))
+
+    const result = await recoverImportJournals(to)
+    assert.equal(result.recovered, 1)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'Original')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'log.txt'), 'utf8'), 'original-chat')
+    assert.equal(readFileSync(join(to, '.credentials.yaml'), 'utf8'), 'concurrent-user-creds', 'restoreOnly must not overwrite existing target')
+    assert.equal(existsSync(journalPath), false, 'journal deleted after clean recovery')
+    assert.equal(existsSync(backupBot), false)
+    assert.equal(existsSync(sessionsBackupDir), false)
+    assert.equal(existsSync(keysBackupDir), false)
+  })
+
+  test('partial rollback failure clears restored items from journal so startup recoverImportJournals preserves original bot, sessions, and keys', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-partial-rollback-recover-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({
+      bots: {
+        dsh1: { id: 'dsh1', name: 'Imported1', sessionId: 's1' },
+        dsh2: { id: 'dsh2', name: 'Imported2', sessionId: 's2' },
+      },
+      rooms: {},
+    }))
+    write(join(from, 'sessions', 'g', 's1', 'log.txt'), 'imported-s1')
+    write(join(from, 'sessions', 'g', 's2', 'log.txt'), 'imported-s2')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  openai/key:\n    value: from-dsh\n')
+    write(join(from, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: agent-default-model\n  config:\n    model: m1\n')
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({
+      bots: {
+        old1: { id: 'old1', name: 'OriginalTeam', sessionId: 's1' },
+        old2: { id: 'old2', name: 'OriginalBot2', sessionId: 's2' },
+      },
+      rooms: {},
+    }))
+    write(join(to, 'sessions', 'g', 's1', 'log.txt'), 'original-s1')
+    write(join(to, 'sessions', 'g', 's2', 'log.txt'), 'original-s2')
+    write(join(to, '.credentials.yaml'), HOST_CREDENTIALS)
+
+    const realRename = disk.promises.rename
+    let savedS2Path
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (typeof dst === 'string' && dst.includes('-sessions') && src === join(to, 'sessions', 'g', 's2')) {
+        savedS2Path = dst
+        return realRename(src, dst)
+      }
+      if (dst === join(to, 'profiles', 'ds-bot', 'cordis.patch.yml')) {
+        throw Object.assign(new Error('simulated patch commit failure'), { code: 'EIO' })
+      }
+      // Fail restoring only s2 while bot/, s1, and .credentials.yaml restore cleanly.
+      if (src === savedS2Path && dst === join(to, 'sessions', 'g', 's2')) {
+        throw Object.assign(new Error('simulated s2 EBUSY'), { code: 'EBUSY' })
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithPartialRollbackFail } = await import('../src/import.mjs?partial-rollback-recover')
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await importWithPartialRollbackFail({ from, to, workspace, profile: 'desktop', replace: true })
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /simulated s2 EBUSY/)
+
+    assert.equal(caught?.rollbackFailed, true)
+    assert.ok(typeof caught?.journalPath === 'string' && existsSync(caught.journalPath))
+    const journal = readJson(caught.journalPath)
+    assert.equal(journal.status, 'rollback-failed')
+    assert.equal(journal.botSwapped, false, 'restored bot must clear botSwapped in journal')
+    assert.equal(journal.botBackedUp, false, 'restored bot must clear botBackedUp in journal')
+    assert.equal(journal.backupPath, undefined, 'restored bot must not keep stale backupPath')
+    assert.deepEqual(journal.keys, [], 'restored keys must be removed from journal')
+    assert.equal(journal.keysBackupDir, undefined, 'cleaned keysBackupDir must be omitted from journal')
+    assert.equal(journal.sessions.length, 1, 'only un-restored session remains in journal')
+    assert.equal(journal.sessions[0].target, join(to, 'sessions', 'g', 's2'))
+    assert.equal(journal.sessions[0].restoreOnly, true)
+
+    // Restore normal fs behavior and simulate next startup recovery.
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+
+    const result = await recoverImportJournals(to)
+    assert.equal(result.recovered, 1)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'OriginalTeam', 'original bot/ preserved across startup recovery')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'log.txt'), 'utf8'), 'original-s1', 'already-restored s1 preserved')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's2', 'log.txt'), 'utf8'), 'original-s2', 'pending s2 restored on startup')
+    assert.equal(readFileSync(join(to, '.credentials.yaml'), 'utf8'), HOST_CREDENTIALS, 'already-restored key preserved')
+    assert.equal(existsSync(caught.journalPath), false, 'journal deleted after clean startup recovery')
+    assert.equal(existsSync(journal.sessionsBackupDir), false, 'sessionsBackupDir cleaned up after recovery')
+  })
+
+  test('recoverImportJournals never deletes target bot, sessions, or keys when declared backups are missing and prunes recovered entries', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-recover-guard-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const to = join(root, 'data')
+    const missingBackupBot = join(to, 'bot-backup-2026-01-01')
+    const sessionsBackupDir = `${missingBackupBot}-sessions`
+    const keysBackupDir = `${missingBackupBot}-keys`
+    const journalPath = join(to, '.import-journal-bot-backup-2026-01-01.json')
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'OriginalTeam' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's-missing', 'log.txt'), 'original-s-missing')
+    write(join(to, 'sessions', 'g', 's-valid', 'log.txt'), 'interrupted-s-valid')
+    write(join(sessionsBackupDir, 'g', 's-valid', 'log.txt'), 'original-s-valid')
+    write(join(to, '.credentials.yaml'), 'original-user-creds')
+    write(journalPath, JSON.stringify({
+      status: 'rollback-failed',
+      backupPath: missingBackupBot,
+      botBackedUp: true,
+      botSwapped: true,
+      sessionsBackupDir,
+      sessions: [
+        { target: join(to, 'sessions', 'g', 's-missing'), saved: join(sessionsBackupDir, 'g', 's-missing') },
+        { target: join(to, 'sessions', 'g', 's-valid'), saved: join(sessionsBackupDir, 'g', 's-valid') },
+      ],
+      keysBackupDir,
+      keys: [
+        { target: join(to, '.credentials.yaml'), saved: join(keysBackupDir, '.credentials.yaml') },
+      ],
+    }))
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await recoverImportJournals(to)
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /bot backup is missing/)
+
+    assert.equal(caught?.rollbackFailed, true)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'OriginalTeam', 'targetBot must not be deleted when backup is missing')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's-missing', 'log.txt'), 'utf8'), 'original-s-missing', 'session target must not be deleted when backup is missing')
+    assert.equal(readFileSync(join(to, '.credentials.yaml'), 'utf8'), 'original-user-creds', 'key target must not be deleted when backup is missing')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's-valid', 'log.txt'), 'utf8'), 'original-s-valid', 'valid session backup still recovered')
+
+    const updated = readJson(journalPath)
+    assert.equal(updated.sessions.length, 1, 'recovered s-valid pruned from persisted journal')
+    assert.equal(updated.sessions[0].target, join(to, 'sessions', 'g', 's-missing'))
+  })
+
+  test('replace: true aborts before mutating live data when transaction journal cannot be written', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-journal-write-fail-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } }, rooms: {} }))
+    write(join(from, 'sessions', 'g', 's1', 'log.txt'), 'imported-s1')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'OriginalTeam', sessionId: 's1' } }, rooms: {} }))
+    write(join(to, 'sessions', 'g', 's1', 'log.txt'), 'original-s1')
+
+    const realWriteFile = disk.promises.writeFile
+    t.mock.method(disk.promises, 'writeFile', async (path, ...rest) => {
+      if (typeof path === 'string' && path.includes('.import-journal-')) {
+        throw Object.assign(new Error('simulated journal ENOSPC'), { code: 'ENOSPC' })
+      }
+      return realWriteFile(path, ...rest)
+    })
+    const { importTeam: importWithJournalWriteFail } = await import('../src/import.mjs?journal-write-enospc')
+
+    await assert.rejects(
+      () => importWithJournalWriteFail({ from, to, workspace, replace: true }),
+      (error) => error?.code === 'ENOSPC' && /simulated journal ENOSPC/u.test(error.message),
+    )
+
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.old1.name, 'OriginalTeam', 'live bot/ untouched when journal write fails')
+    assert.equal(readFileSync(join(to, 'sessions', 'g', 's1', 'log.txt'), 'utf8'), 'original-s1', 'live sessions/ untouched when journal write fails')
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('bot-backup-')), [], 'no backup created before journal succeeds')
+    assert.deepEqual(readdirSync(to).filter(name => name.startsWith('.import-journal-')), [], 'no partial journal left behind')
+  })
+
+  test('replace: true persists journal entries before renaming bot/, keys, and sessions so mid-rename crashes recover cleanly', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-journal-wal-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({
+      bots: { dsh1: { id: 'dsh1', name: 'Imported', sessionId: 's1' } },
+      rooms: {},
+    }))
+    write(join(from, 'sessions', 'g', 's1', 'log.txt'), 'imported-s1')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  openai/key:\n    value: from-dsh\n')
+
+    write(join(to, 'bot', 'state.json'), JSON.stringify({
+      bots: { old1: { id: 'old1', name: 'OriginalTeam', sessionId: 's1' } },
+      rooms: {},
+    }))
+    write(join(to, 'sessions', 'g', 's1', 'log.txt'), 'original-s1')
+    write(join(to, '.credentials.yaml'), HOST_CREDENTIALS)
+
+    const snapshots = {}
+    const readCurrentJournal = () => {
+      const name = readdirSync(to).find(entry => entry.startsWith('.import-journal-') && entry.endsWith('.json'))
+      return name ? readJson(join(to, name)) : undefined
+    }
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      if (src === join(to, 'bot') && typeof dst === 'string' && dst.includes('bot-backup-')) {
+        snapshots.beforeBotBackup = { journal: readCurrentJournal(), dst }
+      } else if (src === join(to, '.credentials.yaml') && typeof dst === 'string' && dst.includes('-keys')) {
+        snapshots.beforeKeyBackup = { journal: readCurrentJournal(), dst }
+      } else if (src === join(to, 'sessions', 'g', 's1') && typeof dst === 'string' && dst.includes('-sessions')) {
+        snapshots.beforeSessionBackup = { journal: readCurrentJournal(), dst }
+      }
+      return realRename(src, dst)
+    })
+    const { importTeam: importWithWalCheck } = await import('../src/import.mjs?journal-wal-check')
+
+    await importWithWalCheck({ from, to, workspace, replace: true })
+
+    assert.equal(snapshots.beforeBotBackup?.journal?.backupPath, snapshots.beforeBotBackup?.dst, 'backupPath persisted before rename(targetBot, backupPath)')
+    assert.equal(snapshots.beforeBotBackup?.journal?.botBackedUp, false)
+
+    assert.ok(snapshots.beforeKeyBackup?.journal?.keysBackupDir, 'keysBackupDir persisted before rename(targetKey, saved)')
+    assert.deepEqual(snapshots.beforeKeyBackup?.journal?.keys, [
+      { target: join(to, '.credentials.yaml'), saved: snapshots.beforeKeyBackup.dst, restoreOnly: true },
+    ])
+
+    assert.ok(snapshots.beforeSessionBackup?.journal?.sessionsBackupDir, 'sessionsBackupDir persisted before rename(targetSession, saved)')
+    assert.deepEqual(snapshots.beforeSessionBackup?.journal?.sessions, [
+      { target: join(to, 'sessions', 'g', 's1'), saved: snapshots.beforeSessionBackup.dst, restoreOnly: true },
+    ])
+
+    // Verify startup recoverImportJournals restores original bot/ if crash occurred right after rename(targetBot, backupPath).
+    const crashDir = join(root, 'crash-bot')
+    const crashBackup = join(crashDir, 'bot-backup-2026-01-01')
+    const crashJournal = join(crashDir, '.import-journal-bot-backup-2026-01-01.json')
+    write(join(crashBackup, 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'OriginalBot' } }, rooms: {} }))
+    write(crashJournal, JSON.stringify({
+      status: 'in-progress',
+      backupPath: crashBackup,
+      botBackedUp: false,
+      botSwapped: false,
+      sessions: [],
+      keys: [],
+    }))
+    const recovered = await recoverImportJournals(crashDir)
+    assert.equal(recovered.recovered, 1)
+    assert.equal(readJson(join(crashDir, 'bot', 'state.json')).bots.old1.name, 'OriginalBot')
+    assert.equal(existsSync(crashBackup), false)
+    assert.equal(existsSync(crashJournal), false)
+  })
+
+  test('recoverImportJournals preserves untracked session and key backups instead of deleting backup dirs', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-recover-untracked-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }) })
+    const to = join(root, 'data')
+    const sessionsBackupDir = join(to, 'bot-backup-2026-01-01-sessions')
+    const keysBackupDir = join(to, 'bot-backup-2026-01-01-keys')
+    const journalPath = join(to, '.import-journal-bot-backup-2026-01-01.json')
+
+    write(join(sessionsBackupDir, 'g', 's-untracked', 'log.txt'), 'precious-chat')
+    write(join(keysBackupDir, '.credentials.yaml'), 'precious-key')
+    write(journalPath, JSON.stringify({
+      status: 'in-progress',
+      botBackedUp: false,
+      botSwapped: false,
+      sessionsBackupDir,
+      sessions: [],
+      keysBackupDir,
+      keys: [],
+    }))
+
+    let caught
+    await assert.rejects(async () => {
+      try {
+        await recoverImportJournals(to)
+      } catch (err) {
+        caught = err
+        throw err
+      }
+    }, /untracked session backups remain/u)
+
+    assert.equal(caught?.rollbackFailed, true)
+    assert.ok(caught?.backupPaths?.includes(sessionsBackupDir))
+    assert.ok(caught?.backupPaths?.includes(keysBackupDir))
+    assert.equal(readFileSync(join(sessionsBackupDir, 'g', 's-untracked', 'log.txt'), 'utf8'), 'precious-chat')
+    assert.equal(readFileSync(join(keysBackupDir, '.credentials.yaml'), 'utf8'), 'precious-key')
+    assert.equal(existsSync(journalPath), true, 'journal preserved when untracked backups exist')
   })
 })

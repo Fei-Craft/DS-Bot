@@ -131,6 +131,18 @@ test('a drive without room for the copy and 500 MB says how much is missing', as
   assert.deepEqual(await run, { outcome: 'pick' })
 })
 
+test('allowPick: false marks importSpace card with canPick: false for Settings import', async () => {
+  const { io, cards, answer } = harness({ free: 4 * GB })
+  const run = new ImportFlow({ ...io, allowPick: false }).run()
+  await tick()
+  answer('copy')
+  await tick()
+  assert.equal(cards[1].kind, 'importSpace')
+  assert.equal(cards[1].canPick, false)
+  answer('skip')
+  assert.deepEqual(await run, { outcome: 'skipped' })
+})
+
 test('「换个位置…」 on the import card picks another place for the import', async () => {
   const { io, answer } = harness()
   const run = new ImportFlow(io).run()
@@ -275,4 +287,150 @@ test('a quit or another start while a card waits ends the import without an answ
   await tick()
   quit.abort()
   assert.deepEqual(await run, { outcome: 'gone' })
+})
+
+test('replace: true marks newer and importFailed cards with replace: true for Settings import', async () => {
+  const newerRun = harness({ check: async () => 2 })
+  const runNewer = new ImportFlow({ ...newerRun.io, replace: true }).run()
+  await tick()
+  newerRun.answer('copy')
+  while (newerRun.cards.length < 2) await tick()
+  assert.deepEqual(newerRun.cards[1], { kind: 'newer', n: 2, replace: true })
+  newerRun.answer('startWithout')
+  assert.deepEqual(await runNewer, { outcome: 'skipped', newer: true })
+
+  const failedRun = harness({ copy: async () => { throw new Error('ENOSPC: no space left') } })
+  failedRun.io.reasonOf = () => 'full'
+  const runFailed = new ImportFlow({ ...failedRun.io, replace: true }).run()
+  await tick()
+  failedRun.answer('copy')
+  while (failedRun.cards.length < 2) await tick()
+  assert.deepEqual(failedRun.cards[1], { kind: 'importFailed', reason: 'full', log: ['ENOSPC: no space left'], replace: true })
+  failedRun.answer('startWithout')
+  assert.deepEqual(await runFailed, { outcome: 'skipped' })
+})
+
+test('retry invalidates cached compatibility check and re-runs check against current source', async () => {
+  let checks = 0
+  let tries = 0
+  const { io, cards, answer } = harness({
+    check: async () => { checks += 1; return 0 },
+    copy: async () => {
+      tries += 1
+      if (tries === 1) throw new Error('EBUSY')
+      return { bots: 6, sessions: 3 }
+    },
+  })
+  const run = new ImportFlow(io).run()
+  await tick()
+  answer('copy')
+  while (cards.length < 2) await tick()
+  assert.equal(cards[1].kind, 'importFailed')
+  answer('retry')
+  assert.equal((await run).outcome, 'copied')
+  assert.equal(checks, 2, 'retry must re-run compatibility check')
+})
+
+test('refreshOffer updates the import card and asks for re-confirmation when team changed while locked', async () => {
+  let busy = true
+  let releaseLock
+  const { io, cards, answer } = harness({
+    inUse: () => busy,
+  })
+  io.until = (pred) => pred() ? Promise.resolve() : new Promise((resolve) => { releaseLock = resolve })
+  io.refreshOffer = async () => ({
+    ...io.offer,
+    bots: 9,
+    names: ['UpdatedBot'],
+  })
+  const run = new ImportFlow(io).run()
+  await tick()
+  assert.equal(cards[0].bots, 6)
+  answer('copy')
+  while (cards.length < 2) await tick()
+  assert.equal(cards[1].kind, 'inUse')
+  busy = false
+  releaseLock()
+  while (cards.length < 3) await tick()
+  assert.equal(cards[2].kind, 'import')
+  assert.equal(cards[2].bots, 9, 're-confirmation card reflects refreshed offer')
+  answer('copy')
+  assert.equal((await run).outcome, 'copied')
+})
+
+test('aborted copy preserves rollbackError when rollback fails', async () => {
+  const abort = new AbortController()
+  const rollbackErr = Object.assign(new Error('abort (failed to restore backup)'), { rollbackFailed: true })
+  const { io, answer } = harness({
+    copy: async () => {
+      abort.abort()
+      throw rollbackErr
+    },
+  })
+  io.signal = abort.signal
+  const run = new ImportFlow(io).run()
+  await tick()
+  answer('copy')
+  const result = await run
+  assert.equal(result.outcome, 'gone')
+  assert.equal(result.rollbackError, rollbackErr)
+})
+
+test('non-aborted copy with rollbackFailed returns gone + rollbackError without showing importFailed', async () => {
+  let tries = 0
+  const rollbackErr = Object.assign(new Error('EBUSY (failed to restore backup)'), {
+    code: 'EBUSY',
+    rollbackFailed: true,
+    restoreErrors: ['failed to restore backup from /tmp/bot-backup-1: EPERM'],
+    backupPaths: ['/tmp/bot-backup-1'],
+    journalPath: '/tmp/.import-journal-1.json',
+  })
+  const { io, cards, answer } = harness({
+    copy: async () => {
+      tries += 1
+      throw rollbackErr
+    },
+  })
+  const run = new ImportFlow({ ...io, replace: true }).run()
+  await tick()
+  answer('copy')
+  const result = await run
+  assert.equal(result.outcome, 'gone')
+  assert.equal(result.rollbackError, rollbackErr)
+  assert.equal(tries, 1, 'must not retry when rollbackFailed is set')
+  assert.equal(cards.some(card => card.kind === 'importFailed'), false, 'must not show importFailed card claiming team is unchanged')
+})
+
+test('refreshOffer runs and reconfirms when DSH acquires and releases lock before user clicks Copy', async () => {
+  let busy = false
+  let triggerLock
+  const { io, cards, answer } = harness({
+    inUse: () => busy,
+  })
+  io.until = (pred) => pred() ? Promise.resolve() : new Promise((resolve) => { triggerLock = resolve })
+  let refreshed = 0
+  io.refreshOffer = async () => {
+    refreshed += 1
+    return {
+      ...io.offer,
+      bots: 8,
+      names: ['Chief', 'NewBot'],
+    }
+  }
+  const run = new ImportFlow(io).run()
+  await tick()
+  assert.equal(cards[0].bots, 6)
+  // Simulate DSH acquiring and releasing state.lock while the import card is shown.
+  busy = true
+  triggerLock()
+  await tick()
+  busy = false
+  // User clicks Copy after DSH has already released the lock (inUse() === false).
+  answer('copy')
+  while (cards.length < 2) await tick()
+  assert.equal(refreshed, 1, 'refreshOffer must run even when inUse() is already false')
+  assert.equal(cards[1].kind, 'import')
+  assert.equal(cards[1].bots, 8, 'card updates with refreshed bot count for reconfirmation')
+  answer('copy')
+  assert.equal((await run).outcome, 'copied')
 })

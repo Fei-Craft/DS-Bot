@@ -437,3 +437,14 @@ test('the generated blocks of the start page are current', () => {
   const result = spawnSync(process.execPath, [script, '--check'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr || result.stdout)
 })
+
+test('moving mode shows the import card immediately without waiting on director.through(0)', () => {
+  assert.match(code['start.js'], /if \(name === 'import' && name !== shown && !jump && START !== 'moving'\) director\.through\(0\)/u)
+})
+
+test('importFailed and newer cards switch to existing-team copy when card.replace is true', () => {
+  assert.match(code['start.js'], /card\.importFailed\.doReplace/u)
+  assert.match(code['start.js'], /btn\.keepTeam/u)
+  assert.ok('card.importFailed.doReplace' in TEXT.zh)
+  assert.ok('btn.keepTeam' in TEXT.zh)
+})

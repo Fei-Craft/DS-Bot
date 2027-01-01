@@ -369,6 +369,18 @@ function fillBlock(name) {
     if (leadEl) leadEl.dataset.t = keys.lead
     if (doEl) doEl.dataset.t = keys.do
   }
+  if (name === 'importFailed') {
+    const replace = s.card?.replace === true
+    const doEl = el.querySelector('.do')
+    const skipEl = el.querySelector('[data-detail=startWithout]')
+    if (doEl) doEl.dataset.t = replace ? 'card.importFailed.doReplace' : 'card.importFailed.do'
+    if (skipEl) skipEl.dataset.t = replace ? 'btn.keepTeam' : 'btn.startWithout'
+  }
+  if (name === 'newer') {
+    const replace = s.card?.replace === true
+    const skipEl = el.querySelector('[data-detail=startWithout]')
+    if (skipEl) skipEl.dataset.t = replace ? 'btn.keepTeam' : 'btn.startWithout'
+  }
   // A card with variants shows the parts of its own (data-why) only; the others stay empty, so
   // that a screen reader does not read them.
   for (const node of el.querySelectorAll('[data-why]')) {
@@ -379,6 +391,11 @@ function fillBlock(name) {
   if (name === 'missing') missing(el)
   if (name === 'recommend' || name === 'rejected') recommend(el)
   if (name === 'import') importCard(el)
+  if (name === 'importSpace') {
+    const canPick = s.card?.canPick !== false
+    el.querySelector('[data-act=pick]').hidden = !canPick
+    el.querySelector('[data-detail=skip]').dataset.look = canPick ? 'soft' : 'primary'
+  }
   if (name === 'failed') failed(el)
   if (name === 'moveFailed') el.querySelector('[data-old]').dataset.look = s.card?.why === 'copy' ? 'soft' : 'primary'
 }
@@ -522,7 +539,7 @@ function apply(next) {
   placeUI(next.place)
   const name = blockFor(next)
   // The import card comes once the data folder's arc has filled (start-window §6).
-  if (name === 'import' && name !== shown && !jump) director.through(0).then(() => { if (blockFor(s) === 'import') showBlock('import', false) })
+  if (name === 'import' && name !== shown && !jump && START !== 'moving') director.through(0).then(() => { if (blockFor(s) === 'import') showBlock('import', false) })
   else if (name !== shown) showBlock(name, jump)
   else { fillBlock(name); resize() }
   timeUI()
