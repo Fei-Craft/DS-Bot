@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { canonicalPath, checkLocales, invokedDirectly, LOCALE_IDS } from '../scripts/check-locales.mjs'
 import { DICTIONARY, LANGUAGES, dateLocale, ensureLocale, hostText, installLocale, isLocaleLoaded, language, loadAllLocales, localAgentHostText, t } from '../src/client/i18n.js'
 import * as i18nMod from '../src/client/i18n.js'
 import { HOST_ERRORS } from '../src/client/locales/zh.js'
@@ -205,15 +210,176 @@ test('dynamic learning diff state labels exist in all supported locales', async 
   }
 })
 
-test('every DICTIONARY.zh key exists in all other supported locales', () => {
+test('every DICTIONARY.zh key exists in all other supported locales with 100% bidirectional parity', async () => {
+  await loadAllLocales()
   const missing = []
+  const extra = []
   const locales = ['zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
-  for (const key of Object.keys(DICTIONARY.zh)) {
+  const zhKeys = Object.keys(DICTIONARY.zh)
+  for (const key of zhKeys) {
     for (const loc of locales) {
       if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}: ${key}`)
     }
   }
+  for (const loc of locales) {
+    for (const key of Object.keys(DICTIONARY[loc] ?? {})) {
+      if (!Object.hasOwn(DICTIONARY.zh, key)) extra.push(`${loc}: ${key}`)
+    }
+  }
   assert.deepEqual(missing, [])
+  assert.deepEqual(extra, [])
+})
+
+test('domain JSON shards align across all primary locales, are sorted, and have no duplicates', async () => {
+  await loadAllLocales()
+  const report = checkLocales()
+  assert.deepEqual(report.errors, [], `Locale shard check failed:\n${report.errors.join('\n')}`)
+  const zhShards = report.shardsByLocale.get('zh')
+  assert.ok(Array.isArray(zhShards) && zhShards.length > 1, 'expected multiple domain shards')
+  for (const lang of LOCALE_IDS) {
+    assert.deepEqual(report.shardsByLocale.get(lang), zhShards, `${lang} shard list mismatch`)
+    assert.equal(
+      Object.keys(DICTIONARY[lang]).length,
+      report.totalKeysByLocale.get(lang),
+      `${lang} assembled dictionary key count must match sum of domain shards`,
+    )
+  }
+})
+
+test('checkLocales rejects unsorted keys, duplicate keys within or across shards, and cross-locale shard drift', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-check-locales-'))
+  try {
+    for (const lang of ['zh', 'ja']) {
+      mkdirSync(join(dir, lang), { recursive: true })
+      writeFileSync(join(dir, lang, 'a.json'), '{\n  "Alpha": "A",\n  "Beta": "B"\n}\n')
+      writeFileSync(join(dir, lang, 'b.json'), '{\n  "Gamma": "G"\n}\n')
+    }
+    assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
+
+    // 0. Windows CRLF checkouts of canonical shards must pass without churn.
+    writeFileSync(join(dir, 'zh', 'a.json'), '{\r\n  "Alpha": "A",\r\n  "Beta": "B"\r\n}\r\n')
+    assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
+    writeFileSync(join(dir, 'zh', 'a.json'), '{\n  "Alpha": "A",\n  "Beta": "B"\n}\n')
+
+    // 1. Unsorted keys are rejected and fixed by --write.
+    writeFileSync(join(dir, 'zh', 'a.json'), '{\n  "Beta": "B",\n  "Alpha": "A"\n}\n')
+    const unsorted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(unsorted.ok, false)
+    assert.ok(unsorted.errors.some(e => e.includes('not in alphabetical order')))
+    const formatted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'], write: true })
+    assert.equal(formatted.ok, true)
+    assert.deepEqual(formatted.updated, ['zh/a.json'])
+
+    // 2. Duplicate key across shards of the same locale is rejected.
+    writeFileSync(join(dir, 'zh', 'b.json'), '{\n  "Alpha": "A2",\n  "Gamma": "G"\n}\n')
+    const crossDup = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(crossDup.ok, false)
+    assert.ok(crossDup.errors.some(e => e.includes('duplicate key across shards')))
+    writeFileSync(join(dir, 'zh', 'b.json'), '{\n  "Gamma": "G"\n}\n')
+
+    // 3. Duplicate key within a single JSON shard is rejected.
+    writeFileSync(join(dir, 'ja', 'a.json'), '{\n  "Alpha": "A1",\n  "Alpha": "A2",\n  "Beta": "B"\n}\n')
+    const intraDup = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(intraDup.ok, false)
+    assert.ok(intraDup.errors.some(e => e.includes('duplicate key within shard')))
+    writeFileSync(join(dir, 'ja', 'a.json'), '{\n  "Alpha": "A",\n  "Beta": "B"\n}\n')
+
+    // 4. Key placed in different shard across languages is rejected.
+    writeFileSync(join(dir, 'ja', 'a.json'), '{\n  "Alpha": "A"\n}\n')
+    writeFileSync(join(dir, 'ja', 'b.json'), '{\n  "Beta": "B",\n  "Gamma": "G"\n}\n')
+    const drift = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(drift.ok, false)
+    assert.ok(drift.errors.some(e => e.includes('missing key present in zh/a.json')))
+
+    // 5. Non-negative integer index keys keep strict UTF-16 code-point order ("0", "10", "2").
+    for (const lang of ['zh', 'ja']) {
+      writeFileSync(join(dir, lang, 'a.json'), '{\n  "0": "zero",\n  "2": "two",\n  "10": "ten"\n}\n')
+      writeFileSync(join(dir, lang, 'b.json'), '{\n  "Gamma": "G"\n}\n')
+    }
+    const numericUnsorted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(numericUnsorted.ok, false)
+    const numericFormatted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'], write: true })
+    assert.equal(numericFormatted.ok, true)
+    assert.equal(
+      readFileSync(join(dir, 'zh', 'a.json'), 'utf8'),
+      '{\n  "0": "zero",\n  "10": "ten",\n  "2": "two"\n}\n',
+    )
+    assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
+
+    // Sorted numeric keys with only a formatting deviation must report formatting, not sort order.
+    writeFileSync(join(dir, 'zh', 'a.json'), '{"0":"zero","10":"ten","2":"two"}')
+    const numericUnformatted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(numericUnformatted.ok, false)
+    assert.ok(numericUnformatted.errors.some(e => e.includes('formatting does not match canonical JSON')))
+    assert.equal(numericUnformatted.errors.some(e => e.includes('not in alphabetical order')), false)
+
+    // 6. Non-string values are rejected, --check omits the --write hint on write-protected shards,
+    //    and --write refuses to rewrite the invalid shard.
+    const invalidValContent = '{"Bad": { "nested": 1 }}'
+    writeFileSync(join(dir, 'zh', 'a.json'), invalidValContent)
+    const nonStringCheck = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(nonStringCheck.ok, false)
+    assert.ok(nonStringCheck.errors.some(e => e.includes('must be a string')))
+    assert.equal(
+      nonStringCheck.errors.some(e => e.includes('--write')),
+      false,
+      'write-protected shard should not suggest running --write',
+    )
+    const nonStringWrite = checkLocales({ localesDir: dir, locales: ['zh', 'ja'], write: true })
+    assert.equal(nonStringWrite.ok, false)
+    assert.ok(nonStringWrite.errors.some(e => e.includes('must be a string')))
+    assert.equal(nonStringWrite.updated.includes('zh/a.json'), false)
+    assert.equal(readFileSync(join(dir, 'zh', 'a.json'), 'utf8'), invalidValContent)
+
+    // 7. Invalid UTF-8 byte sequences are rejected instead of silently replaced with U+FFFD.
+    writeFileSync(join(dir, 'zh', 'a.json'), Buffer.from([0x7b, 0x22, 0x41, 0x22, 0x3a, 0x22, 0xff, 0xfe, 0x22, 0x7d]))
+    const badUtf8 = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(badUtf8.ok, false)
+    assert.ok(badUtf8.errors.some(e => e.includes('invalid UTF-8')))
+
+    // 8. UTF-8 BOM is explicitly reported in --check mode and stripped cleanly by --write.
+    for (const lang of ['zh', 'ja']) {
+      writeFileSync(join(dir, lang, 'a.json'), '{\n  "Alpha": "A"\n}\n')
+      writeFileSync(join(dir, lang, 'b.json'), '{\n  "Gamma": "G"\n}\n')
+    }
+    writeFileSync(join(dir, 'zh', 'a.json'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{\n  "Alpha": "A"\n}\n', 'utf8')]))
+    const bomCheck = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(bomCheck.ok, false)
+    assert.ok(bomCheck.errors.some(e => e.includes('unexpected UTF-8 BOM')))
+    const bomWrite = checkLocales({ localesDir: dir, locales: ['zh', 'ja'], write: true })
+    assert.equal(bomWrite.ok, true)
+    assert.deepEqual(bomWrite.updated, ['zh/a.json'])
+    assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('check-locales CLI guard matches real path and symlinks instead of exiting silently', (t) => {
+  const scriptUrl = new URL('../scripts/check-locales.mjs', import.meta.url)
+  const real = fileURLToPath(scriptUrl)
+  const missing = join(tmpdir(), 'dsb-check-locales-missing', 'nope.mjs')
+  assert.equal(canonicalPath(missing), resolve(missing))
+  assert.equal(invokedDirectly(real, scriptUrl), true)
+  assert.equal(invokedDirectly(undefined, scriptUrl), false)
+  assert.equal(invokedDirectly(join(tmpdir(), 'other.mjs'), scriptUrl), false)
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-check-locales-link-'))
+  try {
+    const link = join(dir, 'check-locales.mjs')
+    try {
+      symlinkSync(real, link)
+    } catch {
+      t.skip('symlinks unavailable on this Windows host')
+      return
+    }
+    assert.equal(invokedDirectly(link, scriptUrl), true)
+    const result = spawnSync(process.execPath, [link, '--check'], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /^OK: 6 locales × \d+ domain shards \(\d+ keys each\)/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('the group task board heading has its own key, apart from the drawer Tasks tab', async () => {
