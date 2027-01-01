@@ -1,7 +1,7 @@
 // Rarely-rendered transcript rows split out of eager session-chat.js so normal
 // cold start only pays for user/assistant rows and loads compaction, trigger, event,
 // context-injection, status, and model-retry rows on demand.
-import { Fragment, createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Component, Fragment, createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { groupClassicTurnRows, splitClassicTrailingOpenTurn } from './classic-turn-groups.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
@@ -460,12 +460,15 @@ export const SessionChangesRow = memo(function SessionChangesRow({ row, sessionI
   }, h(ChangesCard, { changes, actions }))
 })
 
-export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) {
+export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, children }) {
   const autoOpen = Boolean(group.running || group.errored)
-  const [override, setOverride] = useState(null)
-  const open = override !== null ? override : autoOpen
+  const [local, setLocal] = useState(null)
+  const open = (overrides ? overrides.get(group.key) : local?.open) ?? autoOpen
+  const toggle = () => {
+    overrides?.set(group.key, !open)
+    setLocal({ open: !open })
+  }
   const bodyRef = useRef(null)
-  const toggle = () => setOverride(prev => !(prev !== null ? prev : autoOpen))
   const duration = !group.running && !group.errored && Number.isFinite(group.durationMs) && group.durationMs > 0
     ? elapsedLabel(Math.max(1000, group.durationMs))
     : ''
@@ -497,132 +500,316 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
 
 const CLASSIC_TIME_SEPARATOR_GAP_MS = 18e5
 
-function classicRowMeta(row, showThinking) {
-  if (!row || typeof row !== 'object') return null
-  if (row.kind === 'part-start') return { reset: true }
-  // SessionChangesRow returns null until workspace-changes has a non-empty result;
-  // never let an async-empty changes row own or advance the classic timeline.
-  if (row.kind === 'changes') return null
-  if (row.kind === 'assistant') {
-    const visible = (row.texts?.length ?? 0) > 0
-      || (row.images?.length ?? 0) > 0
-      || (showThinking && ((row.activity?.length ?? 0) > 0 || (row.reasoning ?? '') !== ''))
-    if (!visible) return null
-  }
-  const endTime = Number.isFinite(row.endTime) ? row.endTime : row.time
-  return {
-    time: Number.isFinite(row.time) ? row.time : undefined,
-    endTime: Number.isFinite(endTime) ? endTime : undefined,
-  }
-}
-
-function advanceClassicTime(rows, prevTime, showThinking) {
-  let next = prevTime
-  for (const row of rows) {
-    const meta = classicRowMeta(row, showThinking)
-    if (!meta) continue
-    if (meta.reset) { next = undefined; continue }
-    if (meta.endTime !== undefined) next = meta.endTime
-  }
-  return next
-}
-
-function firstClassicTime(rows, showThinking) {
-  for (const row of rows) {
-    const meta = classicRowMeta(row, showThinking)
-    if (meta?.time !== undefined) return meta.time
-  }
-  return undefined
-}
-
-// Classic rows are rendered one segment at a time (TurnProcessBar folds tool steps),
-// so separators are decided here across segments while each segment renders without
-// its own separator. The fallback renderTranscriptRows path handles the ungrouped list.
-function renderClassicGrouped(props, renderRows) {
-  const segments = groupClassicTurnRows(props.rows)
-  let prevTime = props.initialPrevTime
-  const elements = segments.flatMap((seg) => {
-    if (seg.kind === 'turn-process') {
-      const firstTime = firstClassicTime(seg.rows, props.showThinking)
-      const pause = Number.isFinite(firstTime)
-        && (prevTime === undefined || firstTime - prevTime >= CLASSIC_TIME_SEPARATOR_GAP_MS)
-      const inner = renderRows({ ...props, rows: seg.rows, inProcess: true, initialPrevTime: prevTime, timeSeparators: false })
-      prevTime = advanceClassicTime(seg.rows, prevTime, props.showThinking)
-      if (inner.length === 0) return []
-      return [
-        ...(pause ? [h('div', { key: `${seg.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(firstTime))] : []),
-        h(TurnProcessBar, { key: seg.key, group: seg }, inner),
-      ]
+function projectClassicRows(source, isVisible, initialTime) {
+  let prevTime = initialTime
+  let visibleCount = 0
+  const rows = []
+  const hidden = []
+  const clocks = new Map()
+  for (const segment of groupClassicTurnRows(source)) {
+    const grouped = segment.kind === 'turn-process'
+    const row = grouped ? segment : segment.row
+    const visible = grouped ? row.rows.some(isVisible) : isVisible(row)
+    if (visible) visibleCount += 1
+    if (!visible && (grouped || row.kind === 'assistant')) {
+      // A saved anchor can still refer to a loaded row that has no height in this view.
+      hidden.push(row)
+      continue
     }
-    const row = seg.row
-    const rowKey = row?.domKey ?? row?.key ?? ''
-    const firstTime = firstClassicTime([row], props.showThinking)
-    const pause = Number.isFinite(firstTime)
+
+    let firstTime
+    let endTime = prevTime
+    for (const step of grouped ? row.rows : [row]) {
+      if (step.kind === 'part-start') { endTime = undefined; continue }
+      // The changes card may be empty until its own data arrives.
+      if (step.kind === 'changes' || (step.kind === 'assistant' && !isVisible(step))) continue
+      if (firstTime === undefined && Number.isFinite(step.time)) firstTime = step.time
+      const stepEnd = Number.isFinite(step.endTime) ? step.endTime : step.time
+      if (Number.isFinite(stepEnd)) endTime = stepEnd
+    }
+    const pause = firstTime !== undefined
       && (prevTime === undefined || firstTime - prevTime >= CLASSIC_TIME_SEPARATOR_GAP_MS)
-    const rendered = renderRows({ ...props, rows: [row], initialPrevTime: prevTime, timeSeparators: false })
-    prevTime = advanceClassicTime([row], prevTime, props.showThinking)
-    if (rendered.length === 0) return []
-    const separator = pause ? h('div', { key: `${rowKey}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(firstTime)) : null
-    if (separator === null) return rendered
-    const first = rendered[0]
-    const firstKey = first?.key ?? first?.props?.key
-    if (typeof firstKey === 'string' && firstKey.endsWith(':new')) return [first, separator, ...rendered.slice(1)]
-    return [separator, ...rendered]
+    if (pause) clocks.set(row.key, firstTime)
+    rows.push(row)
+    prevTime = endTime
+  }
+  return { rows, hidden, clocks, visibleCount, endTime: prevTime }
+}
+
+// Prepending steps inside a clipped process can move them without moving the transcript.
+const processFits = body => body.scrollHeight <= body.clientHeight + 1
+
+function findClassicRow(flow, key) {
+  return Array.from(flow?.children ?? []).find(el => (el.dataset.btVrow ?? el.dataset.btClassicRow) === key)
+}
+
+function pageRowTop(key, anchor) {
+  const top = anchor.rowViewportTop ?? anchor.viewportTop
+  // A step's internal offset has no counterpart in the folded process header.
+  return top < 0 && key.startsWith('turn-process:') && anchor.rowKey && !anchor.rowKey.startsWith('turn-process:') ? 0 : top
+}
+
+// Only committed transitions need a layout read. React takes the snapshot
+// while the old process steps and their neighbours are still mounted.
+class ClassicPageSnapshot extends Component {
+  getSnapshotBeforeUpdate() { return this.props.page?.capture() ?? null }
+  componentDidMount() { this.bindPage() }
+  componentDidUpdate(_prev, _state, snapshot) { this.bindPage(snapshot) }
+  bindPage(snapshot) {
+    if (!this.props.page && this.props.canRestorePage) return
+    this.cancel()
+    this.props.page?.setSnapshot(snapshot, (node, callback) => {
+      // After leaving virtualization, native anchoring may pick a different
+      // row as intrinsic heights settle. Give it back once alignment ends.
+      if (!this.restoreAnchoring) {
+        const previous = node.style.overflowAnchor
+        node.style.overflowAnchor = 'none'
+        this.restoreAnchoring = () => { node.style.overflowAnchor = previous }
+      }
+      this.frame = requestAnimationFrame(() => {
+        this.frame = null
+        callback()
+        if (this.frame == null) this.cancel()
+      })
+    })
+  }
+  cancel() {
+    if (this.frame != null) cancelAnimationFrame(this.frame)
+    this.frame = null
+    this.restoreAnchoring?.()
+    this.restoreAnchoring = null
+  }
+  componentWillUnmount() { this.cancel() }
+  render() { return null }
+}
+
+export function prepareClassicTranscript(committed, liveTurn, isVisible) {
+  const { settled, trailing } = splitClassicTrailingOpenTurn(committed, liveTurn)
+  const timeline = projectClassicRows(settled, isVisible)
+  const rows = timeline.rows
+  const locate = (key, previousRows, nextRows) => {
+    const index = nextRows.findIndex(row => row.key === key)
+    if (index >= 0) return index
+    // Prepending part of a turn may join a process group to an earlier group.
+    const before = previousRows.find(row => row.key === key)
+    const keys = new Set(before?.rows?.map(row => row.key) ?? [key])
+    return nextRows.findIndex(row => keys.has(row.key) || row.rows?.some(step => keys.has(step.key)))
+  }
+  return {
+    settled: rows,
+    clocks: timeline.clocks,
+    projectLive: live => projectClassicRows([...trailing, ...live], isVisible, timeline.endTime),
+    resolveMissingAnchor(anchor, sessionId, matches, scroller, layout, originTop, gap) {
+      const virtual = anchor.kind === 'vrow'
+      const session = virtual ? anchor.rowSession || anchor.msgSession : anchor.session
+      if ((!virtual && anchor.kind !== 'msg') || (session && session !== sessionId)) return null
+      const msgKey = virtual && (!anchor.msgSession || anchor.msgSession === sessionId) && anchor.msgKey
+      const match = row => matches(row, anchor.key) || (msgKey && matches(row, msgKey))
+      if (timeline.hidden.some(row => match(row) || row.rows?.some(match))) return { found: false, collapsed: true }
+      const index = rows.findIndex(row => row.kind === 'turn-process' && row.rows.some(match))
+      if (index < 0) return null
+      const flow = scroller?.querySelector?.('[data-bt-flow]')
+      if (!flow) return null
+      // The exact message is absent. Restore the group's header, including
+      // when a shorter reloaded history has no virtual spacers.
+      const el = findClassicRow(flow, rows[index].key)
+      if (el?.getBoundingClientRect().height > 0) return { found: true, el, offset: 0 }
+      return layout ? { found: true, top: originTop(scroller, flow, gap) + layout.offsets[index] } : null
+    },
+    planPage(previous, { sessionId, headSeq, showThinking, virtualActive, liveRows = [] }, anchor, scrollerRef, captureViewportAnchor) {
+      if (previous?.sessionId !== sessionId) return null
+      // Grouping can shorten the fallback transcript without ever opening a virtual window.
+      if (!virtualActive && !previous.virtualActive && !previous.ungrouped) return null
+      const prepended = headSeq !== null && headSeq < previous.headSeq
+      if (previous.virtualActive && virtualActive && !prepended && previous.showThinking === showThinking) return null
+      // A turn can move into the live tail as the virtual window closes.
+      const anchorRows = virtualActive ? rows : [...rows, ...liveRows]
+      let index = anchor?.rowKey ? locate(anchor.rowKey, previous.rows, anchorRows) : -1
+      const rowViewportTop = index >= 0 ? pageRowTop(anchorRows[index].key, anchor) : 0
+      const useSuccessor = index < 0 && anchor?.rowKey
+      let precedingBottom
+      const intervening = []
+      if (useSuccessor) {
+        // A thinking-only row can disappear. Keep its successor in the window
+        // so the pre-commit snapshot can restore its exact screen position.
+        const start = previous.rows.findIndex(row => row.key === anchor.rowKey)
+        const remaining = new Map(anchorRows.map((row, i) => [row.key, i]))
+        precedingBottom = anchor.rowViewportBottom
+        for (let i = start + 1; start >= 0 && i < previous.rows.length; i += 1) {
+          index = remaining.get(previous.rows[i].key) ?? -1
+          if (index >= 0 && isVisible(anchorRows[index])) break
+          // Another removed row separates the successor from the measured edge.
+          if (index < 0) precedingBottom = undefined
+          else intervening.push(anchorRows[index].key)
+          index = -1
+        }
+      }
+      // When all visible rows disappear, the successor has no screen position
+      // to preserve. Align it to the top unless the snapshot finds a visible row.
+      const successor = useSuccessor && index >= 0 ? this.pageAnchor(anchorRows[index].key, { rowViewportTop }) : null
+      // On chunk recovery the snapshot component mounts for the first time.
+      let snapshot = previous.ungrouped && index >= 0 && !useSuccessor ? this.pageAnchor(anchorRows[index].key, anchor) : null
+      let schedule
+      return {
+        position: index >= 0 ? { index, rowViewportTop } : null,
+        capture: () => this.capturePageAnchor(scrollerRef?.current, null, previous.rows, captureViewportAnchor, anchorRows),
+        setSnapshot(value, requestFrame) {
+          // On first mount there is no pre-commit DOM snapshot. Keep the fallback anchor.
+          if (value !== undefined) snapshot = value
+          schedule = requestFrame
+        },
+        // A hidden seat has no pre-commit geometry. Keep the last visible
+        // row in the window and measure it as soon as the seat has a box.
+        onReveal: (node, flow, applyScrollDrift, finish) => {
+          const observer = new ResizeObserver(() => {
+            if (!node.clientHeight || !node.clientWidth) return
+            observer.disconnect()
+            let top = rowViewportTop
+            let key = anchorRows[index].key
+            if (Number.isFinite(precedingBottom)) {
+              const nextTop = precedingBottom + (Number.parseFloat(getComputedStyle(flow).rowGap) || 0)
+              if (nextTop < node.clientHeight) {
+                top = nextTop
+                // A part divider or turn card can occupy the gap even though it
+                // isn't a message. Anchor the first one that actually has a box.
+                key = intervening.find(k => findClassicRow(flow, k)?.getBoundingClientRect().height > 0) ?? key
+              }
+            }
+            const restored = this.pageAnchor(key, { ...anchor, rowViewportTop: top })
+              .restore(node, flow, applyScrollDrift, schedule)
+            finish(restored)
+          })
+          observer.observe(node)
+          return () => observer.disconnect()
+        },
+        restore: (...args) => (snapshot ?? successor)?.restore(...args, schedule),
+      }
+    },
+    capturePageAnchor(scroller, flow, previousRows, captureViewportAnchor, anchorRows = rows) {
+      let processBody
+      let anchor = captureViewportAnchor(scroller, flow ?? scroller?.querySelector?.('[data-bt-flow]'), body => {
+        if (!processFits(body)) return false
+        processBody = body
+        return true
+      })
+      const rowEl = anchor?.rowEl ?? anchor?.el
+      const key = rowEl?.dataset?.btVrow ?? rowEl?.dataset?.btClassicRow
+      if (!key) return null
+      let index = locate(key, previousRows, anchorRows)
+      if (index < 0) {
+        // Hiding thinking can remove the entire process. Keep the next visible row at its own offset.
+        const viewport = scroller.getBoundingClientRect()
+        for (let el = rowEl.nextElementSibling; el; el = el.nextElementSibling) {
+          const rect = el.getBoundingClientRect()
+          if (rect.top >= viewport.bottom) break
+          if (rect.height <= 0 || rect.bottom <= viewport.top) continue
+          const nextKey = el.dataset.btVrow ?? el.dataset.btClassicRow
+          if (!nextKey) continue
+          index = anchorRows.findIndex(row => row.key === nextKey)
+          if (index < 0) continue
+          anchor = { el, viewportTop: rect.top - viewport.top }
+          break
+        }
+        if (index < 0) return null
+      }
+      return this.pageAnchor(anchorRows[index].key, anchor, processBody)
+    },
+    pageAnchor(anchorKey, anchor, processBody) {
+      const rowViewportTop = pageRowTop(anchorKey, anchor)
+      return {
+        restore(node, nextFlow, applyScrollDrift, schedule) {
+          const row = findClassicRow(nextFlow, anchorKey)
+          if (!row) return false
+          // A prepend can remove the old first row's time separator. Keep the
+          // message itself in place without tracking a scrollable process step.
+          const message = !anchor.rowEl && anchorKey === anchor.rowKey && !anchorKey.startsWith('turn-process:')
+            && anchor.msgViewportTop < node.clientHeight && row.querySelector('[data-bt-message-id]')
+          const keepMessage = message && message.dataset.btMessageId === anchor.msgKey
+          // The new page can turn a previously fitting process into a separate scroll area.
+          const keepInner = row.contains(anchor.el) && (!processBody || processFits(processBody))
+          const target = keepMessage ? message : (keepInner ? anchor.el : row)
+          const viewportTop = keepMessage ? anchor.msgViewportTop : (keepInner ? anchor.viewportTop : rowViewportTop)
+          const session = row.dataset.btRowSession
+          let stableFrames = 0
+          const align = remaining => {
+            const rect = target.getBoundingClientRect()
+            if (rect.height <= 0) return false
+            // A process can also shrink in place while keeping its key.
+            const pastProcess = target === row && anchorKey.startsWith('turn-process:') && -viewportTop >= rect.height
+            const drift = rect.top - node.getBoundingClientRect().top - (pastProcess ? 0 : viewportTop)
+            if (Math.abs(drift) > 0.5) {
+              applyScrollDrift(node, drift)
+              stableFrames = 0
+            } else {
+              stableFrames += 1
+            }
+            // Leaving the virtual window restores content-visibility: auto.
+            // Let intrinsic heights settle, but never undo a subsequent scroll.
+            if (schedule && remaining > 0 && stableFrames < 3) {
+              const top = node.scrollTop
+              schedule(node, () => {
+                if (target.isConnected && row.dataset.btClassicRow === anchorKey
+                  && row.dataset.btRowSession === session && node.scrollTop === top) align(remaining - 1)
+              })
+            }
+            return true
+          }
+          return align(row.dataset.btClassicRow ? 12 : 0)
+        },
+      }
+    },
+  }
+}
+
+function renderClassicGrouped(rows, clocks, props, renderRows, overrides, wrapMode) {
+  const render = (items, inProcess) => renderRows({
+    ...props, rows: items, inProcess, timeSeparators: false,
   })
-  return { elements, prevTime }
+  return rows.flatMap(row => {
+    const grouped = row.kind === 'turn-process'
+    const content = render(grouped ? row.rows : [row], grouped)
+    if (content.length === 0) return []
+    const rendered = grouped
+      ? [h(TurnProcessBar, { key: `${props.sessionId}:${row.key}`, group: row, overrides }, content)]
+      : content
+    const clock = clocks?.get(row.key)
+    if (clock !== undefined) {
+      const separator = h('div', { key: `${row.key}:clock`, className: 'bt-time-sep', role: 'separator' }, clockLabel(clock))
+      const afterUnread = typeof rendered[0]?.key === 'string' && rendered[0].key.endsWith(':new')
+      rendered.splice(afterUnread ? 1 : 0, 0, separator)
+    }
+    return [h('div', {
+      key: row.key,
+      className: 'dsb-vrow',
+      'data-bt-vrow': wrapMode === 'committed' ? row.key : undefined,
+      'data-bt-row-key': grouped && wrapMode !== 'committed' ? row.key : undefined,
+      'data-bt-row-session': props.sessionId,
+      'data-bt-classic-row': wrapMode !== 'committed' ? row.key : undefined,
+      'data-vkind': row.kind === 'user' ? 'u' : (row.kind === 'part-start' ? 'earlier' : undefined),
+    }, ...rendered)]
+  })
 }
 
 export const ClassicGroupedRows = memo(function ClassicGroupedRows({
+  page,
+  canRestorePage,
   visibleCommitted,
+  committedClocks,
   live,
+  liveClocks,
   baseRowProps,
   rowProps,
-  sliceSpeakers,
-  slicePrevTime,
-  slicePrevWasUser,
-  committedSpeakers,
+  overrides,
+  virtualActive,
+  bottomSpacer,
   renderRows,
 }) {
-  const settledCacheRef = useRef({ source: null, len: -1, settled: null })
-  const split = useMemo(() => {
-    const next = splitClassicTrailingOpenTurn(visibleCommitted, live)
-    const cache = settledCacheRef.current
-    if (cache.source === visibleCommitted && cache.len === next.settled.length && cache.settled !== null) {
-      return { settled: cache.settled, trailing: next.trailing }
-    }
-    settledCacheRef.current = { source: visibleCommitted, len: next.settled.length, settled: next.settled }
-    return next
-  }, [visibleCommitted, live])
-  const committedResult = useMemo(() => renderClassicGrouped({
-    ...baseRowProps,
-    thinkingAt: undefined,
-    rows: split.settled,
-    initialSpeakers: sliceSpeakers,
-    initialPrevTime: slicePrevTime,
-    initialPrevWasUser: slicePrevWasUser,
-    wrapVirtualRow: null,
-    skipLeadingPartStartKey: null,
-  }, renderRows), [baseRowProps, split.settled, sliceSpeakers, slicePrevTime, slicePrevWasUser, renderRows])
-  const committedElements = committedResult.elements
-  const liveElements = split.trailing.length === 0 && live.length === 0
-    ? []
-    : renderClassicGrouped({
-      ...rowProps,
-      rows: [...split.trailing, ...live],
-      initialSpeakers: committedSpeakers,
-      initialPrevTime: committedResult.prevTime,
-    }, renderRows).elements
-  return h(Fragment, null, ...committedElements, ...liveElements)
+  const committedElements = useMemo(() => renderClassicGrouped(
+    visibleCommitted, committedClocks, baseRowProps, renderRows, overrides, virtualActive ? 'committed' : 'classic',
+  ), [baseRowProps, visibleCommitted, committedClocks, overrides, virtualActive, renderRows])
+  // Keep the same keyed wrapper when a streamed tool becomes a committed row.
+  const liveElements = renderClassicGrouped(live, liveClocks, rowProps, renderRows, overrides, virtualActive ? 'live' : 'classic')
+  return h(Fragment, null,
+    h(ClassicPageSnapshot, { key: `snapshot:${baseRowProps.sessionId}`, page, canRestorePage }),
+    ...committedElements, ...bottomSpacer, ...liveElements)
 })
-
-// Top-level rows Classic shows after folding: a turn's process bar counts once.
-ClassicGroupedRows.countVisible = (committed, live, isVisible) => {
-  const { settled, trailing } = splitClassicTrailingOpenTurn(committed, live)
-  let count = 0
-  for (const rows of [settled, [...trailing, ...live]]) {
-    for (const seg of groupClassicTurnRows(rows)) {
-      if (seg.kind === 'turn-process' ? seg.rows.some(isVisible) : isVisible(seg.row)) count += 1
-    }
-  }
-  return count
-}

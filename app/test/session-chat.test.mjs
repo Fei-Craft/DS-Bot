@@ -98,6 +98,7 @@ const entryCode = `
   export { buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
   export { SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, computeVirtualListTop, findLeadingPartStartIndex, findOffsetEndIndex, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
+  export { prepareClassicTranscript } from './ui/src/session-rare-rows.js'
   export { Chat } from './ui/src/chat.js'
   export { createTeam } from './ui/src/team.js'
 `
@@ -173,7 +174,14 @@ const react = {
   },
   useRef: initial => slot(() => ({ current: initial === null ? field : initial })),
   useEffect: effect, useLayoutEffect: effect,
-  useMemo: make => make(),
+  useMemo: (make, deps) => {
+    const cell = slot(() => ({}))
+    if (!cell.deps || !deps || deps.length !== cell.deps.length || deps.some((value, index) => !Object.is(value, cell.deps[index]))) {
+      cell.value = make()
+      cell.deps = deps
+    }
+    return cell.value
+  },
   useCallback: fn => fn,
   useId: () => slot(() => ({ id: 'id' })).id,
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
@@ -269,6 +277,7 @@ const {
   createSlotRegistry, TOOL_VIEW_SLOT,
   buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
   SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, computeVirtualListTop, findLeadingPartStartIndex, findOffsetEndIndex, reasoningStartFrom, useSessionFollow, Chat, createTeam,
+  prepareClassicTranscript,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -2624,7 +2633,9 @@ test('SessionTranscript hides non-Bot/MCP tool cards and compaction in Bot DM mo
   try {
     const tree = classicInst.render()
     const rendered = textOf(tree)
-    assert.equal(all(tree, n => n.props?.className === 'dsb-compaction').length, 1, 'Classic Agent keeps compaction checkpoints')
+    const checkpoints = all(tree, n => n.props?.className === 'dsb-compaction')
+    assert.equal(checkpoints.length, 1, 'Classic Agent keeps compaction checkpoints')
+    assert.equal(checkpoints[0].props['data-bt-row-key'], 'compaction:3', 'short Classic transcripts can anchor to checkpoints')
     assert.ok(all(tree, n => n.props?.className === 'dsb-tool').length >= 4, 'Classic Agent renders raw tool cards')
     assert.match(rendered, /mcp__github__search_issues/)
     assert.match(rendered, /prepare_ds_bot_issue/)
@@ -4358,6 +4369,110 @@ for (const listed of [true, false]) {
       'extractTurnFacts closing reply must be the post-human text, never the internal pre-human one')
   })
 }
+test('Classic keeps its page anchor when a live turn takes the transcript below the virtual threshold', () => {
+  const committed = [
+    { kind: 'user', turn: 1, key: 'user:1' },
+    { kind: 'assistant', turn: 1, key: 'assistant:2', texts: ['Earlier reply'] },
+    { kind: 'user', turn: 2, key: 'user:3' },
+    { kind: 'tool', turn: 2, key: 'tool:4' },
+  ]
+  const previous = {
+    sessionId: 's1', headSeq: 1, showThinking: false, virtualActive: true,
+    rows: prepareClassicTranscript(committed, undefined, () => true).settled,
+  }
+  const next = prepareClassicTranscript(committed, 2, () => true)
+  const row = {
+    dataset: { btVrow: 'assistant:2' },
+    hasAttribute: name => name === 'data-bt-vrow',
+    getBoundingClientRect: () => ({ top: -25, bottom: 75, height: 100 }),
+  }
+  const flow = { firstElementChild: row }
+  const node = {
+    scrollTop: 500, clientHeight: 400, querySelector: () => flow,
+    getBoundingClientRect: () => ({ top: 0, bottom: 400 }),
+  }
+  const anchor = { rowKey: 'assistant:2', rowViewportTop: -25 }
+  const page = next.planPage(previous, { ...previous, virtualActive: false }, anchor, { current: node }, captureViewportAnchor)
+  assert.equal(page?.position?.index, 1)
+  assert.equal(page.position.rowViewportTop, -25)
+  page.setSnapshot(page.capture())
+  // Removing the virtual spacer moves the same reply down by 80px.
+  const reply = {
+    dataset: { btClassicRow: 'assistant:2' }, contains: () => false,
+    getBoundingClientRect: () => ({ top: 555 - node.scrollTop, height: 100 }),
+  }
+  assert.ok(page.restore(node, { children: [reply] }, (el, drift) => { el.scrollTop += drift }))
+  assert.equal(reply.getBoundingClientRect().top, -25)
+  assert.equal(next.planPage(previous, previous, anchor), null)
+})
+
+test('long Classic transcripts mount a window of intact process groups and can scroll back to earlier turns', () => {
+  const sessionId = 'classic-long'
+  const turns = 100
+  const events = []
+  const append = (type, data) => events.push({ type, data, seq: events.length + 1, time: 1000 + events.length })
+  const reply = (turn, text) => append('assistant/message', { turn, step: 1, message: { content: [{ type: 'text', text }] } })
+  for (let turn = 1; turn <= turns; turn += 1) {
+    append('turn/start', { turn })
+    append('user/message', { turn, source: { kind: 'user' }, content: [{ type: 'text', text: `Question ${turn}.` }] })
+    if (turn === 2) {
+      append('assistant/message', { turn, step: 1, message: { content: [{ type: 'reasoning', text: 'Hidden reasoning.' }] } })
+    } else {
+      reply(turn, `Process ${turn}.`)
+    }
+    reply(turn, `Answer ${turn}.`)
+    append('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  const log = { ...emptyLog(), header: { id: sessionId }, cursor: events.length, events }
+  const scroller = {
+    ...field,
+    querySelector: () => null,
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+  }
+  const inst = mount(SessionTranscript, {
+    log,
+    sessionId,
+    classic: true,
+    roster: { prefs: {}, bots: [], rooms: [], byId: {}, roomsById: {} },
+    actions: {},
+    scrollerRef: { current: scroller },
+    following: true,
+  })
+  const group = (tree, turn) => all(tree, node => node.props?.['data-bt-vrow'] === `turn-process:${turn}`)
+  try {
+    inst.render()
+    let tree = inst.render()
+    assert.equal(group(tree, turns).length, 1)
+    assert.equal(group(tree, 1).length, 0)
+    assert.match(textOf(tree), /Answer 100\./)
+
+    tree = inst.render({ ...inst.props, following: false })
+    assert.equal(group(tree, turns).length, 0)
+    assert.match(textOf(tree), /Answer 2\./)
+    assert.equal(group(tree, 2).length, 0)
+    const [firstGroup] = group(tree, 1)
+    const [toggle] = all(firstGroup, node => node.props?.className === 'dsb-turn-proc-head')
+    assert.equal(toggle.props['aria-expanded'], false)
+    assert.match(textOf(tree), /Answer 1\./)
+    assert.doesNotMatch(textOf(tree), /Process 1\./)
+
+    toggle.props.onClick()
+    tree = inst.render()
+    assert.match(textOf(group(tree, 1)), /Process 1\./)
+    assert.match(textOf(tree), /Answer 1\./)
+
+    inst.render({ ...inst.props, sessionId: 'another-classic' })
+    tree = inst.render()
+    const [otherToggle] = all(group(tree, 1), node => node.props?.className === 'dsb-turn-proc-head')
+    assert.equal(otherToggle.props['aria-expanded'], false)
+    assert.doesNotMatch(textOf(group(tree, 1)), /Process 1\./)
+  } finally {
+    inst.unmount()
+  }
+})
+
 test('virtualized transcript anchoring ignores offscreen vrows and avoids double-compensation across EarlierParts, scroll anchoring, and clamping', () => {
   const makeRow = (key, top, height, connected = true) => ({
     key,
@@ -4481,6 +4596,44 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   const liveRow = makeClassRow('live-0', 'dsb-vrow', 140, 300)
   const liveAnchor = captureViewportAnchor(makeScroller(9000), link([liveRow]))
   assert.equal(liveAnchor?.el, liveRow)
+
+  const step = makeInner('classic-step', 110, 115)
+  const body = makeInner('process-body', 105, 250)
+  body.classList = { contains: name => name === 'dsb-turn-proc-body' }
+  body.firstElementChild = step
+  const process = makeRow('turn-process:1', 75, 280)
+  process.firstElementChild = body
+  const processScroller = makeScroller(500)
+  const processFlow = link([process])
+  const stepAnchor = captureViewportAnchor(processScroller, processFlow, el => el === body)
+  assert.equal(stepAnchor?.el, step)
+  assert.equal(stepAnchor?.rowEl, process)
+  assert.equal(stepAnchor?.viewportTop, 10)
+
+  const page = prepareClassicTranscript([{ kind: 'tool', turn: 1, key: 'tool:1' }], null, () => true)
+  process.dataset = { btVrow: process.key }
+  process.contains = el => el === body || el === step
+  processFlow.children = [process]
+  for (const [before, after, expected] of [[200, 240, 40], [250, 290, 0], [310, 350, 0]]) {
+    body.clientHeight = Math.min(before, 250)
+    body.scrollHeight = before
+    const pageAnchor = page.capturePageAnchor(processScroller, processFlow, page.settled, captureViewportAnchor)
+    body.clientHeight = Math.min(after, 250)
+    body.scrollHeight = after
+    step._setTop(150)
+    let drift = 0
+    assert.ok(pageAnchor.restore(processScroller, processFlow, (_, dy) => { drift += dy }))
+    assert.equal(drift, expected, 'only steps that still fit can shift the outer transcript on prepend')
+    step._setTop(110)
+  }
+
+  const processAnchor = captureViewportAnchor(processScroller, processFlow)
+  assert.equal(processAnchor?.el, body)
+  step._setTop(70)
+  assert.equal(computeAnchorDrift(processAnchor, processScroller), 0, 'scroll inside the process keeps the outer transcript in place')
+  body._setTop(95)
+  assert.equal(captureViewportAnchor(processScroller, processFlow)?.el, body, 'the clipped process body is still the anchor boundary')
+  assert.equal(computeAnchorDrift(processAnchor, processScroller), -10, 'layout changes that move the whole body still adjust the transcript')
 })
 
 test('computeVirtualListTop accounts for leading EarlierParts prefix and ignores trailing tail rows', () => {

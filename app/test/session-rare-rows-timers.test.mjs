@@ -38,6 +38,7 @@ function createRetryHarness({ initialNow = 100_000, initialHidden = false } = {}
   )
 
   const reactStub = {
+    Component: class {},
     createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.flat(Infinity) } }),
     memo: fn => fn,
     useState(init) {

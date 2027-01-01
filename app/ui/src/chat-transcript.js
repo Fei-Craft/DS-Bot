@@ -12,7 +12,7 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK } from './empty-hooks.js'
-import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
+import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, anchorMessageOf, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
 import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers, sendIdOf } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
@@ -141,13 +141,15 @@ export function captureScrollAnchor(node) {
     : (hasMessageId ? picked.el.getAttribute('data-bt-message-id') : picked.el.getAttribute('data-bt-row-key'))
   if (!key) return null
   if (virtual || hasRowKey) {
-    const msgEl = picked.el.hasAttribute('data-bt-message-id')
-      ? picked.el
-      : picked.el.querySelector?.('[data-bt-message-id]')
+    const msgEl = anchorMessageOf(picked.el)
     const msgKey = msgEl?.getAttribute?.('data-bt-message-id') || undefined
     const msgSession = msgEl?.getAttribute?.('data-bt-message-session') || undefined
     const rowSession = rowSessionWithDescendant(picked.el) || msgSession
-    const out = { kind: 'vrow', key, offset: picked.rect.top - top }
+    // Restore finds the Classic wrapper first. Measure from that same edge even
+    // when a checkpoint's margin or a time separator pushes its card down.
+    const wrapper = hasRowKey && picked.el.parentElement?.closest?.('[data-bt-classic-row]')
+    const rect = wrapper?.dataset?.btClassicRow === key ? wrapper.getBoundingClientRect() : picked.rect
+    const out = { kind: 'vrow', key, offset: rect.top - top }
     if (rowSession) out.rowSession = rowSession
     if (msgKey) out.msgKey = msgKey
     if (msgSession) out.msgSession = msgSession
@@ -172,13 +174,10 @@ export function findAnchorElement(root, anchor) {
     if (anchor.rowSession) {
       const curRowSession = rowSessionWithDescendant(el)
       if (curRowSession) return curRowSession === anchor.rowSession
-      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
-      const curMsgSession = msgEl?.getAttribute?.('data-bt-message-session')
-      return curMsgSession === anchor.rowSession
+      return anchorMessageOf(el)?.getAttribute?.('data-bt-message-session') === anchor.rowSession
     }
     if (anchor.msgSession) {
-      const msgEl = el.hasAttribute('data-bt-message-id') ? el : el.querySelector?.('[data-bt-message-id]')
-      const curSession = msgEl?.getAttribute?.('data-bt-message-session')
+      const curSession = anchorMessageOf(el)?.getAttribute?.('data-bt-message-session')
       if (curSession && curSession !== anchor.msgSession) return false
     }
     return true
@@ -217,10 +216,12 @@ export function findAnchorElement(root, anchor) {
   //   `EarlierParts` rows rendered outside regular committed `[data-bt-vrow]` wrappers
   //   (skipping non-earlier `[data-bt-vrow]` subtrees so zero-height committed rows are never bypassed).
   if (anchor.kind === 'vrow') {
-    const rowElements = root.querySelectorAll('[data-bt-row-key]')
+    // Classic can reopen on a short page or the ungrouped fallback. Match the
+    // saved wrapper without making it take precedence over messages at capture.
+    const rowElements = root.querySelectorAll('[data-bt-row-key], [data-bt-classic-row]')
     for (let i = 0; i < rowElements.length; i += 1) {
       const el = rowElements[i]
-      const elKey = el.getAttribute('data-bt-row-key')
+      const elKey = el.getAttribute('data-bt-row-key') ?? el.getAttribute('data-bt-classic-row')
       if (elKey !== anchor.key && baseTurnTailKey(elKey) !== anchor.key) continue
       if (elements.length > 0) {
         const parentVrow = el.closest?.('[data-bt-vrow]')
@@ -230,14 +231,7 @@ export function findAnchorElement(root, anchor) {
       if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
     }
     if (elements.length === 0 && anchor.msgKey) {
-      const expectedMsgSession = anchor.msgSession || anchor.rowSession
-      const msgElements = root.querySelectorAll('[data-bt-message-id]')
-      for (let i = 0; i < msgElements.length; i += 1) {
-        const el = msgElements[i]
-        if (el.getAttribute('data-bt-message-id') !== anchor.msgKey) continue
-        if (expectedMsgSession && el.getAttribute('data-bt-message-session') !== expectedMsgSession) continue
-        if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
-      }
+      return findAnchorElement(root, { kind: 'msg', key: anchor.msgKey, session: anchor.msgSession || anchor.rowSession })
     }
   }
   return null
@@ -1402,6 +1396,7 @@ export const Transcript = memo(function Transcript({
     const el = findAnchorElement(node, anchor)
     if (el) return { found: true, el }
     const resolved = resolveAnchorRef.current?.(anchor)
+    if (resolved?.el) return resolved
     if (resolved?.found) return { found: true, top: resolved.top, virtual: true }
     if (resolved?.collapsed) return { found: false, collapsed: true }
     return { found: false }
@@ -1428,8 +1423,13 @@ export const Transcript = memo(function Transcript({
       if (found.found) {
         let nextTop
         if (found.el) {
-          const currentOffset = found.el.getBoundingClientRect().top - node.getBoundingClientRect().top
-          nextTop = (node.scrollTop ?? 0) + currentOffset - anchorOffsetForElement(found.el, target.anchor)
+          const rect = found.el.getBoundingClientRect()
+          const currentOffset = rect.top - node.getBoundingClientRect().top
+          const offset = found.offset ?? anchorOffsetForElement(found.el, target.anchor)
+          // An expanded process may reopen folded. Keep its header in view if
+          // the old reading offset would scroll past the entire row.
+          const pastProcess = isClassic && target.anchor.key.startsWith('turn-process:') && -offset >= rect.height
+          nextTop = (node.scrollTop ?? 0) + currentOffset - (pastProcess ? 0 : offset)
         } else if (Number.isFinite(found.top)) {
           nextTop = found.top
         }
@@ -1448,10 +1448,12 @@ export const Transcript = memo(function Transcript({
           }
           keep.current = null
           if (found.el) {
-            // Non-virtualized rows use `content-visibility: auto`, so re-verify once after
-            // paint before clearing `pendingRestoreRef` in case real bubble heights expand.
+            // Content visibility and a folded group's first mounted measurements can
+            // change the anchor geometry after the initial scroll write.
             const virtualized = Boolean(node.hasAttribute?.('data-bt-virtual'))
-            if (!virtualized && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
+            // Classic can reveal nested process cards a frame after their outer row.
+            if ((!virtualized || found.offset !== undefined)
+              && typeof requestAnimationFrame === 'function' && ((target.paints ?? 0) < (isClassic ? 3 : 1) || moved)) {
               // Count frames, not calls: several layout callbacks can land here within one frame.
               if (restoreSettleRafRef.current) return 'positioned'
               target.positionAttempts = (target.positionAttempts ?? 0) + 1
@@ -1459,7 +1461,7 @@ export const Transcript = memo(function Transcript({
                 restoreSettleRafRef.current = requestAnimationFrame(() => {
                   restoreSettleRafRef.current = 0
                   if (pendingRestoreRef.current !== target) return
-                  target.paintVerified = true
+                  target.paints = (target.paints ?? 0) + 1
                   const liveNode = scrollerRef.current
                   if (liveNode) restorePositionRef.current?.(liveNode)
                 })
@@ -1503,7 +1505,7 @@ export const Transcript = memo(function Transcript({
       return 'positioned'
     }
     return 'pending'
-  }, [activeSessionId, contentLoading, contentMatches, locateAnchorInLoaded])
+  }, [activeSessionId, contentLoading, contentMatches, locateAnchorInLoaded, isClassic])
   const restorePositionRef = useRef(restorePosition)
   restorePositionRef.current = restorePosition
   // Only a message newly sent from this window moves the view; the rest of `pending` changes quietly.

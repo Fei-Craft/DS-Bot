@@ -152,9 +152,7 @@ export function groupClassicTurnRows(rows) {
   return out
 }
 
-export function splitClassicTrailingOpenTurn(committed, live) {
-  if (!Array.isArray(live) || live.length === 0) return { settled: committed, trailing: [] }
-  const liveTurn = live.find(row => Number.isInteger(row?.turn))?.turn
+export function splitClassicTrailingOpenTurn(committed, liveTurn) {
   if (!Number.isInteger(liveTurn)) return { settled: committed, trailing: [] }
   let splitAt = committed.length
   for (let i = committed.length - 1; i >= 0; i -= 1) {

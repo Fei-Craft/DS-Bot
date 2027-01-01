@@ -1,78 +1,88 @@
 // Desktop-only lazy wrappers for rarely-rendered transcript rows split out of session-chat.js.
-import { createElement as h, useEffect, useRef, useState } from 'react'
-import { createChunkLoader, createLazyPass } from '../retryable-lazy.js'
+import { createElement as h, useEffect, useState, useSyncExternalStore } from 'react'
+import { createChunkLoader } from '../retryable-lazy.js'
+import { SlotErrorBoundary } from '../slots.js'
 
 const rawLoadRareRows = createChunkLoader(
   () => import('../session-rare-rows.js'),
   'session-rare-rows',
 )
 let cachedRareRows = null
-let inflightRareRows = null
-let inflightAttempt = -1
-
-function loadRareRows(attempt = 0) {
-  if (cachedRareRows !== null) return Promise.resolve(cachedRareRows)
-  if (inflightRareRows !== null && inflightAttempt === attempt) return inflightRareRows
-  inflightAttempt = attempt
-  const promise = Promise.resolve()
-    .then(() => rawLoadRareRows(attempt))
-    .then((mod) => {
-      cachedRareRows = mod
-      return mod
-    })
-    .finally(() => {
-      if (inflightRareRows === promise) {
-        inflightRareRows = null
-        inflightAttempt = -1
-      }
-    })
-  inflightRareRows = promise
-  return promise
+const subscribers = new Set()
+const subscribe = fn => {
+  subscribers.add(fn)
+  return () => subscribers.delete(fn)
 }
-const lazy = name => createLazyPass(loadRareRows, name)
+const snapshot = () => cachedRareRows
+let rareRowsPromise = null
+let nextAttempt = 0
 
-export const CompactionRow = lazy('CompactionRow')
-export const SessionEventRow = lazy('SessionEventRow')
-export const SessionEventGroupRow = lazy('SessionEventGroupRow')
-export const TurnTriggerRow = lazy('TurnTriggerRow')
-export const ContextInjectionRow = lazy('ContextInjectionRow')
-export const TurnStatusRow = lazy('TurnStatusRow')
-export const ModelRetryRow = lazy('ModelRetryRow')
-export const TurnErrorRow = lazy('TurnErrorRow')
-export const DeliverablesRow = lazy('DeliverablesRow')
-export const SessionChangesRow = lazy('SessionChangesRow')
-export const TurnProcessBar = lazy('TurnProcessBar')
+function importRareRows(retries) {
+  // A failed URL stays in Chromium's module map. Share the entire retry
+  // sequence so a screenful of cards can't each start their own requests.
+  return rawLoadRareRows(nextAttempt++).catch(error => {
+    if (!retries) throw error
+    return importRareRows(retries - 1)
+  })
+}
+
+function loadRareRows() {
+  return rareRowsPromise ??= importRareRows(2).then(mod => {
+    cachedRareRows = mod
+    for (const notify of subscribers) notify()
+    return mod
+  }, error => {
+    rareRowsPromise = null
+    throw error
+  })
+}
+
+function PendingRareRow() {
+  const [error, setError] = useState(null)
+  useEffect(() => { loadRareRows().catch(setError) }, [])
+  if (error) throw error
+  return null
+}
+
+const rareRow = name => function RareRow(props) {
+  // Keep the subscription outside the error boundary so a sibling's
+  // successful retry restores even rows that already showed an error.
+  const mod = useSyncExternalStore(subscribe, snapshot, snapshot)
+  return mod ? h(mod[name], props) : h(SlotErrorBoundary, { slotName: name }, h(PendingRareRow))
+}
+
+export const CompactionRow = rareRow('CompactionRow')
+export const SessionEventRow = rareRow('SessionEventRow')
+export const SessionEventGroupRow = rareRow('SessionEventGroupRow')
+export const TurnTriggerRow = rareRow('TurnTriggerRow')
+export const ContextInjectionRow = rareRow('ContextInjectionRow')
+export const TurnStatusRow = rareRow('TurnStatusRow')
+export const ModelRetryRow = rareRow('ModelRetryRow')
+export const TurnErrorRow = rareRow('TurnErrorRow')
+export const DeliverablesRow = rareRow('DeliverablesRow')
+export const SessionChangesRow = rareRow('SessionChangesRow')
+export const TurnProcessBar = rareRow('TurnProcessBar')
 
 // Classic's main transcript must never be blank while this chunk loads or fails: keep
 // rendering the eager fallback until grouping is ready, and retry a failed chunk.
-export function ClassicGroupedRows({ fallback, onGroupingReady, ...props }) {
-  const [mod, setMod] = useState(() => cachedRareRows)
-  const [attempt, setAttempt] = useState(0)
+export function ClassicGroupedRows({ fallback, onGroupingReady, prepared, ...props }) {
+  // A sibling row can recover the shared chunk after this transcript exhausted its retries.
+  const mod = useSyncExternalStore(subscribe, snapshot, snapshot)
   const [failed, setFailed] = useState(false)
-  const onGroupingReadyRef = useRef(onGroupingReady)
-  onGroupingReadyRef.current = onGroupingReady
   useEffect(() => {
-    if (mod !== null || failed) {
-      onGroupingReadyRef.current?.(true)
-      return undefined
+    if (mod || failed) {
+      if (!prepared) onGroupingReady?.(Boolean(mod))
+      return
     }
     let live = true
-    loadRareRows(attempt).then((m) => {
-      if (!live) return
-      setMod(m)
-      onGroupingReadyRef.current?.(true)
-    }, () => {
-      if (!live) return
-      if (attempt < 2) setAttempt(attempt + 1)
-      else {
-        setFailed(true)
-        onGroupingReadyRef.current?.(true)
-      }
+    loadRareRows().catch(() => {
+      if (live) setFailed(true)
     })
     return () => { live = false }
-  }, [mod, attempt, failed])
-  return mod === null ? fallback?.() : h(mod.ClassicGroupedRows, props)
+  }, [mod, failed, onGroupingReady, prepared])
+  return mod === null || !prepared ? fallback?.() : h(mod.ClassicGroupedRows, props)
 }
 ClassicGroupedRows.isReady = () => cachedRareRows !== null
-// null until the chunk is in: the caller then counts the ungrouped fallback rows itself.
-ClassicGroupedRows.countVisible = (...args) => cachedRareRows?.ClassicGroupedRows.countVisible(...args) ?? null
+export function prepareClassicTranscript(...args) {
+  return cachedRareRows?.prepareClassicTranscript(...args)
+}
