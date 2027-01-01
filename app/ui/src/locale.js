@@ -37,15 +37,11 @@ function writeStoredPreference(storage, pref) {
 }
 
 export function createLocale(tag, options = {}) {
-  const storage = options.storage !== undefined ? options.storage : globalThis.localStorage
-  const target = options.target !== undefined
-    ? options.target
-    : (typeof globalThis.window !== 'undefined' ? globalThis.window : null)
+  const storage = 'storage' in options ? options.storage : globalThis.localStorage
+  const target = 'target' in options ? options.target : (globalThis.window ?? null)
   const getSystemTag = typeof options.getSystemTag === 'function'
     ? options.getSystemTag
-    : () => (typeof globalThis.navigator?.language === 'string' && globalThis.navigator.language !== ''
-      ? globalThis.navigator.language
-      : tag)
+    : () => globalThis.navigator?.language || tag
   const refreshSystemTag = typeof options.refreshSystemTag === 'function' ? options.refreshSystemTag : null
   let systemActive = resolveLocale(tag)
   let preference = readStoredPreference(storage)
@@ -55,7 +51,6 @@ export function createLocale(tag, options = {}) {
   let displayActive = active
   let revision = 0
   let refreshSeq = 0
-  const dictionaries = new Map()
   // Nested map (`namespace -> Map<lowercaseLang, dict>`) matching DSH's locale contract
   // so `ds-bot/src/client/i18n.js` can supplement `ja`/`ko`/`es`/`fr`/`de`/`zh-TW` packs.
   const dicts = new Map()
@@ -80,10 +75,24 @@ export function createLocale(tag, options = {}) {
     }
   }
 
+  const markRequiresDsBot = () => {
+    requiresDsBotDict = true
+    if (displayActive !== 'en' && !hasDictionaryFor(displayActive)) {
+      displayActive = 'en'
+      syncDocumentLang()
+    }
+  }
+
   const notify = () => {
     for (const listener of Array.from(listeners)) {
       try { listener({ active, preference }) } catch { /* listener error isolated */ }
     }
+  }
+
+  const commit = () => {
+    revision += 1
+    syncDocumentLang()
+    notify()
   }
 
   const applySystemTag = (rawTag) => {
@@ -92,12 +101,8 @@ export function createLocale(tag, options = {}) {
     systemActive = nextSystem
     if (preference !== 'auto' || systemActive === active) return
     active = systemActive
-    if (active === 'en' || hasDictionaryFor(active)) {
-      displayActive = active
-    }
-    revision += 1
-    syncDocumentLang()
-    notify()
+    if (active === 'en' || hasDictionaryFor(active)) displayActive = active
+    commit()
   }
 
   const querySystemTag = () => {
@@ -121,15 +126,13 @@ export function createLocale(tag, options = {}) {
   const lookup = (namespace, key, params) => {
     const nsMap = dicts.get(namespace)
     const lower = displayActive.toLowerCase()
-    const activeDict = nsMap?.get(lower) ?? dictionaries.get(`${namespace}:${displayActive}`)
+    const activeDict = nsMap?.get(lower)
     if (activeDict && Object.hasOwn(activeDict, key)) return fill(activeDict[key], params)
     if (namespace !== 'ds-bot') {
       const baseLang = lower.includes('-') ? lower.split('-')[0] : ''
-      if (baseLang) {
-        const baseDict = nsMap?.get(baseLang) ?? dictionaries.get(`${namespace}:${baseLang}`)
-        if (baseDict && Object.hasOwn(baseDict, key)) return fill(baseDict[key], params)
-      }
-      const enDict = nsMap?.get('en') ?? dictionaries.get(`${namespace}:en`)
+      const baseDict = baseLang ? nsMap?.get(baseLang) : null
+      if (baseDict && Object.hasOwn(baseDict, key)) return fill(baseDict[key], params)
+      const enDict = nsMap?.get('en')
       if (enDict && Object.hasOwn(enDict, key)) return fill(enDict[key], params)
     }
     return fill(key, params)
@@ -151,13 +154,9 @@ export function createLocale(tag, options = {}) {
       if (changed) {
         preference = clean
         active = nextActive
-        if (nextActive === 'en' || hasDictionaryFor(nextActive)) {
-          displayActive = nextActive
-        }
-        revision += 1
+        if (nextActive === 'en' || hasDictionaryFor(nextActive)) displayActive = nextActive
         writeStoredPreference(storage, preference)
-        syncDocumentLang()
-        notify()
+        commit()
       }
       if (clean === 'auto') querySystemTag()
       return { active, preference }
@@ -171,37 +170,30 @@ export function createLocale(tag, options = {}) {
       const entries = typeof languageOrBundle === 'object' && languageOrBundle !== null && dictionary === undefined
         ? Object.entries(languageOrBundle).filter(([, dict]) => dict && typeof dict === 'object')
         : [[languageOrBundle, dictionary]]
-      if (namespace === 'ds-bot') requiresDsBotDict = true
+      if (namespace === 'ds-bot') markRequiresDsBot()
       const added = []
       let changed = false
       for (const [lang, dict] of entries) {
-        const key = `${namespace}:${lang}`
         const langLower = String(lang).toLowerCase()
-        const prev = dictionaries.get(key)
-        dictionaries.set(key, dict)
         let nsMap = dicts.get(namespace)
         if (!nsMap) {
           nsMap = new Map()
           dicts.set(namespace, nsMap)
         }
+        const prev = nsMap.get(langLower)
         nsMap.set(langLower, dict)
         const activeMatch = resolveLocale(lang) === active && (prev !== dict || displayActive !== active)
         if (activeMatch && (namespace === 'ds-bot' || active === 'en' || hasDictionaryFor(active))) {
           displayActive = active
         }
-        added.push({ key, langLower, dict, nsMap })
+        added.push({ langLower, dict, nsMap })
         if (activeMatch || (prev !== dict && namespace !== 'ds-bot' && (langLower === 'en' || langLower === 'zh'))) {
           changed = true
         }
       }
-      if (changed) {
-        revision += 1
-        syncDocumentLang()
-        notify()
-      }
+      if (changed) commit()
       return () => {
-        for (const { key, langLower, dict, nsMap } of added) {
-          dictionaries.delete(key)
+        for (const { langLower, dict, nsMap } of added) {
           if (nsMap.get(langLower) === dict) {
             nsMap.delete(langLower)
             if (nsMap.size === 0 && dicts.get(namespace) === nsMap) dicts.delete(namespace)
@@ -210,7 +202,7 @@ export function createLocale(tag, options = {}) {
       }
     },
     bind: (namespace) => {
-      if (namespace === 'ds-bot') requiresDsBotDict = true
+      if (namespace === 'ds-bot') markRequiresDsBot()
       return (key, params) => lookup(namespace, key, params)
     },
     t(namespace, key, params) {

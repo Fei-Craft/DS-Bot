@@ -1,7 +1,7 @@
 import { Fragment, createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
-import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
+import { ensureLocale, installLocale, isLocaleLoaded } from '../../../ds-bot/src/client/i18n.js'
 import { readSavedPrefs } from '../../../ds-bot/src/client/team-core/store.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
 import { createLocale, setAppLocaleService } from './locale.js'
@@ -43,19 +43,17 @@ globalThis.dsBotApp?.onSystemLanguage?.((tag) => {
   appLocale.syncSystemTag(tag)
 })
 setAppLocaleService(appLocale)
-let offPresetLocaleRetry = () => {}
-let presetLoadPending = false
-const cleanupPresetRetry = () => {
-  offPresetLocaleRetry()
-  window.removeEventListener('online', loadPresetLocales)
+const reportBootError = (tag, msg) => (err) => {
+  console.error(`ds-bot: ${msg}`, err)
+  noteClientError(tag, err)
 }
+const loadInitialLocale = (lang) => ensureLocale(lang).catch(reportBootError('i18n-load', `failed to load initial locale "${lang}"`))
+let offPresetLocaleRetry = () => {}
 const loadPresetLocales = () => {
-  if (presetLoadPending) return
-  presetLoadPending = true
-  void ensureBuiltinPresetLocales(appLocale).then(cleanupPresetRetry, (err) => {
-    console.error('ds-bot: failed to load builtin preset locales', err)
-    noteClientError('preset-locales-load', err)
-  }).finally(() => { presetLoadPending = false })
+  void ensureBuiltinPresetLocales(appLocale).then(() => {
+    offPresetLocaleRetry()
+    window.removeEventListener('online', loadPresetLocales)
+  }, reportBootError('preset-locales-load', 'failed to load builtin preset locales'))
 }
 offPresetLocaleRetry = appLocale.subscribe(loadPresetLocales)
 window.addEventListener('online', loadPresetLocales)
@@ -69,10 +67,7 @@ installLocale(appLocale, {
 // plugin setup, and initial React mount.
 const guessedLang = appLocale.getLocale().active
 startInitialStatePrefetch(guessedLang, openSessionFollow)
-const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
-  console.error(`ds-bot: failed to load initial locale "${guessedLang}"`, err)
-  noteClientError('i18n-load', err)
-})
+const guessedLocaleLoad = loadInitialLocale(guessedLang)
 
 pluginRuntime.provide('slots', slots)
 pluginRuntime.provide('locale', appLocale)
@@ -105,7 +100,7 @@ pluginRuntime.use({
   },
 })
 globalThis.dsBotPlugins = pluginRuntime
-document.documentElement.lang = guessedLang
+document.documentElement.lang = isLocaleLoaded(guessedLang) ? guessedLang : 'en'
 // Mark desktop runtime so shared DS Bot views skip DSH plugin-only document.body style writes.
 document.documentElement.dataset.dsbDesktop = ''
 installShortInputSpellcheck(document)
@@ -127,10 +122,7 @@ const onPluginsChange = ({ action } = {}) => import('./ui-plugin-loader.js')
       noteClientError('ui-plugin-loader', new Error(meta.error))
     }
   })
-  .catch((err) => {
-    console.error('ds-bot: failed to sync external UI plugins', err)
-    noteClientError('ui-plugin-loader', err)
-  })
+  .catch(reportBootError('ui-plugin-loader', 'failed to sync external UI plugins'))
 const initialSystemLanguage = refreshSystemTag
   ? (() => {
     let timer = null
@@ -148,10 +140,7 @@ void initialSystemLanguage.then(async () => {
   let localeTimer = null
   const initialLoad = initialLang === guessedLang
     ? guessedLocaleLoad
-    : ensureLocale(initialLang).catch((err) => {
-      console.error(`ds-bot: failed to load initial locale "${initialLang}"`, err)
-      noteClientError('i18n-load', err)
-    })
+    : loadInitialLocale(initialLang)
   await Promise.race([
     initialLoad,
     new Promise((resolve) => { localeTimer = setTimeout(resolve, INITIAL_LOCALE_WAIT_MS) }),
@@ -202,16 +191,10 @@ void initialSystemLanguage.then(async () => {
   const runDeferredBoot = () => {
     void import('../../../ds-bot/src/client/motion-rest.js')
       .then(mod => mod.installMotionRest())
-      .catch((err) => {
-        console.error('ds-bot: failed to install motion rest', err)
-        noteClientError('motion-rest', err)
-      })
+      .catch(reportBootError('motion-rest', 'failed to install motion rest'))
     void import('./ui-plugin-loader.js')
       .then(mod => mod.loadExternalUiPlugins(pluginRuntime))
-      .catch((err) => {
-        console.error('ds-bot: failed to load external UI plugins', err)
-        noteClientError('ui-plugin-loader', err)
-      })
+      .catch(reportBootError('ui-plugin-loader', 'failed to load external UI plugins'))
   }
   if (!document.hidden && typeof requestAnimationFrame === 'function') requestAnimationFrame(runDeferredBoot)
   else setTimeout(runDeferredBoot, 0)

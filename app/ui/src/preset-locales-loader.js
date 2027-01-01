@@ -31,7 +31,7 @@ export function createBuiltinPresetLocalesLoader(options = {}) {
         try {
           const mod = await loadChunk(currentAttempt)
           if (typeof mod?.registerBuiltinPresetLocales !== 'function') {
-            throw new Error('preset-locales chunk did not export registerBuiltinPresetLocales')
+            throw new Error('missing registerBuiltinPresetLocales')
           }
           mod.registerBuiltinPresetLocales(locale)
           registered = true
@@ -45,17 +45,12 @@ export function createBuiltinPresetLocalesLoader(options = {}) {
         }
       }
       throw lastErr
-    })().finally(() => {
-      if (inflight === promise) inflight = null
-    })
+    })().finally(() => { if (inflight === promise) inflight = null })
     inflight = promise
     return promise
   }
 
-  return {
-    ensure,
-    isRegistered: () => registered,
-  }
+  return { ensure, isRegistered: () => registered }
 }
 
 const defaultLoader = createBuiltinPresetLocalesLoader()

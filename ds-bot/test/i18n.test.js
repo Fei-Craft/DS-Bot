@@ -290,6 +290,39 @@ test('ensureLocale does not collide zh with zh-tw/zh-tw-runtime chunks, rejects 
       { chunkKey: 'zh-tw', attempt: 2, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js?retry=2' },
     ])
 
+    // 3b. When zh-tw entry retries keep failing because a static sub-chunk (`zh-tw-runtime` or `zh`)
+    // was negatively cached, the final retry attempt recovers by independently cache-busting the
+    // dependency-free leaf chunks `zh` and `zh-tw-runtime`.
+    calls.length = 0
+    perfEntries = [
+      { name: 'http://127.0.0.1:4123/assets/zh-AbCd1234.js' },
+      { name: 'http://127.0.0.1:4123/assets/zh-tw-runtime-XyZ98765.js' },
+      { name: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js' },
+    ]
+    i18nMod.setLocaleTestHooks({
+      resetLangs: ['zh', 'zh-TW'],
+      retryDelayMs: 1,
+      retries: 2,
+      importChunk: async (chunkKey, defaultImport, attempt, bustedUrl) => {
+        calls.push({ chunkKey, attempt, bustedUrl })
+        if (chunkKey === 'zh-tw') {
+          throw new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/zh-tw-runtime-XyZ98765.js')
+        }
+        return defaultImport()
+      },
+    })
+    await ensureLocale('zh-TW')
+    assert.equal(isLocaleLoaded('zh-TW'), true)
+    assert.equal(DICTIONARY['zh-TW']?.['Settings'], '設定')
+    assert.equal(DICTIONARY['zh-TW']?.['Revoke'], '撤銷')
+    assert.deepEqual(calls, [
+      { chunkKey: 'zh-tw', attempt: 0, bustedUrl: null },
+      { chunkKey: 'zh-tw', attempt: 1, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js?retry=1' },
+      { chunkKey: 'zh-tw', attempt: 2, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-EfGh5678.js?retry=2' },
+      { chunkKey: 'zh', attempt: 2, bustedUrl: 'http://127.0.0.1:4123/assets/zh-AbCd1234.js?retry=2' },
+      { chunkKey: 'zh-tw-runtime', attempt: 2, bustedUrl: 'http://127.0.0.1:4123/assets/zh-tw-runtime-XyZ98765.js?retry=2' },
+    ])
+
     // 4. A resolved chunk missing its expected dictionary export must throw and retry instead of silently succeeding.
     calls.length = 0
     let returnBadMod = true

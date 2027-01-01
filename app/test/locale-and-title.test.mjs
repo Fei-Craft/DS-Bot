@@ -182,6 +182,48 @@ test('createLocale tracks revision across system changes and lazy register, refr
     globalThis.document = prevDoc
   }
 
+  // Cold-boot with persisted zh-TW: before ds-bot's zh-TW pack loads, displayActive and
+  // document.documentElement.lang stay 'en' so settings.agentPreset does not fall back to
+  // Simplified Chinese while ds-bot renders English; once zh-TW loads, both switch atomically.
+  globalThis.document = { documentElement: { lang: 'en' } }
+  try {
+    const storage = makeStorage()
+    storage.setItem('ds-bot:language', 'zh-TW')
+    const locale = createLocale('en-US', { storage, target: null })
+    const tDsBot = locale.bind('ds-bot')
+    const tPreset = locale.bind('settings.agentPreset')
+    assert.equal(locale.getLocale().active, 'zh-TW')
+    assert.equal(globalThis.document.documentElement.lang, 'en', 'cold-boot zh-TW keeps document.lang at en until ds-bot zh-TW loads')
+
+    locale.register('settings.agentPreset', 'en', { presetStandardName: 'Standard mode' })
+    locale.register('settings.agentPreset', 'zh', { presetStandardName: '标准模式' })
+    assert.equal(tDsBot('Settings'), 'Settings')
+    assert.equal(tPreset('presetStandardName'), 'Standard mode', 'settings.agentPreset must stay English, not Simplified Chinese, while ds-bot zh-TW is absent')
+
+    // Simulate installLocale's syncPack order: supplement settings.agentPreset before ds-bot register notifies.
+    const seenOnNotify = []
+    const offSub = locale.subscribe(() => {
+      seenOnNotify.push({
+        lang: globalThis.document.documentElement.lang,
+        dsBot: tDsBot('Settings'),
+        preset: tPreset('presetStandardName'),
+      })
+    })
+    locale.register('settings.agentPreset', 'zh-TW', { presetStandardName: '標準模式' })
+    assert.equal(globalThis.document.documentElement.lang, 'en', 'auxiliary zh-TW registration must not flip document.lang early')
+    assert.equal(tPreset('presetStandardName'), 'Standard mode')
+
+    locale.register('ds-bot', 'zh-TW', { Settings: '設定' })
+    offSub()
+    assert.equal(globalThis.document.documentElement.lang, 'zh-TW')
+    assert.equal(tDsBot('Settings'), '設定')
+    assert.equal(tPreset('presetStandardName'), '標準模式')
+    assert.deepEqual(seenOnNotify.at(-1), { lang: 'zh-TW', dsBot: '設定', preset: '標準模式' })
+    locale.dispose()
+  } finally {
+    globalThis.document = prevDoc
+  }
+
   // Preferred system language matching picks the first supported entry rather than only index 0.
   assert.equal(pickPreferredLanguageTag(['pt-BR', 'zh-Hans-CN', 'en-US'], 'en-US'), 'zh-Hans-CN')
   assert.equal(pickPreferredLanguageTag(['pt-BR', 'zh-TW-u-ca-roc', 'en-US'], 'en-US'), 'zh-TW-u-ca-roc')
