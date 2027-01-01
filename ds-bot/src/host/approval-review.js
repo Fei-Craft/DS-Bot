@@ -1261,7 +1261,7 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
     const assembler = new BlockAssembler()
     try {
       for await (const chunk of rt.ctx.llm.stream({
-        ...route, system: REVIEW_SYSTEM, messages: taggedMessages, tools: [],
+        ...route, purpose: 'approval-review', system: REVIEW_SYSTEM, messages: taggedMessages, tools: [],
         ...(reviewSessionId === undefined ? {} : { sessionId: reviewSessionId }),
         maxTokens: Math.min(info?.defaultMaxTokens ?? 8000, 8000), signal,
       })) assembler.push(chunk)
