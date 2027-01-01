@@ -378,7 +378,18 @@ test('every text key that the page uses exists', () => {
 // §1: the main process takes its dialog copy from the same table.
 test('the main process uses only keys of the table and keeps no table of its own', () => {
   const src = new URL('../src/', import.meta.url)
-  const files = Object.fromEntries(['main.mjs', 'first-run.mjs', 'updates.mjs'].map(name => [name, uncommented(readFileSync(new URL(name, src), 'utf8'))]))
+  const mainProcessFiles = [
+    'main.mjs',
+    'main-window.mjs',
+    'ipc-browser-views.mjs',
+    'ipc-cookie-import.mjs',
+    'ipc-shell.mjs',
+    'ipc-updates-proxy.mjs',
+    'ipc-workspace-media.mjs',
+    'first-run.mjs',
+    'updates.mjs',
+  ]
+  const files = Object.fromEntries(mainProcessFiles.map(name => [name, uncommented(readFileSync(new URL(name, src), 'utf8'))]))
   for (const [name, text] of Object.entries(files)) {
     const used = [
       ...[...text.matchAll(/\btx\(\s*'([^']+)'/gu)].map(match => match[1]),

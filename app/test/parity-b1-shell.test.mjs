@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -53,7 +55,15 @@ test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @
   assert.match(materialCss, /\.dsb-main\[data-classic\] \.dsb-classic-bar:not\(\[data-blank\]\)/)
 
   // Verify the built Vite CSS output actually ran the scaleAppCss plugin.
-  const builtCssFiles = readdirSync(new URL('../ui/dist/assets', import.meta.url)).filter(f => /^index-.*\.css$/.test(f))
+  // Build ui/dist on demand when running targeted unit tests in a fresh checkout.
+  const distAssetsDir = new URL('../ui/dist/assets', import.meta.url)
+  if (!existsSync(distAssetsDir)) {
+    execFileSync(process.execPath, [join(APP_DIR, 'node_modules/vite/bin/vite.js'), 'build'], {
+      cwd: APP_DIR,
+      stdio: 'pipe',
+    })
+  }
+  const builtCssFiles = readdirSync(distAssetsDir).filter(f => /^index-.*\.css$/.test(f))
   assert.ok(builtCssFiles.length >= 1, 'built index CSS asset exists')
   const builtCss = builtCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets/${f}`, import.meta.url), 'utf8')).join('\n')
   assert.match(builtCss, /var\(--bt-r,1\)/)
@@ -445,7 +455,13 @@ test('preload.cjs samples rightmost column on Windows 10 (non-Mica), watches dat
   off()
   assert.equal(ipcListeners.get('ds-bot:open-session')?.size, 0)
 
-  // main.mjs must not import or reference ClipboardItem.
-  const mainSrc = readFileSync(`${APP_DIR}/src/main.mjs`, 'utf8')
-  assert.equal(mainSrc.includes('ClipboardItem'), false)
+  // Main-process modules under app/src/*.mjs must not import or reference ClipboardItem.
+  const srcFiles = readdirSync(`${APP_DIR}/src`).filter(name => name.endsWith('.mjs')).sort()
+  assert.ok(srcFiles.includes('main.mjs'))
+  assert.ok(srcFiles.includes('main-window.mjs'))
+  assert.ok(srcFiles.includes('ipc-shell.mjs'))
+  for (const name of srcFiles) {
+    const source = readFileSync(`${APP_DIR}/src/${name}`, 'utf8')
+    assert.equal(source.includes('ClipboardItem'), false, `${name} must not reference ClipboardItem`)
+  }
 })

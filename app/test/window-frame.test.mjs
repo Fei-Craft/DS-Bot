@@ -219,8 +219,21 @@ test('chat layout chain locks full viewport height and pins composer to the bott
 
   // Composer and clipboard focus paths avoid triggering ancestor scroll.
   const primitivesJs = readFileSync(new URL('../ui/src/primitives.js', import.meta.url), 'utf8')
+  const composerFocusFiles = [
+    'composer-area.js',
+    'composer-attachments.js',
+    'composer-classic-commands.js',
+    'composer-draft-store.js',
+    'composer-failed-sends.js',
+    'composer-submit.js',
+    'composer-submit-slash.js',
+  ]
   assert.match(appJs, /querySelector\('\[data-bt-composer-input\]'\)\?\.focus\?\.\(\{\s*preventScroll:\s*true\s*\}\)/)
   assert.match(composerAreaJs, /field\.current\?\.focus\?\.\(\{\s*preventScroll:\s*true\s*\}\)/)
-  assert.doesNotMatch(composerAreaJs, /\.focus\?\.\(\s*\)/)
+  for (const name of composerFocusFiles) {
+    const src = readFileSync(new URL(`../ui/src/${name}`, import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /\.focus\?\.\(\s*\)/, `${name} must pass { preventScroll: true } to .focus?.()`)
+    assert.doesNotMatch(src, /\.focus\(\s*\)/, `${name} must pass { preventScroll: true } to .focus()`)
+  }
   assert.doesNotMatch(primitivesJs, /\.focus\(\s*\)/)
 })
