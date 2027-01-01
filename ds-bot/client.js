@@ -32865,6 +32865,31 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
+// src/client/diagnostics-report.js
+init_i18n();
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+var URL_LIMIT = 7e3;
+var WHAT_MAX = 2e3;
+var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
+var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+function issueUrl(base, { what = "", diagnostics }) {
+  const text = what.trim().slice(0, WHAT_MAX);
+  const title = text.split("\n")[0].slice(0, 80);
+  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
+  const full2 = build(diagnostics);
+  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
+  const facts2 = build(`${diagnostics.split("\n\n")[0]}
+
+${REST_NOTE}`);
+  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
+}
+
 // src/shared/failure-reason.js
 var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
   "LOCAL_AGENT_MISSING",
@@ -33162,13 +33187,6 @@ var clearClientErrors = () => {
   entries.length = 0;
 };
 var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
 var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
 function extractProviderReason(raw, code, status) {
   if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
@@ -33188,21 +33206,6 @@ function failureLabelWithStatus(code, status, message) {
   if (status === void 0 || status === null || status === "") return base;
   const codeText = String(status);
   return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
-}
-var URL_LIMIT = 7e3;
-var WHAT_MAX = 2e3;
-var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
-var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
-function issueUrl(base, { what = "", diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX);
-  const title = text.split("\n")[0].slice(0, 80);
-  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
-  const full2 = build(diagnostics);
-  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
-  const facts2 = build(`${diagnostics.split("\n\n")[0]}
-
-${REST_NOTE}`);
-  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
 }
 
 // src/client/rpc-error.js
@@ -39785,6 +39788,133 @@ var PAGE_LOADING = "data-page-loading";
 // src/shared/motion-rest.js
 var REST_MS = 3e4;
 
+// src/client/focus-modality.js
+var MODIFIER_KEYS = /* @__PURE__ */ new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "AltGraph",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "Dead",
+  "Process",
+  "Unidentified"
+]);
+var COMBOBOX_NAV_KEYS = /* @__PURE__ */ new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown"
+]);
+var EDIT_SHORTCUT_KEYS = /* @__PURE__ */ new Set(["a", "c", "v", "x", "z", "y", "enter"]);
+var MAC_CTRL_EDIT_KEYS = /* @__PURE__ */ new Set(["a", "b", "d", "e", "f", "h", "k", "n", "o", "p", "t", "u", "v", "w", "y"]);
+var EDIT_INLINE_KEYS = /* @__PURE__ */ new Set([
+  "Backspace",
+  "Delete",
+  "ArrowLeft",
+  "ArrowRight"
+]);
+var EDIT_NAV_KEYS = /* @__PURE__ */ new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End"
+]);
+var NON_TEXT_INPUT_TYPES = /* @__PURE__ */ new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit"
+]);
+function isMac(doc) {
+  const nav = doc?.defaultView?.navigator ?? (typeof navigator === "undefined" ? null : navigator);
+  const platform = nav?.userAgentData?.platform ?? nav?.platform ?? nav?.userAgent ?? "";
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+function isEditable(el) {
+  if (!el || typeof el !== "object") return false;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const type = String(el.type || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return Boolean(el.isContentEditable);
+}
+function isCombobox(el) {
+  if (!el || typeof el !== "object") return false;
+  const role = typeof el.getAttribute === "function" ? el.getAttribute("role") : el.role;
+  return String(role || "").toLowerCase() === "combobox";
+}
+function isPrintableKey(key) {
+  return typeof key === "string" && [...key].length === 1;
+}
+var activeByDoc = /* @__PURE__ */ new WeakMap();
+function installFocusModality(doc = typeof document === "undefined" ? null : document) {
+  const root = doc?.documentElement;
+  if (!doc || !root) return () => {
+  };
+  let state = activeByDoc.get(doc);
+  if (!state) {
+    const mac = isMac(doc);
+    const onKeyDown = (event) => {
+      if (!event) return;
+      const key = event.key;
+      if (!key || MODIFIER_KEYS.has(key)) return;
+      const eventTarget = typeof event.composedPath === "function" ? event.composedPath()[0] ?? event.target : event.target;
+      const editable = isEditable(eventTarget);
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        if (editable) {
+          const lowerKey = key.toLowerCase();
+          const isAltCharInput = !event.metaKey && isPrintableKey(key) && (Boolean(event.getModifierState?.("AltGraph")) || event.altKey && (mac && !event.ctrlKey || !mac && event.ctrlKey));
+          if (isAltCharInput) return;
+          if (mac && event.ctrlKey && !event.metaKey && !event.altKey && MAC_CTRL_EDIT_KEYS.has(lowerKey)) return;
+          if (!event.altKey && EDIT_SHORTCUT_KEYS.has(lowerKey)) return;
+          if (EDIT_INLINE_KEYS.has(key)) return;
+          if (!isCombobox(eventTarget) && EDIT_NAV_KEYS.has(key)) return;
+        }
+        root.setAttribute("data-bt-kbd", "");
+        return;
+      }
+      if (key === "Tab" || key === "F6" || !editable || isCombobox(eventTarget) && COMBOBOX_NAV_KEYS.has(key)) {
+        root.setAttribute("data-bt-kbd", "");
+      }
+    };
+    const onPointerDown = () => {
+      root.removeAttribute("data-bt-kbd");
+    };
+    const target = typeof doc.defaultView?.addEventListener === "function" ? doc.defaultView : doc;
+    target.addEventListener("keydown", onKeyDown, true);
+    target.addEventListener("pointerdown", onPointerDown, true);
+    root.setAttribute("data-bt-modality", "");
+    state = { count: 0, target, onKeyDown, onPointerDown };
+    activeByDoc.set(doc, state);
+  }
+  state.count += 1;
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    state.count -= 1;
+    if (state.count <= 0) {
+      state.target.removeEventListener("keydown", state.onKeyDown, true);
+      state.target.removeEventListener("pointerdown", state.onPointerDown, true);
+      root.removeAttribute("data-bt-kbd");
+      root.removeAttribute("data-bt-modality");
+      activeByDoc.delete(doc);
+    }
+  };
+}
+
 // src/client/motion-rest.js
 var INPUTS = ["pointermove", "pointerdown", "keydown", "wheel", "touchstart"];
 var CHANGES = ["animationstart", "animationcancel", "animationend"];
@@ -39971,6 +40101,28 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
     loops.clear();
     watched.clear();
   };
+}
+function installDeferredTrackers(onError) {
+  let stopFocus = null;
+  let stopMotion = null;
+  try {
+    stopFocus = installFocusModality();
+  } catch (err) {
+    console.error("ds-bot: failed to install focus modality", err);
+    onError?.("focus-modality", err);
+  }
+  try {
+    stopMotion = installMotionRest();
+  } catch (err) {
+    console.error("ds-bot: failed to install motion rest", err);
+    onError?.("motion-rest", err);
+  }
+  const stop = () => {
+    stopFocus?.();
+    stopMotion?.();
+  };
+  stop.focusModalityInstalled = stopFocus !== null;
+  return stop;
 }
 
 // src/client/avatar/stage.js
@@ -45928,18 +46080,7 @@ function resolveThemes(prefs, custom = {}) {
   return { ...BUILT_IN_THEMES, ...custom, ...own };
 }
 
-// src/client/themes.js
-var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
-var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
-.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
-var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
-var SIDEBAR_TINT = 0.4;
-var FLOATING = 0.94;
-var round = (alpha) => Math.round(alpha * 100) / 100;
-var washColor = (mode, alpha) => rgba(mode.bg, alpha);
-var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
-var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
-var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+// src/client/themes-editor.js
 var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
 var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
@@ -46042,9 +46183,24 @@ function deriveThemeMode(canvasHex, accentHex, appearance) {
     userText: accentInk(accent)
   };
 }
+
+// src/client/themes.js
+var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
+var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
+.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
+var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
+var SIDEBAR_TINT = 0.4;
+var FLOATING = 0.94;
+var round = (alpha) => Math.round(alpha * 100) / 100;
+var washColor = (mode, alpha) => rgba(mode.bg, alpha);
+var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
+var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
+var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+var channels2 = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var distance2 = (a, b2) => Math.max(...channels2(a).map((value, index) => Math.abs(value - channels2(b2)[index])));
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
-  const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
+  const taken = (ink) => isHex(accent) && distance2(INKS[ink][dark ? 1 : 0], accent) < 40;
   return [
     ...CHART_INKS.filter((ink) => !taken(ink)).map((ink) => `var(--bt-ink-${ink})`),
     ...CHART_INKS.filter(taken).map((ink) => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`)
@@ -47285,7 +47441,7 @@ function scaleCss(css) {
   return String(css).replace(RADIUS2, (whole2, head, value) => value.includes("--bt-r") ? whole2 : head + corners(value)).replace(TEXT, (whole2, head, size) => `${head}calc(${size}px*var(--bt-fs,1))`);
 }
 
-// src/client/style-install.js
+// src/client/style-sheet.js
 var PLUGIN_ID = "ds-bot";
 var lastSheet = null;
 var tailSheets = /* @__PURE__ */ new Set();
@@ -47312,6 +47468,8 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
+
+// src/client/style-compile.js
 var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
 var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
 function sheetClassNames(sheet) {
@@ -47535,7 +47693,7 @@ function springEasing(stiffness, damping, velocity = 0) {
   const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
   return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
 }
-var springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+var springFrom = (curve, distance3, velocity) => Math.abs(distance3) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance3);
 function launch(node, frames, options) {
   const animation = node.animate(frames, options);
   const now3 = globalThis.document?.timeline?.currentTime;
@@ -48498,6 +48656,9 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-newchat{font-family:var(--bt-font);flex:1;display:flex;flex-direction:column;min-width:0;position:relative;animation:bt-veil-in .18s ease-out}
 .bt-to-wrap{position:relative;flex:none}
 .bt-to{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:48px;padding:6px calc(100% - 32px - min(550px,100% - 64px)) 6px 12px;border-bottom:1px solid var(--bt-line);font-size:14px;box-sizing:border-box}
+:where(html[data-bt-kbd]) .bt-to:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-to:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px}}
+@media (forced-colors:active){.bt-to:has(input:focus-visible){outline:2px solid Highlight;outline-offset:-2px}@supports not selector(:has(*)){.bt-to:focus-within{outline:2px solid Highlight;outline-offset:-2px}}}
 .bt-to-label{color:var(--bt-ink-2)}
 .bt-to input{flex:1;min-width:120px;border:0;outline:none;background:none;color:var(--bt-ink);font-size:14px;height:26px}
 .bt-token{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 6px 0 4px;border-radius:999px;background:var(--bt-hover);font-size:13px;animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
@@ -48517,6 +48678,9 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-nc-spacer{flex:1}
 .bt-nc-compose{padding:0 16px 14px;display:flex;justify-content:center}
 .bt-nc-card{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px;width:100%;max-width:var(--bt-chat-w,748px);min-height:44px;padding:4px 6px;border-radius:22px;border:1px solid var(--bt-line-2);background:var(--bt-main);box-shadow:0 2px 8px -2px rgba(0,0,0,.06);box-sizing:border-box}
+:where(html[data-bt-kbd]) .bt-nc-card:has(textarea:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-nc-card:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+@media (forced-colors:active){.bt-nc-card:has(textarea:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-nc-card:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-nc-plus{width:34px;height:34px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-2);background:var(--bt-hover);flex:none}
 .bt-nc-card textarea{flex:1;resize:none;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;padding:7px 4px;min-height:34px;max-height:140px;box-sizing:border-box}
 .bt-nc-send{width:34px;height:34px;border-radius:50%;border:0;background:var(--bt-accent);color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
@@ -48660,6 +48824,8 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-drawer-name{font-size:17px;line-height:24px;font-weight:500;border:0;background:none;color:inherit;cursor:text;padding:0 6px;border-radius:6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-drawer-name:hover{background:var(--bt-hover)}
 .bt-drawer-name-input{font-size:17px;line-height:24px;text-align:center;border:.5px solid var(--bt-line-2);border-radius:6px;padding:0 6px;background:var(--bt-main);color:var(--bt-ink);outline:none;font-weight:500}
+:where(html[data-bt-kbd]) .bt-drawer-name-input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+@media (forced-colors:active){.bt-drawer-name-input:focus-visible{outline:2px solid Highlight;outline-offset:2px}}
 .bt-drawer-role{font-size:12px;line-height:16px;color:var(--bt-ink-3);margin-top:6px;text-align:center}
 .bt-drawer-role-input{width:min(100%,220px);max-width:min(100%,220px);min-height:24px;box-sizing:border-box;margin-top:4px;padding:2px 10px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;text-align:center;outline:none;transition:background-color .12s ease,border-color .12s ease,color .12s ease}
 @supports (field-sizing:content){.bt-drawer-role-input{width:auto;field-sizing:content;min-width:64px}.bt-drawer-role-input:focus{min-width:min(100%,140px)}}
@@ -49602,6 +49768,9 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-ui-dialog-mask[data-leaving]>.bt-palette{animation:bt-dialog-sink .16s ease forwards}
 @keyframes bt-palette-in{from{translate:0 -10px;scale:.96}}
 .bt-palette-head{display:flex;align-items:center;gap:4px;padding:14px 10px 14px 14px;border-bottom:.5px solid var(--bt-line-2)}
+:where(html[data-bt-kbd]) .bt-palette-head:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:16px 16px 0 0}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-palette-head:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:16px 16px 0 0}}
+@media (forced-colors:active){.bt-palette-head:has(input:focus-visible){outline:2px solid Highlight;outline-offset:-2px;border-radius:16px 16px 0 0}@supports not selector(:has(*)){.bt-palette-head:focus-within{outline:2px solid Highlight;outline-offset:-2px;border-radius:16px 16px 0 0}}}
 .bt-palette-glyph{display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;color:var(--bt-ink-3);margin-right:4px}
 .bt-palette-head input{flex:1;min-width:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-size:15px;line-height:22px;padding:0}
 .bt-palette-head input::placeholder{color:var(--bt-ink-3)}
@@ -49672,7 +49841,8 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 .bt-sel{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;width:auto;min-width:min(148px,100%);max-width:100%;height:34px;box-sizing:border-box;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink);padding:0 10px 0 12px;font:inherit;font-size:13px;line-height:18px;font-weight:450;text-align:left;cursor:pointer;outline:none;transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease}
 .bt-sel:hover:not(:disabled),.bt-sel[aria-expanded=true]{background:var(--bt-hover);border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
 .bt-sel:disabled{opacity:.45;cursor:default}
-.bt-sel:focus-visible{outline:none;border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-sel:focus-visible{outline:2px solid transparent;outline-offset:2px;border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+@media (forced-colors:active){.bt-sel:focus-visible{outline:2px solid Highlight;outline-offset:2px}}
 .bt-sel[data-placeholder] .bt-sel-label{color:var(--bt-ink-3)}
 .bt-sel[data-danger]{color:var(--bt-danger)}
 .bt-sel-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -49688,6 +49858,8 @@ body[data-ds-dark-theme] .bt-palette{background:color-mix(in srgb,var(--bt-card)
 body[data-ds-dark-theme] .bt-menu.bt-sel-menu{background:color-mix(in srgb,var(--bt-card) 96%,var(--bt-ink) 4%)}
 .bt-menu.bt-sel-menu[data-compact]{min-width:112px}
 .bt-sel-menu:focus,.bt-sel-menu:focus-visible{outline:none}
+:where(html[data-bt-kbd]) .bt-sel-menu:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+@media (forced-colors:active){.bt-sel-menu:focus-visible{outline:2px solid Highlight;outline-offset:-2px}}
 .bt-sel-list{position:relative;display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
 .bt-sel-group-box{display:flex;flex-direction:column;gap:2px}
 .bt-sel-group-box+.bt-sel-group-box{margin-top:4px;padding-top:4px;border-top:.5px solid var(--bt-line)}
@@ -49716,6 +49888,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-select option{background-color:var(--bt-card);color:var(--bt-ink)}
 :where([class^="bt-"],[class*=" bt-"]):where(button,a,[tabindex],[role="button"],[role="tab"],[role="menuitem"]):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 :is(.bt-input,.bt-select):focus-visible{border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+@media (forced-colors:active){:is(.bt-input,.bt-select):focus-visible{outline:2px solid Highlight;outline-offset:2px}}
 :is(.bt-round,.bt-icon-btn,.bt-soft,.bt-send,.bt-mini,.bt-pill,.bt-plus,.bt-mic,.bt-voice,.bt-account,.bt-title-toggle,.bt-settings-close,.bt-avatar-trigger,.bt-shape,.bt-color,.bt-swatch,.bt-more,.bt-mem-row,.bt-mem-send,.bt-seg button,.bt-connector-link,.bt-fb-primary,.bt-toast-link,.bt-member-open,.bt-member-stop,.bt-goal-checks,.bt-goal-back,.bt-goal-step,.bt-news-jump,.bt-news-x,.bt-paste-put,.bt-paste-x,.bt-side-send,.bt-x,.bt-palette-clear):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 :is(.bt-row,.bt-tile,.bt-tab,.bt-avedit-tab,.bt-settings-item,.bt-menu button,.bt-option,.bt-palette-row,button.bt-set-row):focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-note{font-size:12px;line-height:16px;color:var(--bt-ink-2);margin-top:6px}
@@ -49842,6 +50015,9 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-mem-changes li[data-ok] svg{color:var(--bt-green)}
 .bt-mem-ask{display:flex;align-items:center;gap:8px;height:52px;padding:0 8px 0 22px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:0 4px 16px rgba(0,0,0,.06);box-sizing:border-box;transition:border-color .15s ease,box-shadow .15s ease}
 .bt-mem-ask:focus-within{border-color:var(--bt-ink-3);box-shadow:0 4px 20px rgba(0,0,0,.1)}
+:where(html[data-bt-kbd]) .bt-mem-ask:has(.bt-mem-input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-mem-ask:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+@media (forced-colors:active){.bt-mem-ask:has(.bt-mem-input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-mem-ask:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-mem-input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:15px;line-height:22px;padding:0}
 .bt-mem-input::placeholder{color:var(--bt-ink-3)}
 .bt-mem-send{flex:none;width:36px;height:36px;border-radius:50%;border:0;background:var(--bt-ink);color:var(--bt-main);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:opacity .15s ease,${spring(SPRING_TAP, "scale")}}
@@ -52504,6 +52680,9 @@ var CONTROLS_CSS = `
 :root{--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 :where(.bt-ui-search){display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);box-sizing:border-box;transition:border-color .12s ease}
 :where(.bt-ui-search:focus-within){border-color:var(--bt-accent)}
+:where(html[data-bt-kbd]) .bt-ui-search:has(.bt-ui-search-input:focus-visible){border-color:transparent;outline:2px solid var(--bt-accent);outline-offset:-1px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-ui-search:focus-within{border-color:transparent;outline:2px solid var(--bt-accent);outline-offset:-1px}}
+@media (forced-colors:active){.bt-ui-search:has(.bt-ui-search-input:focus-visible){outline:2px solid Highlight;outline-offset:-1px}@supports not selector(:has(*)){.bt-ui-search:focus-within{outline:2px solid Highlight;outline-offset:-1px}}}
 :where(.bt-ui-search-ico){flex:none;display:inline-flex;color:var(--bt-ink-3)}
 :where(.bt-ui-search-ico svg){width:14px;height:14px}
 :where(.bt-ui-search-input){flex:1;min-width:0;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;outline:none}
@@ -54381,16 +54560,21 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
   const aim2 = (0, import_react19.useRef)({ width, height, radius, y });
   aim2.current = { width, height, radius, y };
   const wide = (0, import_react19.useRef)(0);
-  const lastLead = (0, import_react19.useRef)({ node: null, width: "" });
+  const tallRef = (0, import_react19.useRef)(0);
+  const cornerRef = (0, import_react19.useRef)(0);
+  const lastLead = (0, import_react19.useRef)({ node: null, width: "", radius: "" });
   const springs = (0, import_react19.useRef)(null);
-  const lead = () => {
+  const lead = (measuredH) => {
     const node = follow?.current;
     if (!node || wide.current === 0) return;
     const nextW = `${wide.current}px`;
-    if (lastLead.current.node === node && lastLead.current.width === nextW) return;
-    lastLead.current = { node, width: nextW };
+    const followH = typeof measuredH === "number" ? measuredH : node.offsetHeight || 0;
+    const nextR = followH > 0 ? cornerRef.current > 0 ? tallRef.current <= followH + 1 ? `${cornerRef.current}px` : `${cornerRef.current}px ${cornerRef.current}px 0 0` : "0px" : "";
+    if (lastLead.current.node === node && lastLead.current.width === nextW && lastLead.current.radius === nextR) return;
+    lastLead.current = { node, width: nextW, radius: nextR };
     node.style.width = nextW;
     node.style.marginLeft = `${-wide.current / 2}px`;
+    if (nextR) node.style.setProperty("--bt-liquid-follow-r", nextR);
   };
   if (springs.current === null) {
     let lastW = "";
@@ -54402,6 +54586,7 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     springs.current = liveSprings((now3, moving) => {
       const node = pane.current;
       if (!node) return;
+      const followH = follow?.current?.offsetHeight || 0;
       const w = Math.max(1, Math.round(now3.w * 2) / 2);
       const tall = Math.max(1, Math.round(now3.h * 2) / 2);
       const corner = Math.round(Math.min(now3.r, w / 2, tall / 2) * 2) / 2;
@@ -54422,7 +54607,9 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
         node.style.setProperty("--bt-liquid-corner", rCss);
       }
       wide.current = w;
-      lead();
+      tallRef.current = tall;
+      cornerRef.current = corner;
+      lead(followH);
       if (node.hasAttribute("data-moving") !== moving) node.toggleAttribute("data-moving", moving);
       const nextTranslate = moving ? `-50% ${topY}px` : "none";
       const nextLeft = moving ? "50%" : `calc(50% - ${w / 2}px)`;
@@ -60426,6 +60613,8 @@ var viewStyles = `
 .dvui-root .dvui-input { width: 100%; min-width: 0; min-height: 32px; padding: 5px 11px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 8px; outline: none; background: none; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 20px; transition: border-color var(--dvui-dur-fast) ease-out; }
 .dvui-root .dvui-input::placeholder { color: var(--dsw-alias-label-dimmed); }
 .dvui-root .dvui-input:focus-visible { border-color: color-mix(in srgb,var(--dsw-alias-label-primary) 30%,transparent); outline: none; }
+:where(html:not([data-bt-modality]), html[data-bt-kbd]) .dvui-root .dvui-input:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+@media (forced-colors: active) { .dvui-root .dvui-input:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; } }
 .dvui-root .dvui-option-custom .dvui-custom-input,.dvui-root .dvui-option-custom .dvui-custom-input:focus-visible { flex: 1 1 auto; min-height: 24px; padding: 0; border: 0; border-radius: 0; }
 .dvui-root .dvui-option-custom:focus-within .dvui-key { background: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-label-primary-foreground); }
 .dvui-root .dvui-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
@@ -60541,7 +60730,7 @@ var viewStyles = `
 .dvui-root .dvui-canvas-errors-list li { overflow-wrap: anywhere; white-space: pre-wrap; }
 .dvui-root .dvui-canvas-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .dvui-root button:focus-visible,.dvui-root a:focus-visible,.dvui-root input:focus-visible,.dvui-root textarea:focus-visible,.dvui-root summary:focus-visible,.dvui-root .dvui-chart-svg:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
-.dvui-root .dvui-range:focus-visible,.dvui-root .dv-q-input:focus-visible { outline: none; }
+.dvui-root .dvui-range:focus-visible { outline: none; }
 @media (hover: hover) { .dvui-root .dvui-tools:not(:focus-within):not([data-open]) { opacity: 0; } .dvui-root .dvui-view:hover .dvui-tools { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .dvui-root,.dvui-root *,.dvui-root *::before,.dvui-root *::after { animation: none !important; transition: none !important; } }
 @keyframes dvui-in { from { opacity: 0; } }
@@ -61394,7 +61583,11 @@ var COMPAT_CSS = `
 .dv-q-badge{flex:none;height:20px;padding:0 7px;border-radius:999px;border:1px dotted var(--dv-line-2);color:var(--dv-ink-2);font-size:12px;line-height:18px;box-sizing:border-box;display:inline-flex;align-items:center}
 .dv-q-field{flex:1 1 0;min-width:0;display:flex;box-sizing:border-box;min-height:32px;padding:5px 11px;border-radius:8px;border:.5px solid var(--dv-line-2);background:none;cursor:text;transition:border-color .12s ease}
 .dv-q-field:focus-within{border-color:color-mix(in srgb,var(--dv-ink) 30%,transparent)}
+:where(html:not([data-bt-modality]), html[data-bt-kbd]) .dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid var(--dv-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html:not([data-bt-modality]), html[data-bt-kbd]) .dv-q-field:focus-within{outline:2px solid var(--dv-accent);outline-offset:2px}}
+@media (forced-colors:active){.dv-q-field:has(.dv-q-input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.dv-q-field:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .dv-q-input{flex:1;width:100%;min-width:0;max-height:120px;margin:0;padding:0;border:0;outline:none;background:transparent;color:var(--dv-ink);font:inherit;font-size:14px;line-height:20px;resize:none;overflow-y:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+.dvui-root .dv-q-input:focus-visible{outline:none}
 .dv-q-input::placeholder{color:var(--dv-ink-3)}
 .dv-q-submit,.dv-q-btn{flex:none;height:36px;padding:0 14px;border:0;border-radius:999px;font:inherit;font-size:14px;font-weight:500;cursor:pointer;transition:opacity .12s ease,background-color .12s ease}
 .dv-q-submit{background:var(--dv-accent);color:var(--dv-accent-ink,#fff)}
@@ -82510,6 +82703,9 @@ body[data-bt-color-morph]:not([data-bt-effects=off]) :is(.bt-settings,.bt-liquid
 .bt-look-font-btn{width:216px;max-width:100%}
 .bt-menu.bt-sel-menu.bt-font-menu{display:flex;flex-direction:column;padding:0;overflow:hidden}
 .bt-font-search{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:.5px solid var(--bt-line);flex:none}
+:where(html[data-bt-kbd]) .bt-font-search:has(.bt-font-search-input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:12px 12px 0 0}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-font-search:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:12px 12px 0 0}}
+@media (forced-colors:active){.bt-font-search:has(.bt-font-search-input:focus-visible){outline:2px solid Highlight;outline-offset:-2px;border-radius:12px 12px 0 0}@supports not selector(:has(*)){.bt-font-search:focus-within{outline:2px solid Highlight;outline-offset:-2px;border-radius:12px 12px 0 0}}}
 .bt-font-search svg{width:14px;height:14px;color:var(--bt-ink-3);flex:none}
 .bt-font-search-input{flex:1 1 auto;min-width:0;border:0;outline:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0}
 .bt-font-search-input::placeholder{color:var(--bt-ink-3)}
@@ -95175,6 +95371,8 @@ var SIDEBAR_CSS = `
 .bt-agent-new svg{width:14px;height:14px;flex:none}
 .bt-agent-edit{padding:3px 10px 3px 4px}
 .bt-agent-edit input{width:100%;box-sizing:border-box;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;padding:2px 8px;outline:none;box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
+:where(html[data-bt-kbd]) .bt-agent-edit input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px;box-shadow:inset 0 0 0 3px var(--bt-main)}
+@media (forced-colors:active){.bt-agent-edit input:focus-visible{outline:2px solid Highlight;outline-offset:-2px}}
 .bt-agent-sub[data-open] .bt-agent-sub-row{animation:bt-agent-row-in .24s ease both;animation-delay:calc(var(--i, 0)*30ms)}
 @keyframes bt-agent-row-in{from{opacity:0;filter:var(--bt-fx-blur-4,blur(4px))}to{opacity:1;filter:none}}
 @media (prefers-reduced-motion:reduce){.bt-agent-sub,.bt-agent-sub-in{transition:none}.bt-agent-sub .bt-agent-sub-row{animation:none}}
@@ -95226,6 +95424,8 @@ var SIDEBAR_CSS = `
 .bt-sec-act svg{width:13px;height:13px}
 .bt-sec-edit{display:flex;align-items:center;height:30px;padding:0 4px}
 .bt-sec-edit input{width:100%;box-sizing:border-box;height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;font-weight:600;outline:none;box-shadow:inset 0 0 0 1.5px var(--bt-accent)}
+:where(html[data-bt-kbd]) .bt-sec-edit input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px;box-shadow:none}
+@media (forced-colors:active){.bt-sec-edit input:focus-visible{outline:2px solid Highlight;outline-offset:-2px;box-shadow:none}}
 .bt-sec-body{display:grid;grid-template-rows:1fr;transition:grid-template-rows ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-sec[data-collapsed=true] .bt-sec-body{grid-template-rows:0fr}
 .bt-sec-body-in{overflow:hidden;min-height:0;display:flex;flex-direction:column;gap:3px;padding-left:10px;position:relative;opacity:1;transition:opacity .16s ease}
@@ -112460,6 +112660,9 @@ var MODEL_EDITOR_CSS = `
 .bt-pv-picker{display:flex;flex-direction:column;animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-picker-head{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--bt-line)}
 .bt-pv-search{flex:1;display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-3);min-width:0}
+:where(html[data-bt-kbd]) .bt-pv-search:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-pv-search:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+@media (forced-colors:active){.bt-pv-search:has(input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-pv-search:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-pv-search input{flex:1;min-width:0;border:0;background:none;outline:none;font:inherit;font-size:13px;color:var(--bt-ink)}
 .bt-pv-picker-list{max-height:320px;overflow-y:auto;scrollbar-width:thin;padding:4px}
 .bt-pv-picker-list[data-swiping]{user-select:none;-webkit-user-select:none}
@@ -114709,6 +114912,114 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   ];
 }
 
+// src/client/shortcuts-format.js
+var isMac2 = () => typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+var isMouseCode = (code) => code === "MouseBack" || code === "MouseForward";
+function effectiveMods(binding, mac) {
+  return {
+    meta: mac ? Boolean(binding.mod) : false,
+    ctrl: mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl),
+    alt: Boolean(binding.alt),
+    shift: Boolean(binding.shift)
+  };
+}
+var SHORTCUT_GROUPS = [
+  { id: "navigation", label: "Navigation" },
+  { id: "panels", label: "Panels" },
+  { id: "conversation", label: "Conversation" },
+  { id: "application", label: "Application" },
+  { id: "chats", label: "Quick switch" }
+];
+function bindingToDshModifiers(binding) {
+  if (!binding) return [];
+  const mods = [];
+  if (binding.mod) mods.push("primary");
+  if (binding.ctrl) mods.push("control");
+  if (binding.alt) mods.push("alt");
+  if (binding.shift) mods.push("shift");
+  return mods;
+}
+function pluginShortcutDefaults(def) {
+  const code = def?.defaultBinding?.code;
+  if (!code || isMouseCode(code)) return {};
+  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
+  const webModifiers = def?.plugin?.webModifiers;
+  return {
+    "desktop:macos": { code, modifiers: desktopModifiers },
+    "desktop:windows": { code, modifiers: desktopModifiers },
+    "desktop:linux": { code, modifiers: desktopModifiers },
+    ...webModifiers ? {
+      "web:macos": { code, modifiers: webModifiers },
+      "web:windows": { code, modifiers: webModifiers }
+    } : {}
+  };
+}
+var CODE_LABELS = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Space: "Space",
+  Enter: "Enter",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Escape: "Esc",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Home: "Home",
+  End: "End",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  MouseBack: "Mouse Back",
+  MouseForward: "Mouse Forward"
+};
+function codeLabel(code) {
+  if (!code) return "";
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
+  return CODE_LABELS[code] ?? code;
+}
+function formatBindingCaps(binding, mac = isMac2()) {
+  if (!binding || !binding.code) return [];
+  const mods = effectiveMods(binding, mac);
+  const caps = [];
+  if (mac) {
+    if (mods.ctrl) caps.push("⌃");
+    if (mods.alt) caps.push("⌥");
+    if (mods.shift) caps.push("⇧");
+    if (mods.meta) caps.push("⌘");
+  } else {
+    if (mods.ctrl) caps.push("Ctrl");
+    if (mods.alt) caps.push("Alt");
+    if (mods.shift) caps.push("Shift");
+    if (mods.meta) caps.push("Meta");
+  }
+  caps.push(codeLabel(binding.code));
+  return caps;
+}
+function formatBindingAria(binding, mac = isMac2()) {
+  if (!binding || !binding.code || isMouseCode(binding.code)) return void 0;
+  const mods = effectiveMods(binding, mac);
+  const parts = [];
+  if (mods.ctrl) parts.push("Control");
+  if (mods.alt) parts.push("Alt");
+  if (mods.shift) parts.push("Shift");
+  if (mods.meta) parts.push("Meta");
+  parts.push(codeLabel(binding.code));
+  return parts.join("+");
+}
+
 // src/client/shortcuts-model.js
 init_text();
 var STORAGE_KEY = STORAGE.shortcuts;
@@ -114721,13 +115032,6 @@ var MOUSE_FORWARD_CODE = "MouseForward";
 var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
 var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
 var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
-var SHORTCUT_GROUPS = [
-  { id: "navigation", label: "Navigation" },
-  { id: "panels", label: "Panels" },
-  { id: "conversation", label: "Conversation" },
-  { id: "application", label: "Application" },
-  { id: "chats", label: "Quick switch" }
-];
 var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
   code,
   mod: Boolean(mod),
@@ -114820,30 +115124,6 @@ var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]
 function shortcutsForHost(host = "desktop") {
   return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
 }
-function bindingToDshModifiers(binding) {
-  if (!binding) return [];
-  const mods = [];
-  if (binding.mod) mods.push("primary");
-  if (binding.ctrl) mods.push("control");
-  if (binding.alt) mods.push("alt");
-  if (binding.shift) mods.push("shift");
-  return mods;
-}
-function pluginShortcutDefaults(def) {
-  const code = def?.defaultBinding?.code;
-  if (!code || isMouseBindingCode(code)) return {};
-  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
-  const webModifiers = def?.plugin?.webModifiers;
-  return {
-    "desktop:macos": { code, modifiers: desktopModifiers },
-    "desktop:windows": { code, modifiers: desktopModifiers },
-    "desktop:linux": { code, modifiers: desktopModifiers },
-    ...webModifiers ? {
-      "web:macos": { code, modifiers: webModifiers },
-      "web:windows": { code, modifiers: webModifiers }
-    } : {}
-  };
-}
 var MODIFIER_CODES = /* @__PURE__ */ new Set([
   "ShiftLeft",
   "ShiftRight",
@@ -114873,35 +115153,35 @@ var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
 ]);
 var RESERVED_MAC_MOD_CODES = /* @__PURE__ */ new Set(["KeyM", "KeyR", "Minus", "Equal"]);
 var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
-var CODE_LABELS = {
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-  Space: "Space",
-  Enter: "Enter",
-  Tab: "Tab",
-  Backspace: "Backspace",
-  Delete: "Delete",
-  Escape: "Esc",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  Home: "Home",
-  End: "End",
-  PageUp: "PgUp",
-  PageDown: "PgDn",
-  MouseBack: "Mouse Back",
-  MouseForward: "Mouse Forward"
-};
+var NAMED_KEY_CODES = /* @__PURE__ */ new Set([
+  "Backquote",
+  "Minus",
+  "Equal",
+  "BracketLeft",
+  "BracketRight",
+  "Backslash",
+  "Semicolon",
+  "Quote",
+  "Comma",
+  "Period",
+  "Slash",
+  "Space",
+  "Enter",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "MouseBack",
+  "MouseForward"
+]);
 var KEY_TO_CODE = {
   "`": "Backquote",
   "~": "Backquote",
@@ -114937,7 +115217,7 @@ function codeOfEvent(event) {
     if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
   }
   if (FUNCTION_CODE.test(key)) return key;
-  if (key in CODE_LABELS) return key;
+  if (NAMED_KEY_CODES.has(key)) return key;
   return "";
 }
 function resolveModifiers(binding, mac = isMacPlatform()) {
@@ -114978,42 +115258,6 @@ function bindingsEqual(a, b2, mac = isMacPlatform()) {
   if (a === b2) return true;
   if (!a || !b2) return false;
   return bindingKey(a, mac) === bindingKey(b2, mac);
-}
-function codeLabel(code) {
-  if (!code) return "";
-  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
-  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
-  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
-  return CODE_LABELS[code] ?? code;
-}
-function formatBindingCaps(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code) return [];
-  const mods = resolveModifiers(binding, mac);
-  const caps = [];
-  if (mac) {
-    if (mods.ctrl) caps.push("⌃");
-    if (mods.alt) caps.push("⌥");
-    if (mods.shift) caps.push("⇧");
-    if (mods.meta) caps.push("⌘");
-  } else {
-    if (mods.ctrl) caps.push("Ctrl");
-    if (mods.alt) caps.push("Alt");
-    if (mods.shift) caps.push("Shift");
-    if (mods.meta) caps.push("Meta");
-  }
-  caps.push(codeLabel(binding.code));
-  return caps;
-}
-function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
-  const mods = resolveModifiers(binding, mac);
-  const parts = [];
-  if (mods.ctrl) parts.push("Control");
-  if (mods.alt) parts.push("Alt");
-  if (mods.shift) parts.push("Shift");
-  if (mods.meta) parts.push("Meta");
-  parts.push(codeLabel(binding.code));
-  return parts.join("+");
 }
 function isCommandAvailable(def, {
   hasSurface = true,
@@ -122866,7 +123110,7 @@ function ensureIntentStyles() {
   ensureManagedStyle(INTENT_PROPERTY_CSS, "liquid-property");
   ensureManagedStyle(intentRulesCss, "settings-intent", { afterLazy: true });
 }
-var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
+var isMac3 = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
 var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
 function useWindowSize() {
@@ -123356,7 +123600,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   }, [paged]);
   (0, import_react123.useEffect)(() => {
     if (leaving) return void 0;
-    const mac = isMac();
+    const mac = isMac3();
     const onKeyDown = (event) => {
       latest.current.catchLetter(event);
       if (event.defaultPrevented || event.repeat || isImeComposing(event) || isShortcutRecording()) return;
@@ -123693,7 +123937,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       readOnly: phase === "saving" || phase === "thinking",
       placeholder: t("What would you like to change?"),
       "aria-label": t("What would you like to change?"),
-      "aria-keyshortcuts": isMac() ? "Meta+K" : "Control+K",
+      "aria-keyshortcuts": isMac3() ? "Meta+K" : "Control+K",
       onChange: (event) => type(event.target.value),
       onKeyDown: (event) => {
         if (event.key === "Enter" && (isImeComposing(event) || event.repeat)) event.preventDefault();
@@ -123703,7 +123947,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     paged ? (0, import_react123.createElement)(
       import_react123.Fragment,
       null,
-      phase === "done" ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react123.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac() ? "⌘K" : "Ctrl K"),
+      phase === "done" ? (0, import_react123.createElement)("span", { className: "bt-intent-said", role: "status" }, doneLine) : ready ? phase === "plan" || phase === "saving" || phase === "thinking" ? null : send() : (0, import_react123.createElement)("kbd", { className: "bt-intent-kbd", "aria-hidden": true }, isMac3() ? "⌘K" : "Ctrl K"),
       (0, import_react123.createElement)("button", { key: "close", type: "button", className: "bt-round bt-intent-go bt-settings-close", "aria-label": t("Close settings"), title: t("Close settings"), onClick: onClose }, (0, import_react123.createElement)(CloseIcon))
     ) : phase === "plan" || phase === "saving" ? round2("drop", t("Cancel"), CloseIcon, { disabled: phase === "saving", onClick: stop }) : ready ? send() : round2("all", t("All settings"), SlidersIcon, { onClick: () => open(null) })
   );
@@ -123782,12 +124026,16 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 @keyframes bt-intent-in{from{scale:.96}}
 @keyframes bt-intent-rise{from{scale:.98}}
 .bt-intent-sheet{position:relative;padding-top:${INPUT_HEIGHT}px;box-sizing:border-box}
-.bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;box-sizing:border-box}
+.bt-intent-ask{position:absolute;z-index:1;top:0;left:50%;display:flex;align-items:center;gap:8px;height:${INPUT_HEIGHT}px;padding:0 12px 0 24px;border-radius:var(--bt-liquid-follow-r,999px);box-sizing:border-box}
+.bt-intent[data-pages] .bt-intent-ask{border-radius:var(--bt-liquid-follow-r,22px 22px 0 0)}
 .bt-intent-lead{flex:none;display:inline-flex;align-items:center;width:0;margin-right:-8px;color:var(--bt-ink-2);transition:width var(--bt-spring-slide)}
 .bt-intent[data-pages] .bt-intent-lead{width:17px;margin-right:2px}
 .bt-intent-lead>svg{flex:none;width:17px;height:17px}
 .bt-intent-lead>.bt-round{width:30px;height:30px;margin:0 -7px}
 .bt-intent-input{flex:1;min-width:0;height:100%;padding:0;border:0;outline:none;background:none;color:var(--bt-ink);font:inherit;font-family:var(--bt-font);font-size:17px;line-height:24px}
+:where(html[data-bt-kbd]) .bt-intent-ask:has(.bt-intent-input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-intent-ask:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px}}
+@media (forced-colors:active){.bt-intent-ask:has(.bt-intent-input:focus-visible){outline:2px solid Highlight;outline-offset:-2px}@supports not selector(:has(*)){.bt-intent-ask:focus-within{outline:2px solid Highlight;outline-offset:-2px}}}
 .bt-intent-input::placeholder{color:var(--bt-ink-2)}
 .bt-intent[data-phase=thinking] .bt-intent-input{color:transparent;background:linear-gradient(90deg,var(--bt-shimmer-base) 0% 25%,var(--bt-ink) 60%,var(--bt-shimmer-base) 75% 100%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;animation:bt-shimmer 2.2s linear infinite}
 .bt-intent-kbd{flex:none;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:500 11px/20px var(--bt-mono)}
@@ -123921,15 +124169,15 @@ function useReleaseArc(cards, leaving) {
     function paint() {
       slides.forEach((node, i) => {
         const d = deltaTo(i);
-        const distance2 = Math.abs(d);
-        const edge = Math.max(0, Math.min(1, (1.5 - distance2) * 2));
+        const distance3 = Math.abs(d);
+        const edge = Math.max(0, Math.min(1, (1.5 - distance3) * 2));
         node.style.visibility = edge ? "" : "hidden";
         if (!edge) return;
-        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance2));
+        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance3));
         const radius = step / Math.sin(angle);
         const x = radius * Math.sin(angle * d);
         const y = radius * (1 - Math.cos(angle * d));
-        node.style.transform = distance2 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
+        node.style.transform = distance3 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
         node.style.opacity = String(edge);
         node.style.setProperty("--rn-light", String(0.75 + 0.25 * focus));
       });
@@ -123949,17 +124197,17 @@ function useReleaseArc(cards, leaving) {
       stop();
       target = count < 3 ? Math.max(0, Math.min(count - 1, next)) : next;
       setIndex(wrap3(target, count));
-      const from = position, distance2 = target - from;
-      const curve = springFrom(SPRING_SLIDE, distance2 * step, speed * step);
+      const from = position, distance3 = target - from;
+      const curve = springFrom(SPRING_SLIDE, distance3 * step, speed * step);
       const start = window.performance.now();
       function tick2(now3) {
         const elapsed = now3 - start;
-        if (!distance2 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
+        if (!distance3 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
           target = position = wrap3(target, count);
           speed = animation = 0;
         } else {
-          position = from + distance2 * curve.progress(elapsed);
-          speed = distance2 * curve.speed(elapsed);
+          position = from + distance3 * curve.progress(elapsed);
+          speed = distance3 * curve.speed(elapsed);
           animation = window.requestAnimationFrame(tick2);
         }
         paint();
@@ -126690,8 +126938,8 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
   }
   const platforms = normalizeStringEnumList(raw.platforms, ANNOUNCEMENT_PLATFORMS, { strict, field: "platforms", context: entryCtx });
   if (platforms === null) return null;
-  const channels2 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
-  if (channels2 === null) return null;
+  const channels3 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
+  if (channels3 === null) return null;
   let minVersion;
   if (raw.minVersion !== void 0) {
     minVersion = cleanSemver(raw.minVersion);
@@ -126740,7 +126988,7 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
       rawSeverity
     ),
     ...platforms ? { platforms } : {},
-    ...channels2 ? { channels: channels2 } : {},
+    ...channels3 ? { channels: channels3 } : {},
     ...minVersion ? { minVersion } : {},
     ...maxVersion ? { maxVersion } : {},
     locales
@@ -146824,6 +147072,9 @@ var BROWSER_CSS = `
 .bt-browser-address{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:32px;margin:0 4px;padding:0 12px;border-radius:999px;background:var(--bt-hover);border:.5px solid transparent;transition:background-color .12s ease,border-color .12s ease,box-shadow .12s ease}
 .bt-browser-address:hover{background:var(--bt-active)}
 .bt-browser-address[data-editing]{background:var(--bt-main);border-color:var(--bt-line-2);box-shadow:0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
+:where(html[data-bt-kbd]) .bt-browser-address:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-browser-address:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+@media (forced-colors:active){.bt-browser-address:has(input:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-browser-address:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-browser-scheme{display:inline-flex;color:var(--bt-ink-3);flex:none}
 .bt-browser-scheme svg{width:14px;height:14px}
 .bt-browser-address input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0;text-overflow:ellipsis}
@@ -148834,7 +149085,9 @@ var QUEUE_CSS = `
 .bt-queue-filesize{flex:none;font-size:10px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-queue-thumb{width:24px;height:24px;border:.5px solid var(--bt-line);border-radius:var(--dsw-radius-xs,4px);background:var(--bt-main);object-fit:cover}
 .bt-queue-preview{min-width:0;flex:auto;font-size:13px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-queue-edit{min-width:0;flex:auto;box-sizing:border-box;border:0;outline:none;resize:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;max-height:120px;padding:4px 0}
+.bt-queue-edit{min-width:0;flex:auto;box-sizing:border-box;border:0;border-radius:6px;outline:none;resize:none;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;max-height:120px;padding:4px 0}
+:where(html[data-bt-kbd]) .bt-queue-edit:focus-visible{outline:2px solid var(--bt-accent);outline-offset:0}
+@media (forced-colors:active){.bt-queue-edit:focus-visible{outline:2px solid Highlight;outline-offset:0}}
 .bt-queue-actions{flex:none;display:flex;align-items:center;gap:10px}
 .bt-queue-status{flex:none;font-size:13px;color:var(--bt-ink-3);white-space:nowrap}
 .bt-queue-action{width:28px;height:28px;border:0;border-radius:999px;background:none;color:var(--bt-ink-3);cursor:pointer;display:grid;place-items:center;padding:0}
@@ -149458,6 +149711,9 @@ var ANNOTATION_CSS = `
 .bt-selection-action:focus-visible,.bt-selection-action:hover{background:var(--dsw-alias-button-floating-hover,var(--bt-hover))}
 .bt-annotation{display:flex;flex-direction:column;width:min(352px,calc(100vw - 32px));box-sizing:border-box;padding:0;overflow:hidden;background:var(--bt-card);border:.5px solid var(--bt-line-2);border-radius:12px;box-shadow:var(--bt-dialog-shadow,var(--bt-glass-shadow));color:var(--bt-ink);font:13px/18px var(--bt-font);transition:border-color .14s ease,box-shadow .14s ease;animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .14s ease-out}
 .bt-annotation:focus-within{border-color:color-mix(in srgb,var(--bt-accent) 44%,var(--bt-line-2))}
+:where(html[data-bt-kbd]) .bt-annotation:has(.bt-annotation-field:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
+@supports not selector(:has(*)){:where(html[data-bt-kbd]) .bt-annotation:focus-within{outline:2px solid var(--bt-accent);outline-offset:2px}}
+@media (forced-colors:active){.bt-annotation:has(.bt-annotation-field:focus-visible){outline:2px solid Highlight;outline-offset:2px}@supports not selector(:has(*)){.bt-annotation:focus-within{outline:2px solid Highlight;outline-offset:2px}}}
 .bt-annotation[data-leaving]{animation:bt-annotation-out .16s cubic-bezier(.22,1,.36,1) forwards;pointer-events:none}
 .bt-annotation-quote{position:relative;margin:0;padding:9px 14px 9px 22px;display:flex;align-items:flex-start;background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);border-bottom:.5px solid var(--bt-line);color:var(--bt-ink-2);font:12px/17px var(--bt-font);max-height:68px;overflow:auto;overscroll-behavior:contain}
 .bt-annotation-quote::before{content:"";position:absolute;left:13px;top:10px;bottom:10px;width:2px;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 62%,transparent)}
@@ -149906,6 +150162,7 @@ function apply(ctx) {
     resetPull();
   }, "ds-bot: character markup");
   ctx.effect(() => installMotionRest(), "ds-bot: motion rest");
+  ctx.effect(() => installFocusModality(), "ds-bot: focus modality");
   const installMentions = () => {
     const style = installStyles("", "mentions");
     let last = "";

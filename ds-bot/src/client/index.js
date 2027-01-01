@@ -31,6 +31,7 @@ import { installDshAdapter } from './adapter-dsh.js'
 import { lookOf } from './mark.js'
 import { TeamSidebar, YouAvatar, AccountLauncher, FooterAccount, BrandMark, BrandName, BotReturn, SIDEBAR_CSS, RETURN_CSS, holdShellShortcuts } from './sidebar.js'
 import { installSettingsShell, SETTINGS_SHELL_CSS } from './settings-shell.js'
+import { installFocusModality } from './focus-modality.js'
 import { frameLayout, DSH_NARROW } from './frame-layout.js'
 import { hasOpenDshDrawer, installFrameWatch } from './frame-watch.js'
 import { HeaderPill, InlineCleanHistory } from './header.js'
@@ -323,6 +324,7 @@ export function apply(ctx) {
 
   ctx.effect(() => () => { markupCache.clear(); resetPull() }, 'ds-bot: character markup')
   ctx.effect(() => installMotionRest(), 'ds-bot: motion rest')
+  ctx.effect(() => installFocusModality(), 'ds-bot: focus modality')
 
   // Mentions wear each Bot's color and character silhouette (or its photo). User text
   // DSH draws (a message waiting to be sent or to join a running turn, and since DSH

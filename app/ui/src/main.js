@@ -13,7 +13,7 @@ import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
 import { loadEngineSettingsBridgeChunk } from './engine-settings-loader.js'
-import { installShortInputSpellcheck } from './desktop-native.js'
+import { installShortInputSpellcheck, primeFocusModality } from './desktop-native.js'
 import { slots } from './slots.js'
 import { createTeam } from './team.js'
 import './app.css'
@@ -47,15 +47,19 @@ installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
 
+const reportBootError = (tag, msg) => (err) => {
+  console.error(`ds-bot: failed to ${msg}`, err)
+  noteClientError(tag, err)
+}
+
 // Start prefetching both the active locale pack and the initial team `state` (plus its
 // opening DM session stream) immediately at T=0 so network/chunk I/O overlaps with IPC,
 // plugin setup, and initial React mount.
 const guessedLang = appLocale.getLocale().active
 startInitialStatePrefetch(guessedLang, openSessionFollow)
-const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
-  console.error(`ds-bot: failed to load initial locale "${guessedLang}"`, err)
-  noteClientError('i18n-load', err)
-})
+const guessedLocaleLoad = ensureLocale(guessedLang).catch(
+  reportBootError('i18n-load', `load initial locale "${guessedLang}"`),
+)
 
 pluginRuntime.provide('slots', slots)
 pluginRuntime.provide('locale', appLocale)
@@ -92,6 +96,7 @@ document.documentElement.lang = guessedLang
 // Mark desktop runtime so shared DS Bot views skip DSH plugin-only document.body style writes.
 document.documentElement.dataset.dsbDesktop = ''
 installShortInputSpellcheck(document)
+const stopEarlyFocus = primeFocusModality(document)
 // macOS puts the window buttons at the band's left end, over the sidebar (app.css).
 if (/mac/iu.test(navigator.userAgentData?.platform ?? navigator.platform)) document.documentElement.dataset.mac = ''
 
@@ -110,10 +115,7 @@ const onPluginsChange = ({ action } = {}) => import('./ui-plugin-loader.js')
       noteClientError('ui-plugin-loader', new Error(meta.error))
     }
   })
-  .catch((err) => {
-    console.error('ds-bot: failed to sync external UI plugins', err)
-    noteClientError('ui-plugin-loader', err)
-  })
+  .catch(reportBootError('ui-plugin-loader', 'sync external UI plugins'))
 const initialSystemLanguage = refreshSystemTag
   ? (() => {
     let timer = null
@@ -131,10 +133,9 @@ void initialSystemLanguage.then(async () => {
   let localeTimer = null
   const initialLoad = initialLang === guessedLang
     ? guessedLocaleLoad
-    : ensureLocale(initialLang).catch((err) => {
-      console.error(`ds-bot: failed to load initial locale "${initialLang}"`, err)
-      noteClientError('i18n-load', err)
-    })
+    : ensureLocale(initialLang).catch(
+      reportBootError('i18n-load', `load initial locale "${initialLang}"`),
+    )
   await Promise.race([
     initialLoad,
     new Promise((resolve) => { localeTimer = setTimeout(resolve, INITIAL_LOCALE_WAIT_MS) }),
@@ -185,17 +186,14 @@ void initialSystemLanguage.then(async () => {
   // Fall back to setTimeout when hidden because requestAnimationFrame pauses in background windows.
   const runDeferredBoot = () => {
     void import('../../../ds-bot/src/client/motion-rest.js')
-      .then(mod => mod.installMotionRest())
-      .catch((err) => {
-        console.error('ds-bot: failed to install motion rest', err)
-        noteClientError('motion-rest', err)
+      .then((mod) => {
+        const trackers = mod.installDeferredTrackers(noteClientError)
+        if (trackers?.focusModalityInstalled) stopEarlyFocus()
       })
+      .catch(reportBootError('motion-rest', 'install motion rest'))
     void import('./ui-plugin-loader.js')
       .then(mod => mod.loadExternalUiPlugins(pluginRuntime))
-      .catch((err) => {
-        console.error('ds-bot: failed to load external UI plugins', err)
-        noteClientError('ui-plugin-loader', err)
-      })
+      .catch(reportBootError('ui-plugin-loader', 'load external UI plugins'))
   }
   if (!document.hidden && typeof requestAnimationFrame === 'function') requestAnimationFrame(runDeferredBoot)
   else setTimeout(runDeferredBoot, 0)
