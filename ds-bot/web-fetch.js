@@ -12,8 +12,19 @@
 import { randomUUID } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { existsSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
+import { checkServerIdentity, connect as tlsConnect } from 'node:tls'
 import { WebError } from '@deepseek-ai/dsh-web'
+import {
+  buildProxyConnectConfig,
+  expandIpv6Hextets,
+  isBenchmarkIp,
+  isPrivateIp as isPrivateNetIp,
+  isProxyBypassed,
+  stripIpBrackets,
+} from './src/host/net-safety.js'
 
 export const name = 'web-fetch-auto'
 export const inject = ['web']
@@ -106,131 +117,24 @@ export function validateFetchUrl(input) {
   return url
 }
 
-function isPrivateIPv4Parts(a, b, c, d) {
-  if (![a, b, c, d].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return true
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true
-  if (a === 192 && b === 168) return true
-  if (a === 198 && (b === 18 || b === 19)) return true
-  if (a === 198 && b === 51 && c === 100) return true
-  if (a === 203 && b === 0 && c === 113) return true
-  if (a >= 224) return true
-  return false
-}
-
-function isPrivateIPv4(ip) {
-  const parts = ip.split('.').map(Number)
-  if (parts.length !== 4) return true
-  return isPrivateIPv4Parts(parts[0], parts[1], parts[2], parts[3])
-}
-
 // Parse an IPv6 address (compressed, expanded, or with embedded dotted IPv4) into eight 16-bit groups.
 export function parseIPv6Groups(raw) {
-  let addr = raw.trim().toLowerCase()
+  let addr = String(raw ?? '').trim().toLowerCase()
   if (addr.startsWith('[') && addr.endsWith(']')) addr = addr.slice(1, -1)
   const zone = addr.indexOf('%')
   if (zone !== -1) addr = addr.slice(0, zone)
   if (isIP(addr) !== 6) return undefined
-
-  let v4Groups = []
-  const lastColon = addr.lastIndexOf(':')
-  if (lastColon !== -1 && addr.slice(lastColon + 1).includes('.')) {
-    const v4 = addr.slice(lastColon + 1).split('.').map(Number)
-    if (v4.length !== 4 || v4.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return undefined
-    v4Groups = [(v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]]
-    addr = addr.slice(0, lastColon)
-    if (addr.endsWith(':')) addr += ':'
-  }
-
-  const sides = addr.split('::')
-  if (sides.length > 2) return undefined
-  const parseSide = (part) => {
-    if (part === '') return []
-    const items = part.split(':')
-    const nums = []
-    for (const item of items) {
-      if (!/^[0-9a-f]{1,4}$/.test(item)) return undefined
-      nums.push(Number.parseInt(item, 16))
-    }
-    return nums
-  }
-  const left = parseSide(sides[0])
-  const right = sides.length === 2 ? parseSide(sides[1]) : []
-  if (left === undefined || right === undefined) return undefined
-  const totalProvided = left.length + right.length + v4Groups.length
-  if (sides.length === 1) {
-    if (totalProvided !== 8) return undefined
-    return [...left, ...v4Groups]
-  }
-  if (totalProvided > 8) return undefined
-  const zeros = new Array(8 - totalProvided).fill(0)
-  return [...left, ...zeros, ...right, ...v4Groups]
-}
-
-function groupsToIPv4Private(hi, lo) {
-  return isPrivateIPv4Parts((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff)
+  return expandIpv6Hextets(addr) ?? undefined
 }
 
 export function isPrivateIP(ip) {
   if (typeof ip !== 'string' || ip.trim().length === 0) return true
-  let clean = ip.trim().toLowerCase()
-  if (clean.startsWith('[') && clean.endsWith(']')) clean = clean.slice(1, -1)
-  const zone = clean.indexOf('%')
-  if (zone !== -1) clean = clean.slice(0, zone)
-  const kind = isIP(clean)
-  if (kind === 4) return isPrivateIPv4(clean)
-  if (kind !== 6) return true
-
-  const g = parseIPv6Groups(clean)
-  if (!g) return true
-  const allZeroPrefix = (count) => g.slice(0, count).every(v => v === 0)
-  // ::/128 unspecified, ::1/128 loopback
-  if (allZeroPrefix(7) && (g[7] === 0 || g[7] === 1)) return true
-  // ::/96 deprecated IPv4-compatible (e.g. ::7f00:1)
-  if (allZeroPrefix(6)) return groupsToIPv4Private(g[6], g[7])
-  // ::ffff:0:0/96 IPv4-mapped (e.g. ::ffff:127.0.0.1)
-  if (allZeroPrefix(5) && g[5] === 0xffff) return groupsToIPv4Private(g[6], g[7])
-  // ::ffff:0:0:0/96 IPv4-translated (e.g. ::ffff:0:7f00:1)
-  if (allZeroPrefix(4) && g[4] === 0xffff && g[5] === 0) return groupsToIPv4Private(g[6], g[7])
-  // 64:ff9b::/96 well-known NAT64 prefix
-  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
-    return groupsToIPv4Private(g[6], g[7])
-  }
-  // 64:ff9b:1::/48 local-use NAT64
-  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true
-  // 100::/64 discard-only
-  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true
-  // 2001::/32 Teredo, 2001:2::/48 benchmarking, 2001:db8::/32 documentation
-  if (g[0] === 0x2001 && (g[1] === 0 || g[1] === 0x0db8 || (g[1] === 0x0002 && g[2] === 0))) return true
-  // 2002::/16 6to4 (embedded IPv4 in g[1], g[2])
-  if (g[0] === 0x2002) return groupsToIPv4Private(g[1], g[2])
-  // fc00::/7 unique local, fe80::/10 link-local, fec0::/10 deprecated site-local, ff00::/8 multicast
-  if ((g[0] & 0xfe00) === 0xfc00) return true
-  if ((g[0] & 0xffc0) === 0xfe80) return true
-  if ((g[0] & 0xffc0) === 0xfec0) return true
-  if ((g[0] & 0xff00) === 0xff00) return true
-  return false
+  return isPrivateNetIp(ip, { allowBenchmarkIp: false })
 }
 
 export function isFakeIpTunAddress(ip) {
   if (typeof ip !== 'string' || ip.trim().length === 0) return false
-  let clean = ip.trim().toLowerCase()
-  if (clean.startsWith('[') && clean.endsWith(']')) clean = clean.slice(1, -1)
-  const zone = clean.indexOf('%')
-  if (zone !== -1) clean = clean.slice(0, zone)
-  const kind = isIP(clean)
-  if (kind === 4) {
-    const parts = clean.split('.').map(Number)
-    return parts.length === 4 && parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)
-  }
-  if (kind === 6) {
-    const g = parseIPv6Groups(clean)
-    return Boolean(g && g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0)
-  }
-  return false
+  return isBenchmarkIp(ip)
 }
 
 export function normalizeHost(hostname) {
@@ -271,15 +175,33 @@ export function isPrivateHost(hostname) {
 // and never redirect to other private hosts/IPs. Fake-IP TUN ranges (198.18.0.0/15, 2001:2::/48)
 // permit non-literal public redirects only within public/virtual-TUN ranges while still blocking
 // all literal private hosts and all real loopback/LAN/link-local/metadata addresses.
-export function createOriginPolicy(initialUrl) {
+export function createOriginPolicy(initialUrl, { requirePublic = false, initialPrivateIps = null } = {}) {
   const initialHost = normalizeHost(initialUrl.hostname)
-  const initialPrivateLiteral = isPrivateHost(initialHost)
+  const strictPublic = Boolean(requirePublic)
+  const initialPrivateLiteral = strictPublic ? false : isPrivateHost(initialHost)
   let initialDnsPrivateIps = null
+  if (!strictPublic && !initialPrivateLiteral && Array.isArray(initialPrivateIps) && initialPrivateIps.length > 0) {
+    const seeded = new Set()
+    for (const ip of initialPrivateIps) {
+      const normalized = normalizeIp(ip)
+      if (normalized && isIP(normalized) !== 0 && isPrivateIP(normalized) && !isFakeIpTunAddress(normalized)) {
+        seeded.add(normalized)
+      }
+    }
+    if (seeded.size > 0) initialDnsPrivateIps = seeded
+  }
   let fakeIpTunMode = false
 
   return {
     initialHost,
     initialPrivateLiteral,
+    requirePublic: strictPublic,
+    hasInitialDnsPrivateIps() {
+      return Boolean(initialDnsPrivateIps && initialDnsPrivateIps.size > 0)
+    },
+    getInitialDnsPrivateIps() {
+      return initialDnsPrivateIps ? Array.from(initialDnsPrivateIps) : []
+    },
     classifyInitialRecords(records) {
       if (initialPrivateLiteral || !Array.isArray(records) || records.length === 0) {
         return { allowed: true }
@@ -287,10 +209,23 @@ export function createOriginPolicy(initialUrl) {
       const isRealPrivate = (address) => isPrivateIP(address) && !isFakeIpTunAddress(address)
       const hasRealPrivate = records.some(r => isRealPrivate(r.address))
       if (!hasRealPrivate) {
+        if (initialDnsPrivateIps) {
+          // Tier 1 already pinned this intranet host to its initial private IP set; reject DNS flips.
+          return { allowed: false, reason: 'private-rebind' }
+        }
         if (records.some(r => isFakeIpTunAddress(r.address))) fakeIpTunMode = true
         return { allowed: true }
       }
+      if (strictPublic) {
+        return { allowed: false, reason: 'private-blocked' }
+      }
       if (records.every(r => isRealPrivate(r.address))) {
+        if (initialDnsPrivateIps) {
+          if (!records.every(r => initialDnsPrivateIps.has(normalizeIp(r.address)))) {
+            return { allowed: false, reason: 'private-rebind' }
+          }
+          return { allowed: true }
+        }
         initialDnsPrivateIps = new Set(records.map(r => normalizeIp(r.address)))
         return { allowed: true }
       }
@@ -331,18 +266,63 @@ async function resolveHostAddresses(hostname, lookupImpl) {
   return Array.isArray(records) ? records.filter(r => typeof r?.address === 'string') : []
 }
 
-async function hasOutboundProxy(url) {
+async function resolveOutboundProxyRoute(url) {
   try {
     const mod = await import('@deepseek-ai/dsh-http-proxy')
     if (typeof mod?.proxyRouteFor === 'function') {
-      return mod.proxyRouteFor(url).proxied === true
+      const route = mod.proxyRouteFor(url)
+      return {
+        proxied: route?.proxied === true,
+        proxy: typeof route?.proxy === 'string' ? route.proxy : null,
+      }
     }
   } catch {}
-  return Boolean(
-    process.env.HTTPS_PROXY || process.env.https_proxy
-    || process.env.HTTP_PROXY || process.env.http_proxy
-    || process.env.ALL_PROXY || process.env.all_proxy,
-  )
+  const env = process.env
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80')
+  if (isProxyBypassed(env.no_proxy ?? env.NO_PROXY ?? '', url.hostname, port)) {
+    return { proxied: false, proxy: null }
+  }
+  const raw = url.protocol === 'http:'
+    ? (env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY)
+    : (env.https_proxy || env.HTTPS_PROXY || env.all_proxy || env.ALL_PROXY)
+  return { proxied: Boolean(raw), proxy: typeof raw === 'string' && raw.length > 0 ? raw : null }
+}
+
+function parsePublicBridgeProxyUrl(raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    let user = parsed.username
+    try { user = decodeURIComponent(user) } catch {}
+    if (user !== 'dsbot-public') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+// When the desktop proxy bridge injected its scheme-specific dsbot-public URL, use that identity
+// for every proxied public fetch. Its origin must match the active outbound proxy route, so an
+// external proxy is never replaced; the bridge itself honors the user's upstream proxy setting
+// while pinning DNS and blocking private/loopback/metadata targets on both HTTP and CONNECT.
+function selectPublicBridgeProxyUrl(targetUrl, routeProxy) {
+  const env = process.env
+  const raw = targetUrl.protocol === 'https:'
+    ? (env.DS_BOT_PUBLIC_HTTPS_PROXY || env.ds_bot_public_https_proxy || env.DS_BOT_PUBLIC_PROXY || env.ds_bot_public_proxy)
+    : (env.DS_BOT_PUBLIC_HTTP_PROXY || env.ds_bot_public_http_proxy || env.DS_BOT_PUBLIC_PROXY || env.ds_bot_public_proxy)
+  const publicUrl = parsePublicBridgeProxyUrl(raw)
+  if (!publicUrl) return null
+  if (routeProxy) {
+    let routeUrl
+    try {
+      routeUrl = new URL(routeProxy)
+    } catch {
+      return null
+    }
+    if (routeUrl.protocol !== publicUrl.protocol || routeUrl.host !== publicUrl.host) return null
+  }
+  return publicUrl.href
 }
 
 // ---------------------------------------------------------------------------
@@ -773,7 +753,207 @@ async function fetchWithPinnedIp(url, init, pinnedRecords) {
   }
 }
 
-async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookupImpl, proxyCheck }, tier1TimeoutMs, outerSignal) {
+async function fetchWithProxy(url, init, proxyUrl) {
+  const { ProxyAgent, fetch } = await import('undici')
+  const dispatcher = new ProxyAgent({ uri: proxyUrl, allowH2: false })
+  try {
+    const response = await fetch(url, { ...init, dispatcher })
+    return { response, close: () => void dispatcher.close().catch(() => {}) }
+  } catch (error) {
+    void dispatcher.close().catch(() => {})
+    throw error
+  }
+}
+
+// Perform an explicit HTTP(S) CONNECT handshake before establishing TLS so non-200 proxy
+// rejections (specifically 403 + X-DS-Bot-Proxy-Block: ssrf from the desktop proxy bridge)
+// remain inspectable instead of being collapsed into a generic transport error by undici.ProxyAgent.
+function openConnectTlsTunnel(targetUrl, proxyUrl, { extraConnectHeaders = null, signal, tlsOptions } = {}) {
+  const parsedProxy = proxyUrl instanceof URL ? proxyUrl : new URL(proxyUrl)
+  const targetPort = targetUrl.port !== '' ? Number(targetUrl.port) : 443
+  const rawHost = stripIpBrackets(targetUrl.hostname)
+  const host = normalizeHost(rawHost)
+  const isLiteralIp = isIP(host) !== 0
+  const targetHost = isLiteralIp ? host : rawHost
+  const authorityHost = targetHost.includes(':') ? `[${targetHost}]` : targetHost
+  const targetAuthority = `${authorityHost}:${targetPort}`
+
+  const { hostname: connectProxyHost, port: proxyPort, proxyAuth, caOption, proxyTlsOptions } = buildProxyConnectConfig(parsedProxy, tlsOptions)
+  const connectImpl = parsedProxy.protocol === 'https:' ? httpsRequest : httpRequest
+  const connectHeaders = {
+    Host: targetAuthority,
+    ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
+    ...(extraConnectHeaders ?? {}),
+  }
+
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('web fetch aborted'))
+      return
+    }
+    let settled = false
+    let connectReq = null
+    let tunnelSocket = null
+    let tlsSocket = null
+
+    const destroyAll = () => {
+      try { tlsSocket?.on?.('error', () => {}); tlsSocket?.destroy?.() } catch {}
+      try { tunnelSocket?.on?.('error', () => {}); tunnelSocket?.destroy?.() } catch {}
+      try { connectReq?.destroy?.() } catch {}
+    }
+
+    const onAbort = () => {
+      finishError(signal?.reason ?? new Error('web fetch aborted'))
+    }
+    const detachAbort = () => {
+      signal?.removeEventListener?.('abort', onAbort)
+    }
+    const finishError = (err) => {
+      if (settled) return
+      settled = true
+      detachAbort()
+      destroyAll()
+      reject(err)
+    }
+    const finishResolve = (sock) => {
+      if (settled) return
+      settled = true
+      detachAbort()
+      resolve(sock)
+    }
+
+    const makeConnectRefusedError = (proxyRes) => {
+      const statusCode = proxyRes?.statusCode ?? 0
+      const ssrfBlock = String(proxyRes?.headers?.['x-ds-bot-proxy-block'] ?? '').trim().toLowerCase() === 'ssrf'
+      if (statusCode === 403 && ssrfBlock) {
+        return Object.assign(new Error('Proxy bridge blocked private target (HTTP 403)'), { dsBotProxySsrfBlock: true })
+      }
+      return new Error(`Proxy refused CONNECT tunnel (HTTP ${statusCode})`)
+    }
+
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+
+    try {
+      connectReq = connectImpl({
+        hostname: connectProxyHost,
+        port: proxyPort,
+        method: 'CONNECT',
+        path: targetAuthority,
+        agent: false,
+        headers: connectHeaders,
+        signal,
+        ...proxyTlsOptions,
+      })
+    } catch (error) {
+      finishError(error)
+      return
+    }
+
+    connectReq.once('response', (proxyRes) => {
+      proxyRes.on?.('error', () => {})
+      proxyRes.resume?.()
+      finishError(makeConnectRefusedError(proxyRes))
+    })
+
+    connectReq.once('connect', (proxyRes, socket, head) => {
+      tunnelSocket = socket
+      if (settled || signal?.aborted) {
+        finishError(signal?.reason ?? new Error('web fetch aborted'))
+        return
+      }
+      socket.on('error', err => finishError(err))
+      socket.once('close', () => {
+        if (!settled) finishError(new Error('Proxy tunnel closed before TLS handshake completed'))
+      })
+      if (proxyRes.statusCode !== 200) {
+        finishError(makeConnectRefusedError(proxyRes))
+        return
+      }
+      if (head && head.length > 0) socket.unshift(head)
+
+      let wrapped
+      try {
+        wrapped = tlsConnect({
+          socket,
+          rejectUnauthorized: true,
+          ALPNProtocols: ['http/1.1'],
+          ...caOption,
+          ...(!isLiteralIp
+            ? { servername: host }
+            : { host: targetHost, checkServerIdentity: (_h, cert) => checkServerIdentity(targetHost, cert) }),
+        })
+      } catch (error) {
+        finishError(error)
+        return
+      }
+      tlsSocket = wrapped
+      const onTlsError = err => finishError(err)
+      const onTlsClose = () => {
+        if (!settled) finishError(new Error('TLS connection over proxy closed before handshake completed'))
+      }
+      wrapped.once('error', onTlsError)
+      wrapped.once('close', onTlsClose)
+      wrapped.once('secureConnect', () => {
+        wrapped.off('error', onTlsError)
+        wrapped.off('close', onTlsClose)
+        if (settled || signal?.aborted) {
+          finishError(signal?.reason ?? new Error('web fetch aborted'))
+          return
+        }
+        if (!wrapped.authorized) {
+          finishError(wrapped.authorizationError instanceof Error
+            ? wrapped.authorizationError
+            : new Error(`TLS verification failed: ${String(wrapped.authorizationError ?? 'unauthorized')}`))
+          return
+        }
+        finishResolve(wrapped)
+      })
+    })
+
+    connectReq.on('error', err => finishError(err))
+    connectReq.end()
+  })
+}
+
+async function fetchWithConnectTunnel(url, init, proxyUrl, { extraConnectHeaders = null, tlsOptions } = {}) {
+  const { Agent, fetch } = await import('undici')
+  let ssrfBlocked = false
+  let connectCalled = false
+  const dispatcher = new Agent({
+    connections: 1,
+    allowH2: false,
+    connect(_opts, callback) {
+      if (connectCalled) {
+        callback(new Error('Proxy CONNECT tunnel cannot be reused for a second connection'))
+        return
+      }
+      connectCalled = true
+      openConnectTlsTunnel(url, proxyUrl, {
+        extraConnectHeaders,
+        signal: init.signal,
+        tlsOptions,
+      }).then(
+        (tlsSocket) => callback(null, tlsSocket),
+        (error) => {
+          if (error?.dsBotProxySsrfBlock) ssrfBlocked = true
+          callback(error)
+        },
+      )
+    },
+  })
+  try {
+    const response = await fetch(url, { ...init, dispatcher })
+    return { response, close: () => void dispatcher.close().catch(() => {}) }
+  } catch (error) {
+    void dispatcher.close().catch(() => {})
+    if (ssrfBlocked || error?.dsBotProxySsrfBlock || error?.cause?.dsBotProxySsrfBlock) {
+      throw Object.assign(new Error('Proxy bridge blocked private target (HTTP 403)'), { dsBotProxySsrfBlock: true, cause: error })
+    }
+    throw error
+  }
+}
+
+async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookupImpl, proxyCheck, tlsOptions }, tier1TimeoutMs, outerSignal, tier1State = null) {
   const deadline = createDeadline(outerSignal, tier1TimeoutMs, 'webFetchAutoTimeout')
   const policy = createOriginPolicy(initialUrl)
   try {
@@ -781,13 +961,23 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
     let redirectsFollowed = 0
     for (;;) {
       let pinnedRecords = null
-      let proxied
+      let publicProxyUrl = null
+      let bridgePinProxyUrl = null
+      let bridgePinIps = null
+      let proxied = false
+      let routeProxy = null
       try {
-        proxied = await raceWithSignal(proxyCheck(currentUrl), deadline.signal)
+        const route = await raceWithSignal(proxyCheck(currentUrl), deadline.signal)
+        if (typeof route === 'boolean') {
+          proxied = route
+        } else {
+          proxied = route?.proxied === true
+          if (typeof route?.proxy === 'string') routeProxy = route.proxy
+        }
       } catch (error) {
         throw translateTransportError(error, deadline, outerSignal)
       }
-      if (!proxied && !policy.initialPrivateLiteral) {
+      if (!policy.initialPrivateLiteral) {
         if (!policy.isTargetHostAllowed(currentUrl.hostname)) {
           throw new WebError(
             redirectsFollowed > 0
@@ -796,27 +986,60 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
             redirectsFollowed > 0 ? 'WEB_REDIRECT_BLOCKED' : 'WEB_BLOCKED_URL',
           )
         }
-        let records
+        let records = null
         try {
           records = await raceWithSignal(resolveHostAddresses(currentUrl.hostname, lookupImpl), deadline.signal)
         } catch (error) {
-          throw translateTransportError(error, deadline, outerSignal)
+          const fatal = error instanceof WebError
+            || outerSignal?.aborted
+            || deadline.isTimedOut()
+            || deadline.signal.aborted
+          // Proxied requests may run on corporate/TUN networks where local DNS cannot resolve
+          // public hostnames; the proxy then resolves remotely (the desktop public bridge still
+          // pins DNS and blocks private targets itself). Local security checks stay mandatory
+          // whenever lookup returns records.
+          if (!proxied || fatal) throw translateTransportError(error, deadline, outerSignal)
         }
-        if (redirectsFollowed === 0) {
-          const classification = policy.classifyInitialRecords(records)
-          if (!classification.allowed) {
+        if (records !== null) {
+          if (redirectsFollowed === 0) {
+            const classification = policy.classifyInitialRecords(records)
+            if (!classification.allowed) {
+              throw new WebError(
+                `mixed public/private DNS resolution (${currentUrl.hostname}) is blocked`,
+                'WEB_BLOCKED_URL',
+              )
+            }
+            if (tier1State) {
+              if (policy.hasInitialDnsPrivateIps()) {
+                tier1State.initialDnsPrivateIps = policy.getInitialDnsPrivateIps()
+              } else if (records.length > 0) {
+                tier1State.initialDnsResolvedPublic = true
+              }
+            }
+          } else if (!policy.areResolvedRecordsAllowed(currentUrl.hostname, records)) {
             throw new WebError(
-              `mixed public/private DNS resolution (${currentUrl.hostname}) is blocked`,
-              'WEB_BLOCKED_URL',
+              `redirect from public host to private address (${currentUrl.hostname}) is blocked`,
+              'WEB_REDIRECT_BLOCKED',
             )
           }
-        } else if (!policy.areResolvedRecordsAllowed(currentUrl.hostname, records)) {
-          throw new WebError(
-            `redirect from public host to private address (${currentUrl.hostname}) is blocked`,
-            'WEB_REDIRECT_BLOCKED',
-          )
+          if (!proxied) pinnedRecords = records
         }
-        pinnedRecords = records
+        // A non-literal intranet host whose DNS resolves purely to private IPs (e.g. wiki.corp)
+        // is allowed by createOriginPolicy only for its own initial host and its initial private
+        // IP set. On the desktop proxy bridge, pin that initial IP set via X-DS-Bot-Pin-Ips on
+        // the dsbot identity; any cross-host redirect still routes via dsbot-public.
+        const isInitialDnsPrivateHost = policy.hasInitialDnsPrivateIps()
+          && normalizeHost(currentUrl.hostname) === policy.initialHost
+        const matchedPublicBridge = proxied ? selectPublicBridgeProxyUrl(currentUrl, routeProxy) : null
+        if (proxied && !isInitialDnsPrivateHost) {
+          publicProxyUrl = matchedPublicBridge
+          if (publicProxyUrl && tier1State && redirectsFollowed === 0) {
+            tier1State.initialHostUsedPublicBridge = true
+          }
+        } else if (proxied && isInitialDnsPrivateHost && matchedPublicBridge && routeProxy) {
+          bridgePinProxyUrl = routeProxy
+          bridgePinIps = policy.getInitialDnsPrivateIps()
+        }
       }
 
       const init = {
@@ -825,10 +1048,30 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
         headers: buildRequestHeaders(options.userAgent),
         signal: deadline.signal,
       }
+      const usedBridgeSsrfProxy = Boolean(publicProxyUrl || bridgePinProxyUrl)
       let response
       let closeDispatcher = null
       try {
-        if (!isCustomFetch && pinnedRecords && pinnedRecords.length > 0) {
+        if (!isCustomFetch && publicProxyUrl) {
+          const proxiedFetch = currentUrl.protocol === 'https:'
+            ? await fetchWithConnectTunnel(currentUrl, init, publicProxyUrl, { tlsOptions })
+            : await fetchWithProxy(currentUrl, init, publicProxyUrl)
+          response = proxiedFetch.response
+          closeDispatcher = proxiedFetch.close
+        } else if (!isCustomFetch && bridgePinProxyUrl && bridgePinIps?.length) {
+          const pinHeader = bridgePinIps.join(',')
+          const proxiedFetch = currentUrl.protocol === 'https:'
+            ? await fetchWithConnectTunnel(currentUrl, init, bridgePinProxyUrl, {
+                extraConnectHeaders: { 'X-DS-Bot-Pin-Ips': pinHeader },
+                tlsOptions,
+              })
+            : await fetchWithProxy(currentUrl, {
+                ...init,
+                headers: { ...init.headers, 'x-ds-bot-pin-ips': pinHeader },
+              }, bridgePinProxyUrl)
+          response = proxiedFetch.response
+          closeDispatcher = proxiedFetch.close
+        } else if (!isCustomFetch && pinnedRecords && pinnedRecords.length > 0) {
           const pinned = await fetchWithPinnedIp(currentUrl, init, pinnedRecords)
           response = pinned.response
           closeDispatcher = pinned.close
@@ -836,10 +1079,33 @@ async function fetchHttp(initialUrl, options, { fetchImpl, isCustomFetch, lookup
           response = await fetchImpl(currentUrl, init)
         }
       } catch (error) {
+        if (usedBridgeSsrfProxy && (error?.dsBotProxySsrfBlock || error?.cause?.dsBotProxySsrfBlock)) {
+          throw new WebError(
+            redirectsFollowed > 0
+              ? `redirect from public host to private address (${currentUrl.hostname}) is blocked`
+              : `private address (${currentUrl.hostname}) is blocked`,
+            redirectsFollowed > 0 ? 'WEB_REDIRECT_BLOCKED' : 'WEB_BLOCKED_URL',
+            { cause: error },
+          )
+        }
         throw translateTransportError(error, deadline, outerSignal)
       }
 
       try {
+        // Only inspect x-ds-bot-proxy-block on plain http: responses (proxy-bridge strips any
+        // upstream x-ds-bot-proxy-block in cleanResponseHeaders). On https:, real bridge SSRF
+        // blocks are caught on the outer CONNECT reply above; decrypted TLS responses come from
+        // the remote origin and must not be able to spoof a proxy SSRF block.
+        if (usedBridgeSsrfProxy && currentUrl.protocol === 'http:' && response.status === 403
+          && String(response.headers.get('x-ds-bot-proxy-block') ?? '').toLowerCase() === 'ssrf') {
+          await response.body?.cancel?.()
+          throw new WebError(
+            redirectsFollowed > 0
+              ? `redirect from public host to private address (${currentUrl.hostname}) is blocked`
+              : `private address (${currentUrl.hostname}) is blocked`,
+            redirectsFollowed > 0 ? 'WEB_REDIRECT_BLOCKED' : 'WEB_BLOCKED_URL',
+          )
+        }
         if (REDIRECT_STATUSES.has(response.status)) {
           if (redirectsFollowed >= options.maxRedirects) {
             await response.body?.cancel?.()
@@ -960,7 +1226,7 @@ export function createElectronBrowserFetch({ send = process.send?.bind(process),
     }
   }
 
-  return function electronBrowserFetch({ url, timeoutMs, maxBodyChars, initialPrivate }, signal) {
+  return function electronBrowserFetch({ url, timeoutMs, maxBodyChars, initialPrivate, requirePublic = false, redirected = false, initialPrivateIps = null }, signal) {
     if (signal?.aborted) return Promise.reject(new WebError('web fetch aborted', 'WEB_ABORTED'))
     const id = randomUUID()
     return new Promise((resolve, reject) => {
@@ -990,7 +1256,7 @@ export function createElectronBrowserFetch({ send = process.send?.bind(process),
       pending.set(id, { resolve, reject, finish })
       signal?.addEventListener('abort', onAbort, { once: true })
       try {
-        send({ type: 'ds-bot:web-fetch', id, url, timeoutMs, maxBodyChars, initialPrivate }, (error) => {
+        send({ type: 'ds-bot:web-fetch', id, url, timeoutMs, maxBodyChars, initialPrivate, requirePublic, redirected, initialPrivateIps }, (error) => {
           if (error) finish(reject, new WebError(`browser web fetch IPC failed: ${error.message}`, 'WEB_PROVIDER_ERROR', { cause: error }))
         })
       } catch (error) {
@@ -1101,14 +1367,22 @@ export function createPlaywrightBrowserFetch({
     return { chromium, executablePath }
   }
 
-  async function playwrightBrowserFetch({ url, timeoutMs, maxBodyChars }, signal) {
+  async function playwrightBrowserFetch({ url, timeoutMs, maxBodyChars, requirePublic = false, redirected = false, initialPrivateIps = null }, signal) {
     if (signal?.aborted) throw new WebError('web fetch aborted', 'WEB_ABORTED')
     const runtime = await resolveRuntime()
     if (!runtime) return undefined
     const { chromium, executablePath } = runtime
 
     const parsedInitial = validateFetchUrl(url)
-    const policy = createOriginPolicy(parsedInitial)
+    const policy = createOriginPolicy(parsedInitial, { requirePublic, initialPrivateIps })
+    if (policy.requirePublic && !policy.isTargetHostAllowed(policy.initialHost)) {
+      throw new WebError(
+        redirected
+          ? `redirect from public host to private address (${policy.initialHost}) is blocked`
+          : `private address (${policy.initialHost}) is blocked`,
+        redirected ? 'WEB_REDIRECT_BLOCKED' : 'WEB_BLOCKED_URL',
+      )
+    }
     const deadline = createDeadline(signal, timeoutMs, 'webFetchBrowserTimeout')
     try {
       await semaphore.acquire(deadline.signal)
@@ -1145,7 +1419,16 @@ export function createPlaywrightBrowserFetch({
           const initialRecords = await raceWithSignal(resolveHostAddresses(policy.initialHost, lookup), deadline.signal)
           const classification = policy.classifyInitialRecords(initialRecords)
           if (!classification.allowed) {
-            throw new WebError(`mixed public/private DNS resolution (${policy.initialHost}) is blocked`, 'WEB_BLOCKED_URL')
+            const code = (classification.reason === 'private-blocked' && redirected)
+              || classification.reason === 'private-rebind'
+              ? 'WEB_REDIRECT_BLOCKED'
+              : 'WEB_BLOCKED_URL'
+            const message = classification.reason === 'mixed'
+              ? `mixed public/private DNS resolution (${policy.initialHost}) is blocked`
+              : redirected
+                ? `redirect from public host to private address (${policy.initialHost}) is blocked`
+                : `private address (${policy.initialHost}) is blocked`
+            throw new WebError(message, code)
           }
         } catch (error) {
           if (error instanceof WebError || deadline.signal.aborted || signal?.aborted) throw error
@@ -1369,8 +1652,9 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
     return fetch(url, init)
   })
   const lookupImpl = deps.lookup ?? dnsLookup
-  const proxyCheck = deps.hasProxy ?? (isCustomFetch ? async () => false : hasOutboundProxy)
+  const proxyCheck = deps.hasProxy ?? (isCustomFetch ? async () => false : resolveOutboundProxyRoute)
   const browserFetch = deps.browserFetch
+  const tlsOptions = deps.tlsOptions
 
   return {
     id: AUTO_FETCH_PROVIDER_ID,
@@ -1399,6 +1683,7 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
       // stalled direct connection or DNS query still leaves room inside dsh-tool-web's 30s budget
       // for Tier 2 (e.g. OS system proxy) to run.
       const tier1TimeoutMs = canFallback ? Math.min(options.timeoutMs, options.httpTimeoutMs) : options.timeoutMs
+      const tier1State = { initialDnsResolvedPublic: false, initialDnsPrivateIps: null, initialHostUsedPublicBridge: false }
 
       let httpResult
       let httpError
@@ -1406,9 +1691,10 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
         httpResult = await fetchHttp(
           initialUrl,
           options,
-          { fetchImpl, isCustomFetch, lookupImpl, proxyCheck },
+          { fetchImpl, isCustomFetch, lookupImpl, proxyCheck, tlsOptions },
           tier1TimeoutMs,
           signal,
+          tier1State,
         )
       } catch (error) {
         if (signal?.aborted || (error instanceof WebError && NON_FALLBACK_ERROR_CODES.has(error.code))) {
@@ -1432,6 +1718,18 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
       // When Tier 1 was blocked (403/challenge/transport error), open the original URL rather than
       // a WAF redirect-to-block URL; for an empty SPA shell, keep the redirected canonical URL.
       const targetUrl = fallback.reason === 'spa-shell' && httpResult?.url ? httpResult.url : initialUrl.toString()
+      const redirectedCrossHost = normalizeHost(new URL(targetUrl).hostname) !== normalizeHost(initialUrl.hostname)
+      // Never let a Tier 1 public host, public-bridge request, or cross-host redirect target
+      // (e.g. public -> SPA shell) be promoted to initialPrivateDns in Tier 2 if DNS rebinds.
+      const requirePublic = !initialPrivate && (
+        redirectedCrossHost
+        || tier1State.initialDnsResolvedPublic
+        || tier1State.initialHostUsedPublicBridge
+        || (Boolean(httpResult) && !tier1State.initialDnsPrivateIps)
+      )
+      const initialPrivateIps = !initialPrivate && !requirePublic && !redirectedCrossHost
+        ? tier1State.initialDnsPrivateIps
+        : null
 
       try {
         const browserResult = await browserFetch({
@@ -1439,6 +1737,9 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
           timeoutMs: browserTimeoutMs,
           maxBodyChars: options.maxBodyChars,
           initialPrivate,
+          requirePublic,
+          redirected: redirectedCrossHost,
+          initialPrivateIps,
         }, signal)
         if (browserResult) {
           return preferBrowserResult(httpResult, browserResult, fallback.reason)

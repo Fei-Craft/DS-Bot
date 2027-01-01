@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { connect as connectTcp } from 'node:net'
 import { describe, test } from 'node:test'
+import { createSecureContext as tlsCreateSecureContext } from 'node:tls'
+import { installProxyFromEnvironment } from '@deepseek-ai/dsh-http-proxy'
 import { WebError } from '@deepseek-ai/dsh-web'
 import {
   AUTO_FETCH_PROVIDER_ID,
@@ -12,6 +16,7 @@ import {
   createPlaywrightBrowserFetch,
   decoderForCharset,
   extractVisibleText,
+  isFakeIpTunAddress,
   isPrivateHost,
   isPrivateIP,
   preferBrowserResult,
@@ -20,6 +25,7 @@ import {
   sniffHtmlCharset,
   validateFetchUrl,
 } from '../web-fetch.js'
+import { selfSigned } from './fixtures/self-signed.mjs'
 
 function mockResponse(body, { status = 200, headers = {} } = {}) {
   const normalized = new Headers(headers)
@@ -43,6 +49,91 @@ function mockResponse(body, { status = 200, headers = {} } = {}) {
     body: stream,
     get cancelled() { return cancelled },
   }
+}
+
+const PROXY_ENV_KEYS = [
+  'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
+  'DS_BOT_PUBLIC_HTTP_PROXY', 'ds_bot_public_http_proxy',
+  'DS_BOT_PUBLIC_HTTPS_PROXY', 'ds_bot_public_https_proxy',
+]
+
+// Real local HTTP forward proxy + installed DSH proxy policy so Tier 1 exercises its actual
+// @deepseek-ai/dsh-http-proxy routing instead of a boolean test stub.
+async function withMockProxyEnv(env, fn) {
+  const requests = []
+  const server = createServer((req, res) => {
+    requests.push({ url: req.url, headers: req.headers })
+    if (req.url === 'http://public.example/start') {
+      res.writeHead(302, { location: 'http://lan-private.nip.io/admin' }).end()
+      return
+    }
+    if (req.url === 'http://public.example/to-mixed') {
+      res.writeHead(302, { location: 'http://mixed.nip.io/admin' }).end()
+      return
+    }
+    if (req.url === 'http://corp-only.example/page') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><body>Remote-DNS article</body></html>')
+      return
+    }
+    if (req.url === 'http://public.example/ok') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><body>Public OK</body></html>')
+      return
+    }
+    if (req.url === 'http://wiki.corp/to-other') {
+      res.writeHead(302, { location: 'http://other.corp/admin' }).end()
+      return
+    }
+    if (req.url === 'http://wiki.corp/to-public') {
+      res.writeHead(302, { location: 'http://public.example/ok' }).end()
+      return
+    }
+    if (req.url === 'http://public.example/to-ssrf') {
+      res.writeHead(302, { location: 'http://rebind.example/secret' }).end()
+      return
+    }
+    if (req.url === 'http://rebind.example/secret') {
+      res.writeHead(403, { 'x-ds-bot-proxy-block': 'ssrf' }).end('Private target refused')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<html><body>INTERNAL LAN SECRET</body></html>')
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const port = server.address().port
+  const resolvedEnv = {}
+  for (const [key, value] of Object.entries(env)) {
+    resolvedEnv[key] = typeof value === 'function' ? value(port) : value
+  }
+  const previous = new Map(PROXY_ENV_KEYS.map(key => [key, process.env[key]]))
+  for (const key of PROXY_ENV_KEYS) delete process.env[key]
+  Object.assign(process.env, resolvedEnv)
+  let restore
+  try {
+    const envSnapshot = { get: name => (resolvedEnv[name] === undefined ? undefined : { value: resolvedEnv[name] }) }
+    restore = await installProxyFromEnvironment(envSnapshot, () => {})
+    return await fn({ port, requests })
+  } finally {
+    await restore?.()
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(() => resolve()))
+  }
+}
+
+const publicAndPrivateLookup = async (host) => {
+  if (host === 'wiki.corp') return [{ address: '10.0.0.5', family: 4 }]
+  if (host === 'other.corp') return [{ address: '10.0.0.6', family: 4 }]
+  if (host === 'lan-private.nip.io') return [{ address: '192.168.1.50', family: 4 }]
+  if (host === 'mixed.nip.io') return [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }]
+  if (host === 'corp-only.example') {
+    throw Object.assign(new Error(`ENOTFOUND ${host}`), { code: 'ENOTFOUND' })
+  }
+  return [{ address: '93.184.216.34', family: 4 }]
 }
 
 describe('web-fetch-auto URL validation and host classification', () => {
@@ -75,7 +166,16 @@ describe('web-fetch-auto URL validation and host classification', () => {
       assert.equal(isPrivateHost(host), false, `expected public: ${host}`)
     }
     assert.equal(isPrivateIP('127.0.0.1'), true)
+    assert.equal(isPrivateIP('168.63.129.16'), true)
     assert.equal(isPrivateIP('8.8.8.8'), false)
+    // Fake-IP TUN range alignment: ONLY raw 198.18.0.0/15 and 2001:2::/48 match; embedded forms & zone IDs are excluded.
+    assert.equal(isFakeIpTunAddress('198.18.0.1'), true)
+    assert.equal(isFakeIpTunAddress('198.19.255.254'), true)
+    assert.equal(isFakeIpTunAddress('2001:2::1'), true)
+    assert.equal(isFakeIpTunAddress('2001:2:0:ffff::1'), true)
+    for (const nonTun of ['::ffff:198.18.0.1', '::198.18.0.1', '::ffff:0:198.18.0.1', '64:ff9b::198.18.0.1', '2002:c612::1', '2001:2::1%eth0', '2001:2:1::1']) {
+      assert.equal(isFakeIpTunAddress(nonTun), false, `non-TUN address must not match isFakeIpTunAddress: ${nonTun}`)
+    }
   })
 })
 
@@ -293,6 +393,445 @@ describe('createAutoFetchProvider Tier 1 & Tier 2 behavior', () => {
     assert.equal(res.url, 'http://127.0.0.1:3000/new')
     assert.equal(res.body.kind, 'text')
     assert.equal(res.body.content, '{"ok":true}')
+  })
+
+  test('proxied Tier 1 uses the dsbot-public bridge proxy and blocks DNS-resolved private redirects', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      const provider = createAutoFetchProvider({ lookup: publicAndPrivateLookup })
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://public.example/start' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 1, 'redirect to DNS-resolved private target must never reach the proxy')
+      const expectedAuth = `Basic ${Buffer.from('dsbot-public:pubsecret').toString('base64')}`
+      assert.equal(requests[0].headers['proxy-authorization'], expectedAuth, 'public fetch must use dsbot-public credentials')
+
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://public.example/to-mixed' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 2, 'redirect to mixed public/private DNS must never reach the proxy')
+    })
+  })
+
+  test('proxied Tier 1 keeps DNS-private initial intranet host on normal proxy while cross-host redirects use dsbot-public', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      const provider = createAutoFetchProvider({ lookup: publicAndPrivateLookup })
+      const normalAuth = `Basic ${Buffer.from('dsbot:privsecret').toString('base64')}`
+      const publicAuth = `Basic ${Buffer.from('dsbot-public:pubsecret').toString('base64')}`
+
+      const intranet = await provider.fetch({ url: 'http://wiki.corp/docs' })
+      assert.equal(intranet.statusCode, 200)
+      assert.match(intranet.body.content, /INTERNAL LAN SECRET/)
+      assert.equal(requests[0].url, 'http://wiki.corp/docs')
+      assert.equal(requests[0].headers['proxy-authorization'], normalAuth, 'DNS-private initial intranet host must stay on the normal desktop proxy identity')
+      assert.equal(requests[0].headers['x-ds-bot-pin-ips'], '10.0.0.5', 'desktop bridge intranet request must pass X-DS-Bot-Pin-Ips for initial private IP pinning')
+
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://wiki.corp/to-other' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 2, 'wiki.corp redirect to another private host must be blocked before sending the redirect target')
+      assert.equal(requests[1].url, 'http://wiki.corp/to-other')
+
+      const crossHost = await provider.fetch({ url: 'http://wiki.corp/to-public' })
+      assert.equal(crossHost.statusCode, 200)
+      assert.match(crossHost.body.content, /Public OK/)
+      assert.equal(requests.length, 4)
+      assert.equal(requests[2].url, 'http://wiki.corp/to-public')
+      assert.equal(requests[2].headers['proxy-authorization'], normalAuth)
+      assert.equal(requests[3].url, 'http://public.example/ok')
+      assert.equal(requests[3].headers['proxy-authorization'], publicAuth, 'cross-host public redirect must still route through dsbot-public')
+    })
+  })
+
+  test('proxied Tier 1 maps x-ds-bot-proxy-block: ssrf 403 responses to SSRF errors without browser fallback', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://dsbot:privsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      let browserCalls = 0
+      const provider = createAutoFetchProvider({
+        lookup: publicAndPrivateLookup,
+        browserFetch: async () => {
+          browserCalls += 1
+          return { url: 'https://example.com', statusCode: 200, body: { kind: 'html', content: 'should not run' }, truncated: false }
+        },
+      })
+      const publicAuth = `Basic ${Buffer.from('dsbot-public:pubsecret').toString('base64')}`
+
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://rebind.example/secret' }),
+        err => err instanceof WebError && err.code === 'WEB_BLOCKED_URL',
+      )
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].headers['proxy-authorization'], publicAuth)
+      assert.equal(browserCalls, 0, 'bridge SSRF 403 on initial URL must not trigger browser fallback')
+
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://public.example/to-ssrf' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 3)
+      assert.equal(requests[1].url, 'http://public.example/to-ssrf')
+      assert.equal(requests[2].url, 'http://rebind.example/secret')
+      assert.equal(requests[2].headers['proxy-authorization'], publicAuth)
+      assert.equal(browserCalls, 0, 'bridge SSRF 403 on redirected hop must not trigger browser fallback')
+    })
+  })
+
+  test('proxied Tier 1 catches HTTPS CONNECT 403 X-DS-Bot-Proxy-Block: ssrf without Tier 2 fallback and supports real TLS tunneling + intranet X-DS-Bot-Pin-Ips', async (t) => {
+    const publicCert = selfSigned('public.example')
+    const wikiCert = selfSigned('wiki.corp')
+    const originSockets = new Set()
+    const httpsOrigin = createHttpsServer({
+      key: publicCert.key,
+      cert: publicCert.cert,
+      SNICallback(servername, cb) {
+        if (servername === 'wiki.corp') {
+          cb(null, tlsCreateSecureContext({ key: wikiCert.key, cert: wikiCert.cert }))
+        } else {
+          cb(null, tlsCreateSecureContext({ key: publicCert.key, cert: publicCert.cert }))
+        }
+      },
+    }, (req, res) => {
+      if (req.url === '/ok') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<html><body><h1>HTTPS Tunnel OK</h1><p>Full static content delivered cleanly over CONNECT.</p></body></html>')
+        return
+      }
+      if (req.url === '/to-ssrf') {
+        res.writeHead(302, { location: `https://rebind.example:${originPort}/secret` })
+        res.end()
+        return
+      }
+      if (req.url === '/wiki') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<html><body><h1>Intranet HTTPS Wiki</h1><p>Pinned over dsbot CONNECT.</p></body></html>')
+        return
+      }
+      if (req.url === '/spoof-origin-403') {
+        res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'x-ds-bot-proxy-block': 'ssrf' })
+        res.end('<html><body>Access Denied by Remote Origin WAF</body></html>')
+        return
+      }
+      res.writeHead(404).end('not found')
+    })
+    httpsOrigin.on('connection', (sock) => {
+      originSockets.add(sock)
+      sock.once('close', () => originSockets.delete(sock))
+    })
+    await new Promise((resolve, reject) => {
+      httpsOrigin.once('error', reject)
+      httpsOrigin.listen(0, '127.0.0.1', resolve)
+    })
+    const originPort = httpsOrigin.address().port
+    t.after(async () => {
+      for (const s of originSockets) s.destroy()
+      httpsOrigin.closeAllConnections?.()
+      await new Promise(resolve => httpsOrigin.close(() => resolve()))
+    })
+
+    const connectLog = []
+    let wikiRebound = false
+    const proxySockets = new Set()
+    const connectProxy = createServer((_req, res) => res.writeHead(405).end())
+    connectProxy.on('connect', (req, clientSocket, head) => {
+      proxySockets.add(clientSocket)
+      clientSocket.once('close', () => proxySockets.delete(clientSocket))
+      clientSocket.on('error', () => clientSocket.destroy())
+      connectLog.push({
+        authority: req.url,
+        auth: req.headers['proxy-authorization'],
+        pinIps: req.headers['x-ds-bot-pin-ips'],
+      })
+      if (String(req.url).startsWith('rebind.example:')) {
+        clientSocket.end('HTTP/1.1 403 Forbidden\r\nX-DS-Bot-Proxy-Block: ssrf\r\nConnection: close\r\n\r\n')
+        return
+      }
+      if (String(req.url).startsWith('acl-403.example:')) {
+        clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        return
+      }
+      if (String(req.url).startsWith('transient-502.example:')) {
+        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+        return
+      }
+      if (String(req.url).startsWith('wiki.corp:') && wikiRebound) {
+        clientSocket.end('HTTP/1.1 403 Forbidden\r\nX-DS-Bot-Proxy-Block: ssrf\r\nConnection: close\r\n\r\n')
+        return
+      }
+      const up = connectTcp({ host: '127.0.0.1', port: originPort }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head?.length) up.write(head)
+        clientSocket.pipe(up)
+        up.pipe(clientSocket)
+      })
+      proxySockets.add(up)
+      up.once('close', () => proxySockets.delete(up))
+      up.on('error', () => clientSocket.destroy())
+      clientSocket.on('close', () => up.destroy())
+    })
+    await new Promise((resolve, reject) => {
+      connectProxy.once('error', reject)
+      connectProxy.listen(0, '127.0.0.1', resolve)
+    })
+    const proxyPort = connectProxy.address().port
+    const resolvedEnv = {
+      HTTP_PROXY: `http://dsbot:privsecret@127.0.0.1:${proxyPort}`,
+      HTTPS_PROXY: `http://dsbot:privsecret@127.0.0.1:${proxyPort}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: `http://dsbot-public:pubsecret@127.0.0.1:${proxyPort}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: `http://dsbot-public:pubsecret@127.0.0.1:${proxyPort}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }
+    const previous = new Map(PROXY_ENV_KEYS.map(key => [key, process.env[key]]))
+    for (const key of PROXY_ENV_KEYS) delete process.env[key]
+    Object.assign(process.env, resolvedEnv)
+    const restore = await installProxyFromEnvironment(
+      { get: name => (resolvedEnv[name] === undefined ? undefined : { value: resolvedEnv[name] }) },
+      () => {},
+    )
+    t.after(async () => {
+      await restore?.()
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      for (const s of proxySockets) s.destroy()
+      connectProxy.closeAllConnections?.()
+      await new Promise(resolve => connectProxy.close(() => resolve()))
+    })
+
+    const publicAuth = `Basic ${Buffer.from('dsbot-public:pubsecret').toString('base64')}`
+    const normalAuth = `Basic ${Buffer.from('dsbot:privsecret').toString('base64')}`
+    let browserCalls = 0
+    const provider = createAutoFetchProvider({
+      lookup: publicAndPrivateLookup,
+      tlsOptions: { ca: [publicCert.cert, wikiCert.cert] },
+      browserFetch: async () => {
+        browserCalls += 1
+        return { url: 'https://fallback.example', statusCode: 200, body: { kind: 'html', content: 'should not run' }, truncated: false }
+      },
+    })
+
+    // 1. Initial HTTPS CONNECT 403 + X-DS-Bot-Proxy-Block: ssrf -> WEB_BLOCKED_URL, zero Tier 2 fallback.
+    await assert.rejects(
+      () => provider.fetch({ url: `https://rebind.example:${originPort}/secret` }),
+      err => err instanceof WebError && err.code === 'WEB_BLOCKED_URL',
+    )
+    assert.equal(browserCalls, 0, 'HTTPS CONNECT SSRF 403 on initial URL must never trigger Tier 2 fallback')
+    assert.equal(connectLog.at(-1)?.auth, publicAuth)
+
+    // 2. HTTPS redirect hop hitting CONNECT 403 + X-DS-Bot-Proxy-Block: ssrf -> WEB_REDIRECT_BLOCKED, zero Tier 2 fallback.
+    await assert.rejects(
+      () => provider.fetch({ url: `https://public.example:${originPort}/to-ssrf` }),
+      err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+    )
+    assert.equal(browserCalls, 0, 'HTTPS CONNECT SSRF 403 on redirected hop must never trigger Tier 2 fallback')
+
+    // 3. Positive control: valid HTTPS target through dsbot-public CONNECT tunnel succeeds cleanly.
+    const okRes = await provider.fetch({ url: `https://public.example:${originPort}/ok` })
+    assert.equal(okRes.statusCode, 200)
+    assert.match(okRes.body.content, /HTTPS Tunnel OK/)
+    assert.equal(browserCalls, 0)
+
+    // 4. Intranet HTTPS host sends X-DS-Bot-Pin-Ips on dsbot CONNECT and maps bridge 403 rebind to WEB_BLOCKED_URL.
+    const wikiRes = await provider.fetch({ url: `https://wiki.corp:${originPort}/wiki` })
+    assert.equal(wikiRes.statusCode, 200)
+    assert.match(wikiRes.body.content, /Intranet HTTPS Wiki/)
+    assert.equal(connectLog.at(-1)?.auth, normalAuth)
+    assert.equal(connectLog.at(-1)?.pinIps, '10.0.0.5')
+
+    wikiRebound = true
+    await assert.rejects(
+      () => provider.fetch({ url: `https://wiki.corp:${originPort}/wiki` }),
+      err => err instanceof WebError && err.code === 'WEB_BLOCKED_URL',
+    )
+    assert.equal(browserCalls, 0, 'intranet CONNECT SSRF 403 must not fall back to Tier 2')
+
+    // 5. Ordinary proxy CONNECT 403 WITHOUT X-DS-Bot-Proxy-Block: ssrf is NOT misclassified as SSRF.
+    const nonSsrfProvider = createAutoFetchProvider({
+      lookup: publicAndPrivateLookup,
+      tlsOptions: { ca: [publicCert.cert] },
+    }, { browserFallback: false })
+    await assert.rejects(
+      () => nonSsrfProvider.fetch({ url: `https://acl-403.example:${originPort}/blocked` }),
+      err => err instanceof WebError && err.code === 'WEB_PROVIDER_ERROR',
+    )
+
+    // 6. Remote HTTPS origin returning 403 + spoofed X-DS-Bot-Proxy-Block: ssrf inside TLS must NOT
+    //    be misclassified as a proxy SSRF block; it triggers Tier 2 browser fallback like any WAF 403.
+    const spoofBrowserCalls = []
+    const spoofProvider = createAutoFetchProvider({
+      lookup: publicAndPrivateLookup,
+      tlsOptions: { ca: [publicCert.cert] },
+      browserFetch: async (req) => {
+        spoofBrowserCalls.push(req)
+        return { url: req.url, statusCode: 200, body: { kind: 'html', content: '<h1>Browser Bypassed Spoofed WAF 403</h1>' }, truncated: false }
+      },
+    })
+    const spoofRes = await spoofProvider.fetch({ url: `https://public.example:${originPort}/spoof-origin-403` })
+    assert.equal(spoofBrowserCalls.length, 1, 'spoofed origin HTTPS 403 must still trigger Tier 2 WAF fallback')
+    assert.equal(spoofRes.statusCode, 200)
+    assert.match(spoofRes.body.content, /Browser Bypassed Spoofed WAF 403/)
+
+    // 7. Tier 1 transient local DNS failure (ENOTFOUND) + dsbot-public 502 keeps requirePublic: true
+    //    monotonically when falling back to Tier 2.
+    const transientBrowserCalls = []
+    const transientProvider = createAutoFetchProvider({
+      lookup: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) },
+      tlsOptions: { ca: [publicCert.cert] },
+      browserFetch: async (req) => {
+        transientBrowserCalls.push(req)
+        return { url: req.url, statusCode: 200, body: { kind: 'html', content: '<h1>Tier 2 Rescued</h1>' }, truncated: false }
+      },
+    })
+    const transientRes = await transientProvider.fetch({ url: `https://transient-502.example:${originPort}/page` })
+    assert.equal(transientRes.statusCode, 200)
+    assert.equal(transientBrowserCalls.length, 1)
+    assert.equal(transientBrowserCalls[0].requirePublic, true, 'Tier 1 public-bridge 502 after transient DNS failure must preserve requirePublic: true')
+    assert.equal(transientBrowserCalls[0].initialPrivateIps, null)
+  })
+
+  test('Tier 1 spa-shell cross-host redirect and public WAF fallback propagate requirePublic to Tier 2 and block private rebinding', async () => {
+    const spaHtml = '<html><body><div id="root"></div><script src="/app.js"></script></body></html>'
+    const browserReqs = []
+    const provider = createAutoFetchProvider({
+      lookup: publicLookup,
+      fetch: async (url) => {
+        if (url.hostname === 'public.example') {
+          return mockResponse('', { status: 302, headers: { location: 'http://rebind.attacker.com/app' } })
+        }
+        return mockResponse(spaHtml, { status: 200, headers: { 'content-type': 'text/html' } })
+      },
+      browserFetch: async (req) => {
+        browserReqs.push(req)
+        throw new WebError('redirect to private blocked', 'WEB_REDIRECT_BLOCKED')
+      },
+    })
+
+    await assert.rejects(
+      () => provider.fetch({ url: 'http://public.example/start' }),
+      err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+    )
+    assert.equal(browserReqs.length, 1)
+    assert.equal(browserReqs[0].url, 'http://rebind.attacker.com/app')
+    assert.equal(browserReqs[0].requirePublic, true)
+    assert.equal(browserReqs[0].redirected, true)
+    assert.equal(browserReqs[0].initialPrivateIps, null)
+
+    // Tier 2B Playwright honors requirePublic + redirected and rejects rebinding to 127.0.0.1 / 10.0.0.5
+    // BEFORE launching Chromium, rather than promoting rebind.attacker.com to initialPrivateDns.
+    let launchCalls = 0
+    const pwFetch = createPlaywrightBrowserFetch({
+      findExecutable: () => '/usr/bin/fake-chrome',
+      lookup: async () => [{ address: '10.0.0.5', family: 4 }],
+      loadPlaywright: async () => ({
+        chromium: {
+          async launch() { launchCalls += 1; throw new Error('must not launch browser') },
+        },
+      }),
+    })
+    await assert.rejects(
+      () => pwFetch({ url: 'http://rebind.attacker.com/app', timeoutMs: 5000, maxBodyChars: 10000, requirePublic: true, redirected: true }),
+      err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+    )
+    await assert.rejects(
+      () => pwFetch({ url: 'https://rebind.attacker.com/app', timeoutMs: 5000, maxBodyChars: 10000, requirePublic: true, redirected: false }),
+      err => err instanceof WebError && err.code === 'WEB_BLOCKED_URL',
+    )
+    assert.equal(launchCalls, 0)
+
+    // Electron IPC wrapper forwards requirePublic, redirected, and initialPrivateIps intact.
+    const sent = []
+    const bus = new EventEmitter()
+    const electronFetch = createElectronBrowserFetch({
+      send(msg, cb) {
+        sent.push(msg)
+        cb?.(null)
+        queueMicrotask(() => bus.emit('message', {
+          type: 'ds-bot:web-fetch-response',
+          id: msg.id,
+          code: 'WEB_REDIRECT_BLOCKED',
+          error: 'blocked',
+        }))
+      },
+      on: (ev, fn) => bus.on(ev, fn),
+      off: (ev, fn) => bus.off(ev, fn),
+    })
+    await assert.rejects(
+      () => electronFetch({
+        url: 'http://rebind.attacker.com/app',
+        timeoutMs: 5000,
+        maxBodyChars: 10000,
+        initialPrivate: false,
+        requirePublic: true,
+        redirected: true,
+        initialPrivateIps: null,
+      }),
+      err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+    )
+    assert.equal(sent[0].requirePublic, true)
+    assert.equal(sent[0].redirected, true)
+    assert.equal(sent[0].initialPrivateIps, null)
+  })
+
+  test('external outbound proxy still blocks DNS-resolved private targets while allowing remote-DNS fallback', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://corp:secret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://corp:secret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      const provider = createAutoFetchProvider({ lookup: publicAndPrivateLookup })
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://public.example/start' }),
+        err => err instanceof WebError && err.code === 'WEB_REDIRECT_BLOCKED',
+      )
+      assert.equal(requests.length, 1, 'private redirect target must never reach an external proxy')
+
+      // A hostname the local resolver cannot resolve stays eligible for the proxy's remote DNS (corporate proxy-only DNS).
+      const remoteDns = await provider.fetch({ url: 'http://corp-only.example/page' })
+      assert.equal(remoteDns.statusCode, 200)
+      assert.match(remoteDns.body.content, /Remote-DNS article/)
+      assert.equal(requests.length, 2)
+
+      // External non-bridge proxies must NOT receive internal X-DS-Bot-Pin-Ips headers.
+      const intranetExt = await provider.fetch({ url: 'http://wiki.corp/docs' })
+      assert.equal(intranetExt.statusCode, 200)
+      assert.equal(requests[2].headers['x-ds-bot-pin-ips'], undefined, 'external proxies must not receive internal X-DS-Bot-Pin-Ips header')
+    })
+  })
+
+  test('proxied Tier 1 blocks mixed public/private initial DNS before contacting the proxy', async () => {
+    await withMockProxyEnv({
+      HTTP_PROXY: port => `http://corp:secret@127.0.0.1:${port}`,
+      HTTPS_PROXY: port => `http://corp:secret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTP_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      DS_BOT_PUBLIC_HTTPS_PROXY: port => `http://dsbot-public:pubsecret@127.0.0.1:${port}`,
+      NO_PROXY: 'localhost,127.0.0.1,::1,[::1],0.0.0.0',
+    }, async ({ requests }) => {
+      const provider = createAutoFetchProvider({ lookup: publicAndPrivateLookup })
+      await assert.rejects(
+        () => provider.fetch({ url: 'http://mixed.nip.io/admin' }),
+        err => err instanceof WebError && err.code === 'WEB_BLOCKED_URL',
+      )
+      assert.equal(requests.length, 0, 'mixed public/private DNS must be blocked before proxying')
+    })
   })
 
   test('falls back to browser on 403 WAF block using original URL (not WAF block redirect URL)', async () => {

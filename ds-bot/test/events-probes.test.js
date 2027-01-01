@@ -1575,9 +1575,12 @@ test('resolveProbeProxyUrl follows undici/dsh proxy precedence and never routes 
   assert.equal(isPrivateIp('2002:a83f:8110::1'), true)
 })
 
-test('Event probe SSRF keeps strict RFC 2544 direct blocking with clear diagnostics while tolerating TUN fake-IP over explicit HTTPS_PROXY', async (t) => {
+test('Event probe SSRF keeps strict RFC 2544/5180 direct blocking with clear diagnostics while tolerating pure TUN fake-IP over explicit HTTPS_PROXY and rejecting embedded forms', async (t) => {
   const fakeIpLookup = async () => [{ address: '198.18.7.6', family: 4 }]
+  const fakeIpv6Lookup = async () => [{ address: '2001:2::1', family: 6 }]
   const mappedFakeIpLookup = async () => [{ address: '::ffff:198.18.7.6', family: 6 }]
+  const nat64FakeIpLookup = async () => [{ address: '64:ff9b::198.18.7.6', family: 6 }]
+  const sixToFourFakeIpLookup = async () => [{ address: '2002:c612:0706::1', family: 6 }]
   const mixedFakeAndLoopback = async () => [
     { address: '198.18.7.6', family: 4 },
     { address: '127.0.0.1', family: 4 },
@@ -1585,8 +1588,8 @@ test('Event probe SSRF keeps strict RFC 2544 direct blocking with clear diagnost
   const metadataLookup = async () => [{ address: '169.254.169.254', family: 4 }]
   const enotfoundLookup = async (host) => { throw Object.assign(new Error(`ENOTFOUND ${host}`), { code: 'ENOTFOUND' }) }
 
-  // 1) Direct path (no proxy): 198.18.0.0/15 and IPv4-mapped ::ffff:198.18.x.x are strictly blocked with clear TUN fake-IP hint
-  for (const lookup of [fakeIpLookup, mappedFakeIpLookup]) {
+  // 1) Direct path (no proxy): pure 198.18.0.0/15 and 2001:2::/48 are strictly blocked with clear TUN fake-IP hint
+  for (const lookup of [fakeIpLookup, fakeIpv6Lookup]) {
     await assert.rejects(
       () => resolveAndAssertSafeProbeUrl('https://api.github.com/', { lookup, env: {} }),
       err => err?.code === 'bot/invalid'
@@ -1595,14 +1598,29 @@ test('Event probe SSRF keeps strict RFC 2544 direct blocking with clear diagnost
     )
   }
 
-  // 2) Literal 198.18.x.x IP URL is ALWAYS blocked even when HTTPS_PROXY is configured
-  await assert.rejects(
-    () => resolveAndAssertSafeProbeUrl('https://198.18.0.1/status', {
-      lookup: fakeIpLookup,
-      env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
-    }),
-    err => err?.code === 'bot/invalid',
-  )
+  // 1b) Non-TUN IPv6-embedded benchmark forms (IPv4-mapped, NAT64, 6to4) are NEVER exempted as TUN fake-IP,
+  //     and are strictly rejected in BOTH direct mode and explicit HTTPS_PROXY mode.
+  for (const lookup of [mappedFakeIpLookup, nat64FakeIpLookup, sixToFourFakeIpLookup]) {
+    await assert.rejects(
+      () => resolveAndAssertSafeProbeUrl('https://api.github.com/', { lookup, env: {} }),
+      err => err?.code === 'bot/invalid' && /cannot target loopback or private network addresses/i.test(err.message),
+    )
+    await assert.rejects(
+      () => resolveAndAssertSafeProbeUrl('https://api.github.com/', { lookup, env: { HTTPS_PROXY: 'http://127.0.0.1:7890' } }),
+      err => err?.code === 'bot/invalid' && /cannot target loopback or private network addresses/i.test(err.message),
+    )
+  }
+
+  // 2) Literal 198.18.x.x and 2001:2::1 IP URLs are ALWAYS blocked even when HTTPS_PROXY is configured
+  for (const literalUrl of ['https://198.18.0.1/status', 'https://[2001:2::1]/status']) {
+    await assert.rejects(
+      () => resolveAndAssertSafeProbeUrl(literalUrl, {
+        lookup: fakeIpLookup,
+        env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+      }),
+      err => err?.code === 'bot/invalid',
+    )
+  }
 
   // 3) Mixed [198.18.7.6, 127.0.0.1] and real private/metadata IPs are STILL fail-closed even over HTTPS_PROXY
   for (const lookup of [mixedFakeAndLoopback, metadataLookup]) {
@@ -1615,12 +1633,19 @@ test('Event probe SSRF keeps strict RFC 2544 direct blocking with clear diagnost
     )
   }
 
-  // 4) Explicit HTTPS_PROXY accepts TUN fake-IP DNS and proxy-only ENOTFOUND for public hostnames
+  // 4) Explicit HTTPS_PROXY accepts pure IPv4/IPv6 TUN fake-IP DNS and proxy-only ENOTFOUND for public hostnames
   const proxiedFake = await resolveAndAssertSafeProbeUrl('https://api.github.com/', {
     lookup: fakeIpLookup,
     env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
   })
   assert.equal(proxiedFake.proxyUrl?.href, 'http://127.0.0.1:7890/')
+  assert.equal(proxiedFake.onlyBenchmarkDns, true)
+  const proxiedFakeV6 = await resolveAndAssertSafeProbeUrl('https://api.github.com/', {
+    lookup: fakeIpv6Lookup,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+  })
+  assert.equal(proxiedFakeV6.proxyUrl?.href, 'http://127.0.0.1:7890/')
+  assert.equal(proxiedFakeV6.onlyBenchmarkDns, true)
   const proxiedCorp = await resolveAndAssertSafeProbeUrl('https://api.github.com/', {
     lookup: enotfoundLookup,
     env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },

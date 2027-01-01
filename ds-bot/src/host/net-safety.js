@@ -21,6 +21,10 @@ export function isBenchmarkIpv4Parts(a, b) {
   return a === 198 && (b === 18 || b === 19)
 }
 
+export function isBenchmarkIpv6Hextets(h) {
+  return Boolean(h && h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0)
+}
+
 export function isPrivateIpv4Parts(a, b, c, d, { allowBenchmarkIp = false } = {}) {
   if (![a, b, c, d].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return true
   if (a === 0 || a === 10 || a === 127) return true
@@ -88,20 +92,7 @@ export function isBenchmarkIp(rawIp) {
   }
   if (kind === 6) {
     const h = expandIpv6Hextets(raw)
-    if (!h) return false
-    const allZero5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
-    if (allZero5 && (h[5] === 0xffff || h[5] === 0)) {
-      return isBenchmarkIpv4Parts((h[6] >> 8) & 0xff, h[6] & 0xff)
-    }
-    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
-      return isBenchmarkIpv4Parts((h[6] >> 8) & 0xff, h[6] & 0xff)
-    }
-    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
-      return isBenchmarkIpv4Parts((h[6] >> 8) & 0xff, h[6] & 0xff)
-    }
-    if (h[0] === 0x2002) {
-      return isBenchmarkIpv4Parts((h[1] >> 8) & 0xff, h[1] & 0xff)
-    }
+    return isBenchmarkIpv6Hextets(h)
   }
   return false
 }
@@ -149,26 +140,29 @@ export function isPrivateIp(rawIp, { allowBenchmarkIp = false } = {}) {
     // Unspecified (::) and loopback (::1)
     if (allZero5 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true
     // IPv4-mapped (::ffff:0:0/96) or deprecated IPv4-compatible (::a.b.c.d)
+    // Embedded IPv4 transition addresses are never real TUN fake-IPs, so never exempt benchmark ranges.
     if (allZero5 && (h[5] === 0xffff || h[5] === 0)) {
-      return groupsToIpv4Private(h[6], h[7], { allowBenchmarkIp })
+      return groupsToIpv4Private(h[6], h[7], { allowBenchmarkIp: false })
     }
     // IPv4-translated (::ffff:0:0:0/96)
     if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
-      return groupsToIpv4Private(h[6], h[7], { allowBenchmarkIp })
+      return groupsToIpv4Private(h[6], h[7], { allowBenchmarkIp: false })
     }
     // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
     if (h[0] === 0x0064 && h[1] === 0xff9b) {
       if (h[2] === 0x0001) return true
       if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
-        return groupsToIpv4Private(h[6], h[7], { allowBenchmarkIp })
+        return groupsToIpv4Private(h[6], h[7], { allowBenchmarkIp: false })
       }
     }
     // Discard-only (100::/64)
     if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true
-    // Teredo (2001::/32), benchmarking (2001:2::/48), documentation (2001:db8::/32)
-    if (h[0] === 0x2001 && (h[1] === 0 || h[1] === 0x0db8 || (h[1] === 0x0002 && h[2] === 0))) return true
+    // Teredo (2001::/32), documentation (2001:db8::/32)
+    if (h[0] === 0x2001 && (h[1] === 0 || h[1] === 0x0db8)) return true
+    // RFC 5180 benchmarking / IPv6 TUN fake-IP (2001:2::/48)
+    if (isBenchmarkIpv6Hextets(h)) return !allowBenchmarkIp
     // 6to4 (2002::/16) with embedded IPv4
-    if (h[0] === 0x2002) return groupsToIpv4Private(h[1], h[2], { allowBenchmarkIp })
+    if (h[0] === 0x2002) return groupsToIpv4Private(h[1], h[2], { allowBenchmarkIp: false })
     if ((h[0] & 0xfe00) === 0xfc00) return true // ULA fc00::/7
     if ((h[0] & 0xffc0) === 0xfe80) return true // link-local fe80::/10
     if ((h[0] & 0xffc0) === 0xfec0) return true // deprecated site-local fec0::/10

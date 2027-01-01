@@ -5482,16 +5482,19 @@ test('CONNECT bounds slow-client drain wait after clean upstream EOF so stalled 
 })
 
 test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & IP pinning on direct hops while tolerating TUN fake-IP over active upstream proxies', async () => {
-  const origin = net.createServer((socket) => {
-    socket.on('error', () => {})
-    socket.end('pong')
+  const origin = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' }).end('pong')
   })
   const originPort = await listen(origin)
 
   // Mock upstream HTTP CONNECT proxy that routes any *.example CONNECT to our local echo origin.
   const upstreamConnects = []
+  const upstreamHttp = []
   const upstreamProxySockets = new Set()
-  const upstreamProxy = http.createServer((_req, res) => res.writeHead(405).end())
+  const upstreamProxy = http.createServer((req, res) => {
+    upstreamHttp.push({ url: req.url, authorization: req.headers['proxy-authorization'] })
+    res.writeHead(200, { 'content-type': 'text/plain' }).end('via-upstream')
+  })
   upstreamProxy.on('connect', (req, clientSocket, head) => {
     upstreamConnects.push(req.url)
     upstreamProxySockets.add(clientSocket)
@@ -5516,6 +5519,7 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
     ['cgnat.example', [{ address: '100.64.0.10', family: 4 }]],
     ['ula.example', [{ address: 'fd00::1', family: 6 }]],
     ['fakeip.example', [{ address: '198.18.7.6', family: 4 }]],
+    ['fakeip-v6.example', [{ address: '2001:2::1', family: 6 }]],
     ['meta.example', [{ address: '169.254.169.254', family: 4 }]],
     ['public-ok.example', [{ address: '93.184.216.34', family: 4 }]],
   ])
@@ -5538,6 +5542,7 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
       dialedDirectHosts.push(opts.host)
       return net.connect({ host: '127.0.0.1', port: originPort })
     },
+    hasLocalFakeIpTun: () => true,
     allowLoopbackTargets: true,
     timeoutMs: 3000,
   })
@@ -5545,6 +5550,8 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
   const hostEnv = bridge.applyHostEnv({ ds_bot_public_https_proxy: 'http://stale.example:9999' })
   assert.equal(hostEnv.DS_BOT_PUBLIC_HTTPS_PROXY, bridge.publicProxyUrl)
   assert.equal(hostEnv.ds_bot_public_https_proxy, bridge.publicProxyUrl)
+  assert.equal(hostEnv.DS_BOT_PUBLIC_HTTP_PROXY, bridge.publicProxyUrl)
+  assert.equal(hostEnv.ds_bot_public_http_proxy, bridge.publicProxyUrl)
   const parsedPub = new URL(bridge.publicProxyUrl)
   assert.equal(parsedPub.username, 'dsbot-public')
   assert.equal(parsedPub.port, String(bridge.port))
@@ -5553,10 +5560,10 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
   const normalParsed = new URL(bridge.proxyUrl)
   const normalAuth = `Basic ${Buffer.from(`${normalParsed.username}:${normalParsed.password}`).toString('base64')}`
 
-  const sendConnect = (auth, authority) => new Promise((resolve, reject) => {
+  const sendConnect = (auth, authority, port = bridge.port) => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
-      port: bridge.port,
+      port,
       method: 'CONNECT',
       path: authority,
       headers: { 'proxy-authorization': auth },
@@ -5569,10 +5576,10 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
     req.end()
   })
 
-  const sendHttp = (auth, targetUrl, hostHeader) => new Promise((resolve, reject) => {
+  const sendHttp = (auth, targetUrl, hostHeader, port = bridge.port) => new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
-      port: bridge.port,
+      port,
       method: 'GET',
       path: targetUrl,
       headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
@@ -5585,11 +5592,25 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
   })
 
   try {
-    // 1. Plain HTTP requests with dsbot-public credentials are rejected with 407 (CONNECT-only identity).
-    assert.equal(await sendHttp(publicAuth, `http://public-ok.example:${String(originPort)}/`, `public-ok.example:${String(originPort)}`), 407)
+    // 1. Plain HTTP requests with dsbot-public credentials are accepted and enforce strict public-only SSRF.
+    assert.equal(await sendHttp(publicAuth, `http://public-ok.example:${String(originPort)}/`, `public-ok.example:${String(originPort)}`), 200)
+    assert.deepEqual(dialedDirectHosts, ['93.184.216.34'])
+    for (const blocked of [
+      `lan-10.example:${String(originPort)}`,
+      `lan-192.example:${String(originPort)}`,
+      `cgnat.example:${String(originPort)}`,
+      `ula.example:${String(originPort)}`,
+      `meta.example:${String(originPort)}`,
+      `127.0.0.1:${String(originPort)}`,
+      `10.0.0.1:${String(originPort)}`,
+    ]) {
+      assert.equal(await sendHttp(publicAuth, `http://${blocked}/`, blocked), 403, `dsbot-public plain HTTP request to ${blocked} must return 403`)
+    }
+    assert.deepEqual(dialedDirectHosts, ['93.184.216.34'], 'blocked public plain HTTP targets must never dial')
 
     // 2. In mode: 'direct', dsbot-public blocks literal AND DNS-resolved RFC 1918, CGNAT, ULA, loopback,
-    //    local/internal, and RFC 2544 fake-IP with 403 and 0 direct dials (even when allowLoopbackTargets: true).
+    //    local/internal, and RFC 2544/5180 benchmark/fake-IP (plus embedded IPv6 forms) with 403 and 0
+    //    direct dials (even when allowLoopbackTargets: true and even if a local fake-IP TUN interface exists).
     for (const authority of [
       `10.0.0.1:${String(originPort)}`,
       `192.168.1.1:${String(originPort)}`,
@@ -5600,6 +5621,7 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
       `[64:ff9b::10.0.0.1]:${String(originPort)}`,
       `[64:ff9b::168.63.129.16]:${String(originPort)}`,
       `[2002:a83f:8110::1]:${String(originPort)}`,
+      `[2001:2::1]:${String(originPort)}`,
       `printer.local:${String(originPort)}`,
       `api.internal:${String(originPort)}`,
       `lan-10.example:${String(originPort)}`,
@@ -5607,40 +5629,126 @@ test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & 
       `cgnat.example:${String(originPort)}`,
       `ula.example:${String(originPort)}`,
       `fakeip.example:${String(originPort)}`,
+      `fakeip-v6.example:${String(originPort)}`,
       `meta.example:${String(originPort)}`,
     ]) {
       assert.equal(await sendConnect(publicAuth, authority), 403, `direct dsbot-public CONNECT to ${authority} must return 403`)
     }
-    assert.deepEqual(dialedDirectHosts, [], 'blocked direct dsbot-public targets must never dial')
+    assert.equal(await sendHttp(publicAuth, `http://fakeip.example:${String(originPort)}/tun`, `fakeip.example:${String(originPort)}`), 403, 'direct dsbot-public HTTP must block 198.18.0.0/15')
+    assert.equal(await sendHttp(publicAuth, `http://fakeip-v6.example:${String(originPort)}/tun6`, `fakeip-v6.example:${String(originPort)}`), 403, 'direct dsbot-public HTTP must block 2001:2::/48')
+    assert.deepEqual(dialedDirectHosts, ['93.184.216.34'], 'blocked direct dsbot-public targets must never dial')
 
     // 3. Normal dsbot identity still permits private/LAN targets in direct mode (no regression for user LAN endpoints).
     assert.equal(await sendConnect(normalAuth, `lan-10.example:${String(originPort)}`), 200)
-    assert.deepEqual(dialedDirectHosts, ['10.0.0.5'])
+    assert.deepEqual(dialedDirectHosts, ['93.184.216.34', '10.0.0.5'])
 
     // 4. Positive control: public target via dsbot-public in direct mode succeeds with pinned public IP.
     assert.equal(await sendConnect(publicAuth, `public-ok.example:${String(originPort)}`), 200)
-    assert.deepEqual(dialedDirectHosts, ['10.0.0.5', '93.184.216.34'])
+    assert.deepEqual(dialedDirectHosts, ['93.184.216.34', '10.0.0.5', '93.184.216.34'])
 
-    // 5. With an active upstream HTTP CONNECT proxy, dsbot-public tolerates TUN fake-IP DNS (198.18.7.6)
-    //    and forwards the hostname to the upstream proxy, while STILL blocking literal 198.18.0.1 and
-    //    real private/metadata DNS rebinds with 403 and 0 upstream proxy connects.
+    // 5. With an active upstream HTTP CONNECT proxy and a local fake-IP TUN interface present,
+    //    dsbot-public forwards hostnames after passing local SSRF pre-checks (preserving #3548
+    //    proxy-only DNS, GFW non-TUN proxies, and Squid dstdomain/SSL_ports ACLs), tolerates pure
+    //    TUN fake-IP DNS on loopback companion proxies, and STILL blocks literal fake-IPs and real
+    //    private/metadata DNS rebinds with 403 and 0 upstream proxy connects.
     prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxyPort)}`, bypass: '' }
     assert.equal(await sendConnect(publicAuth, `fakeip.example:${String(originPort)}`), 200)
     assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`])
+    assert.equal(await sendConnect(publicAuth, `public-ok.example:${String(originPort)}`), 200)
+    assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`, `public-ok.example:${String(originPort)}`])
 
     for (const blocked of [
       `198.18.0.1:${String(originPort)}`,
+      `[2001:2::1]:${String(originPort)}`,
       `10.0.0.1:${String(originPort)}`,
       `lan-10.example:${String(originPort)}`,
       `meta.example:${String(originPort)}`,
     ]) {
       assert.equal(await sendConnect(publicAuth, blocked), 403, `proxied dsbot-public CONNECT to ${blocked} must return 403`)
     }
-    assert.equal(upstreamConnects.length, 1, 'blocked private/literal targets must never reach upstream proxy')
+    assert.equal(upstreamConnects.length, 2, 'blocked private/literal targets must never reach upstream proxy')
+
+    // 6. Plain HTTP dsbot-public through the active upstream proxy runs local DNS SSRF pre-checks
+    //    and forwards verified public and pure local-TUN fake-IP hosts in standard absolute-form
+    //    HTTP (never forcing CONNECT :80 against Squid SSL_ports), while blocking private targets.
+    assert.equal(await sendHttp(publicAuth, `http://public-ok.example:${String(originPort)}/`, `public-ok.example:${String(originPort)}`), 200)
+    assert.equal(await sendHttp(publicAuth, `http://fakeip.example:${String(originPort)}/`, `fakeip.example:${String(originPort)}`), 200)
+    assert.deepEqual(upstreamHttp, [
+      { url: `http://public-ok.example:${String(originPort)}/`, authorization: undefined },
+      { url: `http://fakeip.example:${String(originPort)}/`, authorization: undefined },
+    ])
+    for (const blocked of [`lan-10.example:${String(originPort)}`, `meta.example:${String(originPort)}`]) {
+      assert.equal(await sendHttp(publicAuth, `http://${blocked}/`, blocked), 403, `proxied dsbot-public plain HTTP request to ${blocked} must return 403`)
+    }
+    assert.equal(upstreamHttp.length, 2, 'blocked private plain HTTP targets must never reach upstream proxy')
+    assert.equal(upstreamConnects.length, 2, 'blocked private plain HTTP targets must never reach upstream proxy')
   } finally {
     await bridge.close()
     for (const sock of upstreamProxySockets) sock.destroy()
     await Promise.all([closeServer(upstreamProxy), closeServer(origin)])
+  }
+})
+
+test('proxy bridge publicSessionProxy routes Electron web-fetch sessions through the public-only listener without loopback bypass', async () => {
+  const origin = http.createServer((_req, res) => res.writeHead(200).end('ok'))
+  const originPort = await listen(origin)
+  const dialed = []
+  const dnsMap = new Map([
+    ['public.example', [{ address: '93.184.216.34', family: 4 }]],
+    ['lan.example', [{ address: '10.0.0.5', family: 4 }]],
+    ['127.0.0.1', [{ address: '127.0.0.1', family: 4 }]],
+  ])
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    dnsLookup: async (host) => {
+      const bare = String(host).replace(/\.$/, '')
+      return dnsMap.get(bare) ?? Promise.reject(Object.assign(new Error(`ENOTFOUND ${bare}`), { code: 'ENOTFOUND' }))
+    },
+    dialDirect: ({ host }) => {
+      dialed.push(host)
+      return net.connect({ host: '127.0.0.1', port: originPort })
+    },
+    allowLoopbackTargets: true,
+    timeoutMs: 3000,
+  })
+
+  const sendConnect = (port, auth, authority) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { 'proxy-authorization': auth },
+    })
+    req.on('connect', (res, socket) => {
+      socket.destroy()
+      resolve(res.statusCode)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    const publicSession = bridge.publicSessionProxy()
+    assert.equal(publicSession.mode, 'fixed_servers')
+    assert.equal(publicSession.proxyRules, `http=127.0.0.1:${String(bridge.publicPort)};https=127.0.0.1:${String(bridge.publicPort)}`)
+    assert.equal(publicSession.proxyBypassRules, '<-loopback>')
+    const parsedPub = new URL(bridge.publicProxyUrl)
+    const creds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.publicPort, realm: 'DS Bot' })
+    assert.deepEqual(creds, { username: 'dsbot-public', password: parsedPub.password })
+    const publicAuth = `Basic ${Buffer.from(`${creds.username}:${creds.password}`).toString('base64')}`
+    const normalAuth = `Basic ${Buffer.from(`dsbot:${new URL(bridge.proxyUrl).password}`).toString('base64')}`
+
+    assert.equal(await sendConnect(bridge.publicPort, publicAuth, `lan.example:${String(originPort)}`), 403)
+    assert.equal(await sendConnect(bridge.publicPort, publicAuth, `127.0.0.1:${String(originPort)}`), 403)
+    assert.equal(await sendConnect(bridge.publicPort, normalAuth, `public.example:${String(originPort)}`), 407)
+    assert.equal(await sendConnect(bridge.publicPort, publicAuth, `public.example:${String(originPort)}`), 200)
+    assert.deepEqual(dialed, ['93.184.216.34'])
+  } finally {
+    await bridge.close()
+    await closeServer(origin)
   }
 })
 
@@ -5652,8 +5760,12 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
   const originPort = await listen(origin)
 
   const upstreamConnects = []
+  const upstreamHttp = []
   const upstreamSockets = new Set()
-  const upstreamProxy = http.createServer((_req, res) => { res.writeHead(405).end() })
+  const upstreamProxy = http.createServer((req, res) => {
+    upstreamHttp.push({ url: req.url, host: req.headers.host })
+    res.writeHead(200, { 'content-type': 'text/plain' }).end('ok-http')
+  })
   upstreamProxy.on('connect', (req, clientSocket) => {
     upstreamConnects.push(req.url)
     upstreamSockets.add(clientSocket)
@@ -5670,16 +5782,21 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
 
   const dialedDirectHosts = []
   let pacString = `DIRECT; PROXY 127.0.0.1:${String(upstreamProxyPort)}`
+  let localFakeIpTunActive = true
   const bridge = await createProxyBridge({
     getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
     resolveSystemProxy: async () => pacString,
     getEnvProxy: () => ({ http: null, https: null, all: null, bypass: '' }),
     allowLoopbackTargets: true,
+    hasLocalFakeIpTun: () => localFakeIpTunActive,
     dnsLookup: async (host) => {
       const bare = String(host).toLowerCase().replace(/\.+$/u, '')
       if (bare === 'fakeip.example' || bare === 'fakeip-direct-only.example' || bare === 'fakeip-dead-proxy.example') return [{ address: '198.18.7.6', family: 4 }]
-      if (bare === 'mixed-fake-public.example') return [{ address: '198.18.7.6', family: 4 }, { address: '93.184.216.34', family: 4 }]
+      if (bare === 'dual-stack-fake-public.example' || bare === 'dual-stack-direct-only.example' || bare === 'dual-stack-no-tun.example') {
+        return [{ address: '198.18.1.71', family: 4 }, { address: '2606:4700::1111', family: 6 }]
+      }
       if (bare === 'mixed-fake-lan.example') return [{ address: '198.18.7.6', family: 4 }, { address: '10.0.0.5', family: 4 }]
+      if (bare === 'mixed-fake-mapped.example') return [{ address: '198.18.7.6', family: 4 }, { address: '::ffff:198.18.7.6', family: 6 }]
       if (bare === 'lan-10.example') return [{ address: '10.0.0.5', family: 4 }]
       if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
       return [{ address: '93.184.216.34', family: 4 }]
@@ -5715,40 +5832,646 @@ test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on
     req.end()
   })
   const sendConnect = async authority => (await sendConnectDetail(authority)).status
+  const sendHttp = targetUrl => new Promise((resolve, reject) => {
+    const target = new URL(targetUrl)
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'GET',
+      path: target.href,
+      headers: { host: target.host, 'proxy-authorization': publicAuth, connection: 'close' },
+    }, (res) => {
+      res.resume()
+      res.on('end', () => resolve(res.statusCode))
+    })
+    req.once('error', reject)
+    req.end()
+  })
 
   try {
-    // 1. PAC "DIRECT; PROXY ..." with pure DNS fake-IP skips DIRECT (0 direct dials) and succeeds via PROXY.
+    // 1. PAC "DIRECT; PROXY ..." with pure or dual-stack (fake-IPv4 + public-IPv6) DNS fake-IP
+    //    skips DIRECT (0 direct dials) and succeeds via PROXY for both CONNECT and plain HTTP.
     assert.equal(await sendConnect(`fakeip.example:${String(originPort)}`), 200)
+    assert.equal(await sendConnect(`dual-stack-fake-public.example:${String(originPort)}`), 200)
     assert.deepEqual(dialedDirectHosts, [], 'DIRECT hop must never dial RFC 2544 fake-IP')
-    assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`])
+    assert.deepEqual(upstreamConnects, [
+      `fakeip.example:${String(originPort)}`,
+      `dual-stack-fake-public.example:${String(originPort)}`,
+    ])
+    assert.equal(await sendHttp(`http://fakeip.example:${String(originPort)}/via-pac`), 200)
+    assert.equal(await sendHttp(`http://dual-stack-fake-public.example:${String(originPort)}/via-pac`), 200)
+    assert.deepEqual(dialedDirectHosts, [], 'plain HTTP DIRECT hop must never dial RFC 2544 fake-IP')
+    assert.deepEqual(upstreamHttp, [
+      { url: `http://fakeip.example:${String(originPort)}/via-pac`, host: `fakeip.example:${String(originPort)}` },
+      { url: `http://dual-stack-fake-public.example:${String(originPort)}/via-pac`, host: `dual-stack-fake-public.example:${String(originPort)}` },
+    ])
 
-    // 2. Literal 198.18.0.1, mixed fake-IP + LAN, mixed fake-IP + public, and genuine private DNS remain
-    //    terminal 403 (with X-DS-Bot-Proxy-Block: ssrf) and never touch PROXY.
+    // 2. Literal 198.18.0.1, mixed fake-IP + LAN, mixed fake-IP + embedded IPv4-mapped benchmark,
+    //    and genuine private DNS remain terminal 403 (with X-DS-Bot-Proxy-Block: ssrf) and never touch PROXY.
     for (const blocked of [
       `198.18.0.1:${String(originPort)}`,
       `mixed-fake-lan.example:${String(originPort)}`,
-      `mixed-fake-public.example:${String(originPort)}`,
+      `mixed-fake-mapped.example:${String(originPort)}`,
       `lan-10.example:${String(originPort)}`,
     ]) {
       const reply = await sendConnectDetail(blocked)
       assert.equal(reply.status, 403, `terminal blocked target ${blocked} must return 403`)
       assert.equal(reply.headers['x-ds-bot-proxy-block'], 'ssrf', `SSRF 403 for ${blocked} must carry X-DS-Bot-Proxy-Block: ssrf`)
     }
-    assert.equal(upstreamConnects.length, 1, 'terminal private/mixed/literal targets must never advance to PROXY')
+    assert.equal(upstreamConnects.length, 2, 'terminal private/mixed/literal targets must never advance to PROXY')
+    assert.equal(upstreamHttp.length, 2, 'terminal private/mixed/literal plain HTTP targets must never advance to PROXY')
 
-    // 3. PAC "DIRECT" only (no subsequent proxy) still fails closed with 403 and 0 direct dials.
+    // 3. PAC "DIRECT" only (no subsequent proxy) fails closed with 403 and 0 direct dials,
+    //    even when a local fake-IP TUN interface is present (preserving events/ssrf.js 403 contract).
     pacString = 'DIRECT'
     assert.equal(await sendConnect(`fakeip-direct-only.example:${String(originPort)}`), 403)
+    assert.equal(await sendHttp(`http://fakeip-direct-only.example:${String(originPort)}/direct`), 403)
+    assert.deepEqual(dialedDirectHosts, [])
+    for (const blocked of [
+      `198.18.0.1:${String(originPort)}`,
+      `dual-stack-direct-only.example:${String(originPort)}`,
+      `mixed-fake-lan.example:${String(originPort)}`,
+    ]) {
+      assert.equal(await sendConnect(blocked), 403, `direct mode must still block ${blocked}`)
+    }
+    assert.equal(await sendHttp(`http://dual-stack-direct-only.example:${String(originPort)}/direct`), 403)
     assert.deepEqual(dialedDirectHosts, [])
 
+    // 3b. Without an active local fake-IP TUN interface, PAC "DIRECT; PROXY ..." must NOT advance
+    //     past DIRECT or forward raw hostnames to PROXY on benchmark DNS answers.
+    localFakeIpTunActive = false
+    pacString = `DIRECT; PROXY 127.0.0.1:${String(upstreamProxyPort)}`
+    const connectsBeforeNoTun = upstreamConnects.length
+    const httpBeforeNoTun = upstreamHttp.length
+    assert.equal(await sendConnect(`fakeip.example:${String(originPort)}`), 403)
+    assert.equal(await sendConnect(`dual-stack-no-tun.example:${String(originPort)}`), 403)
+    assert.equal(await sendHttp(`http://fakeip.example:${String(originPort)}/no-tun`), 403)
+    assert.equal(await sendHttp(`http://dual-stack-no-tun.example:${String(originPort)}/no-tun`), 403)
+    assert.equal(upstreamConnects.length, connectsBeforeNoTun, 'without local fake-IP TUN, benchmark DNS must never reach PROXY CONNECT')
+    assert.equal(upstreamHttp.length, httpBeforeNoTun, 'without local fake-IP TUN, benchmark DNS must never reach PROXY HTTP')
+    localFakeIpTunActive = true
+
     // 4. PAC "PROXY <dead>; DIRECT" preserves the upstream proxy's 502 transport failure instead of
-    //    overwriting it with the trailing DIRECT hop's fakeIpDirectOnly 403 error.
+    //    overwriting it with the trailing DIRECT hop's fakeIpDirectOnly 403 error (CONNECT and HTTP).
     const deadServer = net.createServer()
     const deadPort = await listen(deadServer)
     await closeServer(deadServer)
     pacString = `PROXY 127.0.0.1:${String(deadPort)}; DIRECT`
     assert.equal(await sendConnect(`fakeip-dead-proxy.example:${String(originPort)}`), 502)
+    assert.equal(await sendHttp(`http://fakeip-dead-proxy.example:${String(originPort)}/via-dead`), 502)
     assert.deepEqual(dialedDirectHosts, [])
+  } finally {
+    await bridge.close()
+    for (const sock of upstreamSockets) sock.destroy()
+    await Promise.all([closeServer(upstreamProxy), closeServer(origin)])
+  }
+})
+
+test('dsbot-public pins verified public IPs through upstream HTTP/SOCKS proxies, fails closed on DNS errors, and tags every 403 SSRF block', async () => {
+  const originRequests = []
+  const origin = http.createServer((req, res) => {
+    originRequests.push({ host: req.headers.host, url: req.url })
+    res.writeHead(200, { 'content-type': 'text/plain' }).end(`${req.headers.host ?? ''}|${req.url ?? ''}`)
+  })
+  const originPort = await listen(origin)
+
+  const upstreamConnects = []
+  const upstreamHttp = []
+  const upstreamSockets = new Set()
+  const upstreamProxy = http.createServer((req, res) => {
+    upstreamHttp.push({ url: req.url, host: req.headers.host })
+    res.writeHead(200, { 'content-type': 'text/plain' }).end('upstream-http-ok')
+  })
+  upstreamProxy.on('connect', (req, clientSocket, head) => {
+    upstreamConnects.push(req.url)
+    upstreamSockets.add(clientSocket)
+    clientSocket.once('close', () => upstreamSockets.delete(clientSocket))
+    clientSocket.on('error', () => clientSocket.destroy())
+    const up = net.connect({ host: '127.0.0.1', port: originPort }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) up.write(head)
+      clientSocket.pipe(up)
+      up.pipe(clientSocket)
+    })
+    upstreamSockets.add(up)
+    up.once('close', () => upstreamSockets.delete(up))
+    up.on('error', () => clientSocket.destroy())
+    clientSocket.on('close', () => up.destroy())
+  })
+  const upstreamProxyPort = await listen(upstreamProxy)
+
+  const socks5Seen = []
+  const socks5Sockets = new Set()
+  const socks5Server = net.createServer((client) => {
+    socks5Sockets.add(client)
+    client.once('close', () => socks5Sockets.delete(client))
+    client.on('error', () => {})
+    let buf = Buffer.alloc(0)
+    let stage = 'greeting'
+    const advance = () => {
+      for (;;) {
+        if (stage === 'tunneled') return
+        if (stage === 'greeting') {
+          if (buf.length < 2) return
+          const n = buf[1]
+          if (buf.length < 2 + n) return
+          buf = buf.subarray(2 + n)
+          client.write(Buffer.from([0x05, 0x00]))
+          stage = 'request'
+          continue
+        }
+        if (stage === 'request') {
+          if (buf.length < 4) return
+          const atyp = buf[3]
+          let host
+          let offset = 4
+          if (atyp === 0x01) {
+            if (buf.length < 10) return
+            host = `${buf[4]}.${buf[5]}.${buf[6]}.${buf[7]}`
+            offset = 8
+          } else if (atyp === 0x03) {
+            if (buf.length < 5) return
+            const len = buf[4]
+            if (buf.length < 5 + len + 2) return
+            host = buf.subarray(5, 5 + len).toString('utf8')
+            offset = 5 + len
+          } else {
+            client.destroy()
+            return
+          }
+          const port = buf.readUInt16BE(offset)
+          const leftover = buf.subarray(offset + 2)
+          buf = Buffer.alloc(0)
+          stage = 'tunneled'
+          socks5Seen.push({ atyp, host, port })
+          const up = net.connect(originPort, '127.0.0.1', () => {
+            const reply = Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+            if (leftover.length) up.write(leftover)
+            client.write(reply)
+            client.pipe(up)
+            up.pipe(client)
+          })
+          socks5Sockets.add(up)
+          up.once('close', () => socks5Sockets.delete(up))
+          up.on('error', () => client.destroy())
+          client.on('close', () => up.destroy())
+          return
+        }
+      }
+    }
+    client.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      advance()
+    })
+  })
+  const socks5Port = await listen(socks5Server)
+
+  const dnsMap = new Map([
+    ['pinned-public.example', [{ address: '93.184.216.34', family: 4 }]],
+    ['fakeip.example', [{ address: '198.18.7.6', family: 4 }]],
+    ['fakeip-v6.example', [{ address: '2001:2::1', family: 6 }]],
+    ['mapped-fakeip.example', [{ address: '::ffff:198.18.7.6', family: 6 }]],
+    ['nat64-fakeip.example', [{ address: '64:ff9b::198.18.7.6', family: 6 }]],
+    ['6to4-fakeip.example', [{ address: '2002:c612:0706::1', family: 6 }]],
+    ['dual-stack-fake-public.example', [{ address: '198.18.1.71', family: 4 }, { address: '2606:4700::1111', family: 6 }]],
+    ['mixed-fake-lan.example', [{ address: '198.18.7.6', family: 4 }, { address: '10.0.0.5', family: 4 }]],
+    ['mixed-fake-mapped.example', [{ address: '198.18.7.6', family: 4 }, { address: '::ffff:198.18.7.6', family: 6 }]],
+    ['lan-10.example', [{ address: '10.0.0.5', family: 4 }]],
+    ['remote-proxy.corp', [{ address: '10.0.0.2', family: 4 }]],
+  ])
+  const dnsLookup = async (host) => {
+    const bare = String(host).replace(/\.$/, '')
+    if (bare === '127.0.0.1' || bare === 'localhost') return [{ address: '127.0.0.1', family: 4 }]
+    const record = dnsMap.get(bare)
+    if (record) return record
+    if (bare === 'nxdomain.example') throw Object.assign(new Error(`ENOTFOUND ${bare}`), { code: 'ENOTFOUND' })
+    if (bare === 'timedout.example') throw Object.assign(new Error('DNS timed out'), { code: 'ETIMEDOUT' })
+    if (bare === 'eai-again.example') throw Object.assign(new Error('DNS transient'), { code: 'EAI_AGAIN' })
+    if (bare === 'servfail.example') throw Object.assign(new Error('DNS SERVFAIL'), { code: 'SERVFAIL' })
+    throw Object.assign(new Error(`ENOTFOUND ${bare}`), { code: 'ENOTFOUND' })
+  }
+
+  let prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxyPort)}`, bypass: '' }
+  let localFakeIpTunActive = false
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    dnsLookup,
+    hasLocalFakeIpTun: () => localFakeIpTunActive,
+    allowLoopbackTargets: true,
+    timeoutMs: 3000,
+    log: { warn: () => {} },
+  })
+  const publicUrl = new URL(bridge.publicProxyUrl)
+  const publicAuth = `Basic ${Buffer.from(`${publicUrl.username}:${publicUrl.password}`).toString('base64')}`
+
+  const sendConnectDetail = authority => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { host: authority, 'proxy-authorization': publicAuth },
+    })
+    req.once('connect', (res, socket) => {
+      socket.destroy()
+      resolve({ status: res.statusCode, headers: res.headers })
+    })
+    req.once('response', (res) => {
+      res.resume()
+      resolve({ status: res.statusCode, headers: res.headers })
+    })
+    req.once('error', reject)
+    req.end()
+  })
+  const sendHttpDetail = (targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': publicAuth, connection: 'close' },
+    }, (res) => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk))
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }))
+    })
+    req.once('error', reject)
+    req.end()
+  })
+
+  try {
+    // 0. Without a local fake-IP TUN interface (default), attacker DNS returning benchmark IPs
+    //    (198.18.0.0/15, 2001:2::/48, or IPv6-embedded forms) MUST NOT disable IP pinning or reach
+    //    upstream HTTP/SOCKS proxies (prevents DNS-rebinding SSRF via benchmark-IP answers).
+    for (const host of ['fakeip.example', 'fakeip-v6.example', 'dual-stack-fake-public.example', 'mapped-fakeip.example', 'nat64-fakeip.example', '6to4-fakeip.example']) {
+      const cReply = await sendConnectDetail(`${host}:${String(originPort)}`)
+      assert.equal(cReply.status, 403, `no-TUN CONNECT to ${host} must return 403`)
+      assert.equal(cReply.headers['x-ds-bot-proxy-block'], 'ssrf')
+      const hReply = await sendHttpDetail(`http://${host}:${String(originPort)}/rebind`, `${host}:${String(originPort)}`)
+      assert.equal(hReply.status, 403, `no-TUN HTTP to ${host} must return 403`)
+      assert.equal(hReply.headers['x-ds-bot-proxy-block'], 'ssrf')
+    }
+    assert.equal(upstreamConnects.length, 0, 'benchmark DNS without local TUN must never reach upstream HTTP proxy CONNECT')
+    assert.equal(upstreamHttp.length, 0, 'benchmark DNS without local TUN must never reach upstream HTTP proxy')
+
+    // 1. Upstream HTTP proxy: verified public DNS forwards the hostname (preserving GFW non-TUN
+    //    domain rules and Squid dstdomain/SSL_ports ACLs, never forcing CONNECT <ip>:80).
+    //    With a real local fake-IP TUN interface AND a loopback upstream proxy, pure 198.18.0.0/15,
+    //    2001:2::/48, and dual-stack fake-IPv4 + public-IPv6 answers forward hostnames, while
+    //    embedded IPv6 forms (mapped/NAT64/6to4) stay 403.
+    localFakeIpTunActive = true
+    assert.equal((await sendConnectDetail(`pinned-public.example:${String(originPort)}`)).status, 200)
+    assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 200)
+    assert.equal((await sendConnectDetail(`fakeip-v6.example:${String(originPort)}`)).status, 200)
+    assert.equal((await sendConnectDetail(`dual-stack-fake-public.example:${String(originPort)}`)).status, 200)
+    for (const embedded of ['mapped-fakeip.example', 'nat64-fakeip.example', '6to4-fakeip.example']) {
+      assert.equal((await sendConnectDetail(`${embedded}:${String(originPort)}`)).status, 403, `embedded ${embedded} must remain 403 even with local TUN`)
+      assert.equal((await sendHttpDetail(`http://${embedded}:${String(originPort)}/emb`, `${embedded}:${String(originPort)}`)).status, 403)
+    }
+    assert.deepEqual(upstreamConnects, [
+      `pinned-public.example:${String(originPort)}`,
+      `fakeip.example:${String(originPort)}`,
+      `fakeip-v6.example:${String(originPort)}`,
+      `dual-stack-fake-public.example:${String(originPort)}`,
+    ])
+
+    // 1b. Non-loopback upstream proxy must NEVER allow benchmark-IP (pure or dual-stack)
+    //     hostname forwarding even with local TUN.
+    prefs = { mode: 'custom', url: `http://remote-proxy.corp:${String(upstreamProxyPort)}`, bypass: '' }
+    assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 403)
+    assert.equal((await sendConnectDetail(`dual-stack-fake-public.example:${String(originPort)}`)).status, 403)
+    assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/remote`, `fakeip.example:${String(originPort)}`)).status, 403)
+    assert.equal((await sendHttpDetail(`http://dual-stack-fake-public.example:${String(originPort)}/remote`, `dual-stack-fake-public.example:${String(originPort)}`)).status, 403)
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxyPort)}`, bypass: '' }
+
+    const publicHttp = await sendHttpDetail(`http://pinned-public.example:${String(originPort)}/public`, `pinned-public.example:${String(originPort)}`)
+    assert.equal(publicHttp.status, 200)
+    assert.equal(publicHttp.body, 'upstream-http-ok')
+    assert.deepEqual(upstreamHttp, [{ url: `http://pinned-public.example:${String(originPort)}/public`, host: `pinned-public.example:${String(originPort)}` }])
+
+    const fakeHttp = await sendHttpDetail(`http://fakeip.example:${String(originPort)}/fake`, `fakeip.example:${String(originPort)}`)
+    assert.equal(fakeHttp.status, 200)
+    assert.equal(fakeHttp.body, 'upstream-http-ok')
+    assert.deepEqual(upstreamHttp.at(-1), { url: `http://fakeip.example:${String(originPort)}/fake`, host: `fakeip.example:${String(originPort)}` })
+
+    const dualStackHttp = await sendHttpDetail(`http://dual-stack-fake-public.example:${String(originPort)}/dual`, `dual-stack-fake-public.example:${String(originPort)}`)
+    assert.equal(dualStackHttp.status, 200)
+    assert.equal(dualStackHttp.body, 'upstream-http-ok')
+    assert.deepEqual(upstreamHttp.at(-1), { url: `http://dual-stack-fake-public.example:${String(originPort)}/dual`, host: `dual-stack-fake-public.example:${String(originPort)}` })
+
+    // 2. Corporate proxy-only DNS (#3548): ENOTFOUND / ETIMEDOUT / EAI_AGAIN fall back cleanly
+    //    to forwarding the hostname to the user's upstream HTTP proxy, while non-fallback DNS
+    //    errors (SERVFAIL) still fail closed with 502 and never touch the upstream proxy.
+    for (const host of ['nxdomain.example', 'timedout.example', 'eai-again.example']) {
+      assert.equal((await sendConnectDetail(`${host}:${String(originPort)}`)).status, 200, `CONNECT to proxy-only ${host} must forward hostname (#3548)`)
+      assert.equal(upstreamConnects.at(-1), `${host}:${String(originPort)}`)
+      assert.equal((await sendHttpDetail(`http://${host}:${String(originPort)}/x`, `${host}:${String(originPort)}`)).status, 200, `HTTP to proxy-only ${host} must forward hostname (#3548)`)
+      assert.equal(upstreamHttp.at(-1)?.url, `http://${host}:${String(originPort)}/x`)
+    }
+    const connectsBeforeDnsFailures = upstreamConnects.length
+    const httpBeforeDnsFailures = upstreamHttp.length
+    assert.equal((await sendConnectDetail(`servfail.example:${String(originPort)}`)).status, 502, 'non-fallback SERVFAIL must fail closed')
+    assert.equal((await sendHttpDetail(`http://servfail.example:${String(originPort)}/x`, `servfail.example:${String(originPort)}`)).status, 502)
+    assert.equal(upstreamConnects.length, connectsBeforeDnsFailures, 'SERVFAIL must not reach upstream CONNECT')
+    assert.equal(upstreamHttp.length, httpBeforeDnsFailures, 'SERVFAIL must not reach upstream HTTP')
+
+    // 3. Mixed fake-IP + private/LAN or embedded IPv4-mapped benchmark stays blocked and never contacts the upstream proxy.
+    for (const mixedBad of ['mixed-fake-lan.example', 'mixed-fake-mapped.example']) {
+      const mixedHttp = await sendHttpDetail(`http://${mixedBad}:${String(originPort)}/mixed`, `${mixedBad}:${String(originPort)}`)
+      assert.equal(mixedHttp.status, 403, `${mixedBad} HTTP must stay blocked`)
+      assert.equal(mixedHttp.headers['x-ds-bot-proxy-block'], 'ssrf')
+      assert.equal((await sendConnectDetail(`${mixedBad}:${String(originPort)}`)).status, 403, `${mixedBad} CONNECT must stay blocked`)
+    }
+    assert.equal(upstreamConnects.length, connectsBeforeDnsFailures)
+    assert.equal(upstreamHttp.length, httpBeforeDnsFailures)
+
+    // 4. Every 403 SSRF path in handleHttpRequest carries x-ds-bot-proxy-block: ssrf.
+    for (const [label, target, hostHeader] of [
+      ['metadata literal', `http://169.254.169.254:${String(originPort)}/latest`, `169.254.169.254:${String(originPort)}`],
+      ['loopback literal', `http://127.0.0.1:${String(originPort)}/loop`, `127.0.0.1:${String(originPort)}`],
+      ['loopback host', `http://localhost:${String(originPort)}/loop`, `localhost:${String(originPort)}`],
+      ['private literal', `http://10.0.0.1:${String(originPort)}/priv`, `10.0.0.1:${String(originPort)}`],
+      ['DNS private', `http://lan-10.example:${String(originPort)}/lan`, `lan-10.example:${String(originPort)}`],
+    ]) {
+      const reply = await sendHttpDetail(target, hostHeader)
+      assert.equal(reply.status, 403, `${label} must return 403`)
+      assert.equal(reply.headers['x-ds-bot-proxy-block'], 'ssrf', `${label} must carry x-ds-bot-proxy-block: ssrf`)
+    }
+    assert.equal(upstreamConnects.length, connectsBeforeDnsFailures)
+    assert.equal(upstreamHttp.length, httpBeforeDnsFailures)
+
+    // 5. Upstream SOCKS5 & SOCKS4 proxies:
+    //    - Explicit local-DNS socks5: and socks4: always pin verified public IPs, reject benchmark
+    //      DNS (even with local TUN active), and fail closed on ENOTFOUND/ETIMEDOUT (502).
+    //    - Remote-DNS socks5h:/socks4a: run local SSRF pre-checks (blocking private/metadata and
+    //      non-TUN benchmark DNS with 403), and forward hostnames (ATYP 0x03) for verified public
+    //      hosts, proxy-only DNS (#3548), and local-TUN loopback fake-IPs.
+    prefs = { mode: 'custom', url: `socks4://127.0.0.1:${String(socks5Port)}`, bypass: '' }
+    assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 403, 'explicit socks4: must reject benchmark DNS even with local TUN')
+    assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/s4`, `fakeip.example:${String(originPort)}`)).status, 403, 'explicit socks4: HTTP must reject benchmark DNS')
+    prefs = { mode: 'custom', url: `socks4a://127.0.0.1:${String(socks5Port)}`, bypass: '' }
+    localFakeIpTunActive = false
+    assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 403, 'socks4a: without local TUN must reject benchmark DNS')
+    assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/s4a`, `fakeip.example:${String(originPort)}`)).status, 403)
+    localFakeIpTunActive = true
+
+    prefs = { mode: 'custom', url: `socks5://127.0.0.1:${String(socks5Port)}`, bypass: '' }
+    assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 403, 'explicit socks5: must reject benchmark DNS even with local TUN')
+    assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/s5`, `fakeip.example:${String(originPort)}`)).status, 403, 'explicit socks5: HTTP must reject benchmark DNS')
+    assert.equal((await sendConnectDetail(`nxdomain.example:${String(originPort)}`)).status, 502, 'explicit socks5: must fail closed on ENOTFOUND')
+    assert.equal((await sendConnectDetail(`pinned-public.example:${String(originPort)}`)).status, 200, 'explicit socks5: pins verified public IPv4')
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x01, host: '93.184.216.34', port: originPort })
+
+    prefs = { mode: 'custom', url: `socks5h://127.0.0.1:${String(socks5Port)}`, bypass: '' }
+    localFakeIpTunActive = false
+    const socksSeenBeforeNoTun = socks5Seen.length
+    assert.equal((await sendConnectDetail(`fakeip.example:${String(originPort)}`)).status, 403, 'socks5h: without local TUN must reject benchmark DNS')
+    assert.equal((await sendHttpDetail(`http://fakeip.example:${String(originPort)}/s5h`, `fakeip.example:${String(originPort)}`)).status, 403)
+    assert.equal(socks5Seen.length, socksSeenBeforeNoTun)
+
+    // Without local TUN, socks5h: still forwards hostnames for verified public DNS and proxy-only DNS (#3548).
+    const socksPubHttp = await sendHttpDetail(`http://pinned-public.example:${String(originPort)}/via-socks5h`, `pinned-public.example:${String(originPort)}`)
+    assert.equal(socksPubHttp.status, 200)
+    assert.equal(socksPubHttp.body, `pinned-public.example:${String(originPort)}|/via-socks5h`)
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x03, host: 'pinned-public.example', port: originPort })
+
+    assert.equal((await sendHttpDetail(`http://nxdomain.example:${String(originPort)}/x`, `nxdomain.example:${String(originPort)}`)).status, 200)
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x03, host: 'nxdomain.example', port: originPort })
+    assert.equal((await sendConnectDetail(`timedout.example:${String(originPort)}`)).status, 200)
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x03, host: 'timedout.example', port: originPort })
+
+    // With local TUN active, socks5h: also forwards pure fake-IP hostnames on loopback, while SERVFAIL fails closed.
+    localFakeIpTunActive = true
+    const socksFake = await sendHttpDetail(`http://fakeip.example:${String(originPort)}/via-socks`, `fakeip.example:${String(originPort)}`)
+    assert.equal(socksFake.status, 200)
+    assert.equal(socksFake.body, `fakeip.example:${String(originPort)}|/via-socks`)
+    assert.deepEqual(socks5Seen.at(-1), { atyp: 0x03, host: 'fakeip.example', port: originPort })
+
+    const socksSeenBeforeServfail = socks5Seen.length
+    assert.equal((await sendConnectDetail(`servfail.example:${String(originPort)}`)).status, 502)
+    assert.equal(socks5Seen.length, socksSeenBeforeServfail, 'SOCKS5h must not contact upstream on non-fallback SERVFAIL')
+  } finally {
+    await bridge.close()
+    for (const sock of upstreamSockets) sock.destroy()
+    for (const sock of socks5Sockets) sock.destroy()
+    await Promise.all([
+      closeServer(upstreamProxy),
+      closeServer(socks5Server),
+      closeServer(origin),
+    ])
+  }
+})
+
+test('proxy bridge createPublicSessionScope isolates concurrent SSRF callbacks and pins intranet hosts via scope or dsbot X-DS-Bot-Pin-Ips', async () => {
+  const originHeaders = []
+  const origin = http.createServer((req, res) => {
+    originHeaders.push({ host: req.headers.host, url: req.url, pin: req.headers['x-ds-bot-pin-ips'] })
+    if (req.url === '/spoof-ssrf') {
+      res.writeHead(403, { 'content-type': 'text/plain', 'x-ds-bot-proxy-block': 'ssrf' }).end('spoofed origin 403')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' }).end(`ok:${req.headers.host ?? ''}`)
+  })
+  const originPort = await listen(origin)
+
+  const upstreamConnects = []
+  const upstreamSockets = new Set()
+  const upstreamProxy = http.createServer((_req, res) => res.writeHead(405).end())
+  upstreamProxy.on('connect', (req, clientSocket, head) => {
+    upstreamConnects.push(req.url)
+    upstreamSockets.add(clientSocket)
+    clientSocket.once('close', () => upstreamSockets.delete(clientSocket))
+    clientSocket.on('error', () => clientSocket.destroy())
+    const up = net.connect({ host: '127.0.0.1', port: originPort }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) up.write(head)
+      clientSocket.pipe(up)
+      up.pipe(clientSocket)
+    })
+    upstreamSockets.add(up)
+    up.once('close', () => upstreamSockets.delete(up))
+    up.on('error', () => clientSocket.destroy())
+    clientSocket.on('close', () => up.destroy())
+  })
+  const upstreamProxyPort = await listen(upstreamProxy)
+
+  let wikiIp = '10.0.0.5'
+  const dialedDirect = []
+  let prefs = { mode: 'direct', url: '', bypass: '' }
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    dnsLookup: async (host) => {
+      const bare = String(host).replace(/\.$/, '')
+      if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
+      if (bare === 'wiki.corp') return [{ address: wikiIp, family: 4 }]
+      if (bare === 'other.corp') return [{ address: '10.0.0.6', family: 4 }]
+      if (bare === 'bench.corp') return [{ address: '198.18.0.1', family: 4 }]
+      if (bare === 'bench6.corp') return [{ address: '2001:2::1', family: 6 }]
+      if (bare === 'rebind.example') return [{ address: '169.254.169.254', family: 4 }]
+      return [{ address: '93.184.216.34', family: 4 }]
+    },
+    dialDirect: ({ host }) => {
+      dialedDirect.push(host)
+      return net.connect({ host: '127.0.0.1', port: originPort })
+    },
+    hasLocalFakeIpTun: () => false,
+    timeoutMs: 3000,
+    log: { warn: () => {} },
+  })
+
+  const authOf = ({ username, password }) => `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
+  const sendConnect = (port, auth, authority, extraHeaders = {}) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { host: authority, 'proxy-authorization': auth, ...extraHeaders },
+    })
+    req.once('connect', (res, socket) => { socket.destroy(); resolve({ status: res.statusCode, headers: res.headers }) })
+    req.once('response', (res) => { res.resume(); resolve({ status: res.statusCode, headers: res.headers }) })
+    req.once('error', reject)
+    req.end()
+  })
+  const sendHttp = (port, auth, targetUrl, hostHeader, extraHeaders = {}) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close', ...extraHeaders },
+    }, (res) => {
+      res.resume()
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }))
+    })
+    req.once('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. Concurrent publicServer scopes isolate SSRF callbacks with zero cross-task bleed.
+    const eventsA = []
+    const eventsB = []
+    const scopeA = bridge.createPublicSessionScope({ onSsrfBlock: ev => eventsA.push(ev) })
+    const scopeB = bridge.createPublicSessionScope({ onSsrfBlock: ev => eventsB.push(ev) })
+    const credsA = scopeA.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.publicPort, realm: 'DS Bot' })
+    const credsB = scopeB.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.publicPort, realm: 'DS Bot' })
+    assert.ok(credsA && credsB && credsA.password !== credsB.password)
+    assert.equal(scopeA.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.port, realm: 'DS Bot' }), null)
+
+    const [okA, blockedB] = await Promise.all([
+      sendConnect(bridge.publicPort, authOf(credsA), `public.example:${String(originPort)}`),
+      sendConnect(bridge.publicPort, authOf(credsB), `rebind.example:${String(originPort)}`),
+    ])
+    assert.equal(okA.status, 200)
+    assert.equal(blockedB.status, 403)
+    assert.equal(blockedB.headers['x-ds-bot-proxy-block'], 'ssrf')
+    assert.deepEqual(eventsA, [], 'scope A must never receive SSRF events from concurrent scope B')
+    assert.equal(eventsB.length, 1)
+    assert.equal(eventsB[0].method, 'CONNECT')
+    assert.equal(eventsB[0].host, 'rebind.example')
+
+    // Scoped public credentials cannot authenticate on bridgePort or after dispose().
+    assert.equal((await sendConnect(bridge.port, authOf(credsA), `public.example:${String(originPort)}`)).status, 407)
+    scopeA.dispose()
+    scopeB.dispose()
+    assert.equal((await sendConnect(bridge.publicPort, authOf(credsA), `public.example:${String(originPort)}`)).status, 407)
+
+    // 2. Scoped intranet allowlist pins wiki.corp to 10.0.0.5 (direct & proxied) and blocks rebinds & other private hosts.
+    const intranetEvents = []
+    const intranetScope = bridge.createPublicSessionScope({
+      allowedPrivateHost: 'wiki.corp',
+      allowedPrivateIps: ['10.0.0.5'],
+      onSsrfBlock: ev => intranetEvents.push(ev),
+    })
+    const intranetAuth = authOf(intranetScope.answerLogin({
+      isProxy: true,
+      scheme: 'basic',
+      host: '127.0.0.1',
+      port: bridge.publicPort,
+      realm: 'DS Bot',
+    }))
+    assert.equal((await sendHttp(bridge.publicPort, intranetAuth, `http://wiki.corp:${String(originPort)}/docs`, `wiki.corp:${String(originPort)}`)).status, 200)
+    assert.equal(dialedDirect.at(-1), '10.0.0.5')
+    assert.equal((await sendConnect(bridge.publicPort, intranetAuth, `other.corp:${String(originPort)}`)).status, 403)
+    assert.equal((await sendConnect(bridge.publicPort, intranetAuth, `10.0.0.5:${String(originPort)}`)).status, 403, 'literal private IP stays blocked even when in allowedPrivateIps')
+    wikiIp = '10.0.0.99'
+    const reboundScope = await sendConnect(bridge.publicPort, intranetAuth, `wiki.corp:${String(originPort)}`)
+    assert.equal(reboundScope.status, 403, 'intranet host rebinding outside allowedPrivateIps must return 403')
+    assert.equal(reboundScope.headers['x-ds-bot-proxy-block'], 'ssrf')
+    assert.ok(intranetEvents.some(ev => ev.host === 'wiki.corp' && ev.method === 'CONNECT'))
+    wikiIp = '10.0.0.5'
+
+    // Through an upstream HTTP proxy, intranetScope pins 10.0.0.5 via IP-pinned CONNECT.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxyPort)}`, bypass: '' }
+    assert.equal((await sendHttp(bridge.publicPort, intranetAuth, `http://wiki.corp:${String(originPort)}/proxied`, `wiki.corp:${String(originPort)}`)).status, 200)
+    assert.equal(upstreamConnects.at(-1), `10.0.0.5:${String(originPort)}`)
+    intranetScope.dispose()
+
+    // 3. dsbot identity with X-DS-Bot-Pin-Ips restricts & pins intranet requests (HTTP & CONNECT),
+    //    strips the header before forwarding, and rejects rebinds; dsbot-public ignores the header.
+    const normalAuth = authOf({ username: 'dsbot', password: new URL(bridge.proxyUrl).password })
+    const pubAuth = authOf({ username: 'dsbot-public', password: new URL(bridge.publicProxyUrl).password })
+    assert.equal((await sendHttp(bridge.port, normalAuth, `http://wiki.corp:${String(originPort)}/pin-http`, `wiki.corp:${String(originPort)}`, { 'x-ds-bot-pin-ips': '10.0.0.5' })).status, 200)
+    assert.equal(upstreamConnects.at(-1), `10.0.0.5:${String(originPort)}`)
+    assert.equal(originHeaders.at(-1)?.pin, undefined, 'x-ds-bot-pin-ips must be stripped before reaching upstream/origin')
+    assert.equal((await sendConnect(bridge.port, normalAuth, `wiki.corp:${String(originPort)}`, { 'x-ds-bot-pin-ips': '10.0.0.5' })).status, 200)
+    assert.equal(upstreamConnects.at(-1), `10.0.0.5:${String(originPort)}`)
+
+    wikiIp = '192.168.1.99'
+    const reboundHttp = await sendHttp(bridge.port, normalAuth, `http://wiki.corp:${String(originPort)}/rebound`, `wiki.corp:${String(originPort)}`, { 'x-ds-bot-pin-ips': '10.0.0.5' })
+    assert.equal(reboundHttp.status, 403)
+    assert.equal(reboundHttp.headers['x-ds-bot-proxy-block'], 'ssrf')
+    const reboundConnect = await sendConnect(bridge.port, normalAuth, `wiki.corp:${String(originPort)}`, { 'x-ds-bot-pin-ips': '10.0.0.5' })
+    assert.equal(reboundConnect.status, 403)
+    assert.equal(reboundConnect.headers['x-ds-bot-proxy-block'], 'ssrf')
+
+    // dsbot-public never allows X-DS-Bot-Pin-Ips to widen blockPrivate.
+    wikiIp = '10.0.0.5'
+    assert.equal((await sendHttp(bridge.port, pubAuth, `http://wiki.corp:${String(originPort)}/forge`, `wiki.corp:${String(originPort)}`, { 'x-ds-bot-pin-ips': '10.0.0.5' })).status, 403)
+    assert.equal((await sendConnect(bridge.port, pubAuth, `wiki.corp:${String(originPort)}`, { 'x-ds-bot-pin-ips': '10.0.0.5' })).status, 403)
+
+    // 4. Upstream HTTP responses carrying spoofed X-DS-Bot-Proxy-Block: ssrf have that header stripped.
+    prefs = { mode: 'direct', url: '', bypass: '' }
+    const spoofed = await sendHttp(bridge.port, pubAuth, `http://public.example:${String(originPort)}/spoof-ssrf`, `public.example:${String(originPort)}`)
+    assert.equal(spoofed.status, 403)
+    assert.equal(spoofed.headers['x-ds-bot-proxy-block'], undefined, 'proxy bridge must strip upstream spoofed x-ds-bot-proxy-block header')
+
+    // 5. createPublicSessionScope allowlist defense-in-depth rejects benchmark/public/metadata/loopback IPs.
+    const benchScope = bridge.createPublicSessionScope({
+      allowedPrivateHost: 'bench.corp',
+      allowedPrivateIps: ['198.18.0.1', '2001:2::1', '93.184.216.34', '127.0.0.1', '169.254.169.254'],
+    })
+    const benchAuth = authOf(benchScope.answerLogin({
+      isProxy: true,
+      scheme: 'basic',
+      host: '127.0.0.1',
+      port: bridge.publicPort,
+      realm: 'DS Bot',
+    }))
+    assert.equal((await sendConnect(bridge.publicPort, benchAuth, `bench.corp:${String(originPort)}`)).status, 403, 'benchmark IPv4 must be filtered out of allowedPrivateIps')
+    const bench6Scope = bridge.createPublicSessionScope({
+      allowedPrivateHost: 'bench6.corp',
+      allowedPrivateIps: ['2001:2::1'],
+    })
+    const bench6Auth = authOf(bench6Scope.answerLogin({
+      isProxy: true,
+      scheme: 'basic',
+      host: '127.0.0.1',
+      port: bridge.publicPort,
+      realm: 'DS Bot',
+    }))
+    assert.equal((await sendConnect(bridge.publicPort, bench6Auth, `bench6.corp:${String(originPort)}`)).status, 403, 'benchmark IPv6 must be filtered out of allowedPrivateIps')
+    benchScope.dispose()
+    bench6Scope.dispose()
   } finally {
     await bridge.close()
     for (const sock of upstreamSockets) sock.destroy()

@@ -124,7 +124,7 @@ function normalizeResolvedRecords(rawRecords, { loopbackAllowed = false, allowBe
   if (rejectedCount > 0) {
     if (isHostname && !loopbackAllowed && !allowBenchmarkIp && rejectedCount === benchmarkRejectedCount && out.length === 0) {
       throw invalid(
-        'Event probes cannot target loopback or private network addresses (DNS resolved to RFC 2544 198.18.0.0/15, often from a TUN fake-IP proxy; configure HTTPS_PROXY/HTTP_PROXY or exclude this host in fake-ip-filter)',
+        'Event probes cannot target loopback or private network addresses (DNS resolved to RFC 2544 198.18.0.0/15 / RFC 5180 2001:2::/48, often from a TUN fake-IP proxy; configure HTTPS_PROXY/HTTP_PROXY or exclude this host in fake-ip-filter)',
       )
     }
     throw invalid('Event probes cannot target loopback or private network addresses')
@@ -405,7 +405,7 @@ function requestViaProxy(resolved, {
     const isDesktopBridgeBlock = isBridgeSsrfHeader || isLoopbackPublicBridge
     if (statusCode === 403 && isDesktopBridgeBlock && resolved.onlyBenchmarkDns) {
       return invalid(
-        'Event probes cannot target loopback or private network addresses (proxy refused CONNECT with HTTP 403 after DNS resolved to RFC 2544 198.18.0.0/15; switch desktop proxy mode from Direct to System/Custom proxy or exclude this host in fake-ip-filter)',
+        'Event probes cannot target loopback or private network addresses (proxy refused CONNECT with HTTP 403 after DNS resolved to RFC 2544 198.18.0.0/15 / RFC 5180 2001:2::/48; switch desktop proxy mode from Direct to System/Custom proxy or exclude this host in fake-ip-filter)',
       )
     }
     if (statusCode === 403 && isDesktopBridgeBlock) {

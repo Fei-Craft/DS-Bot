@@ -20,7 +20,7 @@ import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { CHATGPT_METHODS, createChatGPTBridge } from './chatgpt-bridge.mjs'
 import { createProxyBridge } from './proxy-bridge.mjs'
 import { readEnvProxyConfig, readProxyPrefs, stripBrackets, toChromiumProxyConfig, writeProxyPrefs } from './proxy-prefs.mjs'
-import { createWebFetchBridge } from './web-fetch.mjs'
+import { createWebFetchBridge, createWebFetchSessionProxy } from './web-fetch.mjs'
 import { createComputerIndicator, indicatorHtml } from './computer-indicator.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
 import { badgeCount, createNotifications } from './notifications.mjs'
@@ -285,6 +285,17 @@ async function applySessionProxy(ses) {
   await ses.setProxy(config)
 }
 
+// Public and DNS-private intranet web-fetch sessions route through the bridge's DNS-pinned
+// public-only listener via a per-task credential scope so Chromium never resolves target DNS
+// itself, HTTPS CONNECT SSRF 403 blocks correlate cleanly in-process, and intranet domains stay
+// pinned to their initial private IP set. Explicit literal local/LAN fetches keep the default
+// proxy setting. Fail closed when the bridge is unavailable rather than reusing stale rules.
+const applyWebFetchSessionProxy = createWebFetchSessionProxy({
+  applyDefaultSessionProxy: applySessionProxy,
+  getPublicSessionProxy: () => proxyBridge?.publicSessionProxy?.(),
+  createPublicSessionScope: opts => proxyBridge?.createPublicSessionScope?.(opts),
+})
+
 // electron-updater's session goes through the bridge, which follows the setting live, so the
 // update check and download honor the same proxy as the rest of the app: the launch
 // environment and $DSH_HOME/.env in `system` mode, and SOCKS proxies with credentials, which
@@ -434,8 +445,9 @@ const shell = createShell({
   // Without a tray the close asks whether the app should end; unasked, the window minimizes.
   fallback: { show: options => boxInWindow(options, options.cancelId) },
 })
-app.on('login', (event, _webContents, details, authInfo, callback) => {
-  const bridgeCreds = proxyBridge?.answerLogin(authInfo)
+app.on('login', (event, webContents, details, authInfo, callback) => {
+  const webFetchCreds = webFetch?.answerProxyLogin?.(webContents, authInfo)
+  const bridgeCreds = webFetchCreds ?? proxyBridge?.answerLogin(authInfo)
   if (!bridgeCreds && !isActiveCustomProxyAuth(authInfo)) return
   event.preventDefault()
   const creds = bridgeCreds ?? resolveProxyLogin(details, authInfo)
@@ -782,7 +794,7 @@ async function prepare() {
   startWindow.open(startKind())
   startupStep('startWindow.open', openAt)
   if (!webFetch) {
-    webFetch = createWebFetchBridge({ BrowserWindow, session, configureSession: applySessionProxy, onProxyLogin: resolveProxyLogin })
+    webFetch = createWebFetchBridge({ BrowserWindow, session, configureSession: applyWebFetchSessionProxy, onProxyLogin: resolveProxyLogin })
   }
   const proxyWork = proxyBridge === undefined
     ? (async () => {
