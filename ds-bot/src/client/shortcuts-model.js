@@ -567,7 +567,15 @@ export function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), 
   return effective
 }
 
-export function loadShortcutOverrides(storage = typeof localStorage === 'undefined' ? null : localStorage, mac = isMacPlatform()) {
+function defaultLocalStorage() {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+export function loadShortcutOverrides(storage = defaultLocalStorage(), mac = isMacPlatform()) {
   if (!storage) return {}
   try {
     const raw = storage.getItem(STORAGE_KEY)
@@ -595,7 +603,7 @@ export function loadShortcutOverrides(storage = typeof localStorage === 'undefin
   }
 }
 
-export function saveShortcutOverrides(overrides, storage = typeof localStorage === 'undefined' ? null : localStorage, mac = isMacPlatform()) {
+export function saveShortcutOverrides(overrides, storage = defaultLocalStorage(), mac = isMacPlatform()) {
   if (!storage) return
   try {
     let parsed = {}
@@ -649,7 +657,7 @@ export function dispatchShortcutMouseRecord(binding) {
  * Keeps explicit persisted overrides separate from derived upgrade-conflict suppressions.
  */
 export function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
-  const resolveStorage = () => (storage !== undefined ? storage : (typeof localStorage === 'undefined' ? null : localStorage))
+  const resolveStorage = () => (storage !== undefined ? storage : defaultLocalStorage())
   let explicit = loadShortcutOverrides(resolveStorage(), mac)
   let effective = resolveEffectiveOverrides(explicit, mac, 'desktop')
   const listeners = new Set()

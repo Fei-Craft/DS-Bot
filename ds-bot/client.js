@@ -93273,7 +93273,14 @@ function resolveEffectiveOverrides(explicit = {}, mac = isMacPlatform(), host = 
   }
   return effective;
 }
-function loadShortcutOverrides(storage = typeof localStorage === "undefined" ? null : localStorage, mac = isMacPlatform()) {
+function defaultLocalStorage() {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+function loadShortcutOverrides(storage = defaultLocalStorage(), mac = isMacPlatform()) {
   if (!storage) return {};
   try {
     const raw = storage.getItem(STORAGE_KEY);
@@ -93300,7 +93307,7 @@ function loadShortcutOverrides(storage = typeof localStorage === "undefined" ? n
     return {};
   }
 }
-function saveShortcutOverrides(overrides, storage = typeof localStorage === "undefined" ? null : localStorage, mac = isMacPlatform()) {
+function saveShortcutOverrides(overrides, storage = defaultLocalStorage(), mac = isMacPlatform()) {
   if (!storage) return;
   try {
     let parsed = {};
@@ -93346,7 +93353,7 @@ function dispatchShortcutMouseRecord(binding) {
   return activeMouseRecorder(binding) === true;
 }
 function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
-  const resolveStorage = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
+  const resolveStorage = () => storage !== void 0 ? storage : defaultLocalStorage();
   let explicit = loadShortcutOverrides(resolveStorage(), mac);
   let effective = resolveEffectiveOverrides(explicit, mac, "desktop");
   const listeners6 = /* @__PURE__ */ new Set();
