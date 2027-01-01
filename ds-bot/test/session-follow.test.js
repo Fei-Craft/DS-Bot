@@ -1130,9 +1130,9 @@ test('the opening snapshot is byte-budgeted and an oversized single record becom
   const got = await events(await open('id=session-main&max=40'))
   const snap = got.find(({ event, data }) => event === 'frame' && data?.type === 'snapshot')?.data
   assert.ok(snap, 'opening snapshot frame is emitted')
-  assert.ok(snap.snapshotTruncated?.budgetBytes === BUDGET, 'snapshotTruncated metadata must name the 2 MiB budget')
+  assert.deepEqual(snap.snapshotTruncated, { droppedMessages: 1, budgetBytes: BUDGET }, 'droppedMessages counts both cut records and the placeholder-replaced one')
   const serialized = JSON.stringify(snap)
-  assert.ok(serialized.length <= BUDGET, 'opening snapshot must fit the 2 MiB byte budget')
+  assert.ok(Buffer.byteLength(serialized) <= BUDGET, 'opening snapshot must fit the 2 MiB byte budget')
   assert.ok(!serialized.includes(huge), 'the oversized record text must not pass through unmodified')
   assert.ok(serialized.includes('omitted from the opening snapshot'), 'the oversized record must be replaced by a placeholder')
 });

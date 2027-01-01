@@ -473,7 +473,53 @@ export function install(rt) {
     throw stale('Session history no longer reaches the reconnect position')
   }
 
-  async function* resumedFollow(request, after, signal) {
+  // The window reads one whole SSE frame into a fixed char buffer and drops the stream when a
+// single frame overshoots it. A heavy tool session can pack more than that into the opening
+// snapshot alone, so the opening frame is byte-budgeted here: newest records are kept, older
+// ones are dropped, and a record bigger than the whole budget is replaced by a placeholder
+// keeping its event's type/seq/id so the transcript chain still renders.
+const SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
+const SNAPSHOT_BUDGET_RESERVE = 256
+const sseFrameBytes = value => Buffer.byteLength('event: frame\n' + JSON.stringify(value) + '\n\n')
+const oversizePlaceholder = (record, bytes) => ({
+  ...record,
+  event: {
+    ...record?.event,
+    data: {
+      ...(record?.event?.data ?? {}),
+      content: [{ type: 'text', text: '[message omitted from the opening snapshot: larger than the 2 MiB budget (' + Math.max(1, Math.round(bytes / 1024)) + ' KB). Scroll earlier history to view it.]' }],
+    },
+  },
+})
+function budgetSnapshot(value) {
+  if (value?.type !== 'snapshot' || !Array.isArray(value.records) || sseFrameBytes(value) <= SNAPSHOT_MAX_BYTES) return value
+  const empty = sseFrameBytes({ ...value, records: [] })
+  const kept = []
+  let dropped = 0
+  let used = empty + SNAPSHOT_BUDGET_RESERVE
+  for (let i = value.records.length - 1; i >= 0; i -= 1) {
+    const record = value.records[i]
+    const bytes = Buffer.byteLength(JSON.stringify(record)) + 1
+    if (used + bytes <= SNAPSHOT_MAX_BYTES) {
+      kept.push(record)
+      used += bytes
+      continue
+    }
+    if (bytes > SNAPSHOT_MAX_BYTES - empty) {
+      const placeholder = oversizePlaceholder(record, bytes - 1)
+      kept.push(placeholder)
+      used += Buffer.byteLength(JSON.stringify(placeholder)) + 1
+      dropped += 1
+      continue
+    }
+    dropped += i + 1
+    break
+  }
+  if (dropped === 0) return value
+  return { ...value, records: kept.reverse(), snapshotTruncated: { droppedMessages: dropped, budgetBytes: SNAPSHOT_MAX_BYTES } }
+}
+
+async function* resumedFollow(request, after, signal) {
     const rawOpeningTimeout = rt.config?.sessionFollowOpeningTimeoutMs
     const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
       ? rawOpeningTimeout
@@ -834,7 +880,7 @@ export function install(rt) {
                 if (stop.signal.aborted) break
                 if (!live) await waitForDemand()
                 const { address } = follow.request
-                const value = frame?.type === 'snapshot' ? withMentionRecords(address, frame, projectText)
+                const value = frame?.type === 'snapshot' ? budgetSnapshot(withMentionRecords(address, frame, projectText))
                   : frame?.type === 'event' ? { ...frame, event: projectEvent(address, frame.event, { live }) } : projectStream(address, frame, projectText)
                 if (stop.signal.aborted || !write('frame', value, { live })) break
                 if (frame?.type === 'snapshot') {
