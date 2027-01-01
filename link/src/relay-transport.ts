@@ -25,6 +25,20 @@ import {
 import { fromBase64Url, toBase64Url } from './keys.ts'
 import { BaseTransport, type SecureHandshakeTransport, waitForRelayCapacity } from './transport.ts'
 
+export function tailscaleUrlHost(url: string): string | undefined {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return undefined
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '')
+    if (hostname.endsWith('.ts.net')) return hostname
+    if (/^100\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) {
+      const [, subnet] = hostname.split('.').map(Number)
+      if (subnet >= 64 && subnet <= 127) return hostname
+    }
+  } catch {}
+  return undefined
+}
+
 export interface RelayTransportOptions {
   deviceId: string
   identityKey: string
@@ -419,7 +433,8 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
 
   getStats(): TransportStats {
     const connected = this.socket?.readyState === 1
-    return { mode: connected ? 'Relay' : 'Disconnected', connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived }
+    const mode = !connected ? 'Disconnected' : tailscaleUrlHost(this.url) ? 'Tailscale' : 'Relay'
+    return { mode, connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived }
   }
 
   private offeredCapabilities(): string[] {

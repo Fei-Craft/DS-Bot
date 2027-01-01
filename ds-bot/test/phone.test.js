@@ -915,7 +915,7 @@ function tailscaleHarness(t, home, execFileFn, opts = {}) {
     load: async () => {},
     readOnly: () => undefined,
     feedTap: () => () => {},
-    notifyLive: () => {},
+    notifyLive: opts.notifyLive ?? (() => {}),
   }
   installPhone(rt, {
     probeTailscaleFn: opts.probeTailscaleFn ?? (async () => ({
@@ -928,7 +928,8 @@ function tailscaleHarness(t, home, execFileFn, opts = {}) {
       nodeName: 'desk',
       httpsEnabled: true,
     })),
-    probeSshFn: async () => ({ available: true, version: 'OpenSSH_9.9' }),
+    probeSshFn: opts.probeSshFn ?? (async () => ({ available: true, version: 'OpenSSH_9.9' })),
+    ...(opts.tailscaleProbeIntervalMs !== undefined ? { tailscaleProbeIntervalMs: opts.tailscaleProbeIntervalMs } : {}),
     execFileFn,
   })
   rt.phoneServe(async (endpoint) => ({ ok: true, value: { endpoint, ok: true } }))
@@ -948,6 +949,105 @@ function writeServeOwner(home, patch) {
     ...patch,
   }))
 }
+
+test('read-only Tailscale refresh does not change the saved phone configuration', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-read-only-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeServeOwner(home, { on: false, tailscaleLastDnsName: 'old.tail99.ts.net' })
+  const { rt } = tailscaleHarness(t, home, makeFakeTailscale().execFileFn)
+  rt.readOnly = () => 'The team is open elsewhere'
+  rt.phoneView()
+
+  const ownerConfig = { ...phoneJson(home), tailscaleLastDnsName: 'owner.tail99.ts.net' }
+  writeServeOwner(home, ownerConfig)
+  const view = await rt.phoneEndpoint('phone-probe')
+  assert.equal(view.probe.tailscale.dnsName, 'desk.tail99.ts.net')
+  assert.deepEqual(phoneJson(home), ownerConfig)
+})
+
+test('Tailscale refresh restores an active Serve bridge after its route is removed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-reset-refresh-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const fake = makeFakeTailscale()
+  const { rt } = tailscaleHarness(t, home, fake.execFileFn)
+  const isOnline = view => view.status === 'online'
+  await until(async () => rt.phoneView(), isOnline)
+  const key = 'desk.tail99.ts.net:8443'
+  const firstRoute = fake.state.config.Web[key].Handlers['/']
+  const writes = () => fake.state.calls.filter(([, args]) => args.includes('--bg')).length
+
+  await rt.phoneEndpoint('phone-probe')
+  assert.equal(writes(), 1, 'a healthy route should not restart on refresh')
+  fake.state.failStatus = true
+  await rt.phoneEndpoint('phone-probe')
+  assert.equal(writes(), 1, 'an unreadable Serve config is not evidence the route disappeared')
+  assert.deepEqual(fake.state.config.Web[key].Handlers['/'], firstRoute)
+  fake.state.failStatus = false
+
+  await fake.execFileFn('tailscale', ['serve', 'reset'])
+  assert.equal(rt.phoneView().status, 'online', 'the listener does not notice the external reset')
+  await rt.phoneEndpoint('phone-probe')
+  await until(async () => rt.phoneView(), isOnline)
+  assert.equal(writes(), 2)
+  assert.match(fake.state.config.Web[key].Handlers['/'].Proxy, /^http:\/\/127\.0\.0\.1:\d+$/)
+})
+
+test('Tailscale hostname refresh restarts Serve, replaces old QR codes, and clears the warning on re-pair or removal', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-rename-'))
+  const fake = makeFakeTailscale()
+  const { ctx, rt } = tailscaleHarness(t, home, fake.execFileFn, {
+    probeTailscaleFn: async () => ({
+      installed: true, running: true, cliPath: 'tailscale',
+      dnsName: fake.state.hostKey, httpsEnabled: true,
+    }),
+  })
+  const logs = []
+  ctx.logger.info = (text) => logs.push(text)
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true })
+  })
+  await rt.phoneEndpoint('phone-set', { mode: 'tailscale', tailscale: { localPort: 0 }, on: true })
+  const before = await until(async () => rt.phoneView(), view => view.status === 'online')
+  const pairAt = async (view) => {
+    const { pairing } = await rt.phoneEndpoint('phone-pair')
+    const offer = parsePairingUri(pairing.uri)
+    assert.equal(offer.server, view.server)
+    const paired = phone({ ...offer, server: `ws://127.0.0.1:${view.listening.port}/v1/link` }, { pairingCode: offer.code })
+    await paired.client.connect()
+    return paired
+  }
+  const oldPhone = await pairAt(before)
+  assert.deepEqual(logs, ['Phone session ready (mode: Tailscale, transport: Tailscale)'])
+  const ticket = await rt.phoneEndpoint('phone-pair')
+  assert.ok(ticket.pairing)
+  assert.equal(before.tailscale.renamed, undefined)
+
+  fake.state.hostKey = 'renamed.tail99.ts.net'
+  await rt.phoneEndpoint('phone-probe')
+  const renamed = await until(async () => rt.phoneView(), view => view.status === 'online' && view.server.includes('renamed.'))
+  assert.equal(renamed.pairing, null)
+  assert.equal(renamed.phones.length, 1)
+  assert.equal(renamed.phones[0].connected, false)
+  assert.deepEqual(renamed.tailscale.renamed, { previous: 'desk.tail99.ts.net', current: 'renamed.tail99.ts.net' })
+  assert.equal(phoneJson(home).tailscaleLastDnsName, 'renamed.tail99.ts.net')
+  assert.deepEqual(phoneJson(home).tailscaleRenamed, renamed.tailscale.renamed)
+  assert.deepEqual(Object.keys(fake.state.config.Web), ['renamed.tail99.ts.net:8443'])
+
+  const newPhone = await pairAt(renamed)
+  await until(async () => rt.phoneView(), view => view.phones.some(entry => entry.connected) && !view.tailscale.renamed)
+  assert.equal(phoneJson(home).tailscaleRenamed, undefined)
+
+  fake.state.hostKey = 'again.tail99.ts.net'
+  await rt.phoneEndpoint('phone-probe')
+  const again = await until(async () => rt.phoneView(), view => view.status === 'online' && view.server.includes('again.'))
+  assert.equal(again.tailscale.renamed?.previous, 'renamed.tail99.ts.net')
+  for (const entry of again.phones) await rt.phoneEndpoint('phone-remove', { id: entry.id })
+  assert.equal(rt.phoneView().tailscale.renamed, undefined)
+  assert.equal(phoneJson(home).tailscaleRenamed, undefined)
+  await Promise.all([oldPhone.client.close(), newPhone.client.close()])
+})
 
 test('tailscale serve ownership persists in phone.json and recovers the ephemeral-port route after an unclean exit', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-owned-'))
@@ -1150,6 +1250,206 @@ test('tailscale serve fails fast with actionable error when tailnet HTTPS certif
   assert.equal(directView.error, undefined)
   const paired = await run.rt.phoneEndpoint('phone-pair')
   assert.ok(paired?.pairing?.uri && parsePairingUri(paired.pairing.uri))
+})
+
+test('Tailscale Serve retries an interface-only startup probe and keeps serving across a later fallback', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-probe-fallback-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const fake = makeFakeTailscale()
+  let hasDns = false
+  const { rt } = tailscaleHarness(t, home, fake.execFileFn, {
+    probeTailscaleFn: async () => ({
+      installed: true, running: true, ip: '100.77.8.9', cliPath: 'tailscale',
+      dnsName: hasDns ? fake.state.hostKey : null,
+    }),
+  })
+  await until(async () => rt.phoneView(), view => /MagicDNS/.test(view.error))
+  hasDns = true
+  const online = await until(async () => rt.phoneView(), view => view.status === 'online')
+  assert.equal(fake.state.calls.filter(([, args]) => args.includes('--bg')).length, 1)
+
+  hasDns = false
+  const afterFallback = await rt.phoneEndpoint('phone-probe')
+  assert.equal(afterFallback.probe.tailscale.dnsName, null)
+  assert.equal(afterFallback.status, 'online')
+  assert.equal(afterFallback.server, online.server)
+  assert.deepEqual(afterFallback.listening, online.listening)
+  assert.equal(afterFallback.tailscale.renamed, undefined)
+  assert.equal(fake.state.calls.filter(([, args]) => args.includes('--bg')).length, 1)
+})
+
+test('Tailscale rename between probe and serve --bg preserves tailscaleServeOwned across stop and ephemeral-port restart', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-rename-race-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const fake = makeFakeTailscale({ hostKey: 'old.tail99.ts.net' })
+  let renamedBeforeWrite = false
+  const execFileFn = async (bin, args) => {
+    if (!renamedBeforeWrite && args[0] === 'serve' && args.includes('--bg')) {
+      renamedBeforeWrite = true
+      fake.state.hostKey = 'new.tail99.ts.net'
+    }
+    return fake.execFileFn(bin, args)
+  }
+  const probeTailscaleFn = async () => ({
+    installed: true,
+    running: true,
+    cliPath: 'tailscale',
+    ip: '100.77.8.9',
+    dnsName: fake.state.hostKey,
+    httpsEnabled: true,
+  })
+
+  // Run 1: probe sees old.tail99.ts.net, then rename lands before `serve --bg`.
+  // Stopping before the next probe must preserve tailscaleServeOwned for the route
+  // now active under new.tail99.ts.net.
+  const run1 = tailscaleHarness(t, home, execFileFn, { probeTailscaleFn })
+  const view1 = await until(async () => run1.rt.phoneView(), v => v.status === 'online')
+  const target1 = `http://127.0.0.1:${view1.listening.port}`
+  assert.deepEqual(fake.state.config.Web['new.tail99.ts.net:8443'].Handlers['/'], { Proxy: target1 })
+  await run1.ctx.dispose()
+  assert.deepEqual(
+    phoneJson(home).tailscaleServeOwned,
+    { byPort: { '8443': [target1] } },
+    'stop must retain ownership of the route written under the new live hostname',
+  )
+  assert.deepEqual(fake.state.config.Web['new.tail99.ts.net:8443'].Handlers['/'], { Proxy: target1 })
+
+  // Run 2: ephemeral port changes; restart under new.tail99.ts.net must adopt and
+  // replace the route instead of locking out with "already serves another app at /".
+  const blocker = createServer()
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject)
+    blocker.listen(view1.listening.port, '127.0.0.1', resolve)
+  })
+  t.after(() => new Promise(resolve => blocker.close(() => resolve())))
+  const run2 = tailscaleHarness(t, home, fake.execFileFn, { probeTailscaleFn })
+  const view2 = await until(async () => run2.rt.phoneView(), v => v.status === 'online' && v.server.includes('new.tail99.ts.net'))
+  assert.notEqual(view2.listening.port, view1.listening.port)
+  const target2 = `http://127.0.0.1:${view2.listening.port}`
+  assert.deepEqual(fake.state.config.Web['new.tail99.ts.net:8443'].Handlers['/'], { Proxy: target2 })
+  assert.deepEqual(phoneJson(home).tailscaleServeOwned, { byPort: { '8443': [target2] } })
+  await run2.ctx.dispose()
+
+  // Variant 2: rename + partial write timeout before `serve --bg` resolves.
+  const home2 = mkdtempSync(join(tmpdir(), 'dsb-phone-serve-rename-timeout-'))
+  t.after(() => rmSync(home2, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home2, {})
+  const fake2 = makeFakeTailscale({ hostKey: 'alpha.tail99.ts.net' })
+  let timedOutOnce = false
+  const execFileFn2 = async (bin, args) => {
+    if (!timedOutOnce && args[0] === 'serve' && args.includes('--bg')) {
+      timedOutOnce = true
+      fake2.state.hostKey = 'beta.tail99.ts.net'
+      await fake2.execFileFn(bin, args)
+      throw new Error('ETIMEDOUT waiting for tailscale CLI')
+    }
+    return fake2.execFileFn(bin, args)
+  }
+  const run3 = tailscaleHarness(t, home2, execFileFn2, {
+    probeTailscaleFn: async () => ({
+      installed: true, running: true, cliPath: 'tailscale',
+      ip: '100.77.8.9', dnsName: fake2.state.hostKey, httpsEnabled: true,
+    }),
+  })
+  const failed = await until(async () => run3.rt.phoneView(), v => v.status === 'offline' && /ETIMEDOUT/.test(v.error ?? ''))
+  assert.ok(failed.error)
+  const leakedTarget = fake2.state.config.Web['beta.tail99.ts.net:8443'].Handlers['/'].Proxy
+  assert.deepEqual(phoneJson(home2).tailscaleServeOwned, { byPort: { '8443': [leakedTarget] } })
+  await run3.rt.phoneEndpoint('phone-probe')
+  const recovered = await until(async () => run3.rt.phoneView(), v => v.status === 'online' && v.server.includes('beta.tail99.ts.net'))
+  assert.equal(recovered.error, undefined)
+  await run3.ctx.dispose()
+})
+
+test('periodic Tailscale rename poll skips ssh -V and suppresses redundant notifyLive when unchanged', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-ts-poll-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const fake = makeFakeTailscale({ hostKey: 'steady.tail99.ts.net' })
+  let tsProbes = 0
+  let sshProbes = 0
+  const liveNotices = []
+  const { rt } = tailscaleHarness(t, home, fake.execFileFn, {
+    tailscaleProbeIntervalMs: 25,
+    notifyLive: kind => liveNotices.push(kind),
+    probeTailscaleFn: async () => {
+      tsProbes += 1
+      return {
+        installed: true,
+        cliPath: 'tailscale',
+        running: true,
+        backendState: 'Running',
+        ip: '100.77.8.9',
+        dnsName: fake.state.hostKey,
+        nodeName: fake.state.hostKey.split('.')[0],
+        httpsEnabled: true,
+      }
+    },
+    probeSshFn: async () => {
+      sshProbes += 1
+      return { available: true, version: 'OpenSSH_9.9' }
+    },
+  })
+
+  await until(async () => rt.phoneView(), v => v.status === 'online')
+  const baselineTsProbes = tsProbes
+  const baselineSshProbes = sshProbes
+  liveNotices.length = 0
+
+  await until(async () => tsProbes, count => count >= baselineTsProbes + 3)
+  assert.equal(sshProbes, baselineSshProbes, 'periodic Tailscale poll must not spawn ssh -V')
+  assert.deepEqual(liveNotices, [], 'unchanged Tailscale ticks must not emit redundant phone live updates')
+  assert.deepEqual(rt.phoneView().probe.ssh, { available: true, version: 'OpenSSH_9.9' })
+
+  // When the Tailscale hostname actually changes, the periodic poll detects it and notifies live.
+  fake.state.hostKey = 'moved.tail99.ts.net'
+  const moved = await until(async () => rt.phoneView(), v => v.status === 'online' && v.server.includes('moved.tail99.ts.net'))
+  assert.ok(liveNotices.includes('phone'))
+  assert.equal(moved.probe.tailscale.dnsName, 'moved.tail99.ts.net')
+  assert.equal(phoneJson(home).tailscaleLastDnsName, 'moved.tail99.ts.net')
+})
+
+test('Tailscale Serve keeps staleServeHosts visible across an offline Refresh retry without flickering', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-ts-stale-flicker-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeServeOwner(home, {})
+  const oldKey = 'old.tail99.ts.net:8443'
+  const fake = makeFakeTailscale({
+    hostKey: 'desk.tail99.ts.net',
+    config: {
+      TCP: { '8443': { HTTPS: true } },
+      Web: { [oldKey]: { Handlers: { '/': { Text: 'user app' } } } },
+    },
+  })
+  let holdServeStatus = null
+  const execFileFn = async (bin, args) => {
+    if (holdServeStatus !== null && args[0] === 'serve' && args[1] === 'status') {
+      await holdServeStatus
+    }
+    return fake.execFileFn(bin, args)
+  }
+  const { rt } = tailscaleHarness(t, home, execFileFn, {
+    probeTailscaleFn: async () => ({
+      installed: true, running: true, cliPath: 'tailscale',
+      ip: '100.77.8.9', dnsName: fake.state.hostKey, httpsEnabled: true,
+    }),
+  })
+  const failed = await until(async () => rt.phoneView(), v => v.status === 'offline' && v.tailscale.staleServeHosts.length > 0)
+  assert.deepEqual(failed.tailscale.staleServeHosts, [oldKey])
+
+  let releaseStatus
+  holdServeStatus = new Promise(resolve => { releaseStatus = resolve })
+  const retrying = await rt.phoneEndpoint('phone-probe')
+  assert.equal(retrying.status, 'connecting')
+  assert.deepEqual(retrying.tailscale.staleServeHosts, [oldKey], 'staleServeHosts must not flicker empty after stop() during retry')
+  holdServeStatus = null
+  releaseStatus()
+  await until(async () => rt.phoneView(), v => v.status === 'offline' && v.tailscale.staleServeHosts.length > 0)
+
+  await rt.phoneEndpoint('phone-set', { on: false })
+  assert.deepEqual(rt.phoneView().tailscale.staleServeHosts, [], 'disabling phone access clears staleServeHosts')
 })
 
 test('tailscale serve recovers via phone-probe after tailnet HTTPS certificates are enabled (#4520)', async (t) => {

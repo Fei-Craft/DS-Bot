@@ -236,6 +236,34 @@ test('events from a stale relay socket are ignored', async () => {
   assert.equal(current.sent.length, 1)
 })
 
+test('transport stats distinguish Tailscale endpoints from relays', async () => {
+  for (const [url, mode] of [
+    ['wss://node.tail.ts.net.:8443/v1/link', 'Tailscale'],
+    ['ws://100.64.1.2:8789/v1/link', 'Tailscale'],
+    ['ws://100.127.255.255:8789/v1/link', 'Tailscale'],
+    ['ws://100.128.0.1/v1/link', 'Relay'],
+    ['wss://node.tail.ts.net.example/v1/link', 'Relay'],
+    ['wss://relay.example/v1/link', 'Relay'],
+    ['not a URL', 'Relay'],
+  ]) {
+    const socket = new FakeSocket()
+    const transport = new RelayTransport(url, {
+      deviceId: 'd-phone', identityKey: 'k', accessToken: 't', targetDeviceId: 'd-host',
+      createSocket: () => socket as unknown as WebSocket,
+    })
+    assert.equal(transport.getStats().mode, 'Disconnected', url)
+    const ready = transport.connect()
+    socket.readyState = 1
+    socket.onopen?.()
+    socket.onmessage?.({ data: JSON.stringify(createControlFrame('hello.ack', { protocol: PROTOCOL_VERSION, capabilities: ['transport.relay'] })) })
+    socket.onmessage?.({ data: JSON.stringify(createControlFrame('connect.accepted', { connectionId: 'c-1' })) })
+    await ready
+    assert.equal(transport.getStats().mode, mode, url)
+    await transport.close()
+    assert.equal(transport.getStats().mode, 'Disconnected', url)
+  }
+})
+
 test('a ready connection the Server ends with an error still reports the close', async () => {
   const socket = new FakeSocket()
   const transport = new RelayTransport('ws://unused', { deviceId: 'd-phone', identityKey: 'k', accessToken: 't', targetDeviceId: 'd-host', createSocket: () => socket as unknown as WebSocket })

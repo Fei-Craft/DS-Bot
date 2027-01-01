@@ -17580,6 +17580,20 @@ function constantTimeEqual2(a, b) {
 }
 
 // src/relay-transport.ts
+function tailscaleUrlHost(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return void 0;
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    if (hostname.endsWith(".ts.net")) return hostname;
+    if (/^100\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) {
+      const [, subnet] = hostname.split(".").map(Number);
+      if (subnet >= 64 && subnet <= 127) return hostname;
+    }
+  } catch {
+  }
+  return void 0;
+}
 var RelayTransport = class extends BaseTransport {
   handshakeHandlers = /* @__PURE__ */ new Set();
   socket;
@@ -17920,7 +17934,8 @@ var RelayTransport = class extends BaseTransport {
   }
   getStats() {
     const connected = this.socket?.readyState === 1;
-    return { mode: connected ? "Relay" : "Disconnected", connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived };
+    const mode = !connected ? "Disconnected" : tailscaleUrlHost(this.url) ? "Tailscale" : "Relay";
+    return { mode, connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived };
   }
   offeredCapabilities() {
     return this.options.capabilities ?? [RELAY_CAPABILITY, RELAY_BINARY_CAPABILITY];
@@ -19321,6 +19336,7 @@ export {
   sanitizeRelayUrl,
   sanitizeSocketDiagnosticText,
   sealPushEnvelope,
+  tailscaleUrlHost,
   toBase64Url,
   utf8ByteLength,
   uuidBytesToHex,

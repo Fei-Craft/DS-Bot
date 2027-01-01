@@ -7,6 +7,7 @@
 //     not exist; the TCP entry is dropped once the last handler on the port is gone
 export function makeFakeTailscale({ config = null, hostKey = 'desk.tail99.ts.net', failStatus = false } = {}) {
   const state = {
+    hostKey,
     config: config === null || config === undefined ? null : JSON.parse(JSON.stringify(config)),
     calls: [],
     failStatus,
@@ -14,15 +15,22 @@ export function makeFakeTailscale({ config = null, hostKey = 'desk.tail99.ts.net
   const serveError = (message) => Object.assign(new Error(`tailscale serve: ${message}`), { stderr: `error: ${message}\n` })
   const execFileFn = async (bin, args) => {
     state.calls.push([bin, [...args]])
+    if (args[0] === 'status' && args[1] === '--json') {
+      return { stdout: JSON.stringify({ Self: { DNSName: `${state.hostKey}.` } }), stderr: '' }
+    }
     if (args[0] !== 'serve') throw serveError(`unexpected command ${args.join(' ')}`)
     if (args[1] === 'status') {
       if (state.failStatus) throw serveError('failed to connect to local tailscaled')
       return { stdout: `${JSON.stringify(state.config)}\n`, stderr: '' }
     }
+    if (args[1] === 'reset') {
+      state.config = null
+      return { stdout: '', stderr: '' }
+    }
     const httpsFlag = args.find(a => a.startsWith('--https='))
     const port = httpsFlag ? Number(httpsFlag.slice('--https='.length)) : 443
     const setPath = args.find(a => a.startsWith('--set-path='))
-    const key = `${hostKey}:${port}`
+    const key = `${state.hostKey}:${port}`
     if (args[args.length - 1] === 'off') {
       const handlers = state.config?.Web?.[key]?.Handlers
       // Real CLI: without --set-path the removal targets EVERY mount on the port;
@@ -63,7 +71,7 @@ export function makeFakeTailscale({ config = null, hostKey = 'desk.tail99.ts.net
 }
 
 export function serveCallsOnly(state) {
-  return state.calls.map(([, args]) => args)
+  return state.calls.map(([, args]) => args).filter(args => args[0] === 'serve')
 }
 
 // Rejects every `serve --bg` write BEFORE tailscaled applies it (the write is

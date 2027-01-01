@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
 import type { RpcClient } from '../../../link/src/index.ts'
 import { isRelayCapacityError, RELAY_ERROR_MESSAGES, relayCapacityCode } from '../../../link/src/errors.ts'
+import { tailscaleUrlHost } from '../../../link/src/relay-transport.ts'
 import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
 import { probeDocumentStaging } from './document-staging.ts'
@@ -587,8 +588,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       const superseded = () => stopped || myAttempt !== connectAttempt
       let client: RpcClient | undefined
       let notifiedConnected = false
+      const dialComputer = computerRef.current
       try {
-        client = await openLink(computerRef.current, identityRef.current, undefined, {
+        client = await openLink(dialComputer, identityRef.current, undefined, {
           signal: controller.signal,
           ...(budget === undefined ? {} : { handshakeTimeoutMs: budget }),
         })
@@ -844,7 +846,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         const capacityFailed = isCapacityError(effectiveFailure)
         if (!intentionalBgClose && !(handledByOnClose && client?.closeReason === undefined)) {
           const code = (effectiveFailure as { code?: unknown })?.code
-          setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(effectiveFailure))
+          setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(effectiveFailure, dialComputer.server, failStreak))
           setAuthError(authFailed && typeof code === 'string' ? code : null)
         }
         if (rejected(effectiveFailure)) {
@@ -1040,7 +1042,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   }
 }
 
-export function errorText(error: unknown): string {
+export function errorText(error: unknown, serverUrl?: string, failStreak = 0): string {
   const code = (error as { code?: unknown })?.code
   if (rejected(error)) return t('The computer did not accept this phone. Show a new QR code on the computer and scan it again.')
   if (code === 'ACCOUNT_AUTH_REQUIRED') return t('Sign in with your DS Bot account to use this Relay Server.')
@@ -1050,8 +1052,18 @@ export function errorText(error: unknown): string {
   if (capacityCode !== undefined) return t(RELAY_ERROR_MESSAGES[capacityCode])
   if (code === 'HOST_OFFLINE') return t('The computer is not connected to the Server. Check that DS Bot is open and phone access is on.')
   if (code === 'ANDROID_RELAY_TLS_REQUIRED') return t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
+  const host = serverUrl ? tailscaleUrlHost(serverUrl) : undefined
+  const message = error instanceof Error ? error.message : String(error)
+  if (host && (code === 'SERVER_UNREACHABLE' || code === 'ENOTFOUND'
+    || /ENOTFOUND|UnknownHostException|Unable to resolve host/i.test(message)
+    || (failStreak >= 2 && (code === 'TRANSPORT_CLOSED' || (code === undefined && /network request failed|connection refused|timed out/i.test(message)))))) {
+    if (host.endsWith('.ts.net')) {
+      return t('Cannot reach {host}. If the computer was renamed in Tailscale, remove it under Computers and scan the new QR code.', { host })
+    }
+    return t('Cannot reach {host}. Check that Tailscale is connected on both devices, or pair again under Computers.', { host })
+  }
   if (code === 'SERVER_UNREACHABLE') return t('Could not reach the Server. Check the network. If the computer\'s Server address changed, pair again under Computers.')
-  return t(error instanceof Error ? error.message : String(error))
+  return t(message)
 }
 
 export const offline = () => Object.assign(new Error(t('Not connected to the computer yet.')), { code: 'link/offline' })

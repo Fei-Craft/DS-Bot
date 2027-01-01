@@ -7,7 +7,7 @@ import { createStreamingStore } from '../screens/chat/streaming-store.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let useTeamLinkFn: any
-let errorTextFn: (error: unknown) => string
+let errorTextFn: (error: unknown, serverUrl?: string, failStreak?: number) => string
 let reconnectDelayMsFn: (hadLink: boolean, failStreak: number, authError?: boolean, capacityError?: boolean, random?: () => number) => number
 let authRetryMs = 30_000
 let rateLimitRetryMs = 15_000
@@ -64,7 +64,7 @@ before(async () => {
         return { format: 'module', shortCircuit: true, source: `export const ensureUnlock = async () => {}` }
       }
       if (url === 'mock:../ui/i18n.ts') {
-        return { format: 'module', shortCircuit: true, source: `export const t = (s) => s` }
+        return { format: 'module', shortCircuit: true, source: `export const t = (s, params = {}) => Object.entries(params).reduce((text, [key, value]) => text.replace('{' + key + '}', value), s)` }
       }
       return nextLoad(url, context)
     },
@@ -210,6 +210,33 @@ async function flushAsync(turns = 8): Promise<void> {
     await new Promise<void>(resolve => setImmediate(resolve))
   }
 }
+
+test('useTeamLink gives Android phones re-pairing instructions when the saved Tailscale hostname cannot be reached', async (t) => {
+  const failure = Object.assign(new Error('WebSocket did not open'), { code: 'SERVER_UNREACHABLE' })
+  const harness = mountUseTeamLink({
+    platform: 'android',
+    onOpen: () => { throw failure },
+    onStateCall: async () => { throw new Error('unexpected state call') },
+  })
+  t.after(() => harness.cleanup())
+  const saved = { server: 'wss://old.tail.ts.net:8443/v1/link', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC' }
+  harness.render(saved)
+  await flushAsync()
+  const view = harness.render(saved)
+  assert.equal(view.online, false)
+  assert.match(view.error, /^Cannot reach old\.tail\.ts\.net\..*remove it under Computers and scan the new QR code\./)
+  assert.match(errorTextFn(new Error('UnknownHostException'), saved.server), /^Cannot reach old\.tail\.ts\.net\..*renamed in Tailscale/)
+  assert.match(errorTextFn(failure, saved.server), /^Cannot reach old\.tail\.ts\.net\..*renamed in Tailscale/)
+  const cgnatRetry = errorTextFn(new Error('Network request failed'), 'ws://100.64.2.3:8789', 2)
+  assert.match(cgnatRetry, /^Cannot reach 100\.64\.2\.3\. Check that Tailscale is connected on both devices, or pair again under Computers\./)
+  assert.doesNotMatch(cgnatRetry, /renamed/i)
+  const cgnatInitial = errorTextFn(failure, 'ws://100.64.2.3:8789/v1/link')
+  assert.match(cgnatInitial, /^Cannot reach 100\.64\.2\.3\. Check that Tailscale is connected on both devices, or pair again under Computers\./)
+  assert.doesNotMatch(cgnatInitial, /renamed/i)
+  assert.match(errorTextFn(failure, 'wss://relay.example'), /^Could not reach the Server/)
+  assert.match(errorTextFn(failure), /^Could not reach the Server/)
+  assert.equal(errorTextFn(new Error('Unrelated error'), saved.server, 5), 'Unrelated error')
+})
 
 test('useTeamLink forwards hello and replay events to chat feed listeners in order', async (t) => {
   const link = mountUseTeamLink({ onStateCall: async () => ({ revision: 1, bots: [], rooms: [] }) as TeamState })
