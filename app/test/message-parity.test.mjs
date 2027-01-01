@@ -3099,4 +3099,3 @@ test('Transcript keeps FileRefMenu open during async streaming pinTail scroll wh
     else sandbox.dsBotApp = prevSandboxBridge
   }
 })
-
