@@ -1,0 +1,75 @@
+// Pure Classic Agent helpers and zero-UI tab hook shared by Classic UI modules
+// and the desktop lazy wrapper (single source of truth, zero UI/icon/CSS imports).
+import { useId, useState } from 'react'
+
+export const CONTEXT_METER_SUBTLE_MIN_PCT = 70
+
+export const isComputerToolName = name => name === 'cua' || name === 'cua_run_code' || name === 'computer_handoff' || String(name ?? '').startsWith('cua_driver_native__')
+
+const fin = Number.isFinite
+const nonEmptyStr = (...vals) => vals.find(v => typeof v === 'string' && v !== '') ?? ''
+
+/**
+ * Extracts a deduplicated catalog of child subagent sessions from a SessionLog's
+ * snapshot projection (`log.projections.values.subagentCatalog`) and live `subagent/catalog` events.
+ */
+export function resolveSubagentCatalog(log) {
+  const byId = new Map()
+  const add = (raw) => {
+    if (!raw || typeof raw !== 'object') return
+    const childSessionId = nonEmptyStr(raw.id, raw.childId, raw.childSessionId, raw.sessionId)
+    if (!childSessionId) return
+    const prev = byId.get(childSessionId) ?? {}
+    const createdAt = [raw.createdAt, raw.childCreatedAt].find(fin) ?? prev.createdAt
+    byId.set(childSessionId, {
+      childSessionId,
+      name: nonEmptyStr(raw.name, prev.name),
+      mode: nonEmptyStr(raw.mode, prev.mode, 'unknown'),
+      label: nonEmptyStr(raw.label, prev.label),
+      createdAt,
+    })
+  }
+  const proj = log?.projections?.values?.subagentCatalog
+  if (proj && typeof proj === 'object') Object.values(proj).forEach(add)
+  for (const event of Array.isArray(log?.events) ? log.events : []) {
+    if (event?.type === 'subagent/catalog') add(event.data)
+  }
+  return [...byId.values()]
+}
+
+/**
+ * Computes context usage metrics for `ContextMeter`, returning `null` when no valid
+ * positive context window is available.
+ */
+export function computeContextMeterState(pressure, breakdown) {
+  const contextWindow = fin(pressure?.contextWindow) && pressure.contextWindow > 0 ? pressure.contextWindow : 0
+  if (!contextWindow) return null
+  const sum = (breakdown?.systemTokens ?? 0) + (breakdown?.toolsTokens ?? 0) + (breakdown?.messageTokens ?? 0)
+  const usedTokens = [pressure?.projectedTokens, pressure?.pressureTokens].find(fin) ?? (fin(sum) && sum > 0 ? sum : 0)
+  const ratio = Math.max(0, Math.min(1, usedTokens / contextWindow))
+  return { contextWindow, usedTokens, ratio, pct: Math.min(100, Math.round(ratio * 100)) }
+}
+
+/**
+ * Returns whether `ContextMeter` should render for the given pressure/breakdown and mode.
+ * In subtle Bot mode, only surfaces once context pressure reaches the threshold.
+ */
+export function shouldShowContextMeter(pressure, breakdown, subtle = false) {
+  const state = computeContextMeterState(pressure, breakdown)
+  return !!(state && (!subtle || state.pct >= CONTEXT_METER_SUBTLE_MIN_PCT))
+}
+
+export function useClassicTab() {
+  const id = useId()
+  const [tab, setTab] = useState('conversation')
+  return {
+    id,
+    tab,
+    setTab,
+    panelProps: panel => ({
+      id: `${id}-panel-${panel}`,
+      role: 'tabpanel',
+      'aria-labelledby': `${id}-tab-${panel}`,
+    }),
+  }
+}

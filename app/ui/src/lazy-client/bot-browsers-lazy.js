@@ -4,52 +4,18 @@
 import { STORAGE } from '../../../../ds-bot/src/client/storage.js'
 import { createChunkLoader } from '../retryable-lazy.js'
 
-const SEARCH_URL = 'https://www.bing.com/search?q='
-const METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i
-
-export const blockedAddress = url => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname)
-
-export function browserAddress(input) {
-  const text = String(input ?? '').trim()
-  if (text === '') return null
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null
-  const host = text.split(/[/?#]/)[0]
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host)
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host))
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? 'http' : 'https'}://${text}`).href
-  return `${SEARCH_URL}${encodeURIComponent(text)}`
-}
+export { blockedAddress, browserAddress, METADATA_HOST, SEARCH_URL } from '../../../../ds-bot/src/client/bot-browsers-model.js'
 
 const loadBotBrowsersChunk = createChunkLoader(
   () => import('../../../../ds-bot/src/client/bot-browsers.js'),
   /\/bot-browsers(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
-let cachedModule = null
-let inflightModule = null
+let botBrowsersMod = null
 let loadAttempt = 0
-
-function loadBotBrowsersModule() {
-  if (cachedModule !== null) return Promise.resolve(cachedModule)
-  if (inflightModule === null) {
-    const attempt = loadAttempt
-    inflightModule = loadBotBrowsersChunk(attempt)
-      .catch(() => loadBotBrowsersChunk(attempt + 1))
-      .then((mod) => {
-        cachedModule = mod
-        return mod
-      })
-      .catch((err) => {
-        loadAttempt = attempt + 2
-        throw err
-      })
-      .finally(() => {
-        inflightModule = null
-      })
-  }
-  return inflightModule
-}
+const loadBotBrowsersModule = () => (botBrowsersMod ??= loadBotBrowsersChunk(loadAttempt)
+  .catch(() => loadBotBrowsersChunk(loadAttempt + 1))
+  .catch((err) => { botBrowsersMod = null; loadAttempt += 2; throw err }))
 
 export function createBotBrowsers(options) {
   const { createSource } = options
@@ -216,15 +182,8 @@ export function createBotBrowsers(options) {
     void ensureReal().catch(() => {})
   }
 
-  const runVoid = (fn) => {
-    if (disposed) return
-    if (real !== null) {
-      fn(real)
-      return
-    }
-    pendingOps.push({ fn, onError: null })
-    void ensureReal().catch(() => {})
-  }
+  const callVoid = method => (...args) => whenReady(inst => inst[method](...args))
+  const callAsync = method => (...args) => ensureReal().then(inst => inst?.[method](...args))
 
   return {
     tabs,
@@ -240,24 +199,24 @@ export function createBotBrowsers(options) {
       readyListeners.add(listener)
       return () => { readyListeners.delete(listener) }
     },
-    ensureTabs: (botId) => { runVoid(inst => inst.ensureTabs(botId)) },
+    ensureTabs: callVoid('ensureTabs'),
     openTab: (botId) => {
       if (real !== null) return real.openTab(botId)
-      runVoid(inst => inst.openTab(botId))
+      whenReady(inst => inst.openTab(botId))
       return null
     },
-    closeTab: (botId, tabId) => ensureReal().then(inst => inst?.closeTab(botId, tabId)),
-    activate: (botId, tabId) => { runVoid(inst => inst.activate(botId, tabId)) },
-    show: (tabId, box) => { runVoid(inst => inst.show(tabId, box)) },
+    closeTab: callAsync('closeTab'),
+    activate: callVoid('activate'),
+    show: callVoid('show'),
     navigate: (tabId, input) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input) : false)),
-    command: (tabId, name) => ensureReal().then(inst => inst?.command(tabId, name)),
-    focus: tabId => ensureReal().then(inst => inst?.focus(tabId)),
-    execute: (tabId, script, opts) => ensureReal().then(inst => inst?.execute(tabId, script, opts)),
-    setPreview: (tabId, opts) => ensureReal().then(inst => inst?.setPreview(tabId, opts)),
-    clearConsoleErrors: (tabId) => { runVoid(inst => inst.clearConsoleErrors(tabId)) },
+    command: callAsync('command'),
+    focus: callAsync('focus'),
+    execute: callAsync('execute'),
+    setPreview: callAsync('setPreview'),
+    clearConsoleErrors: callVoid('clearConsoleErrors'),
     openPages: () => (real !== null ? real.openPages() : {}),
-    read: (...args) => ensureReal().then(inst => inst?.read(...args)),
-    list: (...args) => ensureReal().then(inst => inst?.list(...args)),
+    read: callAsync('read'),
+    list: callAsync('list'),
     setHolds: (next) => {
       pendingHolds = next
       hasPendingHolds = true

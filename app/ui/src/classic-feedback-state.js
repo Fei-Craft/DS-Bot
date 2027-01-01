@@ -1,9 +1,9 @@
 // State hook and error formatting for Classic Agent reply feedback.
 // Kept separate from the modal/action components so Bot-mode cold start never
 // downloads or parses Classic feedback dialogs.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
+import { useSessionFeedbackState } from './classic-feedback-hook.js'
 
 export const FEEDBACK_CATEGORIES = [
   { id: 'task-result', labelKey: 'Task result' },
@@ -124,16 +124,32 @@ export async function retractSessionFeedbackRpc(sessionId, messageId, current) {
   }
 }
 
-export function createSessionFeedbackController(sessionId, onUpdate) {
+const defaultFeedbackRpc = {
+  listSessionFeedbackRpc,
+  submitSessionFeedbackRpc,
+  retractSessionFeedbackRpc,
+}
+
+export function createSessionFeedbackController(sessionId, onUpdate, rpc = defaultFeedbackRpc) {
   let disposed = false
   let available = false
   let items = new Map()
   let pendingIds = new Set()
   const queues = new Map()
+  const mutatedIds = new Set()
   const emit = () => {
     if (!disposed) onUpdate({ available, items, pendingIds })
   }
-  const enqueue = (messageId, fn) => {
+  const updateItem = (messageId, item) => {
+    mutatedIds.add(messageId)
+    const next = new Map(items)
+    if (item) next.set(messageId, item)
+    else next.delete(messageId)
+    items = next
+    emit()
+  }
+  const enqueue = (messageId, fn, fallbackMessage) => {
+    if (disposed) return Promise.resolve({ ok: false, stale: true })
     const prev = queues.get(messageId) ?? Promise.resolve()
     const run = prev.catch(() => {}).then(async () => {
       if (disposed) return { ok: false, stale: true }
@@ -141,7 +157,18 @@ export function createSessionFeedbackController(sessionId, onUpdate) {
       emit()
       try {
         return await fn()
+      } catch (failure) {
+        if (disposed) return { ok: false, stale: true }
+        const code = failure?.code
+        const formatted = feedbackErrorMessage(failure, fallbackMessage)
+        const message = (typeof formatted === 'string' && formatted.trim() !== '' ? formatted : '') || fallbackMessage
+        return {
+          ok: false,
+          ...(code ? { code } : {}),
+          ...(message ? { message } : {}),
+        }
       } finally {
+        if (queues.get(messageId) === run) queues.delete(messageId)
         if (!disposed) {
           const next = new Set(pendingIds)
           next.delete(messageId)
@@ -153,49 +180,42 @@ export function createSessionFeedbackController(sessionId, onUpdate) {
     queues.set(messageId, run)
     return run
   }
-  const applyConflict = (current) => {
-    const next = new Map(items)
-    return (messageId) => {
-      if (current) next.set(messageId, current)
-      else next.delete(messageId)
+  void Promise.resolve()
+    .then(() => (disposed ? undefined : rpc.listSessionFeedbackRpc(sessionId)))
+    .then((res) => {
+      if (disposed || !res) return
+      const next = new Map(res.items)
+      for (const id of mutatedIds) {
+        if (items.has(id)) next.set(id, items.get(id))
+        else next.delete(id)
+      }
+      available = res.available
       items = next
-    }
-  }
-  void listSessionFeedbackRpc(sessionId).then((res) => {
-    if (disposed) return
-    available = res.available
-    items = res.items
-    emit()
-  })
+      emit()
+    })
+    .catch(() => {
+      if (!disposed) {
+        available = false
+        emit()
+      }
+    })
   return {
     submit: (messageId, payload) => enqueue(messageId, async () => {
-      const outcome = await submitSessionFeedbackRpc(sessionId, messageId, payload, items.get(messageId) ?? null)
+      const outcome = await rpc.submitSessionFeedbackRpc(sessionId, messageId, payload, items.get(messageId) ?? null)
       if (disposed) return { ok: false, stale: true }
-      if (outcome.ok && outcome.item) {
-        const next = new Map(items)
-        next.set(messageId, outcome.item)
-        items = next
-        emit()
-      } else if (outcome.code === 'version-conflict') {
-        applyConflict(outcome.current)(messageId)
-        emit()
-      }
+      if (outcome.ok && outcome.item) updateItem(messageId, outcome.item)
+      else if (outcome.code === 'version-conflict') updateItem(messageId, outcome.current)
       return outcome
-    }),
+    }, t('Could not submit feedback')),
     retract: messageId => enqueue(messageId, async () => {
-      const outcome = await retractSessionFeedbackRpc(sessionId, messageId, items.get(messageId) ?? null)
+      const current = items.get(messageId) ?? null
+      const outcome = await rpc.retractSessionFeedbackRpc(sessionId, messageId, current)
       if (disposed) return { ok: false, stale: true }
       if (outcome.ok && outcome.absent) {
-        const next = new Map(items)
-        next.delete(messageId)
-        items = next
-        emit()
-      } else if (outcome.code === 'version-conflict') {
-        applyConflict(outcome.current)(messageId)
-        emit()
-      }
+        if (current?.version) updateItem(messageId, null)
+      } else if (outcome.code === 'version-conflict') updateItem(messageId, outcome.current)
       return outcome
-    }),
+    }, t('Could not remove feedback')),
     dispose: () => {
       disposed = true
       queues.clear()
@@ -203,33 +223,12 @@ export function createSessionFeedbackController(sessionId, onUpdate) {
   }
 }
 
+const directFeedbackController = () => Promise.resolve({ createSessionFeedbackController })
+
 /**
  * Manages per-session classic reply feedback state, serialized CAS mutations, and
  * version-conflict reconciliation for a single Classic Agent session.
  */
 export function useSessionFeedback(sessionId, enabled) {
-  const [state, setState] = useState(() => ({ available: false, items: new Map(), pendingIds: new Set() }))
-  const ctrlRef = useRef(null)
-  useEffect(() => {
-    setState({ available: false, items: new Map(), pendingIds: new Set() })
-    if (!enabled || !sessionId) {
-      ctrlRef.current = null
-      return undefined
-    }
-    const ctrl = createSessionFeedbackController(sessionId, setState)
-    ctrlRef.current = ctrl
-    return () => {
-      ctrl.dispose()
-      if (ctrlRef.current === ctrl) ctrlRef.current = null
-    }
-  }, [sessionId, enabled])
-  const submit = useCallback(
-    (messageId, payload) => ctrlRef.current?.submit(messageId, payload) ?? Promise.resolve({ ok: false, stale: true }),
-    [],
-  )
-  const retract = useCallback(
-    messageId => ctrlRef.current?.retract(messageId) ?? Promise.resolve({ ok: false, stale: true }),
-    [],
-  )
-  return useMemo(() => ({ ...state, submit, retract }), [state, submit, retract])
+  return useSessionFeedbackState(sessionId, enabled, directFeedbackController)
 }

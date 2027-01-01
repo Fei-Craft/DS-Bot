@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { localeKey, t } from '../../../ds-bot/src/client/i18n.js'
@@ -7,22 +7,11 @@ import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-h
 import { SelectMenu } from '../../../ds-bot/src/client/select-menu.js'
 import { canViewSubagent, subagentPath } from './classic-session-data.js'
 
+export { useClassicTab } from './classic-model.js'
+
 const EMPTY_ROWS = []
 const STAT_POP_MARGIN = 12
 const STAT_POP_GAP = 8
-
-export function useClassicTab() {
-  const id = useId()
-  const [tab, setTab] = useState('conversation')
-  return {
-    id, tab, setTab,
-    panelProps: panel => ({
-      id: `${id}-panel-${panel}`,
-      role: 'tabpanel',
-      'aria-labelledby': `${id}-tab-${panel}`,
-    }),
-  }
-}
 
 function useSettledCursor(data) {
   const cursor = useSyncExternalStore(data.cursor.subscribe, data.cursor.getSnapshot)
