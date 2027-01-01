@@ -4,7 +4,8 @@ import { DEFAULT_MASK } from '../shared/characters.js'
 import { MENTION_ORIGIN } from './text.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_POP, spring } from './motion.js'
 import { DSH_NARROW } from './frame-layout.js'
-export { installStyles, installLastStyles, installCompiledStyles } from './style-install.js'
+export { installStyles, installLastStyles } from './style-install.js'
+export { installCompiledStyles } from './compiled-style.js'
 
 // The pill opens for "Memory updated" and closes on SPRING_SHAPE; its icon pops on
 // SPRING_POP.
@@ -918,6 +919,8 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
 .bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
 .bt-plg-stage-traits{font-size:12px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid var(--bt-line)}
+.bt-plg-stage-foot-label{font-size:12px;line-height:18px;font-weight:500;color:var(--bt-ink-2)}
 .bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid color-mix(in srgb,var(--bt-danger) 20%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
 .bt-plg-stage-alert-text{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-danger);text-wrap:pretty;overflow-wrap:anywhere}
 .bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
@@ -934,7 +937,7 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-only .bt-plg-grid>.bt-plg-tile{flex-direction:row;align-items:center;gap:10px;min-height:60px;padding:10px 12px;box-shadow:none}
 .bt-plg-only .bt-plg-grid>.bt-plg-tile .bt-plg-main::after{content:none}
 .bt-plg-only .bt-plg-btn{min-width:72px;padding:0 14px;font-size:13px;font-weight:400;box-shadow:none}
-@container (max-width:560px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
+@container (max-width:560px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-foot,.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
 .bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .14s ease,border-color .14s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 45%,transparent)}
 .bt-plg-tile-head{display:flex;align-items:center;gap:10px;width:100%;min-width:0}

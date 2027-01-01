@@ -12,9 +12,10 @@ const FATAL_EXIT_FALLBACK_MS = 200
 const IPC_CLOSE_CODES = new Set(['EPIPE', 'ERR_IPC_CHANNEL_CLOSED', 'ERR_IPC_DISCONNECTED'])
 
 const ALLOWED_METHODS = new Set([
-  'open', 'tabs', 'selectTab', 'closeTab', 'snapshotText', 'snapshotData',
-  'hover', 'click', 'clickWithOptions', 'type', 'fill', 'select', 'press',
-  'upload', 'scroll', 'back', 'shot', 'frame', 'runScript', 'close',
+  'open', 'tabs', 'selectTab', 'closeTab', 'newTab', 'selectPage',
+  'snapshotText', 'snapshotData', 'hover', 'click', 'clickWithOptions',
+  'type', 'fill', 'blindFill', 'select', 'press', 'upload', 'scroll',
+  'back', 'shot', 'frame', 'dialog', 'waitFor', 'finish', 'runScript', 'close',
 ])
 
 let session = null
@@ -277,6 +278,9 @@ async function handleOpen(message) {
     headless: options.headless,
     playwrightUrl: options.playwrightUrl,
     executablePath: options.executablePath,
+    preferSystemBrowser: options.preferSystemBrowser,
+    allowCookieReads: options.allowCookieReads,
+    allowExtensionTargets: options.allowExtensionTargets,
     actionTimeout: options.actionTimeout,
     downloadGraceMs: options.downloadGraceMs,
     connect: options.hasConnect || (typeof options.cdpEndpoint === 'string' && options.cdpEndpoint !== '')

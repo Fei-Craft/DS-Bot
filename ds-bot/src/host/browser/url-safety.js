@@ -60,7 +60,7 @@ function canonicalizeHost(hostname) {
 export function isMetadataBrowserHost(hostname) {
   const host = canonicalizeHost(hostname)
   if (!host) return false
-  if (host === 'metadata.google.internal') return true
+  if (host === 'metadata.google.internal' || host.endsWith('.metadata.google.internal') || host === 'metadata') return true
   if (isIP(host) === 4) {
     const [a, b, c, d] = host.split('.').map(Number)
     return isMetadataIpv4(a, b, c, d)
@@ -119,9 +119,9 @@ export function isMetadataBrowserHost(hostname) {
  * metadata service. Preserves IP literals and local preview names (`localhost`,
  * `*.localhost`, `127.0.0.1`, `::1`) without unnecessary DNS lookups.
  */
-export async function hostResolvesToMetadata(hostname, lookupFn = dnsLookup, timeoutMs = 1500) {
+export async function hostResolvesToMetadata(hostname, lookupFn = dnsLookup, timeoutMs = 1500, { failClosed = false } = {}) {
   const bare = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (!bare) return false
+  if (!bare) return Boolean(failClosed)
   if (isMetadataBrowserHost(bare)) return true
   if (isIP(bare) !== 0 || bare === 'localhost' || bare.endsWith('.localhost')) return false
   let timer
@@ -133,12 +133,14 @@ export async function hostResolvesToMetadata(hostname, lookupFn = dnsLookup, tim
         timer.unref?.()
       }),
     ])
-    return Array.isArray(records) && records.some(r => typeof r?.address === 'string' && isMetadataBrowserHost(r.address))
+    if (!Array.isArray(records) || records.length === 0) return Boolean(failClosed)
+    return records.some(r => typeof r?.address === 'string' && isMetadataBrowserHost(r.address))
   } catch {
-    // Only pre-block when local DNS confirms a metadata address so proxy-only intranet hosts
-    // remain reachable; direct-route transport guards (`proxy.js` / `proxy-bridge.mjs`) still
-    // fail closed on unresolved DNS before dialing any TCP socket.
-    return false
+    // Default (`failClosed: false`) only pre-blocks when local DNS confirms a metadata address
+    // so proxy-only intranet hosts remain reachable while transport guards (`proxy.js` /
+    // `proxy-bridge.mjs`) fail closed before dialing TCP. Callers without a transport guard
+    // (such as PAC-only CDP mode) pass `failClosed: true`.
+    return Boolean(failClosed)
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }

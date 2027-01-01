@@ -1174,6 +1174,9 @@ export async function createBrowserGuardProxy({
   connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
   connectSocket = netConnect,
   tlsOptions,
+  bypassLoopback = true,
+  isHostAllowed,
+  areAddressesAllowed,
 } = {}) {
   // When callers omit `env` (production standalone launches), honor both `process.env`
   // and OS static system proxies; when tests pass an explicit `env` object, stay isolated
@@ -1240,6 +1243,9 @@ export async function createBrowserGuardProxy({
     const bare = normalizeHost(rawHost)
     if (!bare) return { ok: false, status: 400, reason: 'invalid host' }
     if (isMetadataBrowserHost(bare)) return { ok: false, status: 403, reason: 'metadata host blocked' }
+    if (typeof isHostAllowed === 'function' && !isHostAllowed(bare)) {
+      return { ok: false, status: 403, reason: 'host blocked by policy' }
+    }
     // Remote-DNS SOCKS schemes (`socks5h:` / `socks4a:`) intentionally resolve hostnames at
     // the proxy when local DNS cannot reach or stalls on internal/remote domains; still run
     // a bounded local check so a locally-resolved cloud metadata target is rejected with 403.
@@ -1255,9 +1261,16 @@ export async function createBrowserGuardProxy({
         if (timer !== undefined) clearTimeout(timer)
       })
       if (localCheck.status === 403) return localCheck
+      if (localCheck.ok && typeof areAddressesAllowed === 'function' && !areAddressesAllowed(bare, localCheck.addresses)) {
+        return { ok: false, status: 403, reason: 'resolved address blocked by policy' }
+      }
       return localCheck.ok ? localCheck : { ok: true, address: null, family: 0, addresses: [] }
     }
-    return resolvePinnedBrowserTarget(rawHost, dnsLookup)
+    const pinned = await resolvePinnedBrowserTarget(rawHost, dnsLookup)
+    if (pinned.ok && typeof areAddressesAllowed === 'function' && !areAddressesAllowed(bare, pinned.addresses)) {
+      return { ok: false, status: 403, reason: 'resolved address blocked by policy' }
+    }
+    return pinned
   }
 
   async function openTunnelForRoute({ route, pinnedUpstream, pinnedTarget, targetHost, targetPort, cancelSource, isCancelled }) {
@@ -1922,8 +1935,11 @@ export async function createBrowserGuardProxy({
       server: `http://127.0.0.1:${port}`,
       // `<-loopback>` disables Chromium's implicit bypass of link-local `169.254.0.0/16`
       // so literal metadata IPs also pass through the guard proxy (including from Web
-      // Workers), while explicitly keeping localhost/*.localhost/127.0.0.1/[::1] direct for previews.
-      bypass: '<-loopback>,localhost,.localhost,127.0.0.1,[::1]',
+      // Workers). When `bypassLoopback` is true, localhost/127.0.0.1/[::1] bypass directly
+      // for local previews; when false (public web-fetch), loopback is also proxied and checked.
+      bypass: bypassLoopback
+        ? '<-loopback>,localhost,.localhost,127.0.0.1,[::1]'
+        : '<-loopback>',
     },
     get activeSocketCount() {
       return sockets.size

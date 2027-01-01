@@ -6,14 +6,30 @@
 // anti-bot/WAF block (403/406/429/503/52x), a JS-rendered empty SPA shell, or a direct
 // transport failure (e.g. an OS system proxy not in env), Tier 2 falls back to an isolated,
 // ephemeral browser fetch: the Electron main-process bridge in the desktop app
-// (`DS_BOT_APP=1`), or a sandboxed local headless Chromium via `playwright-core` elsewhere.
+// (`DS_BOT_APP=1`), or a sandboxed local headless Chromium via native CDP elsewhere.
 // Never touches user or Bot cookies/profiles, and never attempts to solve or bypass CAPTCHAs.
 // Independent of the Bot team code in index.js.
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { spawn, spawnSync } from 'node:child_process'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { existsSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { isIP } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { WebError } from '@deepseek-ai/dsh-web'
+import { resolveBrowserLaunchCandidates } from './src/host/browser/executable.js'
+import { createBrowserGuardProxy, detectOsSystemProxy, hasEnvProxy } from './src/host/browser/proxy.js'
+import { CdpTransport, SESSION_SETUP_WAIT_MS } from './src/host/browser/cdp/transport.js'
+import { CdpGateway } from './src/host/browser/cdp/gateway.js'
+import {
+  buildFetchEnablePatterns,
+  computeWsGuardBlockToken,
+  computeWsGuardToken,
+  createWsGuardInitScript,
+  handlePacCspResponsePaused,
+  WS_GUARD_PATH,
+} from './src/host/browser/cdp/launcher.js'
 
 export const name = 'web-fetch-auto'
 export const inject = ['web']
@@ -1001,7 +1017,7 @@ export function createElectronBrowserFetch({ send = process.send?.bind(process),
 }
 
 // ---------------------------------------------------------------------------
-// Tier 2B: Sandboxed headless Chromium via playwright-core (non-desktop fallback)
+// Tier 2B: Sandboxed headless Chromium via native CDP (zero playwright-core runtime dependency)
 
 function systemBrowserCandidates(platform = process.platform) {
   if (platform === 'darwin') {
@@ -1069,12 +1085,603 @@ function createSemaphore(limit) {
   }
 }
 
+const NATIVE_DEVTOOLS_WS_RE = /DevTools listening on (ws:\/\/[^\s]+)/i
+
+function killNativeFetchChild(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null || child.killed) return
+  if (process.platform === 'win32') {
+    try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 3_000, windowsHide: true }) } catch {}
+    try { child.kill('SIGKILL') } catch {}
+    return
+  }
+  try { process.kill(-child.pid, 'SIGTERM') } catch {}
+  const killTimer = setTimeout(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    try { process.kill(-child.pid, 'SIGKILL') } catch {}
+  }, 500)
+  killTimer.unref?.()
+  child.once?.('exit', () => clearTimeout(killTimer))
+}
+
+function isHeadlessShellPath(executablePath) {
+  const lower = String(executablePath ?? '').toLowerCase()
+  return lower.includes('headless_shell') || lower.includes('chrome-headless-shell')
+}
+
+export function createNativeCdpBrowserFetch({
+  lookup = dnsLookup,
+  maxConcurrent = DEFAULT_PLAYWRIGHT_MAX_CONCURRENT,
+  findExecutable,
+  connectSocket,
+  detectSystemProxy = detectOsSystemProxy,
+} = {}) {
+  const semaphore = createSemaphore(maxConcurrent)
+
+  function resolveExecutableCandidates() {
+    const out = []
+    const add = (p) => {
+      if (typeof p === 'string' && p && existsSync(p) && !out.includes(p)) out.push(p)
+    }
+    if (typeof findExecutable === 'function') add(findExecutable())
+    const resolved = resolveBrowserLaunchCandidates({ headless: true })
+    if (resolved.ok) {
+      for (const candidate of resolved.candidates) add(candidate.executablePath || candidate.resolvedPath)
+    }
+    for (const candidate of systemBrowserCandidates()) add(candidate)
+    return out
+  }
+
+  async function spawnEphemeralChromium(executablePath, profileDir, signal, { proxyUrl, proxyBypass } = {}) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(signal.reason ?? new Error('aborted')); return }
+      const args = [
+        '--remote-debugging-port=0',
+        '--remote-debugging-address=127.0.0.1',
+        `--user-data-dir=${profileDir}`,
+        '--window-size=1280,900',
+        '--disable-blink-features=AutomationControlled',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-default-apps',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--password-store=basic',
+        '--use-mock-keychain',
+        '--lang=en-US',
+      ]
+      if (!isHeadlessShellPath(executablePath)) args.push('--headless=new')
+      if (proxyUrl) {
+        args.push(`--proxy-server=${proxyUrl}`)
+        args.push(`--proxy-bypass-list=${proxyBypass || '<-loopback>'}`)
+      }
+      if (process.platform === 'linux') {
+        args.push('--disable-gpu', '--disable-dev-shm-usage')
+        if (typeof process.getuid === 'function' && process.getuid() === 0) args.push('--no-sandbox')
+      }
+      args.push('about:blank')
+
+      const child = spawn(executablePath, args, {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+      })
+      let settled = false
+      let stderrBuf = ''
+      const cleanup = () => {
+        child.stderr?.off('data', onData)
+        child.off('error', onError)
+        child.off('exit', onExit)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const fail = err => {
+        if (settled) return
+        settled = true
+        cleanup()
+        killNativeFetchChild(child)
+        reject(err)
+      }
+      const onData = chunk => {
+        stderrBuf += chunk.toString('utf8')
+        if (stderrBuf.length > 16_384) stderrBuf = stderrBuf.slice(-8_192)
+        const m = NATIVE_DEVTOOLS_WS_RE.exec(stderrBuf)
+        if (m && !settled) {
+          settled = true
+          cleanup()
+          child.stderr?.resume()
+          resolve({ child, wsUrl: m[1] })
+        }
+      }
+      const onError = err => fail(err)
+      const onExit = (code, sig) => fail(new Error(`Browser exited before CDP ready (${sig ?? code})`))
+      const onAbort = () => fail(signal.reason ?? new Error('aborted'))
+      child.stderr?.on('data', onData)
+      child.once('error', onError)
+      child.once('exit', onExit)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  async function nativeCdpBrowserFetch({ url, timeoutMs, maxBodyChars }, signal) {
+    if (signal?.aborted) throw new WebError('web fetch aborted', 'WEB_ABORTED')
+    const executableCandidates = resolveExecutableCandidates()
+    if (executableCandidates.length === 0) return undefined
+
+    const parsedInitial = validateFetchUrl(url)
+    const policy = createOriginPolicy(parsedInitial)
+    const deadline = createDeadline(signal, timeoutMs, 'webFetchBrowserTimeout')
+    try {
+      await semaphore.acquire(deadline.signal)
+    } catch (error) {
+      deadline.dispose()
+      throw translateTransportError(error, deadline, signal)
+    }
+
+    let profileDir = null
+    let guardProxy = null
+    let child = null
+    let transport = null
+    let blockedRedirectHost
+    let unsupportedContentType
+    const onAbort = () => {
+      void transport?.close?.().catch(() => {})
+      killNativeFetchChild(child)
+    }
+    deadline.signal.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      // Detect PAC-only proxy mode up front so DNS resolution checks (initial, Fetch, WS guard,
+      // and finalUrl) consistently fail closed whenever no IP-pinned guardProxy sits in front.
+      const envHasProxy = hasEnvProxy(process.env)
+      const osProxy = !envHasProxy ? await detectSystemProxy().catch(() => ({ kind: 'none' })) : null
+      const pacOnly = osProxy?.kind === 'pac-only'
+
+      if (!policy.initialPrivateLiteral && isIP(policy.initialHost) === 0) {
+        try {
+          const initialRecords = await raceWithSignal(resolveHostAddresses(policy.initialHost, lookup), deadline.signal)
+          if (pacOnly && (!Array.isArray(initialRecords) || initialRecords.length === 0)) {
+            throw new WebError(`unverified DNS resolution (${policy.initialHost}) is blocked in pac-only mode`, 'WEB_BLOCKED_URL')
+          }
+          const classification = policy.classifyInitialRecords(initialRecords)
+          if (!classification.allowed) {
+            throw new WebError(`mixed public/private DNS resolution (${policy.initialHost}) is blocked`, 'WEB_BLOCKED_URL')
+          }
+        } catch (error) {
+          if (error instanceof WebError || deadline.signal.aborted || signal?.aborted) throw error
+          if (pacOnly) {
+            throw new WebError(`unverified DNS resolution (${policy.initialHost}) is blocked in pac-only mode`, 'WEB_BLOCKED_URL')
+          }
+        }
+      }
+      if (deadline.signal.aborted) throw translateTransportError(deadline.signal.reason, deadline, signal)
+
+      // Enforce SSRF & loopback/private-IP blocking at the TCP/CONNECT proxy layer
+      // (covering pages, iframes, Dedicated/Shared/Service Workers, binary WebSockets,
+      // http:/https: WS upgrades, and strict connect-src CSP pages without JS WS shimming).
+      if (!pacOnly) {
+        guardProxy = await createBrowserGuardProxy({
+          dnsLookup: lookup,
+          bypassLoopback: Boolean(policy.initialPrivateLiteral),
+          ...(!envHasProxy ? { detectSystemProxy } : {}),
+          ...(typeof connectSocket === 'function' ? { connectSocket } : {}),
+          ...(!policy.initialPrivateLiteral
+            ? {
+                isHostAllowed: (host) => policy.isTargetHostAllowed(host),
+                areAddressesAllowed: (host, addresses) => policy.areResolvedRecordsAllowed(host, addresses),
+              }
+            : {}),
+        })
+      }
+      const guardProxyPort = guardProxy ? Number(new URL(guardProxy.proxy.server).port) : 0
+
+      profileDir = await mkdtemp(join(tmpdir(), 'dsb-webfetch-'))
+      let spawned = null
+      for (let idx = 0; idx < executableCandidates.length; idx += 1) {
+        try {
+          spawned = await spawnEphemeralChromium(executableCandidates[idx], join(profileDir, `try-${idx}`), deadline.signal, {
+            proxyUrl: guardProxy?.proxy?.server,
+            proxyBypass: guardProxy?.proxy?.bypass,
+          })
+          break
+        } catch (error) {
+          if (deadline.signal.aborted) throw translateTransportError(error, deadline, signal)
+        }
+      }
+      if (!spawned) return undefined
+      child = spawned.child
+      transport = new CdpTransport({ defaultTimeoutMs: Math.max(2_000, timeoutMs) })
+      await transport.connect(spawned.wsUrl, { signal: deadline.signal })
+      const gateway = new CdpGateway(transport, { allowCookieReads: false, allowExtensionTargets: false })
+      let domLoadedResolve = null
+      const domLoaded = new Promise(resolve => { domLoadedResolve = resolve })
+      const latchBlockedRedirect = (host) => {
+        blockedRedirectHost ||= host
+        domLoadedResolve?.()
+      }
+      const latchUnsupportedContentType = (ct) => {
+        unsupportedContentType ||= ct
+        domLoadedResolve?.()
+      }
+
+      const validateRequestUrl = async (reqUrl, isDocument, { allowWebSocket = false } = {}) => {
+        if (reqUrl === 'about:blank') return true
+        if (!isDocument && (reqUrl.startsWith('data:') || reqUrl.startsWith('blob:'))) return true
+        let parsed
+        try {
+          parsed = new URL(reqUrl)
+        } catch {
+          return false
+        }
+        const allowedProto = parsed.protocol === 'http:' || parsed.protocol === 'https:'
+          || (allowWebSocket && (parsed.protocol === 'ws:' || parsed.protocol === 'wss:'))
+        if (!allowedProto) return false
+        if (parsed.username.length > 0 || parsed.password.length > 0) return false
+        if (!policy.initialPrivateLiteral) {
+          if (!policy.isTargetHostAllowed(parsed.hostname)) {
+            if (isDocument) latchBlockedRedirect(parsed.hostname)
+            return false
+          }
+          try {
+            const records = await raceWithSignal(resolveHostAddresses(parsed.hostname, lookup), deadline.signal)
+            if (pacOnly && (!Array.isArray(records) || records.length === 0)) {
+              if (isDocument) latchBlockedRedirect(parsed.hostname)
+              return false
+            }
+            if (!policy.areResolvedRecordsAllowed(parsed.hostname, records)) {
+              if (isDocument) latchBlockedRedirect(parsed.hostname)
+              return false
+            }
+          } catch {
+            if (deadline.signal.aborted || pacOnly) {
+              if (pacOnly && isDocument) latchBlockedRedirect(parsed.hostname)
+              return false
+            }
+          }
+        }
+        return true
+      }
+
+      let browserFetchEnabled = false
+      const wsGuardNonce = pacOnly ? randomBytes(16).toString('hex') : ''
+      const wsGuardScript = pacOnly
+        ? createWsGuardInitScript({
+            allowLoopback: Boolean(policy.initialPrivateLiteral),
+            guardNonce: wsGuardNonce,
+          })
+        : null
+
+      const fetchPatterns = buildFetchEnablePatterns({ pacOnly: Boolean(pacOnly && wsGuardScript) })
+
+      gateway.on('Fetch.requestPaused', async (evt) => {
+        if (!evt.requestId) return
+        const sendOpts = evt.sessionId ? { sessionId: evt.sessionId } : {}
+        if (evt.responseStatusCode !== undefined || evt.responseErrorReason !== undefined) {
+          if (pacOnly && wsGuardScript) {
+            await handlePacCspResponsePaused(transport, evt, sendOpts)
+          } else {
+            await transport.send('Fetch.continueResponse', { requestId: evt.requestId }, sendOpts).catch(() => {})
+          }
+          return
+        }
+        const reqUrl = String(evt.request?.url ?? '')
+        let parsedGuardUrl = null
+        if (wsGuardScript && reqUrl.includes(WS_GUARD_PATH)) {
+          try { parsedGuardUrl = new URL(reqUrl) } catch {}
+        }
+        if (parsedGuardUrl?.pathname === WS_GUARD_PATH && parsedGuardUrl.searchParams.has('u')) {
+          const targetWsUrl = parsedGuardUrl.searchParams.get('u') ?? ''
+          const reqId = parsedGuardUrl.searchParams.get('r') ?? ''
+          let verdict = computeWsGuardBlockToken(wsGuardNonce, targetWsUrl, reqId)
+          try {
+            if (await validateRequestUrl(targetWsUrl, false, { allowWebSocket: true })) {
+              verdict = computeWsGuardToken(wsGuardNonce, targetWsUrl, reqId)
+            }
+          } catch {
+            verdict = computeWsGuardBlockToken(wsGuardNonce, targetWsUrl, reqId)
+          }
+          await transport.send('Fetch.fulfillRequest', {
+            requestId: evt.requestId,
+            responseCode: 200,
+            responseHeaders: [
+              { name: 'Content-Type', value: 'text/plain; charset=utf-8' },
+              { name: 'Access-Control-Allow-Origin', value: '*' },
+            ],
+            body: Buffer.from(verdict, 'utf8').toString('base64'),
+          }, sendOpts).catch(() => {})
+          return
+        }
+        const isDocument = evt.resourceType === 'Document'
+        const allowed = await validateRequestUrl(reqUrl, isDocument).catch(() => false)
+        if (!allowed) {
+          await transport.send('Fetch.failRequest', { requestId: evt.requestId, errorReason: 'BlockedByClient' }, sendOpts).catch(() => {})
+          return
+        }
+        await transport.send('Fetch.continueRequest', { requestId: evt.requestId }, sendOpts).catch(() => {})
+      })
+
+      gateway.setNavigationGuard(async (_rec, sessionId) => {
+        const cmds = []
+        if (!browserFetchEnabled) {
+          const enableFetch = transport.send('Fetch.enable', {
+            patterns: fetchPatterns,
+          }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS })
+          cmds.push(pacOnly ? enableFetch : enableFetch.catch(() => {}))
+        }
+        if (wsGuardScript) {
+          const addScript = transport.send('Page.addScriptToEvaluateOnNewDocument', {
+            source: wsGuardScript,
+          }, { sessionId, timeoutMs: SESSION_SETUP_WAIT_MS })
+          cmds.push(pacOnly ? addScript : addScript.catch(() => {}))
+        }
+        if (cmds.length > 0) await Promise.all(cmds)
+      })
+
+      if (pacOnly && wsGuardScript) {
+        gateway.on('Network.webSocketCreated', async (evt) => {
+          const wsUrl = evt?.url ?? ''
+          if (!wsUrl) return
+          const ok = await validateRequestUrl(wsUrl, false, { allowWebSocket: true }).catch(() => false)
+          if (ok) return
+          const worker = evt.sessionId ? gateway.getWorkerSession(evt.sessionId) : null
+          if (worker) {
+            await transport.send('Runtime.terminateExecution', {}, { sessionId: evt.sessionId }).catch(() => {})
+            return
+          }
+          if (evt.sessionId) {
+            await transport.send('Page.navigate', { url: 'about:blank' }, { sessionId: evt.sessionId }).catch(() => {})
+          }
+        })
+        gateway.setWorkerGuard(async (_info, workerSessionId) => {
+          const evalGuard = transport.send('Runtime.evaluate', {
+            expression: wsGuardScript,
+          }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).then((res) => {
+            if (res?.exceptionDetails) {
+              const desc = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'unknown error'
+              throw new Error(`Worker WS guard script failed: ${desc}`)
+            }
+          })
+          const cmds = [
+            transport.send('Network.enable', {}, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }).catch(() => {}),
+            evalGuard,
+          ]
+          if (!browserFetchEnabled) {
+            cmds.push(transport.send('Fetch.enable', {
+              patterns: fetchPatterns,
+            }, { sessionId: workerSessionId, timeoutMs: SESSION_SETUP_WAIT_MS }))
+          }
+          await Promise.all(cmds)
+        })
+      }
+
+      try {
+        await transport.send('Fetch.enable', {
+          patterns: fetchPatterns,
+        }, { timeoutMs: SESSION_SETUP_WAIT_MS })
+        browserFetchEnabled = true
+      } catch {
+        browserFetchEnabled = false
+      }
+      await gateway.initialize()
+      await transport.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {})
+      const pages = gateway.listPageRecords()
+      const pageRecord = pages[0] ?? await gateway.createTarget('about:blank')
+      const targetId = pageRecord.targetId
+      const mainSessionId = pageRecord.sessionId
+      const mainFrameId = pageRecord.mainFrameId
+
+      let latestStatus
+      let latestContentType = ''
+      // Track in-flight requests by requestId so HTTP 3xx redirect hops (which re-emit
+      // Network.requestWillBeSent with the same requestId but only one loadingFinished)
+      // never double-count and stall the 2.5s idle settle wait.
+      const inflightRequests = new Set()
+      let idleResolve = null
+      let idleTimer = null
+      const bumpIdle = () => {
+        if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
+        if (inflightRequests.size === 0 && idleResolve) {
+          idleTimer = setTimeout(() => { idleResolve?.(); idleResolve = null }, 350)
+          idleTimer.unref?.()
+        }
+      }
+
+      gateway.on('Network.requestWillBeSent', (evt) => {
+        if (evt.sessionId !== mainSessionId) return
+        if (evt.requestId) inflightRequests.add(evt.requestId)
+        if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
+      })
+      gateway.on('Network.loadingFinished', (evt) => {
+        if (evt.sessionId !== mainSessionId) return
+        if (evt.requestId) inflightRequests.delete(evt.requestId)
+        bumpIdle()
+      })
+      gateway.on('Network.loadingFailed', (evt) => {
+        if (evt.sessionId !== mainSessionId) return
+        if (evt.requestId) inflightRequests.delete(evt.requestId)
+        bumpIdle()
+      })
+      gateway.on('Network.responseReceived', (evt) => {
+        if (evt.sessionId !== mainSessionId) return
+        if (evt.type !== 'Document') return
+        const currentMainFrameId = gateway.getPageRecord(targetId)?.mainFrameId || mainFrameId
+        if (currentMainFrameId && evt.frameId && evt.frameId !== currentMainFrameId) return
+        const res = evt.response ?? {}
+        // When traffic is routed through our loopback IP-pinned guardProxy, Chromium reports
+        // the proxy's own 127.0.0.1:<guardProxyPort> peer in remoteIPAddress; guardProxy has
+        // already verified policy.isTargetHostAllowed + policy.areResolvedRecordsAllowed on
+        // the real destination IP. Keep remoteIPAddress enforcement for unproxied/pacOnly paths.
+        const isGuardProxyPeer = Boolean(guardProxy)
+          && (res.remoteIPAddress === '127.0.0.1' || res.remoteIPAddress === '::1' || res.remoteIPAddress === '::ffff:127.0.0.1')
+          && res.remotePort === guardProxyPort
+        if (!policy.initialPrivateLiteral && res.remoteIPAddress && !isGuardProxyPeer) {
+          let reqHost = ''
+          try { reqHost = new URL(res.url || '').hostname } catch {}
+          if (!policy.isConnectedIpAllowed(reqHost, res.remoteIPAddress)) {
+            latchBlockedRedirect(res.remoteIPAddress)
+            void transport.send('Page.stopLoading', {}, { sessionId: mainSessionId }).catch(() => {})
+            return
+          }
+        }
+        const status = res.status
+        if (REDIRECT_STATUSES.has(status)) return
+        latestStatus = status
+        const headers = res.headers ?? {}
+        const ctKey = Object.keys(headers).find(k => k.toLowerCase() === 'content-type')
+        const ct = ctKey ? String(headers[ctKey] ?? '') : ''
+        latestContentType = ct
+        if (ct && classifyContentType(ct) === undefined && !BLOCKED_STATUSES.has(status)) {
+          latchUnsupportedContentType(ct)
+          void transport.send('Page.stopLoading', {}, { sessionId: mainSessionId }).catch(() => {})
+        }
+      })
+
+      gateway.on('Page.domContentEventFired', (evt) => {
+        if (evt.sessionId === mainSessionId) domLoadedResolve?.()
+      })
+
+      const navTimeout = Math.max(1_000, timeoutMs - 3_000)
+      const navRes = await transport.send('Page.navigate', { url }, { sessionId: mainSessionId, timeoutMs: navTimeout, signal: deadline.signal })
+      if (navRes?.errorText && !blockedRedirectHost) {
+        throw new WebError(`browser navigation failed: ${navRes.errorText}`, 'WEB_PROVIDER_ERROR')
+      }
+      if (!blockedRedirectHost && !unsupportedContentType && !deadline.signal.aborted) {
+        let domWaitTimer = null
+        try {
+          await raceWithSignal(
+            Promise.race([
+              domLoaded,
+              new Promise(r => {
+                domWaitTimer = setTimeout(r, navTimeout)
+                domWaitTimer.unref?.()
+              }),
+            ]),
+            deadline.signal,
+          ).catch(() => {})
+        } finally {
+          if (domWaitTimer) { clearTimeout(domWaitTimer); domWaitTimer = null }
+        }
+      }
+      if (!blockedRedirectHost && !unsupportedContentType && !deadline.signal.aborted) {
+        let idleWaitTimer = null
+        try {
+          await raceWithSignal(
+            Promise.race([
+              new Promise(resolve => { idleResolve = resolve; bumpIdle() }),
+              new Promise(r => {
+                idleWaitTimer = setTimeout(r, 2_500)
+                idleWaitTimer.unref?.()
+              }),
+            ]),
+            deadline.signal,
+          ).catch(() => {})
+        } finally {
+          if (idleWaitTimer) { clearTimeout(idleWaitTimer); idleWaitTimer = null }
+        }
+      }
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
+      if (deadline.signal.aborted) throw translateTransportError(deadline.signal.reason, deadline, signal)
+      if (blockedRedirectHost) {
+        throw new WebError(`redirect from public host to private address (${blockedRedirectHost}) is blocked`, 'WEB_REDIRECT_BLOCKED')
+      }
+      if (unsupportedContentType) {
+        throw new WebError(`unsupported content type "${unsupportedContentType}"`, 'WEB_UNSUPPORTED_CONTENT_TYPE')
+      }
+
+      const finalUrl = await gateway.evaluateInIsolatedWorld(targetId, 'location.href', { awaitPromise: false, timeoutMs: 2_000 }).catch(() => null)
+        || gateway.getPageRecord(targetId)?.url
+        || url
+      if (finalUrl.startsWith('about:') || finalUrl.startsWith('chrome-error:')) {
+        throw new WebError(`browser navigation did not commit an http(s) document (${finalUrl})`, 'WEB_PROVIDER_ERROR')
+      }
+      const parsedFinal = validateFetchUrl(finalUrl)
+      if (!policy.initialPrivateLiteral) {
+        if (!policy.isTargetHostAllowed(parsedFinal.hostname)) {
+          throw new WebError(`redirect from public host to private address (${parsedFinal.hostname}) is blocked`, 'WEB_REDIRECT_BLOCKED')
+        }
+        try {
+          const finalRecords = await raceWithSignal(resolveHostAddresses(parsedFinal.hostname, lookup), deadline.signal)
+          if (pacOnly && (!Array.isArray(finalRecords) || finalRecords.length === 0)) {
+            throw new WebError(`redirect from public host to unverified address (${parsedFinal.hostname}) is blocked`, 'WEB_REDIRECT_BLOCKED')
+          }
+          if (!policy.areResolvedRecordsAllowed(parsedFinal.hostname, finalRecords)) {
+            throw new WebError(`redirect from public host to private address (${parsedFinal.hostname}) is blocked`, 'WEB_REDIRECT_BLOCKED')
+          }
+        } catch (error) {
+          if (error instanceof WebError || deadline.signal.aborted || signal?.aborted) throw error
+          if (pacOnly) {
+            throw new WebError(`redirect from public host to unverified address (${parsedFinal.hostname}) is blocked`, 'WEB_REDIRECT_BLOCKED')
+          }
+        }
+      }
+      if (deadline.signal.aborted) throw translateTransportError(deadline.signal.reason, deadline, signal)
+
+      const statusCode = latestStatus ?? 200
+      const contentType = latestContentType || ''
+      const classified = classifyContentType(contentType)
+      if (contentType && classified === undefined) {
+        throw new WebError(`unsupported content type "${contentType}"`, 'WEB_UNSUPPORTED_CONTENT_TYPE')
+      }
+      const kind = classified === 'text' ? 'text' : 'html'
+      const extractExpr = kind === 'text'
+        ? '(document.body?.innerText ?? "")'
+        : `(() => {
+            if (!document.documentElement) return '';
+            const clone = document.documentElement.cloneNode(true);
+            for (const el of clone.querySelectorAll('script, style, noscript, template, svg, iframe, object, embed')) el.remove();
+            return clone.outerHTML || '';
+          })()`
+      const raw = String(await raceWithSignal(
+        gateway.evaluateInIsolatedWorld(targetId, extractExpr, { awaitPromise: false, timeoutMs: 4_000 }),
+        deadline.signal,
+      ) ?? '')
+      const truncated = raw.length > maxBodyChars
+      const content = truncated ? raw.slice(0, maxBodyChars) : raw
+      if (blockedRedirectHost) {
+        throw new WebError(`redirect from public host to private address (${blockedRedirectHost}) is blocked`, 'WEB_REDIRECT_BLOCKED')
+      }
+      if (unsupportedContentType) {
+        throw new WebError(`unsupported content type "${unsupportedContentType}"`, 'WEB_UNSUPPORTED_CONTENT_TYPE')
+      }
+      return {
+        url: finalUrl,
+        statusCode,
+        body: { kind, content },
+        truncated,
+      }
+    } catch (error) {
+      if (blockedRedirectHost) {
+        throw new WebError(`redirect from public host to private address (${blockedRedirectHost}) is blocked`, 'WEB_REDIRECT_BLOCKED', { cause: error })
+      }
+      if (unsupportedContentType) {
+        throw new WebError(`unsupported content type "${unsupportedContentType}"`, 'WEB_UNSUPPORTED_CONTENT_TYPE', { cause: error })
+      }
+      throw translateTransportError(error, deadline, signal)
+    } finally {
+      deadline.signal.removeEventListener('abort', onAbort)
+      deadline.dispose()
+      await transport?.send?.('Browser.close', {}, { timeoutMs: 1_500 }).catch(() => {})
+      await transport?.close?.().catch(() => {})
+      killNativeFetchChild(child)
+      await guardProxy?.close?.().catch(() => {})
+      if (profileDir) await rm(profileDir, { recursive: true, force: true }).catch(() => {})
+      semaphore.release()
+    }
+  }
+
+  nativeCdpBrowserFetch.isAvailable = async () => resolveExecutableCandidates().length > 0
+  return nativeCdpBrowserFetch
+}
+
+// Legacy export retained for tests injecting custom `loadPlaywright` mocks;
+// defaults to the Playwright-free native CDP fetch engine when `loadPlaywright` is omitted.
 export function createPlaywrightBrowserFetch({
-  loadPlaywright = () => import('playwright-core'),
+  loadPlaywright,
   lookup = dnsLookup,
   maxConcurrent = DEFAULT_PLAYWRIGHT_MAX_CONCURRENT,
   findExecutable,
 } = {}) {
+  if (typeof loadPlaywright !== 'function') {
+    return createNativeCdpBrowserFetch({ lookup, maxConcurrent, findExecutable })
+  }
   const semaphore = createSemaphore(maxConcurrent)
 
   async function resolveRuntime() {
@@ -1462,6 +2069,6 @@ export function createAutoFetchProvider(deps = {}, config = {}) {
 export function apply(ctx, config = {}) {
   const browserFetch = process.env.DS_BOT_APP === '1' && typeof process.send === 'function'
     ? createElectronBrowserFetch()
-    : createPlaywrightBrowserFetch()
+    : createNativeCdpBrowserFetch()
   ctx.web.registerFetchProvider(createAutoFetchProvider({ browserFetch }, config))
 }

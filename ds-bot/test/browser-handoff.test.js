@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { handoffHold } from '../src/host/browser-plugins.js'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
+import { createBrowserChannel } from '../src/host/browser.js'
 import { createSession } from '../src/host/browser/session.js'
 import { toolDefs as refsTools } from '../src/host/browser/refs.js'
 import { toolDefs as scriptTools } from '../src/host/browser/script.js'
@@ -447,4 +448,89 @@ test('browser handoff preserves PTC rootCallId only on card-allowed holds and ca
   assert.equal(sent.length, 1)
   assert.equal(sent[0].message.source.callId, 'dsbot-mcp-1:ptc:1')
   assert.equal(sent[0].message.source.rootCallId, 'dsbot-mcp-1')
+})
+
+test('mountBrowserPlugin tracks busy/turn leases and does not leak a turn lease when openSession fails', async (t) => {
+  const tools = new Map()
+  const channelRef = createBrowserChannel()
+  const sessionListeners = new Set()
+  let shouldFailOpen = true
+  const ctx = {
+    get: name => name === 'agents'
+      ? { turnBoundaryOf: session => ({ openTurnStartSeq: session.openTurn ? 10 : null }) }
+      : undefined,
+    on(name, listener) {
+      if (name === 'session/event') sessionListeners.add(listener)
+      return () => {}
+    },
+    effect(fn) { fn() },
+    tools: { register(tool) { tools.set(tool.name, tool) } },
+  }
+  mountBrowserPlugin(ctx, {
+    toolDefs: [{
+      name: 'browser_probe',
+      needsBrowser: true,
+      parameters: {},
+      async execute() { return 'ok' },
+    }],
+    defineTool: value => value,
+    keyOf: async () => 'b2',
+    profileRoot: '/profiles',
+    headless: true,
+    setControlling: (botId, active) => channelRef.setControlling(botId, active),
+    openSession: async () => {
+      if (shouldFailOpen) throw new Error('browser unavailable')
+      return { async close() {} }
+    },
+  })
+  t.after(() => channelRef.dispose())
+
+  const sessionA = { header: { id: 'sess-fail-open' }, openTurn: true }
+  // P2 regression check: when openSession throws, controlling must NOT stay leaked across the turn!
+  await assert.rejects(() => tools.get('browser_probe').execute({}, { agent: { session: sessionA } }), /browser unavailable/)
+  assert.deepEqual(channelRef.controllingSnapshot(), {})
+
+  // Once openSession succeeds inside an open turn, controlling persists across model thinking until turn/end.
+  shouldFailOpen = false
+  assert.equal(await tools.get('browser_probe').execute({}, { agent: { session: sessionA } }), 'ok')
+  assert.deepEqual(channelRef.controllingSnapshot(), { b2: true })
+  for (const fn of sessionListeners) fn(sessionA, { type: 'turn/end' })
+  assert.deepEqual(channelRef.controllingSnapshot(), {})
+})
+
+test('browser-wait exposes controlling, takeover/stop reset it, and browserDriver pref switches cleanly', async (t) => {
+  const { rt, call, stop } = start()
+  t.after(stop)
+  await rt.load()
+
+  assert.equal(rt.browserChannel.setControlling('b2', true), true)
+  const synced = (await call('browser-wait', { clientId: 'mutex-w', open: {} })).value
+  assert.deepEqual(synced.controlling, { b2: true })
+
+  assert.equal((await call('browser-takeover', { botId: 'b2' })).value, true)
+  const afterTakeover = (await call('browser-wait', { clientId: 'mutex-w', open: {} })).value
+  assert.deepEqual(afterTakeover.controlling, {})
+  assert.equal(afterTakeover.holds.b2.by, 'user')
+
+  assert.equal((await call('browser-give-back', { botId: 'b2' })).value, true)
+  const afterGiveBack = (await call('browser-wait', { clientId: 'mutex-w', open: {} })).value
+  assert.deepEqual(afterGiveBack.controlling, {})
+  assert.deepEqual(afterGiveBack.holds, {})
+
+  // Desktop browserDriver preference round-trips via set-prefs and validates values.
+  const setSys = await call('set-prefs', { browserDriver: 'system-browser' })
+  assert.equal(setSys.ok, true)
+  assert.equal(rt.state.prefs.browserDriver, 'system-browser')
+  const setPane = await call('set-prefs', { browserDriver: 'desktop-pane' })
+  assert.equal(setPane.ok, true)
+  assert.equal(rt.state.prefs.browserDriver, undefined, 'desktop-pane restores default driver preference')
+
+  // Switching to system-browser fails cleanly without saving when no local Chrome/Edge is available.
+  rt.checkBrowserDriverAvailable = () => ({ ok: false, reason: 'No local Chrome or Edge found' })
+  const unavailable = await call('set-prefs', { browserDriver: 'system-browser' })
+  assert.equal(unavailable.ok, false)
+  assert.equal(unavailable.error?.code, 'bot/unavailable')
+  assert.match(unavailable.error?.message ?? '', /No local Chrome or Edge found/)
+  assert.equal(rt.state.prefs.browserDriver, undefined, 'unavailable system-browser must not persist broken driver pref')
+  delete rt.checkBrowserDriverAvailable
 })

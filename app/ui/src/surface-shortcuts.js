@@ -55,10 +55,13 @@ function closeTopUiModal(uiSnap, actions) {
  * and `false` when nothing closable is open so macOS can close/hide the window as usual.
  */
 export function closeActiveSurface({
+  fromBrowserView = false,
   uiSnap,
   rosterSnap,
   surfaceMode = 'bot',
   browserTabsSnap,
+  browserControllingSnap,
+  browserHoldsSnap,
   actions,
   closeTopOverlay,
   closeActiveTerminal,
@@ -97,8 +100,10 @@ export function closeActiveSurface({
     if (uiSnap.view === 'browser') {
       const ownerId = browserOwnerOf(uiSnap, rosterSnap, surfaceMode)
       const activeTab = ownerId ? browserTabsSnap?.[ownerId]?.active : null
+      const botLocked = Boolean(ownerId && browserControllingSnap?.[ownerId] && !browserHoldsSnap?.[ownerId]?.by)
+      if (botLocked && (activeTab || fromBrowserView)) return true
       if (ownerId && activeTab) void actions?.browserCloseTab?.(ownerId, activeTab)
-      else actions?.closePanel?.()
+      else if (!botLocked) actions?.closePanel?.()
       return true
     }
     actions?.closePanel?.()
@@ -121,6 +126,8 @@ export function reloadActiveSurface({
   rosterSnap,
   surfaceMode = 'bot',
   browserTabsSnap,
+  browserControllingSnap,
+  browserHoldsSnap,
   actions,
   triggerWorkspaceRefresh,
   isRecording,
@@ -133,6 +140,8 @@ export function reloadActiveSurface({
   if (uiSnap.view === 'browser') {
     const ownerId = browserOwnerOf(uiSnap, rosterSnap, surfaceMode)
     const activeTab = ownerId ? browserTabsSnap?.[ownerId]?.active : null
+    const botLocked = Boolean(ownerId && browserControllingSnap?.[ownerId] && !browserHoldsSnap?.[ownerId]?.by)
+    if (botLocked) return true
     if (activeTab) {
       void actions?.browserCommand?.(activeTab, 'reload')
       return true

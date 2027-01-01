@@ -914,6 +914,9 @@ var init_zh = __esm({
       "Copy of its cookies": "复制它的 cookie",
       "No browsers found": "没有找到浏览器",
       "The Bot controls this browser": "Bot 正在控制此浏览器",
+      "The Bot is controlling this browser (read-only)": "Bot 正在控制此浏览器（只读观察）",
+      "Built-in sidebar": "内置侧边栏",
+      "Chrome / Edge": "Chrome / Edge",
       "waits for the computer": "等你停手",
       "You control this browser": "你正在控制此浏览器",
       "The Bot handed this browser to you: {reason}": "Bot 已将此浏览器交给你：{reason}",
@@ -4757,6 +4760,7 @@ var init_zh_tw = __esm({
     DICT_OVERRIDES = {
       // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
       Revoke: "撤銷",
+      "Built-in sidebar": "內建側邊欄",
       "Preview after": "預覽門檻",
       "View quota": "查看額度",
       "Hide quota": "收合額度",
@@ -5807,6 +5811,9 @@ var init_ja = __esm({
       "Copy of its cookies": "Cookie をコピー",
       "No browsers found": "ブラウザが見つかりません",
       "The Bot controls this browser": "Bot がこのブラウザを操作中",
+      "The Bot is controlling this browser (read-only)": "Bot がこのブラウザを操作中（読み取り専用）",
+      "Built-in sidebar": "内蔵サイドバー",
+      "Chrome / Edge": "Chrome / Edge",
       "waits for the computer": "あなたの操作完了待ち",
       "You control this browser": "あなたがこのブラウザを操作中",
       "The Bot handed this browser to you: {reason}": "Bot がこのブラウザをあなたに引き継ぎました: {reason}",
@@ -10977,6 +10984,9 @@ var init_ko = __esm({
       "Copy of its cookies": "브라우저 쿠키 복사",
       "No browsers found": "브라우저를 찾을 수 없음",
       "The Bot controls this browser": "Bot이 이 브라우저를 제어하고 있습니다",
+      "The Bot is controlling this browser (read-only)": "Bot이 이 브라우저를 제어하고 있습니다 (읽기 전용)",
+      "Built-in sidebar": "내장 사이드바",
+      "Chrome / Edge": "Chrome / Edge",
       "waits for the computer": "사용자 조작 대기 중",
       "You control this browser": "사용자가 이 브라우저를 제어하고 있습니다",
       "The Bot handed this browser to you: {reason}": "Bot이 이 브라우저의 제어권을 넘겼습니다: {reason}",
@@ -16182,6 +16192,9 @@ var init_es = __esm({
       "Copy of its cookies": "Copia de sus cookies",
       "No browsers found": "No se encontraron navegadores",
       "The Bot controls this browser": "El Bot controla este navegador",
+      "The Bot is controlling this browser (read-only)": "El Bot está controlando este navegador (solo lectura)",
+      "Built-in sidebar": "Barra lateral integrada",
+      "Chrome / Edge": "Chrome / Edge",
       "waits for the computer": "esperando el ordenador",
       "You control this browser": "Tú controlas este navegador",
       "The Bot handed this browser to you: {reason}": "El Bot te cedió este navegador: {reason}",
@@ -21377,6 +21390,9 @@ var init_fr = __esm({
       "Copy of its cookies": "Copie de ses cookies",
       "No browsers found": "Aucun navigateur trouvé",
       "The Bot controls this browser": "Le Bot contrôle ce navigateur",
+      "The Bot is controlling this browser (read-only)": "Le Bot contrôle ce navigateur (lecture seule)",
+      "Built-in sidebar": "Barre latérale intégrée",
+      "Chrome / Edge": "Chrome / Edge",
       "waits for the computer": "attend que l’ordinateur soit libre",
       "You control this browser": "Vous contrôlez ce navigateur",
       "The Bot handed this browser to you: {reason}": "Le Bot vous a confié ce navigateur : {reason}",
@@ -26547,6 +26563,9 @@ var init_de = __esm({
       "Copy of its cookies": "Cookies kopieren",
       "No browsers found": "Keine Browser gefunden",
       "The Bot controls this browser": "Der Bot steuert diesen Browser",
+      "The Bot is controlling this browser (read-only)": "Der Bot steuert diesen Browser (schreibgeschützt)",
+      "Built-in sidebar": "Integrierte Seitenleiste",
+      "Chrome / Edge": "Chrome / Edge",
       "waits for the computer": "wartet, bis du fertig bist",
       "You control this browser": "Du steuerst diesen Browser",
       "The Bot handed this browser to you: {reason}": "Der Bot hat dir diesen Browser übergeben: {reason}",
@@ -42783,6 +42802,17 @@ function createFeedController({
   return { onFeed, start, restart };
 }
 
+// src/client/browser-picker-cancel.js
+var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
+  try {
+    if (typeof window.__dsbPickerCancel === 'function') {
+      window.__dsbPickerCancel();
+      return true;
+    }
+  } catch {}
+  return false;
+})()`;
+
 // src/client/bot-browsers.js
 var readPageScriptPromise;
 var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
@@ -42840,7 +42870,10 @@ var sanitizeErrorSource = (rawSource) => {
 var normalizeViewChange = (change) => {
   if (!change || typeof change !== "object") return change;
   const next = { ...change };
-  if ("url" in next) next.url = normalizeGuestUrl(next.url);
+  if ("url" in next) {
+    const blankContent = next.blankHasContent === true && (next.url === "about:blank" || String(next.url ?? "").startsWith("about:blank#"));
+    next.url = blankContent ? "about:blank" : normalizeGuestUrl(next.url);
+  }
   if (typeof next.previewZoom === "number" && Number.isFinite(next.previewZoom)) {
     next.previewZoom = next.previewZoom <= 10 ? Math.round(next.previewZoom * 100) : Math.round(next.previewZoom);
   }
@@ -42945,13 +42978,34 @@ function browserAddress(input) {
   if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
   return `${SEARCH_URL}${encodeURIComponent(text)}`;
 }
+var EMPTY_CONTROLLING = {};
+var normalizeRecord = (value) => value && typeof value === "object" ? value : EMPTY_CONTROLLING;
+var sharedControlling = createSource(EMPTY_CONTROLLING);
+var sharedOwner = null;
+function setControlling(value) {
+  sharedControlling.set(normalizeRecord(value));
+}
+function getControllingSnapshot() {
+  return sharedControlling.getSnapshot();
+}
 function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   const views = /* @__PURE__ */ new Map();
   const owner = /* @__PURE__ */ new Map();
+  const MAX_CLOSED_IDS = 512;
+  const closedIds = /* @__PURE__ */ new Set();
+  const rememberClosed = (tabId) => {
+    closedIds.delete(tabId);
+    closedIds.add(tabId);
+    if (closedIds.size > MAX_CLOSED_IDS) {
+      const oldest = closedIds.values().next().value;
+      if (oldest !== void 0) closedIds.delete(oldest);
+    }
+  };
   const previewing = /* @__PURE__ */ new Set();
   const tabs = createSource2({});
   const pages = createSource2({});
   const holds = createSource2({});
+  const controlling = createSource2({});
   const store = sharedMap(STORE_KEY, storage);
   let saved = store.read();
   const seen = /* @__PURE__ */ new Set();
@@ -42962,26 +43016,96 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   let resizeLater = 0;
   let disposed = false;
   let serial2 = 0;
+  const MAX_LOCAL_ACTIVE_CLOSED = 128;
+  const localActiveClosed = /* @__PURE__ */ new Map();
+  const rememberLocalActiveClosed = (tabId, record) => {
+    localActiveClosed.delete(tabId);
+    localActiveClosed.set(tabId, record);
+    if (localActiveClosed.size > MAX_LOCAL_ACTIVE_CLOSED) {
+      const oldest = localActiveClosed.keys().next().value;
+      if (oldest !== void 0) localActiveClosed.delete(oldest);
+    }
+  };
+  const instanceToken = {};
+  const sentLocks = /* @__PURE__ */ new Map();
+  const lockSeq = /* @__PURE__ */ new Map();
+  const sendLock = (botId, locked, force = false) => {
+    if (!botId || !force && sentLocks.get(botId) === locked) return;
+    const seq = (lockSeq.get(botId) ?? 0) + 1;
+    lockSeq.set(botId, seq);
+    sentLocks.set(botId, locked);
+    const failed = () => {
+      if (lockSeq.get(botId) === seq) sentLocks.delete(botId);
+    };
+    const settled = (result) => {
+      if (result === false) failed();
+    };
+    try {
+      const pending = bridge3.setLocked?.(botId, locked);
+      if (pending && typeof pending.then === "function") pending.then(settled, failed);
+      else settled(pending);
+    } catch {
+      failed();
+    }
+  };
+  const lockFor = (botId) => Boolean(controlling.getSnapshot()[botId] && !holds.getSnapshot()[botId]?.by);
+  const syncLocks = () => {
+    if (disposed) return;
+    const holdMap = holds.getSnapshot();
+    const ctrlMap = controlling.getSnapshot();
+    for (const botId of /* @__PURE__ */ new Set([...Object.keys(ctrlMap), ...Object.keys(holdMap), ...sentLocks.keys()])) {
+      sendLock(botId, Boolean(ctrlMap[botId] && !holdMap[botId]?.by));
+    }
+  };
+  const releaseLocks = () => {
+    for (const botId of /* @__PURE__ */ new Set([...sentLocks.keys(), ...Object.keys(controlling.getSnapshot())])) sendLock(botId, false, true);
+  };
+  const offHoldLocks = holds.subscribe(syncLocks);
+  const offControllingLocks = controlling.subscribe(syncLocks);
+  globalThis.window?.addEventListener?.("pagehide", releaseLocks);
+  const publishControlling = (next) => {
+    if (disposed) return;
+    const map = normalizeRecord(next);
+    controlling.set(map);
+    sharedOwner = instanceToken;
+    if (sharedControlling.getSnapshot() !== map) sharedControlling.set(map);
+  };
+  const usesAppViews = guestFactory === void 0 && Boolean(bridge3.views);
   const makeGuest = guestFactory ?? (bridge3.views ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge3, botId, tabId), appView: true }) : ({ document: document2 }) => ({ element: document2.createElement("webview"), appView: false }));
   const appViewEvents = bridge3.views?.subscribe?.((change) => {
     const { botId, tabId } = change ?? {};
-    if (!botId || !tabId) return;
+    if (typeof botId !== "string" || botId === "" || typeof tabId !== "string" || tabId === "") return;
     if (change.type === "closed") {
+      rememberClosed(tabId);
       const entry2 = views.get(tabId);
       entry2?.stop();
       views.delete(tabId);
       owner.delete(tabId);
       const hadLiveStrip = tabs.getSnapshot()[botId] !== void 0;
+      const localClosed = localActiveClosed.get(tabId);
+      localActiveClosed.delete(tabId);
       tabs.set((snapshot) => {
         const current2 = snapshot[botId];
         if (!current2) return snapshot;
+        const at3 = current2.ids.indexOf(tabId);
         const ids = current2.ids.filter((id) => id !== tabId);
         if (ids.length === 0) {
           const next = { ...snapshot };
           delete next[botId];
           return next;
         }
-        return { ...snapshot, [botId]: { ids, active: current2.active === tabId ? ids.at(-1) : current2.active } };
+        const openerTarget = typeof change.openerId === "string" && ids.includes(change.openerId) ? change.openerId : null;
+        let active;
+        if (current2.active === tabId) {
+          const remoteActive = !closing.has(tabId) && typeof change.activeTabId === "string" && ids.includes(change.activeTabId) ? change.activeTabId : null;
+          const adjacent = at3 >= 0 ? ids[Math.min(at3, ids.length - 1)] ?? ids.at(-1) : ids.at(-1);
+          active = openerTarget ?? remoteActive ?? adjacent;
+        } else if (localClosed && localClosed.botId === botId && current2.active === localClosed.fallbackActive && openerTarget !== null) {
+          active = openerTarget;
+        } else {
+          active = current2.active;
+        }
+        return { ...snapshot, [botId]: { ids, active } };
       });
       pages.set((snapshot) => {
         const { [tabId]: _, ...rest } = snapshot;
@@ -43001,6 +43125,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       }
       return;
     }
+    if (closedIds.has(tabId)) return;
     if (!owner.has(tabId)) owner.set(tabId, botId);
     if (change.type === "created") {
       ensureTabs(botId);
@@ -43009,9 +43134,10 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         if (own.ids.includes(tabId)) return snapshot;
         return { ...snapshot, [botId]: { ids: [...own.ids, tabId], active: tabId } };
       });
-      publish2(tabId, { url: normalizeGuestUrl(change.url), title: change.title ?? "", live: true });
+      const blankContent = change.blankHasContent === true && (change.url === "about:blank" || String(change.url ?? "").startsWith("about:blank#"));
+      publish2(tabId, { url: blankContent ? "about:blank" : normalizeGuestUrl(change.url), title: change.title ?? "", live: true, blankHasContent: blankContent });
       persist(botId);
-      void open(tabId);
+      void open(tabId, { adopt: true });
     }
     const cleanChange = normalizeViewChange(change);
     const entry = views.get(tabId);
@@ -43019,6 +43145,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       const wasLoading = entry.element.isLoading();
       const prevUrl = entry.element.getURL();
       entry.botAttached = cleanChange.botAttached === true;
+      entry.blankHasContent = cleanChange.blankHasContent === true;
       entry.ready = cleanChange.live !== false && cleanChange.loading !== true;
       entry.element.update(cleanChange, { silent: true });
       if (entry.ready) {
@@ -43131,30 +43258,67 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     const { element } = entry;
     if (!entry.ready) return;
     const rawUrl = element.getURL();
-    if (rawUrl === "about:blank" || rawUrl.startsWith("about:blank#")) return;
-    const url = normalizeGuestUrl(rawUrl);
-    if (entry.fresh) {
+    const blankContent = extra?.blankHasContent === true || entry.blankHasContent === true && extra?.blankHasContent !== false;
+    const isBlank = rawUrl === "about:blank" || rawUrl.startsWith("about:blank#");
+    if (isBlank && !blankContent) {
+      if (pages.getSnapshot()[entry.tabId]?.blankHasContent === true) {
+        const safeExtra2 = extra && "url" in extra ? { ...extra, url: "" } : extra;
+        publish2(entry.tabId, {
+          ...safeExtra2,
+          url: "",
+          title: element.getTitle(),
+          loading: element.isLoading(),
+          canGoBack: element.canGoBack(),
+          canGoForward: element.canGoForward(),
+          live: extra?.live ?? true,
+          blankHasContent: false
+        });
+        persist(entry.botId);
+      }
+      return;
+    }
+    const url = isBlank ? "about:blank" : normalizeGuestUrl(rawUrl);
+    if (entry.fresh && !isBlank) {
       element.clearHistory();
       entry.fresh = false;
     }
     const title = element.getTitle();
-    const safeExtra = extra && "url" in extra ? { ...extra, url: normalizeGuestUrl(extra.url) } : extra;
-    publish2(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true });
+    const safeExtra = extra && "url" in extra && !isBlank ? { ...extra, url: normalizeGuestUrl(extra.url) } : extra;
+    publish2(entry.tabId, { ...safeExtra, url, title, loading: element.isLoading(), canGoBack: element.canGoBack(), canGoForward: element.canGoForward(), live: extra?.live ?? true, blankHasContent: isBlank && blankContent });
     persist(entry.botId);
   };
-  async function create(tabId) {
+  async function create(tabId, { adopt: adopt2 = false } = {}) {
     const botId = owner.get(tabId);
+    if (disposed || typeof tabId !== "string" || tabId === "" || typeof botId !== "string" || botId === "") return void 0;
     const guest = await makeGuest({ bridge: bridge3, document: doc, botId, tabId });
     const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || void 0;
+    if (disposed || owner.get(tabId) !== botId) return void 0;
     const reservation = guest.appView ? void 0 : await bridge3.acquire(`bot:${botId}`);
-    if (disposed) {
+    if (disposed || owner.get(tabId) !== botId) {
       if (reservation) await bridge3.release(reservation.lease).catch(() => {
       });
-      else await bridge3.views.close(botId, tabId).catch(() => {
+      else if (!adopt2 && !disposed) await bridge3.views.close(botId, tabId).catch(() => {
       });
       return void 0;
     }
-    if (guest.appView) await bridge3.views.create(botId, tabId, pending ?? "");
+    if (guest.appView) {
+      if (owner.get(tabId) !== botId) return void 0;
+      const result = await bridge3.views.create(botId, tabId, pending ?? "", adopt2 ? { adopt: true } : void 0);
+      if (adopt2 && result === null) {
+        rememberClosed(tabId);
+        return void 0;
+      }
+      if (disposed || botId === void 0 || owner.get(tabId) !== botId) {
+        if (disposed && result !== null) {
+          await bridge3.views.place(tabId, null, false).catch(() => {
+          });
+        } else if (!adopt2 && !disposed) {
+          await bridge3.views.close(botId, tabId).catch(() => {
+          });
+        }
+        return void 0;
+      }
+    }
     const element = guest.element;
     element.dataset.sidebarBrowserFrame = "webview";
     Object.assign(element.style, { position: "fixed", display: "flex", border: "0", pointerEvents: "auto", background: "#fff" });
@@ -43222,10 +43386,13 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     place(entry);
     publish2(tabId, { live: true, loading: Boolean(entry.pending) });
     if (guest.appView) {
-      const state = (await bridge3.views.sync(botId)).find((view) => view.tabId === tabId);
+      const synced = await bridge3.views.sync(botId);
+      if (disposed || botId === void 0 || owner.get(tabId) !== botId || views.get(tabId) !== entry) return void 0;
+      const state = synced.find((view) => view.tabId === tabId);
       if (state) {
         const cleanState = normalizeViewChange(state);
         entry.botAttached = cleanState.botAttached === true;
+        entry.blankHasContent = cleanState.blankHasContent === true;
         if (cleanState.live === false) {
           entry.ready = false;
           element.update(cleanState, { silent: true });
@@ -43245,12 +43412,14 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     return entry;
   }
   const opening = /* @__PURE__ */ new Map();
-  function open(tabId) {
+  function open(tabId, { adopt: adopt2 = false } = {}) {
     const entry = views.get(tabId);
     if (entry) return Promise.resolve(entry);
     let job = opening.get(tabId);
     if (job === void 0) {
-      job = create(tabId).catch((error) => {
+      const botId = owner.get(tabId);
+      job = create(tabId, { adopt: adopt2 }).catch((error) => {
+        if (disposed || botId === void 0 || owner.get(tabId) !== botId) return void 0;
         console.warn("[ds-bot] browser acquire", error);
         publish2(tabId, { loading: false, error: String(error?.message ?? error) });
         return void 0;
@@ -43290,35 +43459,66 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     persist(botId);
     return tabId;
   }
-  async function closeTab(botId, tabId) {
-    const state = tabs.getSnapshot()[botId];
-    if (state === void 0 || !state.ids.includes(tabId)) return;
-    await opening.get(tabId)?.catch(() => {
-    });
-    if (shown === tabId) await show2(null);
-    if (views.get(tabId)?.appView) {
+  async function closeNativeView(botId, tabId) {
+    try {
       await bridge3.views.close(botId, tabId);
-      views.get(tabId)?.stop();
-      views.delete(tabId);
-    } else await release2(tabId);
-    tabs.set((snapshot) => {
-      const current2 = snapshot[botId];
-      if (current2 === void 0 || !current2.ids.includes(tabId)) return snapshot;
-      const at3 = current2.ids.indexOf(tabId);
-      const ids = current2.ids.filter((id) => id !== tabId);
-      const active = current2.active === tabId ? ids[Math.min(at3, ids.length - 1)] ?? null : current2.active;
-      const next = { ...snapshot };
-      if (ids.length === 0) delete next[botId];
-      else next[botId] = { ids, active };
-      return next;
-    });
-    owner.delete(tabId);
-    pages.set((snapshot) => {
-      if (snapshot[tabId] === void 0) return snapshot;
-      const { [tabId]: _, ...rest } = snapshot;
-      return rest;
-    });
-    persist(botId);
+      return "closed";
+    } catch {
+      try {
+        const synced = await bridge3.views.sync(botId);
+        return Array.isArray(synced) && !synced.some((view) => view?.tabId === tabId) ? "missing" : false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  const closing = /* @__PURE__ */ new Map();
+  function closeTab(botId, tabId) {
+    const state = tabs.getSnapshot()[botId];
+    if (state === void 0 || !state.ids.includes(tabId)) return Promise.resolve();
+    if (closing.has(tabId)) return closing.get(tabId);
+    const job = (async () => {
+      await opening.get(tabId)?.catch(() => {
+      });
+      const wasShown = shown === tabId;
+      if (wasShown) await show2(null);
+      const hadNativeView = views.get(tabId)?.appView === true;
+      let expectMainClosed = hadNativeView;
+      if (hadNativeView || !views.has(tabId) && usesAppViews) {
+        const closeResult = await closeNativeView(botId, tabId);
+        if (!closeResult) {
+          if (wasShown && owner.get(tabId) === botId) await show2(tabId, rect);
+          return false;
+        }
+        expectMainClosed = hadNativeView || closeResult === "closed";
+        views.get(tabId)?.stop();
+        views.delete(tabId);
+      } else await release2(tabId);
+      tabs.set((snapshot) => {
+        const current2 = snapshot[botId];
+        if (current2 === void 0 || !current2.ids.includes(tabId)) return snapshot;
+        const at3 = current2.ids.indexOf(tabId);
+        const ids = current2.ids.filter((id) => id !== tabId);
+        const active = current2.active === tabId ? ids[Math.min(at3, ids.length - 1)] ?? null : current2.active;
+        if (expectMainClosed && current2.active === tabId && active !== null && !closedIds.has(tabId)) {
+          rememberLocalActiveClosed(tabId, { botId, fallbackActive: active });
+        }
+        const next = { ...snapshot };
+        if (ids.length === 0) delete next[botId];
+        else next[botId] = { ids, active };
+        return next;
+      });
+      owner.delete(tabId);
+      pages.set((snapshot) => {
+        if (snapshot[tabId] === void 0) return snapshot;
+        const { [tabId]: _, ...rest } = snapshot;
+        return rest;
+      });
+      persist(botId);
+      return true;
+    })().finally(() => closing.delete(tabId));
+    closing.set(tabId, job);
+    return job;
   }
   function activate(botId, tabId) {
     ensureTabs(botId);
@@ -43359,7 +43559,10 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
     return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
   };
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, { fromUser = false } = {}) {
+    const navBotId = typeof tabId === "string" ? owner.get(tabId) : void 0;
+    if (typeof tabId !== "string" || tabId === "" || typeof navBotId !== "string" || navBotId === "") return false;
+    if (fromUser && lockFor(navBotId)) return false;
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
       publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });
@@ -43407,12 +43610,18 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   }
   async function forget(botId) {
     ensureTabs(botId);
-    for (const tabId of tabs.getSnapshot()[botId]?.ids ?? []) {
+    for (const [id, item] of localActiveClosed) if (item.botId === botId) localActiveClosed.delete(id);
+    const previous = tabs.getSnapshot()[botId];
+    const unclosed = [];
+    for (const tabId of previous?.ids ?? []) {
       await opening.get(tabId)?.catch(() => {
       });
       if (shown === tabId) await show2(null);
-      if (views.get(tabId)?.appView) {
-        await bridge3.views.close(botId, tabId);
+      if (views.get(tabId)?.appView || !views.has(tabId) && usesAppViews) {
+        if (!await closeNativeView(botId, tabId)) {
+          unclosed.push(tabId);
+          continue;
+        }
         views.get(tabId)?.stop();
         views.delete(tabId);
       } else await release2(tabId);
@@ -43424,22 +43633,71 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       });
     }
     tabs.set((snapshot) => {
-      if (snapshot[botId] === void 0) return snapshot;
-      const { [botId]: _, ...rest } = snapshot;
-      return rest;
+      if (unclosed.length === 0) {
+        if (snapshot[botId] === void 0) return snapshot;
+        const { [botId]: _, ...rest } = snapshot;
+        return rest;
+      }
+      return { ...snapshot, [botId]: { ids: unclosed, active: unclosed.includes(previous?.active) ? previous.active : unclosed[0] } };
     });
-    save(botId, void 0);
+    if (unclosed.length === 0) save(botId, void 0);
+    else persist(botId);
     seen.delete(botId);
+    sendLock(botId, false);
+    if (controlling.getSnapshot()[botId]) {
+      const next = { ...controlling.getSnapshot() };
+      delete next[botId];
+      publishControlling(next);
+    }
     await bridge3.forget?.(`bot:${botId}`)?.catch((error) => console.warn("[ds-bot] browser forget", error));
   }
   return {
     tabs,
     pages,
     holds,
-    setHolds(value) {
-      holds.set(value && typeof value === "object" ? value : {});
+    controlling,
+    setHolds(value, syncNative = true) {
+      if (disposed) return;
+      const prev = holds.getSnapshot();
+      const next = normalizeRecord(value);
+      holds.set(next);
+      if (syncNative !== false && typeof bridge3.views?.hold === "function") {
+        for (const botId of Object.keys(prev)) {
+          if (prev[botId]?.by && !next[botId]?.by) {
+            void Promise.resolve(bridge3.views.hold(botId, false)).then(() => {
+              if (!disposed) sendLock(botId, lockFor(botId));
+            }).catch(() => {
+            });
+          }
+        }
+      }
     },
-    /** Restore a Bot's saved strip (or an empty one) so the panel can render it. */
+    setControlling: publishControlling,
+    setLocked(botId, locked) {
+      if (!disposed) sendLock(botId, Boolean(locked), true);
+    },
+    reconcileLocks(botId) {
+      if (disposed) return;
+      if (botId) sendLock(botId, lockFor(botId));
+      else syncLocks();
+    },
+    unlockBot(botId) {
+      if (disposed) return;
+      sendLock(botId, false, true);
+      const current2 = holds.getSnapshot();
+      if (current2[botId]?.by !== "user") holds.set({ ...current2, [botId]: { by: "user" } });
+    },
+    clearControlling(botId) {
+      if (disposed) return;
+      sendLock(botId, false, true);
+      const current2 = controlling.getSnapshot();
+      if (current2[botId]) {
+        const { [botId]: _drop, ...rest } = current2;
+        publishControlling(rest);
+      }
+    },
+    releaseLocks,
+    botIdOfTab: (tabId) => owner.get(tabId),
     ensureTabs,
     openTab,
     closeTab,
@@ -43448,6 +43706,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     show: show2,
     navigate,
     command(tabId, name) {
+      if (lockFor(owner.get(tabId))) return;
       const entry = views.get(tabId);
       if (!entry?.ready) return;
       if (name === "back" && entry.element.canGoBack()) entry.element.goBack();
@@ -43458,15 +43717,18 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     focus(tabId) {
       views.get(tabId)?.element.focus();
     },
-    /** Execute a script in a specific live tab (used by the in-page element picker). */
     async execute(tabId, script, { allowWhileLoading = false } = {}) {
+      if (lockFor(owner.get(tabId)) && script !== ELEMENT_PICKER_CANCEL_SCRIPT) return null;
       const entry = views.get(tabId);
       if (!entry || !entry.ready && !allowWhileLoading) return null;
       return await entry.element.executeJavaScript(String(script));
     },
-    /** Apply preview settings (viewport, bar override, zoom factor, prefers-color-scheme, or error reset) on a tab. */
     async setPreview(tabId, options = {}) {
       if (!tabId || !options || typeof options !== "object") return false;
+      if (lockFor(owner.get(tabId))) {
+        const keys = Object.keys(options);
+        if (!(keys.length === 1 && keys[0] === "picking" && options.picking === false)) return false;
+      }
       const patch = {};
       if (options.clearErrors === true) patch.consoleErrors = [];
       if (typeof options.viewport === "string") patch.previewViewport = options.viewport;
@@ -43495,6 +43757,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       return true;
     },
     clearConsoleErrors(tabId) {
+      if (lockFor(owner.get(tabId))) return;
       publish2(tabId, { consoleErrors: [] });
       const entry = views.get(tabId);
       if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {
@@ -43546,12 +43809,22 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     },
     dispose() {
       disposed = true;
+      offHoldLocks();
+      offControllingLocks();
+      releaseLocks();
+      globalThis.window?.removeEventListener?.("pagehide", releaseLocks);
+      if (sharedOwner === instanceToken) {
+        sharedOwner = null;
+        if (Object.keys(sharedControlling.getSnapshot()).length > 0) sharedControlling.set(EMPTY_CONTROLLING);
+      }
       clearTimeout(resizeLater);
       for (const entry of views.values()) {
         if (entry.appView) void bridge3.views.place(entry.tabId, rect ?? { left: 0, top: 0, width: 800, height: 600 }, false);
         else void release2(entry.tabId);
       }
       appViewEvents?.();
+      closedIds.clear();
+      localActiveClosed.clear();
       layer?.remove();
     }
   };
@@ -43599,7 +43872,9 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
       }, POLL_TIMEOUT_MS);
       try {
         const response = await post("browser-wait", { clientId, open }, current2.signal);
+        if (stopped) return;
         browsers.setHolds?.(response?.holds);
+        browsers.setControlling?.(response?.controlling);
         failures = 0;
         const requests = Array.isArray(response) ? response : response?.requests;
         for (const request2 of Array.isArray(requests) ? requests : []) void answer(request2);
@@ -43608,6 +43883,8 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
         if (stopped) return;
         if (current2.signal.aborted && !expired2 && error?.code !== "HTTP_503") continue;
         failures += 1;
+        browsers.setControlling?.({});
+        browsers.releaseLocks?.();
       } finally {
         clearTimeout(timeout);
       }
@@ -43634,6 +43911,7 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
     offTabs();
     poll?.abort();
     stopBackoff?.();
+    browsers.releaseLocks?.();
   };
 }
 
@@ -44842,6 +45120,7 @@ function createBrowserController({
   const { roster, ui, surface } = store;
   const hasBrowser = Boolean(bridge3);
   const browserHolds = createSource({});
+  const browserControlling = createSource({});
   const browserPages = createSource({});
   const browserTabs = createSource({});
   let currentBrowsers = null;
@@ -44873,7 +45152,15 @@ function createBrowserController({
     if (existingHolds && Object.keys(existingHolds).length > 0) next.setHolds(existingHolds);
     else browserHolds.set(next.holds.getSnapshot());
     const offTabs = next.tabs.subscribe(() => {
-      if (currentBrowsers === next) browserTabs.set(next.tabs.getSnapshot());
+      if (currentBrowsers !== next) return;
+      const prev = browserTabs.getSnapshot();
+      const snapshot = next.tabs.getSnapshot();
+      browserTabs.set(snapshot);
+      if (onTabsEmptied) {
+        for (const botId in prev) {
+          if (prev[botId]?.ids?.length && !snapshot[botId]?.ids?.length) onTabsEmptied(botId);
+        }
+      }
     });
     const offPages = next.pages.subscribe(() => {
       if (currentBrowsers === next) browserPages.set(next.pages.getSnapshot());
@@ -44881,10 +45168,16 @@ function createBrowserController({
     const offHolds = next.holds.subscribe(() => {
       if (currentBrowsers === next) browserHolds.set(next.holds.getSnapshot());
     });
+    const ctrl = next.controlling;
+    browserControlling.set(ctrl?.getSnapshot?.() ?? {});
+    const offControlling = ctrl?.subscribe?.(() => {
+      if (currentBrowsers === next) browserControlling.set(ctrl.getSnapshot());
+    });
     detachMirrors = () => {
       offTabs();
       offPages();
       offHolds();
+      offControlling?.();
     };
     return next;
   };
@@ -44894,9 +45187,13 @@ function createBrowserController({
     return bot ? { ownerId: bot.id, detailsId: id, isClassic: false } : null;
   };
   const ownerOf = resolveOwner ?? defaultResolveOwner;
+  const botIdLocked = (botId) => {
+    const inst = currentBrowsers;
+    return Boolean(botId && inst && inst.controlling?.getSnapshot?.()[botId] && !inst.holds?.getSnapshot?.()[botId]?.by);
+  };
   const actions = {};
   if (hasBrowser) {
-    const openBrowserWhenReady = (id, prepareTabs) => {
+    const openBrowserWhenReady = (id, prepareTabs, { allowEmptyWhenLocked = false } = {}) => {
       const target = ownerOf(id);
       const inst = ensureBrowsers();
       if (!target || !inst) return null;
@@ -44922,7 +45219,7 @@ function createBrowserController({
         const tabState = browsers.tabs.getSnapshot()[target.ownerId];
         const hasActiveTab = Boolean(tabState && tabState.active != null && tabState.ids.includes(tabState.active));
         clearPendingOpen();
-        if (!hasActiveTab) return result;
+        if (!hasActiveTab && !(allowEmptyWhenLocked && botIdLocked(target.ownerId))) return result;
         const currentTarget = ownerOf(id) ?? target;
         ui.set((state) => ({
           ...state,
@@ -44984,14 +45281,27 @@ function createBrowserController({
       }
       return commit(inst);
     };
+    const takeoverOrStop = async (endpoint, botId) => {
+      try {
+        const result = await call2(endpoint, { botId });
+        await bridge3.views?.hold?.(botId, true);
+        ensureBrowsers()?.unlockBot?.(botId);
+        return result;
+      } catch (error) {
+        if (botIdLocked(botId)) ensureBrowsers()?.clearControlling?.(botId);
+        throw error;
+      }
+    };
     Object.assign(actions, {
       openBrowser: (id) => {
         openBrowserWhenReady(id, (browsers) => {
           const target = ownerOf(id);
           if (!target) return;
           browsers.ensureTabs(target.ownerId);
-          if (browsers.tabs.getSnapshot()[target.ownerId]?.active == null) browsers.openTab(target.ownerId);
-        });
+          if (browsers.tabs.getSnapshot()[target.ownerId]?.active == null && !botIdLocked(target.ownerId)) {
+            browsers.openTab(target.ownerId);
+          }
+        }, { allowEmptyWhenLocked: true });
       },
       toggleBrowser: (id) => {
         const snap = roster.getSnapshot();
@@ -45011,86 +45321,103 @@ function createBrowserController({
         }
         actions.openBrowser(target.toggleId ?? target.ownerId);
       },
-      browserNewTab: (id) => openBrowserWhenReady(id, (browsers) => {
+      browserNewTab: (id) => {
         const target = ownerOf(id);
-        if (!target) return null;
-        browsers.ensureTabs(target.ownerId);
-        return browsers.openTab(target.ownerId);
-      }),
+        if (target && botIdLocked(target.ownerId)) return null;
+        return openBrowserWhenReady(id, (browsers) => {
+          const owner = ownerOf(id);
+          if (!owner || botIdLocked(owner.ownerId)) return null;
+          browsers.ensureTabs(owner.ownerId);
+          return browsers.openTab(owner.ownerId);
+        });
+      },
       browserPick: (id, tabId) => {
+        const target = ownerOf(id);
+        const alreadyActive = Boolean(target && (currentBrowsers ?? ensureBrowsers())?.tabs.getSnapshot()[target.ownerId]?.active === tabId);
+        if (target && botIdLocked(target.ownerId) && !alreadyActive) return void 0;
         openBrowserWhenReady(id, (browsers) => {
-          const target = ownerOf(id);
-          if (!target) return;
-          browsers.activate(target.ownerId, tabId);
+          const owner = ownerOf(id);
+          if (!owner) return;
+          const activeNow = browsers.tabs.getSnapshot()[owner.ownerId]?.active === tabId;
+          if (botIdLocked(owner.ownerId) && !activeNow) return;
+          browsers.activate(owner.ownerId, tabId);
         });
       },
       browserEnsure: (botId) => ensureBrowsers()?.ensureTabs(botId),
       browserCloseTab: onTabsEmptied ? async (botId, tabId) => {
+        if (botIdLocked(botId)) return;
         const inst = ensureBrowsers();
         if (!inst) return;
+        const hadTabs = Boolean(inst.tabs.getSnapshot()[botId]?.ids?.length);
         await inst.closeTab(botId, tabId);
-        const remaining = inst.tabs.getSnapshot()[botId];
-        if (remaining && remaining.ids.length > 0) return;
-        onTabsEmptied(botId);
-      } : (botId, tabId) => ensureBrowsers()?.closeTab(botId, tabId),
-      browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
+        if (!hadTabs && !inst.tabs.getSnapshot()[botId]?.ids?.length) onTabsEmptied(botId);
+      } : (botId, tabId) => {
+        if (!botIdLocked(botId)) return ensureBrowsers()?.closeTab(botId, tabId);
+      },
+      browserActivate: (botId, tabId) => {
+        if (!botIdLocked(botId)) return ensureBrowsers()?.activate(botId, tabId);
+      },
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
-      browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
-      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
-      // tab for that Bot, in its own strip, and the right panel switches to the browser.
-      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then((result) => result.ok),
+      browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input, { fromUser: true }),
+      // User-clicked chat preview links call browserOpenUrl (locked while Bot controls);
+      // host `open_browser` reaches openBrowserUrlResult via serveBrowserReads without the user gate.
+      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url, true).then((result) => result.ok),
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: (tabId) => ensureBrowsers()?.clearConsoleErrors(tabId),
-      // The handoff lives on the host; the bridge's view hold is optional because
-      // DSH Desktop's browser bridge has no `views` object.
-      browserTakeover: async (botId) => {
-        const result = await call2("browser-takeover", { botId });
-        await bridge3.views?.hold?.(botId, true);
-        return result;
-      },
-      browserStop: async (botId) => {
-        const result = await call2("browser-stop", { botId });
-        await bridge3.views?.hold?.(botId, true);
-        return result;
-      },
+      browserTakeover: (botId) => takeoverOrStop("browser-takeover", botId),
+      browserStop: (botId) => takeoverOrStop("browser-stop", botId),
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
       browserGiveBack: async (botId, answer = {}) => {
         const result = await call2("browser-give-back", { botId, ...answer });
         await bridge3.views?.hold?.(botId, false);
+        const browsers = ensureBrowsers();
+        if (browsers) {
+          const { [botId]: _released, ...rest } = browsers.holds.getSnapshot();
+          browsers.setHolds(rest, false);
+          browsers.reconcileLocks?.(botId);
+        }
         return result;
       },
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
       // browser profile, a file, or pasted cookies/cURL is previewed, then applied into
       // the Bot's storage key.
-      browserImport: typeof bridge3.importSources === "function" ? {
-        sources: () => bridge3.importSources(),
-        probe: typeof bridge3.importProbe === "function" ? (source) => bridge3.importProbe(source) : null,
-        pick: () => bridge3.importPick(),
-        paste: typeof bridge3.importPaste === "function" ? (text, defaultUrl) => bridge3.importPaste(text, defaultUrl) : null,
-        launch: typeof bridge3.importLaunch === "function" ? (source) => bridge3.importLaunch(source) : null,
-        openPermission: typeof bridge3.importOpenPermission === "function" ? () => bridge3.importOpenPermission() : null,
-        live: (source, close, requestId) => bridge3.importLive(source, close, requestId),
-        apply: (botId, pending, options) => bridge3.importApply(
-          Array.isArray(botId) ? botId.map((id) => `bot:${id}`) : `bot:${botId}`,
-          pending,
-          options
-        ),
-        cancel: (pending) => bridge3.importCancel(pending)
-      } : null
+      browserImport: typeof bridge3.importSources === "function" ? (() => {
+        const opt = (key) => typeof bridge3[key] === "function" ? (...args) => bridge3[key](...args) : null;
+        return {
+          sources: () => bridge3.importSources(),
+          probe: opt("importProbe"),
+          pick: () => bridge3.importPick(),
+          paste: opt("importPaste"),
+          launch: opt("importLaunch"),
+          openPermission: opt("importOpenPermission"),
+          live: (source, close, requestId) => bridge3.importLive(source, close, requestId),
+          apply: (botId, pending, options) => bridge3.importApply(
+            Array.isArray(botId) ? botId.map((id) => `bot:${id}`) : `bot:${botId}`,
+            pending,
+            options
+          ),
+          cancel: (pending) => bridge3.importCancel(pending)
+        };
+      })() : null
     });
   }
-  async function openBrowserUrlResult(botId, url) {
+  async function openBrowserUrlResult(botId, url, fromUser = false) {
+    const NO_PANEL = "This Bot has no browser panel here.";
+    const fail2 = (error) => ({ ok: false, error });
     const inst = ensureBrowsers();
-    if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
+    if (!inst || typeof botId !== "string" || botId === "") return fail2(NO_PANEL);
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
     const target = resolveTarget();
-    if (!target) return { ok: false, error: "This Bot has no browser panel here." };
+    if (!target) return fail2(NO_PANEL);
+    const userLocked = () => fromUser && botIdLocked(target.ownerId);
+    const userLockedResult = () => fail2("The Bot is controlling this browser right now.");
+    if (userLocked()) return userLockedResult();
     const resolved = browserAddress(url);
     if (resolved === null || blockedAddress(resolved)) {
-      return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
+      return fail2(resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here.");
     }
     const surfaceAtRequest = surface?.getSnapshot?.()?.mode;
     const shownChat = (snap, id) => chatOfSession(snap, id)?.id ?? id ?? null;
@@ -45106,14 +45433,15 @@ function createBrowserController({
       try {
         browsers = await inst.ready();
       } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        return fail2(error instanceof Error ? error.message : String(error));
       }
     }
-    if (!browsers || !targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
+    if (!browsers || !targetHolds()) return fail2(NO_PANEL);
+    if (userLocked()) return userLockedResult();
     browsers.ensureTabs(target.ownerId);
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
     const tabId = browsers.openTab(target.ownerId);
-    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+    if (!tabId) return fail2("Could not open a browser tab.");
     let opened = false;
     let navError;
     try {
@@ -45122,15 +45450,15 @@ function createBrowserController({
     } catch (error) {
       navError = error instanceof Error ? error.message : String(error);
     }
-    if (!opened) {
+    if (!opened || userLocked()) {
       await browsers.closeTab(target.ownerId, tabId).catch(() => {
       });
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive);
       }
-      return { ok: false, error: navError || "Could not open that page." };
+      return userLocked() ? userLockedResult() : fail2(navError || "Could not open that page.");
     }
-    if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
+    if (!targetHolds()) return fail2(NO_PANEL);
     if (!panelIntentHolds()) return { ok: true };
     clearPendingOpen();
     ui.set((state) => ({
@@ -45180,6 +45508,7 @@ function createBrowserController({
       offRoster();
       stopReads?.();
       stopReads = null;
+      inst.releaseLocks?.();
       if (activeRun === run2) {
         activeStop = null;
         if (currentBrowsers === inst) {
@@ -45198,6 +45527,7 @@ function createBrowserController({
     },
     hasBrowser,
     browserHolds,
+    browserControlling,
     browserPages,
     browserTabs,
     cancelPendingOpen: clearPendingOpen,
@@ -47312,131 +47642,6 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
-}
 
 // src/client/managed-style.js
 var PLUGIN_ID2 = "ds-bot";
@@ -48246,6 +48451,133 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
+}
+
+// src/client/compiled-style.js
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
 }
 
 // src/client/styles.js
@@ -49151,6 +49483,8 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
 .bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
 .bt-plg-stage-traits{font-size:12px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-plg-stage-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid var(--bt-line)}
+.bt-plg-stage-foot-label{font-size:12px;line-height:18px;font-weight:500;color:var(--bt-ink-2)}
 .bt-plg-stage-alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:.5px solid color-mix(in srgb,var(--bt-danger) 20%,transparent);background:color-mix(in srgb,var(--bt-danger) 6%,var(--bt-card))}
 .bt-plg-stage-alert-text{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-danger);text-wrap:pretty;overflow-wrap:anywhere}
 .bt-plg-stage[data-fresh] .bt-plg-icon{animation:bt-plg-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
@@ -49167,7 +49501,7 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-only .bt-plg-grid>.bt-plg-tile{flex-direction:row;align-items:center;gap:10px;min-height:60px;padding:10px 12px;box-shadow:none}
 .bt-plg-only .bt-plg-grid>.bt-plg-tile .bt-plg-main::after{content:none}
 .bt-plg-only .bt-plg-btn{min-width:72px;padding:0 14px;font-size:13px;font-weight:400;box-shadow:none}
-@container (max-width:560px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
+@container (max-width:560px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-foot,.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
 .bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .14s ease,border-color .14s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 45%,transparent)}
 .bt-plg-tile-head{display:flex;align-items:center;gap:10px;width:100%;min-width:0}
@@ -100517,10 +100851,16 @@ function isExternalBrowserPlugin(plugin) {
   if (plugin.windowMode === "pane" || plugin.windowMode === "readonly") return false;
   return !plugin.builtin && plugin.controlsPane !== true;
 }
-function browserPaneMode(browserSlot, hold = null) {
+function browserControlState(hold, controlling) {
+  if (hold?.by === "bot") return "bot";
+  if (hold?.by) return "user";
+  return controlling ? "locked" : "idle";
+}
+function browserPaneMode(browserSlot, hold = null, { browserDriver = null } = {}) {
   const active = browserSlot?.active ?? "builtin:bot-browser";
-  const controlsPane = typeof browserSlot?.controlsPane === "boolean" ? browserSlot.controlsPane : browserSlot?.windowMode === "pane" || browserSlot?.windowMode == null && /^builtin:(bot-browser|refs|script|task|injected)$/.test(active);
-  const windowMode = browserSlot?.windowMode === "pane" || browserSlot?.windowMode === "readonly" || browserSlot?.windowMode === "external" ? browserSlot.windowMode : controlsPane ? "pane" : active === "builtin:readonly" ? "readonly" : "external";
+  const systemExternal = active === "builtin:bot-browser" && browserDriver === "system-browser";
+  const controlsPane = systemExternal ? false : typeof browserSlot?.controlsPane === "boolean" ? browserSlot.controlsPane : browserSlot?.windowMode === "pane" || browserSlot?.windowMode == null && /^builtin:(bot-browser|refs|script|task|injected)$/.test(active);
+  const windowMode = systemExternal ? "external" : browserSlot?.windowMode === "pane" || browserSlot?.windowMode === "readonly" || browserSlot?.windowMode === "external" ? browserSlot.windowMode : controlsPane ? "pane" : active === "builtin:readonly" ? "readonly" : "external";
   const customName = browserSlot?.customName === true && typeof browserSlot?.activeName === "string" && browserSlot.activeName.trim() !== "";
   const localized = customName ? null : localizedNameFrom(browserSlot?.activeLocales);
   const activeLabel = customName ? browserSlot.activeName.trim() : localized ?? KNOWN_BROWSER_LABELS[active]?.() ?? (typeof browserSlot?.activeName === "string" && browserSlot.activeName.trim() ? browserSlot.activeName.trim() : null) ?? active.replace(/^(builtin|dsh|mcp|provider):/, "");
@@ -105290,8 +105630,8 @@ function AccountRow({ account, readOnly = false, nested = false, quota = null, o
   const canCopy = present && !guided && Boolean(account.signIn) && !signedIn;
   const status = !present ? t("Not installed") : signedIn ? t("Signed in") : account.signedIn === false ? t("Not signed in") : account.signedIn === "pending" ? t("Signing in…") : account.signInCheckable === false ? t("Sign-in unknown") : null;
   const cliTag = named && !nested && account.name && account.title !== account.name ? account.name : null;
-  const identity = [account.label, account.plan].filter(Boolean);
-  const line = [cliTag, ...identity, present && signedIn && identity.length > 0 ? null : status].filter(Boolean).join(" · ");
+  const identity2 = [account.label, account.plan].filter(Boolean);
+  const line = [cliTag, ...identity2, present && signedIn && identity2.length > 0 ? null : status].filter(Boolean).join(" · ");
   const busy = readOnly || open;
   const row = (0, import_react99.createElement)(
     "div",
@@ -107049,6 +107389,10 @@ var SLOT_CHOICES = [
   ["", "General plugin"],
   ["browser", "Browser slot"]
 ];
+var BROWSER_DRIVER_CHOICES = [
+  ["desktop-pane", "Built-in sidebar"],
+  ["system-browser", "Chrome / Edge"]
+];
 var SAFE_CLI_SPEC_RE = /^[A-Za-z0-9@._/:#+-]+$/;
 var SAFE_QUOTED_CLI_SPEC_RE = /^[A-Za-z0-9@._/:#+-]+&path:[A-Za-z0-9._/-]+$/;
 function pluginErrorText(raw) {
@@ -107172,13 +107516,13 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react104.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, managerAvailable = false, busyId = null, readOnly = false, onActivateSlot = null, onInstall = null, onCopy = null, onConsent = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, browserDriver = null, onBrowserDriver = null, managerAvailable = false, busyId = null, readOnly = false, onActivateSlot = null, onInstall = null, onCopy = null, onConsent = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const meta = browserMetaFor(plugin);
-  const modeTrait = meta.traits[0] ? t(meta.traits[0]) : "";
+  const modeTrait = plugin.id === "builtin:bot-browser" && browserDriver === "system-browser" ? t("Chrome / Edge") : meta.traits[0] ? t(meta.traits[0]) : "";
   const unsupportedBlocked = isUnsupportedPlatform(plugin) && !plugin.enabled && !plugin.active;
   const showConsent = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
   const needsInstall = Boolean(!plugin.installed && (plugin.kind === "dsh" || plugin.kind === "mcp") && !plugin.killed && plugin.status !== "unverifiable" && !unsupportedBlocked && !isReservedCuaPlugin(plugin));
@@ -107243,6 +107587,24 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       ),
       stageEnd ? (0, import_react104.createElement)("div", { className: "bt-plg-stage-end" }, stageEnd) : null
     ),
+    plugin.id === "builtin:bot-browser" && !isOff && onBrowserDriver ? (0, import_react104.createElement)(
+      "div",
+      { className: "bt-plg-stage-foot" },
+      (0, import_react104.createElement)("span", { className: "bt-plg-stage-foot-label" }, t("Browser window")),
+      (0, import_react104.createElement)(
+        Segmented,
+        { label: t("Browser window"), value: browserDriver === "system-browser" ? "system-browser" : "desktop-pane" },
+        BROWSER_DRIVER_CHOICES.map(([id, label]) => (0, import_react104.createElement)("button", {
+          key: id,
+          type: "button",
+          "aria-pressed": (browserDriver === "system-browser" ? "system-browser" : "desktop-pane") === id,
+          disabled: toggleDisabled,
+          onClick: () => {
+            if ((browserDriver === "system-browser" ? "system-browser" : "desktop-pane") !== id) onBrowserDriver(id);
+          }
+        }, t(label)))
+      )
+    ) : null,
     slotError ? (0, import_react104.createElement)(
       "div",
       { className: "bt-plg-stage-alert", role: "alert" },
@@ -107440,7 +107802,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, com
     cardDesc ? (0, import_react104.createElement)("p", { className: "bt-plg-desc" }, cardDesc) : null
   );
 }
-function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, browserDriver = null, onBrowserDriver = null, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react104.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -107530,7 +107892,23 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
       plugin.slot === "browser" ? (0, import_react104.createElement)(
         Row4,
         { label: t("Browser window") },
-        (0, import_react104.createElement)("span", { className: "bt-chip" }, isExternalBrowserPlugin(plugin) ? t("External window") : t("Sidebar browser"))
+        plugin.id === "builtin:bot-browser" && onBrowserDriver ? (0, import_react104.createElement)(
+          Segmented,
+          { label: t("Browser window"), value: browserDriver === "system-browser" ? "system-browser" : "desktop-pane" },
+          BROWSER_DRIVER_CHOICES.map(([id, label]) => (0, import_react104.createElement)("button", {
+            key: id,
+            type: "button",
+            "aria-pressed": (browserDriver === "system-browser" ? "system-browser" : "desktop-pane") === id,
+            disabled,
+            onClick: () => {
+              if ((browserDriver === "system-browser" ? "system-browser" : "desktop-pane") !== id) onBrowserDriver(id);
+            }
+          }, t(label)))
+        ) : (0, import_react104.createElement)(
+          "span",
+          { className: "bt-chip" },
+          isExternalBrowserPlugin(plugin) ? t("External window") : plugin.id === "builtin:bot-browser" && browserDriver === "system-browser" ? t("Chrome / Edge") : t("Sidebar browser")
+        )
       ) : null,
       plugin.packageName ? (0, import_react104.createElement)(Row4, { label: t("Package") }, (0, import_react104.createElement)("code", { className: "bt-plg-code" }, plugin.packageName)) : null,
       plugin.installSpec && plugin.installSpec !== plugin.packageName ? (0, import_react104.createElement)(Row4, { label: t("Source") }, (0, import_react104.createElement)("code", { className: "bt-plg-code" }, plugin.installSpec)) : null,
@@ -108057,6 +108435,12 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     void exec("retry", actions.pluginsRetry()).catch(() => {
     });
   };
+  const browserDriver = roster?.prefs?.browserDriver === "system-browser" ? "system-browser" : "desktop-pane";
+  const canSwitchBrowserDriver = Boolean(ownWindow && typeof actions.setPrefs === "function");
+  const handleBrowserDriver = canSwitchBrowserDriver ? (next) => {
+    void exec("browser-driver", actions.setPrefs({ browserDriver: next })).catch(() => {
+    });
+  } : null;
   const handleCopy = (cmd) => {
     const copy2 = typeof import_dsh_client_ui_primitives.writeClipboard === "function" ? (0, import_dsh_client_ui_primitives.writeClipboard)(cmd) : typeof navigator !== "undefined" && navigator.clipboard?.writeText ? navigator.clipboard.writeText(cmd).then(() => true, () => false) : Promise.resolve(false);
     void Promise.resolve(copy2).then((ok) => {
@@ -108247,6 +108631,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         bots,
         singleBrowser: singleBrowserMode,
         suppressHeroError: showSlotErrorBanner && focusedMatchesBrowserSlot,
+        browserDriver,
+        onBrowserDriver: handleBrowserDriver,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -108477,6 +108863,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           slotStatus: stageSlotStatus,
           slotError: browserSlotError,
           isOff: stageIsOff,
+          browserDriver,
+          onBrowserDriver: handleBrowserDriver,
           onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && !(isUnsupportedPlatform(stagePlugin) && !stagePlugin.enabled && !stagePlugin.active) && !isReservedCuaPlugin(stagePlugin) && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
           managerAvailable: view?.managerAvailable === true,
           busyId,
@@ -142499,7 +142887,7 @@ function RunStats({ bot, part, running, actions }) {
     ))
   );
 }
-function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) {
+function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages, browserLocked = false }) {
   const state = useBrowserTabs((map) => map[bot.id] ?? EMPTY_TABS);
   const pages = useBrowserPages((map) => map);
   (0, import_react161.useEffect)(() => {
@@ -142509,7 +142897,7 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
     return (0, import_react161.createElement)("div", { className: "bt-muted" }, t("The browser is in DSH Desktop and the DS Bot app."));
   }
   if (state.ids.length === 0) {
-    const paneMode = browserPaneMode(roster.plugins?.slots?.browser);
+    const paneMode = browserPaneMode(roster.plugins?.slots?.browser, null, { browserDriver: roster.prefs?.browserDriver });
     return (0, import_react161.createElement)(
       "div",
       { className: "bt-browser-empty-mark" },
@@ -142525,12 +142913,15 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
     state.ids.map((tabId, index) => {
       const page = pages[tabId] ?? {};
       const label = page.title || shortUrl(page.url) || t("New tab");
+      const cardLocked = browserLocked && tabId !== state.active;
       return (0, import_react161.createElement)(
         "div",
         { key: tabId, className: "bt-bcard", "data-active": state.active === tabId || void 0, style: { animationDelay: `${index * 30}ms` } },
         (0, import_react161.createElement)(
           "button",
-          { type: "button", className: "bt-bcard-shot", "aria-label": t("Open {title}", { title: label }), title: page.url, onClick: () => actions.browserPick(sessionId, tabId) },
+          { type: "button", className: "bt-bcard-shot", "aria-label": t("Open {title}", { title: label }), title: page.url, disabled: cardLocked, onClick: () => {
+            if (!cardLocked) actions.browserPick(sessionId, tabId);
+          } },
           page.excerpt ? (0, import_react161.createElement)(
             "span",
             { className: "bt-bcard-preview" },
@@ -142543,8 +142934,9 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
           className: "bt-bcard-x",
           "aria-label": t("Close tab"),
           title: t("Close tab"),
+          disabled: browserLocked,
           onClick: () => {
-            void actions.browserCloseTab(bot.id, tabId);
+            if (!browserLocked) void actions.browserCloseTab(bot.id, tabId);
           }
         }, "×"),
         (0, import_react161.createElement)(
@@ -142556,7 +142948,9 @@ function BrowserCards({ bot, sessionId, roster, actions, useBrowserTabs, useBrow
         )
       );
     }),
-    (0, import_react161.createElement)("button", { type: "button", className: "bt-bcard-new", style: { animationDelay: `${state.ids.length * 30}ms` }, onClick: () => actions.browserNewTab(sessionId) }, (0, import_react161.createElement)(PlusIcon), t("New tab"))
+    (0, import_react161.createElement)("button", { type: "button", className: "bt-bcard-new", style: { animationDelay: `${state.ids.length * 30}ms` }, disabled: browserLocked, onClick: () => {
+      if (!browserLocked) actions.browserNewTab(sessionId);
+    } }, (0, import_react161.createElement)(PlusIcon), t("New tab"))
   );
 }
 function useSaved(value, save) {
@@ -142730,7 +143124,7 @@ function GroupOverview({ room: room2, roster, actions, usage, useWork, useComput
     ) : null
   ];
 }
-function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, workerPages, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, workerPages, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, browserLocked = false }) {
   (0, import_react161.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const owner = roster.byId[sessionId];
   const part = owner ? currentPart(owner) : sessionId;
@@ -142943,7 +143337,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
         pages: workerPages,
         onOpen: (worker) => actions.openWorker(sessionId, worker)
       }) : null,
-      bot && activeTab === "browser" ? (0, import_react161.createElement)(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null
+      bot && activeTab === "browser" ? (0, import_react161.createElement)(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages, browserLocked }) : null
     )
   ];
 }
@@ -144612,15 +145006,6 @@ function isLocalPreviewUrl(rawUrl) {
   if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
   return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
 }
-var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
-  try {
-    if (typeof window.__dsbPickerCancel === 'function') {
-      window.__dsbPickerCancel();
-      return true;
-    }
-  } catch {}
-  return false;
-})()`;
 function buildElementPickerScript({
   accent = "Highlight",
   tagBg = "CanvasText",
@@ -145156,6 +145541,11 @@ attachSideAppView("reader", {
   label: ({ tab }) => t("Reader: {path}", { path: tab.displayPath }),
   render: ({ tab, mode, onMode, visible, actions, openFile }) => (0, import_react167.createElement)(ReaderView, { key: `reader:${tab.key}`, tab, mode, onMode, visible, actions, openFile })
 });
+var identity = (value) => value;
+function useBrowserControlling(selector = identity) {
+  const read = () => selector(sharedControlling.getSnapshot());
+  return (0, import_react167.useSyncExternalStore)(sharedControlling.subscribe, read, read);
+}
 var PANEL_LINGER_MS = SPRING_SLIDE.duration;
 var WIDTH_KEY = STORAGE.browserWidth;
 var DETAILS_WIDTH = 320;
@@ -145229,7 +145619,7 @@ function moveCapsule(capsule3, from, to, glide2) {
     );
   });
 }
-function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, browserOwner, view, ids, active, sides, side: side2, workspace, files = [], fileKey = null, customApp = void 0, pinnedApps = [], onCloseSideApp = null, closingRef = null, redirectedRef = null, hasSubjectDetails = true, canBrowse, canWorker, reading, leaving = false, onView, actions, useBrowserPages }) {
+function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, browserOwner, view, ids, active, sides, side: side2, workspace, files = [], fileKey = null, customApp = void 0, pinnedApps = [], onCloseSideApp = null, closingRef = null, redirectedRef = null, hasSubjectDetails = true, canBrowse, canWorker, reading, leaving = false, onView, actions, useBrowserPages, browserLocked = false }) {
   const browserId = browserOwner ?? bot?.id ?? subject;
   (0, import_react167.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const pages = useBrowserPages((map) => map);
@@ -145260,12 +145650,14 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
     }
     set.add(key);
   };
+  const isBrowserTab = (tab) => Boolean(tab?.key?.startsWith("browser:"));
+  const isTabClosable = (tab) => Boolean(tab?.closable && !(browserLocked && isBrowserTab(tab)));
   const show2 = (key) => {
     if (key === DETAILS_KEY) onView("details");
     else tabs.find((tab) => tab.key === key)?.select();
   };
   const closeTab = (tab) => {
-    if (!tab?.closable) return;
+    if (!isTabClosable(tab)) return;
     if (tab.key === activeKey && !tab.collapses) {
       const next = tabAfterClose(tabs, trailOf(owner), tab.key, hasSubjectDetails);
       if (next !== null) show2(next);
@@ -145274,8 +145666,10 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
     tab.close();
   };
   const closeTabs = (keep, targets) => {
-    if (targets.some((tab) => tab.key === activeKey)) keep.select();
-    for (const tab of targets) {
+    const closableTargets = targets.filter(isTabClosable);
+    if (closableTargets.length === 0) return;
+    if (closableTargets.some((tab) => tab.key === activeKey)) keep.select();
+    for (const tab of closableTargets) {
       markClosing(owner, tab.key);
       tab.close();
     }
@@ -145327,7 +145721,7 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
   });
   const closeActive = (0, import_react167.useRef)(null);
   closeActive.current = (expectedKey) => {
-    if (!activeTab?.closable) return false;
+    if (!isTabClosable(activeTab)) return false;
     if (expectedKey !== void 0 && activeTab.key !== expectedKey) return false;
     closeTab(activeTab);
     return true;
@@ -145478,7 +145872,7 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
     };
   }, []);
   const baseItems = stripMenuKeys({
-    canBrowse,
+    canBrowse: canBrowse && !browserLocked,
     canSide: Boolean(bot),
     canWorker,
     canTerminal: actions.canOpenTerminal?.() === true,
@@ -145509,6 +145903,9 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
       ) : null,
       tabs.map((tab) => {
         const on2 = tab.key === activeKey;
+        const isBrowser = isBrowserTab(tab);
+        const switchLocked = browserLocked && isBrowser && tab.key !== `browser:${active}`;
+        const tabClosable = isTabClosable(tab);
         return (0, import_react167.createElement)(
           "div",
           {
@@ -145529,9 +145926,17 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
               className: "bt-ptab bt-ptab-btn",
               title: tab.title,
               "data-key": tab.key,
-              onClick: tab.select,
+              disabled: switchLocked,
+              onClick: () => {
+                if (switchLocked) return;
+                if (browserLocked && isBrowser) {
+                  onView("browser");
+                  return;
+                }
+                tab.select();
+              },
               onKeyDown: onTabKey,
-              onAuxClick: tab.closable ? (event) => {
+              onAuxClick: tabClosable ? (event) => {
                 if (event.button === 1) {
                   event.preventDefault();
                   closeTab(tab);
@@ -145546,7 +145951,9 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
             tab.favicon !== void 0 ? (0, import_react167.createElement)(Favicon, { src: tab.favicon, className: "bt-ptab-fav" }) : tab.worker ? tab.worker.row?.look ? (0, import_react167.createElement)(WorkerFace, { id: tab.worker.id, look: tab.worker.row.look, size: 18, state: faceState(tab.worker.tone) }) : (0, import_react167.createElement)(WorkerMark, { tone: tab.worker.tone }) : tab.icon ? (0, import_react167.createElement)("span", { className: "bt-ptab-globe", "aria-hidden": true }, (0, import_react167.createElement)(tab.icon)) : null,
             (0, import_react167.createElement)("span", { className: "bt-ptab-title" }, tab.label)
           ),
-          tab.closable ? (0, import_react167.createElement)("button", { type: "button", className: "bt-ptab-x", "aria-label": tab.closeLabel, title: tab.closeLabel, onClick: () => closeTab(tab) }, "×") : null
+          tab.closable ? (0, import_react167.createElement)("button", { type: "button", className: "bt-ptab-x", "aria-label": tab.closeLabel, title: tab.closeLabel, disabled: !tabClosable, onClick: () => {
+            if (tabClosable) closeTab(tab);
+          } }, "×") : null
         );
       }),
       (0, import_react167.createElement)("span", { ref: ind, className: "bt-ptab-ind", "aria-hidden": true })
@@ -145554,7 +145961,7 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
     tabMenu && tabs.some((tab) => tab.key === tabMenu.key) ? (() => {
       const at3 = tabs.findIndex((tab2) => tab2.key === tabMenu.key);
       const tab = tabs[at3];
-      const inBulk = (item) => item.closable && item.bulk;
+      const inBulk = (item) => isTabClosable(item) && item.bulk;
       const others = tabs.filter((item) => item !== tab && inBulk(item));
       const right = tabs.slice(at3 + 1).filter(inBulk);
       const pick2 = (run2) => () => {
@@ -145577,7 +145984,7 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
           role: "menuitem",
           className: "bt-menu-item",
           "data-tab-action": "close",
-          disabled: !tab.closable,
+          disabled: !isTabClosable(tab),
           onClick: pick2(() => closeTab(tab))
         }, (0, import_react167.createElement)("span", { className: "bt-menu-label" }, t("Close"))),
         (0, import_react167.createElement)("button", {
@@ -145628,11 +146035,16 @@ function shouldCheckBrowserCover(records) {
     return hasOverlayNode(record.addedNodes) || hasOverlayNode(record.removedNodes);
   });
 }
-function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot }) {
+function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot, browserDriver = null, controlling, useBrowserControlling: useControllingProp }) {
   const browserId = ownerId ?? bot?.id ?? "";
   const targetSessionId = sessionId ?? bot?.id ?? ownerId ?? "";
   const page = useBrowserPages((pages) => pages[tabId ?? ""]) ?? EMPTY_PAGE2;
-  const pageUrl = visibleUrl(page.url);
+  const pageUrl = page.blankHasContent && isBlankUrl(page.url) ? "about:blank" : visibleUrl(page.url);
+  const paneMode = browserPaneMode(browserSlot, hold, { browserDriver });
+  const useControlling = useControllingProp ?? useBrowserControlling;
+  const storeControlling = useControlling((map) => bot ? Boolean(map[bot.id]) : false);
+  const isControlling = typeof controlling === "boolean" ? controlling : controlling ? Boolean(controlling[bot?.id]) : Boolean(storeControlling);
+  const botLocked = Boolean(bot && isControlling && !hold?.by && paneMode.controlsPane);
   const isLocalPreview = isLocalPreviewUrl(pageUrl);
   const consoleErrors = Array.isArray(page.consoleErrors) ? page.consoleErrors : [];
   const frame3 = (0, import_react167.useRef)(null);
@@ -145679,15 +146091,17 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     pageUrl,
     resetKey: tabId,
     idleFlow: null,
-    onReload: () => actions.browserCommand(tabId, "reload")
+    onReload: () => {
+      if (!botLocked) actions.browserCommand(tabId, "reload");
+    }
   });
   const importStageKey = flow === null ? null : flow === "menu" ? "menu" : flow.stage;
   useMorph(importBoxRef, importStageKey);
-  const canPickElement = typeof actions.browserExecute === "function" && Boolean(pageUrl) && !page.error && !page.loading && flow === null;
-  const canPreviewControl = Boolean(pageUrl) && !page.error && flow === null;
+  const canPickElement = !botLocked && typeof actions.browserExecute === "function" && Boolean(pageUrl) && !page.error && !page.loading && flow === null;
+  const canPreviewControl = !botLocked && Boolean(pageUrl) && !page.error && flow === null;
   const previewOpen = previewOverride !== null ? previewOverride : isLocalPreview;
   const showPreviewBar = canPreviewControl && previewOpen;
-  const showPickedBar = Boolean(picked) && flow === null && !page.error && Boolean(pageUrl);
+  const showPickedBar = !botLocked && Boolean(picked) && flow === null && !page.error && Boolean(pageUrl);
   const showErrorsBar = errorsOpen && consoleErrors.length > 0 && flow === null && !page.error && Boolean(pageUrl);
   const viewportWidth = PREVIEW_VIEWPORTS.find(([id]) => id === viewport2)?.[1] ?? null;
   const cancelPick = () => {
@@ -145705,7 +146119,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     }
   };
   const startPick = () => {
-    if (!canPickElement || !tabId) return;
+    if (!canPickElement || !tabId || botLocked) return;
     if (pickingRef.current) {
       cancelPick();
       return;
@@ -145815,10 +146229,13 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
       window.removeEventListener("resize", schedule);
     };
   }, [tabId, showGuest, leaving, viewport2, showPreviewBar, showPickedBar, showErrorsBar]);
+  const autoFocusedTabs = (0, import_react167.useRef)(/* @__PURE__ */ new Set());
   (0, import_react167.useEffect)(() => {
     setDraft(null);
-    if (landed && !pageUrl) input.current?.focus();
-  }, [tabId, landed]);
+    if (!landed || autoFocusedTabs.current.has(tabId)) return;
+    autoFocusedTabs.current.add(tabId);
+    if (!pageUrl && !botLocked) input.current?.focus();
+  }, [tabId, landed, botLocked]);
   (0, import_react167.useEffect)(() => {
     setLocalPreview({});
     setPicked(null);
@@ -145826,6 +146243,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     setErrorsOpen(false);
   }, [tabId]);
   const updatePreviewPref = (localPatch, bridgePatch) => {
+    if (botLocked) return;
     setLocalPreview((prev) => ({ ...prev, ...localPatch }));
     if (tabId && typeof actions.browserPreview === "function") {
       void Promise.resolve(actions.browserPreview(tabId, bridgePatch)).catch(() => {
@@ -145858,8 +146276,16 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   (0, import_react167.useEffect)(() => {
     if (consoleErrors.length === 0 && errorsOpen) setErrorsOpen(false);
   }, [consoleErrors.length, errorsOpen]);
+  (0, import_react167.useEffect)(() => {
+    if (!botLocked) return;
+    cancelPick();
+    setDraft(null);
+    input.current?.blur?.();
+    if (flow !== null) cancelImport();
+  }, [botLocked]);
   const go = (event) => {
     event.preventDefault();
+    if (botLocked || tabId == null) return;
     const text = draft ?? "";
     if (text.trim() === "") return;
     cancelPick();
@@ -145910,10 +146336,12 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     setPickedNote("");
   };
   const handleAppearanceCycle = () => {
+    if (botLocked) return;
     const next = nextAppearance(appearance);
     updatePreviewPref({ appearance: next }, { appearance: next });
   };
   const handleZoomCycle = () => {
+    if (botLocked) return;
     const next = nextZoom(zoom);
     updatePreviewPref({ zoom: next }, { zoom: next / 100 });
   };
@@ -145921,16 +146349,21 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const AppearanceIcon = appearance === "dark" ? MoonIcon : appearance === "light" ? SunIcon : ThemeAutoIcon;
   const viewportLabel = (id) => id === "fit" ? t("Fit") : id === "desktop" ? t("Desktop") : id === "tablet" ? t("Tablet") : t("Phone");
   const secure = /^https:/i.test(pageUrl);
-  const paneMode = browserPaneMode(browserSlot, hold);
+  const controlState = browserControlState(hold, botLocked);
   const viewLabel = bot ? t("{name}'s browser", { name: bot.name }) : t("Browser");
   return (0, import_react167.createElement)(
     "div",
-    { className: "bt-panel-view bt-panel-browser", "aria-label": viewLabel, "data-preview": isLocalPreview || void 0 },
-    bot && actions.browserTakeover && paneMode.showTakeover ? (0, import_react167.createElement)(
+    { className: "bt-panel-view bt-panel-browser", "aria-label": viewLabel, "data-preview": isLocalPreview || void 0, "data-bot-locked": botLocked || void 0 },
+    bot && actions.browserTakeover && paneMode.showTakeover && controlState !== "idle" ? (0, import_react167.createElement)(
       "div",
-      { className: "bt-browser-takeover", "data-held": hold?.by === "user" || void 0 },
-      (0, import_react167.createElement)("span", null, hold?.by === "user" ? t("You control this browser") : hold?.by === "bot" ? t("The Bot handed this browser to you: {reason}", { reason: hold.reason }) : t("The Bot controls this browser")),
-      hold?.by ? (0, import_react167.createElement)("button", { type: "button", onClick: () => void actions.browserGiveBack(bot.id) }, t("Give back")) : (0, import_react167.createElement)(
+      {
+        className: "bt-browser-takeover",
+        "data-held": controlState === "user" || void 0,
+        "data-locked": controlState === "locked" ? "" : void 0,
+        role: "status"
+      },
+      (0, import_react167.createElement)("span", null, controlState === "user" ? t("You control this browser") : controlState === "bot" ? t("The Bot handed this browser to you: {reason}", { reason: hold.reason }) : t("The Bot is controlling this browser (read-only)")),
+      controlState === "user" || controlState === "bot" ? (0, import_react167.createElement)("button", { type: "button", onClick: () => void actions.browserGiveBack(bot.id) }, t("Give back")) : (0, import_react167.createElement)(
         "span",
         { className: "bt-browser-takeover-actions" },
         (0, import_react167.createElement)("button", { type: "button", onClick: () => void actions.browserTakeover(bot.id) }, t("Take over")),
@@ -145945,21 +146378,24 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     (0, import_react167.createElement)(
       "div",
       { className: "bt-browser-bar" },
-      (0, import_react167.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), title: t("Back"), disabled: !page.canGoBack, onClick: () => {
+      (0, import_react167.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), title: t("Back"), disabled: botLocked || !page.canGoBack, onClick: () => {
+        if (botLocked) return;
         cancelPick();
         actions.browserCommand(tabId, "back");
       } }, (0, import_react167.createElement)(BackIcon)),
-      (0, import_react167.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Forward"), title: t("Forward"), disabled: !page.canGoForward, onClick: () => {
+      (0, import_react167.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Forward"), title: t("Forward"), disabled: botLocked || !page.canGoForward, onClick: () => {
+        if (botLocked) return;
         cancelPick();
         actions.browserCommand(tabId, "forward");
       } }, (0, import_react167.createElement)(ForwardIcon)),
       (0, import_react167.createElement)("button", {
         type: "button",
         className: "bt-icon-btn",
-        disabled: !pageUrl,
+        disabled: botLocked || !pageUrl,
         "aria-label": page.loading ? t("Stop") : t("Reload"),
         title: page.loading ? t("Stop") : t("Reload"),
         onClick: () => {
+          if (botLocked) return;
           cancelPick();
           actions.browserCommand(tabId, page.loading ? "stop" : "reload");
         }
@@ -145975,14 +146411,18 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
           autoComplete: "off",
           "aria-label": t("Address"),
           placeholder: t("Search or enter address"),
-          value: editing ? draft : shortAddress(pageUrl),
+          disabled: botLocked,
+          value: editing && !botLocked ? draft : shortAddress(pageUrl),
           onFocus: (event) => {
+            if (botLocked) return;
             setDraft(pageUrl);
             const target = event.target;
             requestAnimationFrame(() => target.select());
           },
           onBlur: () => setDraft(null),
-          onChange: (event) => setDraft(event.target.value),
+          onChange: (event) => {
+            if (!botLocked) setDraft(event.target.value);
+          },
           onKeyDown: (event) => {
             if (event.key === "Escape" && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
               if (event.defaultPrevented || topEscapePriority() > ESCAPE_PRIORITY.INLINE_ACTION) return;
@@ -146002,6 +146442,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         title: picking ? t("Cancel element picker") : t("Pick element"),
         "aria-pressed": picking,
         "data-picking": picking || void 0,
+        disabled: botLocked,
         onClick: startPick
       }, (0, import_react167.createElement)(PickElementIcon)) : null,
       canPreviewControl ? (0, import_react167.createElement)("button", {
@@ -146012,7 +146453,9 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         "aria-pressed": showPreviewBar,
         "data-open": showPreviewBar || void 0,
         "data-has-errors": !showPreviewBar && consoleErrors.length > 0 || void 0,
+        disabled: botLocked,
         onClick: () => {
+          if (botLocked) return;
           const next = !previewOpen;
           updatePreviewPref({ barOverride: next }, { barOverride: next });
         }
@@ -146039,7 +146482,10 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         className: "bt-icon-btn",
         "aria-label": t("New browser tab"),
         title: t("New browser tab"),
-        onClick: () => actions.browserNewTab(browserId)
+        disabled: botLocked,
+        onClick: () => {
+          if (!botLocked) actions.browserNewTab(browserId);
+        }
       }, (0, import_react167.createElement)(PlusTabIcon)),
       imports ? (0, import_react167.createElement)("button", {
         type: "button",
@@ -146048,8 +146494,9 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         title: t("Import cookies"),
         "aria-expanded": flow !== null,
         "data-open": flow !== null || void 0,
-        disabled: busy,
+        disabled: botLocked || busy,
         onClick: () => {
+          if (botLocked) return;
           if (flow !== null) cancelImport();
           else openImport();
         }
@@ -146066,6 +146513,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
           className: "bt-preview-pick",
           "aria-pressed": picking,
           "data-picking": picking || void 0,
+          disabled: botLocked,
           onClick: startPick
         },
         (0, import_react167.createElement)(PickElementIcon),
@@ -146088,7 +146536,9 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
               title: label,
               "aria-pressed": viewport2 === id,
               "data-active": viewport2 === id || void 0,
+              disabled: botLocked,
               onClick: () => {
+                if (botLocked) return;
                 updatePreviewPref({ viewport: id }, { viewport: id });
               }
             }, (0, import_react167.createElement)(Icon));
@@ -146100,6 +146550,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
           "aria-label": `${t("Appearance")}: ${appearanceLabel}`,
           title: `${t("Appearance")}: ${appearanceLabel}`,
           "data-active": appearance !== "system" || void 0,
+          disabled: botLocked,
           onClick: handleAppearanceCycle
         }, (0, import_react167.createElement)(AppearanceIcon)),
         (0, import_react167.createElement)("button", {
@@ -146108,6 +146559,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
           "aria-label": `${t("Zoom")}: ${zoom}%`,
           title: `${t("Zoom")}: ${zoom}%`,
           "data-active": zoom !== 100 || void 0,
+          disabled: botLocked,
           onClick: handleZoomCycle
         }, `${zoom}%`),
         consoleErrors.length > 0 ? (0, import_react167.createElement)(
@@ -146229,12 +146681,14 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
               setErrorsOpen(false);
             }
           }, t("Copy")) : null,
-          typeof actions.browserClearErrors === "function" ? (0, import_react167.createElement)("button", {
+          !botLocked && typeof actions.browserClearErrors === "function" ? (0, import_react167.createElement)("button", {
             type: "button",
             className: "bt-picked-link",
             onClick: () => {
-              actions.browserClearErrors(tabId);
-              setErrorsOpen(false);
+              if (!botLocked) {
+                actions.browserClearErrors(tabId);
+                setErrorsOpen(false);
+              }
             }
           }, t("Clear")) : null,
           (0, import_react167.createElement)("button", {
@@ -146306,7 +146760,9 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
             onFile: pickFile,
             onSubmitPaste: submitPaste,
             onDone: doneImport,
-            onReload: () => actions.browserCommand(tabId, "reload")
+            onReload: () => {
+              if (!botLocked) actions.browserCommand(tabId, "reload");
+            }
           })
         )
       ) : null,
@@ -146315,8 +146771,8 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         { className: "bt-browser-empty" },
         (0, import_react167.createElement)("div", { className: "bt-browser-empty-title" }, t("This page didn’t load")),
         (0, import_react167.createElement)("div", { className: "bt-browser-empty-text" }, t(page.error)),
-        pageUrl ? (0, import_react167.createElement)("button", { type: "button", className: "bt-browser-retry", onClick: () => {
-          void actions.browserNavigate(tabId, pageUrl);
+        pageUrl ? (0, import_react167.createElement)("button", { type: "button", className: "bt-browser-retry", disabled: botLocked, onClick: () => {
+          if (!botLocked) void actions.browserNavigate(tabId, pageUrl);
         } }, t("Try again")) : null
       ) : flow === null && !pageUrl ? (0, import_react167.createElement)(
         "div",
@@ -146324,12 +146780,14 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
         bot ? (0, import_react167.createElement)(BotMark, { bot, size: 48, state: "idle", live: true }) : (0, import_react167.createElement)("span", { className: "bt-browser-empty-icon", "aria-hidden": true }, (0, import_react167.createElement)(GlobeIcon2)),
         (0, import_react167.createElement)("div", { className: "bt-browser-empty-title" }, bot ? t("{name}'s browser", { name: bot.name }) : t("Browser")),
         (0, import_react167.createElement)("div", { className: "bt-browser-empty-text" }, bot ? paneMode.isExternal ? t("{plugin} runs in an external window, so {name} does not use pages opened here. Switch to a built-in browser plugin to browse in this sidebar.", { plugin: paneMode.activeLabel, name: bot.name }) : t("Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.", { name: bot.name }) : t("Open a page beside your session. Enter an address above to get started.")),
-        bot && paneMode.isExternal ? actions.openSettings ? (0, import_react167.createElement)("button", { type: "button", className: "bt-browser-retry", onClick: () => actions.openSettings("plugins", "browser") }, t("Switch browser plugin")) : null : bot && imports ? (0, import_react167.createElement)("button", { type: "button", className: "bt-browser-retry", onClick: openImport }, t("Import cookies")) : null
+        bot && paneMode.isExternal ? actions.openSettings ? (0, import_react167.createElement)("button", { type: "button", className: "bt-browser-retry", onClick: () => actions.openSettings("plugins", "browser") }, t("Switch browser plugin")) : null : bot && imports ? (0, import_react167.createElement)("button", { type: "button", className: "bt-browser-retry", disabled: botLocked, onClick: () => {
+          if (!botLocked) openImport();
+        } }, t("Import cookies")) : null
       ) : null
     )
   );
 }
-function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [], workerTabs = [] }) {
+function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useBrowserControlling: useControllingProp, useComputer, workspace, fileTabs = [], workerTabs = [] }) {
   (0, import_react167.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const bot = roster.byId[pane.id];
   const roomSubject = roster.roomsById?.[pane.id];
@@ -146380,6 +146838,11 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   const active = tabState.active;
   const page = useBrowserPages((pages) => (active ? pages[active] : null) ?? EMPTY_PAGE2);
   const hold = useBrowserHolds?.((map) => bot ? map[bot.id] ?? null : null) ?? null;
+  const browserDriver = roster.prefs?.browserDriver ?? null;
+  const paneMode = browserPaneMode(roster.plugins?.slots?.browser, hold, { browserDriver });
+  const useControlling = useControllingProp ?? useBrowserControlling;
+  const botControlling = useControlling((map) => bot ? Boolean(map[bot.id]) : false);
+  const botLocked = Boolean(bot && botControlling && !hold?.by && paneMode.controlsPane);
   const root = (0, import_react167.useRef)(null);
   useInert(root, covered);
   const [flight] = (0, import_react167.useState)(() => createFlight({ shape: SPRING_SHAPE }));
@@ -146461,13 +146924,13 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   }, [browserOwner, canBrowse]);
   (0, import_react167.useEffect)(() => {
     if (stripRedirected.current) return;
-    if (view === "browser" && (active === null || !tabState.ids.includes(active))) {
+    if (view === "browser" && !botLocked && (active === null || !tabState.ids.includes(active))) {
       if (workspace !== void 0 && hasWs) actions.setPanelView("workspace");
       else if (hasSubjectDetails) actions.setPanelView("details");
       else if (pinnedApps.length > 0) actions.setPanelView(pinnedApps[0].id);
       else actions.closePanel?.();
     }
-  }, [view, active, tabState.ids.length, workspace, hasWs, hasSubjectDetails, pinnedApps]);
+  }, [view, botLocked, active, tabState.ids.length, workspace, hasWs, hasSubjectDetails, pinnedApps]);
   (0, import_react167.useEffect)(() => {
     if (!stripRedirected.current && pane.view === "side" && sideChat === void 0) actions.setPanelView("details");
   }, [pane.view, sideChat]);
@@ -146705,7 +147168,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       leaving,
       onView: switchView,
       actions: panelActions,
-      useBrowserPages
+      useBrowserPages,
+      browserLocked: botLocked
     }),
     hasWs ? (0, import_react167.createElement)(
       "div",
@@ -146734,7 +147198,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
         })
       );
     }),
-    view === "worker" ? null : view === "workspace" ? !hasWs ? (0, import_react167.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react167.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react167.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react167.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react167.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react167.createElement)(
+    view === "worker" ? null : view === "workspace" ? !hasWs ? (0, import_react167.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react167.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser, browserDriver, controlling: botControlling }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react167.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react167.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react167.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react167.createElement)(
       "div",
       { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}`, className: "bt-panel-view" },
       (0, import_react167.createElement)(DetailsDrawer, {
@@ -146754,7 +147218,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
         useBrowserTabs,
         useBrowserPages,
         useBrowserHolds,
-        useComputer
+        useComputer,
+        browserLocked: botLocked
       })
     ) : null
   );
@@ -146776,6 +147241,7 @@ var BROWSER_CSS = `
 .bt-ptab-btn{max-width:none;min-width:0;flex:1 1 auto;padding:0 26px 0 8px}
 .bt-ptab-fixed .bt-ptab-btn{padding-right:8px}
 .bt-ptab:hover,.bt-ptab-wrap:hover .bt-ptab{color:var(--bt-ink)}
+.bt-ptab:disabled,.bt-ptab:disabled:hover{opacity:.55;cursor:default;color:var(--bt-ink-2)}
 .bt-ptab[aria-selected=true]{color:var(--bt-ink)}
 .bt-ptab:focus-visible,.bt-ptab-x:focus-visible,.bt-ptab-new:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-ptab-bot{padding:0 7px}
@@ -146790,6 +147256,7 @@ var BROWSER_CSS = `
 .bt-ptab-x::after{content:"";position:absolute;inset:-3px}
 .bt-ptab-wrap:hover .bt-ptab-x,.bt-ptab-wrap:focus-within .bt-ptab-x,.bt-ptab-wrap[data-selected] .bt-ptab-x{opacity:1;pointer-events:auto}
 .bt-ptab-x:hover{background:var(--bt-active);color:var(--bt-ink)}
+.bt-ptab-x:disabled,.bt-ptab-x:disabled:hover{opacity:.35;cursor:default;background:none;color:var(--bt-ink-3)}
 .bt-ptab-new{position:relative;z-index:1;flex:none;width:28px;height:28px;margin:0 2px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .12s ease,color .12s ease,var(--bt-tap-scale-transition)}
 .bt-ptab-new:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-ptab-new:active{scale:var(--bt-press-icon)}
@@ -146816,6 +147283,7 @@ var BROWSER_CSS = `
 .bt-browser-takeover{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;background:var(--bt-hover);border-bottom:.5px solid var(--bt-line);font-size:12px;color:var(--bt-ink-2)}
 .bt-browser-takeover>span{min-width:0;overflow-wrap:anywhere}
 .bt-browser-takeover[data-held]{background:var(--bt-active)}
+.bt-browser-takeover[data-locked]{background:color-mix(in srgb,var(--bt-accent) 9%,var(--bt-hover));color:var(--bt-ink)}
 .bt-browser-takeover-actions{display:flex;gap:6px;flex:none}
 .bt-browser-takeover button{flex:none;white-space:nowrap;min-height:28px;border:1px solid var(--bt-line-2);border-radius:8px;padding:4px 10px;background:var(--bt-main);color:var(--bt-ink);font:inherit;cursor:pointer;transition:background-color .12s ease}
 .bt-browser-takeover button:hover{background:var(--bt-hover)}
@@ -146828,6 +147296,7 @@ var BROWSER_CSS = `
 .bt-browser-scheme svg{width:14px;height:14px}
 .bt-browser-address input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;padding:0;text-overflow:ellipsis}
 .bt-browser-address input::placeholder{color:var(--bt-ink-3)}
+.bt-browser-address input:disabled{cursor:default;color:var(--bt-ink-3)}
 .bt-browser-progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;pointer-events:none}
 .bt-browser-progress::after{content:"";position:absolute;inset:0;width:40%;background:var(--bt-accent);border-radius:2px;animation:bt-browser-load 1.1s cubic-bezier(.4,0,.2,1) infinite}
 @keyframes bt-browser-load{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
@@ -147283,7 +147752,7 @@ var useDefaultSidebarPref = () => "open";
 var useDefaultFalse = () => false;
 var useDefaultNull = () => null;
 var coversConversation = (ui) => Boolean(ui.newChat) || ui.inbox === true;
-function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
+function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBrowserControlling: useBrowserControlling2, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
   const roster = useRoster((value) => value);
   const ui = useUi((value) => value);
   const groupActivity = ui.groupActivity;
@@ -147561,7 +148030,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${pane.worker ?? ""}:${workspace?.active ?? ""}`,
       onDismiss: () => actions.closePanel?.(),
       actions
-    }, (0, import_react_dom25.createPortal)((0, import_react170.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS, workerTabs: ui.workerTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, (0, import_react_dom25.createPortal)((0, import_react170.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, useBrowserControlling: useBrowserControlling2, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS, workerTabs: ui.workerTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
     ui.newChat ? (0, import_react170.createElement)(OverlayBoundary, {
       name: "new-chat",
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
@@ -149897,7 +150366,7 @@ function apply(ctx) {
     yieldBrowser,
     onClosePanel: () => actions.closePanel()
   });
-  const { browserPages, browserTabs, browserHolds } = browserCtrl;
+  const { browserPages, browserTabs, browserHolds, browserControlling } = browserCtrl;
   if (browserCtrl.hasBrowser) {
     ctx.effect(() => browserCtrl.start(), "ds-bot: Bot browsers");
   }
@@ -150652,7 +151121,7 @@ ${rules.join("\n")}` : rules.join("\n");
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: (botId) => actions.computerAllowForeground(botId)
   }), "ds-bot: computer bridge");
-  const face2 = () => ({ actions, hooks: { roster, ui, activity, work, userQuestions, memoryNews, registry, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, sessionStatus: sessionStatus.source, mergedSessionStatus: sessionStatus.source } });
+  const face2 = () => ({ actions, hooks: { roster, ui, activity, work, userQuestions, memoryNews, registry, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, browserControlling, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, sessionStatus: sessionStatus.source, mergedSessionStatus: sessionStatus.source } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), "ds-bot: bot command actions");
   ctx.inject(["shortcuts"], (scope) => {

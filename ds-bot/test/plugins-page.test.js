@@ -1832,6 +1832,59 @@ test('PluginsPage clears yellow approval banner on failed Approve & install and 
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, 'pkg-b')
 })
 
+test('PluginsPage renders desktop Browser window driver Segmented toggle on Bot Browser stage and detail view', async () => {
+  const prefCalls = []
+  const activeBotBrowserView = {
+    ...SAMPLE_VIEW,
+    slots: { browser: { active: 'builtin:bot-browser', desired: 'builtin:bot-browser', status: 'ready', error: null, restartReason: null } },
+    plugins: SAMPLE_VIEW.plugins.map(p => (p.id === 'builtin:bot-browser' ? { ...p, enabled: true, active: true, desired: true, status: 'ready' } : p)),
+  }
+  const { draw } = mountPluginsPage({
+    view: activeBotBrowserView,
+    ownWindow: true,
+    roster: { bots: [], prefs: { browserDriver: 'desktop-pane' } },
+    actions: {
+      setPrefs(patch) {
+        prefCalls.push(patch)
+        return Promise.resolve({ ok: true })
+      },
+    },
+  })
+  draw()
+  await flush()
+  let tree = draw()
+
+  const stageFoot = findAll(tree, n => n.props?.className === 'bt-plg-stage-foot')[0]
+  assert.ok(stageFoot, 'desktop Bot Browser stage shows Browser window driver row')
+  const sidebarBtn = findAll(stageFoot, n => n.type === 'button' && textOf(n) === 'Built-in sidebar')[0]
+  const systemBtn = findAll(stageFoot, n => n.type === 'button' && textOf(n) === 'Chrome / Edge')[0]
+  assert.equal(sidebarBtn?.props?.['aria-pressed'], true)
+  assert.equal(systemBtn?.props?.['aria-pressed'], false)
+
+  systemBtn.props.onClick()
+  await flush()
+  assert.deepEqual(prefCalls, [{ browserDriver: 'system-browser' }])
+
+  // Opening Bot Browser details also exposes the Segmented driver toggle.
+  const stageMain = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-stage-main')[0]
+  stageMain.props.onClick()
+  tree = draw()
+  const detailSystemBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Chrome / Edge')[0]
+  assert.ok(detailSystemBtn, 'Bot Browser detail view includes Chrome / Edge option')
+
+  // When Bot Browser is turned off (readonly active), the driver toggle row hides cleanly.
+  const offMount = mountPluginsPage({
+    view: SAMPLE_VIEW,
+    ownWindow: true,
+    roster: { bots: [], prefs: { browserDriver: 'desktop-pane' } },
+    actions: { setPrefs: () => Promise.resolve({ ok: true }) },
+  })
+  offMount.draw()
+  await flush()
+  const offTree = offMount.draw()
+  assert.equal(findAll(offTree, n => n.props?.className === 'bt-plg-stage-foot').length, 0)
+})
+
 test('PluginsPage dismisses active SettingsTour when an action fails with an error banner', async () => {
   let dismissed = 0
   const { draw } = mountPluginsPage({

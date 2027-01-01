@@ -69,14 +69,18 @@ const DEFAULT_CAP_RECLAIM_DELAY_MS = 30_000
 
 /**
  * @param {any} ctx
- * @param {{ toolDefs: any[], defineTool: Function, keyOf: (exec: any) => Promise<string|undefined>, profileRoot: string, downloadRoot?: string, downloadRoots?: (botId: string) => Promise<string[]>, uploadRoots?: (botId: string) => Promise<string[]>, headless: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, idleTimeoutMs?: number, maxSessions?: number, capReclaimDelayMs?: number, authorize?: (exec: any, botId: string, action: any) => Promise<void>, canHandoff?: (exec: any) => boolean, completeFor?: (exec: any) => Function, connect?: (botId: string, downloadRoots?: string[]) => Promise<string>, getHold?: (botId: string) => any, onHold?: (botId: string, hold: any) => void, subscribeHolds?: (listener: (botId: string, hold: any) => void) => (() => void) | undefined, onPreStep?: (fn: (payload: { agent: any, signal?: AbortSignal }) => Promise<void>) => (() => void) | undefined, openSession?: typeof openIsolatedBotBrowser, api?: object, register?: (tool: any) => void }} options
+ * @param {{ toolDefs: any[], defineTool: Function, keyOf: (exec: any) => Promise<string|undefined>, profileRoot: string, downloadRoot?: string, downloadRoots?: (botId: string) => Promise<string[]>, uploadRoots?: (botId: string) => Promise<string[]>, headless: boolean, preferSystemBrowser?: boolean, resolveDriverOptions?: () => { connect?: Function, headless?: boolean, preferSystemBrowser?: boolean, controlsSidebarPane?: boolean }, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, idleTimeoutMs?: number, maxSessions?: number, capReclaimDelayMs?: number, authorize?: (exec: any, botId: string, action: any) => Promise<void>, canHandoff?: (exec: any) => boolean, completeFor?: (exec: any) => Function, connect?: (botId: string, downloadRoots?: string[]) => Promise<string>, getHold?: (botId: string) => any, onHold?: (botId: string, hold: any) => void, subscribeHolds?: (listener: (botId: string, hold: any) => void) => (() => void) | undefined, setControlling?: (botId: string, active: boolean) => void, onPreStep?: (fn: (payload: { agent: any, signal?: AbortSignal }) => Promise<void>) => (() => void) | undefined, openSession?: typeof openIsolatedBotBrowser, api?: object, register?: (tool: any) => void }} options
  */
-export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRoot, downloadRoot, downloadRoots, uploadRoots, headless, playwrightUrl, executablePath, actionTimeout, downloadGraceMs, idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, maxSessions = DEFAULT_MAX_SESSIONS, capReclaimDelayMs = Math.min(idleTimeoutMs || DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_CAP_RECLAIM_DELAY_MS), authorize, canHandoff, completeFor, connect, getHold, onHold, subscribeHolds, onPreStep, openSession = openIsolatedBotBrowser, api, register }) {
+export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRoot, downloadRoot, downloadRoots, uploadRoots, headless, preferSystemBrowser = false, resolveDriverOptions, playwrightUrl, executablePath, actionTimeout, downloadGraceMs, idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, maxSessions = DEFAULT_MAX_SESSIONS, capReclaimDelayMs = Math.min(idleTimeoutMs || DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_CAP_RECLAIM_DELAY_MS), authorize, canHandoff, completeFor, connect, getHold, onHold, subscribeHolds, setControlling, onPreStep, openSession = openIsolatedBotBrowser, api, register }) {
   const sessions = new Map()
   const closingSessions = new Map()
   const openedSessions = new Map()
   const pendingCalls = new Map()
   const inFlight = new Map()
+  // A Bot's turn can think for a while between browser tool calls; keep the pane
+  // locked for every Session with an open turn that used this Bot's browser.
+  const turnLeases = new Map()
+  const controllingBots = new Set()
   const idleTimers = new Map()
   const lastUsed = new Map()
   const lastActiveAt = new Map()
@@ -84,9 +88,72 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   let capReclaimTimer = null
   let useSeq = 0
   let disposed = false
+  let resettingCount = 0
   const names = new Set(toolDefs.map(tool => tool.name))
+  const currentDriver = () => {
+    const dyn = typeof resolveDriverOptions === 'function' ? resolveDriverOptions() : null
+    return {
+      connect: dyn && 'connect' in dyn ? dyn.connect : connect,
+      headless: dyn && 'headless' in dyn ? dyn.headless : headless,
+      preferSystemBrowser: dyn && 'preferSystemBrowser' in dyn ? Boolean(dyn.preferSystemBrowser) : Boolean(preferSystemBrowser),
+      controlsSidebarPane: dyn && 'controlsSidebarPane' in dyn ? Boolean(dyn.controlsSidebarPane) : true,
+    }
+  }
   const isBusy = botId => (inFlight.get(botId) ?? 0) > 0 || pendingCalls.has(botId)
+  const isLeased = botId => (turnLeases.get(botId)?.size ?? 0) > 0
   const isHeld = botId => Boolean(getHold ? getHold(botId) : openedSessions.get(botId)?.hold)
+  const hasOpenTurn = (session) => {
+    if (!session) return false
+    const agents = ctx.get?.('agents')
+    if (typeof agents?.turnBoundaryOf === 'function') {
+      try {
+        const boundary = agents.turnBoundaryOf(session)
+        return boundary?.openTurnStartSeq !== null && boundary?.openTurnStartSeq !== undefined
+      } catch {
+        return false
+      }
+    }
+    if (typeof session.eventAt === 'function' && Number.isInteger(session.seq) && session.seq > 0) {
+      for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+        const event = session.eventAt(seq)
+        if (event?.type === 'turn/start') return true
+        if (event?.type === 'turn/end') return false
+      }
+    }
+    return false
+  }
+  const sessionIdOf = session => session?.header?.id ?? session?.id
+  const endSessionLease = (sessionId) => {
+    if (sessionId === undefined || sessionId === null) return
+    for (const [botId, sessionIds] of [...turnLeases]) {
+      if (!sessionIds.delete(sessionId)) continue
+      if (sessionIds.size === 0) turnLeases.delete(botId)
+      syncControlling(botId)
+    }
+  }
+  const tracksControlling = typeof setControlling === 'function'
+  const acquireTurnLease = (botId, exec) => {
+    if (!tracksControlling || !currentDriver().controlsSidebarPane) return
+    const session = exec?.agent?.session
+    if (!hasOpenTurn(session)) return
+    const sessionId = sessionIdOf(session)
+    if (sessionId === undefined || sessionId === null) return
+    let sessionIds = turnLeases.get(botId)
+    if (!sessionIds) { sessionIds = new Set(); turnLeases.set(botId, sessionIds) }
+    sessionIds.add(sessionId)
+  }
+  const syncControlling = (botId, forceIdle = false) => {
+    if (!tracksControlling) return
+    const active = !forceIdle && !disposed && ((currentDriver().controlsSidebarPane && (isBusy(botId) || isLeased(botId))) || (resettingCount > 0 && controllingBots.has(botId))) && !getHold?.(botId)
+    if (active) {
+      if (!controllingBots.has(botId)) {
+        controllingBots.add(botId)
+        try { setControlling(botId, true) } catch { /* ignore */ }
+      }
+    } else if (controllingBots.delete(botId)) {
+      try { setControlling(botId, false) } catch { /* ignore */ }
+    }
+  }
   const clearIdle = botId => {
     const timer = idleTimers.get(botId)
     if (timer !== undefined) {
@@ -128,7 +195,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   }
   const scheduleIdle = botId => {
     clearIdle(botId)
-    if (connect || disposed || !idleTimeoutMs || idleTimeoutMs <= 0 || !sessions.has(botId)) return
+    if (currentDriver().connect || disposed || !idleTimeoutMs || idleTimeoutMs <= 0 || !sessions.has(botId)) return
     const timer = setTimeout(() => {
       idleTimers.delete(botId)
       if (disposed || !sessions.has(botId)) return
@@ -147,7 +214,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     if (!isBusy(botId)) scheduleIdle(botId)
   }
   const enforceSessionCap = (protectBotId, targetSize = maxSessions - 1, minIdleMs = 0) => {
-    if (connect || !maxSessions || maxSessions <= 0 || sessions.size <= targetSize) return
+    if (currentDriver().connect || !maxSessions || maxSessions <= 0 || sessions.size <= targetSize) return
     const now = Date.now()
     for (const [id, until] of overflowProtectedUntil) {
       if (until <= now) overflowProtectedUntil.delete(id)
@@ -168,7 +235,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   // just-finished Bot's session (which would invalidate its fresh page snapshot before
   // its next click). Instead, trim excess idle LRU sessions after `capReclaimDelayMs`.
   const scheduleCapReclaim = (delayMs = capReclaimDelayMs) => {
-    if (connect || disposed || !maxSessions || maxSessions <= 0 || sessions.size <= maxSessions) {
+    if (currentDriver().connect || disposed || !maxSessions || maxSessions <= 0 || sessions.size <= maxSessions) {
       clearCapReclaim()
       return
     }
@@ -323,13 +390,32 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
       await repairLegacyScreenshots({ agent, signal })
       return next()
     }, { prepend: true })
+  let offSessionEvent = null
+  let offAgentDisposed = null
+  if (tracksControlling) {
+    try {
+      offSessionEvent = ctx.on?.('session/event', (session, event) => {
+        if (event?.type === 'turn/end') endSessionLease(sessionIdOf(session))
+      }) ?? null
+      offAgentDisposed = ctx.on?.('agent/disposed', (payload) => {
+        const agent = payload?.agent ?? payload
+        endSessionLease(sessionIdOf(agent?.session) ?? agent?.id)
+      }) ?? null
+    } catch { /* listener registration is best-effort in minimal test contexts */ }
+  }
   const unsubscribeHolds = subscribeHolds?.((botId, hold) => {
+    // A released hold resumes controlling right away if tools or the turn lease are still active.
+    if (hold != null) {
+      if (hold.by === 'user') turnLeases.delete(botId)
+      syncControlling(botId, true)
+    } else syncControlling(botId)
     if (hold?.by === 'user') {
-      // CDP relay detaches Playwright while leaving the desktop webview open, and headless
+      // CDP relay detaches the session while leaving the desktop webview open, and headless
       // sessions (including headless-shell fallback when headed was requested) have no
       // user-visible window; only a visible standalone Chromium window must stay open.
-      const actualHeadless = openedSessions.get(botId)?.headless ?? (headless !== false)
-      if (connect || actualHeadless) {
+      const drv = currentDriver()
+      const actualHeadless = openedSessions.get(botId)?.headless ?? (drv.headless !== false)
+      if (drv.connect || actualHeadless) {
         evictSession(botId)
       } else {
         clearIdle(botId)
@@ -342,6 +428,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   const closeAll = () => {
     if (closing) return closing
     disposed = true
+    turnLeases.clear()
+    for (const botId of [...controllingBots]) syncControlling(botId, true)
     clearAllIdle()
     lastUsed.clear()
     lastActiveAt.clear()
@@ -349,6 +437,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     openedSessions.clear()
     closing = (async () => {
       try { offPreStep?.() } catch { /* ignore */ }
+      try { offSessionEvent?.() } catch { /* ignore */ }
+      try { offAgentDisposed?.() } catch { /* ignore */ }
       try { unsubscribeHolds?.() } catch { /* ignore */ }
       const open = [...sessions.entries()]
       sessions.clear()
@@ -359,8 +449,34 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   }
   const offEffect = ctx.effect(() => () => closeAll(), 'ds-bot: browser plugin')
 
+  async function resetSessions() {
+    resettingCount += 1
+    // Clear pre-reset turn leases synchronously before awaiting teardown so any new tool call
+    // started mid-reset allocates fresh leases that survive finally, while resettingCount > 0
+    // keeps existing controllingBots locked until every closing session has disconnected.
+    turnLeases.clear()
+    clearAllIdle()
+    lastUsed.clear()
+    lastActiveAt.clear()
+    overflowProtectedUntil.clear()
+    openedSessions.clear()
+    const open = [...sessions.entries()]
+    sessions.clear()
+    const tracked = open.map(([botId, session]) => trackClosing(botId, session))
+    try {
+      await Promise.allSettled([...new Set([...closingSessions.values(), ...tracked])])
+    } finally {
+      resettingCount = Math.max(0, resettingCount - 1)
+      if (resettingCount === 0) {
+        for (const botId of [...controllingBots]) syncControlling(botId)
+      }
+    }
+  }
+
   // Closes a Bot's browser and removes its profile directory; used when the Bot is deleted.
   async function drop(botId) {
+    turnLeases.delete(botId)
+    syncControlling(botId, true)
     clearIdle(botId)
     lastUsed.delete(botId)
     lastActiveAt.delete(botId)
@@ -393,10 +509,12 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
             complete.validate?.()
           }
           inFlight.set(botId, (inFlight.get(botId) ?? 0) + 1)
+          syncControlling(botId)
           clearIdle(botId)
           lastUsed.set(botId, ++useSeq)
           lastActiveAt.set(botId, Date.now())
           try {
+            const drv = currentDriver()
             let session = sessions.get(botId)
             if (spec.needsBrowser && session === undefined) {
               // Eagerly evict idle unheld LRU sessions before opening a new one to uphold
@@ -421,18 +539,19 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                   downloadDir: roots === undefined
                     ? join(downloadRoot ?? join(profileRoot, 'browser-downloads'), botId)
                     : async () => (await downloadRoots(botId))[0],
-                  headless,
+                  headless: drv.headless,
+                  preferSystemBrowser: drv.preferSystemBrowser,
                   playwrightUrl,
                   executablePath,
                   actionTimeout,
                   downloadGraceMs,
-                  connect: connect ? id => connect(id, roots ?? []) : undefined,
+                  connect: drv.connect ? id => drv.connect(id, roots ?? []) : undefined,
                   getHold: getHold ? () => getHold(botId) : undefined,
                   onHold: hold => onHold?.(botId, hold),
                   subscribeHolds: subscribeHolds
                     ? listener => subscribeHolds((id, nextHold) => { if (id === botId) listener(nextHold ?? null) })
                     : undefined,
-                  onActivity: headless === false ? () => { if (sessions.get(botId) === opening && openedSessions.get(botId)?.headless !== true) touch(botId) } : undefined,
+                  onActivity: drv.headless === false ? () => { if (sessions.get(botId) === opening && openedSessions.get(botId)?.headless !== true) touch(botId) } : undefined,
                   uploadRoots: uploadRoots ? () => uploadRoots(botId) : undefined,
                   logger: ctx?.logger,
                 })
@@ -451,8 +570,8 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                   opened.signal.throwIfAborted()
                 }
                 if (sessions.get(botId) === opening) {
-                  const actualHeadless = opened.headless ?? (headless !== false)
-                  if (getHold?.(botId)?.by === 'user' && (connect || actualHeadless)) {
+                  const actualHeadless = opened.headless ?? (drv.headless !== false)
+                  if (getHold?.(botId)?.by === 'user' && (drv.connect || actualHeadless)) {
                     clearIdle(botId)
                     lastUsed.delete(botId)
                     lastActiveAt.delete(botId)
@@ -509,6 +628,10 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
               if (disposed) throw new Error('The browser plugin is closed.')
               if (getHold?.(botId)?.by === 'user') throw new Error('The user has taken over this browser. Wait for them to give it back.')
               if (sessionEntry !== undefined && sessions.get(botId) !== sessionEntry) throw new Error('The browser session is closed.')
+              // Acquire turn lease only after session startup and pre-execution checks succeed
+              // so a failed launch or pre-flight error never leaves a stale pane lock behind.
+              acquireTurnLease(botId, exec)
+              syncControlling(botId)
               return saveShot(ctx, await gateScope.run(gate, () => spec.execute(args ?? {}, {
                 botId,
                 profileDir: join(profileRoot, botId),
@@ -533,6 +656,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
             const remaining = (inFlight.get(botId) ?? 1) - 1
             if (remaining <= 0) inFlight.delete(botId)
             else inFlight.set(botId, remaining)
+            syncControlling(botId)
             if (sessions.has(botId)) touch(botId)
             if (!isBusy(botId) && sessions.size > maxSessions) {
               if (capReclaimDelayMs > 0) overflowProtectedUntil.set(botId, Date.now() + capReclaimDelayMs)
@@ -551,6 +675,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
   // An object return would be collected as an effect by cordis, so the api is an out-param.
   if (api) {
     api.drop = drop
+    api.resetSessions = resetSessions
     api.frame = async botId => {
       const entry = sessions.get(botId)
       if (!entry) return undefined

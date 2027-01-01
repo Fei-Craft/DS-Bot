@@ -45,6 +45,7 @@ const PRELUDE = `'use strict';
   const SetOf = Set
   const ArrayPush = Array.prototype.push
   const ArrayJoin = Array.prototype.join
+  const FunctionApply = Function.prototype.apply
   const StringSlice = String.prototype.slice
   const SetAdd = SetOf.prototype.add
   const SetDelete = SetOf.prototype.delete
@@ -150,12 +151,167 @@ const PRELUDE = `'use strict';
   )
 })`
 
+const PERSISTENT_PRELUDE = `'use strict';
+(function (bridge) {
+  for (const name of ['SharedArrayBuffer', 'process', 'fs', 'fetch', 'Bun', 'Deno', 'WebAssembly']) {
+    try { delete globalThis[name] } catch {}
+  }
+  const { call, finish, scheduleTimer, cancelTimer } = bridge
+  const { parse, stringify } = JSON
+  const toText = String
+  const PromiseOf = Promise
+  const PromiseThen = PromiseOf.prototype.then
+  const ErrorOf = Error
+  const SetOf = Set
+  const ArrayPush = Array.prototype.push
+  const ArrayJoin = Array.prototype.join
+  const FunctionApply = Function.prototype.apply
+  const StringSlice = String.prototype.slice
+  const SetAdd = SetOf.prototype.add
+  const SetDelete = SetOf.prototype.delete
+  Object.defineProperty(ErrorOf, 'prepareStackTrace', { value: undefined, writable: false, configurable: false })
+  Object.defineProperty(ErrorOf, 'stackTraceLimit', { value: 0, writable: false, configurable: false })
+  const state = {}
+  const describe = error => {
+    try {
+      if (error !== null && typeof error === 'object' && 'message' in error) {
+        const msg = toText(error.message)
+        if (error.name === 'SyntaxError' && StringSlice.call(msg, 0, 11) !== 'SyntaxError') return msg ? 'SyntaxError: ' + msg : 'SyntaxError'
+        return msg
+      }
+      return toText(error)
+    } catch { return 'Script failed.' }
+  }
+  const serialize = value => {
+    if (typeof value === 'string') return value
+    if (value !== null && typeof value === 'object') {
+      try {
+        const encoded = stringify(value)
+        if (typeof encoded === 'string') return encoded
+      } catch {}
+    }
+    return toText(value)
+  }
+  const MAX_ANSWER_CHARS = 45_000
+  const MAX_ERROR_CHARS = 8_000
+  const LOG_LIMIT = 16_000
+  const boundText = (value, limit, isAnswer) => {
+    if (typeof value !== 'string' || value.length <= limit) return value
+    const suffix = isAnswer
+      ? '\\n[truncated: browser_exec returned ' + value.length + ' chars; capped at ' + limit + '. Narrow your script output.]'
+      : '... [truncated]'
+    const keep = limit > suffix.length ? limit - suffix.length : 0
+    return StringSlice.call(value, 0, keep) + suffix
+  }
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+  const noop = () => {}
+  let lastTimer = 0
+  return function execRound(namesJson, body, roundToken) {
+    let roundActive = true
+    const finishRound = (answerText, errorText) => {
+      if (!roundActive) return
+      roundActive = false
+      finish(answerText, errorText, roundToken)
+    }
+    const names = parse(namesJson)
+    const ask = name => (...args) => new PromiseOf((resolve, reject) => {
+      if (!roundActive) return
+      while (args.length > 0 && args[args.length - 1] === undefined) args.length -= 1
+      const json = stringify(args)
+      if (typeof json === 'string' && json.length > 4_000_000) {
+        reject(new ErrorOf('Helper arguments are larger than 4 MB.'))
+        return
+      }
+      call(name, json, value => {
+        if (!roundActive) return
+        try { resolve(value === null ? undefined : parse(value)) } catch (error) { reject(error) }
+      }, message => {
+        if (!roundActive) return
+        reject(new ErrorOf(message))
+      }, roundToken)
+    })
+    const helpers = []
+    for (let index = 0; index < names.length; index += 1) helpers[index] = ask(names[index])
+    let answer
+    const done = value => { if (roundActive) answer = value }
+    const timers = new SetOf()
+    const setTimeout = (fn, ms, ...rest) => {
+      if (!roundActive) return 0
+      const id = ++lastTimer
+      SetAdd.call(timers, id)
+      scheduleTimer(stringify([+ms || 0, id]), () => {
+        if (!roundActive) return
+        if (SetDelete.call(timers, id) && typeof fn === 'function') fn(...rest)
+      }, roundToken)
+      return id
+    }
+    const clearTimeout = id => {
+      if (!roundActive) return
+      if (SetDelete.call(timers, id)) cancelTimer(stringify([id]), roundToken)
+    }
+    const logs = []
+    let logChars = 0
+    const recordLog = (...args) => {
+      if (!roundActive || logChars >= LOG_LIMIT) return
+      const parts = []
+      for (let i = 0; i < args.length; i += 1) {
+        try { ArrayPush.call(parts, serialize(args[i])) } catch { ArrayPush.call(parts, '[unprintable]') }
+      }
+      const line = StringSlice.call(ArrayJoin.call(parts, ' '), 0, LOG_LIMIT - logChars)
+      if (line.length > 0) {
+        ArrayPush.call(logs, line)
+        logChars += line.length + 1
+      }
+    }
+    const console = { log: recordLog, info: recordLog, warn: recordLog, error: recordLog, debug: noop }
+    const settle = value => {
+      if (!roundActive) return
+      let text = null
+      try {
+        const resolved = value === undefined ? (logs.length > 0 ? ArrayJoin.call(logs, '\\n') : undefined) : value
+        text = resolved === undefined ? null : boundText(serialize(resolved), MAX_ANSWER_CHARS, true)
+      } catch (error) { finishRound(null, boundText(describe(error), MAX_ERROR_CHARS, false)); return }
+      finishRound(text, null)
+    }
+    let run
+    try {
+      const fnArgs = []
+      for (let i = 0; i < names.length; i += 1) ArrayPush.call(fnArgs, names[i])
+      ArrayPush.call(fnArgs, 'done', 'setTimeout', 'clearTimeout', 'console', 'state', '"use strict";\\n' + body)
+      run = FunctionApply.call(AsyncFunction, undefined, fnArgs)
+    } catch (error) {
+      finishRound(null, boundText(describe(error), MAX_ERROR_CHARS, false))
+      return
+    }
+    let promise
+    try {
+      const callArgs = []
+      for (let i = 0; i < helpers.length; i += 1) ArrayPush.call(callArgs, helpers[i])
+      ArrayPush.call(callArgs, done, setTimeout, clearTimeout, console, state)
+      promise = FunctionApply.call(run, undefined, callArgs)
+    } catch (error) {
+      finishRound(null, boundText(describe(error), MAX_ERROR_CHARS, false))
+      return
+    }
+    PromiseThen.call(
+      promise,
+      value => settle(answer ?? value),
+      error => finishRound(null, boundText(describe(error), MAX_ERROR_CHARS, false)),
+    )
+  }
+})`
+
 const waiting = new Map()
 const activeTimers = new Map()
 let lastCall = 0
 let waitLimit = 0
 let qjsRuntime = null
 let ctx = null
+let persistentMode = false
+let persistentExecFn = null
+let activeRunId = null
+let activeRoundToken = null
+let roundSeq = 0
 let ended = false
 let disposed = false
 let oomTriggered = false
@@ -210,6 +366,10 @@ function disposeRuntime() {
     if (entry.reject?.alive) entry.reject.dispose()
   }
   waiting.clear()
+  if (persistentExecFn?.alive) {
+    try { persistentExecFn.dispose() } catch {}
+    persistentExecFn = null
+  }
   if (qjsRuntime) {
     try { qjsRuntime.removeInterruptHandler() } catch {}
     try { qjsRuntime.setMemoryLimit(-1) } catch {}
@@ -228,14 +388,57 @@ function scheduleDispose() {
   setImmediate(disposeRuntime)
 }
 
-function sendDone(answer, error) {
+function clearPendingCalls() {
+  for (const entry of waiting.values()) {
+    if (entry.resolve?.alive) entry.resolve.dispose()
+    if (entry.reject?.alive) entry.reject.dispose()
+  }
+  waiting.clear()
+}
+
+function sendDone(answer, error, { fatal = false } = {}) {
   if (ended) return
   ended = true
   clearAllTimers()
+  if (persistentMode && !fatal) clearPendingCalls()
   const valid = (typeof answer === 'string' || answer === null) && (typeof error === 'string' || error === null)
-  send(valid
-    ? { type: 'done', answer: boundAnswer(answer), error: boundError(error) }
-    : { type: 'done', answer: null, error: 'Script produced an answer that is not text.' })
+  const payload = valid
+    ? { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), ...(fatal ? { fatal: true } : {}), answer: boundAnswer(answer), error: boundError(error) }
+    : { type: 'done', ...(activeRunId !== null ? { runId: activeRunId } : {}), ...(fatal ? { fatal: true } : {}), answer: null, error: 'Script produced an answer that is not text.' }
+  activeRunId = null
+  activeRoundToken = null
+  send(payload)
+}
+
+let nextMemCheckAt = 0
+
+function armRuntimeGuards() {
+  if (disposed || !qjsRuntime) return
+  qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
+  qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
+  nextMemCheckAt = 0
+  // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
+  // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
+  // Active guest CPU time is also capped dynamically against current `waitLimit` so a script
+  // firing an unawaited approval-gated write cannot spin indefinitely while paused.
+  qjsRuntime.setInterruptHandler(() => {
+    if (ended) return true
+    const cpuLimitMs = Number.isFinite(waitLimit) && waitLimit > 0 ? waitLimit : 45_000
+    const now = performance.now()
+    const elapsedCpuMs = guestCpuMs + (activeSliceStart !== null ? Math.max(0, now - activeSliceStart) : 0)
+    if (elapsedCpuMs >= cpuLimitMs) {
+      cpuLimitTriggered = true
+      return true
+    }
+    if (now >= nextMemCheckAt) {
+      nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
+      if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
+        oomTriggered = true
+        return true
+      }
+    }
+    return false
+  })
 }
 
 function readStringOrNull(handle) {
@@ -268,35 +471,60 @@ function readGuestError(errHandle) {
     return dumped != null ? String(dumped) : 'Script failed.'
   } catch {
     return 'Script failed.'
+  } finally {
+    if (persistentMode && !disposed && !oomTriggered && !cpuLimitTriggered && qjsRuntime) {
+      try { armRuntimeGuards() } catch {}
+    }
   }
 }
 
 function pumpJobs() {
   if (ended || !qjsRuntime) {
-    if (ended) disposeRuntime()
+    if (ended && !persistentMode) disposeRuntime()
     return
   }
-  const jobRes = withGuestCpu(() => qjsRuntime.executePendingJobs())
-  if (jobRes.error) {
+  // In persistent mode, step one pending microtask job at a time while `!ended` so once finish()
+  // settles the round, any trailing microtasks (e.g. Promise.race losers or multi-hop .then chains)
+  // stop cleanly without hitting an `ended`-induced interrupt error that would dispose the VM.
+  let jobRes = null
+  if (persistentMode) {
+    while (!ended && !disposed && qjsRuntime) {
+      const step = withGuestCpu(() => qjsRuntime.executePendingJobs(1))
+      if (step.error) {
+        jobRes = step
+        break
+      }
+      if (!step.value) break
+    }
+  } else {
+    jobRes = withGuestCpu(() => qjsRuntime.executePendingJobs())
+  }
+  if (jobRes?.error) {
     const errH = jobRes.error
     const msg = readGuestError(errH)
     if (errH.alive) errH.dispose()
-    sendDone(null, msg)
+    if (persistentMode && ended && !oomTriggered && !cpuLimitTriggered) return
+    // Any unhandled exception escaping the prelude/job queue in persistent mode
+    // is treated as fatal so the session is torn down and cleanly rebuilt next round.
+    sendDone(null, msg, { fatal: true })
     disposeRuntime()
+    if (persistentMode) setImmediate(() => process.exit(1))
     return
   }
   if (cpuLimitTriggered && !ended) {
-    sendDone(null, readGuestError(null))
+    sendDone(null, readGuestError(null), { fatal: true })
     disposeRuntime()
+    if (persistentMode) setImmediate(() => process.exit(1))
     return
   }
   if ((oomTriggered || readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) && !ended) {
     oomTriggered = true
-    sendDone(null, 'out of memory')
+    sendDone(null, 'out of memory', { fatal: true })
     disposeRuntime()
+    if (persistentMode) setImmediate(() => process.exit(1))
     return
   }
-  if (ended) disposeRuntime()
+  if (ended && !persistentMode) disposeRuntime()
 }
 
 function invokeGuestCallback(fnHandle, value) {
@@ -340,38 +568,15 @@ const start = async ({ body, names, wait }) => {
     const quickjs = await quickjsPromise
     qjsRuntime = quickjs.newRuntime()
     readMemoryAfterGrowth(qjsRuntime)
-    qjsRuntime.setMemoryLimit(HEAP_LIMIT_BYTES)
-    qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
     ctx = qjsRuntime.newContext()
-
-    const cpuLimitMs = Number.isFinite(waitLimit) && waitLimit > 0 ? waitLimit : 45_000
-    let nextMemCheckAt = 0
-    // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
-    // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
-    // Active guest CPU time is also capped independently of the host wall-clock timer so a
-    // script firing an unawaited approval-gated write cannot spin indefinitely while paused.
-    qjsRuntime.setInterruptHandler(() => {
-      if (ended) return true
-      const now = performance.now()
-      const elapsedCpuMs = guestCpuMs + (activeSliceStart !== null ? Math.max(0, now - activeSliceStart) : 0)
-      if (elapsedCpuMs >= cpuLimitMs) {
-        cpuLimitTriggered = true
-        return true
-      }
-      if (now >= nextMemCheckAt) {
-        nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
-        if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
-          oomTriggered = true
-          return true
-        }
-      }
-      return false
-    })
+    armRuntimeGuards()
 
     const bridgeObj = ctx.newObject()
 
-    const callFn = ctx.newFunction('call', (nameH, argsH, resolveH, rejectH) => {
-      if (ended) return ctx.undefined
+    const isStaleRoundToken = (tokenH) => persistentMode && (activeRoundToken === null || readStringOrNull(tokenH) !== activeRoundToken)
+
+    const callFn = ctx.newFunction('call', (nameH, argsH, resolveH, rejectH, roundTokenH) => {
+      if (ended || isStaleRoundToken(roundTokenH)) return ctx.undefined
       if (
         !nameH || ctx.typeof(nameH) !== 'string' ||
         !argsH || ctx.typeof(argsH) !== 'string'
@@ -401,19 +606,20 @@ const start = async ({ body, names, wait }) => {
     ctx.setProp(bridgeObj, 'call', callFn)
     callFn.dispose()
 
-    const finishFn = ctx.newFunction('finish', (answerH, errorH) => {
+    const finishFn = ctx.newFunction('finish', (answerH, errorH, roundTokenH) => {
+      if (isStaleRoundToken(roundTokenH)) return ctx.undefined
       const answer = readStringOrNull(answerH)
       const error = readStringOrNull(errorH)
       sendDone(answer, error)
       // Defer disposal until QuickJS returns from the current host callback frame.
-      scheduleDispose()
+      if (!persistentMode) scheduleDispose()
       return ctx.undefined
     })
     ctx.setProp(bridgeObj, 'finish', finishFn)
     finishFn.dispose()
 
-    const scheduleTimerFn = ctx.newFunction('scheduleTimer', (argsH, cbH) => {
-      if (ended || !cbH || ctx.typeof(cbH) !== 'function') return ctx.undefined
+    const scheduleTimerFn = ctx.newFunction('scheduleTimer', (argsH, cbH, roundTokenH) => {
+      if (ended || isStaleRoundToken(roundTokenH) || !cbH || ctx.typeof(cbH) !== 'function') return ctx.undefined
       let ms = 0
       let timerId
       if (argsH && ctx.typeof(argsH) === 'string') {
@@ -449,8 +655,8 @@ const start = async ({ body, names, wait }) => {
     ctx.setProp(bridgeObj, 'scheduleTimer', scheduleTimerFn)
     scheduleTimerFn.dispose()
 
-    const cancelTimerFn = ctx.newFunction('cancelTimer', (argsH) => {
-      if (ended || !argsH || ctx.typeof(argsH) !== 'string') return ctx.undefined
+    const cancelTimerFn = ctx.newFunction('cancelTimer', (argsH, roundTokenH) => {
+      if (ended || isStaleRoundToken(roundTokenH) || !argsH || ctx.typeof(argsH) !== 'string') return ctx.undefined
       try {
         const timerId = JSON.parse(ctx.getString(argsH))?.[0]
         if (Number.isInteger(timerId)) {
@@ -466,6 +672,39 @@ const start = async ({ body, names, wait }) => {
     })
     ctx.setProp(bridgeObj, 'cancelTimer', cancelTimerFn)
     cancelTimerFn.dispose()
+
+    if (persistentMode) {
+      const evalRes = withGuestCpu(() => ctx.evalCode(PERSISTENT_PRELUDE, 'browser_exec_session'))
+      if (evalRes.error) {
+        bridgeObj.dispose()
+        const errH = evalRes.error
+        const msg = readGuestError(errH)
+        if (errH.alive) errH.dispose()
+        sendDone(null, msg, { fatal: true })
+        disposeRuntime()
+        return
+      }
+      const factoryFn = evalRes.value
+      let initRes
+      try {
+        initRes = withGuestCpu(() => ctx.callFunction(factoryFn, ctx.undefined, bridgeObj))
+      } finally {
+        factoryFn.dispose()
+        bridgeObj.dispose()
+      }
+      if (initRes.error) {
+        const errH = initRes.error
+        const msg = readGuestError(errH)
+        if (errH.alive) errH.dispose()
+        sendDone(null, msg, { fatal: true })
+        disposeRuntime()
+        return
+      }
+      persistentExecFn = initRes.value
+      ended = true
+      send({ type: 'ready' })
+      return
+    }
 
     const evalRes = withGuestCpu(() => ctx.evalCode(PRELUDE, 'browser_exec'))
     if (evalRes.error) {
@@ -503,20 +742,73 @@ const start = async ({ body, names, wait }) => {
 
     pumpJobs()
   } catch (error) {
-    if (!ended) sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'))
+    if (!ended) sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'), { fatal: true })
     disposeRuntime()
   }
+}
+
+function runPersistentRound({ runId, body, names, wait }) {
+  if (disposed || !ctx || !persistentExecFn?.alive) {
+    send({ type: 'done', runId, fatal: true, answer: null, error: 'Script session runtime is closed.' })
+    return
+  }
+  activeRunId = runId
+  activeRoundToken = String(runId ?? ++roundSeq)
+  waitLimit = wait
+  guestCpuMs = 0
+  activeSliceStart = null
+  ended = false
+  clearAllTimers()
+  clearPendingCalls()
+  armRuntimeGuards()
+  const namesH = ctx.newString(JSON.stringify(names))
+  const bodyH = ctx.newString(body)
+  const runIdH = ctx.newString(activeRoundToken)
+  let callRes
+  try {
+    callRes = withGuestCpu(() => ctx.callFunction(persistentExecFn, ctx.undefined, namesH, bodyH, runIdH))
+  } finally {
+    namesH.dispose()
+    bodyH.dispose()
+    runIdH.dispose()
+  }
+  if (callRes.error) {
+    const errH = callRes.error
+    const msg = readGuestError(errH)
+    if (errH.alive) errH.dispose()
+    // Any exception escaping PERSISTENT_PRELUDE is fatal: dispose and force session rebuild.
+    sendDone(null, msg, { fatal: true })
+    disposeRuntime()
+    return
+  }
+  if (callRes.value?.alive) callRes.value.dispose()
+  pumpJobs()
 }
 
 let started = false
 process.on('message', message => {
   if (message?.type === 'start') {
-    if (started || typeof message.body !== 'string' || !Array.isArray(message.names)) return
+    if (started) return
+    if (message.persistent === true) {
+      started = true
+      persistentMode = true
+      void start({ body: '', names: [], wait: message.wait ?? 45_000 }).catch((error) => {
+        send({ type: 'done', answer: null, error: String(error?.message ?? error ?? 'Failed to start script session.') })
+        disposeRuntime()
+      })
+      return
+    }
+    if (typeof message.body !== 'string' || !Array.isArray(message.names)) return
     started = true
     void start(message).catch((error) => {
       if (!ended) sendDone(null, String(error?.message ?? error ?? 'Failed to start script runtime.'))
       disposeRuntime()
     })
+    return
+  }
+  if (message?.type === 'exec' && persistentMode) {
+    if (typeof message.body !== 'string' || !Array.isArray(message.names)) return
+    runPersistentRound(message)
     return
   }
   if (ended) return

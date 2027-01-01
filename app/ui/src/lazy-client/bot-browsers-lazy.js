@@ -56,12 +56,15 @@ export function createBotBrowsers(options) {
   const tabs = createSource({})
   const pages = createSource({})
   const holds = createSource({})
+  const controlling = createSource({})
   let real = null
   let initPromise = null
   let disposed = false
   let detachMirrors = null
   let hasPendingHolds = false
   let pendingHolds = null
+  let hasPendingControlling = false
+  let pendingControlling = null
   let pendingRetainIds = null
   let retainSeq = 0
   // Bots this window saw on the team while the real module was still cold. A deleted
@@ -134,13 +137,17 @@ export function createBotBrowsers(options) {
           real = next
           const live = () => !disposed && real === next
           if (hasPendingHolds) next.setHolds(pendingHolds)
-          tabs.set(next.tabs.getSnapshot())
-          pages.set(next.pages.getSnapshot())
-          holds.set(next.holds.getSnapshot())
-          const offTabs = next.tabs.subscribe(() => { if (real === next) tabs.set(next.tabs.getSnapshot()) })
-          const offPages = next.pages.subscribe(() => { if (real === next) pages.set(next.pages.getSnapshot()) })
-          const offHolds = next.holds.subscribe(() => { if (real === next) holds.set(next.holds.getSnapshot()) })
-          detachMirrors = () => { offTabs(); offPages(); offHolds() }
+          if (hasPendingControlling) next.setControlling(pendingControlling)
+          const offs = [
+            ['tabs', tabs],
+            ['pages', pages],
+            ['holds', holds],
+            ['controlling', controlling],
+          ].map(([key, src]) => {
+            src.set(next[key].getSnapshot())
+            return next[key].subscribe(() => { if (real === next) src.set(next[key].getSnapshot()) })
+          })
+          detachMirrors = () => { for (const off of offs) off() }
           // Native events buffered during cold start go first, so nothing that runs
           // later (retain, deferred ops, onReady listeners) sees a pre-replay state.
           deferredReplay?.()
@@ -225,11 +232,14 @@ export function createBotBrowsers(options) {
     pendingOps.push({ fn, onError: null })
     void ensureReal().catch(() => {})
   }
+  const fwdVoid = key => (...args) => { runVoid(inst => inst[key]?.(...args)) }
+  const fwdAsync = key => (...args) => ensureReal().then(inst => inst?.[key](...args))
 
   return {
     tabs,
     pages,
     holds,
+    controlling,
     ready: ensureReal,
     whenReady,
     ensureReal,
@@ -240,30 +250,42 @@ export function createBotBrowsers(options) {
       readyListeners.add(listener)
       return () => { readyListeners.delete(listener) }
     },
-    ensureTabs: (botId) => { runVoid(inst => inst.ensureTabs(botId)) },
+    ensureTabs: fwdVoid('ensureTabs'),
     openTab: (botId) => {
       if (real !== null) return real.openTab(botId)
       runVoid(inst => inst.openTab(botId))
       return null
     },
-    closeTab: (botId, tabId) => ensureReal().then(inst => inst?.closeTab(botId, tabId)),
-    activate: (botId, tabId) => { runVoid(inst => inst.activate(botId, tabId)) },
-    show: (tabId, box) => { runVoid(inst => inst.show(tabId, box)) },
-    navigate: (tabId, input) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input) : false)),
-    command: (tabId, name) => ensureReal().then(inst => inst?.command(tabId, name)),
-    focus: tabId => ensureReal().then(inst => inst?.focus(tabId)),
-    execute: (tabId, script, opts) => ensureReal().then(inst => inst?.execute(tabId, script, opts)),
-    setPreview: (tabId, opts) => ensureReal().then(inst => inst?.setPreview(tabId, opts)),
-    clearConsoleErrors: (tabId) => { runVoid(inst => inst.clearConsoleErrors(tabId)) },
+    closeTab: fwdAsync('closeTab'),
+    activate: fwdVoid('activate'),
+    show: fwdVoid('show'),
+    navigate: (tabId, input, opts) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input, opts) : false)),
+    command: fwdAsync('command'),
+    focus: fwdAsync('focus'),
+    execute: fwdAsync('execute'),
+    setPreview: fwdAsync('setPreview'),
+    clearConsoleErrors: fwdVoid('clearConsoleErrors'),
     openPages: () => (real !== null ? real.openPages() : {}),
-    read: (...args) => ensureReal().then(inst => inst?.read(...args)),
-    list: (...args) => ensureReal().then(inst => inst?.list(...args)),
-    setHolds: (next) => {
+    read: fwdAsync('read'),
+    list: fwdAsync('list'),
+    setHolds: (next, syncNative) => {
       pendingHolds = next
       hasPendingHolds = true
-      if (real !== null) real.setHolds(next)
+      if (real !== null) real.setHolds(next, syncNative)
       else holds.set(next && typeof next === 'object' ? next : {})
     },
+    setControlling: (next) => {
+      pendingControlling = next
+      hasPendingControlling = true
+      if (real !== null) real.setControlling(next)
+      else controlling.set(next && typeof next === 'object' ? next : {})
+    },
+    reconcileLocks: fwdVoid('reconcileLocks'),
+    unlockBot: fwdVoid('unlockBot'),
+    clearControlling: fwdVoid('clearControlling'),
+    setLocked: (botId, locked) => { real?.setLocked?.(botId, locked) },
+    releaseLocks: () => { real?.releaseLocks?.() },
+    botIdOfTab: tabId => real?.botIdOfTab?.(tabId),
     retain: (ids) => {
       retainSeq += 1
       if (real !== null) return real.retain(ids)
@@ -289,6 +311,10 @@ export function createBotBrowsers(options) {
         try { op.onError?.(new Error('Disposed')) } catch { /* ignore */ }
       }
       pendingRetainIds = null
+      hasPendingHolds = false
+      pendingHolds = null
+      hasPendingControlling = false
+      pendingControlling = null
       coldSeen.clear()
       detachMirrors?.()
       detachMirrors = null

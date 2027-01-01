@@ -26,18 +26,33 @@ export function isExternalBrowserPlugin(plugin) {
   return !plugin.builtin && plugin.controlsPane !== true
 }
 
+/**
+ * Browser authority for the status strip and pane lock:
+ * 'user' (user hold), 'bot' (handoff hold), 'locked' (Bot controlling, no hold), 'idle'.
+ */
+export function browserControlState(hold, controlling) {
+  if (hold?.by === 'bot') return 'bot'
+  if (hold?.by) return 'user'
+  return controlling ? 'locked' : 'idle'
+}
+
 /** Resolve active browser-slot surface mode, takeover visibility, and localized label. */
-export function browserPaneMode(browserSlot, hold = null) {
+export function browserPaneMode(browserSlot, hold = null, { browserDriver = null } = {}) {
   const active = browserSlot?.active ?? 'builtin:bot-browser'
-  const controlsPane = typeof browserSlot?.controlsPane === 'boolean'
-    ? browserSlot.controlsPane
+  const systemExternal = active === 'builtin:bot-browser' && browserDriver === 'system-browser'
+  const controlsPane = systemExternal
+    ? false
+    : typeof browserSlot?.controlsPane === 'boolean'
+      ? browserSlot.controlsPane
+      : browserSlot?.windowMode === 'pane'
+        || (browserSlot?.windowMode == null && /^builtin:(bot-browser|refs|script|task|injected)$/.test(active))
+  const windowMode = systemExternal
+    ? 'external'
     : browserSlot?.windowMode === 'pane'
-      || (browserSlot?.windowMode == null && /^builtin:(bot-browser|refs|script|task|injected)$/.test(active))
-  const windowMode = browserSlot?.windowMode === 'pane'
-    || browserSlot?.windowMode === 'readonly'
-    || browserSlot?.windowMode === 'external'
-    ? browserSlot.windowMode
-    : (controlsPane ? 'pane' : (active === 'builtin:readonly' ? 'readonly' : 'external'))
+      || browserSlot?.windowMode === 'readonly'
+      || browserSlot?.windowMode === 'external'
+      ? browserSlot.windowMode
+      : (controlsPane ? 'pane' : (active === 'builtin:readonly' ? 'readonly' : 'external'))
   const customName = browserSlot?.customName === true && typeof browserSlot?.activeName === 'string' && browserSlot.activeName.trim() !== ''
   const localized = customName ? null : localizedNameFrom(browserSlot?.activeLocales)
   const activeLabel = customName

@@ -403,13 +403,21 @@ function checkOffice(app) {
   `, 180_000)
 }
 
-// The browser plugins drive the app's own browser through Playwright; without it in the package
-// every browser tool failed before it did anything.
-function checkPlaywright(app) {
-  runInHost(app, 'Playwright', `
-    const { chromium } = createRequire(appRequire.resolve('ds-bot/package.json'))('playwright-core')
-    assert.equal(typeof chromium.connectOverCDP, 'function')
-    console.log('check-packed: the browser plugins find Playwright')
+// The browser plugins drive the app's sidebar and external browsers over native CDP
+// without bundling playwright-core at runtime.
+function checkBrowserEngine(app) {
+  runInHost(app, 'Native CDP browser engine', `
+    const { dirname, join } = require('node:path')
+    const { pathToFileURL } = require('node:url')
+    ;(async () => {
+      const dsBotDir = dirname(appRequire.resolve('ds-bot/package.json'))
+      const launcher = await import(pathToFileURL(join(dsBotDir, 'src/host/browser/cdp/launcher.js')).href)
+      const context = await import(pathToFileURL(join(dsBotDir, 'src/host/browser/cdp/context.js')).href)
+      assert.equal(typeof launcher.launchNativeBrowser, 'function')
+      assert.equal(typeof launcher.connectNativeCdp, 'function')
+      assert.equal(typeof context.createCdpContext, 'function')
+      console.log('check-packed: the browser plugins load the native CDP engine without playwright-core')
+    })().catch(error => { console.error(error); process.exitCode = 1 })
   `, 30_000)
 }
 
@@ -1201,7 +1209,7 @@ try {
   checkAsarCopy(packedApp)
   checkSharp(packedApp)
   checkOffice(packedApp)
-  checkPlaywright(packedApp)
+  checkBrowserEngine(packedApp)
   checkQuickJsSandboxes(packedApp)
   verifyPrimaryRuntimeSeal(packedApp, { cwd: work })
   if (process.platform === 'win32') checkComputerUse(packedApp)

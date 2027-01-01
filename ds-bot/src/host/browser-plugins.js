@@ -8,6 +8,7 @@ import { rm } from 'node:fs/promises'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { callMark } from './call-mark.js'
 import { checkLocalBrowserAvailable } from './browser/executable.js'
+import { normalizePermissionReason } from './browser/cdp/errors.js'
 import { mountBrowserPlugin } from './browser/mount.js'
 import { openBotBrowser } from './browser/session.js'
 import { sessionComplete } from './browser/session-model.js'
@@ -18,7 +19,7 @@ const rawBrowserExecDef = (script.tools ?? script.toolDefs ?? []).find(tool => t
 const browserExecDef = rawBrowserExecDef
   ? {
       ...rawBrowserExecDef,
-      description: 'Run a JavaScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type, fill, select, upload, press, scroll, wait(msOrText), tabs("list"|"select"|"close", index?), screenshot, back, done. Batch multi-step actions into one script and return or call done(value). For login, payment, or captcha handoff, stop and call browser_handoff.',
+      description: 'Run an async JS/TS script in this Bot\'s browser using the built-in browser helpers. Batch steps and return/done(value); call browser_handoff for login/payment/captcha.',
       execute: (args, ctx) => rawBrowserExecDef.execute(args, {
         ...ctx,
         origin: {
@@ -240,6 +241,45 @@ export function install(rt) {
   }
 
   let activeMounted = null
+  // Overlapping slot mounts share one channel: a Bot stays `controlling` until every
+  // mounted plugin that has tools in flight for it has drained them.
+  const controllingOwners = new Map()
+  const setMountControlling = (owner, botId, active) => {
+    if (typeof rt.browserChannel?.setControlling !== 'function') return
+    let owners = controllingOwners.get(botId)
+    if (active) {
+      if (!owners) { owners = new Set(); controllingOwners.set(botId, owners) }
+      owners.add(owner)
+    } else if (owners) {
+      owners.delete(owner)
+      if (owners.size === 0) controllingOwners.delete(botId)
+    }
+    rt.browserChannel.setControlling(botId, (controllingOwners.get(botId)?.size ?? 0) > 0)
+  }
+  const useSystemBrowserDriver = () => controlsAppPane && rt.state?.prefs?.browserDriver === 'system-browser'
+  rt.checkBrowserDriverAvailable = (driver) => {
+    if (driver !== 'system-browser' || !controlsAppPane || playwrightUrl) return { ok: true }
+    return checkLocalBrowserAvailable({
+      executablePath,
+      headless: false,
+      preferSystemBrowser: true,
+    })
+  }
+  rt.browserDriverChanged = async () => {
+    if (!activeMounted?.supportsSystemDriver) return
+    if (activeMounted.resetSessions) {
+      // Let resetSessions() release only truly idle / non-pane bots via syncControlling() so
+      // mount.js's controllingBots stays in sync with controllingOwners and active pane calls stay locked.
+      await activeMounted.resetSessions().catch(() => {})
+      return
+    }
+    if (rt.browserChannel?.setControlling) {
+      for (const botId of [...controllingOwners.keys()]) {
+        controllingOwners.delete(botId)
+        rt.browserChannel.setControlling(botId, false)
+      }
+    }
+  }
   rt.browserFrame = undefined
   // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
   // pre-step middleware even when Bot Browser is mounted at startup.
@@ -254,9 +294,46 @@ export function install(rt) {
     ? (paneIpc === process ? appBrowserEndpoint : (botId, roots) => appBrowserEndpoint(botId, roots, paneIpc))
     : undefined
 
-  function mountToolsWithHost(host, { toolDefs, openSession }) {
+  // Observe fail-closed Electron browser permission denials as non-blocking diagnostics.
+  // Electron partitions hard-deny permissions (setPermissionCheckHandler/setDevicePermissionHandler
+  // return false), so passive page-load prompts like Notification.requestPermission() must NOT stall
+  // Bot automation behind an ungrantable agentDelegatedToUser hold; explicit browser_handoff calls
+  // still support all 18 structured PERMISSION_REASON_KEYS when user intervention is genuinely actionable.
+  const onPermissionHandoffIpc = (message) => {
+    if (message?.type !== 'ds-bot:browser-permission-handoff') return
+    const botId = typeof message.botId === 'string' ? message.botId : ''
+    if (!botId) return
+    const mediaTypes = Array.isArray(message.mediaTypes) ? message.mediaTypes : undefined
+    const reason = normalizePermissionReason(message.reasonKey || message.permission, mediaTypes ? { mediaTypes } : undefined)
+    const originText = typeof message.origin === 'string' && message.origin ? message.origin : ''
+    const permLabel = String(message.permission || reason.replace(/^permission:/, '')).slice(0, 60)
+    rt.warn?.('ds-bot: denied unattended Electron permission request (%s, %s, %s, %s)', botId, permLabel, reason, originText || 'unknown')
+  }
+  if (controlsAppPane && typeof paneIpc?.on === 'function') {
+    paneIpc.on('message', onPermissionHandoffIpc)
+  }
+
+  function mountToolsWithHost(host, { toolDefs, openSession, descriptor, supportsSystemDriver = false }) {
     const resolvedOpenSession = openSession ?? (rt.config.browserWorkerIsolation === false ? openBotBrowser : undefined)
     const mounted = {}
+    const controllingOwner = {}
+    // Only tools explicitly controlling the app's sidebar pane lock that pane (matches
+    // browser-plugin-mode.js where third-party providers default to external windows).
+    const baseControlsSidebarPane = controlsAppPane
+      && descriptor?.controlsPane === true
+      && descriptor?.windowMode !== 'external'
+      && descriptor?.windowMode !== 'readonly'
+    const resolveDriverOptions = supportsSystemDriver
+      ? () => {
+          const external = useSystemBrowserDriver()
+          return {
+            connect: external ? undefined : cdpConnect,
+            headless: external ? false : headless,
+            preferSystemBrowser: external,
+            controlsSidebarPane: baseControlsSidebarPane && !external,
+          }
+        }
+      : undefined
     mountBrowserPlugin(rt.ctx, {
       api: mounted,
       toolDefs,
@@ -267,6 +344,7 @@ export function install(rt) {
       downloadRoots,
       uploadRoots,
       headless,
+      resolveDriverOptions,
       playwrightUrl,
       executablePath,
       downloadGraceMs,
@@ -276,6 +354,9 @@ export function install(rt) {
         onHold: (botId, hold) => rt.browserChannel.setHold(botId, hold && handoffHold(rt, botId, hold)),
         subscribeHolds: listener => rt.browserChannel.subscribeHolds?.(listener),
       } : {}),
+      // Only tools driving the app's sidebar pane lock that pane; a standalone browser
+      // window (e.g. DSH Desktop without the app pane relay or system-browser driver) never locks the sidebar.
+      ...(baseControlsSidebarPane ? { setControlling: (botId, active) => setMountControlling(controllingOwner, botId, active) } : {}),
       onPreStep: fn => {
         preStepHooks.add(fn)
         rt.browserPreStep = dispatchBrowserPreStep
@@ -295,6 +376,7 @@ export function install(rt) {
       keyOf,
       ...(resolvedOpenSession ? { openSession: resolvedOpenSession } : {}),
     })
+    mounted.supportsSystemDriver = Boolean(supportsSystemDriver)
     activeMounted = mounted
     rt.browserFrame = botId => mounted.frame?.(botId)
     return {
@@ -312,7 +394,7 @@ export function install(rt) {
 
   // Provide the browser slot host context so third-party `defineBrowserProvider` plugins
   // can reuse DS Bot's per-Bot profiles, desktop CDP pane, grants, and handoff cards.
-  rt.plugins?.registerSlotContext?.('browser', (_rt, _desc, host) => ({
+  rt.plugins?.registerSlotContext?.('browser', (_rt, desc, host) => ({
     profileRoot,
     profileDir: botId => join(profileRoot, String(botId)),
     downloadRoot,
@@ -333,7 +415,7 @@ export function install(rt) {
     completeFor: rt.config.browserComplete
       ? () => rt.config.browserComplete
       : exec => sessionComplete(rt.ctx, exec, rt),
-    mountBrowserTools: ({ toolDefs, openSession }) => mountToolsWithHost(host, { toolDefs, openSession }),
+    mountBrowserTools: ({ toolDefs, openSession }) => mountToolsWithHost(host, { toolDefs, openSession, descriptor: desc }),
   }))
 
   // Register built-in browser plugins into the unified `browser` slot.
@@ -341,8 +423,13 @@ export function install(rt) {
   // combining single-step ARIA ref tools with QuickJS-sandboxed `browser_exec` batching.
   const botBrowserDefs = botBrowserToolDefs
   function checkBotBrowserAvailable() {
-    if (controlsAppPane || playwrightUrl) return { ok: true }
-    return checkLocalBrowserAvailable({ executablePath, headless })
+    if (controlsAppPane) return { ok: true }
+    if (playwrightUrl) return { ok: true }
+    return checkLocalBrowserAvailable({
+      executablePath,
+      headless,
+      preferSystemBrowser: false,
+    })
   }
   rt.plugins?.registerBuiltin?.({
     id: DEFAULT_BROWSER_PLUGIN_ID,
@@ -356,9 +443,23 @@ export function install(rt) {
     locales: BOT_BROWSER_META.locales,
     checkAvailable: checkBotBrowserAvailable,
     mount(host) {
+      if (useSystemBrowserDriver()) {
+        const localCheck = rt.checkBrowserDriverAvailable('system-browser')
+        if (!localCheck.ok) {
+          // Chrome/Edge was uninstalled after saving system-browser; fall back to built-in
+          // desktop pane instead of breaking Bot Browser startup.
+          delete rt.state.prefs.browserDriver
+          void rt.save?.().catch(() => {})
+          rt.warn?.(`System browser driver unavailable (${localCheck.reason}); falling back to built-in sidebar.`)
+        }
+      }
       const check = checkBotBrowserAvailable()
       if (!check.ok) throw Object.assign(new Error(check.reason), { code: 'browser/unavailable' })
-      return mountToolsWithHost(host, { toolDefs: botBrowserDefs })
+      return mountToolsWithHost(host, {
+        toolDefs: botBrowserDefs,
+        descriptor: { controlsPane: controlsAppPane },
+        supportsSystemDriver: controlsAppPane,
+      })
     },
   })
 
@@ -397,7 +498,7 @@ export function install(rt) {
       controlsPane: controlsAppPane,
       toolPrefixes: defs.map(t => t.name),
       mount(host) {
-        return mountToolsWithHost(host, { toolDefs: defs })
+        return mountToolsWithHost(host, { toolDefs: defs, descriptor: { controlsPane: controlsAppPane } })
       },
     })
   }
@@ -426,5 +527,8 @@ export function install(rt) {
   }, { after: true })
   rt.ctx?.effect?.(() => () => {
     offBotDelete?.()
+    if (controlsAppPane && typeof paneIpc?.off === 'function') {
+      paneIpc.off('message', onPermissionHandoffIpc)
+    }
   }, 'ds-bot: browser plugins cleanup')
 }

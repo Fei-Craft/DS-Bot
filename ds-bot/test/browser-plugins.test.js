@@ -690,6 +690,7 @@ test('refs exposes the ARIA snapshot tool contract', () => {
     'browser_type',
     'browser_select',
     'browser_press',
+    'browser_dialog',
     'browser_tabs',
     'browser_back',
     'browser_screenshot',
@@ -1059,6 +1060,26 @@ test('local browser executable resolver handles system Chrome, Playwright headle
     }),
     { ok: true, executablePath: edgeWin, headless: false, source: 'system' },
   )
+
+  // Direct chrome-headless-shell binary path must NEVER be misclassified as a headed browser
+  // or satisfy preferSystemBrowser headed availability checks.
+  assert.deepEqual(
+    resolveBrowserLaunch({
+      headless: false,
+      playwrightExecutablePath: pwMacShell,
+      platform: 'darwin',
+      exists: p => p === pwMacShell,
+    }),
+    { ok: true, executablePath: pwMacShell, headless: true, source: 'playwright-headless-shell' },
+  )
+  const shellOnlySystem = checkLocalBrowserAvailable({
+    headless: false,
+    preferSystemBrowser: true,
+    platform: 'darwin',
+    exists: p => p === pwMacShell,
+    getPlaywrightExecutablePath: () => pwMacShell,
+  })
+  assert.equal(shellOnlySystem.ok, false)
 
   // Missing binary reports unavailable with actionable guidance.
   const missing = checkLocalBrowserAvailable({

@@ -200,6 +200,8 @@ export interface HostRuntime {
   browseOwnChat: any
   /** @owner src/host/browser.js */
   browserChannel: any
+  /** @owner src/host/browser-plugins.js */
+  browserDriverChanged: any
   /** @owner src/host/browser.js */
   browserEnabled: any
   /** @owner src/host/browser-plugins.js */
@@ -332,6 +334,8 @@ export interface HostRuntime {
   chatTail: any
   /** @owner src/host/privacy.js */
   checkBotSettingsAccess: any
+  /** @owner src/host/browser-plugins.js */
+  checkBrowserDriverAvailable: any
   /** @owner src/host/roster.js */
   checkedPreset: any
   /** @owner src/host/privacy.js */

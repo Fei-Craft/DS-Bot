@@ -32,6 +32,8 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
   /** @type {Map<string, {client:any, resolve:(value:any) => void, timer:any}>} */
   const pending = new Map()
   const holds = new Map()
+  // In-memory only: Bots with a browser automation tool running or queued right now.
+  const controlling = new Set()
   const holdListeners = new Set()
   let nextId = 0
   let holdVersion = 0
@@ -198,6 +200,7 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
         ...(callId !== undefined && Number.isFinite(hold.callTime) ? { callTime: hold.callTime } : {}),
         ...(typeof hold.sessionId === 'string' ? { sessionId: hold.sessionId.slice(0, 200) } : {}),
       })
+      controlling.delete(botId)
     }
     holdVersion += 1
     for (const client of clients.values()) client.wake?.()
@@ -207,21 +210,34 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
     return holds.get(botId) ?? null
   }
 
+  function setControlling(botId, active) {
+    if (typeof botId !== 'string' || botId === '') return false
+    const next = Boolean(active) && !holds.has(botId)
+    if (controlling.has(botId) === next) return next
+    if (next) controlling.add(botId)
+    else controlling.delete(botId)
+    holdVersion += 1
+    for (const client of clients.values()) client.wake?.()
+    return next
+  }
+
   const holdOf = botId => holds.get(botId) ?? null
   const holdSnapshot = () => Object.fromEntries(holds)
+  const controllingSnapshot = () => Object.fromEntries([...controlling].map(botId => [botId, true]))
 
   function dispose() {
     for (const client of clients.values()) client.end?.()
     for (const id of [...pending.keys()]) settle(id, { error: 'DS Bot stopped before the page was read.' })
     clients.clear()
     holds.clear()
+    controlling.clear()
   }
 
   const subscribeHolds = listener => {
     holdListeners.add(listener)
     return () => holdListeners.delete(listener)
   }
-  return { wait, result, read, open, openPages, setHold, holdOf, holdSnapshot, subscribeHolds, dispose }
+  return { wait, result, read, open, openPages, setHold, holdOf, holdSnapshot, setControlling, controllingSnapshot, subscribeHolds, dispose }
 }
 
 const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -321,6 +337,7 @@ export function install(rt) {
   const channel = createBrowserChannel()
   ctx.effect(() => () => channel.dispose(), 'ds-bot: browser channel')
   rt.onBotDelete?.((botId) => {
+    channel.setControlling(botId, false)
     if (channel.holdOf(botId) !== null) channel.setHold(botId, null)
   })
 

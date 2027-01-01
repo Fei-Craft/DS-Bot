@@ -157,6 +157,8 @@ test('isMetadataBrowserHost blocks IPv4, IPv4-mapped, IPv4-compatible, SIIT, NAT
     '100.100.100.200',
     'metadata.google.internal',
     'metadata.google.internal.',
+    'sub.metadata.google.internal',
+    'metadata',
     '::ffff:169.254.169.254',
     '0::ffff:169.254.169.254',
     '::169.254.169.254',
@@ -540,9 +542,11 @@ test('isolated browser worker survives real playwright-core FrameManager.frameAt
   t.after(() => process.off('unhandledRejection', onHostRejection))
 
   const warnings = []
+  const pwUrl = import.meta.resolve('playwright-core')
   const session = await openIsolatedBotBrowser({
     botId: 'bot-real-cdp',
     profileRoot: join(dir, 'profiles'),
+    playwrightUrl: pwUrl,
     connect: async () => endpoint,
     logger: { warn: (fmt, ...args) => warnings.push([fmt, ...args].join(' ')) },
   })
@@ -569,12 +573,31 @@ test('isolated browser worker survives real playwright-core FrameManager.frameAt
   const recovered = await openIsolatedBotBrowser({
     botId: 'bot-real-cdp',
     profileRoot: join(dir, 'profiles'),
+    playwrightUrl: pwUrl,
     connect: async () => endpoint,
     logger: { warn: () => {} },
   })
   t.after(() => recovered.close())
   assert.equal(connections, 2)
   assert.equal(recovered.url(), 'https://iframe-crash.example/article?token=secret')
+
+  // Default native CDP engine resolves http://.../json/version and survives duplicate
+  // Page.frameAttached events without crashing at all (zero playwright-core FrameManager).
+  const nativeSession = await openIsolatedBotBrowser({
+    botId: 'bot-native-cdp',
+    profileRoot: join(dir, 'profiles'),
+    connect: async () => endpoint,
+    logger: { warn: () => {} },
+  })
+  t.after(() => nativeSession.close())
+  assert.equal(connections, 3)
+  assert.equal(nativeSession.url(), 'https://iframe-crash.example/article?token=secret')
+  activeSocket.send(JSON.stringify({ method: 'Page.frameAttached', sessionId: rootSessionId, params: { frameId: 'iframe-1', parentFrameId: 'page-1' } }))
+  activeSocket.send(JSON.stringify({ method: 'Page.frameDetached', sessionId: rootSessionId, params: { frameId: 'iframe-1', reason: 'swap' } }))
+  activeSocket.send(JSON.stringify({ method: 'Page.frameAttached', sessionId: rootSessionId, params: { frameId: 'iframe-1', parentFrameId: 'page-1' } }))
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(nativeSession.signal.aborted, false, 'native CDP engine must survive duplicate Page.frameAttached without crashing')
+  assert.equal(nativeSession.url(), 'https://iframe-crash.example/article?token=secret')
 })
 
 test('intentional close awaits slow cookie flush and worker exit; external close terminates worker; subscribeHolds syncs user takeover; runScript handoff uses host group filtering', async t => {

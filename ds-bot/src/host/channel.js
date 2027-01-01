@@ -1147,6 +1147,15 @@ export function install(rt) {
       if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for approval review')
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
+    if (body.browserDriver === 'system-browser' && typeof rt.checkBrowserDriverAvailable === 'function') {
+      const check = rt.checkBrowserDriverAvailable('system-browser')
+      if (check && !check.ok) {
+        throw Object.assign(
+          new Error(check.reason || 'No local Chrome, Edge, or Chromium browser was found.'),
+          { code: 'bot/unavailable' },
+        )
+      }
+    }
     const hasWorkerUpdate = body.workerConfig !== undefined || body.workerChange !== undefined
     let secretChanges
     let addedWorkerRefs = []
@@ -1162,6 +1171,7 @@ export function install(rt) {
       if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
       if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
       if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+      if (before.browserDriver !== state.prefs.browserDriver) await rt.browserDriverChanged?.()
       // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
       await rt.save()
     } else {
@@ -1171,6 +1181,7 @@ export function install(rt) {
       if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
       if (saved.memoryReviewChanged) rt.memoryReviewChanged?.()
       if (saved.learningChanged) rt.learningChanged?.()
+      if (saved.browserDriverChanged) await rt.browserDriverChanged?.()
     }
     if (hasWorkerUpdate) {
       rt.syncLocalAgentRoutes?.()
@@ -1206,6 +1217,7 @@ export function install(rt) {
     let addedWorkerRefs = []
     let memoryReviewChanged = false
     let learningChanged = false
+    let browserDriverChanged = false
     const restorePrefs = (snapshot) => {
       for (const key of Object.keys(state.prefs)) delete state.prefs[key]
       Object.assign(state.prefs, snapshot)
@@ -1232,6 +1244,7 @@ export function install(rt) {
         addedWorkerRefs = workerModelRefs(state.prefs.workerConfig).filter(ref => !prevRefs.has(ref))
         memoryReviewChanged = before.memoryReview !== state.prefs.memoryReview
         learningChanged = before.learning !== state.prefs.learning
+        browserDriverChanged = before.browserDriver !== state.prefs.browserDriver
         return () => restorePrefs(before)
       },
       commit: () => {
@@ -1241,7 +1254,7 @@ export function install(rt) {
         }
       },
     })
-    return { secretChanges, addedWorkerRefs, memoryReviewChanged, learningChanged }
+    return { secretChanges, addedWorkerRefs, memoryReviewChanged, learningChanged, browserDriverChanged }
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the
@@ -1266,6 +1279,11 @@ export function install(rt) {
   modelRequests.defaultBotPreset = 0
 
   function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests) {
+    if (body.browserDriver !== undefined) {
+      if (body.browserDriver === null || body.browserDriver === '' || body.browserDriver === 'desktop-pane') delete state.prefs.browserDriver
+      else if (body.browserDriver === 'system-browser') state.prefs.browserDriver = 'system-browser'
+      else throw invalid('Unknown browser driver')
+    }
     if (body.theme !== undefined) {
       if (typeof body.theme !== 'string' || !/^[a-z][\w-]{0,31}$/.test(body.theme)) throw invalid('Unknown theme')
       state.prefs.theme = body.theme

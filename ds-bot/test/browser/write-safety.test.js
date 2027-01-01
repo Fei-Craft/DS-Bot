@@ -127,7 +127,7 @@ async function fixtureServer() {
       response.write('<!doctype html><html><body>stream')
     } else if (path === '/bigform') {
       const pad = Number.parseInt(new URL(request.url ?? '/', `http://${request.headers.host}`).searchParams.get('pad') ?? '10', 10)
-      html('Big form', `<div>${'A'.repeat(pad)}</div><a href="/link">Read more</a>`)
+      html('Big form', `<button type="button">Visible action</button><div>${'A'.repeat(pad)}</div><a href="/link">Read more</a>`)
     } else if (path === '/same-tab-truncate-form') {
       html('Truncate form', `<form method="post" action="/drop-before-headers">
         <button type="submit">Publish broken same tab</button>
@@ -1075,9 +1075,9 @@ test('a truncated snapshot only resolves refs the model can see', { timeout: 15_
   await assert.rejects(session.click(bare), /No element e\d+\./)
   // The page itself is unaffected: a ref visible inside the cut still resolves
   // through the same bare-number fallback.
-  const visible = truncated.match(/\[ref=((?:f\d+)?e2)\]/)?.[1]
-  assert.ok(visible, `no visible ref e2 in:\n${truncated.slice(0, 400)}`)
-  await session.click('2')
+  const visibleMatch = truncated.match(/\[ref=((?:f\d+)?e(\d+))\]/)
+  assert.ok(visibleMatch, `no visible ref in:\n${truncated.slice(0, 400)}`)
+  await session.click(visibleMatch[2])
 })
 
 test('a fast target=_blank POST form completes with a normal snapshot', { timeout: 15_000 }, async (t) => {
@@ -1433,9 +1433,11 @@ test('session.open enforces URL safety policy and blocks HTTP redirects, DNS reb
   }
 
   // Page & Web Worker WebSockets + subresource DNS-rebind blocking + pinned-IP proxying.
+  // Under guardProxy (TCP CONNECT 403) Chromium closes blocked WebSockets with RFC 6455 1006
+  // (without wrapping native WebSocket); under pacOnly mode the JS preflight closes with 1008.
   await session.open(new URL('ws-check', fixture.url).href)
-  const wsSnapshot = await session.snapshotText({ waitFor: 'open / close:1008 / close:1008 / open|closed|closed / blocked / http:200', waitMs: 5000 })
-  assert.match(wsSnapshot, /open \/ close:1008 \/ close:1008 \/ open\|closed\|closed \/ blocked \/ http:200/)
+  const wsSnapshot = await session.snapshotText({ waitFor: 'open|closed|closed / blocked / http:200', waitMs: 5000 })
+  assert.match(wsSnapshot, /open \/ close:(?:1006|1008) \/ close:(?:1006|1008) \/ open\|closed\|closed \/ blocked \/ http:200/)
   assert.ok(flipCount >= 2, 'proxy performed its own DNS check and blocked the rebind')
   assert.ok(pinnedCount >= 1, 'non-loopback hostname routed cleanly via pinned guard proxy')
   assert.equal(fixture.counters.filter, 1, 'only pinned-ok reached the server; rebind-flip was blocked by proxy')

@@ -769,19 +769,47 @@ test('BrowserView hides takeover bar in read-only mode, shows external-window no
   assert.match(textOf(roTree), /Import cookies/)
   roInst.unmount()
 
-  // 2. Sidebar-controlled built-in Bot Browser: shows takeover banner with Take over & Stop.
-  const paneInst = h.mount(BrowserView, {
+  // 2a. Sidebar-controlled built-in Bot Browser when Bot is idle: no false takeover strip.
+  const idleInst = h.mount(BrowserView, {
     bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages, hold: null,
+    browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
+  })
+  const idleTree = idleInst.render()
+  assert.equal(allNodes(idleTree, n => n.props?.className === 'bt-browser-takeover').length, 0)
+  idleInst.unmount()
+
+  // 2b. Sidebar-controlled built-in Bot Browser while Bot controls it: shows read-only strip with Take over & Stop.
+  const richPages = (sel) => sel({ 'tab-1': { url: 'https://example.com/', title: '', loading: false, canGoBack: true, canGoForward: true, error: null } })
+  const paneInst = h.mount(BrowserView, {
+    bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages: richPages, hold: null, controlling: { chief: true },
     browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
   })
   const paneTree = paneInst.render()
   const paneBanner = allNodes(paneTree, n => n.props?.className === 'bt-browser-takeover')[0]
   assert.ok(paneBanner)
   assert.equal(paneBanner.props['data-external'], undefined)
-  assert.match(textOf(paneBanner), /The Bot controls this browser/)
+  assert.equal(paneBanner.props.role, 'status')
+  assert.equal(paneBanner.props['data-locked'], '')
+  assert.match(textOf(paneBanner), /The Bot is controlling this browser \(read-only\)/)
   assert.ok(allNodes(paneBanner, n => n.type === 'button' && textOf(n) === 'Take over').length === 1)
   assert.ok(allNodes(paneBanner, n => n.type === 'button' && textOf(n) === 'Stop').length === 1)
   paneInst.unmount()
+
+  // 2c. User hold and bot handoff both show Give back and unlock the toolbar.
+  for (const [hold, text] of [
+    [{ by: 'user', reason: 'takeover' }, /You control this browser/],
+    [{ by: 'bot', reason: 'Sign in' }, /The Bot handed this browser to you: Sign in/],
+  ]) {
+    const heldInst = h.mount(BrowserView, {
+      bot, ownerId: bot.id, tabId: 'tab-1', leaving: false, landed: true, actions, useBrowserPages: richPages, hold, controlling: { chief: true },
+      browserSlot: { active: 'builtin:bot-browser', activeName: 'Bot Browser', controlsPane: true, windowMode: 'pane' },
+    })
+    const heldTree = heldInst.render()
+    assert.match(textOf(heldTree), text)
+    assert.equal(allNodes(heldTree, n => n.type === 'button' && textOf(n) === 'Give back').length, 1)
+    assert.equal(allNodes(heldTree, n => n.props?.['aria-label'] === 'Address')[0].props.disabled, false)
+    heldInst.unmount()
+  }
 
   // 3. External window plugin (e.g. Ego Lite): no takeover banner; shows external-window notice + Switch button.
   const extInst = h.mount(BrowserView, {
@@ -1068,4 +1096,80 @@ test('PanelStrip omits browser tabs when canBrowse is false even if stale ids re
   const tree = inst.render()
   assert.equal(allNodes(tree, n => Boolean(n.props?.['data-tab'])).length, 0, 'disabled browser must render zero ghost browser tabs')
   inst.unmount()
+})
+
+test('PanelStrip and BrowserView lock browser mutations when Bot controls the browser and render read-only status strip', () => {
+  const h = createHarness()
+  const { PanelStrip, BrowserView } = h.exports
+  const activated = []
+  const closed = []
+  const navigated = []
+  const commands = []
+
+  const strip = h.mount(PanelStrip, {
+    bot: { id: 'b1', name: 'Bot' },
+    subject: 'b1',
+    view: 'browser',
+    ids: ['t1', 't2'],
+    active: 't1',
+    sides: [],
+    side: null,
+    canBrowse: true,
+    browserLocked: true,
+    useBrowserPages: sel => sel({
+      t1: { url: 'https://a.example/', title: 'A' },
+      t2: { url: 'https://b.example/', title: 'B' },
+    }),
+    onView() {},
+    actions: {
+      browserActivate: (botId, tabId) => activated.push([botId, tabId]),
+      browserCloseTab: (botId, tabId) => closed.push([botId, tabId]),
+      closePanel() {},
+    },
+  })
+  const stripTree = strip.render()
+  const t2Btn = allNodes(stripTree, n => n.type === 'button' && n.props?.role === 'tab' && n.props?.['data-key'] === 'browser:t2')[0]
+  assert.equal(t2Btn?.props?.disabled, true, 'inactive browser tab is disabled while Bot controls browser')
+  t2Btn.props.onClick()
+  assert.deepEqual(activated, [])
+  const closeBtns = allNodes(stripTree, n => n.type === 'button' && n.props?.className === 'bt-ptab-x')
+  assert.ok(closeBtns.length === 2 && closeBtns.every(btn => btn.props?.disabled === true))
+  for (const btn of closeBtns) btn.props.onClick()
+  assert.deepEqual(closed, [])
+  strip.unmount()
+
+  const view = h.mount(BrowserView, {
+    bot: { id: 'b1', name: 'Bot' },
+    ownerId: 'b1',
+    sessionId: 'b1',
+    tabId: 't1',
+    leaving: false,
+    landed: true,
+    hold: null,
+    controlling: true,
+    browserSlot: { active: 'builtin:bot-browser', controlsPane: true },
+    useBrowserPages: sel => sel({
+      t1: { url: 'https://a.example/', title: 'A', canGoBack: true, canGoForward: true, loading: false },
+    }),
+    actions: {
+      browserShow() {},
+      browserCommand: (id, cmd) => commands.push([id, cmd]),
+      browserNavigate: (id, url) => { navigated.push([id, url]); return Promise.resolve(true) },
+      browserTakeover() {},
+      browserStop() {},
+      browserGiveBack() {},
+    },
+  })
+  const viewTree = view.render()
+  assert.equal(viewTree.props['data-bot-locked'], true)
+  const banner = allNodes(viewTree, n => n.props?.className === 'bt-browser-takeover' && n.props?.['data-locked'] === '')[0]
+  assert.ok(banner, 'locked read-only takeover strip must render')
+  const addrInput = allNodes(viewTree, n => n.type === 'input' && n.props?.['aria-label'] === 'Address')[0]
+  assert.equal(addrInput?.props?.disabled, true)
+  const backBtn = allNodes(viewTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0]
+  assert.equal(backBtn?.props?.disabled, true)
+  backBtn.props.onClick()
+  assert.deepEqual(commands, [])
+  assert.deepEqual(navigated, [])
+  view.unmount()
 })

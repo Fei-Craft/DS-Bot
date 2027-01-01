@@ -69,18 +69,20 @@ export class BotBrowserGuests {
   /** @type {Map<string, {owner: any, partition: string, attached: boolean, guest?: any}>} */
   #leases = new Map()
   #configured = new Set()
+  #partitionToBotId = new Map()
   #downloadHandlers = new Map()
 
   /**
-   * @param {{ session: any, origin: () => string | undefined, devTools: boolean, configureSession?: (storage: any) => void, onProxyLogin?: (authInfo: any) => { username: string, password: string } | null, lookup?: Function, dnsTimeoutMs?: number }} options - Electron's
+   * @param {{ session: any, origin: () => string | undefined, devTools: boolean, configureSession?: (storage: any) => void, onProxyLogin?: (authInfo: any) => { username: string, password: string } | null, onPermissionRequest?: (info: { botId: string, partition: string, permission: string, origin: string, details: any }) => void, lookup?: Function, dnsTimeoutMs?: number }} options - Electron's
    * `session` module, the Host's loopback origin, which guests cannot reach, and whether guests open DevTools.
    */
-  constructor({ session, origin, devTools, configureSession, onProxyLogin, lookup, dnsTimeoutMs = 5000 }) {
+  constructor({ session, origin, devTools, configureSession, onProxyLogin, onPermissionRequest, lookup, dnsTimeoutMs = 5000 }) {
     this.session = session
     this.origin = origin
     this.devTools = devTools
     this.configureSession = configureSession
     this.onProxyLogin = onProxyLogin
+    this.onPermissionRequest = onPermissionRequest ?? null
     this.lookup = lookup ?? null
     this.dnsTimeoutMs = dnsTimeoutMs
   }
@@ -100,7 +102,11 @@ export class BotBrowserGuests {
 
   /** Return the configured storage used by both the legacy guest and main-owned views. */
   storageFor(key) {
-    const partition = partitionOf(keyOf(key))
+    const cleanKey = keyOf(key)
+    const partition = partitionOf(cleanKey)
+    if (cleanKey.startsWith('bot:')) {
+      this.#partitionToBotId.set(partition, cleanKey.slice(4))
+    }
     if (!this.#configured.has(partition)) {
       this.#configure(this.session.fromPartition(partition), partition)
       this.#configured.add(partition)
@@ -138,6 +144,7 @@ export class BotBrowserGuests {
     await storage.clearStorageData()
     await storage.clearCache()
     this.#downloadHandlers.delete(partition)
+    this.#partitionToBotId.delete(partition)
     this.#configured.delete(partition)
   }
 
@@ -215,7 +222,58 @@ export class BotBrowserGuests {
   }
 
   #configure(storage, partition) {
-    storage.setPermissionRequestHandler((_contents, _permission, callback) => { callback(false) })
+    // Strip Electron / DS Bot tokens from Bot partition User-Agent & Client Hints so websites
+    // see standard Chromium identity instead of an embedded Electron marker.
+    if (typeof storage.getUserAgent === 'function' && typeof storage.setUserAgent === 'function') {
+      try {
+        const cleanUa = String(storage.getUserAgent() || '')
+          .replace(/\s*Electron\/[^\s]+/giu, '')
+          .replace(/\s*DS(?:\s|%20|-)*Bot\/[^\s]+/giu, '')
+          .replace(/\s{2,}/gu, ' ')
+          .trim()
+        if (cleanUa) storage.setUserAgent(cleanUa)
+      } catch {}
+    }
+    if (typeof storage.webRequest?.onBeforeSendHeaders === 'function') {
+      storage.webRequest.onBeforeSendHeaders((details, callback) => {
+        const headers = details?.requestHeaders
+        if (headers && typeof headers === 'object') {
+          for (const key of Object.keys(headers)) {
+            const lowerKey = key.toLowerCase()
+            if ((lowerKey === 'sec-ch-ua' || lowerKey === 'sec-ch-ua-full-version-list') && typeof headers[key] === 'string' && /electron|ds(?:\s|%20|-)*bot/i.test(headers[key])) {
+              headers[key] = headers[key]
+                .split(',')
+                .map(part => part.trim())
+                .filter(part => part && !/electron|ds(?:\s|%20|-)*bot/i.test(part))
+                .join(', ')
+            }
+          }
+          callback({ requestHeaders: headers })
+          return
+        }
+        callback({})
+      })
+    }
+    // Fail-closed on unattended permissions while surfacing structured permission handoffs
+    // to the Host whenever a Bot is actively controlling this partition.
+    storage.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(false)
+      const botId = this.#partitionToBotId.get(partition)
+      if (botId && typeof this.onPermissionRequest === 'function') {
+        let origin = ''
+        const rawUrl = details?.requestingUrl || contents?.getURL?.() || ''
+        try { origin = rawUrl ? new URL(rawUrl).origin : '' } catch {}
+        try {
+          this.onPermissionRequest({
+            botId,
+            partition,
+            permission: String(permission ?? 'unknown'),
+            origin,
+            details: details ?? null,
+          })
+        } catch {}
+      }
+    })
     storage.setPermissionCheckHandler(() => false)
     storage.setDevicePermissionHandler(() => false)
     storage.setDisplayMediaRequestHandler((_request, callback) => { callback({}) })

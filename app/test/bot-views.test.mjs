@@ -20,12 +20,16 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
       super()
       this.url = 'about:blank'
       this.loadedUrls = []
+      this.loadedOptions = []
       this.reloadCount = 0
       this.zoomFactor = 1
       this.zoomMode = null
       this.closedCount = 0
       this.closedOptions = []
+      this.destroyCount = 0
+      this.destroyed = false
       this.audioMuted = undefined
+      this.backgroundThrottling = undefined
       this.cdpCalls = []
       this.debugger = Object.assign(new EventEmitter(), {
         attached: false,
@@ -47,21 +51,23 @@ function fixture({ statePath, zoom = 1, ...extra } = {}) {
     isLoading() { return false }
     canGoBack() { return false }
     canGoForward() { return false }
-    isDestroyed() { return false }
+    isDestroyed() { return this.destroyed }
     setZoomFactor(factor) { this.zoomFactor = factor }
     setZoomMode(mode) { this.zoomMode = mode }
     setAudioMuted(muted) { this.audioMuted = muted }
-    async loadURL(url) { this.url = url; this.loadedUrls.push(url) }
+    setBackgroundThrottling(enabled) { this.backgroundThrottling = enabled }
+    async loadURL(url, options) { this.url = url; this.loadedUrls.push(url); this.loadedOptions.push(options); return undefined }
     reload() { this.reloadCount += 1 }
     async executeJavaScript(script) { return script }
     setWindowOpenHandler(handler) { this.windowOpenHandler = handler }
     close(options) { this.closedCount += 1; this.closedOptions.push(options) }
+    destroy() { this.destroyCount += 1; this.destroyed = true }
     focus() {}
   }
   class WebContentsView {
     constructor(options) {
       this.options = options
-      this.webContents = new WebContents()
+      this.webContents = options?.webContents ?? new WebContents()
       views.push(this)
     }
     setBounds(bounds) { this.bounds = bounds }
@@ -464,17 +470,24 @@ test('user hold closes relay sockets, rejects endpoints, and allows a new endpoi
   assert.equal((await request(resumedSocket, 3, 'Target.getTargets')).result.targetInfos.length, 1)
 })
 
-test('navigation guard rejects the app origin and popup tabs work before relay attachment', async t => {
+test('navigation guard rejects the app origin and popup tabs work before relay attachment', t => {
   const { manager, views } = fixture()
   t.after(() => manager.dispose())
   const entry = manager.create('a')
   let prevented = false
   entry.view.webContents.emit('will-frame-navigate', { url: 'http://127.0.0.1:43117/settings', isMainFrame: true, preventDefault() { prevented = true } })
   assert.equal(prevented, true)
+  assert.deepEqual(entry.view.webContents.windowOpenHandler({ url: 'http://127.0.0.1:43117/popup' }), { action: 'deny' })
+  assert.equal(views.length, 1, 'denied app-origin popup never creates a tab')
+
   const popup = entry.view.webContents.windowOpenHandler({ url: 'http://127.0.0.1:43118/popup', postBody: undefined })
-  assert.deepEqual(popup, { action: 'deny' })
-  assert.equal(views.length, 2)
+  assert.equal(popup.action, 'allow')
+  assert.equal(typeof popup.createWindow, 'function')
+  assert.equal(views.length, 1, 'allow handler alone does not create a tab before createWindow')
+  const contents = popup.createWindow()
+  assert.equal(manager.sync('a').length, 2)
   assert.equal(manager.sync('a')[1].url, 'http://127.0.0.1:43118/popup')
+  assert.deepEqual(contents.loadedUrls, ['http://127.0.0.1:43118/popup'])
 })
 
 test('saved active tabs restore their tab id and URL', async t => {
@@ -782,7 +795,8 @@ test('BotViews idle timer evicts idle hidden views, mutes hidden views, composes
 
   // Popup cap enforces maxTabsPerBot = 3.
   for (let i = 0; i < 5; i += 1) {
-    entry.view.webContents.windowOpenHandler({ url: `http://127.0.0.1:43118/p${i}`, postBody: undefined })
+    const popup = entry.view.webContents.windowOpenHandler({ url: `http://127.0.0.1:43118/p${i}`, postBody: undefined })
+    if (popup.action === 'allow') popup.createWindow()
   }
   assert.equal(manager.sync('a').length, 3, 'popups are capped at maxTabsPerBot')
 
@@ -2276,4 +2290,788 @@ test('session-scoped Target.attachToTarget passes through to native debugger and
   // Top-level Target.attachToTarget (without sessionId) still enforces Bot tab ownership.
   const foreignAttach = await request(socket, 4, 'Target.attachToTarget', { targetId: 'sw-target-1', flatten: true })
   assert.equal(foreignAttach.error?.message, 'Browser tab does not belong to this Bot')
+})
+
+test('BotViews dispatches CDP commands concurrently without head-of-line blocking during open JS dialogs', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-CONC' })
+  const wc = views[0].webContents
+  const dbg = wc.debugger
+  const slowDone = Promise.withResolvers()
+  const callOrder = []
+
+  dbg.sendCommand = async (method, params) => {
+    callOrder.push(`start:${method}`)
+    if (method === 'Input.dispatchMouseEvent') {
+      await slowDone.promise
+      callOrder.push(`end:${method}`)
+      return { ok: true }
+    }
+    if (method === 'Page.handleJavaScriptDialog') {
+      callOrder.push(`end:${method}`)
+      slowDone.resolve()
+      return { handled: params?.accept === true }
+    }
+    return {}
+  }
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const root = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const sid = root.result.sessionId
+
+  // Send a blocking command (simulating click opening a sync alert/confirm), then immediately
+  // send Page.handleJavaScriptDialog on the same socket. Under concurrent dispatch, the dialog
+  // handler MUST execute immediately instead of deadlocking behind the first command!
+  const clickPromise = request(socket, 2, 'Input.dispatchMouseEvent', { type: 'mousePressed' }, sid)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const dialogRes = await request(socket, 3, 'Page.handleJavaScriptDialog', { accept: true }, sid)
+  const clickRes = await clickPromise
+
+  assert.equal(dialogRes.error, undefined)
+  assert.equal(clickRes.error, undefined)
+  assert.deepEqual(callOrder, [
+    'start:Input.dispatchMouseEvent',
+    'start:Page.handleJavaScriptDialog',
+    'end:Page.handleJavaScriptDialog',
+    'end:Input.dispatchMouseEvent',
+  ])
+})
+
+test('BotViews lock shield tracks setLocked, clears on release(), and avoids recreate storms via crash circuit breaker', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-LOCK', url: 'https://example.com/' })
+  manager.place(entry.tabId, { left: 10, top: 20, width: 640, height: 480 }, true)
+
+  assert.equal(manager.setLocked('a', true), true)
+  // Shield view is created when locked + visible.
+  assert.ok(views.length >= 2, 'locking a visible Bot view mounts a transparent shield view')
+  const shield = views.at(-1)
+  // Simulate 4 rapid shield crashes within window: bounded circuit breaker stops infinite recreation.
+  for (let i = 0; i < 4; i += 1) {
+    shield.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  }
+  const viewsAfterCrashes = views.length
+  assert.ok(viewsAfterCrashes <= 6, `shield crash circuit breaker must bound recreations (got ${viewsAfterCrashes})`)
+  // Subsequent #syncShield triggers inside the cooldown window must NOT respawn crashed shield views.
+  manager.place('T1', { left: 0, top: 0, width: 520, height: 340 }, true)
+  assert.equal(views.length, viewsAfterCrashes, 'tripped shield circuit breaker must hold across subsequent #syncShield calls')
+
+  // Releasing window preserves lock for bots with surviving waiting views so window recreation
+  // re-mounts the shield on attach(window), while pruning locks for destroyed views.
+  manager.release()
+  const nextWin = { contentView: { addChildView() {}, removeChildView() {} }, on() {}, off() {}, isDestroyed: () => false }
+  manager.attach(nextWin)
+  assert.equal(manager.setLocked('a', false), true)
+  // Destroyed view's lock is pruned on release():
+  assert.equal(manager.setLocked('a', true), true)
+  views[0].webContents.isDestroyed = () => true
+  manager.release()
+  assert.equal(manager.sync('a').length, 0)
+})
+
+test('BotViews keeps disableDialogs: true on Bot views and accepts native dsb-browser-downloads-* staging path', async t => {
+  const { manager, views, handlers } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-DL', url: 'https://example.com/' })
+  assert.equal(views[0].options.webPreferences.disableDialogs, true, 'native OS modal dialogs must stay disabled on Bot views')
+
+  const stagingDir = mkdtempSync(join(tmpdir(), 'dsb-browser-downloads-'))
+  t.after(() => rmSync(stagingDir, { recursive: true, force: true }))
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const events = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.method) events.push(msg)
+  })
+  await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const dlBehavior = await request(socket, 2, 'Browser.setDownloadBehavior', {
+    behavior: 'allowAndName',
+    downloadPath: stagingDir,
+    eventsEnabled: true,
+  })
+  assert.equal(dlBehavior.error, undefined)
+
+  // Trigger simulated Electron will-download event and verify it stages into stagingDir without preventDefault().
+  const dlHandler = handlers.get('bot:a')
+  assert.equal(typeof dlHandler, 'function')
+  let prevented = false
+  let savedPath = null
+  const item = Object.assign(new EventEmitter(), {
+    setSavePath(p) { savedPath = p },
+    getURL() { return 'https://example.com/report.pdf' },
+    getFilename() { return 'report.pdf' },
+    getReceivedBytes() { return 42 },
+    getTotalBytes() { return 42 },
+    cancel() {},
+  })
+  dlHandler({ preventDefault() { prevented = true } }, item, entry.view.webContents)
+  assert.equal(prevented, false, 'approved dsb-browser-downloads-* staging path must not cancel download')
+  assert.ok(savedPath && savedPath.startsWith(realpathSync(stagingDir)), `expected save path inside stagingDir, got ${savedPath}`)
+  item.emit('done', {}, 'completed')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.ok(events.some(e => e.method === 'Browser.downloadWillBegin' && e.params?.suggestedFilename === 'report.pdf'))
+  assert.ok(events.some(e => e.method === 'Browser.downloadProgress' && e.params?.state === 'completed'))
+})
+
+test('BotViews executes Runtime.runIfWaitingForDebugger and child Target.detachFromTarget out-of-band during stalled FIFO command', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-OOB', url: 'https://example.com/' })
+
+  let releaseStalledNav = null
+  const executed = []
+  const origSend = views[0].webContents.debugger.sendCommand.bind(views[0].webContents.debugger)
+  views[0].webContents.debugger.sendCommand = async (method, params, sessionId) => {
+    executed.push({ method, params, sessionId })
+    if (method === 'Page.navigate') {
+      return new Promise(resolve => { releaseStalledNav = () => resolve({ frameId: 'f1', loaderId: 'l1' }) })
+    }
+    if (method === 'Target.attachToTarget') {
+      return { sessionId: 'child-sw-1' }
+    }
+    return origSend(method, params, sessionId)
+  }
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const rootSessionId = attached.result.sessionId
+
+  // Register a child target session (e.g. ServiceWorker / OOPIF attached under rootSessionId).
+  const childAttach = await request(socket, 2, 'Target.attachToTarget', { targetId: 'sw-target-1', flatten: true }, rootSessionId)
+  assert.equal(childAttach.result.sessionId, 'child-sw-1')
+
+  // Start a stalled root-tab Page.navigate that holds drain() busy.
+  const navPromise = request(socket, 3, 'Page.navigate', { url: 'https://pwa.example/' }, rootSessionId)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(releaseStalledNav, 'Page.navigate should be in flight inside drain()')
+
+  // While Page.navigate is stalled, Runtime.runIfWaitingForDebugger and child Target.detachFromTarget
+  // MUST complete immediately out-of-band without deadlocking behind drain().
+  const resumeRes = await Promise.race([
+    request(socket, 4, 'Runtime.runIfWaitingForDebugger', {}, 'child-sw-1'),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Runtime.runIfWaitingForDebugger deadlocked')), 500)),
+  ])
+  assert.equal(resumeRes.error, undefined)
+
+  const detachRes = await Promise.race([
+    request(socket, 5, 'Target.detachFromTarget', { sessionId: 'child-sw-1' }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('child Target.detachFromTarget deadlocked')), 500)),
+  ])
+  assert.equal(detachRes.error, undefined)
+
+  assert.ok(executed.some(e => e.method === 'Runtime.runIfWaitingForDebugger' && e.sessionId === 'child-sw-1'))
+  releaseStalledNav()
+  const navRes = await navPromise
+  assert.equal(navRes.result.loaderId, 'l1')
+})
+
+test('BotViews keeps uncommitted popups pending with empty url + pendingUrl and broadcasts Target.targetInfoChanged on commit', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-POP-SRC', url: 'https://src.example/' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const events = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.method) events.push(msg)
+  })
+  await request(socket, 1, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
+
+  // 1. Stalled uncommitted popup whose webContents.getURL() initially returns '':
+  // targetInfo.url MUST stay '' (matching Chromium CDP) so CdpContext holds it in pendingPopups,
+  // while exposing the requested destination via pendingUrl.
+  const popup = entry.view.webContents.windowOpenHandler({ url: 'https://popup.example/landing', postBody: undefined })
+  assert.equal(popup.action, 'allow')
+  const precreated = new views[0].webContents.constructor()
+  precreated.url = ''
+  const popupContents = popup.createWindow({ webContents: precreated })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const attachedEvt = events.find(e => e.method === 'Target.attachedToTarget' && e.params?.targetInfo?.targetId !== entry.tabId)
+  assert.ok(attachedEvt, 'popup should emit Target.attachedToTarget')
+  assert.equal(attachedEvt.params.targetInfo.url, '', 'uncommitted opener-linked popup must keep url empty so CdpContext holds it pending')
+  assert.equal(attachedEvt.params.targetInfo.pendingUrl, 'https://popup.example/landing', 'pendingUrl should expose requested popup URL separately')
+
+  // 2. Once navigation commits, BotViews must broadcast Target.targetInfoChanged with the real committed URL.
+  popupContents.url = 'https://popup.example/final'
+  popupContents.emit('did-navigate')
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const commitEvt = events.find(e => e.method === 'Target.targetInfoChanged' && e.params?.targetInfo?.url === 'https://popup.example/final')
+  assert.ok(commitEvt, 'BotViews must emit Target.targetInfoChanged when popup commits')
+  assert.equal(commitEvt.params.targetInfo.pendingUrl, undefined, 'committed popup must clear pendingUrl')
+
+  // 3. Synchronous about:blank popup commits immediately with non-empty 'about:blank' url.
+  const blankPopup = entry.view.webContents.windowOpenHandler({ url: 'about:blank', postBody: undefined })
+  assert.equal(blankPopup.action, 'allow')
+  const blankPre = new views[0].webContents.constructor()
+  blankPre.url = ''
+  blankPopup.createWindow({ webContents: blankPre })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const blankEvt = events.find(e => e.method === 'Target.attachedToTarget'
+    && e.params?.targetInfo?.targetId !== entry.tabId
+    && e.params?.targetInfo?.targetId !== attachedEvt.params.targetInfo.targetId)
+  assert.ok(blankEvt)
+  assert.equal(blankEvt.params.targetInfo.url, 'about:blank')
+})
+
+test('BotViews pipelines child-session setup + Runtime.runIfWaitingForDebugger in strict arrival order without deadlocking paused targets or blocking on a stalled parent', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-CHILD-FIFO', url: 'https://parent.example/' })
+  const wc = views[0].webContents
+  const origSend = wc.debugger.sendCommand.bind(wc.debugger)
+  const childDispatchOrder = []
+  let releaseNav = null
+  let releasePausedEnables = null
+  const pausedEnables = new Promise(resolve => { releasePausedEnables = resolve })
+  wc.debugger.sendCommand = async (method, params, sessionId) => {
+    if (sessionId === 'child-oopif-1') {
+      childDispatchOrder.push(method)
+      // Simulate real Chromium DevToolsThrottle on waitForDebuggerOnStart: renderer-side
+      // Page.enable/DOM.enable/Network.enable cannot reply until Runtime.runIfWaitingForDebugger arrives!
+      if (method === 'Runtime.runIfWaitingForDebugger') {
+        releasePausedEnables()
+        return {}
+      }
+      await pausedEnables
+      return {}
+    }
+    if (method === 'Target.attachToTarget' && params?.targetId === 'oopif-target-1') {
+      return { sessionId: 'child-oopif-1' }
+    }
+    if (method === 'Page.navigate') {
+      await new Promise(resolve => { releaseNav = resolve })
+      return { frameId: 'f1', loaderId: 'l1' }
+    }
+    return origSend(method, params, sessionId)
+  }
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const rootSessionId = attached.result.sessionId
+  const childAttached = await request(socket, 2, 'Target.attachToTarget', { targetId: 'oopif-target-1', flatten: true }, rootSessionId)
+  assert.equal(childAttached.result.sessionId, 'child-oopif-1')
+
+  // Stall root session so main socket FIFO queue is busy.
+  const navPromise = request(socket, 3, 'Page.navigate', { url: 'https://parent.example/slow' }, rootSessionId)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.ok(releaseNav, 'parent Page.navigate should hold root FIFO busy')
+
+  // Pipeline 5 child-session commands in a single tick (matching CdpGateway.#handleAttachedToTarget).
+  const allChild = Promise.all([
+    request(socket, 4, 'Page.enable', {}, 'child-oopif-1'),
+    request(socket, 5, 'DOM.enable', {}, 'child-oopif-1'),
+    request(socket, 6, 'Network.enable', {}, 'child-oopif-1'),
+    request(socket, 7, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, 'child-oopif-1'),
+    request(socket, 8, 'Runtime.runIfWaitingForDebugger', {}, 'child-oopif-1'),
+  ])
+
+  const results = await Promise.race([
+    allChild,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('paused child session deadlocked')), 500)),
+  ])
+  assert.ok(results.every(r => !r.error), 'all pipelined child setup commands must succeed without deadlock')
+  assert.deepEqual(childDispatchOrder, [
+    'Page.enable',
+    'DOM.enable',
+    'Network.enable',
+    'Target.setAutoAttach',
+    'Runtime.runIfWaitingForDebugger',
+  ], 'child commands must hit contents.debugger.sendCommand strictly in arrival order before resume')
+
+  releaseNav()
+  await navPromise
+})
+
+test('BotViews rewrites native mainFrameId to tabId inside Accessibility.getFullAXTree nodes', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T-AX', url: 'https://example.com/' })
+  const contents = views[0].webContents
+  const origSend = contents.debugger.sendCommand.bind(contents.debugger)
+  contents.debugger.sendCommand = async (method, params, sessionId) => {
+    if (method === 'Page.getFrameTree') {
+      return { frameTree: { frame: { id: 'NATIVE-MAIN-FRAME', url: 'https://example.com/' }, childFrames: [] } }
+    }
+    if (method === 'Accessibility.getFullAXTree') {
+      return {
+        nodes: [
+          { nodeId: '1', role: { value: 'RootWebArea' }, frameId: 'NATIVE-MAIN-FRAME' },
+          { nodeId: '2', role: { value: 'Iframe' }, frameId: 'CHILD-SUBFRAME' },
+        ],
+      }
+    }
+    return origSend(method, params, sessionId)
+  }
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const sid = attached.result.sessionId
+  const ft = await request(socket, 2, 'Page.getFrameTree', {}, sid)
+  assert.equal(ft.result.frameTree.frame.id, entry.tabId)
+  const ax = await request(socket, 3, 'Accessibility.getFullAXTree', { depth: -1 }, sid)
+  assert.equal(ax.result.nodes[0].frameId, entry.tabId, 'mainFrameId in AX nodes must rewrite to entry.tabId')
+  assert.equal(ax.result.nodes[1].frameId, 'CHILD-SUBFRAME', 'child frameId must remain untouched')
+})
+
+test('BotViews.create rolls back cleanly when autoAttach debugger.attach throws', async t => {
+  const { manager, views, added, removed, setWindow } = fixture()
+  t.after(() => manager.dispose())
+  const baseEntry = manager.create('a', { tabId: 'T-OK', url: 'https://example.com/' })
+  assert.equal(baseEntry.tabId, 'T-OK')
+
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const setAuto = await request(socket, 1, 'Target.setAutoAttach', {
+    autoAttach: true,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+  })
+  assert.equal(setAuto.error, undefined)
+
+  // Make the next created WebContentsView throw during debugger.attach('1.3') inside autoAttach.
+  let failNext = true
+  setWindow({
+    webContents: { getZoomFactor: () => 1 },
+    contentView: {
+      addChildView(view) {
+        added.push(view)
+        if (failNext) {
+          failNext = false
+          view.webContents.debugger.attach = () => {
+            throw new Error('Another debugger is already attached')
+          }
+        }
+      },
+      removeChildView(view) { removed.push(view) },
+    },
+  })
+
+  assert.throws(
+    () => manager.create('a', { tabId: 'T-FAIL', url: 'https://example.com/boom' }),
+    /Another debugger is already attached/,
+  )
+  assert.deepEqual(
+    manager.sync('a').map(tab => tab.tabId),
+    ['T-OK'],
+    'failed create() must tear down the half-initialized entry without leaking it in #views',
+  )
+  assert.equal(
+    removed.includes(views.at(-1)),
+    true,
+    'failed create() must remove the orphaned WebContentsView from owner.contentView',
+  )
+  assert.equal(views.at(-1).webContents.closedCount, 1, 'failed create() must close the leaked webContents')
+})
+
+test('R24 regression: hung root tab does not deadlock healthy tabs, Target.closeTarget, or bounded timeout, and shield recovers after cooldown', async t => {
+  // 1. P1: Hung root command on Tab 1 must NOT block healthy Tab 2 or Target.closeTarget,
+  // and bounded cdpCommandTimeoutMs unblocks queued browser-level commands if Tab is not closed.
+  const { manager, views } = fixture({ cdpCommandTimeoutMs: 120, shieldCrashWindowMs: 50 })
+  t.after(() => manager.dispose())
+  const tab1 = manager.create('a', { tabId: 'T-HUNG', url: 'https://hung.example/' })
+  const tab2 = manager.create('a', { tabId: 'T-OK2', url: 'https://healthy.example/' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+  const att1 = await request(socket, 1, 'Target.attachToTarget', { targetId: tab1.tabId, flatten: true })
+  const att2 = await request(socket, 2, 'Target.attachToTarget', { targetId: tab2.tabId, flatten: true })
+  const sid1 = att1.result.sessionId
+  const sid2 = att2.result.sessionId
+
+  // Make Tab 1 hang forever on Runtime.evaluate.
+  const dbg1 = views[0].webContents.debugger
+  const origSend1 = dbg1.sendCommand.bind(dbg1)
+  let hungStarted
+  const hungStartedP = new Promise(resolve => { hungStarted = resolve })
+  dbg1.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      hungStarted()
+      return new Promise(() => {})
+    }
+    return origSend1(method, params, childSid)
+  }
+
+  const replies = new Map()
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.id !== undefined) replies.set(msg.id, msg)
+  })
+
+  // Start hung command on Tab 1, wait until it enters debugger.sendCommand inside drain().
+  socket.send(JSON.stringify({ id: 10, method: 'Runtime.evaluate', params: { expression: 'while(1){}' }, sessionId: sid1 }))
+  await hungStartedP
+
+  // Healthy Tab 2 MUST complete immediately without waiting behind Tab 1.
+  const tab2Frame = await request(socket, 11, 'Page.getFrameTree', {}, sid2)
+  assert.equal(tab2Frame.error, undefined, 'healthy Tab 2 must not deadlock behind hung Tab 1')
+
+  // Queue browser-level Target.createTarget behind drain(), then close hung Tab 1 out-of-band:
+  // Target.closeTarget must complete immediately, abort Tab 1's hung command, and unblock createTarget.
+  socket.send(JSON.stringify({ id: 12, method: 'Target.createTarget', params: { url: 'https://after-close.example/' } }))
+  const closedRes = await request(socket, 13, 'Target.closeTarget', { targetId: tab1.tabId })
+  assert.equal(closedRes.result?.success, true, 'Target.closeTarget must execute out-of-band on hung Tab 1')
+  await waitUntil(() => replies.has(12), 'Target.createTarget must unblock immediately once hung Tab 1 closes')
+  assert.equal(replies.get(12).error, undefined)
+
+  // Bounded cdpCommandTimeoutMs also unblocks drain() if a hung tab is never closed.
+  const tab3Id = replies.get(12).result.targetId
+  const att3 = await request(socket, 14, 'Target.attachToTarget', { targetId: tab3Id, flatten: true })
+  const tab3View = views.find(v => v.webContents.closedCount === 0 && v !== views[1])
+  tab3View.webContents.debugger.sendCommand = () => new Promise(() => {})
+  socket.send(JSON.stringify({ id: 15, method: 'Runtime.evaluate', params: { expression: 'hang()' }, sessionId: att3.result.sessionId }))
+  socket.send(JSON.stringify({ id: 16, method: 'Target.createTarget', params: { url: 'https://after-timeout.example/' } }))
+  await waitUntil(() => replies.has(15) && replies.has(16), 'bounded cdpCommandTimeoutMs must fail hung command and unblock queued createTarget')
+  assert.match(replies.get(15).error?.message ?? '', /timed out/)
+  assert.equal(replies.get(16).error, undefined)
+
+  // 2. P2 #3: Input shield automatically re-mounts via cooldown timer after crash circuit breaker expires.
+  manager.place(tab2.tabId, { left: 0, top: 0, width: 520, height: 340 }, true)
+  assert.equal(manager.setLocked('a', true), true)
+  for (let i = 0; i < 4; i += 1) {
+    views.at(-1).webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  }
+  const countAtTrip = views.length
+  // Without calling place/setLocked/etc., wait past the 50ms cooldown window -> timer must re-mount shield!
+  await waitUntil(() => views.length > countAtTrip, 'shield cooldown timer must automatically re-mount input shield')
+
+  // 3. R27 P2 #5: Hidden tabs created without active CDP sessions enable backgroundThrottling via #applyVisibility.
+  const hiddenTab = manager.create('b', { url: 'https://idle.example/', activate: false })
+  const hiddenView = views.at(-1)
+  assert.equal(hiddenView.visible, false)
+  assert.equal(hiddenView.webContents.audioMuted, true)
+  assert.equal(hiddenView.webContents.backgroundThrottling, true, 'newly created hidden idle tab must enable backgroundThrottling')
+  manager.place(hiddenTab.tabId, { left: 0, top: 0, width: 400, height: 300 }, true)
+  assert.equal(hiddenView.webContents.backgroundThrottling, false, 'shown tab must disable backgroundThrottling')
+})
+
+test('R29 regression: #teardownEntry aborts hung sendCommand immediately, uncommitted noopener popups keep empty url + openerId with canAccessOpener=false, and mixed pending/sessionQueues preserves strict per-tab FIFO', async t => {
+  const { manager, views } = fixture({ cdpCommandTimeoutMs: 15_000 })
+  t.after(() => manager.dispose())
+
+  // 1. P1 #1 + Helium P2 #2: Closing a hung tab via close() / webContents destroyed aborts in-flight
+  // sendCommand immediately instead of wedging drain() for cdpCommandTimeoutMs (15s).
+  const tabA = manager.create('a', { url: 'https://a.example/' })
+  const tabB = manager.create('a', { url: 'https://b.example/' })
+  const endpoint = await manager.endpoint('a')
+  const socket = await openSocket(endpoint)
+  t.after(() => socket.close())
+
+  const attA = await request(socket, 1, 'Target.attachToTarget', { targetId: tabA.tabId, flatten: true })
+  const attB = await request(socket, 2, 'Target.attachToTarget', { targetId: tabB.tabId, flatten: true })
+  const sidA = attA.result.sessionId
+  const sidB = attB.result.sessionId
+
+  let hungEntered
+  const hungEnteredP = new Promise(resolve => { hungEntered = resolve })
+  const origSendA = views[0].webContents.debugger.sendCommand.bind(views[0].webContents.debugger)
+  views[0].webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      hungEntered()
+      return new Promise(() => {})
+    }
+    return origSendA(method, params, childSid)
+  }
+
+  const replies = new Map()
+  const events = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.id !== undefined) replies.set(msg.id, msg)
+    else events.push(msg)
+  })
+
+  socket.send(JSON.stringify({ id: 10, method: 'Runtime.evaluate', params: { expression: 'hang()' }, sessionId: sidA }))
+  await hungEnteredP
+  socket.send(JSON.stringify({ id: 11, method: 'Target.createTarget', params: { url: 'https://unblocked.example/' } }))
+  const tCloseStart = Date.now()
+  await manager.close('a', tabA.tabId)
+  await waitUntil(() => replies.has(10) && replies.has(11), '#teardownEntry must abort hung sendCommand immediately so queued createTarget completes')
+  assert.ok(Date.now() - tCloseStart < 2_000, 'closing hung tab must unblock drain() immediately, not wait 15s')
+  assert.match(replies.get(10).error?.message ?? '', /closed/i)
+  assert.equal(replies.get(11).error, undefined)
+
+  // 2. P1 #2: Uncommitted rel="noopener" / <a target="_blank"> popup emits empty url, pendingUrl,
+  // openerId (for pendingPopup + targetWatch), and canAccessOpener: false.
+  await request(socket, 12, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
+  const openerContents = views[1].webContents
+  const popupDecision = openerContents.windowOpenHandler({
+    url: 'https://slow-post.example/order',
+    features: 'noopener',
+    disposition: 'foreground-tab',
+  })
+  assert.equal(popupDecision.action, 'allow')
+  const precreated = new views[1].webContents.constructor()
+  precreated.url = ''
+  precreated.opener = null
+  const popupWc = popupDecision.createWindow({ webContents: precreated })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const noopenerAttached = events.find(e => e.method === 'Target.attachedToTarget' && e.params?.targetInfo?.pendingUrl === 'https://slow-post.example/order')
+  assert.ok(noopenerAttached, 'uncommitted noopener popup must emit Target.attachedToTarget with pendingUrl')
+  assert.equal(noopenerAttached.params.targetInfo.url, '', 'uncommitted noopener popup must keep url empty before commit')
+  assert.equal(noopenerAttached.params.targetInfo.openerId, tabB.tabId, 'uncommitted noopener popup must carry openerId')
+  assert.equal(noopenerAttached.params.targetInfo.canAccessOpener, false, 'noopener popup must advertise canAccessOpener: false')
+  popupWc.url = 'https://slow-post.example/done'
+  popupWc.emit('did-navigate')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const committedEvt = events.find(e => e.method === 'Target.targetInfoChanged' && e.params?.targetInfo?.url === 'https://slow-post.example/done')
+  assert.ok(committedEvt, 'noopener popup commit must broadcast Target.targetInfoChanged')
+
+  // 3. P1 #3: Browser-level M0 followed by burst [M1(tabC), M2(tabB)] then follow-up M3(tabB)
+  // while M1(tabC) is active in drain() MUST execute M2(tabB) strictly BEFORE M3(tabB).
+  const tabCId = replies.get(11).result.targetId
+  const attC = await request(socket, 20, 'Target.attachToTarget', { targetId: tabCId, flatten: true })
+  const sidC = attC.result.sessionId
+  const viewC = views.find(v => v.webContents.loadedUrls.includes('https://unblocked.example/'))
+  const viewB = views[1]
+
+  let releaseC
+  let cEntered
+  const cEnteredP = new Promise(resolve => { cEntered = resolve })
+  const origSendC = viewC.webContents.debugger.sendCommand.bind(viewC.webContents.debugger)
+  viewC.webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Page.captureScreenshot') {
+      cEntered()
+      return new Promise(resolve => { releaseC = () => resolve({ data: 'ok' }) })
+    }
+    return origSendC(method, params, childSid)
+  }
+
+  const orderB = []
+  let activeB = 0
+  let maxConcurrentB = 0
+  const origSendB = viewB.webContents.debugger.sendCommand.bind(viewB.webContents.debugger)
+  viewB.webContents.debugger.sendCommand = async (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      activeB += 1
+      maxConcurrentB = Math.max(maxConcurrentB, activeB)
+      orderB.push(params?.expression)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      activeB -= 1
+      return { result: { value: params?.expression } }
+    }
+    return origSendB(method, params, childSid)
+  }
+
+  // Send M0 (browser-level) + M1(tabC) + M2(tabB) in one burst:
+  socket.send(JSON.stringify({ id: 30, method: 'Browser.getVersion' }))
+  socket.send(JSON.stringify({ id: 31, method: 'Page.captureScreenshot', sessionId: sidC }))
+  socket.send(JSON.stringify({ id: 32, method: 'Runtime.evaluate', params: { expression: 'M2-first' }, sessionId: sidB }))
+  await cEnteredP
+  // While M1(tabC) is active in drain() and M2(tabB) is queued in pending[], send M3(tabB):
+  socket.send(JSON.stringify({ id: 33, method: 'Runtime.evaluate', params: { expression: 'M3-second' }, sessionId: sidB }))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  releaseC()
+  await waitUntil(() => replies.has(32) && replies.has(33), 'both M2 and M3 on tabB must complete')
+  assert.deepEqual(orderB, ['M2-first', 'M3-second'], 'M3(tabB) must NEVER overtake earlier M2(tabB) queued in pending[]')
+  assert.equal(maxConcurrentB, 1, 'same-tab root commands must never execute concurrently')
+})
+
+test('R30 regression: release() tears down destroyed views with CDP Target.targetDestroyed + command abort, render-process-gone aborts hung commands immediately, and stalled root command yields drain() so Target.attachToTarget/Target.createTarget never time out', async t => {
+  const { manager, views, changes } = fixture({ cdpCommandTimeoutMs: 15_000 })
+  t.after(() => manager.dispose())
+
+  // 1. P1 #2: Stalled root command on Tab A yields drain() (~250ms) to Tab A's sessionQueue so
+  // Target.attachToTarget(Tab B) (2s client timeout) & Target.createTarget (15s timeout) succeed promptly,
+  // while Tab A's own follow-up command still stays strictly queued behind Tab A's stalled command.
+  const tabA = manager.create('a', { url: 'https://stall.example/' })
+  const tabB = manager.create('a', { url: 'https://peer.example/' })
+  const endpoint = await manager.endpoint('a')
+  const socket = await openSocket(endpoint)
+  t.after(() => socket.close())
+
+  await request(socket, 1, 'Target.setDiscoverTargets', { discover: true })
+  const attA = await request(socket, 2, 'Target.attachToTarget', { targetId: tabA.tabId, flatten: true })
+  const sidA = attA.result.sessionId
+
+  let stallStarted
+  let releaseStall
+  const stallStartedP = new Promise(resolve => { stallStarted = resolve })
+  const tabAOrder = []
+  const origSendA = views[0].webContents.debugger.sendCommand.bind(views[0].webContents.debugger)
+  views[0].webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate' && params?.expression === 'stall()') {
+      tabAOrder.push('stall')
+      stallStarted()
+      return new Promise(resolve => { releaseStall = () => resolve({ result: { value: 'unblocked' } }) })
+    }
+    if (method === 'Runtime.evaluate' && params?.expression === 'after-stall') {
+      tabAOrder.push('after-stall')
+      return Promise.resolve({ result: { value: 'after-stall' } })
+    }
+    return origSendA(method, params, childSid)
+  }
+
+  const replies = new Map()
+  const events = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.id !== undefined) replies.set(msg.id, msg)
+    else events.push(msg)
+  })
+
+  socket.send(JSON.stringify({ id: 10, method: 'Runtime.evaluate', params: { expression: 'stall()' }, sessionId: sidA }))
+  await stallStartedP
+  const tStart = Date.now()
+  socket.send(JSON.stringify({ id: 11, method: 'Target.attachToTarget', params: { targetId: tabB.tabId, flatten: true } }))
+  socket.send(JSON.stringify({ id: 12, method: 'Target.createTarget', params: { url: 'https://created.example/' } }))
+  socket.send(JSON.stringify({ id: 13, method: 'Runtime.evaluate', params: { expression: 'after-stall' }, sessionId: sidA }))
+  await waitUntil(() => replies.has(11) && replies.has(12), 'Target.attachToTarget and Target.createTarget must succeed promptly without waiting 15s behind stalled Tab A')
+  assert.ok(Date.now() - tStart < 1_500, 'browser-level attach/create must complete well under 2s client timeout')
+  assert.equal(replies.get(11).error, undefined)
+  assert.equal(replies.get(12).error, undefined)
+  assert.equal(replies.has(13), false, 'Tab A follow-up command must remain strictly queued behind stalled Tab A command')
+  releaseStall()
+  await waitUntil(() => replies.has(13), 'Tab A follow-up command must run once stall resolves')
+  assert.deepEqual(tabAOrder, ['stall', 'after-stall'])
+
+  // 2. P2 #1: render-process-gone aborts hung CDP command immediately instead of waiting 15s.
+  const sidB = replies.get(11).result.sessionId
+  let crashCmdEntered
+  const crashCmdEnteredP = new Promise(resolve => { crashCmdEntered = resolve })
+  const origSendB = views[1].webContents.debugger.sendCommand.bind(views[1].webContents.debugger)
+  views[1].webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      crashCmdEntered()
+      return new Promise(() => {})
+    }
+    return origSendB(method, params, childSid)
+  }
+  socket.send(JSON.stringify({ id: 20, method: 'Runtime.evaluate', params: { expression: 'crash()' }, sessionId: sidB }))
+  await crashCmdEnteredP
+  const tCrash = Date.now()
+  views[1].webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  await waitUntil(() => replies.has(20), 'render-process-gone must abort in-flight CDP command immediately')
+  assert.ok(Date.now() - tCrash < 1_500)
+  assert.match(replies.get(20).error?.message ?? '', /crashed/i)
+
+  // 3. P1 #1: BotViews.release() tears down destroyed views with abort + Target.detachedFromTarget + Target.targetDestroyed + onChange closed.
+  let releaseCmdEntered
+  const releaseCmdEnteredP = new Promise(resolve => { releaseCmdEntered = resolve })
+  views[0].webContents.debugger.sendCommand = (method, params, childSid) => {
+    if (method === 'Runtime.evaluate') {
+      releaseCmdEntered()
+      return new Promise(() => {})
+    }
+    return origSendA(method, params, childSid)
+  }
+  socket.send(JSON.stringify({ id: 30, method: 'Runtime.evaluate', params: { expression: 'before-release()' }, sessionId: sidA }))
+  await releaseCmdEnteredP
+  const tRelease = Date.now()
+  views[0].webContents.isDestroyed = () => true
+  manager.release()
+  await waitUntil(() => replies.has(30), 'release() on destroyed view must abort in-flight CDP command immediately')
+  assert.ok(Date.now() - tRelease < 1_500)
+  assert.ok(
+    events.some(e => e.method === 'Target.detachedFromTarget' && e.params?.targetId === tabA.tabId),
+    'release() on destroyed view must emit Target.detachedFromTarget',
+  )
+  assert.ok(
+    events.some(e => e.method === 'Target.targetDestroyed' && e.params?.targetId === tabA.tabId),
+    'release() on destroyed view must emit Target.targetDestroyed so CdpContext closes zombie CdpPage',
+  )
+  assert.ok(
+    changes.some(c => c.type === 'closed' && c.tabId === tabA.tabId),
+    'release() on destroyed view must notify onChange closed',
+  )
+})
+
+test('R31 regression: user takeover hold() finishes promptly when Target.detachFromTarget stalls on a child route', async t => {
+  const { manager, views } = fixture({ cdpCommandTimeoutMs: 400 })
+  t.after(() => manager.dispose())
+  const tab = manager.create('a', { tabId: 'T-STALL-DETACH', url: 'https://example.test/' })
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+
+  const attached = await request(socket, 1, 'Target.attachToTarget', { targetId: tab.tabId, flatten: true })
+  const rootSid = attached.sessionId
+  await request(socket, 2, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, rootSid)
+
+  // Attach a native child OOPIF session under the tab:
+  const dbg = views[0].webContents.debugger
+  dbg.emit('message', {}, 'Target.attachedToTarget', {
+    sessionId: 'native-oopif-stall',
+    targetInfo: { targetId: 'iframe-stall', type: 'iframe', title: '', url: 'https://other.example/', attached: true },
+    waitingForDebugger: false,
+  }, '')
+
+  // Stall Target.detachFromTarget forever when hold(botId, true) tries to detach the child session:
+  const origSend = dbg.sendCommand.bind(dbg)
+  let sawDetach = false
+  dbg.sendCommand = (method, params, childSid) => {
+    if (method === 'Target.detachFromTarget' && params?.sessionId === 'native-oopif-stall') {
+      sawDetach = true
+      return new Promise(() => {})
+    }
+    return origSend(method, params, childSid)
+  }
+
+  const closedP = closed(socket)
+  const t0 = Date.now()
+  await manager.hold('a', true)
+  await closedP
+  assert.equal(sawDetach, true, 'hold() must attempt Target.detachFromTarget on the child route')
+  assert.ok(Date.now() - t0 < 2_000, 'hold() must bound stalled child Target.detachFromTarget and close the CDP socket promptly')
+})
+
+test('R32 regression: Target.createTarget validates allowedNavigation before loadURL, and dormant resurrection rollback stays synced with closed state', async t => {
+  const { manager, views } = fixture({ maxLiveViews: 1 })
+  t.after(() => manager.dispose())
+  const socket = await openSocket(await manager.endpoint('a'))
+  t.after(() => socket.close())
+
+  // 1. P2 #2: Target.createTarget rejects disallowed schemes and host loopback origin before creating any view.
+  const viewsBefore = views.length
+  for (const [id, badUrl] of [[1, 'file:///etc/passwd'], [2, 'javascript:alert(1)'], [3, 'http://127.0.0.1:43117/admin']]) {
+    const res = await request(socket, id, 'Target.createTarget', { url: badUrl })
+    assert.ok(res.error, `Target.createTarget must reject ${badUrl}`)
+    assert.match(res.error.message, /not allowed/i)
+  }
+  assert.equal(views.length, viewsBefore, 'rejected Target.createTarget must not allocate WebContentsView')
+
+  // about:blank and valid https URL still succeed:
+  const blankRes = await request(socket, 4, 'Target.createTarget', { url: 'about:blank' })
+  assert.ok(blankRes.result?.targetId)
+  const validRes = await request(socket, 5, 'Target.createTarget', { url: 'https://r32.example/' })
+  assert.ok(validRes.result?.targetId)
+
+  // 2. P2 #3: Resurrecting a dormant tab that fails inside #attachEntry after partial insertion
+  // must NOT leave an orphaned dormant entry out of sync with sync()/UI closed state.
+  const f2 = fixture({ maxLiveViews: 1 })
+  t.after(() => f2.manager.dispose())
+  const tab1 = f2.manager.create('b', { tabId: 'D1', url: 'https://first.example/' })
+  f2.manager.create('b', { tabId: 'D2', url: 'https://second.example/' })
+  assert.equal(f2.views[0].webContents.closedCount, 1, 'D1 view should be evicted to dormant')
+  assert.equal(f2.manager.place('D1', { left: 0, top: 0, width: 400, height: 300 }, false), true, 'dormant D1 should exist in #dormant before resurrection')
+  f2.setWindow({
+    webContents: { getZoomFactor: () => 1 },
+    contentView: {
+      addChildView() { throw new Error('simulated attach failure') },
+      removeChildView() {},
+    },
+  })
+  assert.throws(() => f2.manager.create('b', { tabId: 'D1' }), /simulated attach failure/)
+  assert.ok(f2.changes.some(c => c.type === 'closed' && c.tabId === 'D1'))
+  // Calling create(adopt:true) or hidden place() confirms D1 is NOT lingering orphaned in #dormant:
+  assert.equal(f2.manager.create('b', { tabId: 'D1', adopt: true }), null)
+  assert.equal(f2.manager.place('D1', { left: 0, top: 0, width: 400, height: 300 }, false), false)
+
+  // 3. R33 P2 #3: Target.createTarget enforces maxTabsPerBot cap.
+  const fCap = fixture({ maxTabsPerBot: 2 })
+  t.after(() => fCap.manager.dispose())
+  const capSock = await openSocket(await fCap.manager.endpoint('c'))
+  t.after(() => capSock.close())
+  // endpoint() created 1 initial tab; creating 2nd succeeds, 3rd must reject with Too many browser tabs:
+  const okTab = await request(capSock, 1, 'Target.createTarget', { url: 'https://cap.example/2' })
+  assert.ok(okTab.result?.targetId)
+  const overTab = await request(capSock, 2, 'Target.createTarget', { url: 'https://cap.example/3' })
+  assert.ok(overTab.error, 'Target.createTarget must enforce maxTabsPerBot cap')
+  assert.match(overTab.error.message, /Too many browser tabs/i)
 })
