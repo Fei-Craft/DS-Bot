@@ -2729,7 +2729,22 @@ export function install(rt) {
     } catch (error) {
       // Only a committed clear owns the card for good: while a clear is merely in
       // progress (or fails), the claimed card goes back so a waiter is not stranded.
-      if (!retiredByClear(sessionId)) state.questions[sessionId] ??= question
+      if (retiredByClear(sessionId)) {
+        // The committed clear owns the claimed card: settle its waiter the way
+        // closeClearedPendingCards does, or the ask stays pending for good.
+        try {
+          rt.closeCard?.(sessionId, question, 'dismissed', undefined, { record: false })
+        } catch (closeError) {
+          rt.warn('ds-bot: pending question of %s not closed: %s', sessionId, closeError)
+        }
+        try {
+          rt.resolveUserQuestionWait?.({ sessionId, kind: 'question', cardId: questionId, callId: question.callId, status: 'cancelled', resolution: { dismissed: true } })
+        } catch (waitError) {
+          rt.warn('ds-bot: pending question of %s not resolved: %s', sessionId, waitError)
+        }
+      } else {
+        state.questions[sessionId] ??= question
+      }
       throw error
     }
     resolveUserQuestionWait({
@@ -2793,7 +2808,20 @@ export function install(rt) {
       }
     } catch (error) {
       const retired = retiredByClear(sessionId)
-      if (!retired && (!consumed || !issueStarted)) {
+      if (retired) {
+        // The committed clear owns the claimed view: settle its waiter the way
+        // closeClearedPendingCards does.
+        try {
+          rt.closeCard?.(sessionId, pending, 'dismissed', undefined, { record: false })
+        } catch (closeError) {
+          rt.warn('ds-bot: pending view of %s not closed: %s', sessionId, closeError)
+        }
+        try {
+          rt.resolveUserQuestionWait?.({ sessionId, kind: 'view', cardId: viewId, callId: pending.callId, status: 'cancelled', resolution: { dismissed: true } })
+        } catch (waitError) {
+          rt.warn('ds-bot: pending view of %s not resolved: %s', sessionId, waitError)
+        }
+      } else if (!consumed || !issueStarted) {
         state.views[sessionId] ??= pending
         if (consumed) {
           // Undo the persisted claim too, so a restart keeps the card when the clear

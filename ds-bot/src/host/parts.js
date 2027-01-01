@@ -12656,6 +12656,20 @@ export function install(rt) {
           }
         }
       }
+      // The commit claims any card a raced answer put back while the clear was in
+      // flight. Close those waiters now (the entry-snapshot cards close below) and
+      // drop the replay copy so a later heldBack retry does not close them twice.
+      let cardsChanged = false
+      for (const oldSid of oldSids) {
+        const replay = state.switching[oldSid]?.pendingCards
+        if (replay !== undefined) {
+          const snapshotKeys = new Set(pendingCards.filter(entry => entry.sessionId === oldSid).map(entry => `${entry.kind}:${entry.card?.id}`))
+          closeClearedPendingCards(oldSid, replay.filter(entry => !snapshotKeys.has(`${entry.kind}:${entry.card?.id}`)))
+          delete state.switching[oldSid].pendingCards
+          cardsChanged = true
+        }
+      }
+      if (cardsChanged) await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup state not saved: %s', error))
       let botSweepOk = true
       try {
         rt.retireForegroundNotes?.(bot.id, freshId)
@@ -12774,16 +12788,6 @@ export function install(rt) {
       for (const { sessionId, kind, card } of pendingCards) {
         closeClearedPendingCards(sessionId, [{ kind, card }])
       }
-      // The cards are handled now; drop their replay copy from any still-pending
-      // cleanup record so a later heldBack retry does not close them twice.
-      let cardsChanged = false
-      for (const oldSid of oldSids) {
-        if (state.switching[oldSid]?.pendingCards !== undefined) {
-          delete state.switching[oldSid].pendingCards
-          cardsChanged = true
-        }
-      }
-      if (cardsChanged) await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup state not saved: %s', error))
       rt.notifyLive?.()
       return {
         sessionId: freshId,

@@ -622,6 +622,103 @@ test('a card answer refused during a clear that fails keeps the question card', 
   assert.equal(rt.state.questions['dm-2'].id, 'q-2')
 })
 
+test('a card answer losing the race to a committed clear settles its waiter', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, ctx } = h
+  await rt.load()
+  const settled = []
+  rt.resolveUserQuestionWait = entry => settled.push(entry)
+  const closed = []
+  rt.closeCard = (...args) => closed.push(args)
+  let releaseAnswer
+  const answerGate = new Promise(resolve => { releaseAnswer = resolve })
+  let answerEntered
+  const answerStarted = new Promise(resolve => { answerEntered = resolve })
+  let gated = false
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'dm-2' && !gated) {
+      gated = true
+      answerEntered()
+      await answerGate
+    }
+    return origResolve(id)
+  }
+  const answering = rt.answerQuestion('dm-2', 'q-2', { selected: ['Yes'] }).then(() => undefined, error => error)
+  await answerStarted
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  releaseAnswer()
+  const answerError = await answering
+  assert.equal(answerError?.code, 'bot/busy', 'the late answer is refused by the committed clear')
+  assert.equal(rt.state.questions['dm-2'], undefined, 'the committed clear owns the claimed card')
+  assert.deepEqual(settled.filter(entry => entry.cardId === 'q-2'), [{
+    sessionId: 'dm-2',
+    kind: 'question',
+    cardId: 'q-2',
+    callId: 'call-q',
+    status: 'cancelled',
+    resolution: { dismissed: true },
+  }], 'the stranded waiter is settled as dismissed')
+  assert.ok(closed.some(args => args[0] === 'dm-2' && args[1]?.id === 'q-2'), 'the card is closed for its listeners')
+})
+
+test('cards restored during a clear are closed by the inline cleanup, not dropped', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, ctx } = h
+  await rt.load()
+  const settled = []
+  rt.resolveUserQuestionWait = entry => settled.push(entry)
+  const closed = []
+  rt.closeCard = (...args) => closed.push(args)
+  let releaseAnswer
+  const answerGate = new Promise(resolve => { releaseAnswer = resolve })
+  let answerEntered
+  const answerStarted = new Promise(resolve => { answerEntered = resolve })
+  let gated = false
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'dm-2' && !gated) {
+      gated = true
+      answerEntered()
+      await answerGate
+    }
+    return origResolve(id)
+  }
+  const answering = rt.answerQuestion('dm-2', 'q-2', { selected: ['Yes'] }).then(() => undefined, error => error)
+  await answerStarted
+  let releaseClear
+  const clearGate = new Promise(resolve => { releaseClear = resolve })
+  let clearEntered
+  const clearStarted = new Promise(resolve => { clearEntered = resolve })
+  const origCreate = ctx.sessionController.create
+  ctx.sessionController.create = async () => {
+    clearEntered()
+    await clearGate
+    return origCreate()
+  }
+  const clearing = rt.channelCall('clear-bot-history', { botId: 'b1' })
+  await clearStarted
+  // The clear is staged but not committed: the answer's recheck only sees a
+  // clear in progress, so it puts the claimed card back.
+  releaseAnswer()
+  const answerError = await answering
+  assert.equal(answerError?.code, 'bot/busy')
+  assert.ok(rt.state.questions['dm-2'], 'the in-progress clear does not own the card yet')
+  releaseClear()
+  const reply = await clearing
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(rt.state.questions['dm-2'], undefined, 'the commit claims the restored card')
+  assert.deepEqual(settled.filter(entry => entry.cardId === 'q-2'), [{
+    sessionId: 'dm-2',
+    kind: 'question',
+    cardId: 'q-2',
+    callId: 'call-q',
+    status: 'cancelled',
+    resolution: { dismissed: true },
+  }], 'the restored card does not strand its waiter')
+})
+
 test('a view answer refused during a clear that fails keeps the view and its issue draft', async (t) => {
   const team = baseTeam()
   team.views['dm-2'] = { id: 'v-2', callId: 'call-v2', view: { type: 'confirm', id: 'publish_ds_bot_issue' }, issueDraft: { title: 'Issue' } }
