@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { CodeModeRegistry } from '../src/host/code-mode.js'
+import { searchMcpTools } from '../src/host/mcp-lazy.js'
 import { buildFullSkillCatalogText, buildSkillCatalogDiffText } from '../src/host/skill-catalog-diff.js'
 
 const MOCK = fileURLToPath(new URL('../dev/mock-llm.mjs', import.meta.url))
@@ -32,7 +35,7 @@ async function call(url, messages, names = ['list_bots']) {
 // Append the reply and its tool results, as the next model request would carry them.
 function fold(messages, out) {
   messages.push(
-    { role: 'assistant', content: [...(out.text ? [{ type: 'text', text: out.text }] : []), ...out.tools.map(used => ({ type: 'tool_use', id: used.id, name: used.name, input: {} }))] },
+    { role: 'assistant', content: [...(out.text ? [{ type: 'text', text: out.text }] : []), ...out.tools.map(used => ({ type: 'tool_use', id: used.id, name: used.name, input: used.input }))] },
     { role: 'user', content: out.tools.map(used => ({ type: 'tool_result', tool_use_id: used.id, content: '[]' })) },
   )
 }
@@ -237,4 +240,50 @@ test('查能力 reports the skills of the last full catalog with the later chang
   assert.equal(await seen(full, changes), 'demo-a（First, rewritten）, demo-c（Third）')
   assert.equal(await seen(full, changes, buildSkillCatalogDiffText(second, [skill('other', 'Not asked for')])), '无')
   assert.equal(await seen(full, changes, full), 'demo-a（First）, demo-b（Second）')
+})
+
+const smokeReport = 'Chief 能力：工具 mcp__smoke-echo__echo, mcp__smoke_echo__echo_tool；技能 smoke-guide（Smoke test skill）'
+for (const [scenario, prompt, query, expected] of [
+  ['private chat', '查能力 smoke', 'smoke', smokeReport],
+  ['first group turn', '[Group chat "Dev"]\nMembers: the user, Coder and you (admin).\n\nThis round so far:\nUser: 查能力 smoke', 'smoke', smokeReport],
+  ['no match', '查能力 absent', 'absent', 'Chief 能力：工具 无；技能 无'],
+]) {
+  test(`查能力 reports original MCP names via tool_search: ${scenario}`, async t => {
+    const url = await startMock(t)
+    const registry = new CodeModeRegistry({})
+    t.after(() => registry.dispose())
+    for (const name of ['mcp__smoke-echo__echo', 'mcp__smoke_echo__echo_tool', 'mcp__other__echo']) {
+      registry.register(defineTool({
+        name, description: 'Echo', parameters: {},
+        output: { schema: { type: 'string' }, render: () => [] },
+        execute: async () => 'ok',
+      }))
+    }
+    const names = ['run_code', 'tool_search']
+    const messages = [
+      { role: 'system', content: "You are Chief, a Bot on the user's team." },
+      { role: 'user', content: buildFullSkillCatalogText([{ name: 'smoke-guide', description: 'Smoke test skill' }]) },
+      { role: 'user', content: prompt },
+    ]
+    const out = await call(url, messages, names)
+    assert.deepEqual(out.tools.map(tool => tool.name), ['tool_search'])
+    fold(messages, out)
+    messages.at(-1).content[0].content = await registry.get('tool_search').execute(out.tools[0].input, {})
+    assert.equal((await call(url, messages, names)).text, expected)
+    assert.equal(out.tools[0].input.query, query)
+  })
+}
+
+test('查能力 filters direct MCP tools and mcp_search results without changing the lazy search arguments', async t => {
+  const url = await startMock(t)
+  const names = ['mcp__smoke-echo__echo', 'mcp__other__echo']
+  const messages = [{ role: 'user', content: '查能力 smoke' }]
+  const expected = 'Bot 能力：工具 mcp__smoke-echo__echo；技能 无'
+  assert.equal((await call(url, messages, names)).text, expected)
+  assert.equal((await call(url, [{ role: 'user', content: '查能力 absent' }], names)).text, 'Bot 能力：工具 无；技能 无')
+  const out = await call(url, messages, ['mcp_search'])
+  assert.deepEqual(out.tools.map(tool => tool.input), [{ query: 'smoke' }])
+  fold(messages, out)
+  messages.at(-1).content[0].content = searchMcpTools(names.map(name => ({ name })), out.tools[0].input)
+  assert.equal((await call(url, messages, ['mcp_search'])).text, expected)
 })
