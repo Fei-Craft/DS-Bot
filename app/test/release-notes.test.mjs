@@ -314,7 +314,7 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
     assert.equal(pubJob.permissions?.contents, 'write', `${pubJobName} must grant contents: write`)
     assert.equal(pubJob.permissions?.['id-token'], 'write', `${pubJobName} must grant id-token: write`)
     assert.equal(pubJob.permissions?.attestations, 'write', `${pubJobName} must grant attestations: write`)
-    const attestStep = (pubJob.steps ?? []).find(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
+    const attestStep = (pubJob.steps ?? []).find(step => String(step.uses || '').startsWith('actions/attest-build-provenance@'))
     assert.ok(attestStep, `${pubJobName} must call actions/attest-build-provenance`)
     assert.match(String(attestStep.if || ''), /github\.event_name == 'release'/u, `${pubJobName} attestation must only run on release events`)
   }
@@ -325,7 +325,7 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
   }
   const downloadsUploadIdx = job.steps.findIndex(step => String(step.run || '').includes('release-upload.mjs'))
   const downloadsPluginUploadIdx = job.steps.findIndex(step => String(step.run || '').includes('gh release upload "$TAG" "$tgz"'))
-  const downloadsAttestIdx = job.steps.findIndex(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
+  const downloadsAttestIdx = job.steps.findIndex(step => String(step.uses || '').startsWith('actions/attest-build-provenance@'))
   const downloadsNotesEditIdx = job.steps.findIndex(step => String(step.run || '').includes('gh release edit "$TAG" --notes-file'))
   const downloadsLatestIdx = job.steps.findIndex(step => String(step.run || '').includes('gh release edit "$TAG" --latest'))
   assert.ok(
@@ -341,7 +341,7 @@ test('release.yml marks Latest after primary builds + publish, decouples macOS x
   assert.match(String(job.steps[downloadsAttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*\.exe/u)
   assert.match(String(job.steps[downloadsAttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*\.apk/u)
   const x64UploadIdx = x64Attach.steps.findIndex(step => String(step.run || '').includes('release-upload.mjs'))
-  const x64AttestIdx = x64Attach.steps.findIndex(step => String(step.uses || '').startsWith('actions/attest-build-provenance@v'))
+  const x64AttestIdx = x64Attach.steps.findIndex(step => String(step.uses || '').startsWith('actions/attest-build-provenance@'))
   const x64EditIdx = x64Attach.steps.findIndex(step => String(step.run || '').includes('gh release edit "$TAG" --notes-file'))
   assert.ok(
     x64UploadIdx >= 0 && x64UploadIdx < x64AttestIdx && x64AttestIdx < x64EditIdx,

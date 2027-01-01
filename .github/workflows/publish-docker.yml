@@ -45,7 +45,7 @@ jobs:
       attestations: write
     steps:
       - name: Download the tested image
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ds-bot-image
           path: ${{ runner.temp }}
@@ -127,7 +127,7 @@ jobs:
         # subject (github.sha). Scheduled :dev builds run from default branch (main)
         # while checking out dev, so attesting them would bind :dev images to main's SHA.
         if: github.event_name == 'push' && needs.test.outputs.image_sha == github.sha && steps.publish.outputs.digest != ''
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-name: ${{ steps.publish.outputs.image }}
           subject-digest: ${{ steps.publish.outputs.digest }}
