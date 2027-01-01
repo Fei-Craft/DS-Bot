@@ -7,10 +7,12 @@
 import { readFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { arch, homedir, platform, release } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { redactSecretsForLog } from '../shared/secret-mask.js'
+import { defaultProfileDir, ENGINES, splitProfileRoute } from './local-agents/engines.js'
+import { PROVIDER_DIRECTORY_META } from './provider-presets.js'
 
 export const KEEP = 200
 const LOG_MAX_BYTES = 1 << 20
@@ -1125,8 +1127,28 @@ const replaceNamed = (text, named, { strictNames = false } = {}) => {
   for (const [value, label, kind] of named) {
     if (!labels.has(value)) labels.set(value, label)
     const isModelPart = kind === 'model-part' || (kind === 'model' && !value.includes('/'))
-    const always = kind === 'id' || kind === 'model-ref' || (kind === 'model' && value.includes('/')) || strictNames
+    const isTopModelRef = kind === 'top-model-ref'
+    const always = kind === 'id' || kind === 'model-ref' || isTopModelRef || (kind === 'model' && value.includes('/')) || strictNames
     const variants = encodedVariants(value)
+    if (isTopModelRef) {
+      // Match a top-level catalog ref (e.g. `cerebras/acme-internal-llm` or
+      // `github-copilot/gpt-5`) only when not preceded by a route separator,
+      // so sibling built-in CLI refs like `local-opencode/github-copilot/gpt-5`
+      // remain intact while top-level free-text and cut-off turn logs scrub cleanly.
+      const encodedLeft = '(?:(?<![A-Za-z0-9_%/-])|(?<=%[0-9A-Fa-f]{2})(?<!%2[fF]))'
+      const right = /[A-Za-z0-9_]$/.test(value) ? '(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])' : ''
+      for (const encoded of variants) {
+        addFolded(encoded, label)
+        alternatives.push(`${encodedLeft}${encodedHexPattern(encoded)}${right}`)
+        if (encoded.includes('%20')) {
+          const plusEncoded = encoded.replace(/%20/g, '+')
+          addFolded(plusEncoded, label)
+          alternatives.push(`${encodedLeft}${encodedHexPattern(plusEncoded)}${right}`)
+        }
+      }
+      alternatives.push(`(?<![A-Za-z0-9_/-])${escapeRegExp(value)}${right}`)
+      continue
+    }
     if (isModelPart) {
       // Split custom provider/model fragments that are very short (`gw`, `ai`, `in`)
       // or generic words (`chat`, `default`, `pro`, `own chat`) must never
@@ -1477,7 +1499,7 @@ export function cleanText(text, { redact = value => value, home = homedir(), max
     out = redactFileUris(out, pathLabels)
     out = redactAbsolutePaths(out)
   }
-  out = replaceNamed(out, named, { strictNames })
+  out = stripLocalProfileLabels(replaceNamed(stripLocalProfiles(out), named, { strictNames }))
   return Number.isFinite(maxLength) && out.length > maxLength ? `${out.slice(0, maxLength)}…` : out
 }
 
@@ -1548,7 +1570,13 @@ export const dshVersion = () => {
   return undefined
 }
 
+const EMPTY_SET = new Set()
+// Top-level providers whose model IDs are public in diagnostics. Built-in CLI
+// engines are derived from `ENGINES`; non-engine providers stay on this
+// conservative allowlist so directory entries that commonly front private
+// gateways or custom deployments remain fail-closed at the top level.
 const KNOWN_MODEL_PROVIDERS = new Set([
+  ...Object.keys(ENGINES),
   'deepseek', 'deepseek-official', 'deepseek-account', 'openai', 'openai-chatgpt', 'anthropic', 'google',
   'openrouter', 'modelgo', 'xai', 'xai-plan', 'mistral', 'groq', 'ollama', 'lmstudio', 'chatgpt',
   'stepfun', 'stepfun-cn', 'stepfun-plan', 'stepfun-plan-cn',
@@ -1562,9 +1590,71 @@ const KNOWN_MODEL_PROVIDERS = new Set([
   'azure', 'bedrock', 'vertex', 'claude-code', 'codex', 'gemini', 'antigravity',
   'opencode', 'cursor', 'devin', 'qoder',
 ])
-const diagnosticModel = (ref) => {
-  const provider = String(ref ?? '').split('/')[0].trim().toLowerCase()
-  return KNOWN_MODEL_PROVIDERS.has(provider) ? ref : 'custom/[hidden]'
+// Directory providers that commonly route custom gateways or private user/org
+// model namespaces stay fail-closed even when nested under a built-in CLI.
+const CLI_PRIVATE_UPSTREAM_PROVIDERS = new Set([
+  'cloudflare-ai-gateway', 'cloudflare-workers-ai', 'vercel-ai-gateway', 'huggingface', 'baseten',
+])
+// Additional public upstream namespaces recognized ONLY inside built-in CLI
+// refs (e.g. `local-opencode/github-copilot/gpt-5`).
+const KNOWN_CLI_UPSTREAM_PROVIDERS = new Set([
+  ...KNOWN_MODEL_PROVIDERS,
+  ...Object.keys(PROVIDER_DIRECTORY_META).filter(id => !CLI_PRIVATE_UPSTREAM_PROVIDERS.has(id)),
+])
+// Old log entries, stack frames and URL-encoded refs can still name a profile
+// after its Bot has been removed. Only the built-in route is public.
+const stripLocalProfiles = text => text.replace(/(?:(?<![\w-])|(?<=%[0-9a-f]{2}))(local-[\w-]+)(?:@|%40)([\w-]+)(?![\w@+-]|\.\w)/gi,
+  (match, route, id) => splitProfileRoute((route + '@' + id).toLowerCase())?.baseRoute ?? match)
+
+// Fail-closed scrubbing for local-agent runtime/login error messages that
+// carry `${engine.name} (${profile.name})` even when a profile was removed
+// before its display name was recorded in `retiredProfileNames`.
+const LOCAL_ENGINE_NAMES = [...new Set(Object.values(ENGINES).map(engine => engine.name))]
+  .sort((a, b) => b.length - a.length)
+  .map(escapeRegExp)
+  .join('|')
+const BALANCED_PARENS = '\\((?:[^()\\r\\n]|\\([^()\\r\\n]*\\))+\\)'
+const LOCAL_PROFILE_LABEL_PREDICATE = "(?:'s\\b|\\s+(?:stopped\\b|stalled\\b|session closed\\b|exited\\b|closed\\b|did not\\b|timed out\\b|worker is closed\\b|stdin is closed\\b|model catalog\\b|is not installed\\b|is no longer configured\\b|could not start\\b|no longer has this conversation\\b|expected peer\\b|previous turn\\b|permission mode\\b|needs Grok\\b|does not support\\b|login\\b|logout\\b|signed in\\b|signed out\\b|reported success\\b|produced\\b|has no guided\\b|guided login\\b|still reports signed in\\b))"
+const LOCAL_PROFILE_LABEL_RE = new RegExp(
+  `(?<![A-Za-z0-9_])(${LOCAL_ENGINE_NAMES}) ${BALANCED_PARENS}(?=${LOCAL_PROFILE_LABEL_PREDICATE})`,
+  'g',
+)
+const LOCAL_PROFILE_ACTION_RE = new RegExp(
+  `(?<=\\bCould not (?:start|pass the code to) )(${LOCAL_ENGINE_NAMES}) ${BALANCED_PARENS}`,
+  'g',
+)
+const LOCAL_PROFILE_CONFLICT_RE = new RegExp(
+  `(?<=\\banother )(${LOCAL_ENGINE_NAMES} profile) ${BALANCED_PARENS}`,
+  'g',
+)
+const stripLocalProfileLabels = text => text
+  .replace(LOCAL_PROFILE_LABEL_RE, '$1')
+  .replace(LOCAL_PROFILE_ACTION_RE, '$1')
+  .replace(LOCAL_PROFILE_CONFLICT_RE, '$1')
+
+const isPublicProvider = (provider, declaredLocal = EMPTY_SET) => (
+  KNOWN_MODEL_PROVIDERS.has(provider) && !declaredLocal.has(provider)
+)
+
+const isPublicCliUpstream = (provider, declaredLocal = EMPTY_SET) => (
+  KNOWN_CLI_UPSTREAM_PROVIDERS.has(provider) && !declaredLocal.has(provider)
+)
+
+const diagnosticModel = (ref, source, declaredLocal = EMPTY_SET) => {
+  const clean = stripLocalProfiles(String(ref ?? ''))
+  const parts = clean.split('/')
+  const provider = parts[0].trim().toLowerCase()
+  const engine = typeof source === 'string' ? stripLocalProfiles(source).trim().toLowerCase() : ''
+  const fromEngine = Object.hasOwn(ENGINES, engine) && !declaredLocal.has(engine)
+  const isEngine = (Object.hasOwn(ENGINES, provider) && !declaredLocal.has(provider)) || fromEngine
+  const rootPublic = fromEngine && !Object.hasOwn(ENGINES, provider)
+    ? isPublicCliUpstream(provider, declaredLocal)
+    : isPublicProvider(provider, declaredLocal)
+  // A drive or UNC path after the route separator isn't at a normal path boundary.
+  if (!rootPublic || clean.includes('\\')) return 'custom/[hidden]'
+  // A CLI such as OpenCode can itself point to a private gateway.
+  if (isEngine && parts.slice(1, -1).some(part => !isPublicCliUpstream(part.trim().toLowerCase(), declaredLocal))) return 'custom/[hidden]'
+  return clean
 }
 
 export function install(rt) {
@@ -1652,6 +1742,86 @@ export function install(rt) {
     return { botIds, botNames, rooms, sessionIds, sessionLabels }
   }
 
+  // A user can add a custom llm-pi-ai API provider whose route ID happens to match
+  // a built-in local engine (e.g. `local-antigravity`); treat it as custom, not public.
+  const declaredCustomLocalProviders = () => {
+    const out = new Set()
+    const note = (id) => {
+      if (typeof id !== 'string') return
+      const key = id.trim().toLowerCase()
+      if (Object.hasOwn(ENGINES, key)) out.add(key)
+    }
+    try {
+      for (const entry of ctx.llm?.listConfigurableProviders?.() ?? []) {
+        if (entry?.declared === true && entry?.settingsNs === 'llm-pi-ai') note(entry.provider)
+      }
+    } catch {}
+    try {
+      for (const section of ctx.get?.('settings')?.describe?.({ redactSecrets: true }) ?? []) {
+        if (section?.ns !== 'llm-pi-ai') continue
+        for (const layer of [section.value?.providers, section.user?.providers]) {
+          if (layer && typeof layer === 'object') {
+            for (const id of Object.keys(layer)) note(id)
+          }
+        }
+      }
+    } catch {}
+    return out
+  }
+
+  function* localProfiles() {
+    const seenRoutes = new Set()
+    const seenNames = new Set()
+    const agents = rt.state?.localAgents
+    const noteName = (baseRoute, id, name) => {
+      if (typeof name !== 'string' || name.trim() === '') return undefined
+      const key = `${baseRoute}@${id}\0${name}`
+      if (seenNames.has(key)) return undefined
+      seenNames.add(key)
+      return { baseRoute, id, name }
+    }
+    for (const profile of agents?.profiles ?? []) {
+      if (profile && Object.hasOwn(ENGINES, profile.baseRoute)) {
+        const id = profile.id ? String(profile.id).toLowerCase() : undefined
+        if (id) seenRoutes.add(`${profile.baseRoute}@${id}`)
+        if (id && typeof profile.name === 'string' && profile.name.trim() !== '') {
+          seenNames.add(`${profile.baseRoute}@${id}\0${profile.name}`)
+        }
+        yield profile
+      }
+    }
+    const yieldRoute = function* (entry) {
+      const route = typeof entry === 'string' ? entry : entry?.route
+      const name = typeof entry === 'object' && entry !== null && typeof entry.name === 'string' ? entry.name : undefined
+      if (typeof route !== 'string' || !route.includes('@')) return
+      const split = splitProfileRoute(route.split('/')[0].trim().toLowerCase())
+      if (!split) return
+      const key = `${split.baseRoute}@${split.profileId}`
+      if (!seenRoutes.has(key)) {
+        seenRoutes.add(key)
+        const named = noteName(split.baseRoute, split.profileId, name)
+        yield named ?? { baseRoute: split.baseRoute, id: split.profileId }
+        return
+      }
+      const named = noteName(split.baseRoute, split.profileId, name)
+      if (named) yield named
+    }
+    for (const entry of agents?.retiredProfiles ?? []) yield* yieldRoute(entry)
+    const retiredNames = agents?.retiredProfileNames
+    if (retiredNames && typeof retiredNames === 'object' && !Array.isArray(retiredNames)) {
+      for (const [route, names] of Object.entries(retiredNames)) {
+        const list = Array.isArray(names) ? names : (typeof names === 'string' ? [names] : [])
+        for (const name of list) yield* yieldRoute({ route, name })
+      }
+    }
+    for (const bot of Object.values(rt.state?.bots ?? {})) {
+      yield* yieldRoute(bot?.model)
+      yield* yieldRoute(bot?.appliedModel)
+      yield* yieldRoute(bot?.blocked?.provider)
+      for (const failure of Object.values(bot?.failures ?? {})) yield* yieldRoute(failure?.provider)
+    }
+  }
+
   const privateReplacements = () => {
     const info = privateInfo()
     const pairs = []
@@ -1675,27 +1845,79 @@ export function install(rt) {
       add(room.id ?? key, '[private group]', 'id')
     }
     for (const [sessionId, label] of info.sessionLabels) add(sessionId, label, 'id')
+    for (const { baseRoute, name, id } of localProfiles()) {
+      const engine = ENGINES[baseRoute].name
+      if (name) add(`${engine} (${name})`, engine)
+      if (id) add(`${engine} (${id})`, engine)
+    }
     return pairs.sort((a, b) => b[0].length - a[0].length)
   }
 
-  const customModelFacts = () => {
+  const customModelFacts = (declaredLocal = declaredCustomLocalProviders()) => {
     const refs = new Set()
+    const refsLower = new Set()
+    const topRefs = new Set()
     const providers = new Set()
     const models = new Set()
+    const modelsLower = new Set()
+    const recordRef = (value) => {
+      if (typeof value !== 'string' || value === '') return
+      refs.add(value)
+      refsLower.add(value.toLowerCase())
+    }
+    const recordTopRef = (value) => {
+      if (typeof value !== 'string' || value === '') return
+      topRefs.add(value)
+    }
+    const recordParts = (segs, record = recordRef) => {
+      const joined = segs.join('/')
+      record(joined)
+      const normalized = [...segs.slice(0, -1).map(s => s.toLowerCase()), segs.at(-1)].join('/')
+      if (normalized !== joined) record(normalized)
+    }
     const addProvider = (provider) => {
       if (typeof provider !== 'string' || provider.trim() === '') return
-      const key = provider.trim().toLowerCase()
-      if (!KNOWN_MODEL_PROVIDERS.has(key)) providers.add(provider.trim())
+      const key = stripLocalProfiles(provider.trim()).toLowerCase()
+      if (!isPublicCliUpstream(key, declaredLocal)) providers.add(provider.trim())
     }
     const addRef = (ref) => {
-      if (typeof ref !== 'string' || ref.trim() === '' || diagnosticModel(ref) !== 'custom/[hidden]') return
-      const cleanRef = ref.trim()
-      refs.add(cleanRef)
-      const slash = cleanRef.indexOf('/')
-      if (slash > 0) {
-        providers.add(cleanRef.slice(0, slash))
-        if (slash < cleanRef.length - 1) models.add(cleanRef.slice(slash + 1))
+      if (typeof ref !== 'string' || ref.trim() === '' || diagnosticModel(ref, undefined, declaredLocal) !== 'custom/[hidden]') return
+      const cleanRef = stripLocalProfiles(ref.trim())
+      const parts = cleanRef.split('/').map(part => part.trim())
+      if (parts.length < 2) {
+        recordRef(cleanRef)
+        return
       }
+      const routes = parts.slice(0, -1)
+      const lowerRoutes = routes.map(route => route.toLowerCase())
+      const isEngineRef = routes.length > 1 && Object.hasOwn(ENGINES, lowerRoutes[0]) && !declaredLocal.has(lowerRoutes[0])
+      // Top-level refs under a public CLI upstream catalog provider (e.g.
+      // `github-copilot/gpt-5` or `cerebras/acme-internal-llm`) stay hidden in
+      // top-level `facts.models`, structured fields, and free text via a
+      // left-bounded `top-model-ref` scrubber — without registering the catalog
+      // provider or leaf in global scrubbers that would hide a sibling Bot's
+      // `local-opencode/github-copilot/gpt-5` or `local-codex-cli/gpt-5`.
+      if (!isEngineRef && !cleanRef.includes('\\') && !isPublicProvider(lowerRoutes[0], declaredLocal)
+        && lowerRoutes.every(route => isPublicCliUpstream(route, declaredLocal))) {
+        recordTopRef(cleanRef)
+        recordParts(parts, recordTopRef)
+        return
+      }
+      recordRef(cleanRef)
+      for (const route of routes) addProvider(route)
+      const leaf = parts.at(-1)
+      // Nested private CLI refs (e.g. `local-opencode/corp-gateway/gemini-3-pro`)
+      // often end in an official model leaf shared with another Bot's built-in
+      // engine; keep only the custom gateway and prefixed refs in global scrubbers.
+      if (leaf && !isEngineRef) {
+        models.add(leaf)
+        modelsLower.add(leaf.toLowerCase())
+      }
+      recordParts(parts)
+      // CLI errors can omit the engine and any built-in routing prefix.
+      if (isEngineRef) recordParts(parts.slice(1))
+      const firstCustom = lowerRoutes.findIndex(route => !isPublicCliUpstream(route, declaredLocal))
+      if (firstCustom > 0) recordParts(parts.slice(firstCustom))
     }
     for (const bot of Object.values(rt.state?.bots ?? {})) {
       addRef(bot?.model)
@@ -1703,22 +1925,32 @@ export function install(rt) {
       addProvider(bot?.blocked?.provider)
       for (const failure of Object.values(bot?.failures ?? {})) addProvider(failure?.provider)
     }
-    return { refs, providers, models }
+    return { refs, refsLower, topRefs, providers, models, modelsLower }
   }
 
-  const customModelReplacements = () => {
-    const facts = customModelFacts()
-    const pairs = []
+  const customModelReplacements = (facts = customModelFacts(), extra = [], skipTopRefs = EMPTY_SET) => {
+    const refs = []
+    const topRefs = []
+    const parts = []
     const seen = new Set()
-    const add = (value, kind) => {
-      if (typeof value !== 'string' || value === '' || seen.has(value)) return
+    const push = (bucket, value, kind) => {
+      if (typeof value !== 'string' || value === '' || value === 'custom/[hidden]' || seen.has(value)) return
       seen.add(value)
-      pairs.push([value, 'custom/[hidden]', kind])
+      bucket.push([value, 'custom/[hidden]', kind])
     }
-    for (const value of facts.refs) add(value, 'model-ref')
-    for (const value of facts.providers) add(value, 'model-part')
-    for (const value of facts.models) add(value, 'model-part')
-    return pairs
+    for (const value of facts.refs) push(refs, value, 'model-ref')
+    for (const [value, kind] of extra) if (kind === 'model-ref') push(refs, value, kind)
+    for (const value of facts.topRefs) {
+      if (!skipTopRefs.has(value.toLowerCase())) push(topRefs, value, 'top-model-ref')
+    }
+    for (const [value, kind] of extra) {
+      if (kind === 'top-model-ref' && !skipTopRefs.has(value.toLowerCase())) push(topRefs, value, kind)
+    }
+    for (const value of facts.providers) push(parts, value, 'model-part')
+    for (const value of facts.models) push(parts, value, 'model-part')
+    for (const [value, kind] of extra) if (kind === 'model-part') push(parts, value, kind)
+    const byLengthDesc = (a, b) => b[0].length - a[0].length
+    return [...refs.sort(byLengthDesc), ...topRefs.sort(byLengthDesc), ...parts.sort(byLengthDesc)]
   }
 
   const sensitivePaths = () => {
@@ -1735,6 +1967,32 @@ export function install(rt) {
     add(rt.config?.workspace, '[workspace]')
     add(process.env.DS_BOT_WORKSPACE, '[workspace]')
     add(call(() => ctx.get?.('profileContext')?.dir), '[dsh-profile]')
+    const userHome = call(() => homedir())
+    const within = (base, target) => {
+      if (typeof base !== 'string' || base === '' || typeof target !== 'string' || target === '') return undefined
+      const rel = relative(base, target)
+      return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel) ? rel : undefined
+    }
+    const addProfileDir = (dir) => {
+      if (typeof dir !== 'string' || dir.trim() === '') return
+      add(dir, '[dsh-profile]')
+      // Earlier logs may already have the bot-home or user-home prefix replaced.
+      const relBot = within(home, dir)
+      if (relBot) add(join('[bot-home]', relBot), '[dsh-profile]')
+      const relUser = within(userHome, dir)
+      if (relUser) add(join('~', relUser), '[dsh-profile]')
+    }
+    for (const { baseRoute, id, configDir } of localProfiles()) {
+      addProfileDir(call(() => defaultProfileDir(home, baseRoute, id)))
+      addProfileDir(configDir)
+    }
+    const retiredDirs = rt.state?.localAgents?.retiredProfileDirs
+    if (retiredDirs && typeof retiredDirs === 'object' && !Array.isArray(retiredDirs)) {
+      for (const dirs of Object.values(retiredDirs)) {
+        const list = Array.isArray(dirs) ? dirs : (typeof dirs === 'string' ? [dirs] : [])
+        for (const dir of list) addProfileDir(dir)
+      }
+    }
     for (const bot of Object.values(rt.state?.bots ?? {})) {
       add(bot?.workDir, '[bot workspace]')
       for (const dir of bot?.extraDirs ?? []) add(dir, '[extra folder]')
@@ -1753,9 +2011,9 @@ export function install(rt) {
     return paths
   }
 
-  const cleanStrict = (text, strictNames = false) => cleanText(text, {
+  const cleanStrict = (text, strictNames = false, modelFacts, extraModels = [], skipTopRefs = EMPTY_SET) => cleanText(text, {
     redact: rt.redactSecrets,
-    replacements: [...privateReplacements(), ...customModelReplacements()],
+    replacements: [...privateReplacements(), ...customModelReplacements(modelFacts, extraModels, skipTopRefs)],
     paths: sensitivePaths(),
     strictNames,
   })
@@ -1841,6 +2099,48 @@ export function install(rt) {
     }
     return out
   }
+  const publicCliModelKeysForEntry = (entry, declaredLocal) => {
+    const keys = new Set()
+    const recordPublicCliRef = (ref, sourceProvider) => {
+      if (typeof ref !== 'string' || ref.trim() === '') return
+      if (diagnosticModel(ref, sourceProvider, declaredLocal) === 'custom/[hidden]') return
+      const cleanRef = stripLocalProfiles(ref.trim())
+      const parts = cleanRef.split('/').map(part => part.trim())
+      const first = parts[0]?.toLowerCase() ?? ''
+      if (parts.length >= 3 && Object.hasOwn(ENGINES, first) && !declaredLocal.has(first)) {
+        keys.add(parts.slice(1).join('/').toLowerCase())
+        return
+      }
+      const engine = typeof sourceProvider === 'string' ? stripLocalProfiles(sourceProvider.trim()).toLowerCase() : ''
+      if (parts.length >= 2 && Object.hasOwn(ENGINES, engine) && !declaredLocal.has(engine)) {
+        keys.add(parts.join('/').toLowerCase())
+      }
+    }
+    const bots = rt.state?.bots ?? {}
+    const matchedBots = []
+    if (typeof entry.botId === 'string' && bots[entry.botId]) matchedBots.push(bots[entry.botId])
+    if (typeof entry.sessionId === 'string') {
+      try {
+        const ownerId = rt.selfOf?.(entry.sessionId)
+        if (typeof ownerId === 'string' && bots[ownerId]) matchedBots.push(bots[ownerId])
+      } catch {}
+    }
+    if (matchedBots.length === 0 && typeof entry.bot === 'string' && entry.bot !== '') {
+      for (const bot of Object.values(bots)) {
+        if (bot?.name === entry.bot) matchedBots.push(bot)
+      }
+    }
+    for (const bot of matchedBots) {
+      recordPublicCliRef(bot?.model)
+      recordPublicCliRef(bot?.appliedModel)
+    }
+    const rawProvider = typeof entry.provider === 'string' ? cleanTechnical(entry.provider).trim() : undefined
+    for (const key of ['model', 'appliedModel', 'modelRef']) {
+      if (typeof entry[key] === 'string') recordPublicCliRef(cleanTechnical(entry[key]).trim(), rawProvider)
+    }
+    return keys
+  }
+
   const sanitizeEntryWithMeta = (entry) => {
     const info = privateInfo()
     // Ownership is decided from the raw structured identifiers before any cleaning.
@@ -1853,7 +2153,33 @@ export function install(rt) {
     const roomIdIsPrivate = typeof entry.roomId === 'string' && info.rooms.has(entry.roomId)
     const archiveIdIsPrivate = typeof entry.archiveId === 'string' && info.botIds.has(entry.archiveId)
     const privateSource = botIsPrivate || sessionIsPrivate || whereIsPrivate || roomIdIsPrivate || archiveIdIsPrivate
-    const cleanBody = value => cleanStrict(value, privateSource)
+    const declaredLocal = declaredCustomLocalProviders()
+    const modelFacts = customModelFacts(declaredLocal)
+    let providerIsCustom = false
+    const entryModels = []
+    if (typeof entry.provider === 'string') {
+      const rawProvider = cleanTechnical(entry.provider).trim()
+      providerIsCustom = rawProvider === 'custom/[hidden]' || !isPublicProvider(rawProvider.toLowerCase(), declaredLocal)
+      if (providerIsCustom && rawProvider !== '' && rawProvider !== 'custom/[hidden]') {
+        entryModels.push([rawProvider, 'model-part'])
+      }
+    }
+    if (providerIsCustom) {
+      for (const key of ['model', 'appliedModel', 'modelRef']) {
+        if (typeof entry[key] !== 'string') continue
+        const rawModel = cleanTechnical(entry[key]).trim()
+        if (rawModel === '' || rawModel === 'custom/[hidden]') continue
+        if (rawModel.includes('/')) {
+          entryModels.push([rawModel, 'model-ref'])
+          const leaf = rawModel.split('/').at(-1)?.trim()
+          if (leaf && leaf !== 'custom/[hidden]') entryModels.push([leaf, 'model-part'])
+        } else {
+          entryModels.push([rawModel, 'model-part'])
+        }
+      }
+    }
+    const skipTopRefs = providerIsCustom ? EMPTY_SET : publicCliModelKeysForEntry(entry, declaredLocal)
+    const cleanBody = value => cleanStrict(value, privateSource, modelFacts, entryModels, skipTopRefs)
     const out = {
       ...entry,
       text: isAuthLikeTurnEntry(entry) ? 'the model call failed' : cleanBody(entry.text),
@@ -1863,12 +2189,9 @@ export function install(rt) {
       if (typeof out[key] === 'string') out[key] = cleanTechnical(out[key])
       else if (out[key] !== null && typeof out[key] === 'object') out[key] = sanitizeExtraValue(out[key], cleanBody)
     }
-    const modelFacts = customModelFacts()
-    let providerIsCustom = false
     if (typeof out.provider === 'string') {
       const provider = cleanTechnical(out.provider)
-      out.provider = KNOWN_MODEL_PROVIDERS.has(provider.trim().toLowerCase()) ? provider : 'custom/[hidden]'
-      providerIsCustom = out.provider === 'custom/[hidden]'
+      out.provider = providerIsCustom ? 'custom/[hidden]' : provider
     }
     for (const key of ['model', 'appliedModel', 'modelRef']) {
       if (typeof out[key] !== 'string') continue
@@ -1877,11 +2200,13 @@ export function install(rt) {
       // string, even when that string starts with a known provider prefix: an
       // `openai/internal-v1`-shaped name behind a custom gateway still identifies
       // the private deployment.
-      if (providerIsCustom) {
+      if (providerIsCustom || modelFacts.refsLower.has(model.trim().toLowerCase())) {
         out[key] = 'custom/[hidden]'
         continue
       }
-      out[key] = model.includes('/') ? diagnosticModel(model) : (modelFacts.models.has(model) ? 'custom/[hidden]' : model)
+      out[key] = model.includes('/')
+        ? diagnosticModel(model, out.provider, declaredLocal)
+        : (modelFacts.modelsLower.has(model.trim().toLowerCase()) ? 'custom/[hidden]' : model)
     }
     if (typeof out.bot === 'string') out.bot = botIsPrivate ? '[private Bot]' : cleanBody(out.bot)
     if (typeof out.where === 'string') out.where = cleanWhere(out.where, info, privateSource)
@@ -1977,7 +2302,13 @@ export function install(rt) {
 
   const facts = () => {
     const bots = Object.values(rt.state.bots)
-    const models = [...new Set(bots.map(bot => bot.model ?? bot.appliedModel).filter(Boolean).map(diagnosticModel))]
+    const declaredLocal = declaredCustomLocalProviders()
+    const modelFacts = customModelFacts(declaredLocal)
+    const models = [...new Set(bots.map(bot => bot.model ?? bot.appliedModel).filter(Boolean).map((ref) => {
+      const cleaned = cleanTechnical(ref).trim()
+      if (modelFacts.refsLower.has(cleaned.toLowerCase())) return 'custom/[hidden]'
+      return diagnosticModel(cleaned, undefined, declaredLocal)
+    }))]
     const count = (n, one, many) => `${n} ${n === 1 ? one : many}`
     const groups = Object.keys(rt.state.rooms).length
     return {
