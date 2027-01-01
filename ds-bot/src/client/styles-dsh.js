@@ -12,6 +12,12 @@ const SHELL_SIDEBAR = `:has(>[class*="_sidebarCol"],>.dshDesktopSidebarSurface $
 const SHELL_CENTER = ':is([class*="_centerCol"],.dshDesktopConversationSurface)'
 const COLLAPSED_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed][data-rightbar-collapsed]`
 const COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`
+// A collapsed sidebar whose track the host still lays out (an open right column
+// keeps the 56px rail). Under the translucent Bot sidebar that rail paints
+// through as a ghost column: its hairline border plus the plugin rows it hosts
+// (the account launcher — the same control .bt-leftcol-foot already draws).
+const COLLAPSED_RAIL = `${SHELL_FRAME}[data-sidebar-collapsed]:not([data-sidebar-drawer])`
+const RAIL_SEAT = `:is(${DESKTOP_SIDEBAR_ANCHOR},.dshDesktopSidebarSurface>${DESKTOP_SIDEBAR_ANCHOR})`
 const FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])'
 const FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])'
 
@@ -51,6 +57,10 @@ ${COLLAPSED_BOT_SHELL}>${SHELL_CENTER}{grid-column:2!important;width:auto!import
 ${COLLAPSED_BOT_SHELL}>.dshDesktopSidebarSurface{border-right-width:0}
 ${COLLAPSED_BOT_SHELL}>.dshDesktopSidebarSurface>${DESKTOP_SIDEBAR_ANCHOR}{width:0!important;margin:0!important}
 }
+/* Collapsed sidebar, open right column: the track stays the host's, but the rail
+   under the Bot sidebar paints nothing (no ghost hairline, no doubled row). */
+${COLLAPSED_RAIL}>${RAIL_SEAT}{border-right-color:transparent;background:transparent}
+${COLLAPSED_RAIL}>${RAIL_SEAT}>*{visibility:hidden}
 html[data-bt-collapsing] ${SHELL_FRAME}${SHELL_SIDEBAR}{transition:none!important}
 [data-shell-bottom]{padding-left:var(--bt-left-inset,0px)}
 .bt-bubble [class*="_markdown"]>*+*{margin-top:10px}
@@ -153,7 +163,7 @@ html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,i
 body[data-bt-goal] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(90px + env(safe-area-inset-top,0px))!important;scroll-padding-top:calc(94px + env(safe-area-inset-top,0px));--bt-top-fade-a:52px;--bt-top-fade-b:68px;--bt-top-fade-c:82px;--bt-top-fade-d:90px}
 body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(120px + env(safe-area-inset-top,0px))!important;scroll-padding-top:calc(124px + env(safe-area-inset-top,0px));--bt-top-fade-a:80px;--bt-top-fade-b:96px;--bt-top-fade-c:110px;--bt-top-fade-d:120px}
 html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:has([data-dsh-mobile-header]) [class*="_scroll"]:has(> [class*="_column"]){-webkit-mask-image:none;mask-image:none}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] :not([data-slot-item])),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:18px!important}
+[data-composer-card]:has([data-slot="conversation.input.attachments"] :not([data-slot-item])),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:18px!important}
 [class*="_composerStack"]:has([data-composer-card]){--bt-composer-max-w:min(812px,100%)}
 [class*="_root"]:has(> [data-composer-card]){padding:0 11px 13px 16px!important}
 [class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:var(--bt-composer-max-w,min(812px,100%))!important}
@@ -164,10 +174,13 @@ html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:
 [data-composer-card] [class*="_tools"]{order:1!important;flex:none!important;align-self:flex-end!important;margin:0!important}
 [data-composer-card]>[data-input-scroll]{order:2!important;flex:1 1 0!important;min-width:0!important;padding:0 8px!important;margin:0!important;box-sizing:border-box}
 [data-composer-card] [class*="_trailing"]{order:3!important;flex:none!important;align-self:flex-end!important;margin:0!important}
-[data-composer-card]>[data-slot="conversation.input.attachments"]>[class*="_rail"],[data-composer-card]>[data-slot="conversation.input.attachments"]>[data-slot-item]>[class*="_rail"]{order:0!important;flex:0 0 100%!important;margin:0!important;padding:2px 8px 6px!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"], > [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"])>[data-input-scroll]{order:1!important;flex:0 0 100%!important;margin:0 0 6px!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"], > [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"]) [class*="_tools"]{order:2!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"], > [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"]) [class*="_trailing"]{margin-left:auto!important}
+/* The host may wrap the attachments slot in its own display:contents box
+   (DSH 0.4 composer ._attachments), so the seat is matched as a descendant of
+   the card and the rail as the slot's own child. */
+[data-composer-card] [data-slot="conversation.input.attachments"]>[class*="_rail"],[data-composer-card] [data-slot="conversation.input.attachments"]>[data-slot-item]>[class*="_rail"]{order:0!important;flex:0 0 100%!important;margin:0!important;padding:2px 8px 6px!important}
+[data-composer-card]:has([data-slot="conversation.input.attachments"] > [class*="_rail"], [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"])>[data-input-scroll]{order:1!important;flex:0 0 100%!important;margin:0 0 6px!important}
+[data-composer-card]:has([data-slot="conversation.input.attachments"] > [class*="_rail"], [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"]) [class*="_tools"]{order:2!important}
+[data-composer-card]:has([data-slot="conversation.input.attachments"] > [class*="_rail"], [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"]) [class*="_trailing"]{margin-left:auto!important}
 @media (max-width:600px), (max-width:${DSH_NARROW - 1}px) and (max-height:500px) and (pointer:coarse){
 [data-composer-card]>[data-input-scroll]{order:1!important;flex:0 0 100%!important;margin:0 0 6px!important}
 [data-composer-card] [class*="_tools"]{order:2!important}
