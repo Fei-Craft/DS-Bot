@@ -3673,3 +3673,60 @@ test('set-all-work-mode serializes concurrent runs, supersedes stale loops, and 
   assert.equal(abortedByLock.error.code, 'bot/read-only')
   assert.match(abortedByLock.error.message, /open elsewhere/)
 })
+
+test('versioned tail updates require the exact table and keep remote filtering (#4595)', async t => {
+  const { call, stop, rt } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  const first = (await call('state', {})).value
+  const bot = first.bots[0]
+  const row = { lastAt: 10, lastBotAt: Number.NaN, preview: 'first' }
+  rt.chatOf = id => id
+  rt.chatTail = id => id === bot.id ? row : { lastAt: 8, preview: 'other' }
+  rt.latestTurnOf = () => 2
+  rt.bumpLive('botTails')
+  const read = async (versions, extra = {}, remote = false) => {
+    const result = await rt.channelCall('state', {
+      since: first.revision, models: first.modelsKey, liveVersions: versions, patchTails: true, ...extra,
+    }, undefined, remote)
+    assert.ok(result.ok, JSON.stringify(result.error))
+    return result.value
+  }
+  const baseline = await read({})
+  assert.equal(baseline.botTails[bot.id].preview, 'first')
+  const versions = baseline.liveVersions
+  const quiet = await read(versions)
+  assert.equal(quiet.tailPatch, undefined)
+  assert.equal(quiet.botTails, undefined)
+  rt.bumpLive('botTails')
+  const same = await read(versions)
+  assert.deepEqual(Object.keys(same.tailPatch), [], 'repeated NaN is stable')
+  const prev = { ...versions, ...same.liveVersions }
+  row.preview = 'second'
+  rt.bumpLive('botTails', 'sessionQueues', 'telemetryPrompt', 'work')
+  const next = await read(prev)
+  assert.equal(next.botTails, undefined)
+  assert.equal(Object.getPrototypeOf(next.tailPatch), Object.prototype)
+  assert.equal(next.tailPatch[bot.id].preview, 'second')
+  assert.deepEqual((await read(prev)).tailPatch, next.tailPatch)
+  const phone = await read(prev, {}, true)
+  assert.equal(phone.tailPatch[bot.id].preview, 'second')
+  for (const key of ['sessionQueues', 'telemetryPrompt', 'cloudAuth', 'api']) {
+    assert.equal(Object.hasOwn(phone, key), false)
+    assert.equal(Object.hasOwn(phone.liveVersions, key), false)
+  }
+  for (const full of [await read(versions), await read(prev, { patchTails: false }),
+    await read(prev, { since: -1 }), await read(prev, { models: 'other' }),
+    await read({ botTails: 'previous-run:1' }), await read(undefined)]) {
+    assert.equal(full.botTails[bot.id].preview, 'second')
+    assert.equal(full.tailPatch, undefined)
+  }
+  const last = { ...prev, ...next.liveVersions }
+  rt.state.bots.replacement = { ...rt.state.bots[bot.id], id: 'replacement', sessionId: 'replacement' }
+  rt.chatTail = id => id === bot.id ? undefined : { lastAt: 8, preview: 'other' }
+  rt.latestTurnOf = id => id === bot.id ? undefined : 2
+  rt.bumpLive('botTails')
+  const replacement = await read(last)
+  assert.equal(replacement.tailPatch, undefined)
+  assert.equal(replacement.botTails[bot.id], undefined)
+  assert.equal(replacement.botTails.replacement.preview, 'other')
+})

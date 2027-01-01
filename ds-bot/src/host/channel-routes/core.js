@@ -15,7 +15,10 @@ export function stateRoutes(rt, ch) {
           : null
         const currentModelsKey = ch.modelsKey()
         const sameModels = body.models === undefined || body.models === currentModelsKey
-        const answer = ch.liveAnswer({ remote, clientVersions })
+        const answer = ch.liveAnswer({
+          remote, clientVersions,
+          patchTails: body.patchTails === true && body.since === state.revision && sameModels,
+        })
         if (body.since === state.revision && sameModels) {
           if (clientVersions !== null) {
             if (answer.changedCount === 0) return { revision: state.revision, unchanged: true, liveKey: answer.key }

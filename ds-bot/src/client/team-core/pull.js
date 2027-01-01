@@ -70,13 +70,10 @@ export function mergeLiveRosterDelta(value, base) {
 export function collectRemovedChatIds(prevRoster, nextRoster) {
   if (!prevRoster?.ready) return []
   const removed = []
-  for (const [id, bot] of Object.entries(prevRoster.byId ?? {})) {
-    const stableId = bot?.id ?? id
-    if (nextRoster.byId?.[stableId] === undefined) removed.push(id)
-  }
-  for (const [id, room] of Object.entries(prevRoster.roomsById ?? {})) {
-    const stableId = room?.id ?? id
-    if (nextRoster.roomsById?.[stableId] === undefined) removed.push(id)
+  for (const group of ['byId', 'roomsById']) {
+    for (const [id, entry] of Object.entries(prevRoster[group] ?? {})) {
+      if (nextRoster[group]?.[entry?.id ?? id] === undefined) removed.push(id)
+    }
   }
   for (const id of Object.keys(prevRoster.agentOf ?? {})) {
     if (nextRoster.agentOf?.[id] === undefined) removed.push(id)
@@ -105,17 +102,35 @@ export function createTeamPull({
 
   const pull = async () => {
     const order = ++pulls
-    const known = roster.getSnapshot()
-    const since = avatarIncomplete ? -1 : known.revision
-    const value = await call('state', {
-      since,
-      models: known.modelsKey ?? '',
-      live: appliedRosterLiveKey,
-      liveVersions: known.ready ? appliedLiveVersions : {},
-      locale: language(),
-      avatars: 'ref',
-    })
-    if (order < applied) return false
+    let value
+    for (;;) {
+      const known = roster.getSnapshot()
+      const versions = appliedLiveVersions
+      const key = appliedRosterLiveKey
+      const base = known.ready && versions.botTails !== undefined ? known.botTails : undefined
+      value = await call('state', {
+        since: avatarIncomplete ? -1 : known.revision,
+        models: known.modelsKey ?? '',
+        live: key,
+        liveVersions: known.ready ? versions : {},
+        ...(base ? { patchTails: true } : {}),
+        locale: language(),
+        avatars: 'ref',
+      })
+      if (order < applied) return false
+      // An earlier pull can commit while this one is in flight. Omitted
+      // fields (even on a key-only reply) belong to the requested snapshot.
+      // Re-read against the new base, or let a newer pull do so.
+      if ((value.unchanged || value.liveDelta) && (versions !== appliedLiveVersions || key !== appliedRosterLiveKey)) {
+        if (order < pulls) return false
+        continue
+      }
+      if (base && value.liveDelta && value.tailPatch) {
+        const { tailPatch, ...rest } = value
+        value = { ...rest, botTails: Object.keys(tailPatch).length ? { ...base, ...tailPatch } : base }
+      }
+      break
+    }
     applied = order
 
     const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === 'object' && !Array.isArray(value.liveVersions)
@@ -126,30 +141,18 @@ export function createTeamPull({
       if (value.liveKey !== undefined) liveKey = value.liveKey
       if (liveSame) return false
       let changed = false
-      if (value.activity !== undefined) {
-        const prevActivity = activity.getSnapshot()
-        const nextActivity = shareMap(value.activity, prevActivity)
-        if (nextActivity !== prevActivity) {
-          activity.set(nextActivity)
+      const update = (source, incoming, keys) => {
+        if (incoming === undefined) return
+        const prev = source.getSnapshot()
+        const next = shareScopedMap(incoming, prev, keys)
+        if (next !== prev) {
+          source.set(next)
           changed = true
         }
       }
-      if (value.work !== undefined) {
-        const prevWork = work.getSnapshot()
-        const nextWork = shareScopedMap(value.work, prevWork, WORK_MAP_KEYS)
-        if (nextWork !== prevWork) {
-          work.set(nextWork)
-          changed = true
-        }
-      }
-      if (value.computerLive !== undefined) {
-        const prevComputer = computer.getSnapshot()
-        const nextComputer = shareScopedMap(value.computerLive, prevComputer, COMPUTER_MAP_KEYS)
-        if (nextComputer !== prevComputer) {
-          computer.set(nextComputer)
-          changed = true
-        }
-      }
+      update(activity, value.activity)
+      update(work, value.work, WORK_MAP_KEYS)
+      update(computer, value.computerLive, COMPUTER_MAP_KEYS)
       if (value.memoryNews !== undefined && store.noteMemoryNews(value.memoryNews) === true) {
         changed = true
       }
@@ -246,6 +249,7 @@ export function createTeamPull({
   }
 
   const reset = () => {
+    applied = ++pulls
     avatarRefs.clear()
     avatarIncomplete = false
     liveKey = undefined
