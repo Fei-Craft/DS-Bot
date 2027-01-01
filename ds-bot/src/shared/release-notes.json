@@ -1,5 +1,27 @@
 [
   {
+    "version": "0.5.1-alpha.2",
+    "date": "2027-01-01",
+    "notes": {
+      "zh": {
+        "intro": "基于 v0.5.1-alpha.1 的预览更新",
+        "items": [
+          "相对 v0.5.1-alpha.1 包含 3 项开发更新",
+          "主要涉及宿主核心"
+        ],
+        "outro": "完整提交记录可点击下方完整更新日志查看。"
+      },
+      "en": {
+        "intro": "Alpha preview build with updates since v0.5.1-alpha.1.",
+        "items": [
+          "3 development updates since v0.5.1-alpha.1 (3 tests & maintenance updates)",
+          "Updated areas: host core"
+        ],
+        "outro": "Open Full changelog below to view every commit."
+      }
+    }
+  },
+  {
     "version": "0.5.0",
     "date": "2026-12-31",
     "notes": {
@@ -11,13 +33,24 @@
             "title": "全新设置页",
             "summary": "默认完整展示，顶部可直接输入改动，也可切为简洁输入条。",
             "preview": "settings-layout",
-            "platforms": ["desktop", "plugin"],
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
             "action": {
               "type": "choice",
               "key": "settingsLayout",
               "options": [
-                { "value": "legacy", "label": "完整设置页", "statusLabel": "当前完整页" },
-                { "value": "intent", "label": "简洁输入条", "statusLabel": "当前输入条" }
+                {
+                  "value": "legacy",
+                  "label": "完整设置页",
+                  "statusLabel": "当前完整页"
+                },
+                {
+                  "value": "intent",
+                  "label": "简洁输入条",
+                  "statusLabel": "当前输入条"
+                }
               ]
             }
           },
@@ -26,7 +59,10 @@
             "title": "扩展中心升级",
             "summary": "插件和连接器放在一起，按名称就能找到。",
             "preview": "extensions-hub",
-            "platforms": ["desktop", "plugin"],
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
             "action": {
               "type": "navigate",
               "page": "plugins",
@@ -38,13 +74,25 @@
             "title": "Alpha 抢先版",
             "summary": "提前体验新功能，可在「关于」切回稳定版。",
             "preview": "alpha-channel",
-            "platforms": ["desktop", "plugin", "mobile"],
+            "platforms": [
+              "desktop",
+              "plugin",
+              "mobile"
+            ],
             "action": {
               "type": "choice",
               "key": "updateChannel",
               "options": [
-                { "value": "stable", "label": "保持稳定版", "statusLabel": "当前稳定版" },
-                { "value": "alpha", "label": "切换 Alpha 版", "statusLabel": "已切至 Alpha" }
+                {
+                  "value": "stable",
+                  "label": "保持稳定版",
+                  "statusLabel": "当前稳定版"
+                },
+                {
+                  "value": "alpha",
+                  "label": "切换 Alpha 版",
+                  "statusLabel": "已切至 Alpha"
+                }
               ]
             }
           }
@@ -68,13 +116,24 @@
             "title": "Redesigned settings",
             "summary": "Full settings open by default with a top input bar, or switch to the compact bar.",
             "preview": "settings-layout",
-            "platforms": ["desktop", "plugin"],
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
             "action": {
               "type": "choice",
               "key": "settingsLayout",
               "options": [
-                { "value": "legacy", "label": "Full settings", "statusLabel": "Full view active" },
-                { "value": "intent", "label": "Compact bar", "statusLabel": "Compact bar active" }
+                {
+                  "value": "legacy",
+                  "label": "Full settings",
+                  "statusLabel": "Full view active"
+                },
+                {
+                  "value": "intent",
+                  "label": "Compact bar",
+                  "statusLabel": "Compact bar active"
+                }
               ]
             }
           },
@@ -83,7 +142,10 @@
             "title": "Unified Extensions",
             "summary": "Plugins and Connectors now live together with instant search.",
             "preview": "extensions-hub",
-            "platforms": ["desktop", "plugin"],
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
             "action": {
               "type": "navigate",
               "page": "plugins",
@@ -95,13 +157,25 @@
             "title": "Alpha preview",
             "summary": "Try new features early, and switch back to Stable anytime.",
             "preview": "alpha-channel",
-            "platforms": ["desktop", "plugin", "mobile"],
+            "platforms": [
+              "desktop",
+              "plugin",
+              "mobile"
+            ],
             "action": {
               "type": "choice",
               "key": "updateChannel",
               "options": [
-                { "value": "stable", "label": "Stay on Stable", "statusLabel": "On Stable" },
-                { "value": "alpha", "label": "Switch to Alpha", "statusLabel": "On Alpha" }
+                {
+                  "value": "stable",
+                  "label": "Stay on Stable",
+                  "statusLabel": "On Stable"
+                },
+                {
+                  "value": "alpha",
+                  "label": "Switch to Alpha",
+                  "statusLabel": "On Alpha"
+                }
               ]
             }
           }

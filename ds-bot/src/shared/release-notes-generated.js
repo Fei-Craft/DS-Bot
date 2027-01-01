@@ -1,6 +1,28 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.5.1-alpha.2",
+    "date": "2027-01-01",
+    "notes": {
+      "zh": {
+        "items": [
+          "相对 v0.5.1-alpha.1 包含 3 项开发更新",
+          "主要涉及宿主核心"
+        ],
+        "intro": "基于 v0.5.1-alpha.1 的预览更新",
+        "outro": "完整提交记录可点击下方完整更新日志查看。"
+      },
+      "en": {
+        "items": [
+          "3 development updates since v0.5.1-alpha.1 (3 tests & maintenance updates)",
+          "Updated areas: host core"
+        ],
+        "intro": "Alpha preview build with updates since v0.5.1-alpha.1.",
+        "outro": "Open Full changelog below to view every commit."
+      }
+    }
+  },
+  {
     "version": "0.5.0",
     "date": "2026-12-31",
     "notes": {
