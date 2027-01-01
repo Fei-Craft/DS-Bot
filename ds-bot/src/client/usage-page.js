@@ -5,6 +5,7 @@ import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
+import { agentDisplayName } from './brand.js'
 import { dateLocale, language, t } from './i18n.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { ownedPopups } from './popup-ownership.js'
@@ -140,7 +141,7 @@ function ModelGlyph({ name, model, provider, providerName, paint, size }) {
 }
 
 // A Bot shows in its own color and character; a group chat and the other sessions in gray.
-function ownerFace(owner, roster) {
+export function ownerFace(owner, roster) {
   if (owner.kind === 'bot') {
     const bot = roster.byId[owner.id] ?? { id: owner.id, name: owner.name }
     const name = bot.name || owner.name || t('Deleted Bot')
@@ -158,8 +159,10 @@ function ownerFace(owner, roster) {
     }
   }
   if (owner.kind === 'agent') {
+    const rawName = typeof owner.name === 'string' ? owner.name.trim() : ''
+    const name = !rawName || rawName === 'DSH Agent' ? agentDisplayName() : rawName
     return {
-      kind: 'agent', name: owner.name || 'DSH Agent', sub: owner.deleted ? t('Deleted') : '',
+      kind: 'agent', name, sub: owner.deleted ? t('Deleted') : '',
       paint: 'var(--bt-us-rest)',
       glyph: size => h('span', { className: 'bt-us-glyph bt-us-agent', style: { width: size, height: size } }, h(FishLogo, { size: Math.round(size * 0.56) })),
     }

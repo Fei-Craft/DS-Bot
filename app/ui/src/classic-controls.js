@@ -5,6 +5,7 @@
 import { createElement as h, Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '../../../ds-bot/src/client/i18n.js'
+import { agentDisplayName } from '../../../ds-bot/src/client/text.js'
 import { CheckIcon, CloseIcon, LayersIcon, ShieldIcon } from '../../../ds-bot/src/client/icons.js'
 import { Caret, ModelMenu, useAnchoredMenu } from '../../../ds-bot/src/client/model-menu.js'
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
@@ -390,7 +391,7 @@ export function ClassicControls({ sessionId, controls, roster, actions, disabled
   const modelEffort = controls?.model?.effort ?? undefined
   const syntheticBot = useMemo(() => ({
     id: sessionId,
-    name: 'DSH Agent',
+    name: agentDisplayName(),
     model: modelRef,
     effort: modelEffort,
   }), [sessionId, modelRef, modelEffort])

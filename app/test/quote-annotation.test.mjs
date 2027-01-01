@@ -17,6 +17,8 @@ const entryCode = `
   export { UserMessageText, splitUserMessageBlocks, copyableUserText } from './ui/src/user-text.js'
   export { Composer } from './ui/src/composer-area.js'
   export { TextSelectionOverlay } from './ui/src/chat.js'
+  export { TextSelectionOverlay as LazyTextSelectionOverlay, createLazyTextSelectionOverlay } from './ui/src/lazy-client/text-selection-overlay-lazy.js'
+  export { createChunkLoader, createRetryableLazy } from './ui/src/retryable-lazy.js'
   export { ChatRows } from '../ds-bot/src/client/cells.js'
 `
 
@@ -98,6 +100,7 @@ const sandbox = {
   requestAnimationFrame: window.requestAnimationFrame,
   cancelAnimationFrame: window.cancelAnimationFrame,
   URL,
+  URLSearchParams,
   Blob,
   File: globalThis.File,
   localStorage: window.localStorage,
@@ -107,7 +110,7 @@ sandbox.self = sandbox
 sandbox.module.exports = sandbox.exports
 runInNewContext(outputFiles[0].text, sandbox)
 
-const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, ChatRows } = sandbox.module.exports
+const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, LazyTextSelectionOverlay, createLazyTextSelectionOverlay, createChunkLoader, createRetryableLazy, ChatRows } = sandbox.module.exports
 
 function createFreshBundleExports() {
   const fresh = { ...sandbox, module: { exports: {} }, exports: {} }
@@ -807,6 +810,587 @@ test('Composer persists staged quotes across remount/restart, keeps IDs unique, 
   }
 })
 
+test('TextSelectionOverlay skips mount capture after right-click/contextmenu and lazy wrapper ignores right-click mouseup', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('div')
+  msg.className = 'bt-md'
+  msg.textContent = 'Selectable assistant reply'
+  container.appendChild(msg)
+  document.body.appendChild(container)
+  const textNode = msg.firstChild
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Selectable assistant reply',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  // 1. Direct TextSelectionOverlay skips initial mount capture when skipMountCaptureRef.current is true.
+  const skipMountCaptureRef = { current: true }
+  let mountedCount = 0
+  const directView = mountDom(React.createElement(TextSelectionOverlay, {
+    sessionId: 's-rc-1',
+    containerRef: { current: container },
+    insertQuoteRef: { current: () => true },
+    canQuote: true,
+    actions: { reportError() {} },
+    useRoster: select => select({ byId: { 's-rc-1': { id: 'bot-1' } }, roomsById: {} }),
+    skipMountCaptureRef,
+    onMount: () => { mountedCount += 1 },
+  }))
+  try {
+    assert.equal(mountedCount, 1, 'onMount is called once the overlay mounts')
+    assert.equal(skipMountCaptureRef.current, false, 'skipMountCaptureRef is consumed and reset on mount')
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'floating pill must not appear over native context menu on mount')
+    // A trailing mouseup (e.g. Mac Ctrl+click where Control was released before mouseup and idle mounted in between)
+    // without a new non-context mousedown must not redraw the pill over the native menu.
+    await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false })) })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'trailing mouseup after skipped mount capture must not open pill')
+    // A subsequent normal left mousedown + mouseup still shows the floating pill.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mousedown+mouseup after skipped mount capture still opens pill')
+    // Mac Ctrl+click where Control is released BEFORE mouseup (so mouseup.ctrlKey is false)
+    // must keep contextMenuOpen active and not redraw the pill over the native menu.
+    const origDirectPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+    try {
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
+        document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
+        document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+        document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false }))
+      })
+      assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Mac Ctrl+click with Control released before mouseup must not redraw pill')
+    } finally {
+      if (origDirectPlatform) Object.defineProperty(navigator, 'platform', origDirectPlatform)
+      else delete navigator.platform
+    }
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mousedown+mouseup reopens pill after Mac Ctrl+click')
+    // Keyboard contextmenu (ContextMenu key or Shift+F10) hides the pill and its keyup must not redraw it.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu'))
+      document.dispatchEvent(makeEvent('keyup', { key: 'ContextMenu' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'ContextMenu keyup must not redraw pill over native menu')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mousedown+mouseup reopens pill before Shift+F10 check')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu'))
+      document.dispatchEvent(makeEvent('keyup', { key: 'F10', shiftKey: true }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Shift' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Shift+F10 keyup must not redraw pill over native menu')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mousedown+mouseup reopens pill before Control keyup check')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu'))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Control keyup after contextmenu must not redraw pill over native menu')
+  } finally {
+    directView.unmount()
+  }
+
+  // 2. Lazy wrapper ignores right-click mouseup and Control/ContextMenu/F10 keyup, and suppresses mount capture if contextmenu fired before idle preload.
+  const origRIC = window.requestIdleCallback
+  const origCIC = window.cancelIdleCallback
+  const origSandboxSetTimeout = sandbox.setTimeout
+  const origSandboxClearTimeout = sandbox.clearTimeout
+  const origPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+  let scheduledIdle = null
+  let scheduledTimer = null
+  let scheduledDelay = null
+  sandbox.setTimeout = (cb, ms) => { scheduledTimer = cb; scheduledDelay = ms; return 41 }
+  sandbox.clearTimeout = () => { scheduledTimer = null }
+  window.requestIdleCallback = cb => { scheduledIdle = cb; return 42 }
+  window.cancelIdleCallback = () => { scheduledIdle = null }
+  sandbox.requestIdleCallback = window.requestIdleCallback
+  sandbox.cancelIdleCallback = window.cancelIdleCallback
+  const lazyView = mountDom(React.createElement(LazyTextSelectionOverlay, {
+    sessionId: 's-rc-2',
+    containerRef: { current: container },
+    insertQuoteRef: { current: () => true },
+    canQuote: true,
+    actions: { reportError() {} },
+    useRoster: select => select({ byId: { 's-rc-2': { id: 'bot-1' } }, roomsById: {} }),
+  }))
+  try {
+    assert.equal(scheduledDelay, 1500, 'idle preload should preserve 1500ms cold-start delay')
+    // Mac Ctrl+click where Control is released BEFORE mouseup (mouseup.ctrlKey === false)
+    // must not arm the lazy wrapper or clear skipMountCaptureRef.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Mac Ctrl+click with Control released before mouseup must not arm or open pill')
+    // Mac Ctrl+click followed by releasing Control after mouseup must also stay suppressed.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Mac Ctrl+click + Control keyup must not open pill')
+    // Shift+F10 and ContextMenu keyup must also keep the wrapper unarmed and skip mount capture.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu'))
+      document.dispatchEvent(makeEvent('keyup', { key: 'F10', shiftKey: true }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Shift' }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'ContextMenu' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Shift+F10 and ContextMenu keyup must not open pill')
+    // Standard right-click mouseup path.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 2 }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 2 }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'right-click mouseup must not open pill')
+    // Even if idle preload subsequently mounts the overlay while the native context menu is open,
+    // mount capture and a trailing ctrlKey:false mouseup must stay suppressed.
+    await React.act(async () => {
+      scheduledTimer?.()
+      scheduledIdle?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'idle mount after contextmenu must not draw pill over native menu')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'trailing mouseup after idle mount while context menu is open must not draw pill')
+    // Once the user starts a fresh left-click/selection (mousedown + mouseup), the pill opens normally.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'fresh left mousedown+mouseup after context menu opens pill')
+  } finally {
+    lazyView.unmount()
+    if (origPlatform) Object.defineProperty(navigator, 'platform', origPlatform)
+    else delete navigator.platform
+    sandbox.setTimeout = origSandboxSetTimeout
+    sandbox.clearTimeout = origSandboxClearTimeout
+    sandbox.requestIdleCallback = origRIC
+    sandbox.cancelIdleCallback = origCIC
+    window.requestIdleCallback = origRIC
+    window.cancelIdleCallback = origCIC
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
+test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control released before A) and recovers safely from preload or render failure', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('div')
+  msg.className = 'bt-msg'
+  const textNode = document.createTextNode('Keyboard selectable reply')
+  msg.appendChild(textNode)
+  container.appendChild(msg)
+  document.body.appendChild(container)
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  const origRIC = window.requestIdleCallback
+  const origCIC = window.cancelIdleCallback
+  const prevAct = globalThis.IS_REACT_ACT_ENVIRONMENT
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Keyboard selectable reply',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  try {
+    // 1. Ctrl+A where Control keyup fires BEFORE 'a' keyup must NOT set skipMountCaptureRef;
+    //    the subsequent 'a' keyup must arm and display the floating pill.
+    const kbView = mountDom(React.createElement(LazyTextSelectionOverlay, {
+      sessionId: 's-kb-1',
+      containerRef: { current: container },
+      insertQuoteRef: { current: () => true },
+      canQuote: true,
+      actions: { reportError() {} },
+      useRoster: select => select({ byId: { 's-kb-1': { id: 'bot-1' } }, roomsById: {} }),
+    }))
+    try {
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+        document.dispatchEvent(makeEvent('keyup', { key: 'a' }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.ok(document.body.querySelector('.bt-selection-action'), 'Ctrl+A with Control released first must still show floating pill')
+    } finally {
+      kbView.unmount()
+    }
+
+    // 2. Failed idle preload calls reset(), stays unarmed (never crashes parent), and retries on next selection.
+    let preloadCalls = 0
+    let resetCalls = 0
+    let renderedCount = 0
+    let shouldFailPreload = true
+    function StubOverlay({ onMount }) {
+      renderedCount += 1
+      React.useEffect(() => { onMount?.() }, [onMount])
+      return React.createElement('div', { className: 'stub-selection-overlay' })
+    }
+    StubOverlay.isLoaded = () => !shouldFailPreload && preloadCalls > 1
+    StubOverlay.preload = async () => {
+      preloadCalls += 1
+      return shouldFailPreload ? null : StubOverlay
+    }
+    StubOverlay.reset = () => { resetCalls += 1 }
+    const RetryableWrapper = createLazyTextSelectionOverlay(StubOverlay)
+
+    let scheduledIdle = null
+    let scheduledTimer = null
+    let scheduledDelay = null
+    const origSandboxSetTimeout = sandbox.setTimeout
+    const origSandboxClearTimeout = sandbox.clearTimeout
+    const origSandboxRIC = sandbox.requestIdleCallback
+    const origSandboxCIC = sandbox.cancelIdleCallback
+    sandbox.setTimeout = (cb, ms) => { scheduledTimer = cb; scheduledDelay = ms; return 98 }
+    sandbox.clearTimeout = () => { scheduledTimer = null }
+    sandbox.requestIdleCallback = cb => { scheduledIdle = cb; return 99 }
+    sandbox.cancelIdleCallback = () => { scheduledIdle = null }
+    window.requestIdleCallback = sandbox.requestIdleCallback
+    window.cancelIdleCallback = sandbox.cancelIdleCallback
+    const failView = mountDom(React.createElement(RetryableWrapper, {
+      sessionId: 's-fail-1',
+      containerRef: { current: container },
+    }))
+    try {
+      assert.equal(scheduledDelay, 1500, 'idle preload timer should wait 1500ms before arming idle callback')
+      assert.equal(typeof scheduledTimer, 'function', 'idle preload delay timer should be scheduled')
+      scheduledTimer()
+      assert.equal(typeof scheduledIdle, 'function', 'idle preload should be scheduled')
+      await React.act(async () => {
+        scheduledIdle()
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(preloadCalls, 1)
+      assert.equal(resetCalls, 1, 'failed idle preload must call reset()')
+      assert.equal(renderedCount, 0, 'failed idle preload must not arm or mount the overlay')
+
+      // Next user selection retries preload and succeeds.
+      shouldFailPreload = false
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(preloadCalls, 2)
+      assert.equal(renderedCount, 1, 'subsequent selection after failed preload must recover and mount overlay')
+    } finally {
+      failView.unmount()
+      sandbox.setTimeout = origSandboxSetTimeout
+      sandbox.clearTimeout = origSandboxClearTimeout
+      sandbox.requestIdleCallback = origSandboxRIC
+      sandbox.cancelIdleCallback = origSandboxCIC
+    }
+
+    // 3. A synchronous render throw inside the lazy overlay is caught locally by OverlayErrorBoundary
+    //    and calls reset() without bubbling up to a parent ErrorBoundary.
+    let parentCaught = null
+    let throwResetCalls = 0
+    class ParentBoundary extends React.Component {
+      constructor(p) { super(p); this.state = { failed: false } }
+      static getDerivedStateFromError(err) { parentCaught = err; return { failed: true } }
+      render() { return this.state.failed ? React.createElement('div', { className: 'parent-failed' }) : this.props.children }
+    }
+    function ThrowingOverlay() { throw new Error('chunk render boom') }
+    ThrowingOverlay.isLoaded = () => true
+    ThrowingOverlay.preload = async () => ThrowingOverlay
+    ThrowingOverlay.reset = () => { throwResetCalls += 1 }
+    const IsolatedWrapper = createLazyTextSelectionOverlay(ThrowingOverlay)
+    const origConsoleError = console.error
+    console.error = () => {}
+    const isoView = mountDom(React.createElement(ParentBoundary, null, React.createElement(IsolatedWrapper, {
+      sessionId: 's-boom-1',
+      containerRef: { current: container },
+    })))
+    try {
+      const resetBeforeRetry = throwResetCalls
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(parentCaught, null, `lazy overlay error must not bubble to parent chat error boundary: ${parentCaught?.stack || parentCaught}`)
+      assert.equal(throwResetCalls, resetBeforeRetry + 1, 'local error boundary must call reset() once per failure without looping')
+    } finally {
+      console.error = origConsoleError
+      isoView.unmount()
+    }
+
+    // 4. Consecutive preload failures with real createRetryableLazy + createChunkLoader keep
+    //    bumping the retry query parameter (?retry=1, ?retry=2, ...) instead of sticking at ?retry=1.
+    const loadAttempts = []
+    let multiRenderCount = 0
+    function RecoveredOverlay({ onMount }) {
+      multiRenderCount += 1
+      React.useEffect(() => { onMount?.() }, [onMount])
+      return React.createElement('div', { className: 'recovered-selection-overlay' })
+    }
+    const multiLoader = createChunkLoader(({ attempt, bustedUrl }) => {
+      loadAttempts.push({ attempt, bustedUrl })
+      if (attempt < 2) {
+        return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/text-selection-overlay-abc.js'))
+      }
+      return Promise.resolve({ TextSelectionOverlay: RecoveredOverlay })
+    }, /\/text-selection-overlay(?:-[^/?#]+)?\.js(?:$|[?#])/i, { trustedBase: 'http://127.0.0.1:4123/' })
+    const MultiFailLazy = createRetryableLazy(multiLoader, mod => mod.TextSelectionOverlay)
+    const MultiFailWrapper = createLazyTextSelectionOverlay(MultiFailLazy)
+    const multiView = mountDom(React.createElement(MultiFailWrapper, {
+      sessionId: 's-multi-fail',
+      containerRef: { current: container },
+    }))
+    try {
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(MultiFailLazy.attempt(), 1)
+      // Calling reset() a second time without an intervening load remains idempotent.
+      MultiFailLazy.reset()
+      assert.equal(MultiFailLazy.attempt(), 1)
+
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(MultiFailLazy.attempt(), 2, 'second consecutive preload failure must bump attempt to 2')
+
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.deepEqual(loadAttempts, [
+        { attempt: 0, bustedUrl: null },
+        { attempt: 1, bustedUrl: 'http://127.0.0.1:4123/assets/text-selection-overlay-abc.js?retry=1' },
+        { attempt: 2, bustedUrl: 'http://127.0.0.1:4123/assets/text-selection-overlay-abc.js?retry=2' },
+      ])
+      assert.equal(multiRenderCount, 1, 'third attempt with ?retry=2 must mount recovered overlay')
+    } finally {
+      multiView.unmount()
+    }
+
+    // 5. Unmounting while a preload fails still resets the failed attempt so the next mount
+    //    immediately uses ?retry=1 instead of wasting an extra failed attempt on attempt=0,
+    //    while a stale failure after attempt already advanced does not double-reset.
+    let rejectPendingPreload = null
+    let pendingAttempt = 0
+    let unmountResetCalls = 0
+    function PendingOverlay() { return null }
+    PendingOverlay.isLoaded = () => false
+    PendingOverlay.attempt = () => pendingAttempt
+    PendingOverlay.preload = () => new Promise((_, reject) => { rejectPendingPreload = reject })
+    PendingOverlay.reset = () => { unmountResetCalls += 1; pendingAttempt += 1 }
+    const UnmountWrapper = createLazyTextSelectionOverlay(PendingOverlay)
+    const unmountView = mountDom(React.createElement(UnmountWrapper, {
+      sessionId: 's-unmount-reject',
+      containerRef: { current: container },
+    }))
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.equal(typeof rejectPendingPreload, 'function')
+    unmountView.unmount()
+    await React.act(async () => {
+      rejectPendingPreload(new Error('network abort after unmount'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(unmountResetCalls, 1, 'failed preload after unmount must reset failed attempt so next mount retries with ?retry=1')
+    assert.equal(pendingAttempt, 1)
+
+    // 6. Selecting text outside containerRef.current must NOT arm or preload LazyTextSelectionOverlay.
+    const outsideNode = document.createElement('div')
+    const outsideText = document.createTextNode('Sidebar text outside transcript')
+    outsideNode.appendChild(outsideText)
+    document.body.appendChild(outsideNode)
+    let outsidePreloadCalls = 0
+    function OutsideStubOverlay() { return React.createElement('div', { className: 'outside-stub' }) }
+    OutsideStubOverlay.isLoaded = () => false
+    OutsideStubOverlay.preload = async () => { outsidePreloadCalls += 1; return OutsideStubOverlay }
+    OutsideStubOverlay.reset = () => {}
+    const OutsideWrapper = createLazyTextSelectionOverlay(OutsideStubOverlay)
+    const origOutsideSandboxRIC = sandbox.requestIdleCallback
+    const origOutsideSandboxCIC = sandbox.cancelIdleCallback
+    sandbox.requestIdleCallback = () => 101
+    sandbox.cancelIdleCallback = () => {}
+    window.requestIdleCallback = sandbox.requestIdleCallback
+    window.cancelIdleCallback = sandbox.cancelIdleCallback
+    const outsideView = mountDom(React.createElement(OutsideWrapper, {
+      sessionId: 's-outside',
+      containerRef: { current: container },
+    }))
+    const origGetSel = window.getSelection
+    try {
+      window.getSelection = () => ({
+        isCollapsed: false,
+        rangeCount: 1,
+        anchorNode: outsideText,
+        focusNode: outsideText,
+        toString: () => 'Sidebar text outside transcript',
+      })
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(outsidePreloadCalls, 0, 'selection outside containerRef must not trigger lazy preload/arm')
+    } finally {
+      window.getSelection = origGetSel
+      outsideView.unmount()
+      sandbox.requestIdleCallback = origOutsideSandboxRIC
+      sandbox.cancelIdleCallback = origOutsideSandboxCIC
+      outsideNode.remove()
+    }
+
+    // 7. After OverlayErrorBoundary catches a post-mount render throw and disarms the wrapper,
+    //    contextmenu/mousedown listeners are re-attached so Mac Ctrl+click (releasing Control
+    //    before mouseup) does NOT re-arm the overlay over the native context menu.
+    const origPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+    let shouldThrowRender = true
+    let postErrorRenders = 0
+    function FlakyOverlay() {
+      postErrorRenders += 1
+      if (shouldThrowRender) throw new Error('post-mount render crash')
+      return React.createElement('div', { className: 'flaky-recovered' })
+    }
+    FlakyOverlay.isLoaded = () => true
+    FlakyOverlay.preload = async () => FlakyOverlay
+    FlakyOverlay.reset = () => {}
+    const FlakyWrapper = createLazyTextSelectionOverlay(FlakyOverlay)
+    const origErr = console.error
+    console.error = () => {}
+    const flakyView = mountDom(React.createElement(FlakyWrapper, {
+      sessionId: 's-flaky-reattach',
+      containerRef: { current: container },
+    }))
+    try {
+      // Trigger initial arm -> render throw -> OverlayErrorBoundary disarms wrapper.
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.ok(postErrorRenders >= 1)
+      const rendersAfterCrash = postErrorRenders
+      shouldThrowRender = false
+      // Now while disarmed again, Mac Ctrl+click with Control released before mouseup must NOT re-arm.
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
+        document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
+        document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+        document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(postErrorRenders, rendersAfterCrash, 'contextmenu/mousedown guards must be re-attached after error-boundary disarm')
+    } finally {
+      console.error = origErr
+      flakyView.unmount()
+      if (origPlatform) Object.defineProperty(navigator, 'platform', origPlatform)
+      else delete navigator.platform
+    }
+
+    // 8. Concurrent instances sharing a createRetryableLazy singleton scope error-boundary resets
+    //    to the failing attempt so a second instance failing on a stale attempt does not clobber
+    //    the already-advanced attempt.
+    let sharedThrow = false
+    const SharedLazy = createRetryableLazy(
+      () => Promise.resolve({
+        TextSelectionOverlay() {
+          if (sharedThrow) throw new Error('shared instance boom')
+          return React.createElement('div', { className: 'shared-ok' })
+        },
+      }),
+      mod => mod.TextSelectionOverlay,
+    )
+    const SharedWrapper = createLazyTextSelectionOverlay(SharedLazy)
+    const origSharedErr = console.error
+    console.error = () => {}
+    const sharedView1 = mountDom(React.createElement(SharedWrapper, {
+      sessionId: 's-shared-1',
+      containerRef: { current: container },
+    }))
+    const sharedView2 = mountDom(React.createElement(SharedWrapper, {
+      sessionId: 's-shared-2',
+      containerRef: { current: container },
+    }))
+    try {
+      // Arm both instances on attempt 0.
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(SharedLazy.attempt(), 0)
+      // Trigger a render error in both instances on attempt 0: attempt must advance only once (0 -> 1).
+      sharedThrow = true
+      await React.act(async () => {
+        sharedView1.rerender(React.createElement(SharedWrapper, {
+          sessionId: 's-shared-1-boom',
+          containerRef: { current: container },
+        }))
+        sharedView2.rerender(React.createElement(SharedWrapper, {
+          sessionId: 's-shared-2-boom',
+          containerRef: { current: container },
+        }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(SharedLazy.attempt(), 1, 'concurrent error-boundary catches on the same attempt must only advance attempt once')
+      // Calling reset with a stale expectedAttempt is a no-op.
+      SharedLazy.reset(0)
+      assert.equal(SharedLazy.attempt(), 1)
+    } finally {
+      console.error = origSharedErr
+      sharedView1.unmount()
+      sharedView2.unmount()
+    }
+  } finally {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct
+    window.requestIdleCallback = origRIC
+    window.cancelIdleCallback = origCIC
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
 test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote or hide a short reply beneath it', async () => {
   const longQuote = Array.from({ length: 35 }, (_, i) => `> 引用第 ${i + 1} 行：${'这是一段较长的引用内容用于测试长文本引用展示。'.repeat(3)}`).join('\n')
   assert.ok(longQuote.length > 2000)
@@ -865,6 +1449,442 @@ test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote o
     assert.ok(bubbles[3].querySelector('.bt-fold'))
   } finally {
     view.unmount()
+  }
+})
+
+test('TextSelectionOverlay preserves skipMountCaptureRef suppression across effect re-runs', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('div')
+  msg.className = 'bt-msg'
+  const textNode = document.createTextNode('Context menu suppressed text')
+  msg.appendChild(textNode)
+  container.appendChild(msg)
+  document.body.appendChild(container)
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Context menu suppressed text',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  const skipMountCaptureRef = { current: true }
+  const containerRef = { current: container }
+  const insertQuoteRef = { current: () => true }
+  const actions = { reportError() {} }
+  const useRoster = select => select({ byId: { 's-rerun': { id: 'bot-1' } }, roomsById: {} })
+  let mountCalls = 0
+
+  const view = mountDom(React.createElement(TextSelectionOverlay, {
+    sessionId: 's-rerun',
+    containerRef,
+    insertQuoteRef,
+    canQuote: true,
+    actions,
+    useRoster,
+    skipMountCaptureRef,
+    onMount: () => { mountCalls += 1 },
+  }))
+  try {
+    assert.equal(mountCalls, 1)
+    assert.equal(skipMountCaptureRef.current, false)
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'initial mount with skipMountCaptureRef suppresses pill')
+
+    // Changing onMount callback identity must NOT re-bind document listeners or re-invoke onMount,
+    // and must keep context-menu suppression intact instead of drawing the pill over the native menu.
+    await React.act(async () => {
+      view.rerender(React.createElement(TextSelectionOverlay, {
+        sessionId: 's-rerun',
+        containerRef,
+        insertQuoteRef,
+        canQuote: true,
+        actions,
+        useRoster,
+        skipMountCaptureRef,
+        onMount: () => { mountCalls += 1 },
+      }))
+    })
+    assert.equal(mountCalls, 1, 'changing onMount identity must not re-run the mount effect')
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'rerender with new onMount must keep native context menu suppression intact')
+
+    // Pressing Escape dismisses the native context menu without immediately popping the pill,
+    // and clears suppression so a subsequent keyboard re-selection of the same text shows the pill.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Escape' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Escape keyup must not immediately draw the pill')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keyup', { key: 'a', ctrlKey: true }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'keyboard re-selection of the same text after Escape opens the pill')
+
+    // Right-clicking again hides the pill; a fresh left-click mousedown + mouseup clears suppression and displays the pill.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null)
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'fresh left-click after contextmenu opens pill')
+  } finally {
+    view.unmount()
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
+test('TextSelectionOverlay preserves skipMountCaptureRef suppression across React.StrictMode double-effect mount', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('p')
+  msg.className = 'bt-md'
+  msg.textContent = 'StrictMode double mount selection text'
+  container.appendChild(msg)
+  document.body.appendChild(container)
+  const textNode = msg.firstChild
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'StrictMode double mount',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  const skipMountCaptureRef = { current: true }
+  const containerRef = { current: container }
+  const insertQuoteRef = { current: () => true }
+  const actions = { reportError() {} }
+  const useRoster = select => select({ byId: { 's-strict-1': { id: 'bot-1' }, 's-strict-2': { id: 'bot-1' } }, roomsById: {} })
+  let mountCalls = 0
+  const onMount = () => { mountCalls += 1 }
+
+  const view = mountDom(React.createElement(React.StrictMode, null, React.createElement(TextSelectionOverlay, {
+    sessionId: 's-strict-1',
+    containerRef,
+    insertQuoteRef,
+    canQuote: true,
+    actions,
+    useRoster,
+    skipMountCaptureRef,
+    onMount,
+  })))
+  try {
+    assert.equal(mountCalls, 2, 'StrictMode must run mount effect twice')
+    assert.equal(skipMountCaptureRef.current, false)
+    assert.equal(
+      document.body.querySelector('.bt-selection-action'),
+      null,
+      'StrictMode double-effect pass must not clear contextMenuOpenRef or open the floating pill over the native context menu',
+    )
+
+    // Switching to another session still resets context-menu suppression cleanly.
+    await React.act(async () => {
+      view.rerender(React.createElement(React.StrictMode, null, React.createElement(TextSelectionOverlay, {
+        sessionId: 's-strict-2',
+        containerRef,
+        insertQuoteRef,
+        canQuote: true,
+        actions,
+        useRoster,
+        skipMountCaptureRef,
+        onMount,
+      })))
+    })
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'changing sessionId resets suppression so new selection opens pill')
+  } finally {
+    view.unmount()
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
+test('LazyTextSelectionOverlay clears context-menu suppression on Escape before mount so keyboard re-selection of the same text opens the pill', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('p')
+  msg.className = 'bt-md'
+  msg.textContent = 'Escape clears lazy context suppression'
+  container.appendChild(msg)
+  document.body.appendChild(container)
+  const textNode = msg.firstChild
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Escape clears lazy context suppression',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  const origRIC = sandbox.requestIdleCallback
+  const origCIC = sandbox.cancelIdleCallback
+  let idleCb = null
+  sandbox.requestIdleCallback = (cb) => { idleCb = cb; return 301 }
+  sandbox.cancelIdleCallback = () => { idleCb = null }
+  window.requestIdleCallback = sandbox.requestIdleCallback
+  window.cancelIdleCallback = sandbox.cancelIdleCallback
+
+  const containerRef = { current: container }
+  const insertQuoteRef = { current: () => true }
+  const actions = { reportError() {} }
+  const useRoster = select => select({ byId: { 's-lazy-esc': { id: 'bot-1' } }, roomsById: {} })
+
+  // Case A: right-click -> Escape while unarmed does NOT arm on Escape, and subsequent Ctrl+A arms and opens the pill.
+  let preloadCalls = 0
+  let loaded = false
+  function WrappedOverlay(props) { return React.createElement(TextSelectionOverlay, props) }
+  WrappedOverlay.isLoaded = () => loaded
+  WrappedOverlay.attempt = () => 0
+  WrappedOverlay.preload = async () => { preloadCalls += 1; loaded = true; return WrappedOverlay }
+  WrappedOverlay.reset = () => {}
+
+  const LazyEsc = createLazyTextSelectionOverlay(WrappedOverlay)
+  const viewA = mountDom(React.createElement(LazyEsc, {
+    sessionId: 's-lazy-esc',
+    containerRef,
+    insertQuoteRef,
+    canQuote: true,
+    actions,
+    useRoster,
+  }))
+  try {
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 2 }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 2 }))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(preloadCalls, 0, 'right-click must not arm lazy overlay')
+
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Escape' }))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(preloadCalls, 0, 'Escape keyup must clear suppression without immediately arming')
+    assert.equal(document.body.querySelector('.bt-selection-action'), null)
+
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keyup', { key: 'a', ctrlKey: true }))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(preloadCalls, 1, 'keyboard re-selection of the same text after Escape must arm lazy overlay')
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'floating pill must open after Escape + Ctrl+A')
+  } finally {
+    viewA.unmount()
+  }
+
+  // Case B: selection starts preload -> right-click -> Escape while preload is in flight -> preload finishes and mounts without stale suppression.
+  let resolvePreload = null
+  let loadedB = false
+  let mountedB = 0
+  function PendingEscOverlay(props) {
+    mountedB += 1
+    return React.createElement(TextSelectionOverlay, props)
+  }
+  PendingEscOverlay.isLoaded = () => loadedB
+  PendingEscOverlay.attempt = () => 0
+  PendingEscOverlay.preload = () => new Promise((resolve) => {
+    resolvePreload = () => { loadedB = true; resolve(PendingEscOverlay) }
+  })
+  PendingEscOverlay.reset = () => {}
+
+  const LazyEscB = createLazyTextSelectionOverlay(PendingEscOverlay)
+  const viewB = mountDom(React.createElement(LazyEscB, {
+    sessionId: 's-lazy-esc',
+    containerRef,
+    insertQuoteRef,
+    canQuote: true,
+    actions,
+    useRoster,
+  }))
+  try {
+    // First selection starts chunk preload
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.equal(typeof resolvePreload, 'function')
+
+    // User right-clicks and then dismisses native menu with Escape before chunk resolves
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 2 }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
+      document.dispatchEvent(makeEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Escape' }))
+    })
+
+    // Preload finishes and mounts real overlay without stale suppression; Ctrl+A on the same text opens pill.
+    await React.act(async () => {
+      resolvePreload()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(mountedB >= 1, 'real overlay must mount after preload resolves')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('keyup', { key: 'a', ctrlKey: true }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'Ctrl+A on same text after in-flight Escape must open pill')
+  } finally {
+    viewB.unmount()
+    sandbox.requestIdleCallback = origRIC
+    sandbox.cancelIdleCallback = origCIC
+    window.requestIdleCallback = origRIC
+    window.cancelIdleCallback = origCIC
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
+test('LazyTextSelectionOverlay skips mount capture when idle preload mounts during an active pointer drag', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('p')
+  msg.className = 'bt-md'
+  msg.textContent = 'Dragging selection during idle preload'
+  container.appendChild(msg)
+  document.body.appendChild(container)
+  const textNode = msg.firstChild
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Dragging selection during idle preload',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  const origActEnv = sandbox.IS_REACT_ACT_ENVIRONMENT
+  const origSetTimeout = sandbox.setTimeout
+  const origClearTimeout = sandbox.clearTimeout
+  const origRIC = sandbox.requestIdleCallback
+  const origCIC = sandbox.cancelIdleCallback
+  let scheduledTimer = null
+  let idleCb = null
+  sandbox.IS_REACT_ACT_ENVIRONMENT = false
+  sandbox.setTimeout = (fn) => { scheduledTimer = fn; return 401 }
+  sandbox.clearTimeout = () => { scheduledTimer = null }
+  sandbox.requestIdleCallback = (cb) => { idleCb = cb; return 302 }
+  sandbox.cancelIdleCallback = () => { idleCb = null }
+  window.requestIdleCallback = sandbox.requestIdleCallback
+  window.cancelIdleCallback = sandbox.cancelIdleCallback
+
+  let loaded = false
+  let mountedCount = 0
+  function DragOverlay(props) {
+    mountedCount += 1
+    return React.createElement(TextSelectionOverlay, props)
+  }
+  DragOverlay.isLoaded = () => loaded
+  DragOverlay.attempt = () => 0
+  DragOverlay.preload = async () => { loaded = true; return DragOverlay }
+  DragOverlay.reset = () => {}
+
+  const LazyDrag = createLazyTextSelectionOverlay(DragOverlay)
+  const view = mountDom(React.createElement(LazyDrag, {
+    sessionId: 's-lazy-drag',
+    containerRef: { current: container },
+    insertQuoteRef: { current: () => true },
+    canQuote: true,
+    actions: { reportError() {} },
+    useRoster: select => select({ byId: { 's-lazy-drag': { id: 'bot-1' } }, roomsById: {} }),
+  }))
+  try {
+    // User starts dragging with primary mouse button (no mouseup yet)
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+    })
+    assert.equal(typeof scheduledTimer, 'function', 'idle preload delay timer must be scheduled')
+    // Idle preload fires and mounts TextSelectionOverlay mid-drag
+    await React.act(async () => {
+      scheduledTimer()
+      assert.equal(typeof idleCb, 'function', 'requestIdleCallback must be scheduled after delay')
+      idleCb()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(mountedCount >= 1, 'TextSelectionOverlay must be mounted during active drag')
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'mount capture must be skipped while user is still dragging')
+
+    // Releasing mouseup finishes the drag and captures the selection
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'mouseup after drag must capture selection and open pill')
+  } finally {
+    view.unmount()
+    sandbox.IS_REACT_ACT_ENVIRONMENT = origActEnv
+    sandbox.setTimeout = origSetTimeout
+    sandbox.clearTimeout = origClearTimeout
+    sandbox.requestIdleCallback = origRIC
+    sandbox.cancelIdleCallback = origCIC
+    window.requestIdleCallback = origRIC
+    window.cancelIdleCallback = origCIC
+    window.getSelection = previousSelection
+    container.remove()
   }
 })
 

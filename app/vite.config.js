@@ -159,6 +159,7 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/markdown-image.js',
   'app/ui/src/primitives.js',
   'app/ui/src/team.js',
+  'app/ui/src/text-selection-overlay.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
@@ -277,6 +278,7 @@ const EAGER_CSS_SPECS = [
   ['member-status.js', ['MEMBER_CSS']],
   ['group-activity.js', ['GROUP_ACTIVITY_CSS']],
   ['approval-card.js', ['APPROVAL_CARD_CSS']],
+  ['tech-details.js', ['TECH_DETAILS_CSS']],
   ['worker-view.js', ['WORKER_CSS']],
 ]
 
@@ -456,12 +458,13 @@ const ownPrimitives = createOwnPrimitivesPlugin()
 // parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
 // them. A re-export counts as an import of the start code, so without a chunk of their own
 // they would load at start. `npm run first-load` lists what else could move here.
-const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|ui[\\/]deep-view-row)\.js$/
+const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/](?:client[\\/](?:icons-more|motion-controls|diagnostics-report|style-compile|shortcuts-format|ui[\\/]deep-view-row)|shared[\\/]theme-edit)\.js$/
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({
   root: toVitePath(fileURLToPath(new URL('./ui', import.meta.url))),
   base: './',
+  define: { __DS_BOT_STANDALONE__: 'true' },
   plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly],
   // The Bot views come from the plugin's interface code in ../ds-bot, which has no React
   // of its own.

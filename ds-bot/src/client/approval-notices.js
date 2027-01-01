@@ -1,4 +1,6 @@
+import { agentDisplayName } from './brand.js'
 import { t } from './i18n.js'
+import { humanizeToolId } from './tool-id.js'
 
 // A system notification for each approval that starts waiting while this window is in
 // the background or shows another conversation. Only where the platform already allows
@@ -21,9 +23,9 @@ export function noticeApprovals({ work, roster, shownSession, chatCovered = () =
       if (document.visibilityState === 'visible' && document.hasFocus() && shownSession() === place && !chatCovered()) continue
       const { byId, roomsById } = roster.getSnapshot()
       const room = entry.roomId ? roomsById[entry.roomId] : undefined
-      const name = entry.botId ? (byId[entry.botId]?.name ?? t('A Bot')) : 'DSH Agent'
+      const name = entry.botId ? (byId[entry.botId]?.name ?? t('A Bot')) : agentDisplayName()
       const note = new Notification(t('{name} is waiting for your approval', { name }), {
-        body: [room?.name, entry.tool].filter(Boolean).join(' · '),
+        body: [room?.name, humanizeToolId(entry.tool)].filter(Boolean).join(' · '),
         tag: `ds-bot-approval-${entry.id}`,
       })
       note.onclick = () => {

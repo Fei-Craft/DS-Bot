@@ -9,7 +9,7 @@ import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArchiveIcon, ChevronRightIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PeopleIcon, PlusIcon, SidebarIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { useAutoHideScrollbar } from '../../../ds-bot/src/client/motion.js'
 import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
-import { relativeShort } from '../../../ds-bot/src/client/text.js'
+import { agentDisplayName, relativeShort } from '../../../ds-bot/src/client/text.js'
 import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
 
@@ -190,7 +190,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     h('div', { className: 'dsb-classic-head' },
       h('span', { className: 'dsb-classic-brand' },
         h('span', { className: 'dsb-classic-brand-logo', 'aria-hidden': true }, h(FishLogo, { size: 22 })),
-        h('span', { className: 'dsb-classic-brand-name' }, 'DSH Agent')),
+        h('span', { className: 'dsb-classic-brand-name' }, agentDisplayName())),
       h('button', {
         type: 'button',
         className: 'bt-round dsb-classic-collapse',
@@ -596,7 +596,7 @@ export function AgentEmptyHero({ cwd, sessionId = null, actions, readOnly = fals
         },
         onPointerLeave: () => setHovering(false),
       }, h(FishLogo, { size: 36, className: 'dsb-agent-hero-fish', swim: hovering, swimPaths: HERO_SWIM_PATHS })),
-      h('h1', { className: 'dsb-agent-hero-title' }, 'DSH Agent')),
+      h('h1', { className: 'dsb-agent-hero-title' }, agentDisplayName())),
     noSession
       ? h('button', {
         type: 'button',

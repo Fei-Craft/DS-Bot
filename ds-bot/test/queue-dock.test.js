@@ -154,8 +154,8 @@ test('idle queued row enables the send button and dispatches kind=send instead o
     loadImage: async () => 'about:blank',
     actions: { reportError: () => {} },
   })
-  const runningSteerBtn = findButtons(runningTree).find(btn => btn.props['aria-label'] === 'Steer queued message')
-  assert.ok(runningSteerBtn, 'running queued row keeps Steer queued message label')
+  const runningSteerBtn = findButtons(runningTree).find(btn => btn.props['aria-label'] === 'Send now')
+  assert.ok(runningSteerBtn, 'running queued row uses Send now label')
   assert.equal(runningSteerBtn.props.disabled, false)
   runningSteerBtn.props.onClick()
   await Promise.resolve()
@@ -186,8 +186,8 @@ test('idle queued row enables the send button and dispatches kind=send instead o
     updateQueue: async () => ({ ok: true }),
     actions: { reportError: () => {} },
   })
-  const roomBtn = findButtons(roomTree).find(btn => btn.props['aria-label'] === 'Steer queued message')
-  assert.ok(roomBtn, 'group room keeps Steer queued message label while idle')
-  assert.equal(roomBtn.props.disabled, true, 'group room keeps steer button disabled while idle')
+  const roomBtn = findButtons(roomTree).find(btn => btn.props['aria-label'] === 'Send now')
+  assert.ok(roomBtn, 'group room keeps Send now label while idle')
+  assert.equal(roomBtn.props.disabled, true, 'group room keeps send-now button disabled while idle')
   assert.equal(roomBtn.props.title, 'Only while a turn is running')
 })

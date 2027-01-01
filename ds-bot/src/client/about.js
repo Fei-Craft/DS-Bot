@@ -3,6 +3,13 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { whenText } from './feedback.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import {
+  botUpdateRestartText,
+  engineAvailableLabel,
+  engineInstalledRestartText,
+  engineRowLabel,
+  engineUpdatingLabel,
+} from './brand-copy.js'
 import { ArrowUpRightIcon, StarLineIcon } from './icons.js'
 import { SPRING_POP, useLinger } from './motion.js'
 import { SelectMenu } from './select-menu.js'
@@ -42,7 +49,7 @@ function botHint(update) {
   const isRollback = update.action === 'rollback'
   const version = update.installed ?? update.targetVersion ?? update.latest
   if (update.phase === 'installing') return isRollback ? t('Rolling back DS Bot…') : t('Updating DS Bot…')
-  if (update.phase === 'installed') return t('Restart DSH to start using DS Bot {version}.', { version })
+  if (update.phase === 'installed') return botUpdateRestartText(version)
   if (update.phase === 'updated') return t('DS Bot {version} is installed.', { version })
   if (update.phase === 'failed') {
     return isRollback
@@ -139,11 +146,11 @@ export function ownAppRow(ownApp) {
 }
 
 function dshHint(dsh, shown) {
-  if (dsh.phase === 'installing') return t('Updating DSH…')
-  if (dsh.phase === 'installed') return t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
+  if (dsh.phase === 'installing') return engineUpdatingLabel()
+  if (dsh.phase === 'installed') return engineInstalledRestartText(dsh.installed ?? dsh.verified)
   if (dsh.phase === 'failed') return t('The update did not finish: {reason}', { reason: hostText(dsh.error ?? '') })
   if (dsh.available === false && dsh.blockedBy) return t('Update DS Bot {version} first.', { version: dsh.blockedBy })
-  if (shown) return t('DSH {version} is available', { version: dsh.verified })
+  if (shown) return engineAvailableLabel(dsh.verified)
   return t('Version {version}', { version: dsh.current })
 }
 
@@ -544,8 +551,8 @@ export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row
       // stands for "Updates" where DS Bot has none of its own.
       dsh?.current
         ? dshControl === null && dshPhase === 'idle' && !dshNew && !(dsh.available === false && dsh.blockedBy)
-          ? h(Row, { label: 'DeepSeek Harness', settingId: hasBotRow ? null : 'about-updates' }, h('span', { className: 'bt-set-value' }, dsh.current))
-          : h(Row, { label: 'DeepSeek Harness', hint: dshHint(dsh, dshShown), settingId: hasBotRow ? null : 'about-updates' }, dshControl)
+          ? h(Row, { label: engineRowLabel(), settingId: hasBotRow ? null : 'about-updates' }, h('span', { className: 'bt-set-value' }, dsh.current))
+          : h(Row, { label: engineRowLabel(), hint: dshHint(dsh, dshShown), settingId: hasBotRow ? null : 'about-updates' }, dshControl)
         : null,
       showNoticesToggle
         ? h(Row, {

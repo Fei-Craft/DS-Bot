@@ -412,7 +412,7 @@ test('only a recognized input block offers Start a clean part without retrying t
   const tree = side.render()
   assert.match(textOf(tree), /The model service blocked this input\./)
   const list = side.buttons(tree)
-  assert.deepEqual(labels(list), ['Start a clean part'])
+  assert.deepEqual(labels(list), ['Start a clean section'])
   assert.equal(list[0].primary, true)
   list[0].node.props.onClick()
   await tick()
@@ -432,17 +432,17 @@ test('only a recognized input block offers Start a clean part without retrying t
 test('CONTEXT_WINDOW_EXCEEDED offers Start a new part as primary recovery action, handles busy/error state, and localizes in Chinese', async () => {
   const side = cell({ code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long' })
   const tree = side.render()
-  assert.equal(textOf(walk(tree, node => node.props?.className === 'bt-fail-text')[0]), 'This conversation no longer fits in the context window. Start a new part to continue.')
+  assert.equal(textOf(walk(tree, node => node.props?.className === 'bt-fail-text')[0]), 'This conversation no longer fits in the context window. Start a clean section to continue.')
   const list = side.buttons(tree)
-  assert.deepEqual(labels(list), ['Start a new part', 'Pick another model', 'Retry'])
+  assert.deepEqual(labels(list), ['Start a clean section', 'Pick another model', 'Retry'])
   assert.equal(list[0].primary, true)
   assert.equal(list.filter(entry => entry.primary).length, 1)
 
-  // Clicking Start a new part calls actions.newPart(bot.id, sessionId) and disables the button.
+  // Clicking Start a clean section calls actions.newPart(bot.id, sessionId) and disables the button.
   list[0].node.props.onClick()
   await tick()
   const afterClick = side.buttons(side.render())
-  assert.equal(afterClick[0].label, 'Starting a new part…')
+  assert.equal(afterClick[0].label, 'Starting a clean section…')
   assert.equal(afterClick[0].node.props.disabled, true)
   assert.deepEqual(side.calls, [['newPart', 'chief', 'chief-part']])
 
@@ -468,8 +468,8 @@ test('CONTEXT_WINDOW_EXCEEDED offers Start a new part as primary recovery action
   try {
     const zhSide = cell({ code: 'CONTEXT_WINDOW_EXCEEDED' })
     const zhTree = zhSide.render()
-    assert.equal(textOf(walk(zhTree, node => node.props?.className === 'bt-fail-text')[0]), '这段对话已超出上下文窗口。换到新的一段即可继续。')
-    assert.equal(labels(zhSide.buttons(zhTree))[0], '换到新的一段')
+    assert.equal(textOf(walk(zhTree, node => node.props?.className === 'bt-fail-text')[0]), '这段对话已超出上下文窗口。开启干净上下文即可继续。')
+    assert.equal(labels(zhSide.buttons(zhTree))[0], '开启干净上下文')
   } finally {
     off()
   }
@@ -681,13 +681,13 @@ test('REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID, and UNKNOWN_MODEL show clear copy
     bot: { failures: { 'chief-part': { turn: 3, code: 'REQUEST_TOO_LARGE', status: 413, message: '413 Payload Too Large' } } },
   })
   const largeTree = large.render()
-  assert.equal(textOf(walk(largeTree, node => node.props?.className === 'bt-fail-text')[0]), 'DeepSeek rejected this request because it is too large (413). Start a new part or send less content.')
-  assert.deepEqual(labels(large.buttons(largeTree)), ['Start a new part', 'Pick another model', 'Retry'])
+  assert.equal(textOf(walk(largeTree, node => node.props?.className === 'bt-fail-text')[0]), 'DeepSeek rejected this request because it is too large (413). Start a clean section or send less content.')
+  assert.deepEqual(labels(large.buttons(largeTree)), ['Start a clean section', 'Pick another model', 'Retry'])
 
   const brokenTools = cell({ code: 'TOOL_HISTORY_INVALID', message: '400 tool_use ids were found without tool_result blocks' })
   const brokenTree = brokenTools.render()
-  assert.equal(textOf(walk(brokenTree, node => node.props?.className === 'bt-fail-text')[0]), 'This conversation has an incomplete tool call in its history. Start a new part to continue.')
-  assert.deepEqual(labels(brokenTools.buttons(brokenTree)), ['Start a new part', 'Retry'])
+  assert.equal(textOf(walk(brokenTree, node => node.props?.className === 'bt-fail-text')[0]), 'This conversation has an incomplete tool call in its history. Start a clean section to continue.')
+  assert.deepEqual(labels(brokenTools.buttons(brokenTree)), ['Start a clean section', 'Retry'])
 
   const unknownModel = cell({ code: 'UNKNOWN_MODEL', message: 'model_not_found' })
   assert.deepEqual(labels(unknownModel.buttons(unknownModel.render())), ['Pick another model', 'Retry'])
@@ -703,11 +703,11 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
     const tree = repeated.render()
     const hints = walk(tree, node => node.props?.className === 'bt-fail-hint')
     assert.equal(hints.length, 1, code)
-    assert.equal(textOf(hints[0]), 'Failed 2 times in a row. Starting a clean part can clear stuck context or upstream blocks.')
+    assert.equal(textOf(hints[0]), 'Failed 2 times in a row. Starting a clean section can clear stuck context or upstream blocks.')
     const list = repeated.buttons(tree)
-    assert.deepEqual(labels(list), ['Retry', 'Start a clean part'], code)
+    assert.deepEqual(labels(list), ['Retry', 'Start a clean section'], code)
     assert.equal(list[0].primary, true, `${code} keeps Retry primary`)
-    assert.equal(list[1].primary, false, `${code} keeps Start a clean part secondary`)
+    assert.equal(list[1].primary, false, `${code} keeps Start a clean section secondary`)
 
     list[1].node.props.onClick()
     await tick()
@@ -757,7 +757,7 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
     })
     const tree = nonRec.render()
     assert.equal(walk(tree, node => node.props?.className === 'bt-fail-hint').length, 0, `${entry.code}:${entry.status ?? ''}`)
-    assert.equal(labels(nonRec.buttons(tree)).includes('Start a clean part'), false, `${entry.code}:${entry.status ?? ''}`)
+    assert.equal(labels(nonRec.buttons(tree)).includes('Start a clean section'), false, `${entry.code}:${entry.status ?? ''}`)
   }
 
   // CONTENT_POLICY with HTTP 403 still shows the consecutive clean-part hint and button.
@@ -776,7 +776,7 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
   })
   const overflowTree = overflow.render()
   assert.equal(walk(overflowTree, node => node.props?.className === 'bt-fail-hint').length, 0)
-  assert.deepEqual(labels(overflow.buttons(overflowTree)), ['Start a new part', 'Pick another model', 'Retry'])
+  assert.deepEqual(labels(overflow.buttons(overflowTree)), ['Start a clean section', 'Pick another model', 'Retry'])
 
   // Chinese copy reads cleanly in Chinese.
   const dicts = new Map()
@@ -797,9 +797,9 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
     const zhTree = zhSide.render()
     assert.equal(
       textOf(walk(zhTree, node => node.props?.className === 'bt-fail-hint')[0]),
-      '已连续失败 3 次。换到全新的一段可清除卡住的上下文或上游拦截。',
+      '已连续失败 3 次。开启干净上下文可清除卡住的上下文或上游拦截。',
     )
-    assert.deepEqual(labels(zhSide.buttons(zhTree)), ['重试', '换到全新的一段'])
+    assert.deepEqual(labels(zhSide.buttons(zhTree)), ['重试', '开启干净上下文'])
   } finally {
     off()
   }

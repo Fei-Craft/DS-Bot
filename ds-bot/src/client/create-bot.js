@@ -14,6 +14,7 @@ import { ModelMenu, useAgentModels } from './model-menu.js'
 import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
 import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
+import { emptyModelsHint } from './brand-copy.js'
 import { nameProblem } from '../shared/mentions.js'
 import { WorkMode } from './work-mode.js'
 
@@ -175,7 +176,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
         !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
           ? t('Pick a model here, or the Bot asks for one in its chat.')
-          : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,
+          : emptyModelsHint()) : null) : null,
       !local ? h(WorkMode, {
         mode: workMode, model: routing.workerModel, actions, roster, portalRef, disabled: busy,
         change: patch => setRouting(prev => ({ ...prev, ...patch })),

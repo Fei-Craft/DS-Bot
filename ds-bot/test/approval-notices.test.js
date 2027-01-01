@@ -74,3 +74,22 @@ test('a retained conversation can be covered or in an unfocused window', () => {
     assert.equal(page.shown.length, 1, `covered=${covered}, focused=${focused}`)
   }
 })
+
+test('humanizes MCP and snake_case tool IDs in system notification bodies', () => {
+  const page = windowWith()
+  page.noticeApprovals({ work: page.work, roster: page.roster, shownSession: () => 'a', openSession: page.openSession, since: 100 })
+  page.work.set({
+    bots: {},
+    approvals: [
+      { id: 'x1', botId: 'b', roomId: 'r1', tool: 'mcp__github__create_issue', at: 200 },
+      { id: 'x2', botId: 'b', sessionId: 'b', tool: 'web_search_v2', at: 201 },
+    ],
+  })
+  assert.deepEqual(
+    page.shown.map(note => [note.title, note.body]),
+    [
+      ['Writer is waiting for your approval', 'Ops · GitHub: create issue'],
+      ['Writer is waiting for your approval', 'web search'],
+    ],
+  )
+})

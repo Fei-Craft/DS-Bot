@@ -3,7 +3,7 @@ import { EMPTY_LIST, NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK, NO_CONN_HOOK }
 import { createChunkLoader } from './retryable-lazy.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
+import { ComposerPlus, ComposerVoice, composerSendQueuedPlaceholder } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
   clearDraftIfContentMatches,
@@ -2877,13 +2877,9 @@ export const Composer = memo(function Composer({
     && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
   const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
   const effectivePlaceholder = canSteerQueuedEmpty
-    ? (enterToSend
-      ? t('Press Enter to steer queued messages')
-      : t('Press {shortcut} to steer queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+    ? composerSendQueuedPlaceholder({ running: true, enterToSend, shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' })
     : canSendQueuedEmpty
-      ? (enterToSend
-        ? t('Press Enter to send queued messages')
-        : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+      ? composerSendQueuedPlaceholder({ running: false, enterToSend, shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' })
       : placeholder
 
   const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
