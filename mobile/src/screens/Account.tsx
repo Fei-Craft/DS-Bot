@@ -35,9 +35,12 @@ import { errorText } from '../team/link.ts'
 import { t } from '../ui/i18n.ts'
 import { CloudProviderIcon } from '../ui/icons.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
-import { CloudSignInPending } from './CloudSignInPending.tsx'
 import { Page, PageScroll, Row, Section } from '../ui/form.tsx'
 import { TopBar } from '../ui/top-bar.tsx'
+import { CloudSignInPending } from './CloudSignInPending.tsx'
+import { clearAllDraftAttachments } from './chat/draft-attachments.ts'
+import { clearAllChatDrafts } from './chat/draft-state.ts'
+import { clearAllDraftText } from './chat/draft-text.ts'
 
 const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
   google: 'Google',
@@ -138,6 +141,9 @@ export function Account({ navigation }: { navigation?: any }) {
     setError(null)
     try {
       await signOutDshAuth(dshServer)
+      clearAllChatDrafts()
+      clearAllDraftText()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
     } catch (failure) {
       setError(errorText(failure))
     } finally {
@@ -181,6 +187,9 @@ export function Account({ navigation }: { navigation?: any }) {
     setError(null)
     try {
       await signOutCloudAuth()
+      clearAllChatDrafts()
+      clearAllDraftText()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
     } catch (failure) {
       setError(errorText(failure))
     } finally {

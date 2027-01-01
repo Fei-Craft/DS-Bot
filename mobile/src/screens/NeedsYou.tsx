@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { AppState, KeyboardAvoidingView, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, View } from 'react-native'
 import * as Haptics from 'expo-haptics'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -38,7 +38,16 @@ import {
   learningTitle,
   secretTitle,
 } from './chat/pending-cards.tsx'
-import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
+import {
+  DraftProvider,
+  inboxRowDraftKey,
+  keepDrafts,
+  keepHostDrafts,
+  useChatDrafts,
+  viewDraftIdentity,
+  viewDraftKey,
+  type Drafts,
+} from './chat/draft-state.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { cleanPreview } from './chat/settled.ts'
 import { ViewBlueprintBody } from './chat/view.tsx'
@@ -277,7 +286,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       return (
         <View style={styles.bodyStack}>
           {view.title ? <Text style={[styles.cardTitle, { color: p.ink }]}>{view.title}</Text> : null}
-          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} root={view.view} p={p} onSettled={onSettled} />
+          <ViewBlueprintBody sessionId={row.sessionId} id={view.id} draftId={viewDraftIdentity(view, 'tail')} root={view.view} p={p} onSettled={onSettled} />
         </View>
       )
     }
@@ -383,6 +392,16 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
   }
 }
 
+function ChatScopedDraftProvider({ chatKey, children }: { chatKey: string; children: ReactNode }) {
+  const drafts = useChatDrafts(chatKey)
+  return <DraftProvider value={drafts}>{children}</DraftProvider>
+}
+
+function InboxDraftScope({ chatKey, fallback, children }: { chatKey: string | null; fallback: Drafts; children: ReactNode }) {
+  if (chatKey === null) return <DraftProvider value={fallback}>{children}</DraftProvider>
+  return <ChatScopedDraftProvider chatKey={chatKey}>{children}</ChatScopedDraftProvider>
+}
+
 function EmptyState({ text, p }: { text: string; p: Palette }) {
   return (
     <View style={styles.empty}>
@@ -442,12 +461,22 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
   const roomById = useMemo(() => new Map(rooms.map(room => [room.id, room])), [rooms])
 
   const items = useMemo(() => pendingItemsOf(team), [team])
+  const teamReady = team !== null
   const questionDraftSig = Object.entries(team?.questions ?? {}).map(([sid, q]) => `${sid}:${q.id}`).join()
-  const viewDraftSig = Object.entries(team?.views ?? {}).map(([sid, v]) => `${sid}:${v.id ?? ''}`).join()
+  const viewDraftKeys = Object.entries(team?.views ?? {})
+    .map(([sid, v]) => viewDraftKey(sid, v, 'tail'))
+    .filter((key): key is string => key !== undefined)
+  const viewDraftSig = viewDraftKeys.join()
   useEffect(() => {
-    keepDrafts(drafts, 'question:', Object.entries(team?.questions ?? {}).map(([sid, q]) => `question:${sid}:${q.id}`))
-    keepDrafts(drafts, 'view:', Object.entries(team?.views ?? {}).map(([sid, v]) => `view:${sid}:${v.id ?? ''}`))
-  }, [drafts, questionDraftSig, viewDraftSig])
+    if (!teamReady) return
+    const waitingQuestions = Object.entries(team?.questions ?? {}).map(([sid, q]) => `question:${sid}:${q.id}`)
+    keepDrafts(drafts, 'question:', waitingQuestions)
+    keepDrafts(drafts, 'view:', viewDraftKeys)
+    if (hostId !== '') {
+      keepHostDrafts(hostId, 'question:', waitingQuestions)
+      keepHostDrafts(hostId, 'view:', viewDraftKeys, { inboxOnly: true, includeTailFallback: true })
+    }
+  }, [teamReady, hostId, drafts, questionDraftSig, viewDraftSig])
   const gone = useLeaving(items)
   const visible = useMemo(() => {
     const seenKeys = new Set<string>()
@@ -645,16 +674,18 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
                   </Text>
                 ) : (
                   <View style={styles.cardBody}>
-                    <ItemBody
-                      row={row}
-                      bot={bot}
-                      team={team}
-                      call={call}
-                      onOpen={onOpen}
-                      onOpenConnector={onOpenConnector}
-                      onSettled={onSettled}
-                      p={p}
-                    />
+                    <InboxDraftScope chatKey={inboxRowDraftKey(hostId, row, bot?.sessionId, target)} fallback={drafts}>
+                      <ItemBody
+                        row={row}
+                        bot={bot}
+                        team={team}
+                        call={call}
+                        onOpen={onOpen}
+                        onOpenConnector={onOpenConnector}
+                        onSettled={onSettled}
+                        p={p}
+                      />
+                    </InboxDraftScope>
                   </View>
                 )}
               </View>

@@ -1,4 +1,4 @@
-import { useContext, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Image, Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { ScrollView as GHScrollView } from 'react-native-gesture-handler'
 import * as Clipboard from 'expo-clipboard'
@@ -13,7 +13,7 @@ import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { Markdown, Selecting, registerDeepViewFenceRenderer } from './markdown.tsx'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
-import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
+import { clearDrafts, useDrafts, usePersistentState, viewDraftKey } from './draft-state.ts'
 import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, toggleOptionSelection } from './inline-views.ts'
 import { settledFormFieldValue, settledViewValues, type SettledViewAnswer } from './settled.ts'
 
@@ -62,8 +62,7 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, settledAnswer,
   unframed?: boolean
   onSettled?: () => void
 }) {
-  const identity = id ?? draftId
-  const draftKey = identity === undefined ? undefined : `view:${sessionId}:${identity}`
+  const draftKey = viewDraftKey(sessionId, { id }, draftId, { displayOnly })
   const drafts = useDrafts()
   const [inputs, setInputs] = usePersistentState<Map<string, unknown>>(draftKey, () => {
     const defaults = collectInputs(root)
@@ -405,21 +404,30 @@ function ChoiceNode({ n, val, p, readOnly, inputs, setInputs }: {
   const declaredValues = useMemo(() => new Set(options.map(choiceValue)), [options])
   const current = inputs.get(id) ?? inputDefault(n)
   const [customDraft, setCustomDraft] = useState(() => initialChoiceCustomDraft(current, declaredValues, multi))
+  const localExpectedRef = useRef<unknown>(current)
+  useEffect(() => {
+    if (Object.is(current, localExpectedRef.current)) return
+    localExpectedRef.current = current
+    setCustomDraft(initialChoiceCustomDraft(current, declaredValues, multi))
+  }, [current, declaredValues, multi])
   const short = !multi && !allowCustom && options.every(o => String(choiceValue(o)).length <= 12)
   const pick = (v: unknown) => {
     if (readOnly) return
     if (multi) {
       const list = Array.isArray(current) ? current : []
       const next = list.includes(v) ? list.filter(item => item !== v) : [...list, v]
+      localExpectedRef.current = next
       setInputs(prev => new Map(prev).set(id, next))
     } else {
       if (customDraft !== '') setCustomDraft('')
+      localExpectedRef.current = v
       setInputs(prev => new Map(prev).set(id, v))
     }
   }
   const updateCustom = (raw: string) => {
     if (readOnly) return
     const { draft, nextValue } = applyChoiceCustomDraft(current, raw, declaredValues, inputDefault(n), multi)
+    localExpectedRef.current = nextValue
     setCustomDraft(draft)
     setInputs(prev => new Map(prev).set(id, nextValue))
   }

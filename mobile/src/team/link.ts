@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
 import type { RpcClient } from '../../../link/src/index.ts'
 import { isRelayCapacityError, RELAY_ERROR_MESSAGES, relayCapacityCode } from '../../../link/src/errors.ts'
-import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
+import { callBot, callBotBinary, callBotState, linkUsesCloudAuth, openLink, type TeamState } from '../connection.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
 import { probeDocumentStaging } from './document-staging.ts'
 import { ensureUnlock } from './gate'
@@ -34,6 +34,9 @@ export const FOREGROUND_PROBE_MS = 8_000
 // handshake budget, which is exactly the wait people see when they switch back to the app, so
 // that attempt is bounded and a stalled one is retried at once with the normal budget.
 export const RESUME_CONNECT_MS = 4_000
+// Safety cap on `onBeforeClose` flush (e.g. `stage-upload-abort`) before destroying
+// a departing RpcClient so teardown never hangs on a dead socket.
+const CLOSE_FLUSH_TIMEOUT_MS = 2_000
 // Writes that settle pending items without always bumping state.revision.
 const PENDING_MUTATING = new Set([
   'approval-answer',
@@ -76,12 +79,23 @@ function syncPhotoCacheHost(hostDeviceId: string): void {
 export interface Hello { api: number | null; capabilities: string[]; boot: string; seq: number; revision?: number }
 interface Asked { since: number; gen: number }
 export type FeedHandler = (event: string, data: any) => void
+export type AuthChangeSource = 'cloud' | 'dsh'
+export interface TeamLinkCloseInfo {
+  usesCloudAuth?: boolean
+  authSource?: AuthChangeSource
+}
 export interface TeamLinkHooks {
   keepAliveInBackground?: () => boolean
-  subscribeCloudAuth?: (listener: () => void) => () => void
+  subscribeCloudAuth?: (listener: (source?: AuthChangeSource) => void) => () => void
   onDialState?: (dialing: boolean) => void
   onConnected?: (hello: Hello, call: (endpoint: string, payload?: unknown) => Promise<unknown>) => void
   onDisconnected?: () => void
+  onBeforeClose?: (
+    hostDeviceId: string,
+    rawCall: ((endpoint: string, payload?: unknown) => Promise<unknown>) | undefined,
+    reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
+    info?: TeamLinkCloseInfo,
+  ) => Promise<void> | void
   loadCursor?: () => Promise<{ boot: string; seq: number } | null>
   onCursor?: (boot: string, seq: number) => void
 }
@@ -142,6 +156,109 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [authError, setAuthError] = useState<string | null>(null)
   const [hello, setHello] = useState<Hello | null>(null)
   const clientRef = useRef<RpcClient | undefined>(undefined)
+  const closingClientsRef = useRef<WeakMap<RpcClient, Promise<void>>>(new WeakMap())
+  const closeClientGracefully = useCallback((
+    client: RpcClient,
+    hostDeviceId: string,
+    reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
+    server: string = computerRef.current.server,
+    authSources?: AuthChangeSource | AuthChangeSource[],
+  ): Promise<void> => {
+    const existing = closingClientsRef.current.get(client)
+    if (existing !== undefined) return existing
+    const beforeClose = hooksRef.current?.onBeforeClose
+    let done: Promise<void>
+    if (beforeClose === undefined) {
+      done = Promise.resolve(client.close()).catch(() => {})
+    } else {
+      const rawCall = (endpoint: string, payload: unknown = {}) => callBot(client, endpoint, payload)
+      const usesCloudAuth = linkUsesCloudAuth(client, hostDeviceId, server)
+      const sources: (AuthChangeSource | undefined)[] = Array.isArray(authSources)
+        ? (authSources.length > 0 ? authSources : [undefined])
+        : [authSources]
+      const pendingList: Promise<void>[] = []
+      for (const authSource of sources) {
+        const closeInfo: TeamLinkCloseInfo | undefined = usesCloudAuth === undefined && authSource === undefined
+          ? undefined
+          : {
+              ...(usesCloudAuth === undefined ? {} : { usesCloudAuth }),
+              ...(authSource === undefined ? {} : { authSource }),
+            }
+        let pending: Promise<void> | void
+        try {
+          pending = beforeClose(hostDeviceId, rawCall, reason, closeInfo)
+        } catch {
+          pending = undefined
+        }
+        if (pending !== undefined && typeof (pending as Promise<void>).then === 'function') {
+          pendingList.push(pending)
+        }
+      }
+      if (pendingList.length > 0) {
+        done = new Promise<void>(resolve => {
+          let closed = false
+          const finish = () => {
+            if (closed) return
+            closed = true
+            clearTimeout(timer)
+            void Promise.resolve(client.close()).catch(() => {}).finally(resolve)
+          }
+          const timer = setTimeout(finish, CLOSE_FLUSH_TIMEOUT_MS)
+          if (typeof (timer as { unref?: () => void }).unref === 'function') {
+            ;(timer as { unref: () => void }).unref()
+          }
+          void Promise.allSettled(pendingList).finally(finish)
+        })
+      } else {
+        done = Promise.resolve(client.close()).catch(() => {})
+      }
+    }
+    closingClientsRef.current.set(client, done)
+    return done
+  }, [])
+  const runBeforeCloseOffline = useCallback((
+    hostDeviceId: string,
+    reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
+    server: string = computerRef.current.server,
+    authSource?: AuthChangeSource,
+  ): Promise<void> => {
+    const beforeClose = hooksRef.current?.onBeforeClose
+    if (beforeClose === undefined) return Promise.resolve()
+    const usesCloudAuth = linkUsesCloudAuth(undefined, hostDeviceId, server)
+    const closeInfo: TeamLinkCloseInfo | undefined = usesCloudAuth === undefined && authSource === undefined
+      ? undefined
+      : {
+          ...(usesCloudAuth === undefined ? {} : { usesCloudAuth }),
+          ...(authSource === undefined ? {} : { authSource }),
+        }
+    let pending: Promise<void> | void
+    try {
+      pending = beforeClose(hostDeviceId, undefined, reason, closeInfo)
+    } catch {
+      pending = undefined
+    }
+    if (pending !== undefined && typeof (pending as Promise<void>).then === 'function') {
+      return new Promise<void>(resolve => {
+        let finished = false
+        const finish = () => {
+          if (finished) return
+          finished = true
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = setTimeout(finish, CLOSE_FLUSH_TIMEOUT_MS)
+        if (typeof (timer as { unref?: () => void }).unref === 'function') {
+          ;(timer as { unref: () => void }).unref()
+        }
+        void Promise.resolve(pending).catch(() => {}).finally(finish)
+      })
+    }
+    return Promise.resolve()
+  }, [])
+  const closeClientImmediately = useCallback((client: RpcClient): void => {
+    if (closingClientsRef.current.has(client)) return
+    closingClientsRef.current.set(client, Promise.resolve(client.close()).catch(() => {}))
+  }, [])
   // The newest revision the phone has taken. It only goes up for one computer.
   const revision = useRef<number>(-1)
   // Revision last advanced directly by a phone-originated write RPC response; lets the
@@ -178,7 +295,6 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   if (switched) {
     hostRef.current = computer.hostDeviceId
     syncPhotoCacheHost(computer.hostDeviceId)
-    void clientRef.current?.close()
     clientRef.current = undefined
     revision.current = -1
     localAppliedRevision.current = -1
@@ -295,6 +411,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const call = useCallback(async (endpoint: string, payload: unknown = {}) => {
     const client = clientRef.current
     if (client === undefined || hostRef.current !== computer.hostDeviceId) throw offline()
+    // `stage-upload-abort` is never gated and may be fired synchronously right before
+    // `useTeamLink` closes the previous client on a host switch; dispatch immediately
+    // without yielding a microtask on `ensureUnlock`.
+    if (endpoint === 'stage-upload-abort') return await callBot(client, endpoint, payload)
     const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
     let guessed = false
     try {
@@ -423,13 +543,36 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     }
   }, [computer.hostDeviceId])
 
+  // Track component mount lifetime before the connection effect so its cleanup
+  // runs first on unmount, distinguishing a true unmount from a same-host
+  // parameter update (e.g. server, hostKey, identity, or apply change).
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
   useEffect(() => {
     let stopped = false
     let configBlocked = false
     let connecting = false
     let connectAttempt = 0
     let dialAbort: AbortController | undefined
-    let reconnectAfterConnect = false
+    const pendingAuthSources = new Set<AuthChangeSource>()
+    const drainPendingAuthSources = (): AuthChangeSource[] => {
+      if (pendingAuthSources.size === 0) return []
+      const sources = [...pendingAuthSources]
+      pendingAuthSources.clear()
+      return sources
+    }
+    const runBeforeCloseOfflineAll = (
+      hostDeviceId: string,
+      reason: 'host-switch' | 'unmount' | 'cloud-auth' | 'reconnect',
+      server: string,
+      sources: AuthChangeSource[],
+    ): Promise<void> => Promise.allSettled(
+      sources.map(source => runBeforeCloseOffline(hostDeviceId, reason, server, source)),
+    ).then(() => {})
     let pendingReconnect = false
     let leftForeground = false
     let hadLink = false
@@ -515,14 +658,15 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       const client = activeClient
       if (client === undefined) {
         if (connecting) {
+          const authSources = drainPendingAuthSources()
           connectAttempt += 1
           dialAbort?.abort()
           dialAbort = undefined
           connecting = false
           hooksRef.current?.onDialState?.(false)
           pendingReconnect = false
-          reconnectAfterConnect = false
           bgDisconnected = true
+          if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
         }
         return
       }
@@ -533,7 +677,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       setLinked(false)
       setSupportsBinary(false)
       hooksRef.current?.onDisconnected?.()
-      void client.close()
+      closeClientImmediately(client)
     }
     const offTransfersIdle = onTransferHoldsIdle(() => {
       if (bgDisconnectPending) disconnectForBackground()
@@ -594,7 +738,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         })
         if (dialAbort === controller) dialAbort = undefined
         if (superseded() || (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true)) {
-          void client.close()
+          closeClientImmediately(client)
           return
         }
         activeClient = client
@@ -665,23 +809,25 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setLinked(false)
           setSupportsBinary(false)
           if (reasonRejected) {
+            const authSources = drainPendingAuthSources()
             setError(errorText(reason))
             setAuthError(null)
             pendingReconnect = false
-            reconnectAfterConnect = false
             clearTimeout(timer)
             setTeam(null)
             hooksRef.current?.onDisconnected?.()
+            if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
             return
           }
           if (reasonConfigBlocked) {
+            const authSources = drainPendingAuthSources()
             setError(errorText(reason))
             setAuthError(null)
             configBlocked = true
             pendingReconnect = false
-            reconnectAfterConnect = false
             clearTimeout(timer)
             hooksRef.current?.onDisconnected?.()
+            if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
             return
           }
           if (reasonAuth || reasonCapacity) {
@@ -714,14 +860,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           callBot<Hello>(client, 'hello', {}),
           hooksRef.current?.loadCursor?.().catch(() => null) ?? Promise.resolve(null),
         ])
-        if (superseded() || clientRef.current !== client) { void client.close(); return }
+        if (superseded() || clientRef.current !== client) { closeClientImmediately(client); return }
         if (helloResult.api === null) {
           if (activeClient === client) activeClient = undefined
           detach(client)
           setError(t('Update DS Bot on the computer to use this phone.'))
           setLinked(false)
           setSupportsBinary(false)
-          void client.close()
+          closeClientImmediately(client)
           connecting = false
           scheduleReconnect()
           return
@@ -821,7 +967,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         })
       } catch (failure) {
         if (superseded()) {
-          if (client !== undefined && clientRef.current !== client) void client.close()
+          if (client !== undefined && clientRef.current !== client) closeClientImmediately(client)
           return
         }
         const closedAlready = client !== undefined && clientRef.current !== client
@@ -832,7 +978,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setLinked(false)
           setSupportsBinary(false)
           if (notifiedConnected) hooksRef.current?.onDisconnected?.()
-          void client.close()
+          closeClientImmediately(client)
         }
         const failureCode = (failure as { code?: unknown })?.code
         const handledByOnClose = closedAlready && failureCode === 'TRANSPORT_CLOSED'
@@ -851,25 +997,26 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           // Terminal pairing errors are final: unpairing must stop every form of automatic
           // reconnect, including one armed while this dial was still in flight (cloud account
           // state change) or already waiting on a timer. Otherwise the finally block below
-          // would honor `reconnectAfterConnect` and dial again at once.
+          // would honor `pendingAuthSources` and dial again at once.
+          const authSources = drainPendingAuthSources()
           pendingReconnect = false
-          reconnectAfterConnect = false
           clearTimeout(timer)
           setTeam(null)
+          if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
         } else if (nonRetryableConfigError(effectiveFailure)) {
           // Deterministic config errors (e.g. nonlocal ws:// on Android) cannot succeed until
           // the user re-pairs; stop retrying without wiping saved team state.
+          const authSources = drainPendingAuthSources()
           configBlocked = true
           pendingReconnect = false
-          reconnectAfterConnect = false
           clearTimeout(timer)
-        } else if (!closedAlready && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
+          if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
+        } else if (!closedAlready && pendingAuthSources.size === 0 && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           connecting = false
           pendingReconnect = false
           // A bounded attempt that gave up early is retried at once, now with the full budget,
           // so a dial that stalled on waking costs the wait of the bound and not of the whole timeout.
-          if (reconnectAfterConnect || (budget !== undefined && !authFailed && !capacityFailed)) {
-            reconnectAfterConnect = false
+          if (budget !== undefined && !authFailed && !capacityFailed) {
             failStreak = 0
             capacityStreak = 0
             linkedAt = 0
@@ -886,8 +1033,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (myAttempt !== connectAttempt) return
         connecting = false
         hooksRef.current?.onDialState?.(false)
-        if (reconnectAfterConnect && !stopped) {
-          reconnectAfterConnect = false
+        if (pendingAuthSources.size > 0 && !stopped) {
+          const authSources = drainPendingAuthSources()
           pendingReconnect = false
           failStreak = 0
           capacityStreak = 0
@@ -901,10 +1048,21 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             setLinked(false)
             setSupportsBinary(false)
             hooksRef.current?.onDisconnected?.()
-            void current.close()
-          }
-          if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
-            void connect()
+            const gen = connectAttempt
+            void closeClientGracefully(current, computer.hostDeviceId, 'cloud-auth', computer.server, authSources).then(() => {
+              if (stopped || configBlocked || gen !== connectAttempt) return
+              if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+                void connect()
+              }
+            })
+          } else {
+            const gen = connectAttempt
+            void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources).then(() => {
+              if (stopped || configBlocked || gen !== connectAttempt) return
+              if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+                void connect()
+              }
+            })
           }
         } else if (pendingReconnect && !stopped && clientRef.current === undefined && !bgDisconnected) {
           pendingReconnect = false
@@ -915,15 +1073,19 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
       }
     }
-    const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
-      if (stopped || configBlocked) return
+    const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.((source: AuthChangeSource = 'cloud') => {
+      if (stopped) return
+      if (configBlocked) {
+        void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, source)
+        return
+      }
       setAuthError(null)
       failStreak = 0
       capacityStreak = 0
       linkedAt = 0
       clearTimeout(timer)
       if (connecting) {
-        reconnectAfterConnect = true
+        pendingAuthSources.add(source)
         return
       }
       const current = activeClient
@@ -934,11 +1096,22 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         setLinked(false)
         setSupportsBinary(false)
         hooksRef.current?.onDisconnected?.()
-        void current.close()
+        const gen = connectAttempt
+        void closeClientGracefully(current, computer.hostDeviceId, 'cloud-auth', computer.server, source).then(() => {
+          if (stopped || configBlocked || gen !== connectAttempt) return
+          if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+            void connect()
+          }
+        })
+        return
       }
-      if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
-        void connect()
-      }
+      const gen = connectAttempt
+      void runBeforeCloseOffline(computer.hostDeviceId, 'cloud-auth', computer.server, source).then(() => {
+        if (stopped || configBlocked || gen !== connectAttempt) return
+        if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+          void connect()
+        }
+      })
     })
     void connect()
     const foreground = AppState.addEventListener('change', status => {
@@ -971,13 +1144,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (connecting && resumedFromBg) {
           // Abort and supersede any pre-background dial so it cannot finish later
           // and evict the new foreground socket with CONNECTION_REPLACED.
+          const authSources = drainPendingAuthSources()
           connectAttempt += 1
           dialAbort?.abort()
           dialAbort = undefined
           connecting = false
           hooksRef.current?.onDialState?.(false)
           pendingReconnect = false
-          reconnectAfterConnect = false
+          if (authSources.length > 0) void runBeforeCloseOfflineAll(computer.hostDeviceId, 'cloud-auth', computer.server, authSources)
         }
         // The app is awake again: bound this fresh dial, as waking is when a dial stalls. A dial
         // still in flight keeps the budget it started with, so only the replacement armed above
@@ -1005,9 +1179,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       foreground.remove()
       hooksRef.current?.onDialState?.(false)
       if (activeClient !== undefined) {
+        const current = activeClient
+        activeClient = undefined
+        detach(current)
         hooksRef.current?.onDisconnected?.()
-        void activeClient.close()
-        detach(activeClient)
+        const reason = hostRef.current !== computer.hostDeviceId
+          ? 'host-switch'
+          : !mountedRef.current
+            ? 'unmount'
+            : 'reconnect'
+        closeClientGracefully(current, computer.hostDeviceId, reason, computer.server)
       }
     }
   }, [

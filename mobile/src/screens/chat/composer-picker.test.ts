@@ -728,6 +728,7 @@ test('Composer and ChatView wire synchronous refs and async /side guards', () =>
   assert.match(composer, /reconcileSubmittedSlashDraft\(/)
   assert.match(composer, /subscribeDraftText\(chatKey,/)
   assert.match(composer, /clearDraftTextIfUnchanged\(chatKey, submitted, submittedVersion\)/)
+  assert.match(composer, /clearDraftTextIfUnchanged\(chatKey, typed, submittedVersion\)/)
   assert.match(composer, /activeComposerTrigger\(value, at, \{ mentionBots \}\)/)
   assert.match(composer, /pickerItemsFor\(text, caret\)/)
   assert.match(composer, /activeComposerTrigger\(currentText, caretRef\.current, \{ mentionBots \}\)/)

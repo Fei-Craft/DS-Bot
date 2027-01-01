@@ -277,6 +277,30 @@ function isLocalRelayHost(hostname: string): boolean {
     || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
 }
 
+const clientCloudAuth = new WeakMap<RpcClient, boolean>()
+const hostCloudAuth = new Map<string, boolean>()
+
+function hostCloudAuthKey(hostDeviceId: string, server: string): string {
+  return `${hostDeviceId}\0${server}`
+}
+
+/**
+ * Reports whether an opened RpcClient (or the last successfully connected link
+ * for a `(hostDeviceId, server)` pair) actually used a cloud account token via
+ * `resolveRelayTokenIssuer`. Returns `undefined` if no connection has succeeded yet.
+ */
+export function linkUsesCloudAuth(
+  client: RpcClient | undefined,
+  hostDeviceId: string,
+  server: string,
+): boolean | undefined {
+  if (client !== undefined) {
+    const recorded = clientCloudAuth.get(client)
+    if (recorded !== undefined) return recorded
+  }
+  return hostCloudAuth.get(hostCloudAuthKey(hostDeviceId, server))
+}
+
 /** Opens the encrypted link to the computer. The pairing code goes only with the first connection. */
 export async function openLink(
   computer: SavedComputer,
@@ -371,6 +395,8 @@ export async function openLink(
         await client.close().catch(() => {})
         throwIfAborted()
       }
+      clientCloudAuth.set(client, false)
+      hostCloudAuth.set(hostCloudAuthKey(computer.hostDeviceId, computer.server), false)
       return client
     } catch (failure) {
       if ((failure as { code?: unknown })?.code === 'ACCOUNT_AUTH_INVALID') {
@@ -406,6 +432,7 @@ export async function openLink(
       ? await resolveRelayTokenIssuer(computer.server, { bypassCache: forceRefresh, sessionIssuer: session.issuer, signal })
       : null
     throwIfAborted()
+    const usesCloudAuth = expectedIssuer !== null
     const relay = new RelayTransport(socketUrl, {
       deviceId: identity.deviceId,
       identityKey: identity.publicKey,
@@ -438,6 +465,8 @@ export async function openLink(
         await client.close().catch(() => {})
         throwIfAborted()
       }
+      clientCloudAuth.set(client, usesCloudAuth)
+      hostCloudAuth.set(hostCloudAuthKey(computer.hostDeviceId, computer.server), usesCloudAuth)
       return client
     } finally {
       signal?.removeEventListener('abort', onAbort)

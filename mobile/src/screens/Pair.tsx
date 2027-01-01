@@ -41,6 +41,9 @@ import { t } from '../ui/i18n.ts'
 import { CloudProviderIcon } from '../ui/icons.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { CloudSignInPending } from './CloudSignInPending.tsx'
+import { clearAllDraftAttachments } from './chat/draft-attachments.ts'
+import { clearAllChatDrafts } from './chat/draft-state.ts'
+import { clearAllDraftText } from './chat/draft-text.ts'
 
 const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
   google: 'Google',
@@ -269,6 +272,42 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
     }
   }, [pair])
 
+  const handleDshSignOut = useCallback(async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      await signOutDshAuth(dshServerRef.current)
+      clearAllChatDrafts()
+      clearAllDraftText()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [])
+
+  const handleSignOut = useCallback(async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      await signOutCloudAuth()
+      clearAllChatDrafts()
+      clearAllDraftText()
+      await clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }, [])
+
   useEffect(() => {
     if (offer === null || offer === undefined) return
     needsSignInRef.current = false
@@ -315,7 +354,12 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
                 <Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} numberOfLines={1}>
                   {dshSession.account}
                 </Text>
-                <Pressable accessibilityRole="button" onPress={() => void signOutDshAuth(dshServer)} style={[styles.cloudBtn, { backgroundColor: p.main }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => void handleDshSignOut()}
+                  style={[styles.cloudBtn, { backgroundColor: p.main, opacity: busy ? 0.5 : 1 }]}
+                >
                   <Text style={[typeScale.small, { color: p.ink }]}>{t('Sign out')}</Text>
                 </Pressable>
               </View>
@@ -374,7 +418,12 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
                 <Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} numberOfLines={1}>
                   {cloudSession.user?.displayName || cloudSession.user?.email || t('Signed in')}
                 </Text>
-                <Pressable accessibilityRole="button" onPress={() => void signOutCloudAuth()} style={[styles.cloudBtn, { backgroundColor: p.main }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => void handleSignOut()}
+                  style={[styles.cloudBtn, { backgroundColor: p.main, opacity: busy ? 0.5 : 1 }]}
+                >
                   <Text style={[typeScale.small, { color: p.ink }]}>{t('Sign out')}</Text>
                 </Pressable>
               </View>

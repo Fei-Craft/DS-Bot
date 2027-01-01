@@ -57,6 +57,7 @@ before(async () => {
             export const callBot = (...args) => globalThis.__syncTestHooks.callBot(...args)
             export const callBotBinary = (...args) => (globalThis.__syncTestHooks.callBotBinary ?? globalThis.__syncTestHooks.callBot)(...args)
             export const callBotState = (...args) => globalThis.__syncTestHooks.callBotState(...args)
+            export const linkUsesCloudAuth = (...args) => globalThis.__syncTestHooks.linkUsesCloudAuth?.(...args)
           `,
         }
       }
@@ -2141,6 +2142,197 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
 })
 
+test('useTeamLink awaits hooks.onBeforeClose before closing RpcClient on host switch, cloud-auth, and unmount', async (t) => {
+  const events: string[] = []
+  let closed = false
+  let pendingReject: ((err: Error) => void) | undefined
+  let resolveAbort: (() => void) | undefined
+  let cloudAuthListener: (() => void) | undefined
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (closed) {
+        events.push(`rejected-closed:${endpoint}`)
+        throw Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' })
+      }
+      events.push(`rpc-start:${endpoint}:${JSON.stringify(payload)}`)
+      await new Promise<void>((resolve, reject) => {
+        pendingReject = reject
+        resolveAbort = () => {
+          pendingReject = undefined
+          events.push(`rpc-done:${endpoint}`)
+          resolve()
+        }
+      })
+      return {}
+    },
+    onClose() {
+      closed = true
+      events.push('client-close')
+      pendingReject?.(Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' }))
+      pendingReject = undefined
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: (ep: string, payload?: unknown) => Promise<unknown>, reason: string) {
+        events.push(`before-close:${reason}:${hostId}`)
+        return rawCall('stage-upload-abort', { id: `staged-${reason}-${hostId}` }).then(() => {})
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  // Mount and let initial link connect on h1.
+  const first = h.render({ server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC 1' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+
+  // 1. Host switch from h1 to h2: clientRef is detached immediately, abort RPC runs on h1 before close().
+  const switched = h.render({ server: 's', hostDeviceId: 'h2', hostKey: 'k2', name: 'PC 2' })
+  const callOld = first.call('state', { since: -1 })
+  const callNewBeforeConnect = switched.call('state', { since: -1 })
+  await assert.rejects(() => callOld, { code: 'link/offline' })
+  await assert.rejects(() => callNewBeforeConnect, { code: 'link/offline' })
+  assert.equal(closed, false, 'client.close() must wait for onBeforeClose abort RPC to settle')
+  assert.ok(events.includes('before-close:host-switch:h1'))
+  assert.ok(events.some(e => e.startsWith('rpc-start:stage-upload-abort:')))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+
+  // Wait for h2 to connect, then test cloud-auth teardown.
+  closed = false
+  events.length = 0
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const openCountBeforeCloudAuth = h.openArgs.length
+  cloudAuthListener?.()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(closed, false, 'cloud-auth close must wait for onBeforeClose')
+  assert.equal(h.openArgs.length, openCountBeforeCloudAuth, 'cloud-auth must not dial replacement connection before old client closes')
+  assert.ok(events.includes('before-close:cloud-auth:h2'))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+  assert.equal(h.openArgs.length, openCountBeforeCloudAuth + 1, 'cloud-auth dials replacement connection after old client closes')
+
+  // Wait for h2 to reconnect, then test unmount teardown.
+  closed = false
+  events.length = 0
+  await new Promise(resolve => setTimeout(resolve, 30))
+  h.cleanup()
+  assert.equal(closed, false, 'unmount close must wait for onBeforeClose')
+  assert.ok(events.includes('before-close:unmount:h2'))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+})
+
+test('useTeamLink does not bypass closingClientsRef when hello settles during graceful onBeforeClose', async (t) => {
+  const events: string[] = []
+  let closed = false
+  let resolveHello: ((val: { api: number; capabilities: string[]; boot: string; seq: number }) => void) | undefined
+  let resolveAbort: (() => void) | undefined
+
+  const h = mountUseTeamLink({
+    onHelloCall: () => new Promise(resolve => { resolveHello = resolve }),
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    async onRawCallBot(endpoint) {
+      if (closed) throw Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' })
+      events.push(`rpc-start:${endpoint}`)
+      await new Promise<void>(resolve => {
+        resolveAbort = () => {
+          events.push(`rpc-done:${endpoint}`)
+          resolve()
+        }
+      })
+      return {}
+    },
+    onClose() {
+      closed = true
+      events.push('client-close')
+    },
+    linkHooks: {
+      onBeforeClose(_hostId: string, rawCall: (ep: string, payload?: unknown) => Promise<unknown>) {
+        return rawCall('stage-upload-abort', { id: 'staged-mid-hello' }).then(() => {})
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render({ server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC 1' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(resolveHello, 'hello RPC should be in flight')
+
+  // Unmount while hello is still pending: closeClientGracefully starts onBeforeClose on client.
+  h.cleanup()
+  assert.equal(closed, false)
+  assert.ok(events.includes('rpc-start:stage-upload-abort'))
+
+  // Now hello resolves late on the superseded client: must NOT call client.close() directly.
+  resolveHello!({ api: 1, capabilities: [], boot: 'b1', seq: 0 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, false, 'late hello resolution must not bypass closingClientsRef and kill onBeforeClose')
+
+  // Once onBeforeClose finishes, client closes cleanly.
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+})
+
+test('useTeamLink invokes onBeforeClose(hostId, undefined, cloud-auth) when cloud-auth fires while offline', async (t) => {
+  const beforeCloseCalls: { hostId: string; hasCall: boolean; reason: string }[] = []
+  let cloudAuthListener: (() => void) | undefined
+  let resolveOfflineCleanup: (() => void) | undefined
+  let allowOpen = false
+
+  const h = mountUseTeamLink({
+    async onOpen() {
+      if (!allowOpen) throw Object.assign(new Error('offline'), { code: 'RELAY_OFFLINE' })
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: ((ep: string, payload?: unknown) => Promise<unknown>) | undefined, reason: string) {
+        beforeCloseCalls.push({ hostId, hasCall: rawCall !== undefined, reason })
+        return new Promise<void>(resolve => { resolveOfflineCleanup = resolve })
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render({ server: 's', hostDeviceId: 'h-offline', hostKey: 'k1', name: 'PC Offline' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+
+  // Trigger cloud-auth change while offline (no activeClient).
+  allowOpen = true
+  cloudAuthListener?.()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(beforeCloseCalls, [{ hostId: 'h-offline', hasCall: false, reason: 'cloud-auth' }])
+  assert.equal(h.openArgs.length, 1, 'must await offline onBeforeClose before redialing')
+
+  resolveOfflineCleanup?.()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 2, 'redials after offline onBeforeClose finishes')
+})
+
 test('useTeamLink treats NOT_PAIRED closeReason as terminal both mid-session and during initial hello RPC', async (t) => {
   const origSetTimeout = globalThis.setTimeout
   const scheduledMs: number[] = []
@@ -2412,4 +2604,305 @@ test('stale client bot/read-only write rejection after host switch does not pois
   // 4. Subsequent write on Host B must still go through without failing READ_ONLY.
   await h.render(hostB).call('bot-update', { id: 'b1', name: 'Beta2' })
   assert.equal(hostBWriteCalls, 1, 'writable Host B must not be poisoned by stale Host A read-only rejection')
+})
+
+test('useTeamLink fires onBeforeClose(cloud-auth) when cloud auth changes during a failing foreground dial', async (t) => {
+  const hostA = { server: 's-a', hostDeviceId: 'host-cloud-fail', hostKey: 'ka', name: 'Mac A' }
+  let cloudAuthListener: (() => void) | undefined
+  let rejectDial: ((err: Error) => void) | undefined
+  const beforeCloseCalls: Array<{ hostId: string; hasRawCall: boolean; reason: string }> = []
+  let openCount = 0
+
+  const h = mountUseTeamLink({
+    onOpen() {
+      openCount += 1
+      if (openCount === 1) {
+        return new Promise<void>((_resolve, reject) => { rejectDial = reject })
+      }
+      return Promise.reject(Object.assign(new Error('auth required'), { code: 'ACCOUNT_AUTH_REQUIRED' }))
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: unknown, reason: string) {
+        beforeCloseCalls.push({ hostId, hasRawCall: rawCall !== undefined, reason })
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(hostA)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(rejectDial, 'initial dial should be in flight')
+  assert.ok(cloudAuthListener, 'cloud auth listener should be registered')
+
+  // Cloud token refresh fails and fires onCloudAuthChange while openLink() is still in flight.
+  cloudAuthListener()
+  // openLink() then rejects with ACCOUNT_AUTH_EXPIRED.
+  rejectDial(Object.assign(new Error('expired'), { code: 'ACCOUNT_AUTH_EXPIRED' }))
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  assert.deepEqual(
+    beforeCloseCalls,
+    [{ hostId: 'host-cloud-fail', hasRawCall: false, reason: 'cloud-auth' }],
+    'foreground dial failure with pending reconnectAfterConnect must still run onBeforeClose(cloud-auth)',
+  )
+})
+
+test('useTeamLink passes reason=reconnect on same-host parameter updates and reason=unmount on true unmount', async (t) => {
+  const hostA1 = { server: 's-a-1', hostDeviceId: 'host-param', hostKey: 'ka', name: 'Mac A' }
+  const hostA2 = { server: 's-a-2', hostDeviceId: 'host-param', hostKey: 'ka', name: 'Mac A' }
+  const beforeCloseReasons: string[] = []
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      onBeforeClose(_hostId: string, _rawCall: unknown, reason: string) {
+        beforeCloseReasons.push(reason)
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  // 1. Mount on hostA1 and establish live client.
+  h.render(hostA1)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // 2. Update server URL while keeping the same hostDeviceId -> reason must be 'reconnect', not 'unmount'.
+  h.render(hostA2)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(beforeCloseReasons, ['reconnect'])
+
+  // 3. True unmount -> reason must be 'unmount'.
+  h.cleanup()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(beforeCloseReasons, ['reconnect', 'unmount'])
+})
+
+test('useTeamLink forwards linkUsesCloudAuth status to onBeforeClose on cloud-auth events', async (t) => {
+  const selfHosted = { server: 'wss://selfhosted.example.com/v1/link', hostDeviceId: 'host-self', hostKey: 'ks', name: 'Self Hosted' }
+  let cloudAuthListener: (() => void) | undefined
+  let resolvedUsesCloudAuth: boolean | undefined = false
+  const received: Array<{ hostId: string; hasRawCall: boolean; reason: string; usesCloudAuth?: boolean }> = []
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: unknown, reason: string, info?: { usesCloudAuth?: boolean }) {
+        received.push({ hostId, hasRawCall: rawCall !== undefined, reason, usesCloudAuth: info?.usesCloudAuth })
+      },
+    },
+  })
+  const prevLinkUsesCloudAuth = (globalThis as any).__syncTestHooks.linkUsesCloudAuth
+  ;(globalThis as any).__syncTestHooks.linkUsesCloudAuth = () => resolvedUsesCloudAuth
+  t.after(() => {
+    ;(globalThis as any).__syncTestHooks.linkUsesCloudAuth = prevLinkUsesCloudAuth
+    h.cleanup()
+  })
+
+  h.render(selfHosted)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.ok(cloudAuthListener, 'cloud auth listener should be registered')
+
+  // Connected close on self-hosted wss:// relay that does not use cloud auth
+  cloudAuthListener()
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // Subsequent cloud-auth event when relay uses cloud auth
+  resolvedUsesCloudAuth = true
+  cloudAuthListener()
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  assert.deepEqual(received, [
+    { hostId: 'host-self', hasRawCall: true, reason: 'cloud-auth', usesCloudAuth: false },
+    { hostId: 'host-self', hasRawCall: true, reason: 'cloud-auth', usesCloudAuth: true },
+  ])
+})
+
+test('useTeamLink forwards authSource to onBeforeClose and preserves both cloud and dsh when both fire while connecting', async (t) => {
+  const host = { server: 'https://dsh.r2049.cn', hostDeviceId: 'host-dsh', hostKey: 'kd', name: 'DSH Host' }
+  let authListener: ((source?: 'cloud' | 'dsh') => void) | undefined
+  const pendingOpens: Array<() => void> = []
+  const received: Array<{ reason: string; authSource?: string }> = []
+  let openCount = 0
+
+  const h = mountUseTeamLink({
+    async onOpen() {
+      openCount += 1
+      if (openCount === 1 || openCount === 2) {
+        await new Promise<void>(resolve => { pendingOpens.push(resolve) })
+      }
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: (source?: 'cloud' | 'dsh') => void) {
+        authListener = listener
+        return () => { authListener = undefined }
+      },
+      onBeforeClose(_hostId: string, _rawCall: unknown, reason: string, info?: { usesCloudAuth?: boolean; authSource?: string }) {
+        received.push({ reason, authSource: info?.authSource })
+      },
+    },
+  })
+  t.after(() => h.cleanup())
+
+  h.render(host)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(authListener, 'auth listener should be registered')
+
+  // While connecting (first openLink in flight), DSH fires first and cloud fires second:
+  // both 'dsh' and 'cloud' must be delivered to onBeforeClose without dropping either.
+  authListener('dsh')
+  authListener('cloud')
+  pendingOpens.shift()?.()
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  // While connecting on the second attempt, cloud fires first and DSH fires second:
+  // both 'cloud' and 'dsh' must again be delivered.
+  authListener('cloud')
+  authListener('dsh')
+  pendingOpens.shift()?.()
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  // Once connected, a standalone 'dsh' event must forward authSource: 'dsh'.
+  authListener('dsh')
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  assert.deepEqual(received, [
+    { reason: 'cloud-auth', authSource: 'dsh' },
+    { reason: 'cloud-auth', authSource: 'cloud' },
+    { reason: 'cloud-auth', authSource: 'cloud' },
+    { reason: 'cloud-auth', authSource: 'dsh' },
+    { reason: 'cloud-auth', authSource: 'dsh' },
+  ])
+})
+
+test('useTeamLink runs deferred cloud-auth onBeforeClose when background timer aborts an in-flight dial', async (t) => {
+  const host = { server: 'https://relay.dsbot.app', hostDeviceId: 'host-bg-abort', hostKey: 'kbg', name: 'BG Host' }
+  let authListener: ((source?: 'cloud' | 'dsh') => void) | undefined
+  let rejectOpen: ((err: Error) => void) | undefined
+  const received: Array<{ hostId: string; hasRawCall: boolean; reason: string; authSource?: string }> = []
+
+  const origSetTimeout = globalThis.setTimeout
+  let bgCallback: (() => void) | undefined
+  ;(globalThis as any).setTimeout = (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (ms === bgDisconnectMs) {
+      bgCallback = () => fn(...args)
+      return 999999 as any
+    }
+    return origSetTimeout(fn, ms, ...args)
+  }
+  const origClearTimeout = globalThis.clearTimeout
+  ;(globalThis as any).clearTimeout = (id: any) => {
+    if (id === 999999) { bgCallback = undefined; return }
+    origClearTimeout(id)
+  }
+
+  const h = mountUseTeamLink({
+    async onOpen(_attempt, signal) {
+      await new Promise<void>((_resolve, reject) => {
+        rejectOpen = reject
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: (source?: 'cloud' | 'dsh') => void) {
+        authListener = listener
+        return () => { authListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: unknown, reason: string, info?: { authSource?: string }) {
+        received.push({ hostId, hasRawCall: rawCall !== undefined, reason, authSource: info?.authSource })
+      },
+    },
+  })
+  t.after(() => {
+    ;(globalThis as any).setTimeout = origSetTimeout
+    ;(globalThis as any).clearTimeout = origClearTimeout
+    rejectOpen?.(new Error('cleanup'))
+    h.cleanup()
+  })
+
+  h.render(host)
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.ok(authListener, 'auth listener should be registered')
+
+  h.appState('background')
+  assert.ok(bgCallback, 'background disconnect timer should be scheduled')
+
+  // Cloud auth changes while mid-dial (connecting === true, activeClient === undefined)
+  authListener('cloud')
+  assert.equal(received.length, 0, 'should defer onBeforeClose while mid-dial')
+
+  // Background grace timer fires and aborts the in-flight dial
+  bgCallback()
+  await new Promise(resolve => origSetTimeout(resolve, 30))
+
+  assert.deepEqual(received, [
+    { hostId: 'host-bg-abort', hasRawCall: false, reason: 'cloud-auth', authSource: 'cloud' },
+  ])
+})
+
+test('useTeamLink runs deferred cloud-auth onBeforeClose when client.onClose fires NOT_PAIRED or ANDROID_RELAY_TLS_REQUIRED during hello', async (t) => {
+  for (const code of ['NOT_PAIRED', 'ANDROID_RELAY_TLS_REQUIRED'] as const) {
+    const host = { server: 'https://relay.dsbot.app', hostDeviceId: `host-hello-${code}`, hostKey: 'kh', name: 'Hello Host' }
+    let authListener: ((source?: 'cloud' | 'dsh') => void) | undefined
+    let rejectHello: ((err: Error) => void) | undefined
+    const received: Array<{ hostId: string; hasRawCall: boolean; reason: string; authSource?: string }> = []
+
+    const h = mountUseTeamLink({
+      async onHelloCall() {
+        return new Promise((_resolve, reject) => {
+          rejectHello = reject
+        })
+      },
+      async onStateCall() {
+        return { revision: 1, bots: [] } as TeamState
+      },
+      linkHooks: {
+        subscribeCloudAuth(listener: (source?: 'cloud' | 'dsh') => void) {
+          authListener = listener
+          return () => { authListener = undefined }
+        },
+        onBeforeClose(hostId: string, rawCall: unknown, reason: string, info?: { authSource?: string }) {
+          received.push({ hostId, hasRawCall: rawCall !== undefined, reason, authSource: info?.authSource })
+        },
+      },
+    })
+    t.after(() => h.cleanup())
+
+    h.render(host)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.ok(authListener && rejectHello, `should be mid-hello for ${code}`)
+
+    // Cloud auth changes while hello is still pending (connecting === true, activeClient open)
+    authListener('cloud')
+    assert.equal(received.length, 0)
+
+    // Socket closes with terminal reason BEFORE hello rejects
+    h.dropLink(Object.assign(new Error(code), { code }))
+    rejectHello(Object.assign(new Error('closed'), { code: 'TRANSPORT_CLOSED' }))
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    assert.deepEqual(received, [
+      { hostId: `host-hello-${code}`, hasRawCall: false, reason: 'cloud-auth', authSource: 'cloud' },
+    ])
+  }
 })
