@@ -374,7 +374,9 @@ export function install(rt) {
     }
   }
   const resolveRollbackArchivePath = async (intent) => {
-    if (typeof intent.archive === 'string') return inside(root, intent.archive)
+    if (typeof intent.archive === 'string') {
+      return inside(root, intent.archive)
+    }
     if (typeof intent.archiveHash !== 'string') return undefined
     let names
     try {
@@ -576,24 +578,29 @@ export function install(rt) {
     rt.warn('ds-bot: damaged pending memory archive rows file kept as %s', backup)
     return true
   }
+  // The row keys this process last wrote to the queue file, so a persist can tell
+  // its own rows apart from rows another host appended meanwhile.
+  let lastWrittenPendingKeys = new Set()
   // Returns whether the pending rows are now durable on disk. On failure the in-memory
   // queues (and any file already on disk) are left as they were, so the next recovery
   // or persist retries the same rows instead of dropping them.
-  const persistPendingArchiveRows = async (lease) => {
+  const persistPendingArchiveRows = async (lease, dropKeys) => {
     let temp
     const checkLease = () => { if (lease !== undefined) assertWriteLease(lease, 'memory/archive/pending') }
     try {
       checkLease()
       let diskRows
       if (pendingArchiveRows !== undefined) {
-        diskRows = pendingArchiveRows
-        // The queue file may have been damaged since it was read: keep those bytes
-        // aside before the rewrite replaces them.
+        // A foreign host may have appended rows since this mirror was read: merge
+        // the additions instead of letting the stale mirror overwrite the file.
+        let diskNow = null
         try {
-          parsePendingArchiveRows(await readFile(pendingArchiveRowsPath, 'utf8'))
+          diskNow = parsePendingArchiveRows(await readFile(pendingArchiveRowsPath, 'utf8'))
         } catch (error) {
           if (error?.damaged === true && !quarantinePendingArchiveRows(checkLease)) throw error
         }
+        diskRows = diskNow === null ? pendingArchiveRows
+          : mergeArchiveRows(pendingArchiveRows, diskNow.filter(row => !lastWrittenPendingKeys.has(archiveRowKey(row))))
       } else {
         try {
           diskRows = await readPendingArchiveRowsFile()
@@ -604,7 +611,10 @@ export function install(rt) {
           diskRows = []
         }
       }
+      // Rows the caller already journaled leave the queue even when a foreign
+      // host's file copy just came back with the merge.
       const rows = mergeArchiveRows(diskRows, heldArchiveRows)
+        .filter(row => !(dropKeys !== undefined && dropKeys.has(archiveRowKey(row))))
       checkLease()
       if (rows.length === 0) {
         await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
@@ -621,6 +631,7 @@ export function install(rt) {
       // Only the rows this write included leave the in-memory queue: a row another
       // caller queued while the file was being written must stay until it is saved.
       const persistedKeys = new Set(rows.map(archiveRowKey))
+      lastWrittenPendingKeys = persistedKeys
       pendingArchiveRows = rows
       for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
         if (persistedKeys.has(archiveRowKey(heldArchiveRows[index]))) heldArchiveRows.splice(index, 1)
@@ -1802,7 +1813,7 @@ export function install(rt) {
         for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
           if (done(heldArchiveRows[index])) heldArchiveRows.splice(index, 1)
         }
-        await persistPendingArchiveRows(lease)
+        await persistPendingArchiveRows(lease, journaledKeys)
       }
     }
     const record = await readPendingAsync(root)

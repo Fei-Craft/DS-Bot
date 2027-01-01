@@ -1452,6 +1452,64 @@ test('an intent file another host resolved no longer blocks this process', { ski
   assert.match(readFileSync(join(botsDir, 'b1', 'MEMORY.md'), 'utf8'), /CANARY_CROSS_HOST_AFTER/)
 })
 
+test('a persist keeps rows another host appended to the queue file', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_MULTIHOST Keep me')
+  const journalPath = join(first.home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const future = new Date(Date.now() + 60_000).toISOString()
+  const intentPath = join(intentDir, 'arc-mh.json')
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-mh', dir: 'bots/b1', archive: 'archive/b1-rolled', time: future }))
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  writeFileSync(pendingPath, JSON.stringify([
+    { id: 'arc-mh', op: 'archive', scope: 'bot:b1', time: future },
+    { id: 'arc-mh-ok', op: 'archive', scope: 'bot:b2', time: future },
+  ]))
+  const botsDir = join(memoryDir, 'bots')
+  chmodSync(botsDir, 0o000)
+  t.after(() => { try { chmodSync(botsDir, 0o755) } catch {} })
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  // The load round journals arc-mh-ok and persists [arc-mh]: the in-memory mirror
+  // no longer matches the file. Another host appends a row of its own.
+  appendForeign()
+  function appendForeign() {
+    writeFileSync(pendingPath, JSON.stringify([...JSON.parse(readFileSync(pendingPath, 'utf8')), { id: 'arc-mh-fg', op: 'archive', scope: 'bot:b2', time: future }]))
+  }
+  // Round 2 with an unwritable journal: arc-mh-fg cannot journal, so it must still
+  // be queued after the persist — the stale mirror must not overwrite it.
+  chmodSync(journalPath, 0o000)
+  t.after(() => { try { chmodSync(journalPath, 0o644) } catch {} })
+  await rt2.channelCall('memory-history', { botId: 'b1' })
+  let queued = JSON.parse(readFileSync(pendingPath, 'utf8')).map(row => row.id)
+  assert.ok(queued.includes('arc-mh-fg'), 'the foreign row survives the persist (queued=' + queued.join(',') + ')')
+  // Round 3 with the journal writable: the stale mirror must not overwrite the
+  // foreign row the cache-backed queue read cannot see.
+  chmodSync(journalPath, 0o644)
+  await rt2.channelCall('memory-history', { botId: 'b1' })
+  queued = JSON.parse(readFileSync(pendingPath, 'utf8')).map(row => row.id)
+  assert.ok(queued.includes('arc-mh-fg'), 'the foreign row survives the round-3 persist (queued=' + queued.join(',') + ')')
+  // A fresh host reads the queue file directly: the foreign cutoff journals at last.
+  chmodSync(botsDir, 0o755)
+  const third = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  await third.rt.load()
+  await third.rt.channelCall('memory-history', { botId: 'b1' })
+  const journalRows = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.ok(journalRows.some(row => row.id === 'arc-mh-fg'), 'the foreign cutoff journals once a host reads the queue fresh')
+  const history = await third.rt.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  assert.match(readFileSync(join(botsDir, 'b1', 'MEMORY.md'), 'utf8'), /CANARY_MULTIHOST/)
+  assert.equal(existsSync(intentPath), false, 'the rollback completes once the parent is readable')
+})
+
 test('an unreadable rollback intent blocks memory writes and stays recoverable', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
   const first = openMemoryHost(t, { keep: true })
   await first.rt.load()
