@@ -1718,6 +1718,38 @@ test('SettingsIntent undo() handles macOS requires-approval pending state and lo
     assert.match(alert.textContent, /Could not update launch at login\. Try again\./)
     assert.equal(alert.textContent.includes('raw OS failure'), false, 'must not leak raw English exception text')
     await ui2.close()
+
+    // 3. Mixed batch (color-mode saved + launch-at-login pending macOS approval): clicking Undo
+    // reverts color-mode while keeping the still-pending launch-at-login approval hint row visible.
+    failSet = false
+    current = { enabled: false, supported: true, reason: null }
+    const ui3 = await openCompact({
+      plan: async () => ({
+        items: [
+          { id: 'color-mode', value: 'dark' },
+          { id: 'launch-at-login', value: true },
+        ],
+      }),
+    })
+    await ui3.wait(10)
+    await ui3.type('dark mode and launch at login')
+    await ui3.enter()
+    await ui3.wait(10)
+    await ui3.click('.bt-intent-apply')
+    await ui3.wait(10)
+    assert.equal(ui3.$('.bt-intent').dataset.phase, 'plan')
+    assert.equal(ui3.prefs().appearance.mode, 'dark')
+    assert.ok(ui3.$('[data-setting="intent:launch-at-login"] [role="status"]'))
+
+    await ui3.click('.bt-intent-said button')
+    await ui3.wait(10)
+    assert.equal(ui3.prefs().appearance.mode, 'light', 'Undo reverts the saved color-mode change')
+    assert.equal(ui3.$('.bt-intent').dataset.phase, 'plan', 'stays in plan while launch-at-login still awaits macOS approval')
+    const keptStatus = ui3.$('[data-setting="intent:launch-at-login"] [role="status"]')
+    assert.ok(keptStatus, 'Undo preserves the still-pending macOS approval row and its status hint')
+    assert.match(keptStatus.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    assert.match(ui3.text('.bt-intent-foot .bt-intent-said').join(), /Changed back/)
+    await ui3.close()
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevApp

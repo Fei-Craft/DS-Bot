@@ -123741,7 +123741,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         const awaiting = new Set(pending.map(({ control }) => control.id));
         setRows((list2) => list2.flatMap((row) => {
           if (refused.has(row.id) || !("proposed" in row)) return [row];
-          if (awaiting.has(row.id)) return [{ id: row.id }];
+          if (awaiting.has(row.id)) return [{ id: row.id, pending: true }];
           return [];
         }));
         setDone(undo2.length > 0 ? { count: undo2.length, undo: undo2 } : null);
@@ -123759,14 +123759,23 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     const changes = done?.undo ?? [];
     if (phase !== "done" && phase !== "plan" || changes.length === 0) return;
     if (changes.some(({ control }) => control.id === "launch-at-login") && readLoginItemState().busy) return;
+    const pendingRows = rows2.filter((row) => row.pending === true);
     setPhase("saving");
     void commit(changes, ({ pending, failed }) => {
-      if (failed.length > 0 || pending.length > 0) {
+      const handled = /* @__PURE__ */ new Set([
+        ...failed.map(({ control }) => control.id),
+        ...pending.map(({ control }) => control.id)
+      ]);
+      const nextPending = [
+        ...pendingRows.filter((row) => !handled.has(row.id)),
+        ...pending.map(({ control }) => ({ id: control.id, pending: true }))
+      ];
+      if (failed.length > 0 || nextPending.length > 0) {
         setRows([
           ...failed.map(({ control, value }) => ({ id: control.id, proposed: value })),
-          ...pending.map(({ control }) => ({ id: control.id }))
+          ...nextPending
         ]);
-        setDone(null);
+        setDone(failed.length === 0 && pending.length === 0 ? { count: changes.length, undone: true, undo: [] } : null);
         setPhase("plan");
         return;
       }
@@ -123913,7 +123922,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     (0, import_react123.createElement)("span", null, doneText),
     done?.undo?.length > 0 ? (0, import_react123.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: undo }, t("Undo")) : null
   );
-  const undoable = phase === "plan" && done?.undo?.length > 0;
+  const undoable = phase === "plan" && (done?.undo?.length > 0 || done?.undone === true);
   const round2 = (key, label, icon4, rest) => (0, import_react123.createElement)("button", { key, type: "button", className: "bt-round bt-intent-go", "aria-label": label, title: label, ...rest }, (0, import_react123.createElement)(icon4));
   const send = () => (0, import_react123.createElement)("button", { key: "go", type: "submit", className: "bt-round bt-intent-go", "data-kind": "send", "aria-label": t("Send") }, (0, import_react123.createElement)(ArrowUpIcon));
   const askBar = (0, import_react123.createElement)(

@@ -493,6 +493,18 @@ export function createLoginItemManager({
         if (saved.pendingDesktopUnreadable === true || entry.status === 'unreadable') {
           // Never blindly overwrite or unlink a Linux .desktop file whose pre-mutation
           // snapshot was unreadable (or that is currently unreadable on disk).
+          if (entry.status === 'unreadable') {
+            writeLoginItemPrefs(prefsPath, false, null, {
+              pendingTarget: false,
+              pendingDesktopUnreadable: true,
+              ignoredExecPath: saved.ignoredExecPath ?? null,
+            })
+            return { enabled: false, supported: true, reason: null }
+          }
+          if (entry.status === 'enabled-stale') {
+            writeLoginItemPrefs(prefsPath, false, null, { ignoredExecPath: entry.execPath ?? null })
+            return { enabled: false, supported: true, reason: null }
+          }
           const enabled = entry.status === 'enabled-current'
           writeLoginItemPrefs(prefsPath, enabled, enabled ? currentExecPath : null)
           return { enabled, supported: true, reason: null }

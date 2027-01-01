@@ -1228,19 +1228,24 @@ test('Linux WAL recovery does not overwrite or unlink an unreadable pre-existing
     })
     assert.deepEqual(recovery.reconcile(), { enabled: false, supported: true, reason: null })
     assert.equal(existsSync(desktopPath), true, 'reconcile() WAL recovery must not unlink unreadable .desktop file')
-    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
-
-    // Case 2: even if the user later restores read permissions before reconcile() runs,
-    // pendingDesktopUnreadable prevents WAL recovery from unlinking or overwriting the file.
-    writeLoginItemPrefs(prefsFile, false, null, {
+    assert.deepEqual(readLoginItemPrefs(prefsFile), {
+      openAtLogin: false,
       pendingTarget: false,
       pendingDesktopUnreadable: true,
     })
+
+    // Case 2: once the user restores read permissions, WAL recovery clears pendingTarget and records
+    // ignoredExecPath so neither this nor any subsequent reconcile() overwrites the custom .desktop file.
     chmodSync(desktopPath, 0o644)
     assert.deepEqual(recovery.reconcile(), { enabled: false, supported: true, reason: null })
     assert.equal(existsSync(desktopPath), true, 'reconcile() must not unlink file after permissions are restored')
     assert.equal(readFileSync(desktopPath, 'utf8'), secretContent, 'reconcile() must preserve original .desktop contents')
-    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, ignoredExecPath: '/opt/custom' })
+
+    // Case 3: a subsequent reconcile() after WAL recovery remains backed off instead of entering enabled-stale overwrite.
+    assert.deepEqual(recovery.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), secretContent, 'subsequent reconcile() must not overwrite custom .desktop file')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false, ignoredExecPath: '/opt/custom' })
   } finally {
     try { chmodSync(desktopPath, 0o644) } catch { /* ignore */ }
     rmSync(dir, { recursive: true, force: true })

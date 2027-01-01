@@ -771,7 +771,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
         const awaiting = new Set(pending.map(({ control }) => control.id))
         setRows(list => list.flatMap((row) => {
           if (refused.has(row.id) || !('proposed' in row)) return [row]
-          if (awaiting.has(row.id)) return [{ id: row.id }]
+          if (awaiting.has(row.id)) return [{ id: row.id, pending: true }]
           return []
         }))
         setDone(undo.length > 0 ? { count: undo.length, undo } : null)
@@ -789,16 +789,25 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     const changes = done?.undo ?? []
     if ((phase !== 'done' && phase !== 'plan') || changes.length === 0) return
     if (changes.some(({ control }) => control.id === 'launch-at-login') && readLoginItemState().busy) return
+    const pendingRows = rows.filter(row => row.pending === true)
     setPhase('saving')
     void commit(changes, ({ pending, failed }) => {
-      if (failed.length > 0 || pending.length > 0) {
+      const handled = new Set([
+        ...failed.map(({ control }) => control.id),
+        ...pending.map(({ control }) => control.id),
+      ])
+      const nextPending = [
+        ...pendingRows.filter(row => !handled.has(row.id)),
+        ...pending.map(({ control }) => ({ id: control.id, pending: true })),
+      ]
+      if (failed.length > 0 || nextPending.length > 0) {
         // What could not go back opens again, with its old value ready for another try;
-        // pending rows (e.g. macOS Login Items approval) open in their live state with their status hint.
+        // pending rows (e.g. macOS Login Items approval) stay visible in their live state with their status hint.
         setRows([
           ...failed.map(({ control, value }) => ({ id: control.id, proposed: value })),
-          ...pending.map(({ control }) => ({ id: control.id })),
+          ...nextPending,
         ])
-        setDone(null)
+        setDone(failed.length === 0 && pending.length === 0 ? { count: changes.length, undone: true, undo: [] } : null)
         setPhase('plan')
         return
       }
@@ -923,8 +932,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     h('span', { className: 'bt-intent-ok', 'aria-hidden': true }, h(CheckIcon)),
     h('span', null, doneText),
     done?.undo?.length > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: undo }, t('Undo')) : null)
-  // Some of a plan was refused: what was saved can still go back.
-  const undoable = phase === 'plan' && done?.undo?.length > 0
+  // Some of a plan was refused or awaits OS approval: show what was saved or changed back.
+  const undoable = phase === 'plan' && (done?.undo?.length > 0 || done?.undone === true)
   const round = (key, label, icon, rest) => h('button', { key, type: 'button', className: 'bt-round bt-intent-go', 'aria-label': label, title: label, ...rest }, h(icon))
   const send = () => h('button', { key: 'go', type: 'submit', className: 'bt-round bt-intent-go', 'data-kind': 'send', 'aria-label': t('Send') }, h(ArrowUpIcon))
 
