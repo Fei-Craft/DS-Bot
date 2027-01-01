@@ -952,17 +952,18 @@ test('openSessionFollow degrades through max 40->20->10->5 and never goes termin
     await tick()
     await tick()
     assert.equal(cancelled, true, 'oversized SSE stream reader must be cancelled')
-    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow' && data?.fatal === true), false, 'stream overflow must not surface as a terminal error')
-    // Each overflow schedules a degrade retry that halves max until the lower bound: 40->20->10->5.
-    for (const [expectedMax, expectedCalls] of [[20, 2], [10, 3], [5, 4]]) {
-      assert.ok(recordedTimers.some(ms => ms <= 5_000), 'overflow must schedule a degrade retry')
-      await new Promise(resolve => setTimeout(resolve, 700))
-      assert.equal(fetchCtrl.calls.length, expectedCalls, 'degrade retry must reopen the stream')
-      assert.match(fetchCtrl.calls.at(-1).url, new RegExp('max=' + expectedMax), 'degrade retry must carry the halved max ' + expectedMax)
-      await tick()
-      await tick()
-    }
-    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow' && data?.fatal === true), false, 'overflow stays recoverable across the whole degrade sequence')
+    // Each overflow halves max immediately: 40->20->10->5 reopens in one burst.
+    await new Promise(resolve => setTimeout(resolve, 700))
+    assert.equal(fetchCtrl.calls.length, 4, 'three degrade retries must reopen immediately')
+    assert.match(fetchCtrl.calls[1].url, /max=20/, 'first degrade halves max to 20')
+    assert.match(fetchCtrl.calls[2].url, /max=10/, 'second degrade halves max to 10')
+    assert.match(fetchCtrl.calls[3].url, /max=5/, 'third degrade lands on the floor 5')
+    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow' && data?.fatal === true), false, 'overflow never surfaces as a terminal error')
+    // Below the floor the client keeps retrying at max=5 on the longest backoff instead of stopping.
+    assert.ok(recordedTimers.some(ms => ms >= 5_000), 'below the floor the retry falls back to the longest backoff')
+    await new Promise(resolve => setTimeout(resolve, 5600))
+    assert.equal(fetchCtrl.calls.length, 5, 'the floor retry reopens at max=5 after the backoff')
+    assert.match(fetchCtrl.calls.at(-1).url, /max=5/, 'the floor retry keeps max=5')
   } finally {
     handle.close()
     fetchCtrl.reset()

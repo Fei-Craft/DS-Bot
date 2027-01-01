@@ -7,9 +7,11 @@ const HEALTHY_MS = 5_000
 // valid slow cold reads complete on the first attempt instead of aborting and restarting.
 const OPENING_FRAME_TIMEOUT_MS = 35_000
 const MAX_SSE_BUFFER_CHARS = 8 * 1024 * 1024
-// A Session that is gone, refused, malformed, stale, corrupt, or oversized stops the follow loop instead of retrying forever.
+// A Session that is gone, refused, malformed, stale, or corrupt stops the follow loop instead of retrying forever.
+// Stream overflow is not terminal: the opening window shrinks and the loop retries (overflow branch in run()).
 const STREAM_OVERFLOW_CODE = 'bot/stream-overflow'
-const TERMINAL_SESSION_ERRORS = new Set(['bot/not-found', 'bot/refused', 'bot/invalid', 'bot/stale', 'bot/session-corrupt', STREAM_OVERFLOW_CODE])
+const FOLLOW_MAX_FLOOR = 5
+const TERMINAL_SESSION_ERRORS = new Set(['bot/not-found', 'bot/refused', 'bot/invalid', 'bot/stale', 'bot/session-corrupt'])
 
 function parseEvent(block) {
   let event = 'message'
@@ -260,11 +262,12 @@ export function openFeed(onEvent) {
  * @returns {{ close: () => void, reopen: () => void }}
  */
 export function openSessionFollow({ sessionId, parent, mode, max, after, stats, openingTimeoutMs = OPENING_FRAME_TIMEOUT_MS }, onEvent) {
+  let activeMax = max
   const followUrl = () => {
     const params = new URLSearchParams({ id: sessionId })
     if (parent) params.set('parent', parent)
     if (mode) params.set('mode', mode)
-    if (max !== undefined) params.set('max', String(max))
+    if (activeMax !== undefined) params.set('max', String(activeMax))
     if (stats && !parent) params.set('stats', '1')
     const cursor = typeof after === 'function' ? after() : after
     if (Number.isSafeInteger(cursor) && cursor >= 0) params.set('after', String(cursor))
@@ -274,6 +277,8 @@ export function openSessionFollow({ sessionId, parent, mode, max, after, stats, 
   let stopped = false
   let terminal = false
   let reopenNow = false
+  let degradeNow = false
+  let overflowCooldown = false
   let running = false
   let controller = null
   let wakeTimer = 0
@@ -407,15 +412,29 @@ export function openSessionFollow({ sessionId, parent, mode, max, after, stats, 
             return true
           }, undefined, myController.signal)
         } catch (error) {
-          if (error?.code === STREAM_OVERFLOW_CODE) {
-            terminal = true
-            onEvent('error', { code: STREAM_OVERFLOW_CODE, message: error.message })
+          if (error?.code === STREAM_OVERFLOW_CODE && !stopped) {
+            if (activeMax !== undefined && activeMax > FOLLOW_MAX_FLOOR) {
+              activeMax = Math.max(FOLLOW_MAX_FLOOR, Math.floor(activeMax / 2))
+              degradeNow = true
+            } else {
+              onEvent('error', { code: STREAM_OVERFLOW_CODE, message: error.message })
+              overflowCooldown = true
+            }
           }
           // Transient abort, opening-snapshot timeout, network drop, or host restart; loop decides whether to reopen.
         } finally {
           clearOpeningTimer()
         }
         if (stopped || terminal) break
+        if (degradeNow) {
+          degradeNow = false
+          continue
+        }
+        if (overflowCooldown) {
+          overflowCooldown = false
+          await sleep(RETRY_MS[RETRY_MS.length - 1])
+          continue
+        }
         if (reopenNow) {
           failures = 0
           continue
