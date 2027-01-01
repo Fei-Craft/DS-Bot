@@ -292,6 +292,7 @@ export class StartWindow {
   #revealed = false
   #boundsReady = false
   #pendingReveal
+  #interruptedFade
   #savedBounds
   // Whether the engine of this attempt is up; the stages done say where the whale is, which a
   // retry never moves back.
@@ -443,7 +444,10 @@ export class StartWindow {
       if (this.#window !== win) return
       this.#window = undefined
       this.#clearTimers()
+      const finish = this.#interruptedFade
+      this.#interruptedFade = undefined
       if (!this.#revealed) this.#o.onClose()
+      else finish?.()
     })
     void win.loadURL(this.#url).catch((error) => { note(`the start page did not load: ${error instanceof Error ? error.message : String(error)}`) })
   }
@@ -870,6 +874,7 @@ export class StartWindow {
   #colors() { return COLORS[this.#o.electron.nativeTheme.shouldUseDarkColors ? 'dark' : 'light'] }
 
   #reset(start) {
+    this.#interruptedFade = undefined
     this.#clearTimers()
     this.#clearPendingReveal()
     this.#handing = false
@@ -1177,19 +1182,10 @@ export class StartWindow {
     }
     note(`cross-fade at ready + ${String(Date.now() - this.#readyAt)} ms`)
     const began = Date.now()
-    const step = () => {
-      if (!this.#open()) {
-        if (!main.isDestroyed()) this.#o.onRevealed?.()
-        return
-      }
-      if (main.isDestroyed()) return
-      const time = this.#o.effects === 'off' ? 1 : Math.min(1, (Date.now() - began) / CROSSFADE.duration)
-      const eased = time * time * (3 - 2 * time)
-      main.setOpacity(eased)
-      win.setOpacity(1 - eased)
-      if (time < 1) { this.#later('fade', CROSSFADE.step, step); return }
-      this.#destroy()
-      if (how === 'focused') {
+    const finish = () => {
+      if (!main.isVisible() || main.isMinimized()) {
+        if (how === 'focused' || !savedMaximized) this.#boundsReady = true
+      } else if (how === 'focused') {
         main.focus()
         main.webContents?.focus?.()
         this.#boundsReady = true
@@ -1202,6 +1198,23 @@ export class StartWindow {
       }
       note(`team window shown (${how}) at ready + ${String(Date.now() - this.#readyAt)} ms`)
       this.#o.onRevealed?.()
+    }
+    // Closing the start window cancels the remaining fade ticks. Complete the hand-off
+    // here too, unless we destroyed it ourselves (normal completion or failure).
+    this.#interruptedFade = () => {
+      if (main.isDestroyed() || this.#o.mainWindow() !== main) return
+      main.setOpacity(1)
+      finish()
+    }
+    const step = () => {
+      if (!this.#open() || main.isDestroyed()) return
+      const time = this.#o.effects === 'off' ? 1 : Math.min(1, (Date.now() - began) / CROSSFADE.duration)
+      const eased = time * time * (3 - 2 * time)
+      main.setOpacity(eased)
+      win.setOpacity(1 - eased)
+      if (time < 1) { this.#later('fade', CROSSFADE.step, step); return }
+      this.#destroy()
+      finish()
     }
     step()
   }
@@ -1227,6 +1240,7 @@ export class StartWindow {
   }
 
   #destroy() {
+    this.#interruptedFade = undefined
     const win = this.#window
     if (win !== undefined && !win.isDestroyed()) win.destroy()
   }
