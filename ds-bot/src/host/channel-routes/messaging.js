@@ -1,9 +1,11 @@
 // Messaging (send, stage-image, stage-file), question/view cards, and btw/side chat channel routes.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { formatLiveContextHeader } from '../live-realtime.js'
 
 export function messagingRoutes(rt, ch) {
   const { ctx } = rt
+  // DSH has no durable event to deduplicate until the first prompt is admitted.
+  const pendingWebSends = new Map()
   const { staged, stagedFiles, stagedUploads, stagedTypes, stagedMs, stagedFileMax } = ch
   return {
     // A photo for the next `send`, one per call: a phone's link carries a few MB per
@@ -70,7 +72,30 @@ export function messagingRoutes(rt, ch) {
           && !callerRequestId.startsWith('im:')
           && !callerRequestId.startsWith('api:')
         const mode = body.mode === 'steer' ? 'steer' : 'queue'
+        await rt.load()
+        const liveHeader = text === '' ? '' : formatLiveContextHeader(body.liveContext)
         const ownerId = stagedUploads.resolveOwner(meta)
+        const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
+        const key = callerRequestId === undefined ? undefined : rt.sendAdmissionKey(ch.resolveSendTarget(body.sessionId), requestId)
+        // `fresh` is a first-attempt lookup hint. Desktop retries omit it.
+        const fingerprint = key === undefined ? undefined : createHash('sha256')
+          .update(JSON.stringify([ownerId, meta?.ownerComposer === true, text, liveHeader, mode, rawTimeZone, ids, fileIds]))
+          .digest('hex')
+        const confirm = async (delivered, startedAt) => {
+          if (delivered?.deferred === true) throw ch.unconfirmedSendFailureError(undefined, requestId)
+          const confirmed = await ch.confirmSendForHttp(delivered, requestId, body.sessionId, signal, { remote, startedAt })
+          if (!ch.isConfirmedDurableNow(confirmed)) throw ch.unconfirmedSendFailureError(confirmed, requestId)
+          ch.notifySendConfirmed(confirmed, callerRequestId)
+          return true
+        }
+        // Join before consulting staging: only the first caller owns those files.
+        const pending = key === undefined ? undefined : pendingWebSends.get(key)
+        if (pending) {
+          if (pending.fingerprint !== fingerprint) throw ch.fail('This requestId is already in use for a different send.', 'bot/invalid')
+          const startedAt = Date.now()
+          const delivered = await ch.waitForSendAdmission(pending.waiters, requestId, signal, remote, startedAt)
+          return confirm(delivered, startedAt)
+        }
         stagedUploads.sweep(Date.now())
         const images = ids.map(id => {
           const entry = staged.get(id)
@@ -84,7 +109,6 @@ export function messagingRoutes(rt, ch) {
         const missingFile = files.some(entry => entry === undefined)
         if (missingImage || missingFile) {
           if (callerRequestId !== undefined) {
-            await rt.load()
             const targetSessionId = ch.resolveSendTarget(body.sessionId)
             const admittedBefore = await rt.findAdmittedForSend?.({
               ref: body.sessionId,
@@ -144,17 +168,16 @@ export function messagingRoutes(rt, ch) {
             }
           }
         }
+        const waiters = new Set()
+        if (key !== undefined) pendingWebSends.set(key, { fingerprint, waiters })
         let delivered
         try {
-          await rt.load()
           const imageBlocks = await Promise.all(images.map(async (entry) => ({
             type: 'image',
             mediaType: entry.mediaType,
             data: await stagedUploads.loadStagedImage(entry),
             ...(entry.name ? { name: entry.name } : {}),
           })))
-          const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
-          const liveHeader = formatLiveContextHeader(body.liveContext)
           const promptText = text === '' ? '' : (liveHeader ? `${liveHeader}${text}` : text)
           delivered = await rt.sendUser({
             sessionId: body.sessionId,
@@ -170,9 +193,13 @@ export function messagingRoutes(rt, ch) {
             ],
             ...(files.length > 0 ? { files } : {}),
           })
+          for (const waiter of waiters) waiter.resolve(delivered)
         } catch (error) {
+          for (const waiter of waiters) waiter.reject(error)
           restoreClaimed()
           throw error
+        } finally {
+          if (key !== undefined) pendingWebSends.delete(key)
         }
         // Once DSH accepts the prompt, the attachments belong to that admitted message and
         // must not be restored to staging even if durability confirmation subsequently fails.
@@ -182,15 +209,7 @@ export function messagingRoutes(rt, ch) {
         } else {
           disposeClaimed()
         }
-        if (delivered?.deferred === true) {
-          throw ch.fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: callerRequestId ?? requestId })
-        }
-        const confirmed = await ch.confirmSendForHttp(delivered, requestId, body.sessionId, signal, { remote })
-        if (!ch.isConfirmedDurableNow(confirmed)) {
-          throw ch.unconfirmedSendFailureError(confirmed, callerRequestId ?? requestId)
-        }
-        ch.notifySendConfirmed(confirmed, callerRequestId)
-        return true
+        return confirm(delivered)
       },
     },
   }

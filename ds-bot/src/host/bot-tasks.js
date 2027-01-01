@@ -2384,6 +2384,17 @@ export function install(rt) {
     isSupersededPart,
     isDurableProofStillValid,
     isAdmittedOn,
+    // Current main chats can change physical parts while a file is being
+    // prepared. Private member and task sessions remain separate destinations.
+    sendAdmissionKey: (sessionId, requestId) => {
+      const roomId = rt.roomOwners?.get(sessionId)
+      const past = rt.pastOwners?.get(sessionId)
+      const privateSession = rt.groupOwners.has(sessionId) || rt.taskOwners?.has(sessionId)
+        || (past?.roomId !== undefined && past.botId !== undefined)
+      const owner = roomId !== undefined ? { roomId } : logicalOwnerOf(sessionId)
+      const target = privateSession ? undefined : ownerKeyOf(owner)
+      return JSON.stringify([target ?? `session:${sessionId}`, requestId])
+    },
     isUserMessageDurable,
     findAdmittedForSend,
     isAdmittedForSend,

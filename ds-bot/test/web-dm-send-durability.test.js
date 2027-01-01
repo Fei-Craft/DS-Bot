@@ -590,6 +590,200 @@ test('Issue #3035: confirmed queued Web DM send while Bot is busy survives immed
   assert.equal(userMessagesAfterRetry.length, 1, 'restarted Host must deliver the recovered queued message exactly once')
 })
 
+test('Issue #3035 / #3442: overlapping retries for a busy DM share one admission', async t => {
+  const host = await createRealDshWebHost(t, { holdStreamFor: 'hold the first turn' })
+  const { body: { value: state } } = await host.postBot('state', {})
+  const chief = state.bots.find(bot => bot.id === state.mainBotId)
+  const send = (requestId, text, fresh = false) => host.postBot('send', { sessionId: chief.id, requestId, text, fresh, mode: 'queue', timeZone: ' Asia/Shanghai ' })
+  assert.equal((await send(randomUUID(), 'hold the first turn')).body.ok, true)
+  await host.holdStarted.promise
+
+  const requestId = randomUUID()
+  const controller = host.root.sessionController
+  const prompt = controller.prompt.bind(controller)
+  let entered = 0
+  let forwardedZone
+  const release = Promise.withResolvers()
+  controller.prompt = async (args, signal) => {
+    if (args.requestId === requestId && ++entered === 1) {
+      forwardedZone = args.timeZone
+      await release.promise
+    }
+    return prompt(args, signal)
+  }
+  // Different requests can enter admission independently, but the session's
+  // lost-prompt recovery serializes the actual DSH prompts. Holding the first
+  // while awaiting the second response would deadlock that queue.
+  const otherId = randomUUID()
+  const admissions = []
+  const { sendUser, sendAdmissionKey } = host.rt
+  let lookups = 0
+  host.rt.sendAdmissionKey = (sessionId, id, ref) => {
+    if (id === requestId) lookups++
+    return sendAdmissionKey(sessionId, id, ref)
+  }
+  host.rt.sendUser = args => {
+    admissions.push(args.requestId)
+    return sendUser(args)
+  }
+  const conflicts = []
+  // The desktop marks only the first attempt fresh. A retry omits the hint.
+  const first = send(requestId, 'one delivery', true)
+  let retry
+  let unrelated
+  try {
+    await settle(() => entered === 1)
+    // The Bot id and its current part are aliases of the same logical chat.
+    retry = host.postBot('send', { sessionId: chief.sessionId, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai', liveContext: { active: false } })
+    for (const change of [{ text: 'changed' }, { files: ['not-staged'] }, { images: ['unknown'] },
+      { mode: 'steer' }, { timeZone: 'UTC' },
+      { liveContext: { active: true, workspace: { filePath: 'other.txt' } } }]) {
+      conflicts.push(host.postBot('send', {
+        sessionId: chief.id, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai', ...change,
+      }))
+    }
+    unrelated = send(otherId, 'unrelated')
+    await settle(() => lookups === 2 + conflicts.length && admissions.includes(otherId))
+  } finally {
+    Object.assign(host.rt, { sendUser, sendAdmissionKey })
+    release.resolve()
+  }
+  const results = await Promise.all([first, retry, unrelated])
+  for (const result of results) assert.deepEqual(result.body, { ok: true, value: true })
+  for (const result of await Promise.all(conflicts)) {
+    assert.equal(result.body.ok, false)
+    assert.equal(result.body.error.code, 'bot/invalid')
+  }
+  assert.deepEqual(admissions, [requestId, otherId])
+  const disk = host.snapshotCrashDisk()
+  const { agent } = await controller.resolveAgent(chief.sessionId)
+  assert.equal(agent.inbox.nextTurn.filter(msg => msg.source?.rpcId === requestId).length, 1)
+  assert.equal(agent.inbox.nextTurn.filter(msg => msg.source?.rpcId === otherId).length, 1)
+  assert.equal(entered, 1)
+  assert.equal(forwardedZone, 'Asia/Shanghai')
+  const restarted = await createRealDshWebHost(t, { baseDir: disk })
+  const again = await restarted.postBot('send', { sessionId: chief.id, requestId, text: 'one delivery', mode: 'queue' })
+  assert.deepEqual(again.body, { ok: true, value: true })
+  const evidence = await restarted.rt.readSessionEvidence(chief.sessionId)
+  const copies = evidence.events.flatMap(ev => ev.type === 'agent/inbox/spliced' ? ev.data.inserted ?? [] : [])
+  assert.equal(copies.filter(msg => msg.source?.rpcId === requestId).length, 1)
+})
+
+test('pending Web admission survives a DM part switch while the first send owns its staged file', async t => {
+  const host = await createRealDshWebHost(t)
+  const { body: { value: state } } = await host.postBot('state', {})
+  const chief = state.bots.find(bot => bot.id === state.mainBotId)
+  const file = await host.postBot('stage-file', { name: 'note.txt', data: Buffer.from('note').toString('base64') })
+  const payload = { sessionId: chief.id, requestId: randomUUID(), files: [file.body.value.id] }
+  const { sendUser } = host.rt
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let admissions = 0
+  host.rt.sendUser = async args => {
+    admissions++
+    entered.resolve()
+    await release.promise
+    return sendUser(args)
+  }
+  const first = host.postBot('send', payload)
+  let retry
+  try {
+    await entered.promise
+    const next = await host.rt.recoverNewPart(chief.id, chief.sessionId, { manual: true, clean: true })
+    assert.notEqual(next.sessionId, chief.sessionId)
+    retry = host.postBot('send', { ...payload, sessionId: next.sessionId })
+    const changed = await host.postBot('send', { ...payload, text: 'different' })
+    assert.equal(changed.body.error.code, 'bot/invalid')
+  } finally {
+    release.resolve()
+    host.rt.sendUser = sendUser
+  }
+  for (const result of await Promise.all([first, retry])) assert.deepEqual(result.body, { ok: true, value: true })
+  assert.equal(admissions, 1)
+})
+
+test('pending Web admission lets a phone retry abort or time out without cancelling the owner', async t => {
+  const host = await createRealDshWebHost(t)
+  const { body: { value: state } } = await host.postBot('state', {})
+  const payload = { sessionId: state.mainBotId, requestId: randomUUID(), text: 'one admission' }
+  const { sendUser, sendAdmissionKey } = host.rt
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let admissions = 0
+  let lookups = 0
+  host.rt.sendAdmissionKey = (...args) => {
+    lookups++
+    return sendAdmissionKey(...args)
+  }
+  host.rt.sendUser = async args => {
+    admissions++
+    entered.resolve()
+    await release.promise
+    return sendUser(args)
+  }
+  const send = signal => host.rt.channelCall('send', payload, signal, { remote: true, ownerComposer: true })
+  const first = send()
+  let surviving
+  try {
+    await entered.promise
+    const controller = new AbortController()
+    const aborted = send(controller.signal)
+    await settle(() => lookups === 2)
+    controller.abort()
+    host.rt.sendConfirmWaitMs = 50
+    const timedOut = send()
+    for (const waiting of [aborted, timedOut]) {
+      const result = await Promise.race([waiting, delay(2000, null, { ref: false })])
+      assert.equal(result?.error?.code, 'bot/unavailable')
+      assert.equal(result.error.details.requestId, payload.requestId)
+    }
+    delete host.rt.sendConfirmWaitMs
+    surviving = send()
+    await settle(() => lookups === 4)
+    assert.equal(admissions, 1)
+  } finally {
+    delete host.rt.sendConfirmWaitMs
+    release.resolve()
+    Object.assign(host.rt, { sendUser, sendAdmissionKey })
+  }
+  for (const result of await Promise.all([first, surviving])) assert.deepEqual(result, { ok: true, value: true })
+})
+
+test('a pending Web retry shares the claimed file and releases its key on prompt failure', async t => {
+  const host = await createRealDshWebHost(t)
+  const { body: { value: state } } = await host.postBot('state', {})
+  const file = await host.postBot('stage-file', { name: 'note.txt', data: Buffer.from('note').toString('base64') })
+  const payload = { sessionId: state.mainBotId, requestId: randomUUID(), files: [file.body.value.id] }
+  const controller = host.root.sessionController
+  const prompt = controller.prompt.bind(controller)
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let attempts = 0
+  controller.prompt = async (args, signal) => {
+    if (args.requestId === payload.requestId && ++attempts === 1) {
+      entered.resolve()
+      await release.promise
+      throw new Error('failed before admission')
+    }
+    return prompt(args, signal)
+  }
+  const first = host.postBot('send', payload)
+  await entered.promise
+  const other = host.postBot('send', payload)
+  try {
+    const unrelated = await host.postBot('send', { ...payload, requestId: randomUUID() })
+    assert.equal(unrelated.body.error.code, 'bot/stale')
+  } finally {
+    release.resolve()
+  }
+  const failures = await Promise.all([first, other])
+  assert.equal(failures[0].body.ok, false)
+  assert.deepEqual(failures[1].body, failures[0].body)
+  assert.equal(attempts, 1)
+  assert.deepEqual((await host.postBot('send', payload)).body, { ok: true, value: true })
+  assert.equal(attempts, 2)
+})
+
 test('Issue #3035: unconfirmed persistence returns bot/unavailable with client or server-generated requestId and retries idempotently', async (t) => {
   const host = await createRealDshWebHost(t)
   const state = await host.postBot('state', {})

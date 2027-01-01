@@ -365,6 +365,7 @@ test('channel.js threads freshAttempt on send and maps SESSION_QUERY_ABORTED to 
     phoneServe: () => {},
     noteFailure: entry => failures.push(entry),
     ensureCapabilities: async () => {},
+    sendAdmissionKey: (sessionId, requestId) => JSON.stringify([sessionId, requestId]),
     findAdmittedForSend: async (args) => {
       calls.push(args)
       if (nextSendError) throw nextSendError
@@ -789,4 +790,22 @@ test('fresh:true DM send on cold session performs 0 readSessionEvidence calls in
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+test('pending Web admission distinguishes member sessions from the room and each other', async t => {
+  const { ctx, rt } = makeBotTasksHarness({ rooms: { room: { id: 'room', sessionId: 'main' } } })
+  t.after(() => ctx.dispose())
+  rt.roomOf = id => ['main', 'room'].includes(id) ? rt.state.rooms.room : undefined
+  rt.groupOwners.set('side-a', { roomId: 'room', botId: 'a' })
+  rt.groupOwners.set('side-b', { roomId: 'room', botId: 'b' })
+  const key = sid => rt.sendAdmissionKey(sid, 'same-request')
+  assert.notEqual(key('main'), key('side-a'))
+  assert.notEqual(key('side-a'), key('side-b'))
+  assert.notEqual(key('unknown-a'), key('unknown-b'))
+  const original = key('main')
+  rt.roomOwners.delete('main')
+  rt.pastOwners.set('main', { roomId: 'room' })
+  rt.roomOwners.set('next', 'room')
+  assert.equal(key('next'), original)
+  assert.equal(key('main'), original)
 })

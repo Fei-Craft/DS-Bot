@@ -988,6 +988,7 @@ export function install(rt) {
     decodeCanonicalBase64,
     sanitizeFileName,
     resolveSendTarget: (...args) => resolveSendTarget(...args),
+    waitForSendAdmission,
     confirmSendForHttp: (...args) => confirmSendForHttp(...args),
     isConfirmedDurableNow: (...args) => isConfirmedDurableNow(...args),
     notifySendConfirmed: (...args) => notifySendConfirmed(...args),
@@ -2436,12 +2437,33 @@ export function install(rt) {
     return remote ? Math.min(limit, SEND_CONFIRM_REMOTE_WAIT_MS) : limit
   }
 
+  // Joining a pending send never owns the prompt or its staged files. A
+  // stopped caller must also detach from a prompt that may never settle.
+  async function waitForSendAdmission(waiters, requestId, signal, remote, startedAt) {
+    const remaining = startedAt + sendConfirmLimitMs(remote === true) - Date.now()
+    const unavailable = () => unconfirmedSendFailureError(undefined, requestId)
+    if (remaining <= 0 || signal?.aborted || hostStopped()) throw unavailable()
+    const waiter = Promise.withResolvers()
+    const stop = () => waiter.reject(unavailable())
+    waiters.add(waiter)
+    activeHandoffWaiters.add(stop)
+    signal?.addEventListener?.('abort', stop, { once: true })
+    const timer = setTimeout(stop, remaining)
+    try {
+      return await waiter.promise
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener?.('abort', stop)
+      activeHandoffWaiters.delete(stop)
+      waiters.delete(waiter)
+    }
+  }
+
   // Final guard around `confirmSendDurable`: if a part switch retired the inbox-only
   // confirmed part on the microtask hop between resolution and return, re-verify once
   // against the replacement part (and fail closed if still superseded).
-  async function confirmSendForHttp(delivered, fallbackRequestId, ref, signal, { remote = false } = {}) {
+  async function confirmSendForHttp(delivered, fallbackRequestId, ref, signal, { remote = false, startedAt = Date.now() } = {}) {
     const limitMs = sendConfirmLimitMs(remote === true)
-    const startedAt = Date.now()
     const budget = { deadline: startedAt + limitMs, signal, limitMs }
     const trace = {}
     let confirmed = await confirmSendDurable(delivered, fallbackRequestId, ref, { budget, trace })
