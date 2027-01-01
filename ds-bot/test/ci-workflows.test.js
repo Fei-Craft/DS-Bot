@@ -1766,6 +1766,7 @@ describe('CI workflow separation and path classification', () => {
       const forcePushClean = runForcePushRace('scan-force-push-clean', 3, 'fix/force-push-clean')
       assert.equal(forcePushClean.status, 0, `${forcePushClean.stdout}\n${forcePushClean.stderr}`)
       assert.match(forcePushClean.stdout, /2 commit\(s\)/u)
+      assert.match(forcePushClean.stdout, /::warning::refs\/pull\/3\/merge moved past scanned HEAD/u)
 
       const forcePushAi = runForcePushRace('scan-force-push-ai', 4, 'fix/force-push-ai', { withAiTrailer: true })
       assert.notEqual(forcePushAi.status, 0, 'force-push race fallback must still catch buried AI trailer')
@@ -1774,6 +1775,7 @@ describe('CI workflow separation and path classification', () => {
       const forcePushDeleted = runForcePushRace('scan-force-push-deleted', 5, 'fix/force-push-deleted', { deleteMergeRef: true })
       assert.equal(forcePushDeleted.status, 0, `${forcePushDeleted.stdout}\n${forcePushDeleted.stderr}`)
       assert.match(forcePushDeleted.stdout, /2 commit\(s\)/u)
+      assert.match(forcePushDeleted.stdout, /::warning::refs\/pull\/5\/head moved past PR_HEAD_SHA/u)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

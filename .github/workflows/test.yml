@@ -640,8 +640,17 @@ jobs:
           elif [ -n "${PR_BASE_SHA:-}" ] && [ -n "${PR_HEAD_SHA:-}" ] && GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
             node scripts/check-pr-hygiene.mjs --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" "${args[@]}"
           elif GIT_NO_LAZY_FETCH=1 git cat-file -e 'refs/remotes/origin/pr-merge^1^{commit}' 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e 'refs/remotes/origin/pr-merge^2^{commit}' 2>/dev/null; then
+            scanned_head="$(git rev-parse HEAD)"
+            fetched_merge="$(git rev-parse refs/remotes/origin/pr-merge)"
+            if [ "$fetched_merge" != "$scanned_head" ]; then
+              echo "::warning::refs/pull/${PR_NUMBER:-?}/merge moved past scanned HEAD (${scanned_head} -> ${fetched_merge}); rerun CI on the latest commit so scan and PR hygiene evaluate the same snapshot."
+            fi
             node scripts/check-pr-hygiene.mjs --base refs/remotes/origin/pr-merge^1 --head refs/remotes/origin/pr-merge^2 "${args[@]}"
           elif GIT_NO_LAZY_FETCH=1 git cat-file -e "refs/remotes/origin/${PR_BASE_REF}^{commit}" 2>/dev/null && GIT_NO_LAZY_FETCH=1 git cat-file -e 'refs/remotes/origin/pr-head^{commit}' 2>/dev/null; then
+            fetched_head="$(git rev-parse refs/remotes/origin/pr-head)"
+            if [ -n "${PR_HEAD_SHA:-}" ] && [ "$fetched_head" != "$PR_HEAD_SHA" ]; then
+              echo "::warning::refs/pull/${PR_NUMBER:-?}/head moved past PR_HEAD_SHA (${PR_HEAD_SHA} -> ${fetched_head}); rerun CI on the latest commit so scan and PR hygiene evaluate the same snapshot."
+            fi
             node scripts/check-pr-hygiene.mjs --base "refs/remotes/origin/${PR_BASE_REF}" --head refs/remotes/origin/pr-head "${args[@]}"
           else
             if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
