@@ -754,6 +754,8 @@ test('Subagent card opens child session in viewer, and background job card strea
     })
     // While collapsed, only `job-list` is called (never `job-read`).
     const collapsedTree = outInst.render()
+    const [runningDot] = h.all(collapsedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(runningDot?.props?.['data-state'], 'working')
     await tick()
     assert.equal(collapsedCalls.some(c => c.endpoint === 'job-list'), true)
     assert.equal(collapsedCalls.some(c => c.endpoint === 'job-read'), false)
@@ -768,6 +770,8 @@ test('Subagent card opens child session in viewer, and background job card strea
     for (const fn of feedListeners) fn('jobs', { sessionId: 'parent-1', jobId: 'job-live-2' })
     await tick()
     const finishedTree = outInst.render()
+    const [finishedDot] = h.all(finishedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(finishedDot?.props?.['data-state'], 'ok')
     const finishedText = h.textOf(finishedTree)
     assert.match(finishedText, /Earlier output was dropped/)
     assert.match(finishedText, /Truncated/)
@@ -802,13 +806,30 @@ test('Subagent card opens child session in viewer, and background job card strea
     })
     listInst.render()
     await tick()
-    assert.match(h.textOf(listInst.render()), /1 job/)
+    const activeListTree = listInst.render()
+    assert.match(h.textOf(activeListTree), /1 job/)
+    const [activeListDot] = h.all(activeListTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(activeListDot?.props?.['data-state'], 'working')
     assert.equal(listFeedListeners.size, 1)
+    // Collapsing a running job_list card must keep live status sync and 'working' indicator active.
+    const [listHeadBtn] = h.all(activeListTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    assert.ok(listHeadBtn, 'job_list header button must exist')
+    listHeadBtn.props.onClick()
+    const collapsedListTree = listInst.render()
+    const [collapsedListDot] = h.all(collapsedListTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(collapsedListDot?.props?.['data-state'], 'working', 'collapsed running job_list must remain working')
+    assert.equal(listFeedListeners.size, 1, 'collapsed running job_list must stay subscribed to feed')
     listLiveDone = true
     for (const fn of listFeedListeners) fn('jobs', { sessionId: 'parent-1' })
     await tick()
-    assert.match(h.textOf(listInst.render()), /Completed/)
+    const doneListTree = listInst.render()
+    const [doneListDot] = h.all(doneListTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(doneListDot?.props?.['data-state'], 'ok', 'collapsed job_list must transition to ok once jobs finish')
     assert.equal(listFeedListeners.size, 0, 'job_list must unsubscribe once no jobs remain active')
+    // Re-expand to verify the body also reflects the completed job state.
+    const [doneHeadBtn] = h.all(doneListTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    doneHeadBtn.props.onClick()
+    assert.match(h.textOf(listInst.render()), /Completed/)
     listInst.unmount()
 
     // 5. Historical completed job_list card neither fetches job-list nor subscribes to feed.
@@ -835,7 +856,7 @@ test('Subagent card opens child session in viewer, and background job card strea
     histInst.unmount()
 
     // 6. Active job_list card preserves non-empty historical snapshot when live job-list is empty (pruned/restarted),
-    //    hides stale Stop buttons, and unsubscribes from feed.
+    //    hides stale Stop buttons, unsubscribes from feed, and falls back from spinning 'working' to static 'muted'.
     const prunedFeedListeners = new Set()
     const prunedFeed = { on: (fn) => { prunedFeedListeners.add(fn); return () => prunedFeedListeners.delete(fn) } }
     h.sandbox.__testCall = async () => ({ jobs: [] })
@@ -855,7 +876,329 @@ test('Subagent card opens child session in viewer, and background job card strea
     assert.doesNotMatch(h.textOf(prunedTree), /No jobs/)
     assert.equal(h.all(prunedTree, n => n.type === 'button' && n.props?.className === 'dsb-job-stop').length, 0)
     assert.equal(prunedFeedListeners.size, 0)
+    const [prunedListDot] = h.all(prunedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(prunedListDot?.props?.['data-state'], 'muted', 'pruned job_list snapshot must stop spinning and fall back to muted')
     prunedInst.unmount()
+
+    // 6b. Frozen job_list / job_output snapshots without live monitoring (no sessionId/jobId or pruned liveUnavailable)
+    //     render static 'muted' instead of spinning 'working'.
+    const unmonitoredListInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-static [bash] running — dev' }],
+      }),
+    })
+    const [unmonitoredListDot] = h.all(unmonitoredListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(unmonitoredListDot?.props?.['data-state'], 'muted', 'unmonitored job_list snapshot without sessionId must be muted')
+    unmonitoredListInst.unmount()
+
+    const prunedOutFeedListeners = new Set()
+    const prunedOutFeed = { on: (fn) => { prunedOutFeedListeners.add(fn); return () => prunedOutFeedListeners.delete(fn) } }
+    h.sandbox.__testCall = async () => ({ jobs: [] })
+    const prunedOutInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-1',
+      feed: prunedOutFeed,
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'job-pruned-1' }, {
+        content: [{ type: 'text', text: 'Still running...\n[status: running]' }],
+      }),
+    })
+    prunedOutInst.render()
+    await tick()
+    const prunedOutTree = prunedOutInst.render()
+    const [prunedOutDot] = h.all(prunedOutTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(prunedOutDot?.props?.['data-state'], 'muted', 'pruned job_output snapshot must fall back to muted after liveUnavailable')
+    assert.equal(prunedOutFeedListeners.size, 0)
+    prunedOutInst.unmount()
+
+    const unmonitoredOutInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_output', {}, {
+        content: [{ type: 'text', text: 'Legacy output...\n[status: running]' }],
+      }),
+    })
+    const [unmonitoredOutDot] = h.all(unmonitoredOutInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(unmonitoredOutDot?.props?.['data-state'], 'muted', 'unmonitored job_output snapshot without sessionId/jobId must be muted')
+    unmonitoredOutInst.unmount()
+
+    // 6b-2. Collapsed job_output (and job_list) with sessionId/jobId but without live `feed`
+    //     must fall back to static 'muted' rather than spinning indefinitely as 'working',
+    //     and job_output switches to 'working' once expanded so BackgroundJobPanel is mounted.
+    h.sandbox.__testCall = async (endpoint) => {
+      if (endpoint === 'job-list') return { jobs: [{ id: 'job-nofeed-1', kind: 'bash', status: 'running', label: 'build' }] }
+      if (endpoint === 'job-read') return { job: { id: 'job-nofeed-1', status: 'running', label: 'build' }, output: 'Running...', offset: 10, truncated: false }
+      return {}
+    }
+    const noFeedOutInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-1',
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'job-nofeed-1' }, {
+        content: [{ type: 'text', text: 'Running...\n[status: running]' }],
+      }),
+    })
+    noFeedOutInst.render()
+    await tick()
+    const noFeedCollapsedTree = noFeedOutInst.render()
+    const [noFeedCollapsedDot] = h.all(noFeedCollapsedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(noFeedCollapsedDot?.props?.['data-state'], 'muted', 'collapsed job_output without feed must be muted')
+    const [noFeedHeadBtn] = h.all(noFeedCollapsedTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    noFeedHeadBtn.props.onClick()
+    const noFeedExpandedTree = noFeedOutInst.render()
+    const [noFeedExpandedDot] = h.all(noFeedExpandedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(noFeedExpandedDot?.props?.['data-state'], 'working', 'expanded job_output with BackgroundJobPanel must be working')
+    noFeedOutInst.unmount()
+
+    const noFeedListInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-1',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'job-nofeed-1 [bash] running — build' }],
+      }),
+    })
+    noFeedListInst.render()
+    await tick()
+    const [noFeedListDot] = h.all(noFeedListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(noFeedListDot?.props?.['data-state'], 'muted', 'job_list without feed must be muted')
+    noFeedListInst.unmount()
+
+    // 6c. Concurrent job_list mounts for the same session share a single in-flight job-list RPC,
+    //     and unmounting before resolution ignores late results safely.
+    let dedupCalls = 0
+    let resolveDedup = null
+    h.sandbox.__testCall = () => {
+      dedupCalls += 1
+      return new Promise((resolve) => { resolveDedup = resolve })
+    }
+    const dedupInstA = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-dedup',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-dup [bash] running — server' }],
+      }),
+    })
+    const dedupInstB = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-dedup',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-dup [bash] running — server' }],
+      }),
+    })
+    dedupInstA.render()
+    dedupInstB.render()
+    assert.equal(dedupCalls, 1, 'concurrent job_list cards for the same session must deduplicate in-flight job-list RPCs')
+    dedupInstB.unmount()
+    resolveDedup({ jobs: [{ id: 'j-dup', kind: 'bash', status: 'completed', label: 'server' }] })
+    await tick()
+    const [dedupDoneDot] = h.all(dedupInstA.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(dedupDoneDot?.props?.['data-state'], 'ok')
+    dedupInstA.unmount()
+
+    // 6c2. A 'jobs' feed event arriving while an initial job-list RPC is still in flight
+    //      must schedule one trailing fresh job-list RPC for both job_list and collapsed
+    //      job_output rather than swallowing the refresh with the stale in-flight promise.
+    const raceFeedListeners = new Set()
+    const raceFeed = { on: (fn) => { raceFeedListeners.add(fn); return () => raceFeedListeners.delete(fn) } }
+    const raceResolvers = []
+    h.sandbox.__testCall = (endpoint) => {
+      if (endpoint === 'job-kill') return Promise.resolve({ ok: true })
+      return new Promise((resolve) => { raceResolvers.push(resolve) })
+    }
+    const raceListInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-race',
+      feed: raceFeed,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-race [bash] running — build' }],
+      }),
+    })
+    const raceOutInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-race',
+      feed: raceFeed,
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'j-race' }, {
+        content: [{ type: 'text', text: 'Building...\n[status: running]' }],
+      }),
+    })
+    raceListInst.render()
+    raceOutInst.render()
+    assert.equal(raceResolvers.length, 1, 'initial mounts share one in-flight job-list RPC')
+    // Fire 'jobs' event while R1 is still pending — both cards request fresh=true, coalesced into one trailing RPC.
+    for (const fn of raceFeedListeners) fn('jobs', { sessionId: 'parent-race', jobId: 'j-race' })
+    assert.equal(raceResolvers.length, 1, 'trailing fresh RPC waits until in-flight R1 settles')
+    // R1 resolves with stale running status.
+    raceResolvers[0]({ jobs: [{ id: 'j-race', kind: 'bash', status: 'running', label: 'build' }] })
+    await tick()
+    assert.equal(raceResolvers.length, 2, 'exactly one trailing fresh job-list RPC must start after R1 settles')
+    // R2 resolves with terminal completed status.
+    raceResolvers[1]({ jobs: [{ id: 'j-race', kind: 'bash', status: 'completed', label: 'build' }] })
+    await tick()
+    const [raceListDot] = h.all(raceListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    const [raceOutDot] = h.all(raceOutInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(raceListDot?.props?.['data-state'], 'ok', 'job_list must transition to ok after trailing fresh RPC')
+    assert.equal(raceOutDot?.props?.['data-state'], 'ok', 'collapsed job_output must transition to ok after trailing fresh RPC')
+    assert.equal(raceFeedListeners.size, 0, 'both cards must unsubscribe once terminal')
+    raceListInst.unmount()
+    raceOutInst.unmount()
+
+    // 6c3. Clicking Stop (onStopped) while a job-list RPC is still in flight must schedule a fresh follow-up RPC.
+    const stopRaceResolvers = []
+    h.sandbox.__testCall = (endpoint) => {
+      if (endpoint === 'job-kill') return Promise.resolve({ ok: true })
+      return new Promise((resolve) => { stopRaceResolvers.push(resolve) })
+    }
+    const stopRaceInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-stop-race',
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-killme [bash] running — server' }],
+      }),
+    })
+    const stopRaceTree = stopRaceInst.render()
+    assert.equal(stopRaceResolvers.length, 1)
+    const [stopBtn] = h.all(stopRaceTree, n => n.type === 'button' && n.props?.className === 'dsb-job-stop')
+    assert.ok(stopBtn, 'Stop button must render for running job_list row')
+    // First click arms two-press Stop; second click sends job-kill and calls onStopped.
+    stopBtn.props.onClick()
+    const [confirmStopBtn] = h.all(stopRaceInst.render(), n => n.type === 'button' && n.props?.className?.includes('dsb-job-stop'))
+    assert.ok(confirmStopBtn, 'Armed Stop button must render for confirmation click')
+    confirmStopBtn.props.onClick()
+    await tick()
+    stopRaceResolvers[0]({ jobs: [{ id: 'j-killme', kind: 'bash', status: 'running', label: 'server' }] })
+    await tick()
+    assert.equal(stopRaceResolvers.length, 2, 'onStopped must schedule a fresh follow-up job-list RPC')
+    stopRaceResolvers[1]({ jobs: [{ id: 'j-killme', kind: 'bash', status: 'killed', label: 'server' }] })
+    await tick()
+    const stopDoneTree = stopRaceInst.render()
+    assert.match(h.textOf(stopDoneTree), /Stopped/)
+    const [stopDoneDot] = h.all(stopDoneTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(stopDoneDot?.props?.['data-state'], 'alert', 'job_list ending with a killed job must render alert rather than ok')
+    stopRaceInst.unmount()
+
+    // 6c4. Terminal job_list cards containing failed jobs render 'error' (taking precedence over killed/completed),
+    //      and killed-only terminal lists render 'alert', rather than falling through to 'ok'.
+    const failedListInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-ok [bash] completed — lint\nj-bad [bash] failed — test\nj-stop [bash] killed — watch' }],
+      }),
+    })
+    const failedListTree = failedListInst.render()
+    const [failedListDot] = h.all(failedListTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(failedListDot?.props?.['data-state'], 'error', 'terminal job_list with a failed job must render error')
+    const [failedListHead] = h.all(failedListTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    assert.match(h.textOf(failedListHead), /\bFailed\b/, 'collapsed terminal job_list header must expose Failed status text')
+    assert.ok(h.all(failedListHead, n => n.props?.className === 'dsb-tool-pill' && n.props?.['data-tone'] === 'danger').length >= 1)
+    failedListInst.unmount()
+
+    const killedListInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-ok [bash] completed — lint\nj-stop [bash] killed — watch' }],
+      }),
+    })
+    const killedListTree = killedListInst.render()
+    const [killedListDot] = h.all(killedListTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(killedListDot?.props?.['data-state'], 'alert', 'terminal job_list with a killed job and no failed/active jobs must render alert')
+    const [killedListHead] = h.all(killedListTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    assert.match(h.textOf(killedListHead), /\bStopped\b/, 'collapsed terminal job_list header must expose Stopped status text')
+    assert.ok(h.all(killedListHead, n => n.props?.className === 'dsb-tool-pill' && n.props?.['data-tone'] === 'warn').length >= 1)
+    killedListInst.unmount()
+
+    // 6d. stopping status maps consistently to 'working' while live and 'muted' when unmonitored in both job_list and job_output.
+    const stoppingFeed = { on: () => () => {} }
+    h.sandbox.__testCall = async () => ({
+      jobs: [{ id: 'j-stop', kind: 'bash', status: 'stopping', label: 'build' }],
+    })
+    const stoppingListInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-stop',
+      feed: stoppingFeed,
+      readOnly: false,
+      block: h.makeBlock('job_list', {}, {
+        content: [{ type: 'text', text: 'j-stop [bash] stopping — build' }],
+      }),
+    })
+    const stoppingOutInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-stop',
+      feed: stoppingFeed,
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'j-stop' }, {
+        content: [{ type: 'text', text: 'Cancelling...\n[status: stopping]' }],
+      }),
+    })
+    stoppingListInst.render()
+    stoppingOutInst.render()
+    await tick()
+    const [stoppingListDot] = h.all(stoppingListInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    const [stoppingOutDot] = h.all(stoppingOutInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(stoppingListDot?.props?.['data-state'], 'working', 'live stopping job_list must render working')
+    assert.equal(stoppingOutDot?.props?.['data-state'], 'working', 'live stopping job_output must match job_list and render working')
+    stoppingListInst.unmount()
+    stoppingOutInst.unmount()
+
+    const frozenStoppingOutInst = h.mount(ToolCallCard, {
+      registry,
+      readOnly: false,
+      block: h.makeBlock('job_output', {}, {
+        content: [{ type: 'text', text: 'Cancelling...\n[status: stopping]' }],
+      }),
+    })
+    const [frozenStoppingOutDot] = h.all(frozenStoppingOutInst.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(frozenStoppingOutDot?.props?.['data-state'], 'muted', 'unmonitored stopping job_output snapshot must render muted')
+    frozenStoppingOutInst.unmount()
+
+    // 6e. Expanding a collapsed job_output card whose job already completed via watchCollapsedStatus
+    //     passes effectiveOutputStatus ('completed') as initialStatus to BackgroundJobPanel rather than
+    //     the stale snapshot 'running', avoiding a transient Running badge / Stop button before job-read resolves.
+    let resolveExpandRead = null
+    h.sandbox.__testCall = (endpoint) => {
+      if (endpoint === 'job-list') {
+        return Promise.resolve({ jobs: [{ id: 'job-done-collapsed', kind: 'bash', status: 'completed', label: 'build' }] })
+      }
+      if (endpoint === 'job-read') {
+        return new Promise((resolve) => { resolveExpandRead = resolve })
+      }
+      return Promise.resolve({})
+    }
+    const expandDoneInst = h.mount(ToolCallCard, {
+      registry,
+      sessionId: 'parent-expand-done',
+      readOnly: false,
+      block: h.makeBlock('job_output', { job_id: 'job-done-collapsed' }, {
+        content: [{ type: 'text', text: 'Working...\n[status: running]' }],
+      }),
+    })
+    expandDoneInst.render()
+    await tick()
+    const collapsedDoneTree = expandDoneInst.render()
+    const [collapsedDoneDot] = h.all(collapsedDoneTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(collapsedDoneDot?.props?.['data-state'], 'ok', 'collapsed job_output header must transition to ok')
+    const [expandDoneHead] = h.all(collapsedDoneTree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')
+    assert.ok(expandDoneHead, 'job_output header button must exist')
+    expandDoneHead.props.onClick()
+    const expandedPendingTree = expandDoneInst.render()
+    assert.equal(h.all(expandedPendingTree, n => n.type === 'button' && n.props?.className === 'dsb-job-stop').length, 0,
+      'expanding a completed job_output card must not flash a Stop button before job-read resolves')
+    assert.doesNotMatch(h.textOf(expandedPendingTree), /\bRunning\b/,
+      'expanding a completed job_output card must not flash a Running badge before job-read resolves')
+    assert.ok(resolveExpandRead, 'BackgroundJobPanel must still perform initial job-read fetch on expand')
+    resolveExpandRead({ job: { id: 'job-done-collapsed', status: 'completed', label: 'build' }, text: 'Build succeeded\n', next: 16 })
+    await tick()
+    assert.match(h.textOf(expandDoneInst.render()), /Build succeeded/)
+    expandDoneInst.unmount()
 
     // 7. JobStopButton localizes host errors via hostText in non-English locales.
     const { JobStopButton, ensureLocale, installLocale } = h.exports
@@ -1104,6 +1447,93 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
     assert.match(exitTxt, /Exit worktree/)
     assert.match(exitTxt, /\.worktrees\/feat-x/)
     exitInst.unmount()
+
+    // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/active/paused/pending/cancelled rows map accurately, align row dot and status pill tones case-insensitively, prefer result JSON status over request args when phase === 'result', and keep frozen active/running/in_progress snapshots non-spinning ('muted') while in-flight calls still show 'working'.
+    const extraCases = [
+      ['get_goal', {}, { status: 'failed' }, 'error', 'danger'],
+      ['get_goal', {}, { status: 'blocked' }, 'error', 'danger'],
+      ['get_goal', {}, { status: 'running' }, 'muted', undefined],
+      ['create_goal', {}, { status: 'active' }, 'muted', undefined],
+      ['get_goal', {}, { status: 'paused' }, 'alert', 'warn'],
+      ['get_goal', {}, { status: 'pending' }, 'muted', undefined],
+      ['get_goal', {}, { status: 'cancelled' }, 'muted', undefined],
+      ['get_goal', {}, { status: 'completed' }, 'ok', 'ok'],
+      ['get_goal', {}, { status: 'COMPLETED' }, 'ok', 'ok'],
+      ['update_goal', { status: 'completed' }, { status: 'paused' }, 'alert', 'warn'],
+      ['team_task_get', {}, { status: 'failed' }, 'error', 'danger'],
+      ['team_task_get', {}, { status: 'blocked' }, 'error', 'danger'],
+      ['team_task_get', {}, { status: 'in_progress' }, 'muted', undefined],
+      ['team_task_get', {}, { status: 'paused' }, 'alert', 'warn'],
+      ['team_task_get', {}, { status: 'pending' }, 'muted', undefined],
+      ['team_task_get', {}, { status: 'cancelled' }, 'muted', undefined],
+      ['team_task_get', {}, { status: 'completed' }, 'ok', 'ok'],
+      ['team_task_get', {}, { status: 'COMPLETED' }, 'ok', 'ok'],
+      ['team_task_update', { status: 'completed' }, { status: 'blocked' }, 'error', 'danger'],
+    ]
+    for (const [toolName, args, payload, expectedState, expectedPillTone] of extraCases) {
+      const inst = h.mount(ToolCallCard, {
+        registry,
+        entry: {
+          kind: 'tool',
+          phase: 'result',
+          block: h.makeBlock(toolName, args, {
+            content: [{ type: 'text', text: JSON.stringify(payload) }],
+          }),
+        },
+        cwd: '/ws',
+      })
+      const rendered = inst.render()
+      const [dot] = h.all(rendered, n => n.props?.['data-status-ind'] !== undefined)
+      assert.equal(dot?.props?.['data-state'], expectedState, `${toolName} (${payload.status}) should map to ${expectedState}`)
+      const [statusPill] = h.all(rendered, n => n.props?.className === 'dsb-tool-pill' && h.textOf(n) === payload.status)
+      assert.equal(statusPill?.props?.['data-tone'], expectedPillTone, `${toolName} (${payload.status}) pill tone should remain ${String(expectedPillTone)}`)
+      inst.unmount()
+    }
+    const inFlightGoal = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'start',
+        block: h.makeBlock('create_goal', { title: 'Ship', status: 'active' }, { phase: 'start' }),
+      },
+      cwd: '/ws',
+    })
+    const [inFlightDot] = h.all(inFlightGoal.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(inFlightDot?.props?.['data-state'], 'working', 'in-flight create_goal still shows working spinner')
+    inFlightGoal.unmount()
+
+    // 5. AskQuestionToolView aligns unknown non-error ('Completed') with 'ok' while keeping 'cancelled' as 'muted'.
+    const askUnknown = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'result',
+        block: h.makeBlock('ask_user_question', { questions: [{ id: 'q1', question: 'Continue?' }] }, {
+          content: [{ type: 'text', text: 'unstructured legacy text' }],
+        }),
+      },
+      cwd: '/ws',
+    })
+    const [askUnknownDot] = h.all(askUnknown.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(askUnknownDot?.props?.['data-state'], 'ok', 'unknown non-error ask_user_question (Completed) maps to ok')
+    askUnknown.unmount()
+
+    const askCancelled = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'result',
+        block: h.makeBlock('ask_user_question', { questions: [{ id: 'q1', question: 'Continue?' }] }, {
+          isError: true,
+          error: { code: 'ASK_CANCELLED' },
+          content: [{ type: 'text', text: 'Cancelled by user' }],
+        }),
+      },
+      cwd: '/ws',
+    })
+    const [askCancelledDot] = h.all(askCancelled.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(askCancelledDot?.props?.['data-state'], 'muted', 'cancelled ask_user_question maps to muted')
+    askCancelled.unmount()
   } finally {
     dispose()
   }

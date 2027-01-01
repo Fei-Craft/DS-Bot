@@ -1,14 +1,15 @@
 // Canonical form & settings controls (`Switch`, `SwitchRow`, `InlineText`,
-// `SettingSection`, `SettingCard`, `SettingRow`, `AddRow`, `Choice`, `StatusAlert`, `EmptyState`,
-// `SearchInput`, `MiddleEllipsis`, `useStableBusyWidth`). Re-exports `SelectMenu` and
+// `SettingSection`, `SettingCard`, `SettingRow`, `AddRow`, `Choice`, `StatusAlert`, `StatusIndicator`,
+// `EmptyState`, `SearchInput`, `MiddleEllipsis`, `useStableBusyWidth`). Re-exports `SelectMenu` and
 // `Segmented` so business pages import all standard controls from one place.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CloseIcon, PlusIcon, SearchIcon } from '../icons.js'
 import { t } from '../i18n.js'
 import { SPRING_SLIDE, Segmented, spring } from '../motion.js'
 import { SelectMenu } from '../select-menu.js'
+import { StatusIndicator } from './status-indicator.js'
 
-export { Segmented, SelectMenu }
+export { Segmented, SelectMenu, StatusIndicator }
 
 // Splits a path, identifier, or long label into `{ head, tail }` so CSS truncates the
 // redundant middle while keeping the distinguishing suffix visible. Copy, find-in-page,
@@ -265,6 +266,24 @@ export function SearchInput({ value, onChange, placeholder = '', label = '', cla
     }, h(CloseIcon)) : null)
 }
 
+export const STATUS_INDICATOR_CSS = `
+:where([data-status-ind]){flex:none;display:inline-flex;align-items:center;justify-content:center;line-height:0;box-sizing:border-box;color:var(--bt-ink-2)}
+:where([data-status-ind][data-size=sm]){width:10px;height:10px}
+:where([data-status-ind][data-size=md]){width:12px;height:12px}
+:where([data-status-ind] svg){display:block;width:100%;height:100%;overflow:visible}
+:where([data-status-ind][data-state=working]),:where([data-status-ind][data-state=unread]){color:color-mix(in srgb,var(--bt-accent) 80%,var(--bt-ink))}
+:where(body[data-ds-dark-theme] [data-status-ind][data-state=working]),:where(body[data-ds-dark-theme] [data-status-ind][data-state=unread]){color:var(--bt-accent)}
+:where([data-status-ind][data-state=alert]){color:var(--bt-warn)}
+:where([data-status-ind][data-state=error]){color:var(--bt-danger)}
+:where([data-status-ind][data-state=ok]){color:color-mix(in srgb,var(--bt-green) 62%,var(--bt-ink))}
+:where(body[data-ds-dark-theme] [data-status-ind][data-state=ok]){color:var(--bt-green)}
+:where([data-status-ind][data-state=muted]){color:var(--bt-ink-2)}
+:where([data-status-ind][data-state=working] svg){animation:bt-status-spin 1.1s linear infinite}
+@keyframes bt-status-spin{to{transform:rotate(360deg)}}
+:where(body[data-bt-effects=reduced] [data-status-ind][data-state=working] svg),:where(body[data-bt-effects=off] [data-status-ind][data-state=working] svg){animation:none}
+@media (prefers-reduced-motion:reduce){:where([data-status-ind][data-state=working] svg){animation:none}}
+`
+
 export const CONTROLS_CSS = `
 :root{--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 :where(.bt-ui-search){display:flex;align-items:center;gap:6px;height:32px;padding:0 8px 0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);box-sizing:border-box;transition:border-color .12s ease}
@@ -284,4 +303,4 @@ export const CONTROLS_CSS = `
 .bt-collapse[data-settled]>.bt-collapse-in{min-width:0;overflow:visible}
 body[data-bt-effects=off] .bt-collapse{transition:none}
 @media (prefers-reduced-motion:reduce){.bt-collapse{transition:none}}
-`
+` + STATUS_INDICATOR_CSS

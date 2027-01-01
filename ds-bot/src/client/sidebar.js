@@ -22,6 +22,7 @@ import { quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
 import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
+import { StatusIndicator } from './ui/status-indicator.js'
 import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
@@ -194,7 +195,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
       'data-bot-id': id, title: [bot.name, ...(statusLines.length > 0 ? statusLines : [preview])].filter(Boolean).join('\n'), onClick: () => actions.openSession(id), onContextMenu,
     },
     h(BotAvatar, { bot, size: 60, state, main: true }),
-    alert && !active && state !== 'alert' ? h('span', { className: 'bt-dot bt-dot-wait', 'aria-hidden': true }) : null,
+    alert && !active && state !== 'alert' ? h(StatusIndicator, { state: 'alert', className: 'bt-dot bt-dot-wait' }) : null,
     h('span', { className: 'bt-tile-name' }, bot.name),
     bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null))
   }
@@ -222,9 +223,10 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
           : deferredWaitLine ? previewLine('bt-row-preview bt-row-preview-wait', deferredWaitLine, askTime)
             : waitsFor ? previewLine('bt-row-preview', waitsFor, waitsTime)
               : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
-  wide && alert && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
-    : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+  !active && (alert || unread) ? h(StatusIndicator, {
+    state: alert ? 'alert' : 'unread',
+    className: wide ? (alert ? 'bt-unread bt-unread-wait' : 'bt-unread') : (alert ? 'bt-dot bt-dot-wait' : 'bt-dot'),
+  }) : null)
 }, sameBotRow, 'BotRow')
 
 const sameRoomRow = (a, b) => a.room === b.room
@@ -263,7 +265,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   const workingLine = first ? workLine(first.name, members[0], members.length - 1) : null
   if (room.hidden && !active) return null
   const pinned = room.pinned === true
-  const label = [room.name, pinned ? t('Pinned') : '', members.length > 0 ? t('Working') : '', waitLine ?? ''].filter(Boolean).join(', ')
+  const label = [room.name, pinned ? t('Pinned') : '', members.length > 0 ? t('Working') : '', waitLine ?? '', !active && unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
   const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
@@ -285,9 +287,10 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
     approval ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
       : workingLine ? h('span', { className: 'bt-row-preview' }, workingLine)
         : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
-  wide && approval && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
-    : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (approval || unread) ? h('span', { className: `bt-dot${approval ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+  !active && (approval || unread) ? h(StatusIndicator, {
+    state: approval ? 'alert' : 'unread',
+    className: wide ? (approval ? 'bt-unread bt-unread-wait' : 'bt-unread') : (approval ? 'bt-dot bt-dot-wait' : 'bt-dot'),
+  }) : null)
 }, sameRoomRow, 'RoomRow')
 
 const agentSessionTitle = session => (session.title === '' ? t('New session') : session.title)
@@ -393,8 +396,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
     wide ? h('span', { className: 'bt-row-body' },
       h('span', { className: 'bt-row-name' }, 'DSH Agent'),
       preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
-    wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && unread && !active ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null),
+    unread && !active ? h(StatusIndicator, { state: 'unread', className: wide ? 'bt-unread' : 'bt-dot' }) : null),
     // The rail has no Session list. Left in, its text is wider than the rail, so this wrapper
     // filled the rail and the 56px row sat at its left edge instead of the centre.
     wide ? h('div', { className: 'bt-agent-sub', 'data-open': open || undefined },
@@ -537,6 +539,13 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
   const hasUnread = hasBotUnread || parsedStatuses.some(([id, , unread]) => unread === 1 && id !== activeSession)
     || shownEntries.some(entry => markedUnread[entry.item.id] === true && entry !== activeEntry)
   const statusKind = hasAlert ? 'alert' : hasWorking ? 'working' : hasUnread ? 'unread' : null
+  const statusLabel = statusKind === 'alert'
+    ? t('Needs your attention')
+    : statusKind === 'working'
+      ? t('Working')
+      : statusKind === 'unread'
+        ? t('Unread activity')
+        : ''
   const faces = section.collapsed && botsInSec.length > 0 ? pileFaces(botsInSec, roster, parsedStatuses) : []
   const toggle = () => {
     void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch(error => actions.reportError(error, 'section'))
@@ -556,15 +565,16 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
     const onClick = (event) => { if (event?.detail > 0) event.currentTarget.blur?.(); toggle() }
     if (section.collapsed) {
       const folderRoom = { id: section.id, name: section.name, members: botsInSec.map(bot => bot.id) }
+      const folderLabel = [section.name, statusLabel].filter(Boolean).join(', ')
       return h('div', tray,
         h('button', {
-          type: 'button', className: 'bt-rail-folder', 'aria-label': section.name, 'aria-expanded': false, title: `${section.name} (${visibleEntries.length})`,
+          type: 'button', className: 'bt-rail-folder', 'aria-label': folderLabel, 'aria-expanded': false, title: `${section.name} (${visibleEntries.length})`,
           'aria-current': activeEntry ? 'page' : undefined,
           onClick,
           onContextMenu,
         },
         botsInSec.length > 0 ? h(RoomAvatar, { room: folderRoom, roster, size: 38 }) : h(FolderIcon),
-        statusKind ? h('span', { className: `bt-dot${statusKind === 'alert' ? ' bt-dot-wait' : ''}`, style: statusKind === 'working' ? { background: 'var(--bt-green)' } : undefined, 'aria-hidden': true }) : null))
+        statusKind ? h(StatusIndicator, { state: statusKind, className: statusKind === 'alert' ? 'bt-dot bt-dot-wait' : 'bt-dot' }) : null))
     }
     return h('div', { ...tray, 'data-open': true },
       h('button', {
@@ -610,6 +620,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
     : h('div', { className: 'bt-sec-head-wrap' },
         h('button', {
           ref: head, type: 'button', className: 'bt-sec-head', 'aria-expanded': !section.collapsed,
+          'aria-label': section.collapsed && statusLabel ? `${section.name}, ${visibleEntries.length}, ${statusLabel}` : undefined,
           draggable: headDraggable ? true : undefined,
           onDragStart: headDraggable ? event => onDragStartSec(event, section.id) : undefined,
           onClick: toggle,
@@ -635,7 +646,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
                 botsInSec.length > 3 ? h('span', { className: 'bt-sec-pile-more' }, `+${botsInSec.length - 3}`) : null)
             : null,
           section.collapsed && statusKind
-            ? h('span', { className: 'bt-sec-status', 'data-kind': statusKind, 'aria-hidden': true }, statusKind === 'alert' ? '?' : null)
+            ? h(StatusIndicator, { state: statusKind, className: 'bt-sec-status', 'data-kind': statusKind })
             : null)),
         h('span', { className: 'bt-sec-acts' },
           h('button', {
@@ -2318,10 +2329,7 @@ export const SIDEBAR_CSS = `
 .bt-sec-pile-item{display:inline-flex;border-radius:50%;corner-shape:round;background:var(--bt-sidebar);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
 .bt-sec-pile-item+.bt-sec-pile-item{margin-left:-5px}
 .bt-sec-pile-more{font-size:11px;line-height:16px;font-weight:600;color:var(--bt-ink-3);margin-left:3px;font-variant-numeric:tabular-nums}
-.bt-sec-status{width:8px;height:8px;border-radius:50%;corner-shape:round;flex:none}
-.bt-sec-status[data-kind=working]{background:var(--bt-green);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-green) 22%,transparent)}
-.bt-sec-status[data-kind=alert]{width:12px;height:12px;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:8.5px;line-height:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
-.bt-sec-status[data-kind=unread]{background:var(--bt-accent)}
+.bt-sec-status{flex:none}
 .bt-sec-acts{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity .12s ease}
 .bt-sec-head-wrap:is(:hover,:has(:focus-visible)) .bt-sec-acts{opacity:1;pointer-events:auto}
 .bt-sec-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}

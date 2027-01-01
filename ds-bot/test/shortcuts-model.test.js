@@ -12,6 +12,7 @@ import {
   findConflict,
   formatBindingAria,
   formatBindingCaps,
+  isMacPlatform,
   isMouseBinding,
   isReservedZoomKeyEvent,
   loadShortcutOverrides,
@@ -510,3 +511,92 @@ test('mouse side-button shortcuts integrate with validation, resolution, persist
   assert.deepEqual(reloaded.bindingOf('history-back'), altLeft)
   assert.deepEqual(reloaded.bindingOf('browser'), shiftBack)
 })
+
+test('shortcuts-display and isMacPlatform agree across empty, iOS, unrecognized, and Windows userAgentData.platform values', () => {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const binding = { code: 'KeyK', mod: true, ctrl: false, alt: false, shift: false }
+  const withNavigator = (value, fn) => {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value })
+    fn()
+  }
+  try {
+    withNavigator({
+      userAgentData: { platform: '' },
+      platform: '',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    }, () => {
+      assert.equal(isMacPlatform(), true)
+      assert.deepEqual(formatBindingCaps(binding), ['⌘', 'K'])
+      assert.equal(formatBindingAria(binding), 'Meta+K')
+    })
+
+    withNavigator({
+      userAgentData: { platform: 'iOS' },
+      platform: 'iPhone',
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    }, () => {
+      assert.equal(isMacPlatform(), true)
+      assert.deepEqual(formatBindingCaps(binding), ['⌘', 'K'])
+      assert.equal(formatBindingAria(binding), 'Meta+K')
+    })
+
+    withNavigator({
+      userAgentData: { platform: 'iOS' },
+      platform: '',
+      userAgent: '',
+    }, () => {
+      assert.equal(isMacPlatform(), true)
+      assert.deepEqual(formatBindingCaps(binding), ['⌘', 'K'])
+      assert.equal(formatBindingAria(binding), 'Meta+K')
+    })
+
+    withNavigator({
+      userAgentData: { platform: 'Unknown' },
+      platform: 'iPad',
+      userAgent: '',
+    }, () => {
+      assert.equal(isMacPlatform(), true)
+      assert.deepEqual(formatBindingCaps(binding), ['⌘', 'K'])
+      assert.equal(formatBindingAria(binding), 'Meta+K')
+    })
+
+    withNavigator({
+      userAgentData: { platform: 'Windows' },
+      platform: 'Win32',
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    }, () => {
+      assert.equal(isMacPlatform(), false)
+      assert.deepEqual(formatBindingCaps(binding), ['Ctrl', 'K'])
+      assert.equal(formatBindingAria(binding), 'Control+K')
+    })
+
+    withNavigator({
+      userAgentData: { platform: 'Chrome OS' },
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    }, () => {
+      assert.equal(isMacPlatform(), false, 'Chrome OS userAgentData.platform must return false without falling back')
+      assert.deepEqual(formatBindingCaps(binding), ['Ctrl', 'K'])
+      assert.equal(formatBindingAria(binding), 'Control+K')
+    })
+
+    for (const nonAppleUa of [
+      'Mozilla/5.0 (X11; Linux x86_64) Kiosk/1.0',
+      'Axios/1.7.0',
+    ]) {
+      withNavigator({
+        userAgentData: { platform: '' },
+        platform: '',
+        userAgent: nonAppleUa,
+      }, () => {
+        assert.equal(isMacPlatform(), false, `should not match non-Apple UA: ${nonAppleUa}`)
+        assert.deepEqual(formatBindingCaps(binding), ['Ctrl', 'K'])
+        assert.equal(formatBindingAria(binding), 'Control+K')
+      })
+    }
+  } finally {
+    if (prevDesc) Object.defineProperty(globalThis, 'navigator', prevDesc)
+    else delete globalThis.navigator
+  }
+})
+

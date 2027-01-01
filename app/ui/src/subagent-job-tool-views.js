@@ -1,7 +1,7 @@
 // Tool cards for Subagents (`subagent`, `subagent_fork`, `list_agents`, `list_subagent_models`,
 // `wait_agent`, `send_message`, `interrupt_agent`, `spawn_teammate`) and Background Jobs
 // (`job_list`, `job_output`, `job_kill`, plus backgrounded/promoted `bash` / `pwsh` shells).
-import { createElement as h, useCallback, useEffect, useMemo, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { PeopleIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
@@ -342,6 +342,36 @@ export function parseJobKillText(text) {
 
 const isActiveJob = item => item?.status === 'running' || item?.status === 'stopping'
 
+const inFlightJobLists = new Map()
+function fetchSessionJobs(sessionId, { fresh = false } = {}) {
+  let entry = inFlightJobLists.get(sessionId)
+  if (entry) {
+    if (!fresh) return entry.queued || entry.current
+    if (entry.queued) return entry.queued
+    const prev = entry.current
+    const queued = prev.catch(() => {}).then(() => {
+      if (entry.queued === queued) entry.queued = null
+      entry.current = queued
+      return call('job-list', { sessionId })
+    }).finally(() => {
+      if (inFlightJobLists.get(sessionId) === entry && entry.current === queued && !entry.queued) {
+        inFlightJobLists.delete(sessionId)
+      }
+    })
+    entry.queued = queued
+    return queued
+  }
+  entry = { current: null, queued: null }
+  const current = new Promise(resolve => resolve(call('job-list', { sessionId }))).finally(() => {
+    if (inFlightJobLists.get(sessionId) === entry && entry.current === current && !entry.queued) {
+      inFlightJobLists.delete(sessionId)
+    }
+  })
+  entry.current = current
+  inFlightJobLists.set(sessionId, entry)
+  return current
+}
+
 /**
  * Tool card for `job_list`, `job_output`, and `job_kill`.
  */
@@ -369,11 +399,23 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     [toolName, phase, rawResult],
   )
 
-  const refreshList = useCallback(async () => {
+  const mountedRef = useRef(true)
+  const listReqSeqRef = useRef(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      listReqSeqRef.current += 1
+    }
+  }, [])
+
+  const refreshList = useCallback(async (fresh = false) => {
     if (!sessionId || toolName !== 'job_list') return
+    const seq = ++listReqSeqRef.current
+    const stale = () => !mountedRef.current || listReqSeqRef.current !== seq
     try {
-      const res = await call('job-list', { sessionId })
-      if (!Array.isArray(res?.jobs)) return
+      const res = await fetchSessionJobs(sessionId, { fresh })
+      if (stale() || !Array.isArray(res?.jobs)) return
       if (res.jobs.length === 0 && parsedList.length > 0) {
         // Keep the historical snapshot intact once live jobs have been pruned or after restart.
         setListUnavailable(true)
@@ -381,24 +423,30 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
       }
       setLiveJobs(res.jobs)
     } catch (error) {
+      if (stale()) return
       if (error?.code === 'bot/not-found' || error?.code === 'bot/refused') setListUnavailable(true)
     }
   }, [sessionId, toolName, parsedList.length])
 
   const snapshotListActive = toolName === 'job_list' && phase === 'result' && parsedList.some(isActiveJob)
+  // Keep lightweight `job-list` feed sync active even when collapsed (matching `job_output`'s
+  // `watchCollapsedStatus`) so running `job_list` headers stay `working` and transition to `ok`
+  // or `muted` automatically once jobs finish or are pruned.
   const watchJobList = snapshotListActive
     && Boolean(sessionId)
-    && disclosure.expanded
     && !listUnavailable
     && (liveJobs === null || liveJobs.some(isActiveJob))
 
   useEffect(() => {
     if (!watchJobList) return undefined
-    void refreshList()
-    if (!feed) return undefined
-    return feed.on((event, data) => {
-      if (event === 'jobs' && (!data?.sessionId || data.sessionId === sessionId)) void refreshList()
+    void refreshList(false)
+    const off = feed?.on((event, data) => {
+      if (event === 'jobs' && (!data?.sessionId || data.sessionId === sessionId)) void refreshList(true)
     })
+    return () => {
+      listReqSeqRef.current += 1
+      off?.()
+    }
   }, [watchJobList, sessionId, feed, refreshList])
 
   const snapshotInProgress = parsedOutput?.status === 'running' || parsedOutput?.status === 'stopping'
@@ -415,25 +463,27 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
   useEffect(() => {
     if (!watchCollapsedStatus) return undefined
     let alive = true
-    const syncStatus = async () => {
+    let reqSeq = 0
+    const syncStatus = async (fresh = false) => {
+      const seq = ++reqSeq
       try {
-        const res = await call('job-list', { sessionId })
-        if (!alive || !Array.isArray(res?.jobs)) return
+        const res = await fetchSessionJobs(sessionId, { fresh })
+        if (!alive || reqSeq !== seq || !Array.isArray(res?.jobs)) return
         const match = res.jobs.find(item => item?.id === jobId)
         if (match?.status) setLiveOutputStatus(match.status)
         else setLiveUnavailable(true)
       } catch (error) {
-        if (!alive) return
+        if (!alive || reqSeq !== seq) return
         if (error?.code === 'bot/not-found' || error?.code === 'bot/refused') setLiveUnavailable(true)
       }
     }
-    void syncStatus()
+    void syncStatus(false)
     if (!feed) return () => { alive = false }
     const off = feed.on((event, data) => {
       if (event !== 'jobs') return
       if (data?.sessionId && data.sessionId !== sessionId) return
       if (data?.jobId && data.jobId !== jobId) return
-      void syncStatus()
+      void syncStatus(true)
     })
     return () => { alive = false; off?.() }
   }, [watchCollapsedStatus, sessionId, jobId, feed])
@@ -442,6 +492,8 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     ? liveJobs
     : parsedList
   const activeCount = shownList.filter(isActiveJob).length
+  const hasFailed = activeCount === 0 && shownList.some(item => item?.status === 'failed')
+  const hasKilled = activeCount === 0 && !hasFailed && shownList.some(item => item?.status === 'killed')
 
   const badges = []
   if (toolName === 'job_list' && phase === 'result') {
@@ -449,6 +501,11 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
       shownList.length === 0 ? t('No jobs')
         : shownList.length === 1 ? t('1 job')
           : t('{count} jobs', { count: shownList.length })))
+    if (hasFailed) {
+      badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': 'danger' }, t(JOB_STATUS_LABELS.failed)))
+    } else if (hasKilled) {
+      badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': 'warn' }, t(JOB_STATUS_LABELS.killed)))
+    }
   } else if (toolName === 'job_output' && effectiveOutputStatus) {
     badges.push(h('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': jobStatusTone(effectiveOutputStatus) },
       t(JOB_STATUS_LABELS[effectiveOutputStatus] ?? effectiveOutputStatus)))
@@ -478,6 +535,23 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     || showLivePanel
     || rawResult !== ''
 
+  const rowTone = toolName === 'job_list'
+    ? (phase === 'result'
+      ? (activeCount > 0 ? (watchJobList && Boolean(feed) ? 'working' : 'muted')
+        : hasFailed ? 'danger'
+          : hasKilled ? 'warn'
+            : undefined)
+      : undefined)
+    : toolName === 'job_output'
+      ? (effectiveOutputStatus === 'failed' ? 'danger'
+        : effectiveOutputStatus === 'running' || effectiveOutputStatus === 'stopping'
+          ? (showLivePanel && (disclosure.expanded || Boolean(feed)) ? 'working' : 'muted')
+          : effectiveOutputStatus === 'killed' || parsedOutput?.truncated ? 'warn'
+            : undefined)
+      : toolName === 'job_kill' && parsedKill?.outcome === 'stopping'
+        ? 'warn'
+        : undefined
+
   return h(ToolCardShell, {
     icon: TerminalIcon,
     label: t(JOB_LABELS[toolName] ?? 'Background job'),
@@ -485,6 +559,7 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     badges,
     phase,
     isError,
+    tone: rowTone,
     duration: formatToolDuration(block, phase),
     expanded: disclosure.expanded,
     onToggle: disclosure.toggle,
@@ -497,9 +572,9 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
       h('span', { className: 'dsb-tool-pill', 'data-tone': jobStatusTone(item.status) }, t(JOB_STATUS_LABELS[item.status] ?? item.status)),
       h('span', { className: 'dsb-job-label', title: item.label }, item.label),
       item.status === 'running' && !readOnly && !listUnavailable && sessionId
-        ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refreshList() } })
+        ? h(JobStopButton, { sessionId, jobId: item.id, onStopped: () => { void refreshList(true) } })
         : null))) : null,
-  showLivePanel ? h(BackgroundJobPanel, { sessionId, jobId, feed, readOnly, initialStatus: parsedOutput?.status || effectiveOutputStatus, onStatusChange: setLiveOutputStatus, onUnavailable: setLiveUnavailable }) : null,
+  showLivePanel ? h(BackgroundJobPanel, { sessionId, jobId, feed, readOnly, initialStatus: effectiveOutputStatus || parsedOutput?.status, onStatusChange: setLiveOutputStatus, onUnavailable: setLiveUnavailable }) : null,
   toolName === 'job_output' && parsedOutput?.detail ? h('div', { className: 'dsb-job-detail' }, parsedOutput.detail) : null,
   toolName === 'job_output' && !showLivePanel && parsedOutput?.body !== ''
     ? h(CodeSection, { label: isError ? t('Error') : t('Output'), text: parsedOutput.body, error: isError, ansi: true })

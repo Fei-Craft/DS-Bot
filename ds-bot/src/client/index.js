@@ -25,7 +25,7 @@ import { MENTION_ORIGIN, currentPart, mainViewSessionOf } from './text.js'
 import { createEarlierContinuation, jumpToMessageThroughHistory, messageJumpTarget, sessionHistoryPaging } from './message-jump.js'
 import { disposeManagedStyles } from './managed-style.js'
 import { BOT_BASE_TOKENS, SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles, RETURN_TOKENS } from './styles.js'
-import { DEEP_VIEW_CSS, DEEP_VIEW_BLOCKS_CSS, UI_CSS } from './ui/index.js'
+import { DEEP_VIEW_CSS, DEEP_VIEW_BLOCKS_CSS, STATUS_INDICATOR_CSS, UI_CSS } from './ui/index.js'
 import { DSH_CONVERSATION_CSS, DSH_RETURN_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.js'
 import { installDshAdapter } from './adapter-dsh.js'
 import { lookOf } from './mark.js'
@@ -359,7 +359,7 @@ export function apply(ctx) {
       }
       const defaultMaskRef = maskRef(DEFAULT_MASK)
       const rules = bots.map((bot) => {
-        const anchor = `.bt-bubble a[href="${MENTION_ORIGIN}${bot.id}"]`
+        const anchor = `:is(.bt-bubble,.bt-ububble) a[href="${MENTION_ORIGIN}${bot.id}"]`
         const chip = /\s/.test(bot.name) ? '' : `:is([class*="_userRow"],.bt-uhost) [data-ref-chip="file"][title="@${bot.name.replace(/["\\]/g, '\\$&')}" i]`
         const look = lookOf(bot)
         const marks = chip ? `${anchor}::before,${chip}::before` : `${anchor}::before`
@@ -1828,7 +1828,7 @@ export function apply(ctx) {
       const snapshot = surface.getSnapshot()
       groups.reconcile(groupsFor(snapshot))
       if (snapshot.mode === 'agent') {
-        offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS, 'classic-cards')
+        offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS + STATUS_INDICATOR_CSS, 'classic-cards')
       } else {
         offClassicCards?.()
         offClassicCards = undefined

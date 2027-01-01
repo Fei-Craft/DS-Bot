@@ -452,11 +452,13 @@ export function createOwnPrimitivesPlugin(paths = {}) {
 
 const ownPrimitives = createOwnPrimitivesPlugin()
 
-// Shared client code that no first screen uses. A module goes into a chunk whole, so these
-// parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
-// them. A re-export counts as an import of the start code, so without a chunk of their own
-// they would load at start. `npm run first-load` lists what else could move here.
-const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|ui[\\/]deep-view-row)\.js$/
+// Shared client/shared leaf modules that no first screen uses. A module goes into a chunk
+// whole, so these parts live in files of their own while `icons.js`, `motion.js`,
+// `diagnostics.js`, `goal-model.js`, `shortcuts-model.js`, `themes.js`, and `ui/deep-view.js`
+// re-export them. Every module matched here is marked `sideEffects: false` below and must
+// stay free of top-level side effects (enforced by `app/test/first-load-bundle.test.mjs`).
+// `npm run first-load` lists what else could move here.
+export const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/](?:client[\\/](?:icons-more|motion-controls|diagnostics-report|goal-events|shortcuts-display|ui[\\/]deep-view-row)|shared[\\/]theme-edit)\.js$/
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({
@@ -489,7 +491,7 @@ export default defineConfig({
             {
               name: 'ds-bot-core',
               tags: ['$initial'],
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-platform|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|status-indicator|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
               priority: 15,
             },
             {
