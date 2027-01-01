@@ -1585,13 +1585,13 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases, bodyBud
         // tagged 'api' through the relay into the group ledger, so the memory
         // review's external filter treats it like any API input (viaOf's tag).
         const res = await rt.goalDraft(room.id, body.text, { via: 'api' })
-        if (res?.error) throw httpError(400, res.code ?? 'bot/refused', res.error)
+        if (res?.error) throw httpError(res.code === 'bot/read-only' ? 503 : 400, res.code ?? 'bot/refused', res.error)
       } else {
         // Thread `{ via: 'api' }` on goalControl too so API `resume` relays carry the
         // external channel marker in the group ledger and never trigger memory review
         // as if the owner had posted in the group.
         const res = await rt.goalControl(room.id, patch, { via: 'api' })
-        if (res?.error) throw httpError(400, res.code ?? 'bot/refused', res.error)
+        if (res?.error) throw httpError(res.code === 'bot/read-only' ? 503 : 400, res.code ?? 'bot/refused', res.error)
       }
       return groupSummary(rt.roomOf(room.id), principal)
     },
