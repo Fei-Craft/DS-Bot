@@ -24,9 +24,10 @@ export function connectorRoutes(rt) {
     'connector-connect', 'connector-disconnect', 'connector-retry', 'connector-sign-in-code',
     'connector-cancel', 'connector-client', 'connector-set', 'connector-add', 'connector-remove',
     'connector-import-scan', 'connector-import', 'connector-request-cancel',
-    // Editing an added connector: write-gated, and both deliberately absent from
-    // READS/BROWSER_ALLOWED — a browser-paired remote must never read a stdio
-    // command's plaintext headers/env or edit an upstream address.
+    // Editing an added connector: write-gated, computer-only endpoints (see
+    // remote-endpoints.js) and absent from READS/BROWSER_ALLOWED — a paired phone
+    // or browser must never read a stdio command's args/headers/env or edit an
+    // upstream address; the desktop window keeps the edit form.
     'connector-update', 'connector-detail',
     'mail-account-add', 'mail-account-remove', 'mail-rule-set', 'mail-send-answer', 'mail-sign-in-code',
   ]

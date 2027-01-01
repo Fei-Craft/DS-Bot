@@ -537,6 +537,16 @@ export function install(rt) {
         for (const arg of entry.custom.args ?? []) scan(arg)
       }
     }
+    // Saved MCP capabilities reference the same vault secrets (args/env/headers/url)
+    // and must keep them alive: editing a connector may not delete a secret a
+    // capability still reads.
+    for (const item of Object.values(state.capabilities?.items ?? {})) {
+      if (item === null || typeof item !== 'object') continue
+      scan(item.url)
+      if (Array.isArray(item.args)) for (const arg of item.args) scan(arg)
+      if (item.env !== null && typeof item.env === 'object') for (const val of Object.values(item.env)) scan(val)
+      if (item.headers !== null && typeof item.headers === 'object') for (const val of Object.values(item.headers)) scan(val)
+    }
     return names
   }
 
@@ -2429,20 +2439,29 @@ export function install(rt) {
         const markRollbackFailure = async () => {
           rt.warn('ds-bot: connector %s rollback could not restore every deleted secret', id)
           taintedCredentials.add(id)
+          // Only an OAuth connector recovers through a fresh sign-in. A key/command
+          // connector has no sign-in flow: leave its row as saved (no oauthCleared
+          // latch) and surface an error telling the user to re-enter the secrets or
+          // add the connector again.
+          const isOAuth = entry.auth.kind === 'oauth'
           if (prevConnector !== undefined) {
             state.connectors = {
               ...(state.connectors ?? {}),
-              [id]: {
-                ...prevConnector,
-                credentialsTainted: true,
-                oauthCleared: true,
-                oauth: undefined, account: undefined, client: undefined,
-                tokenExpiresAt: undefined, connectedAt: undefined,
-              },
+              [id]: isOAuth
+                ? {
+                    ...prevConnector,
+                    credentialsTainted: true,
+                    oauthCleared: true,
+                    oauth: undefined, account: undefined, client: undefined,
+                    tokenExpiresAt: undefined, connectedAt: undefined,
+                  }
+                : { ...prevConnector, credentialsTainted: true },
             }
             await rt.save().catch(() => {})
           }
-          statuses.set(id, { state: 'needs-sign-in', error: 'The saved credentials could not be restored. Sign in again.', owner: 'sign-in' })
+          statuses.set(id, isOAuth
+            ? { state: 'needs-sign-in', error: 'The saved credentials could not be restored. Sign in again.', owner: 'sign-in' }
+            : { state: 'error', error: 'The saved credentials could not be restored. Re-enter them or add the connector again.', owner: 'mount' })
         }
         if (needsCleanup) {
           for (const name of removable) {
@@ -2490,7 +2509,12 @@ export function install(rt) {
           throw error
         }
         if (urlRewritten) {
-          await endPending(id)
+          // We are inside updateCredentials' commit barrier right now (barrier:true):
+          // endPending(id) without an expected attempt waits for that same barrier
+          // when a concurrent attempt is committing — i.e. it waits on itself. Pass
+          // the attempt captured here so only that attempt is ended and the wait is
+          // skipped (when none is pending, endPending's wait condition is false).
+          await endPending(id, undefined, pendings.get(id))
           taintedCredentials.delete(id)
         }
         if (transportChanged) gateways.gw?.forget(id)
@@ -2526,11 +2550,12 @@ export function install(rt) {
       return connectorsView()
     },
     async 'connector-detail'(body) {
-      // Protected read backing the client edit form: the editable fields of an
-      // added connector. Deliberately NOT part of connectorsView()/state, and
-      // plaintext header/env VALUES never leave the host — the edit form only
-      // needs their counts (this endpoint is reachable by paired phones via
-      // TEAM_ENDPOINTS, so raw maps here would widen exposure unnecessarily).
+      // Protected read backing the desktop client edit form: the editable fields of
+      // an added connector. Deliberately NOT part of connectorsView()/state, and
+      // plaintext header/env VALUES never leave the host — the edit form only needs
+      // their counts. This endpoint (with connector-update) is classified
+      // computer-only in remote-endpoints.js: a paired phone or browser must never
+      // receive a stdio connector's args or edit the upstream address.
       const entry = known(body.id)
       if (entry.custom === undefined) throw new Error('Only added connectors can be read this way')
       if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())

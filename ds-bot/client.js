@@ -4065,6 +4065,9 @@ var init_zh = __esm({
       [/^(.+) changed since this was proposed$/, "$1 在提出建议后已经改过了"],
       [/^A skill named (.+) exists now$/, "已经有叫 $1 的技能了"],
       [/^(.+) is required$/, "请填写 $1"],
+      [/^(.+) must not be empty$/, "$1 不能为空"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "保存的凭据未能恢复。请重新登录。"],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "保存的凭据未能恢复。请重新填写，或删除连接器后重新添加。"],
       [/^(.+) must be text$/, "$1 必须是文本"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "图片太大：最大 $1 MB"],
@@ -9316,6 +9319,9 @@ var init_ja = __esm({
       [/^(.+) changed since this was proposed$/, "この提案の作成後に $1 が変更されました"],
       [/^A skill named (.+) exists now$/, "$1 という名前のスキルはすでに存在します"],
       [/^(.+) is required$/, "$1 は必須です"],
+      [/^(.+) must not be empty$/, "$1 は空にできません"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "保存された認証情報を復元できませんでした。もう一度ログインしてください。"],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "保存された認証情報を復元できませんでした。もう一度入力するか、コネクタを追加し直してください。"],
       [/^(.+) must be text$/, "$1 はテキストである必要があります"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "画像が大きすぎます：上限は $1 MB です"],
@@ -14531,6 +14537,9 @@ var init_ko = __esm({
       [/^(.+) changed since this was proposed$/, "이 제안 이후 $1이(가) 변경되었습니다"],
       [/^A skill named (.+) exists now$/, "이름이 $1인 스킬이 이미 있습니다"],
       [/^(.+) is required$/, "$1 항목을 입력하세요"],
+      [/^(.+) must not be empty$/, "$1 항목은 비울 수 없습니다"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "저장된 자격 증명을 복원하지 못했습니다. 다시 로그인하세요."],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "저장된 자격 증명을 복원하지 못했습니다. 다시 입력하거나 커넥터를 다시 추가하세요."],
       [/^(.+) must be text$/, "$1 항목은 텍스트여야 합니다"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "사진이 너무 큽니다: 최대 $1 MB"],
@@ -19746,6 +19755,9 @@ var init_es = __esm({
       [/^(.+) changed since this was proposed$/, "$1 cambió desde que se propuso esto"],
       [/^A skill named (.+) exists now$/, "Ya existe una habilidad llamada $1"],
       [/^(.+) is required$/, "$1 es obligatorio"],
+      [/^(.+) must not be empty$/, "$1 no puede estar vacío"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "No se pudieron restaurar las credenciales guardadas. Vuelve a iniciar sesión."],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "No se pudieron restaurar las credenciales guardadas. Vuelve a introducirlas o vuelve a añadir el conectador."],
       [/^(.+) must be text$/, "$1 debe ser texto"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "La imagen es demasiado grande: el límite es $1 MB"],
@@ -24916,6 +24928,9 @@ var init_fr = __esm({
       [/^(.+) changed since this was proposed$/, "$1 a changé depuis cette proposition"],
       [/^A skill named (.+) exists now$/, "Une compétence nommée $1 existe déjà"],
       [/^(.+) is required$/, "$1 est requis"],
+      [/^(.+) must not be empty$/, "$1 ne peut pas être vide"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "Les identifiants enregistrés n'ont pas pu être restaurés. Connectez-vous à nouveau."],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "Les identifiants enregistrés n'ont pas pu être restaurés. Saisissez-les à nouveau ou ajoutez le connecteur à nouveau."],
       [/^(.+) must be text$/, "$1 doit être du texte"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "L'image est trop grande : la limite est de $1 Mo"],
@@ -30131,6 +30146,9 @@ var init_de = __esm({
       [/^(.+) changed since this was proposed$/, "$1 wurde seit diesem Vorschlag geändert"],
       [/^A skill named (.+) exists now$/, "Eine Fähigkeit namens $1 existiert bereits"],
       [/^(.+) is required$/, "$1 ist erforderlich"],
+      [/^(.+) must not be empty$/, "$1 darf nicht leer sein"],
+      [/^The saved credentials could not be restored\. Sign in again\.$/, "Die gespeicherten Zugangsdaten konnten nicht wiederhergestellt werden. Melde dich erneut an."],
+      [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "Die gespeicherten Zugangsdaten konnten nicht wiederhergestellt werden. Gib sie erneut ein oder füge den Connector erneut hinzu."],
       [/^(.+) must be text$/, "$1 muss Text sein"],
       // Appearance (appearance.js on the host)
       [/^The picture is too large: the limit is (\d+) MB$/, "Das Bild ist zu groß: höchstens $1 MB"],

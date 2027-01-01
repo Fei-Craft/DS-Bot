@@ -18,7 +18,7 @@ export const TEAM_ENDPOINTS = new Set([
   'chatgpt', 'chatgpt-cancel', 'chatgpt-models', 'chatgpt-sign-out',
   'come-back-cancel', 'computer-app-answer', 'computer-stop', 'connector-add', 'connector-cancel', 'connector-client',
   'connector-connect', 'connector-disconnect',
-  'connector-remove', 'connector-request-cancel', 'connector-retry', 'connector-set', 'connector-detail', 'connector-update',
+  'connector-remove', 'connector-request-cancel', 'connector-retry', 'connector-set',
   'connector-sign-in-code', 'create-bot', 'create-room', 'deepseek-services',
   'deepseek-services-config', 'deepseek-synthesize', 'delete-bot', 'delete-room',
   'diagnostics', 'diagnostics-clear', 'diagnostics-log', 'dismiss-blocked',
@@ -73,6 +73,11 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Reads other apps' connector configurations and secrets from this computer's home folder.
   'connector-import-scan',
   'connector-import',
+  // Editing an added connector returns its stdio args (which may carry secrets) and
+  // rewrites upstream addresses/headers: it is a computer-window action only, never
+  // reachable from a paired phone or browser.
+  'connector-detail',
+  'connector-update',
   // Claims the computer's own post-upgrade release notes notice; phones track their own app version locally.
   'release-notes-claim',
   // Version rollback installs a different package version on the host computer only.
@@ -182,6 +187,7 @@ export function computerOnlyError(endpoint) {
   if (endpoint.startsWith('events-')) return { code: 'bot/refused', message: 'Event watches and probes are managed on the computer', details: {} }
   if (endpoint === 'im-proactive-list' || endpoint === 'im-proactive-set') return { code: 'bot/refused', message: 'Proactive IM push settings are managed on the computer', details: {} }
   if (endpoint === 'connector-import-scan' || endpoint === 'connector-import') return { code: 'bot/refused', message: 'Connector imports read apps on this computer', details: {} }
+  if (endpoint === 'connector-detail' || endpoint === 'connector-update') return { code: 'bot/refused', message: 'Connector editing is available on the computer', details: {} }
   return { code: 'bot/refused', message: 'This action is available in the window on the computer', details: {} }
 }
 

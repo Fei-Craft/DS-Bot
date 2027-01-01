@@ -4539,6 +4539,9 @@ export const HOST_ERRORS_KO = [
   [/^(.+) changed since this was proposed$/, '이 제안 이후 $1이(가) 변경되었습니다'],
   [/^A skill named (.+) exists now$/, '이름이 $1인 스킬이 이미 있습니다'],
   [/^(.+) is required$/, '$1 항목을 입력하세요'],
+  [/^(.+) must not be empty$/, '$1 항목은 비울 수 없습니다'],
+  [/^The saved credentials could not be restored\. Sign in again\.$/, '저장된 자격 증명을 복원하지 못했습니다. 다시 로그인하세요.'],
+  [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, '저장된 자격 증명을 복원하지 못했습니다. 다시 입력하거나 커넥터를 다시 추가하세요.'],
   [/^(.+) must be text$/, '$1 항목은 텍스트여야 합니다'],
   // Appearance (appearance.js on the host)
   [/^The picture is too large: the limit is (\d+) MB$/, "사진이 너무 큽니다: 최대 $1 MB"],

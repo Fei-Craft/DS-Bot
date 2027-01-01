@@ -4012,6 +4012,9 @@ export const HOST_ERRORS = [
   [/^(.+) changed since this was proposed$/, '$1 在提出建议后已经改过了'],
   [/^A skill named (.+) exists now$/, '已经有叫 $1 的技能了'],
   [/^(.+) is required$/, '请填写 $1'],
+  [/^(.+) must not be empty$/, '$1 不能为空'],
+  [/^The saved credentials could not be restored\. Sign in again\.$/, '保存的凭据未能恢复。请重新登录。'],
+  [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, '保存的凭据未能恢复。请重新填写，或删除连接器后重新添加。'],
   [/^(.+) must be text$/, '$1 必须是文本'],
   // Appearance (appearance.js on the host)
   [/^The picture is too large: the limit is (\d+) MB$/, "图片太大：最大 $1 MB"],

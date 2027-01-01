@@ -4505,6 +4505,9 @@ export const HOST_ERRORS_JA = [
   [/^(.+) changed since this was proposed$/, "この提案の作成後に $1 が変更されました"],
   [/^A skill named (.+) exists now$/, "$1 という名前のスキルはすでに存在します"],
   [/^(.+) is required$/, "$1 は必須です"],
+  [/^(.+) must not be empty$/, "$1 は空にできません"],
+  [/^The saved credentials could not be restored\. Sign in again\.$/, "保存された認証情報を復元できませんでした。もう一度ログインしてください。"],
+  [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "保存された認証情報を復元できませんでした。もう一度入力するか、コネクタを追加し直してください。"],
   [/^(.+) must be text$/, "$1 はテキストである必要があります"],
   // Appearance (appearance.js on the host)
   [/^The picture is too large: the limit is (\d+) MB$/, "画像が大きすぎます：上限は $1 MB です"],

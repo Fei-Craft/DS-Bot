@@ -4505,6 +4505,9 @@ export const HOST_ERRORS_FR = [
   [/^(.+) changed since this was proposed$/, "$1 a changé depuis cette proposition"],
   [/^A skill named (.+) exists now$/, "Une compétence nommée $1 existe déjà"],
   [/^(.+) is required$/, "$1 est requis"],
+  [/^(.+) must not be empty$/, "$1 ne peut pas être vide"],
+  [/^The saved credentials could not be restored\. Sign in again\.$/, "Les identifiants enregistrés n'ont pas pu être restaurés. Connectez-vous à nouveau."],
+  [/^The saved credentials could not be restored\. Re-enter them or add the connector again\.$/, "Les identifiants enregistrés n'ont pas pu être restaurés. Saisissez-les à nouveau ou ajoutez le connecteur à nouveau."],
   [/^(.+) must be text$/, "$1 doit être du texte"],
   // Appearance (appearance.js on the host)
   [/^The picture is too large: the limit is (\d+) MB$/, "L'image est trop grande : la limite est de $1 Mo"],

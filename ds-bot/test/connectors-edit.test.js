@@ -945,3 +945,143 @@ test('address rewrites delete unresolved external references and rollback restor
   assert.equal(restored.reference, 'op://Vault/Item/env')
   assert.equal(restored.scope === 'all' ? 'all' : restored.scope.includes('m1'), true, 'the original scope survives the rollback')
 })
+
+// ---- 2027-01-01 review round ----
+
+test('connector-update inside the commit barrier ends a committing pending attempt without deadlocking', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'Busy', url: 'https://server-a.test/mcp', oauth: true })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'Busy' && row.custom === true).id
+  // A sign-in attempt is at its commit point (committing:true) while this update
+  // runs inside its own updateCredentials{barrier:true}. endPending(id) with no
+  // expected attempt would await credentialCommits.get(id) — its OWN barrier.
+  rt.connectorsInternals.pendings.set(id, { kind: 'browser', committing: true })
+  const updated = await Promise.race([
+    rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('connector-update deadlocked on its own commit barrier')), 3000)),
+  ])
+  assert.equal(rt.connectorsInternals.pendings.has(id), false, 'the committing pending attempt was ended')
+  assert.equal(updated.connectors.find(row => row.id === id).custom, true)
+  assert.equal(rt.state.connectors[id].custom.url, 'https://server-b.test/mcp')
+})
+
+test('a failed rollback on a non-OAuth connector reports a reconfiguration error, not needs-sign-in', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'KeyTaint', url: 'https://server-a.test/mcp' })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'KeyTaint' && row.custom === true).id
+  const headerSecret = `CONNECTOR_${id.toUpperCase()}_HEAD_X_API_KEY`
+  await rt.secretEndpoint('secret-set', { name: headerSecret, value: 'HDR-OLD', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: { ...rt.state.connectors[id].custom, headers: { 'X-Api-Key': `$DSH_SECRET_${headerSecret}` } },
+  }
+  await rt.save()
+  const realSave = rt.save.bind(rt)
+  let saveFailed = false
+  rt.save = async (...args) => {
+    if (!saveFailed && rt.state.connectors?.[id]?.custom?.url === 'https://server-b.test/mcp') {
+      saveFailed = true
+      throw new Error('save failed')
+    }
+    return realSave(...args)
+  }
+  const realEndpoint = rt.secretEndpoint
+  let restoreRefused = false
+  rt.secretEndpoint = async (action, body) => {
+    if (!restoreRefused && action === 'secret-set' && body?.name === headerSecret && body?.value === 'HDR-OLD') {
+      restoreRefused = true
+      throw new Error('vault locked again')
+    }
+    return realEndpoint(action, body)
+  }
+  t.after(() => { rt.save = realSave; rt.secretEndpoint = realEndpoint })
+  await assert.rejects(
+    () => rt.connectorEndpoint('connector-update', { id, url: 'https://server-b.test/mcp' }),
+    /save failed/,
+  )
+  assert.equal(restoreRefused, true)
+  const saved = rt.state.connectors[id]
+  assert.equal(saved.custom.url, 'https://server-a.test/mcp', 'the old address is kept')
+  assert.equal(saved.credentialsTainted, true, 'the failed rollback still marks the row tainted')
+  assert.notEqual(saved.oauthCleared, true, 'a non-OAuth connector must not get the oauthCleared latch')
+  assert.equal(saved.account, undefined)
+  const row = await ROW(rt, id)
+  assert.equal(row.state, 'error', 'non-OAuth rollback failure is an error, not needs-sign-in')
+  assert.equal(row.error, 'The saved credentials could not be restored. Re-enter them or add the connector again.')
+  assert.equal(row.signInFailed, undefined, 'not presented as a failed sign-in')
+  const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(disk.connectors[id].credentialsTainted, true, 'the taint is persisted on disk')
+  assert.notEqual(disk.connectors[id].oauthCleared, true, 'no oauthCleared latch is persisted for a key connector')
+})
+
+test('connector cleanup keeps secrets still referenced by a saved MCP capability', async (t) => {
+  const home = teamHome()
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home, github: false })
+  t.after(async () => { await ctx.dispose(); rmHome(home) })
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'CapRef', command: 'npx -y capref' })
+  const id = (await rt.connectorsView()).connectors.find(row => row.name === 'CapRef' && row.custom === true).id
+  const argRef = `CONNECTOR_${id.toUpperCase()}_ARG_CAP`
+  const envRef = `CONNECTOR_${id.toUpperCase()}_CAP_TOKEN`
+  await rt.secretEndpoint('secret-set', { name: argRef, value: 'ARG-CAP', scope: [] })
+  await rt.secretEndpoint('secret-set', { name: envRef, value: 'ENV-CAP', scope: [] })
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: {
+      ...rt.state.connectors[id].custom,
+      args: ['--token', `$DSH_SECRET_${argRef}`],
+      env: { CAP: `$DSH_SECRET_${envRef}` },
+    },
+  }
+  rt.state.capabilities = {
+    ...(rt.state.capabilities ?? {}),
+    items: {
+      ...(rt.state.capabilities?.items ?? {}),
+      'cap-keep': {
+        kind: 'mcp', transport: 'stdio', command: 'npx',
+        args: ['--token', `$DSH_SECRET_${argRef}`],
+        env: { CAP: `$DSH_SECRET_${envRef}` },
+        approved: true,
+      },
+    },
+  }
+  await rt.save()
+
+  // Removing both references from the connector must not delete the secrets while
+  // the saved capability still reads them.
+  await rt.connectorEndpoint('connector-update', { id, args: [], env: {} })
+  assert.deepEqual(rt.state.connectors[id].custom.args, [])
+  assert.deepEqual(rt.state.connectors[id].custom.env, {})
+  assert.ok(rt.secretsView().find(item => item.name === argRef), 'capability args secret must survive connector cleanup')
+  assert.ok(rt.secretsView().find(item => item.name === envRef), 'capability env secret must survive connector cleanup')
+
+  // Once the capability no longer references them, the same cleanup deletes both.
+  rt.state.capabilities.items['cap-keep'] = { kind: 'mcp', transport: 'stdio', command: 'npx', args: [], env: {}, approved: true }
+  rt.state.connectors[id] = {
+    ...rt.state.connectors[id],
+    custom: { ...rt.state.connectors[id].custom, args: ['--token', `$DSH_SECRET_${argRef}`], env: { CAP: `$DSH_SECRET_${envRef}` } },
+  }
+  await rt.save()
+  await rt.connectorEndpoint('connector-update', { id, args: [], env: {} })
+  assert.equal(rt.secretsView().find(item => item.name === argRef), undefined, 'unreferenced args secret is deleted')
+  assert.equal(rt.secretsView().find(item => item.name === envRef), undefined, 'unreferenced env secret is deleted')
+})
+
+test('connector-detail and connector-update are computer-only (never reachable from a paired phone)', async () => {
+  const { TEAM_ENDPOINTS, COMPUTER_ONLY_ENDPOINTS, isComputerOnlyEndpoint, isTeamEndpoint } = await import('../src/shared/remote-endpoints.js')
+  for (const endpoint of ['connector-detail', 'connector-update']) {
+    assert.equal(isTeamEndpoint(endpoint), false, `${endpoint} must not be a team endpoint`)
+    assert.equal(TEAM_ENDPOINTS.has(endpoint), false, `${endpoint} must be removed from TEAM_ENDPOINTS`)
+    assert.equal(isComputerOnlyEndpoint(endpoint), true, `${endpoint} must classify as computer-only`)
+    assert.equal(COMPUTER_ONLY_ENDPOINTS.has(endpoint), true, `${endpoint} must be in COMPUTER_ONLY_ENDPOINTS`)
+  }
+})
