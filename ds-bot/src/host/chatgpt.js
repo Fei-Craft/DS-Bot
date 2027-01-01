@@ -76,11 +76,11 @@ function resolvePiAiNamespaces(ctx) {
 function computePiAiProvidersForContext(ctx) {
   const llm = serviceOf(ctx, 'llm')
   if (typeof llm?.listConfigurableProviders !== 'function' || typeof llm?.imageRequestTarget !== 'function') {
-    return { providers: new Set(), cacheable: true }
+    return { providers: new Map(), cacheable: true }
   }
   let entries
-  try { entries = llm.listConfigurableProviders() } catch { return { providers: new Set(), cacheable: false } }
-  if (!Array.isArray(entries) || entries.length === 0) return { providers: new Set(), cacheable: true }
+  try { entries = llm.listConfigurableProviders() } catch { return { providers: new Map(), cacheable: false } }
+  if (!Array.isArray(entries) || entries.length === 0) return { providers: new Map(), cacheable: true }
   const { namespaces, cacheable: namespacesCacheable } = resolvePiAiNamespaces(ctx)
   let cacheable = namespacesCacheable
   const candidatesByNs = new Map()
@@ -95,7 +95,7 @@ function computePiAiProvidersForContext(ctx) {
     }
     list.push(entry)
   }
-  if (candidatesByNs.size === 0) return { providers: new Set(), cacheable }
+  if (candidatesByNs.size === 0) return { providers: new Map(), cacheable }
   const settings = serviceOf(ctx, 'settings')
   let described
   if (typeof settings?.describe === 'function') {
@@ -141,7 +141,7 @@ function computePiAiProvidersForContext(ctx) {
     }
     return verifyPiAiAdapterOwnership(llm, entry.provider)
   }
-  const active = new Set()
+  const active = new Map()
   for (const [ns, list] of candidatesByNs) {
     const sec = sectionsByNs.get(ns)
     if (sec !== undefined) {
@@ -157,7 +157,7 @@ function computePiAiProvidersForContext(ctx) {
           const profile = providersMap[entry.provider]
           if (profile === null || typeof profile !== 'object') continue
           if (!matchesRegisteredProvider(entry, nonEmptyString(profile.displayName))) continue
-          active.add(entry.provider)
+          active.set(entry.provider, profile.api)
         }
       }
     } else {
@@ -168,7 +168,7 @@ function computePiAiProvidersForContext(ctx) {
       // dormant catalog entries or third-party adapters.
       for (const entry of list) {
         if (!matchesRegisteredProvider(entry, undefined)) continue
-        active.add(entry.provider)
+        active.set(entry.provider, undefined)
       }
     }
   }
@@ -274,9 +274,12 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   rt.ctx.on?.('llm/adapters-updated', invalidatePiAiProviders)
   rt.ctx.on?.('settings/document-updated', invalidatePiAiProviders)
   rt.ctx.on?.('loader/volatile-update', invalidatePiAiProviders)
-  const isPiAiProvider = provider => {
+  const isPiAiProvider = (provider, apis) => {
     if (typeof provider !== 'string' || provider === '') return false
     if (rt.isLocalAgentRoute?.(provider) === true) return false
+    // Catalog models can choose different APIs under one provider. Only match
+    // a specific protocol when the verified route declares it explicitly.
+    const matches = providers => apis === undefined ? providers.has(provider) : apis.has(providers.get(provider))
     // Unwrap Cordis traceable service proxies so memoization hits across calls.
     const settings = unwrapService(serviceOf(rt.ctx, 'settings'))
     const llm = unwrapService(serviceOf(rt.ctx, 'llm'))
@@ -290,14 +293,14 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       || piAiProvidersLoader !== loader
     ) {
       const computed = computePiAiProvidersForContext(rt.ctx)
-      if (!computed.cacheable) return computed.providers.has(provider)
+      if (!computed.cacheable) return matches(computed.providers)
       piAiProvidersSettings = settings
       piAiProvidersLlm = llm
       piAiProvidersConfigEditor = configEditor
       piAiProvidersLoader = loader
       piAiProvidersCache = computed.providers
     }
-    return piAiProvidersCache.has(provider)
+    return matches(piAiProvidersCache)
   }
   // Route forked sessions onto their parent cache affinity root so providers that
   // partition prompt KV caches by session/cache key (such as OpenAI Responses /
