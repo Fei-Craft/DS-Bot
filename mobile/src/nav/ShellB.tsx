@@ -1,6 +1,6 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ActivityIndicator, AppState, Image, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as SecureStore from '../storage'
@@ -63,8 +63,10 @@ function DrawerContent() {
   const [query, setQuery] = useState('')
   const [newOpen, setNewOpen] = useState(false)
   const [newSection, setNewSection] = useState(false)
-  const sectionWrite = useSectionWrite()
-  const canCreateSection = canEditSections(team)
+  const canCreateSection = online && canEditSections(team)
+  const hostId = computer?.hostDeviceId
+  const sectionWrite = useSectionWrite(newOpen && newSection && canCreateSection)
+  useLayoutEffect(() => { setNewSection(false) }, [hostId, canCreateSection])
   const create = (screen: 'NewBot' | 'NewGroup') => { setNewOpen(false); drawer.close(); afterSheets(() => navigation.navigate(screen)) }
   // A team holds at most one DSH Agent; the entry exists only while there is none.
   const canAddAgent = hello?.capabilities?.includes('agents') === true && (team?.agents ?? []).length === 0

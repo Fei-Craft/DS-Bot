@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import type { TeamState } from '../connection.ts'
@@ -22,31 +22,42 @@ export function SectionDot({ color }: { color?: string | null }) {
   return isSectionColor(color) ? <View style={[styles.dot, { backgroundColor: inkColor(color, dark) }]} /> : null
 }
 
-export function useSectionWrite() {
-  const { team, call, refresh } = useTeam()
+export function useSectionWrite(active: boolean, target?: string | null) {
+  const { team, call, refresh, computer } = useTeam()
+  const hostId = computer?.hostDeviceId
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const inFlight = useRef(false)
+  const inFlight = useRef<object | null>(null)
+  const clearError = useCallback(() => setError(null), [])
+  useLayoutEffect(() => {
+    setBusy(false)
+    clearError()
+    return () => { inFlight.current = null }
+  }, [active, target, hostId, clearError])
   const run = async (action: SectionAction) => {
-    if (inFlight.current || !canEditSections(team)) return false
+    if (inFlight.current || !active || !canEditSections(team)) return false
     const request = sectionRequest(team, action)
     if (!request) return false
-    inFlight.current = true
+    const write = {}
+    inFlight.current = write
     setBusy(true)
     setError(null)
     try {
       await call(request.endpoint, request.payload)
+      if (inFlight.current !== write) return false
       refresh?.()
       return true
     } catch (failure) {
-      setError(t(failure instanceof Error ? failure.message : String(failure)))
+      if (inFlight.current === write) setError(t(failure instanceof Error ? failure.message : String(failure)))
       return false
     } finally {
-      inFlight.current = false
-      setBusy(false)
+      if (inFlight.current === write) {
+        inFlight.current = null
+        setBusy(false)
+      }
     }
   }
-  return { run, busy, error, clearError: () => setError(null) }
+  return { run, busy, error, clearError }
 }
 
 export function SectionEditor({ section, onSave, busy, disabled }: {
@@ -74,21 +85,30 @@ export function SectionEditor({ section, onSave, busy, disabled }: {
 }
 
 export function SectionMenu({ id, onClose }: { id: string | null; onClose: () => void }) {
-  const { team } = useTeam()
+  const { team, online, computer } = useTeam()
   const { p } = useTheme()
-  const { run, busy, error, clearError } = useSectionWrite()
   const [mode, setMode] = useState<'menu' | 'edit' | 'members' | 'delete'>('menu')
   const [changes, setChanges] = useState<ReadonlyMap<string, boolean>>(new Map())
   const sections = team?.sections ?? []
   const index = sections.findIndex(section => section.id === id)
   const section = sections[index]
-  const disabled = busy || !canEditSections(team)
-  const close = () => { onClose(); setMode('menu'); clearError(); setChanges(new Map()) }
+  const visible = section !== undefined && online && canEditSections(team)
+  const hostId = computer?.hostDeviceId
+  const { run, busy, error, clearError } = useSectionWrite(visible, id)
+  useLayoutEffect(() => {
+    setMode('menu')
+    setChanges(new Map())
+  }, [id, visible, hostId])
+  useLayoutEffect(() => {
+    if (id !== null && !visible) onClose()
+  }, [id, visible, onClose])
+  const disabled = busy || !visible
+  const close = onClose
   const save = async (action: SectionAction) => { if (await run(action)) close() }
   const hasChanges = id !== null && sectionRequest(team, { type: 'members', id, changes }) !== null
   const candidates = mode === 'members' ? sectionCandidates(team) : []
   return (
-    <BottomSheet visible={section !== undefined && canEditSections(team)} locked={busy} onClose={close}
+    <BottomSheet visible={visible} locked={busy} onClose={close}
       title={mode === 'edit' ? t('Rename section') : mode === 'members' ? t('Manage members') : mode === 'delete' ? t('Ungroup section') : section && sectionName(section)}>
       {section && mode === 'menu' ? <>
         <SheetRow label={t('Rename section')} disabled={disabled} onPress={() => setMode('edit')} />
@@ -124,7 +144,7 @@ export function SectionMenu({ id, onClose }: { id: string | null; onClose: () =>
       {section && mode === 'delete' ? <>
         <Text style={[typeScale.rowPreview, styles.note, { color: p.ink2 }]}>{t('Conversations in {name} will return to the ungrouped list.', { name: sectionName(section) })}</Text>
         <ButtonRow>
-          <Button label={t('Cancel')} disabled={busy} onPress={() => setMode('menu')} />
+          <Button label={t('Cancel')} disabled={busy} onPress={() => { clearError(); setMode('menu') }} />
           <Button label={t('Ungroup section')} variant="danger" busy={busy} disabled={disabled} onPress={() => void save({ type: 'delete', id: section.id })} />
         </ButtonRow>
       </> : null}
@@ -134,19 +154,23 @@ export function SectionMenu({ id, onClose }: { id: string | null; onClose: () =>
 }
 
 export function SectionPicker({ id, onClose, disabled = false }: { id: string | null; onClose: () => void; disabled?: boolean }) {
-  const { team } = useTeam()
-  const { run, busy, error, clearError } = useSectionWrite()
+  const { team, online } = useTeam()
   const entry = sectionCandidates(team).find(({ item }) => item.id === id)
   const sections = team?.sections ?? []
   const current = sections.find(section => section.id === entry?.item.sectionId)
-  const close = () => { clearError(); onClose() }
+  const visible = entry !== undefined && sections.length > 0 && online && !disabled && canEditSections(team)
+  const { run, busy, error } = useSectionWrite(visible, id)
+  useLayoutEffect(() => {
+    if (id !== null && !visible) onClose()
+  }, [id, visible, onClose])
+  const close = onClose
   const pick = async (sectionId: string | null) => {
-    if (!entry || disabled) return
+    if (!entry || !visible) return
     if ((current?.id ?? null) === sectionId) close()
     else if (await run({ type: 'move', id: entry.item.id, sectionId })) close()
   }
   return (
-    <BottomSheet title={t('Move to section')} visible={entry !== undefined && !disabled && canEditSections(team)} locked={busy} onClose={close}>
+    <BottomSheet title={t('Move to section')} visible={visible} locked={busy} onClose={close}>
       <ScrollView style={styles.scroll} accessibilityRole="radiogroup">
         <SheetRow role="radio" label={t('Ungrouped')} checked={!current} disabled={busy} onPress={() => void pick(null)} />
         {sections.map(section => <SheetRow key={section.id} role="radio" label={sectionName(section)} icon={<SectionDot color={section.color} />}
@@ -158,11 +182,14 @@ export function SectionPicker({ id, onClose, disabled = false }: { id: string | 
 }
 
 export function SectionSetting({ id, sectionId, disabled }: { id: string; sectionId?: string; disabled: boolean }) {
-  const { team } = useTeam()
+  const { team, online, computer } = useTeam()
+  const hostId = computer?.hostDeviceId
   const [open, setOpen] = useState(false)
-  if (!sectionCandidates(team).some(({ item }) => item.id === id)) return null
+  const eligible = sectionCandidates(team).some(({ item }) => item.id === id)
   const current = team?.sections?.find(section => section.id === sectionId)
-  const locked = disabled || !canEditSections(team) || !team?.sections?.length
+  const locked = !eligible || disabled || !online || !canEditSections(team) || !team?.sections?.length
+  useLayoutEffect(() => { setOpen(false) }, [id, hostId, locked])
+  if (!eligible) return null
   return (
     <>
       <Row label={t('Section')} value={current ? sectionName(current) : t('Ungrouped')} disabled={locked} onPress={() => setOpen(true)} />

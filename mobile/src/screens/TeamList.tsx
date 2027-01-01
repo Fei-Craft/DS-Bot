@@ -1,4 +1,4 @@
-import { useContext, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { FlatList, StyleSheet, Text, View } from 'react-native'
 import type { Bot, Room } from '../connection.ts'
 import { useTeam } from '../team/context.tsx'
@@ -22,7 +22,7 @@ export interface ChatTarget { kind: 'bot' | 'room' | 'agent'; id: string; focus?
 type ListRow = SectionEntry | { kind: 'section'; item: TeamSection; count: number; collapsed: boolean }
 
 export function TeamList({ onOpen, query = '', current }: { onOpen: (target: ChatTarget) => void; query?: string; current?: string }) {
-  const { team, error, computer } = useTeam()
+  const { team, error, computer, online } = useTeam()
   const { p, dark } = useTheme()
   const hostId = computer?.hostDeviceId ?? ''
   useSyncExternalStore(subscribeSeen, seenVersion)
@@ -36,11 +36,15 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
   const mains = new Set(mainBotIdsOf(team))
   const needle = query.trim().toLowerCase()
   const lang = getLang()
-  const canEdit = canEditSections(team)
+  const canEdit = online && canEditSections(team)
   const [localFolds, setLocalFolds] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [menuId, setMenuId] = useState<string | null>(null)
   const [pickerId, setPickerId] = useState<string | null>(null)
-  const { run: writeFold, busy: folding, error: foldError } = useSectionWrite()
+  const { run: writeFold, busy: folding, error: foldError } = useSectionWrite(canEdit && Boolean(team?.sections?.length))
+  useLayoutEffect(() => {
+    setMenuId(null)
+    setPickerId(null)
+  }, [hostId])
   const workRooms = team?.work?.rooms ?? {}
   const approvals = (Array.isArray(team?.work?.approvals) ? team.work.approvals : []).filter(a => a?.answerable !== false)
 
