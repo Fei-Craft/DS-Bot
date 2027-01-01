@@ -69,7 +69,10 @@ function nodeTouchesModal(node) {
 export function hasRelevantModalMutation(records, doc) {
   if (!Array.isArray(records) || records.length === 0) return true
   for (const record of records) {
-    if (record.type === 'attributes') return true
+    if (record.type === 'attributes') {
+      if (record.attributeName === 'data-variant' && record.target?.getAttribute?.('role') !== 'alertdialog') continue
+      return true
+    }
     if (record.type !== 'childList') continue
     const target = record.target
     if (target === doc?.body) return true
@@ -262,7 +265,7 @@ export function useModalFocusTrap(containerRef, active = true, { initialFocusRef
     let observer = null
     if (typeof MutationObserver === 'function') {
       observer = new MutationObserver(onMutate)
-      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-leaving', 'aria-modal', 'role'] })
+      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-leaving', 'aria-modal', 'role', 'data-variant'] })
     }
     const win = doc.defaultView && doc.defaultView !== doc && typeof doc.defaultView.addEventListener === 'function' ? doc.defaultView : null
     const onWinKeyDown = (event) => {

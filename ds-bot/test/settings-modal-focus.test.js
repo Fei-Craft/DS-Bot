@@ -939,20 +939,26 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
     assert.equal(Boolean(listbox.inert), false, 'reopened listbox is no longer inert')
     assert.equal(doc.activeElement === listbox, true, 'pointer reopen within 120ms linger transfers focus into listbox after inert clears')
 
-    // Repeat with keyboard reopen (Tab -> ArrowDown on trigger within 120ms linger): focus must land on selected option.
+    // Repeat with keyboard reopen (Tab -> ArrowDown on trigger within 120ms linger):
+    // if the previously selected option becomes disabled while inert is clearing,
+    // focusMenu() must re-query live options and focus the first enabled option instead.
     act(() => {
       listbox.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
     })
     assert.equal(Boolean(listbox.inert), true)
+    const initialSelectedOpt = listbox.querySelector('button[role="option"][aria-selected="true"]')
+    assert.ok(initialSelectedOpt)
     act(() => {
       selBtn.focus()
       selBtn.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      initialSelectedOpt.disabled = true
     })
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
     assert.equal(Boolean(listbox.inert), false)
-    const selectedOpt = listbox.querySelector('button[role="option"][aria-selected="true"]')
-    assert.ok(selectedOpt)
-    assert.equal(doc.activeElement === selectedOpt, true, 'keyboard reopen within 120ms linger transfers focus to selected option')
+    const fallbackEnabledOpt = listbox.querySelector('button[role="option"]:not(:disabled)')
+    assert.ok(fallbackEnabledOpt)
+    assert.equal(doc.activeElement === fallbackEnabledOpt, true, 'inert microtask retry re-queries live options instead of focusing a newly disabled option')
+    initialSelectedOpt.disabled = false
 
     // If a reopened SelectMenu listbox stays inert past the microtask retries, openIntent must be cleared
     // so a later window resize after inert clears does not unexpectedly steal focus back into the listbox.
@@ -967,6 +973,13 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
     // A higher non-inline role="alertdialog" (even without aria-modal="true") must cause useModalFocusTrap to yield.
     assert.equal(Boolean(bg.inert), false, 'higher non-inline role="alertdialog" yields focus-trap inert isolation')
+    // Dynamically toggling data-variant="inline" on the mounted alertdialog must re-sync inert isolation immediately.
+    inertBlocker.setAttribute('data-variant', 'inline')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), true, 'setting data-variant="inline" on mounted alertdialog restores focus-trap inert isolation')
+    inertBlocker.removeAttribute('data-variant')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+    assert.equal(Boolean(bg.inert), false, 'removing data-variant="inline" on mounted alertdialog yields focus-trap inert isolation')
     // Keep listbox explicitly inert while reopening to exhaust the microtask retries.
     listbox.inert = true
     act(() => {

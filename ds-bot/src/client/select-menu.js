@@ -363,18 +363,25 @@ export function SelectMenu({
     if (refined) return
     const intent = openIntent.current
     if (intent === null || !box) return
-    const items = Array.from(box.querySelectorAll?.('button[role="option"]:not(:disabled)') ?? [])
-    const activeItem = items.find(node => node.getAttribute('aria-selected') === 'true')
-    const scrollTarget = activeItem ?? box.querySelector?.('button[role="option"][aria-selected="true"]')
+    const queryOptions = () => {
+      const items = Array.from(box.querySelectorAll?.('button[role="option"]:not(:disabled)') ?? [])
+      const activeItem = items.find(node => node.getAttribute('aria-selected') === 'true')
+      return { items, activeItem }
+    }
+    const { activeItem: initialActive } = queryOptions()
+    const scrollTarget = initialActive ?? box.querySelector?.('button[role="option"][aria-selected="true"]')
     if (scrollTarget && scroller) revealInBox(scroller, scrollTarget, true)
     const focusMenu = () => {
       if (intent === 'pointer') {
         box.focus?.({ preventScroll: true })
-      } else if (items.length > 0) {
-        const focusTarget = activeItem ?? (intent === 'last' ? items[items.length - 1] : items[0])
-        if (focusTarget) {
-          if (scroller) revealInBox(scroller, focusTarget, true)
-          focusTarget.focus?.({ preventScroll: true })
+      } else {
+        const { items, activeItem } = queryOptions()
+        if (items.length > 0) {
+          const focusTarget = activeItem ?? (intent === 'last' ? items[items.length - 1] : items[0])
+          if (focusTarget) {
+            if (scroller) revealInBox(scroller, focusTarget, true)
+            focusTarget.focus?.({ preventScroll: true })
+          }
         }
       }
     }

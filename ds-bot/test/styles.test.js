@@ -17,7 +17,7 @@ const { JSDOM } = requireHarness('jsdom')
 // motion.js; they run in each test's jsdom document through the vm context.
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installCompiledStyles } from './src/client/styles.js'",
+    contents: "export { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles } from './src/client/styles.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -171,17 +171,20 @@ test('every DS Bot style is owned by the ds-bot client module', async () => {
   assert.equal(compiled.isConnected, true)
 })
 
-test('a compiled style removed from outside comes back, until its cleanup runs', async () => {
+test('a compiled style removed from outside comes back before lastSheet, until its cleanup runs', async () => {
   const { window, module } = bench([])
-  const { installCompiledStyles } = module.exports
+  const { installCompiledStyles, installLastStyles } = module.exports
   const { document } = window
   const dispose = installCompiledStyles('.b{position:fixed}', 'shell')
+  const userCss = installLastStyles('user-custom')
   const [style] = tagged(document, 'shell')
   assert.ok(style.isConnected)
+  assert.equal(document.head.lastElementChild, userCss)
 
   style.remove()
   await tick()
   assert.equal(style.isConnected, true, 'the observer puts a removed node back')
+  assert.equal(document.head.lastElementChild, userCss, 're-inserted compiled style stays before lastSheet')
 
   dispose()
   await tick()
