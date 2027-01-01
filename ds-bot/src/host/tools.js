@@ -4902,6 +4902,9 @@ export function install(rt) {
     for (const candidate of Object.values(state.bots)) {
       if (candidate.private === true && candidate.id !== self) return true
     }
+    for (const deleted of state.deletedBots ?? []) {
+      if (deleted?.private === true && deleted.id !== self) return true
+    }
     for (const archived of state.privateArchives ?? []) {
       if (archived.id !== self) return true
     }

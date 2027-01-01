@@ -46,8 +46,8 @@ export function botRoutes(rt, ch) {
     'delete-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        await rt.deleteBot(body.id)
-        return ch.view()
+        const deleted = await rt.deleteBot(body.id)
+        return { ...ch.view(), ...(deleted?.warnings?.length ? { warnings: deleted.warnings } : {}) }
       },
     },
     'private-release': {
@@ -186,7 +186,8 @@ export function workRoutes(rt, ch) {
       handler: async ({ body }) => {
         await rt.load()
         const botId = String(body.botId ?? '')
-        return await rt.recoverMissingSession(botId)
+        const mode = body.mode === 'retry' || body.mode === 'fresh' ? body.mode : undefined
+        return await rt.recoverMissingSession(botId, mode ? { mode } : undefined)
       },
     },
     'approval-answer': {

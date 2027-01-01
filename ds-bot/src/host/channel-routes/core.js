@@ -80,8 +80,10 @@ export function prefsRoutes(rt, ch) {
     'set-prefs': {
       handler: async ({ body, remote, requests }) => {
         await rt.load()
-        await ch.setPrefs(body, requests, { remote })
-        return state.prefs
+        const prefResult = await ch.setPrefs(body, requests, { remote })
+        return prefResult?.recycleBinCleanup === undefined
+          ? state.prefs
+          : { ...state.prefs, recycleBinCleanup: prefResult.recycleBinCleanup }
       },
     },
   }

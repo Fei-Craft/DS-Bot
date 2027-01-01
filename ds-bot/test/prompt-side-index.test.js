@@ -291,6 +291,8 @@ test('P0-2: side.js plugin unload between persist() and complete() returns entry
     snapshotEvents: () => [],
   }
   let disposeTriggered = false
+  const deleteHooks = []
+  const afterDeleteHooks = []
   const rt = {
     ctx,
     home,
@@ -319,7 +321,10 @@ test('P0-2: side.js plugin unload between persist() and complete() returns entry
     assembleLlm: async () => { llmCalls += 1; return { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: 'ok' }] } },
     isLocalAgentRoute: () => false,
     isLocalAgentRef: () => false,
-    onBotDelete: fn => { rt._onDelete = fn },
+    onBotDelete: (fn, { after = false } = {}) => {
+      if (after) afterDeleteHooks.push(fn)
+      else deleteHooks.push(fn)
+    },
   }
   installSide(rt)
 
@@ -337,7 +342,8 @@ test('P0-2: side.js plugin unload between persist() and complete() returns entry
 
   // Verify actual Bot deletion still rejects and removes the file.
   botExists = false
-  await rt._onDelete('b1')
+  for (const hook of deleteHooks) await hook('b1')
+  for (const hook of afterDeleteHooks) await hook('b1')
   assert.throws(() => readFileSync(join(home, 'side', 'b1.json')), /ENOENT/)
 })
 

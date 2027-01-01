@@ -714,11 +714,18 @@ export function install(rt) {
       }
     }, settings.tickMs)
     timer.unref?.()
-    const offBotDelete = rt.onBotDelete?.((botId) => {
+    const offBotDelete = rt.onBotDelete?.((botId, deletedBot) => {
       talkedAt.delete(botId)
       endedAt.delete(botId)
-      for (const kept of [givenIn, changedIn, openedFor]) kept.delete(rt.chatOf(botId))
-    })
+      const sessionIds = new Set([
+        botId,
+        typeof deletedBot?.sessionId === 'string' && deletedBot.sessionId !== '' ? deletedBot.sessionId : undefined,
+        rt.chatOf(botId),
+      ].filter(Boolean))
+      for (const sid of sessionIds) {
+        for (const kept of [givenIn, changedIn, openedFor]) kept.delete(sid)
+      }
+    }, { after: true })
     return () => {
       stopped = true
       clearInterval(timer)

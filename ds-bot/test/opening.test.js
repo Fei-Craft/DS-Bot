@@ -261,3 +261,28 @@ test('a timed-out wait says the session is not available yet and offers retry al
   assert.ok(roomText.includes('Try again'))
   assert.equal(roomText.includes('New session'), false)
 })
+
+test('a missing session cover for a Bot with sessionMissing offers distinct Try again and New session actions', () => {
+  const missingRoster = {
+    byId: { 'bot-2': { id: 'bot-2', name: 'Newcomer', sessionMissing: 'bot-2' } },
+    roomsById: {},
+  }
+  const model = openingModel({ pending: { target: 'bot-2', id: 'bot-2', name: 'Newcomer', failed: true, reason: 'missing' }, current: 'bot-1', roster: missingRoster })
+  const calls = []
+  const tree = module.exports.OpeningCover({
+    model,
+    column: 260,
+    onNewSession: (id, opts) => calls.push({ id, opts }),
+  })
+  const nodes = flat(tree)
+  const retryBtn = nodes.find(node => typeof node === 'object' && node?.props?.className === 'bt-soft bt-soft-sm bt-opening-retry')
+  const newBtn = nodes.find(node => typeof node === 'object' && node?.props?.className === 'bt-soft bt-soft-sm bt-opening-new')
+  assert.ok(retryBtn, 'missing session cover offers Try again')
+  assert.ok(newBtn, 'missing session cover offers New session')
+  retryBtn.props.onClick()
+  newBtn.props.onClick()
+  assert.deepEqual(calls.map(c => ({ id: c.id, mode: c.opts?.mode })), [
+    { id: 'bot-2', mode: 'retry' },
+    { id: 'bot-2', mode: 'fresh' },
+  ])
+})

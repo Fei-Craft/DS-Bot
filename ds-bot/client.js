@@ -2519,6 +2519,49 @@ var init_zh = __esm({
       "Choose a working folder of its own first.": "先选择一个独立的工作文件夹。",
       "A private Bot cannot be a Main Bot.": "隐私 Bot 不能设为主 Bot。",
       "Closed after deletion · {count}": "删除后仍受保护 · {count}",
+      "Recently deleted": "最近删除",
+      "Recently deleted · {count}": "最近删除 · {count}",
+      "Retention period": "保留时长",
+      "Keep {days} days": "保留 {days} 天",
+      "Empty bin": "清空回收站",
+      "Empty Recently deleted?": "清空最近删除？",
+      "Permanently delete {name}?": "永久删除 {name}？",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "这将永久删除「最近删除」中的 1 个 Bot 及其归档记忆，无法撤销。",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "这将永久删除「最近删除」中的全部 {count} 个 Bot 及其归档记忆，无法撤销。",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "这将永久删除 {name}、其归档记忆与已保存设置，无法撤销。",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "暂无最近删除的 Bot。删除的 Bot 会在此保留 {days} 天后永久删除。",
+      "Delete forever": "永久删除",
+      "Deletion date unknown": "删除时间未知",
+      "Deleted just now": "刚刚删除",
+      "Deleted {count}h ago": "{count} 小时前删除",
+      "Deleted {count}d ago": "{count} 天前删除",
+      "1 day left": "剩余 1 天",
+      "Expiring soon": "即将过期",
+      "Keeping {days} days will permanently delete 1 Bot now.": "改为保留 {days} 天会立即永久删除 1 个 Bot。",
+      "Keeping {days} days will permanently delete {count} Bots now.": "改为保留 {days} 天会立即永久删除 {count} 个 Bot。",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "已保存保留时长，但部分已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "已保存保留时长。有 {skipped} 个已过期 Bot 仍保留在「最近删除」中，另有 {staged} 个已移出的 Bot 正在后台完成记忆清理。",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "已保存保留时长。有 1 个已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "已保存保留时长。有 {count} 个已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "已保存保留时长。1 个已过期 Bot 已从「最近删除」移出，其归档记忆正在后台完成清理。",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "已保存保留时长。{count} 个已过期 Bot 已从「最近删除」移出，其归档记忆正在后台完成清理。",
+      "{count} days left": "剩余 {count} 天",
+      "Folder stays closed until restored": "恢复前文件夹保持封闭",
+      "Instructions, memory, and chats saved": "已保留指令、记忆与对话记录",
+      "{name} moved to Recently deleted": "已将 {name} 移至最近删除",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "已将 {name} 移至最近删除（部分清理步骤失败，请查看日志）",
+      "{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "已恢复 {name}。密钥、定时任务、群聊、事件 watch、浏览器配置及其他辅助记录未保留，如需使用请重新配置或重新启用。",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "已恢复 {name}，并移除了已不存在的能力：{capabilities}。密钥、定时任务、群聊、事件 watch、浏览器配置及其他辅助记录未保留，如需使用请重新配置或重新启用。",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "历史对话未能解除归档，打开该 Bot 后可重试恢复或开始新对话。",
+      "Bot is currently being deleted; try again in a moment": "Bot 正在删除中，请稍后再试",
+      "Bot is already being restored": "Bot 正在恢复中",
+      "Bot is currently being permanently deleted": "Bot 正在永久删除中",
+      "Deleted Bot not found": "未找到该已删除的 Bot",
+      "Bot already exists": "该 Bot 已存在",
+      "Bot is currently being restored; try again in a moment": "Bot 正在恢复中，请稍后再试",
+      "Bot is already being permanently deleted": "Bot 正在永久删除中",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "该 Bot 仍在「最近删除」中，请先恢复或永久删除它",
+      "Memory cannot change now": "当前无法修改记忆",
       "Remove protection": "解除保护",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "再点一次解除。其他 Bot 之后可以读取它的文件夹、记忆和对话。",
       "Nothing kept closed for this Bot": "这个 Bot 没有保留的保护",
@@ -4072,7 +4115,12 @@ var init_zh = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "插件「$1」未安装在当前配置中。"],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "插件「$1」已在引擎插件中停用。"],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"],
+      [/^Retention period must be between 1 and 365 days$/, "保留天数必须在 1 到 365 天之间"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "无法恢复 $1 的归档记忆：已存在非空活动记忆文件夹。该 Bot 仍保留在「最近删除」中。"],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "无法恢复 $1 的归档记忆，该 Bot 仍保留在「最近删除」中。"],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "无法永久删除 $1 的归档记忆，请重试。"],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "无法永久删除 $1 的归档记忆，已保留在「最近删除」中以便重试。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -7161,6 +7209,49 @@ var init_ja = __esm({
       "Choose a working folder of its own first.": "先にこの Bot 専用の作業フォルダを選択してください。",
       "A private Bot cannot be a Main Bot.": "プライベート Bot はメイン Bot に設定できません。",
       "Closed after deletion · {count}": "削除後も保護を維持 · {count}",
+      "Recently deleted": "最近削除した項目",
+      "Recently deleted · {count}": "最近削除した項目 · {count}",
+      "Retention period": "保存期間",
+      "Keep {days} days": "{days} 日間保存",
+      "Empty bin": "ゴミ箱を空にする",
+      "Empty Recently deleted?": "「最近削除した項目」を空にしますか？",
+      "Permanently delete {name}?": "{name} を完全に削除しますか？",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "「最近削除した項目」にある 1 件の Bot とアーカイブされたメモリを完全に削除します。この操作は取り消せません。",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "「最近削除した項目」にある全 {count} 件の Bot とアーカイブされたメモリを完全に削除します。この操作は取り消せません。",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "{name}、アーカイブされたメモリ、保存済みの設定を完全に削除します。この操作は取り消せません。",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "最近削除した Bot はありません。削除した Bot は {days} 日間ここに保持された後、完全に削除されます。",
+      "Delete forever": "完全に削除",
+      "Deletion date unknown": "削除日時不明",
+      "Deleted just now": "たった今削除",
+      "Deleted {count}h ago": "{count}時間前に削除",
+      "Deleted {count}d ago": "{count}日前に削除",
+      "1 day left": "残り 1 日",
+      "Expiring soon": "まもなく期限切れ",
+      "Keeping {days} days will permanently delete 1 Bot now.": "保持期間を {days} 日にすると、1 件の Bot が今すぐ完全に削除されます。",
+      "Keeping {days} days will permanently delete {count} Bots now.": "保持期間を {days} 日にすると、{count} 件の Bot が今すぐ完全に削除されます。",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "保持期間を保存しましたが、一部の期限切れ Bot を今すぐ削除できませんでした。「最近削除した項目」に残っています。",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "保持期間を保存しました。期限切れの Bot {skipped} 件は「最近削除した項目」に残っており、削除済みの Bot {staged} 件はバックグラウンドでメモリのクリーンアップを継続しています。",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "保持期間を保存しました。期限切れの Bot 1 件を今すぐ削除できなかったため、「最近削除した項目」に残っています。",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "保持期間を保存しました。期限切れの Bot {count} 件を今すぐ削除できなかったため、「最近削除した項目」に残っています。",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "保持期間を保存しました。期限切れの Bot 1 件を「最近削除した項目」から削除し、アーカイブ済みメモリのクリーンアップをバックグラウンドで完了しています。",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "保持期間を保存しました。期限切れの Bot {count} 件を「最近削除した項目」から削除し、アーカイブ済みメモリのクリーンアップをバックグラウンドで完了しています。",
+      "{count} days left": "残り {count} 日",
+      "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
+      "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
+      "{name} moved to Recently deleted": "{name} を最近削除した項目に移動しました",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} を最近削除した項目に移動しました（一部のクリーンアップに失敗しました。ログを確認してください）",
+      "{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name} を復元しました。シークレット、スケジュール、グループチャット、イベントウォッチ、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定または再度有効にしてください。",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name} を復元しました。利用できない機能を除外しました: {capabilities}。シークレット、スケジュール、グループチャット、イベントウォッチ、ブラウザプロファイル、補助履歴は保持されていません。必要に応じて再設定または再度有効にしてください。",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "チャット履歴のアーカイブ解除に失敗しました。Bot を開いて再試行するか、新しいチャットを開始してください。",
+      "Bot is currently being deleted; try again in a moment": "Bot は現在削除中です。しばらくしてから再試行してください",
+      "Bot is already being restored": "Bot はすでに復元中です",
+      "Bot is currently being permanently deleted": "Bot は現在完全に削除中です",
+      "Deleted Bot not found": "削除された Bot が見つかりません",
+      "Bot already exists": "Bot はすでに存在します",
+      "Bot is currently being restored; try again in a moment": "Bot は現在復元中です。しばらくしてから再試行してください",
+      "Bot is already being permanently deleted": "Bot はすでに完全に削除中です",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "この Bot はまだ「最近削除した項目」にあります。先に復元するか完全に削除してください",
+      "Memory cannot change now": "現在メモリを変更できません",
       "Remove protection": "保護を解除",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "もう一度クリックすると解除します。解除後は他の Bot がそのフォルダ、メモリ、チャットを読み取れるようになります。",
       "Nothing kept closed for this Bot": "この Bot に保持されている保護はありません",
@@ -9308,7 +9399,12 @@ var init_ja = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "プラグイン「$1」はこのプロファイルにインストールされていません。"],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "プラグイン「$1」はエンジンプラグインで無効になっています。"],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"],
+      [/^Retention period must be between 1 and 365 days$/, "保持期間は 1〜365 日の範囲で指定してください"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "$1 のアーカイブ済みメモリを復元できませんでした：アクティブなメモリフォルダがすでに存在します。Bot は「最近削除した項目」に残っています。"],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "$1 のアーカイブ済みメモリを復元できませんでした。Bot は「最近削除した項目」に残っています。"],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "$1 のアーカイブ済みメモリを完全に削除できませんでした。再試行してください。"],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "$1 のアーカイブ済みメモリを完全に削除できませんでした。再試行するため「最近削除した項目」に残っています。"]
     ];
     DSH_JA = {
       "common": {
@@ -12363,6 +12459,49 @@ var init_ko = __esm({
       "Choose a working folder of its own first.": "먼저 전용 작업 폴더를 선택하세요.",
       "A private Bot cannot be a Main Bot.": "비공개 Bot은 메인 Bot으로 설정할 수 없습니다.",
       "Closed after deletion · {count}": "삭제 후에도 보호 유지 중 · {count}",
+      "Recently deleted": "최근 삭제됨",
+      "Recently deleted · {count}": "최근 삭제됨 · {count}",
+      "Retention period": "보관 기간",
+      "Keep {days} days": "{days}일 보관",
+      "Empty bin": "휴지통 비우기",
+      "Empty Recently deleted?": "최근 삭제됨을 비울까요?",
+      "Permanently delete {name}?": "{name}을(를) 영구 삭제할까요?",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "최근 삭제됨에 있는 Bot 1개와 보관된 메모리를 영구 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "최근 삭제됨에 있는 Bot {count}개와 보관된 메모리를 모두 영구 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "{name}, 보관된 메모리, 저장된 설정을 영구 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "최근 삭제된 Bot이 없습니다. 삭제된 Bot은 {days}일 동안 여기에 보관된 후 영구 삭제됩니다.",
+      "Delete forever": "영구 삭제",
+      "Deletion date unknown": "삭제 날짜 알 수 없음",
+      "Deleted just now": "방금 삭제됨",
+      "Deleted {count}h ago": "{count}시간 전 삭제됨",
+      "Deleted {count}d ago": "{count}일 전 삭제됨",
+      "1 day left": "1일 남음",
+      "Expiring soon": "곧 만료됨",
+      "Keeping {days} days will permanently delete 1 Bot now.": "보관 기간을 {days}일로 줄이면 1개의 Bot이 지금 영구 삭제됩니다.",
+      "Keeping {days} days will permanently delete {count} Bots now.": "보관 기간을 {days}일로 줄이면 {count}개의 Bot이 지금 영구 삭제됩니다.",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "보관 기간이 저장되었지만 일부 만료된 Bot을 지금 삭제하지 못했습니다. 최근 삭제된 항목에 남아 있습니다.",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "보관 기간이 저장되었습니다. 만료된 Bot {skipped}개는 최근 삭제된 항목에 남아 있으며, 제거된 Bot {staged}개의 메모리 정리는 백그라운드에서 계속 진행 중입니다.",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "보관 기간이 저장되었습니다. 만료된 Bot 1개를 지금 삭제하지 못해 최근 삭제된 항목에 남아 있습니다.",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "보관 기간이 저장되었습니다. 만료된 Bot {count}개를 지금 삭제하지 못해 최근 삭제된 항목에 남아 있습니다.",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "보관 기간이 저장되었습니다. 만료된 Bot 1개가 최근 삭제된 항목에서 제거되었으며 보관된 메모리 정리가 백그라운드에서 마무리되고 있습니다.",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "보관 기간이 저장되었습니다. 만료된 Bot {count}개가 최근 삭제된 항목에서 제거되었으며 보관된 메모리 정리가 백그라운드에서 마무리되고 있습니다.",
+      "{count} days left": "{count}일 남음",
+      "Folder stays closed until restored": "복원할 때까지 폴더가 비공개로 유지됩니다",
+      "Instructions, memory, and chats saved": "지침, 메모리, 채팅 기록이 보관됨",
+      "{name} moved to Recently deleted": "{name}을(를) 최근 삭제됨으로 이동했습니다",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name}을(를) 최근 삭제됨으로 이동했습니다(일부 정리 단계 실패, 로그를 확인하세요)",
+      "{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name}을(를) 복원했습니다. 시크릿, 예약 작업, 그룹 채팅, 이벤트 워치, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하거나 다시 활성화하세요.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name}을(를) 복원했습니다. 사용할 수 없는 기능을 제거했습니다: {capabilities}. 시크릿, 예약 작업, 그룹 채팅, 이벤트 워치, 브라우저 프로필 및 보조 기록은 유지되지 않았습니다. 필요 시 다시 연결하거나 다시 활성화하세요.",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "채팅 기록의 보관을 해제하지 못했습니다. Bot을 열어 다시 시도하거나 새 채팅을 시작하세요.",
+      "Bot is currently being deleted; try again in a moment": "Bot을 삭제하는 중입니다. 잠시 후 다시 시도하세요",
+      "Bot is already being restored": "Bot을 이미 복원하는 중입니다",
+      "Bot is currently being permanently deleted": "Bot을 영구 삭제하는 중입니다",
+      "Deleted Bot not found": "삭제된 Bot을 찾을 수 없습니다",
+      "Bot already exists": "Bot이 이미 존재합니다",
+      "Bot is currently being restored; try again in a moment": "Bot을 복원하는 중입니다. 잠시 후 다시 시도하세요",
+      "Bot is already being permanently deleted": "Bot을 이미 영구 삭제하는 중입니다",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "이 Bot은 아직 최근 삭제됨에 있습니다. 먼저 복원하거나 영구 삭제하세요",
+      "Memory cannot change now": "지금은 메모리를 변경할 수 없습니다",
       "Remove protection": "보호 해제",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "해제하려면 한 번 더 클릭하세요. 이후 다른 Bot이 해당 폴더, 메모리, 대화를 읽을 수 있습니다.",
       "Nothing kept closed for this Bot": "이 Bot에 대해 유지 중인 보호 항목이 없습니다",
@@ -14513,7 +14652,12 @@ var init_ko = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
-      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.']
+      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.'],
+      [/^Retention period must be between 1 and 365 days$/, "보관 기간은 1일에서 365일 사이여야 합니다"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "$1의 보관된 메모리를 복원하지 못했습니다: 활성 메모리 폴더가 이미 존재합니다. Bot은 최근 삭제됨에 남아 있습니다."],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "$1의 보관된 메모리를 복원하지 못했습니다. Bot은 최근 삭제됨에 남아 있습니다."],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "$1의 보관된 메모리를 영구 삭제하지 못했습니다. 다시 시도하세요."],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "$1의 보관된 메모리를 영구 삭제하지 못했습니다. 다시 시도할 수 있도록 최근 삭제됨에 유지됩니다."]
     ];
     DSH_KO = {
       common: {
@@ -17568,6 +17712,49 @@ var init_es = __esm({
       "Choose a working folder of its own first.": "Elige primero una carpeta de trabajo propia.",
       "A private Bot cannot be a Main Bot.": "Un Bot privado no puede ser Bot principal.",
       "Closed after deletion · {count}": "Protegido tras su eliminación · {count}",
+      "Recently deleted": "Eliminados recientemente",
+      "Recently deleted · {count}": "Eliminados recientemente · {count}",
+      "Retention period": "Período de retención",
+      "Keep {days} days": "Conservar {days} días",
+      "Empty bin": "Vaciar papelera",
+      "Empty Recently deleted?": "¿Vaciar Eliminados recientemente?",
+      "Permanently delete {name}?": "¿Eliminar {name} para siempre?",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "Esto elimina permanentemente 1 Bot de Eliminados recientemente y su memoria archivada. Esta acción no se puede deshacer.",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "Esto elimina permanentemente los {count} Bots de Eliminados recientemente y su memoria archivada. Esta acción no se puede deshacer.",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "Esto elimina permanentemente a {name}, su memoria archivada y sus ajustes guardados. Esta acción no se puede deshacer.",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "No hay Bots eliminados recientemente. Los Bots eliminados permanecen aquí {days} días antes de su eliminación permanente.",
+      "Delete forever": "Eliminar para siempre",
+      "Deletion date unknown": "Fecha de eliminación desconocida",
+      "Deleted just now": "Eliminado ahora mismo",
+      "Deleted {count}h ago": "Eliminado hace {count} h",
+      "Deleted {count}d ago": "Eliminado hace {count} d",
+      "1 day left": "Queda 1 día",
+      "Expiring soon": "Expira pronto",
+      "Keeping {days} days will permanently delete 1 Bot now.": "Conservar {days} días eliminará permanentemente 1 Bot ahora.",
+      "Keeping {days} days will permanently delete {count} Bots now.": "Conservar {days} días eliminará permanentemente {count} Bots ahora.",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Período de retención guardado, pero algunos Bots vencidos no se pudieron eliminar ahora. Permanecen en Eliminados recientemente.",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "Período de retención guardado. {skipped} Bot(s) vencido(s) permanecen en Eliminados recientemente y {staged} Bot(s) eliminado(s) siguen terminando la limpieza de memoria en segundo plano.",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Período de retención guardado. 1 Bot vencido no se pudo eliminar ahora y permanece en Eliminados recientemente.",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Período de retención guardado. {count} Bots vencidos no se pudieron eliminar ahora y permanecen en Eliminados recientemente.",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "Período de retención guardado. Se eliminó 1 Bot vencido de Eliminados recientemente y la limpieza de su memoria archivada está terminando en segundo plano.",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "Período de retención guardado. Se eliminaron {count} Bots vencidos de Eliminados recientemente y la limpieza de su memoria archivada está terminando en segundo plano.",
+      "{count} days left": "Quedan {count} días",
+      "Folder stays closed until restored": "La carpeta permanece cerrada hasta restaurar",
+      "Instructions, memory, and chats saved": "Instrucciones, memoria y chats guardados",
+      "{name} moved to Recently deleted": "{name} se movió a Eliminados recientemente",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} se movió a Eliminados recientemente (algunos pasos de limpieza fallaron; revisa los registros)",
+      "{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name} restaurado. Los secretos, tareas programadas, chats grupales, vigilancias de eventos, perfiles del navegador y el historial auxiliar no se conservaron; vuelve a vincularlos o reactivarlos si es necesario.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name} restaurado. Capacidades no disponibles eliminadas: {capabilities}. Los secretos, tareas programadas, chats grupales, vigilancias de eventos, perfiles del navegador y el historial auxiliar no se conservaron; vuelve a vincularlos o reactivarlos si es necesario.",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "No se pudo desarchivar el historial de chat; abre el Bot para reintentar o iniciar un chat nuevo.",
+      "Bot is currently being deleted; try again in a moment": "El Bot se está eliminando; inténtalo de nuevo en un momento",
+      "Bot is already being restored": "El Bot ya se está restaurando",
+      "Bot is currently being permanently deleted": "El Bot se está eliminando permanentemente",
+      "Deleted Bot not found": "No se encontró el Bot eliminado",
+      "Bot already exists": "El Bot ya existe",
+      "Bot is currently being restored; try again in a moment": "El Bot se está restaurando; inténtalo de nuevo en un momento",
+      "Bot is already being permanently deleted": "El Bot ya se está eliminando permanentemente",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "Este Bot sigue en Eliminados recientemente; restáuralo o elimínalo para siempre primero",
+      "Memory cannot change now": "La memoria no puede cambiar ahora",
       "Remove protection": "Quitar protección",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Haz clic de nuevo para quitarla. Otros Bots podrán entonces leer su carpeta, memoria y chats.",
       "Nothing kept closed for this Bot": "No se mantiene nada protegido para este Bot",
@@ -19718,7 +19905,12 @@ var init_es = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "El plugin «$1» no está instalado en este perfil."],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "El plugin «$1» está desactivado en Plugins del motor."],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."],
+      [/^Retention period must be between 1 and 365 days$/, "El período de retención debe estar entre 1 y 365 días"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "No se pudo restaurar la memoria archivada de $1: ya existe una carpeta de memoria activa. El Bot permanece en Eliminados recientemente."],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "No se pudo restaurar la memoria archivada de $1. El Bot permanece en Eliminados recientemente."],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "No se pudo eliminar permanentemente la memoria archivada de $1. Inténtalo de nuevo."],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "No se pudo eliminar permanentemente la memoria archivada de $1. Se mantiene en Eliminados recientemente para reintentarlo."]
     ];
     DSH_ES = {
       common: {
@@ -22731,6 +22923,49 @@ var init_fr = __esm({
       "Choose a working folder of its own first.": "Choisissez-lui d’abord un dossier de travail dédié.",
       "A private Bot cannot be a Main Bot.": "Un Bot privé ne peut pas être Bot principal.",
       "Closed after deletion · {count}": "Protégé après suppression · {count}",
+      "Recently deleted": "Supprimés récemment",
+      "Recently deleted · {count}": "Supprimés récemment · {count}",
+      "Retention period": "Durée de conservation",
+      "Keep {days} days": "Conserver {days} jours",
+      "Empty bin": "Vider la corbeille",
+      "Empty Recently deleted?": "Vider Supprimés récemment ?",
+      "Permanently delete {name}?": "Supprimer définitivement {name} ?",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "Cela supprime définitivement 1 Bot dans Supprimés récemment ainsi que sa mémoire archivée. Cette action est irréversible.",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "Cela supprime définitivement les {count} Bots dans Supprimés récemment ainsi que leur mémoire archivée. Cette action est irréversible.",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "Cela supprime définitivement {name}, sa mémoire archivée et ses paramètres enregistrés. Cette action est irréversible.",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "Aucun Bot supprimé récemment. Les Bots supprimés restent ici pendant {days} jours avant leur suppression définitive.",
+      "Delete forever": "Supprimer définitivement",
+      "Deletion date unknown": "Date de suppression inconnue",
+      "Deleted just now": "Supprimé à l’instant",
+      "Deleted {count}h ago": "Supprimé il y a {count} h",
+      "Deleted {count}d ago": "Supprimé il y a {count} j",
+      "1 day left": "1 jour restant",
+      "Expiring soon": "Expire bientôt",
+      "Keeping {days} days will permanently delete 1 Bot now.": "Conserver {days} jours supprimera définitivement 1 Bot maintenant.",
+      "Keeping {days} days will permanently delete {count} Bots now.": "Conserver {days} jours supprimera définitivement {count} Bots maintenant.",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Durée de conservation enregistrée, mais certains Bots expirés n’ont pas pu être supprimés maintenant. Ils restent dans Supprimés récemment.",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "Durée de conservation enregistrée. {skipped} Bot(s) expiré(s) restent dans Supprimés récemment et {staged} Bot(s) retiré(s) terminent le nettoyage de leur mémoire en arrière-plan.",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Durée de conservation enregistrée. 1 Bot expiré n’a pas pu être supprimé maintenant et reste dans Supprimés récemment.",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Durée de conservation enregistrée. {count} Bots expirés n’ont pas pu être supprimés maintenant et restent dans Supprimés récemment.",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "Durée de conservation enregistrée. 1 Bot expiré a été retiré de Supprimés récemment et le nettoyage de sa mémoire archivée se termine en arrière-plan.",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "Durée de conservation enregistrée. {count} Bots expirés ont été retirés de Supprimés récemment et le nettoyage de leur mémoire archivée se termine en arrière-plan.",
+      "{count} days left": "{count} jours restants",
+      "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
+      "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
+      "{name} moved to Recently deleted": "{name} déplacé dans Supprimés récemment",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} déplacé dans Supprimés récemment (certaines étapes de nettoyage ont échoué ; consultez les journaux)",
+      "{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name} restauré. Les secrets, tâches planifiées, discussions de groupe, veilles d’événements, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les ou réactivez-les si nécessaire.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name} restauré. Capacités indisponibles retirées : {capabilities}. Les secrets, tâches planifiées, discussions de groupe, veilles d’événements, profils de navigateur et l’historique auxiliaire n’ont pas été conservés ; rattachez-les ou réactivez-les si nécessaire.",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "Impossible de désarchiver l’historique des discussions ; ouvrez le Bot pour réessayer ou démarrer une nouvelle discussion.",
+      "Bot is currently being deleted; try again in a moment": "Le Bot est en cours de suppression ; réessayez dans un instant",
+      "Bot is already being restored": "Le Bot est déjà en cours de restauration",
+      "Bot is currently being permanently deleted": "Le Bot est en cours de suppression définitive",
+      "Deleted Bot not found": "Bot supprimé introuvable",
+      "Bot already exists": "Le Bot existe déjà",
+      "Bot is currently being restored; try again in a moment": "Le Bot est en cours de restauration ; réessayez dans un instant",
+      "Bot is already being permanently deleted": "Le Bot est déjà en cours de suppression définitive",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "Ce Bot est toujours dans Supprimés récemment ; restaurez-le ou supprimez-le définitivement d’abord",
+      "Memory cannot change now": "La mémoire ne peut pas être modifiée maintenant",
       "Remove protection": "Lever la protection",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Cliquez à nouveau pour lever la protection. Les autres Bots pourront alors lire son dossier, sa mémoire et ses discussions.",
       "Nothing kept closed for this Bot": "Aucune protection conservée pour ce Bot",
@@ -24878,7 +25113,12 @@ var init_fr = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "L’extension « $1 » n’est pas installée dans ce profil."],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "L’extension « $1 » est désactivée dans Extensions du moteur."],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."],
+      [/^Retention period must be between 1 and 365 days$/, "La durée de conservation doit être comprise entre 1 et 365 jours"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "Impossible de restaurer la mémoire archivée de $1 : un dossier de mémoire actif existe déjà. Le Bot reste dans Supprimés récemment."],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "Impossible de restaurer la mémoire archivée de $1. Le Bot reste dans Supprimés récemment."],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "Impossible de supprimer définitivement la mémoire archivée de $1. Réessayez."],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "Impossible de supprimer définitivement la mémoire archivée de $1. Conservé dans Supprimés récemment pour réessayer."]
     ];
     DSH_FR = {
       "common": {
@@ -27933,6 +28173,49 @@ var init_de = __esm({
       "Choose a working folder of its own first.": "Wähle zuerst einen eigenen Arbeitsordner für ihn aus.",
       "A private Bot cannot be a Main Bot.": "Ein privater Bot kann kein Haupt-Bot sein.",
       "Closed after deletion · {count}": "Nach dem Löschen weiterhin geschützt · {count}",
+      "Recently deleted": "Zuletzt gelöscht",
+      "Recently deleted · {count}": "Zuletzt gelöscht · {count}",
+      "Retention period": "Aufbewahrungsdauer",
+      "Keep {days} days": "{days} Tage behalten",
+      "Empty bin": "Papierkorb leeren",
+      "Empty Recently deleted?": "„Zuletzt gelöscht“ leeren?",
+      "Permanently delete {name}?": "{name} endgültig löschen?",
+      "This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.": "Dadurch wird 1 Bot in „Zuletzt gelöscht“ samt archiviertem Speicher endgültig entfernt. Dies kann nicht rückgängig gemacht werden.",
+      "This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.": "Dadurch werden alle {count} Bots in „Zuletzt gelöscht“ samt archiviertem Speicher endgültig entfernt. Dies kann nicht rückgängig gemacht werden.",
+      "This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.": "Dadurch werden {name}, sein archivierter Speicher und seine gespeicherten Einstellungen endgültig entfernt. Dies kann nicht rückgängig gemacht werden.",
+      "No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.": "Keine kürzlich gelöschten Bots. Gelöschte Bots bleiben {days} Tage hier, bevor sie endgültig entfernt werden.",
+      "Delete forever": "Endgültig löschen",
+      "Deletion date unknown": "Löschdatum unbekannt",
+      "Deleted just now": "Gerade gelöscht",
+      "Deleted {count}h ago": "Vor {count} Std. gelöscht",
+      "Deleted {count}d ago": "Vor {count} Tagen gelöscht",
+      "1 day left": "Noch 1 Tag",
+      "Expiring soon": "Läuft bald ab",
+      "Keeping {days} days will permanently delete 1 Bot now.": "Bei {days} Tagen Aufbewahrung wird 1 Bot sofort endgültig gelöscht.",
+      "Keeping {days} days will permanently delete {count} Bots now.": "Bei {days} Tagen Aufbewahrung werden {count} Bots sofort endgültig gelöscht.",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Aufbewahrungsdauer gespeichert, aber einige abgelaufene Bots konnten jetzt nicht gelöscht werden. Sie bleiben in Zuletzt gelöscht.",
+      "Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.": "Aufbewahrungsdauer gespeichert. {skipped} abgelaufene(r) Bot(s) bleiben in Zuletzt gelöscht, und bei {staged} entfernten Bot(s) läuft die Speicherbereinigung noch im Hintergrund.",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Aufbewahrungsdauer gespeichert. 1 abgelaufener Bot konnte jetzt nicht gelöscht werden und bleibt in Zuletzt gelöscht.",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Aufbewahrungsdauer gespeichert. {count} abgelaufene Bots konnten jetzt nicht gelöscht werden und bleiben in Zuletzt gelöscht.",
+      "Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.": "Aufbewahrungsdauer gespeichert. 1 abgelaufener Bot wurde aus Zuletzt gelöscht entfernt, und die Bereinigung seines archivierten Speichers läuft im Hintergrund weiter.",
+      "Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.": "Aufbewahrungsdauer gespeichert. {count} abgelaufene Bots wurden aus Zuletzt gelöscht entfernt, und die Bereinigung ihres archivierten Speichers läuft im Hintergrund weiter.",
+      "{count} days left": "Noch {count} Tage",
+      "Folder stays closed until restored": "Ordner bleibt bis zur Wiederherstellung geschützt",
+      "Instructions, memory, and chats saved": "Anweisungen, Speicher und Chats gesichert",
+      "{name} moved to Recently deleted": "{name} in „Zuletzt gelöscht“ verschoben",
+      "{name} moved to Recently deleted (some cleanup steps failed; check logs)": "{name} in „Zuletzt gelöscht“ verschoben (einige Bereinigungsschritte fehlgeschlagen; Protokolle prüfen)",
+      "{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name} wiederhergestellt. Secrets, Zeitpläne, Gruppenchats, Ereignis-Watches, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen oder wieder aktivieren.",
+      "{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.": "{name} wiederhergestellt. Nicht mehr verfügbare Fähigkeiten entfernt: {capabilities}. Secrets, Zeitpläne, Gruppenchats, Ereignis-Watches, Browserprofile und Hilfsverläufe wurden nicht gespeichert; bei Bedarf neu verknüpfen oder wieder aktivieren.",
+      "Chat history could not be unarchived; open the Bot to retry or start a fresh chat.": "Der Chatverlauf konnte nicht aus dem Archiv wiederhergestellt werden; öffne den Bot, um es erneut zu versuchen oder einen neuen Chat zu starten.",
+      "Bot is currently being deleted; try again in a moment": "Der Bot wird gerade gelöscht; versuche es gleich noch einmal",
+      "Bot is already being restored": "Der Bot wird bereits wiederhergestellt",
+      "Bot is currently being permanently deleted": "Der Bot wird gerade endgültig gelöscht",
+      "Deleted Bot not found": "Gelöschter Bot nicht gefunden",
+      "Bot already exists": "Bot existiert bereits",
+      "Bot is currently being restored; try again in a moment": "Der Bot wird gerade wiederhergestellt; versuche es gleich noch einmal",
+      "Bot is already being permanently deleted": "Der Bot wird bereits endgültig gelöscht",
+      "This Bot is still in Recently deleted; restore it or delete it forever first": "Dieser Bot ist noch in „Zuletzt gelöscht“; stelle ihn zuerst wieder her oder lösche ihn endgültig",
+      "Memory cannot change now": "Der Speicher kann jetzt nicht geändert werden",
       "Remove protection": "Schutz aufheben",
       "Click again to remove. Other Bots can then read its folder, memory and chats.": "Zum Aufheben erneut klicken. Andere Bots können danach seinen Ordner, sein Gedächtnis und seine Chats lesen.",
       "Nothing kept closed for this Bot": "Kein verbleibender Schutz für diesen Bot",
@@ -30083,7 +30366,12 @@ var init_de = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "Das Plugin „$1“ ist in diesem Profil nicht installiert."],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "Das Plugin „$1“ ist in den Engine-Plugins deaktiviert."],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."],
+      [/^Retention period must be between 1 and 365 days$/, "Die Aufbewahrungsdauer muss zwischen 1 und 365 Tagen liegen"],
+      [/^Could not restore archived memory for (.+): an active memory folder already exists\. The Bot remains in Recently deleted\.$/, "Archivierter Speicher für $1 konnte nicht wiederhergestellt werden: Ein aktiver Speicherordner existiert bereits. Der Bot bleibt in „Zuletzt gelöscht“."],
+      [/^Could not restore archived memory for (.+)\. The Bot remains in Recently deleted\.$/, "Archivierter Speicher für $1 konnte nicht wiederhergestellt werden. Der Bot bleibt in „Zuletzt gelöscht“."],
+      [/^Could not permanently delete archived memory for (.+)\. Try again\.$/, "Archivierter Speicher für $1 konnte nicht endgültig gelöscht werden. Bitte erneut versuchen."],
+      [/^Could not permanently delete archived memory for (.+)\. Kept in Recently deleted to retry\.$/, "Archivierter Speicher für $1 konnte nicht endgültig gelöscht werden. Zum erneuten Versuch in „Zuletzt gelöscht“ behalten."]
     ];
     DSH_DE = {
       common: {
@@ -31614,6 +31902,34 @@ var init_worker_source = __esm({
   }
 });
 
+// src/client/summary-blocks.js
+function summaryBlocks(text) {
+  const blocks2 = [];
+  let paragraph = [];
+  const flush = () => {
+    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
+    paragraph = [];
+  };
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trim().replace(/\*\*|__/g, "");
+    const heading = /^#{1,6}\s+(.+)$/.exec(line);
+    if (heading) {
+      flush();
+      blocks2.push({ kind: "h", text: heading[1].trim() });
+    } else if (line === "") {
+      flush();
+    } else {
+      paragraph.push(line.replace(/^[-*•]\s+/, ""));
+    }
+  }
+  flush();
+  return blocks2;
+}
+var init_summary_blocks = __esm({
+  "src/client/summary-blocks.js"() {
+  }
+});
+
 // src/client/text.js
 function linkMentions(text, bots, selfId, time, refs) {
   if (!text || !text.includes("@")) return text;
@@ -31885,28 +32201,6 @@ function latestMemoryChange(news, ids) {
   const at3 = (id) => news?.[id]?.seen ? news[id].at ?? 0 : 0;
   return ids.reduce((best, id) => at3(id) > at3(best) ? id : best, ids[0] ?? null);
 }
-function summaryBlocks(text) {
-  const blocks2 = [];
-  let paragraph = [];
-  const flush = () => {
-    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
-    paragraph = [];
-  };
-  for (const raw of String(text ?? "").split("\n")) {
-    const line = raw.trim().replace(/\*\*|__/g, "");
-    const heading = /^#{1,6}\s+(.+)$/.exec(line);
-    if (heading) {
-      flush();
-      blocks2.push({ kind: "h", text: heading[1].trim() });
-    } else if (line === "") {
-      flush();
-    } else {
-      paragraph.push(line.replace(/^[-*•]\s+/, ""));
-    }
-  }
-  flush();
-  return blocks2;
-}
 function isHiddenTurn(roster, sessionId, turn) {
   if (sessionId === void 0 || turn === void 0) return false;
   return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
@@ -32024,6 +32318,7 @@ var init_text = __esm({
     init_assistant_text();
     init_live_voice_header();
     init_worker_source();
+    init_summary_blocks();
     MENTION_ORIGIN = "https://bots.local/";
     DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
     isEscaped = (text, index) => {
@@ -32069,6 +32364,118 @@ var init_text = __esm({
     });
     stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
     relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
+  }
+});
+
+// src/client/team-core/bot-recycle-bin-actions.js
+var bot_recycle_bin_actions_exports = {};
+__export(bot_recycle_bin_actions_exports, {
+  formatRestoredBotToast: () => formatRestoredBotToast,
+  runDeleteBot: () => runDeleteBot,
+  runEmptyDeletedBots: () => runEmptyDeletedBots
+});
+function formatRestoredBotToast(restored, fallbackName) {
+  const restoredName = restored?.restoredBot?.name ?? fallbackName;
+  const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
+  const sessionWarning = restored?.restoredBot?.sessionWarning === true;
+  const baseText = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.", { name: restoredName });
+  return sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to retry or start a fresh chat.")}` : baseText;
+}
+function watchUndoGeneration({ undoWatch, roster, ui, token, targetId, targetDeletedAt, minRevision }) {
+  undoWatch.off?.();
+  undoWatch.off = void 0;
+  if (targetDeletedAt === void 0 || typeof roster?.subscribe !== "function") return;
+  const check = () => {
+    const curToast = ui.getSnapshot?.()?.toast;
+    if (curToast?.token !== token) {
+      undoWatch.off?.();
+      undoWatch.off = void 0;
+      return;
+    }
+    const snap = roster.getSnapshot?.();
+    if (minRevision !== void 0 && !(Number.isFinite(snap?.revision) && snap.revision >= minRevision)) return;
+    const deletedList = snap?.deletedBots;
+    if (Array.isArray(deletedList) && !deletedList.some((item) => item.id === targetId && item.deletedAt === targetDeletedAt)) {
+      undoWatch.off?.();
+      undoWatch.off = void 0;
+      ui.set((cur) => cur.toast?.token === token ? { ...cur, toast: null } : cur);
+    }
+  };
+  undoWatch.off = roster.subscribe(check);
+}
+async function runDeleteBot({ id, call: call2, after, roster, ui, noteClientError: noteClientError2, undoWatch }) {
+  const botName = roster.getSnapshot().byId?.[id]?.name ?? t("Bot");
+  let result;
+  try {
+    result = await after(call2("delete-bot", { id }));
+  } catch (error) {
+    await after(Promise.resolve()).catch(() => {
+    });
+    throw error;
+  }
+  const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0;
+  const deleteRevision = Number.isFinite(result?.revision) ? result.revision : void 0;
+  const deletedEntry = (result?.deletedBots ?? roster.getSnapshot().deletedBots ?? []).find((item) => item.id === id);
+  const deletedAt = Number.isFinite(deletedEntry?.deletedAt) ? deletedEntry.deletedAt : void 0;
+  const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  ui.set((state) => ({
+    ...state,
+    toast: {
+      text: hasWarnings ? t("{name} moved to Recently deleted (some cleanup steps failed; check logs)", { name: botName }) : t("{name} moved to Recently deleted", { name: botName }),
+      tone: "info",
+      action: {
+        label: t("Undo"),
+        run: () => {
+          undoWatch.off?.();
+          undoWatch.off = void 0;
+          if (deletedAt !== void 0) {
+            const snap = roster.getSnapshot();
+            const snapshotFresh = deleteRevision === void 0 || Number.isFinite(snap?.revision) && snap.revision >= deleteRevision;
+            const currentDeleted = snap?.deletedBots;
+            if (snapshotFresh && Array.isArray(currentDeleted) && !currentDeleted.some((item) => item.id === id && item.deletedAt === deletedAt)) {
+              ui.set((cur) => cur.toast?.token === undoToken ? { ...cur, toast: null } : cur);
+              return;
+            }
+          }
+          void after(call2("restore-bot", deletedAt === void 0 ? { id } : { id, deletedAt })).then((restored) => {
+            const fallbackName = roster.getSnapshot().byId?.[id]?.name ?? botName;
+            const text = formatRestoredBotToast(restored, fallbackName);
+            ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
+              ...cur,
+              toast: {
+                text,
+                tone: "info",
+                token: Date.now()
+              }
+            });
+          }, (error) => {
+            noteClientError2("restore-bot", error);
+            ui.set((cur) => ({
+              ...cur,
+              toast: { text: error?.message ?? String(error), token: Date.now() }
+            }));
+          });
+        }
+      },
+      token: undoToken
+    }
+  }));
+  watchUndoGeneration({ undoWatch, roster, ui, token: undoToken, targetId: id, targetDeletedAt: deletedAt, minRevision: deleteRevision });
+  return result;
+}
+async function runEmptyDeletedBots({ targets, call: call2, after }) {
+  try {
+    const body = Array.isArray(targets) ? targets.every((item) => item !== null && typeof item === "object") ? { entries: targets } : { ids: targets } : void 0;
+    return await after(call2("empty-deleted-bots", body));
+  } catch (error) {
+    await after(Promise.resolve()).catch(() => {
+    });
+    throw error;
+  }
+}
+var init_bot_recycle_bin_actions = __esm({
+  "src/client/team-core/bot-recycle-bin-actions.js"() {
+    init_i18n();
   }
 });
 
@@ -33129,6 +33536,50 @@ function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
   return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
 }
 
+// src/client/diagnostics-report.js
+init_i18n();
+var knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
+function extractReason(raw, code, status) {
+  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
+  const extracted = extractFailureReason(raw, { code, max: false });
+  if (extracted === "") return "";
+  const text = LOCAL_AGENT_HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
+  return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
+}
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+function failureLabel(code, message, status) {
+  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
+  return knownFailure(code) ?? (message || code || t("Unknown error"));
+}
+function failureLabelWithStatus(code, status, message) {
+  const authLike = isAuthLikeFailure(code, status);
+  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractReason(message, code, status) || message || code || t("Unknown error"));
+  if (status === void 0 || status === null || status === "") return base;
+  const codeText = String(status);
+  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
+}
+var URL_LIMIT = 7e3;
+var WHAT_MAX = 2e3;
+var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
+var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+function issueUrl(base, { what = "", diagnostics }) {
+  const text = what.trim().slice(0, WHAT_MAX);
+  const title = text.split("\n")[0].slice(0, 80);
+  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
+  const full2 = build(diagnostics);
+  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
+  const facts2 = build(`${diagnostics.split("\n\n")[0]}
+
+${REST_NOTE}`);
+  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
+}
+
 // src/client/diagnostics.js
 init_i18n();
 var MAX = 30;
@@ -33162,13 +33613,6 @@ var clearClientErrors = () => {
   entries.length = 0;
 };
 var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
 var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
 function extractProviderReason(raw, code, status) {
   if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
@@ -33177,33 +33621,7 @@ function extractProviderReason(raw, code, status) {
   const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
   return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
 }
-var knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
-function failureLabel(code, message, status) {
-  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
-  return knownFailure(code) ?? (message || code || t("Unknown error"));
-}
-function failureLabelWithStatus(code, status, message) {
-  const authLike = isAuthLikeFailure(code, status);
-  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractProviderReason(message, code, status) || message || code || t("Unknown error"));
-  if (status === void 0 || status === null || status === "") return base;
-  const codeText = String(status);
-  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
-}
-var URL_LIMIT = 7e3;
-var WHAT_MAX = 2e3;
-var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
-var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
-function issueUrl(base, { what = "", diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX);
-  const title = text.split("\n")[0].slice(0, 80);
-  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
-  const full2 = build(diagnostics);
-  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
-  const facts2 = build(`${diagnostics.split("\n\n")[0]}
-
-${REST_NOTE}`);
-  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
-}
+var knownFailure2 = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
 
 // src/client/rpc-error.js
 var DELIVERY_PHASE = Object.freeze({
@@ -43748,6 +44166,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     return next;
   };
   const sectionSaves = /* @__PURE__ */ new Map();
+  const undoWatch = { off: void 0 };
+  const loadRecycleBin = () => Promise.resolve().then(() => (init_bot_recycle_bin_actions(), bot_recycle_bin_actions_exports));
   const saveSection = async (payload) => {
     const { id, collapsed } = payload;
     if (typeof id !== "string" || !id || typeof collapsed !== "boolean" || Object.keys(payload).some((key) => key !== "id" && key !== "collapsed")) {
@@ -44222,7 +44642,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       }
     },
     setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
-    deleteBot: (id) => after(call2("delete-bot", { id })),
+    deleteBot: async (id) => {
+      const { runDeleteBot: runDeleteBot2 } = await loadRecycleBin();
+      return runDeleteBot2({ id, call: call2, after, roster, ui, noteClientError, undoWatch });
+    },
+    restoreBot: (id, deletedAt) => after(call2("restore-bot", Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
+    purgeDeletedBot: (id, deletedAt) => after(call2("purge-deleted-bot", Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
+    emptyDeletedBots: async (targets) => {
+      const { runEmptyDeletedBots: runEmptyDeletedBots2 } = await loadRecycleBin();
+      return runEmptyDeletedBots2({ targets, call: call2, after });
+    },
     releasePrivate: (id) => after(call2("private-release", { id })),
     duplicateBot: (id) => after(call2("duplicate-bot", { id })),
     setPrefs: (prefs) => after(Promise.resolve(call2("set-prefs", prefs)).then((res) => {
@@ -44642,12 +45071,13 @@ function createNavigationActions({
         if (!target) return;
         onRetry(target);
       },
-      recoverOpening: async (botId) => {
+      recoverOpening: async (botId, options) => {
         if (!botId || recovering.has(botId)) return;
         recovering.add(botId);
         const mySeq = ++seq;
         try {
-          await after(call2("recover-session", { botId }));
+          const mode = options?.mode === "retry" || options?.mode === "fresh" ? options.mode : void 0;
+          await after(call2("recover-session", mode ? { botId, mode } : { botId }));
           if (mySeq !== seq) return;
           const bot = roster.getSnapshot().byId?.[botId];
           if (bot === void 0) {
@@ -49231,7 +49661,21 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-detail-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:.5px solid var(--bt-line)}
 .bt-plg-confirm{display:inline-flex;align-items:center;gap:6px}
 .bt-danger-btn{color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
-.bt-danger-btn:hover{background:color-mix(in srgb,var(--bt-danger) 16%,transparent)}
+.bt-danger-btn:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 16%,transparent)}
+.bt-la-sec-actions.bt-trash-head-actions{flex-wrap:nowrap;gap:8px;flex:none}
+.bt-la-sec-actions.bt-trash-head-actions .bt-sel{min-width:0;height:28px;font-size:12px;padding:0 8px 0 10px;flex:none}
+.bt-trash-row{align-items:center}
+.bt-trash-title{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-trash-meta{font-variant-numeric:tabular-nums}
+.bt-trash-actions{display:inline-flex;align-items:center;gap:8px;flex:none}
+.bt-trash-restore{background:var(--bt-accent);color:var(--bt-accent-ink)}
+.bt-trash-restore:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 88%,var(--bt-ink))}
+.bt-trash-purge{background:transparent}
+.bt-trash-purge:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
+.bt-trash-confirm-dialog{padding:20px;display:flex;flex-direction:column;gap:12px}
+.bt-trash-confirm-title{margin:0;font-size:15px;font-weight:600;color:var(--bt-ink)}
+.bt-trash-confirm-body{margin:0;line-height:1.5}
+.bt-trash-confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
 .bt-plg-form>.bt-set-row>.bt-set-control{flex:0 1 72%;min-width:0;justify-content:flex-end}
 .bt-plg-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}
 .bt-plg-quick-install{display:flex;align-items:center;gap:8px;padding:12px 16px}
@@ -87378,6 +87822,33 @@ var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compact
   group: (items) => ({ kind: "event-group", index: items[0].index, items })
 });
 
+// src/client/goal-event-text.js
+init_i18n();
+function goalEventText(reply) {
+  switch (reply?.event) {
+    case "draft":
+      return t("Setting a goal");
+    case "start":
+      return t("Goal set: {title} · {count} stages", { title: reply.title, count: reply.count });
+    case "pass":
+      return reply.next === void 0 ? t("All {count} stages passed", { count: reply.count }) : t("Stage {n} passed · now stage {m}: {next}", { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next });
+    case "rework":
+      return t("Stage {n} sent back for rework", { n: reply.stage });
+    case "revise":
+      return t("Goal updated");
+    case "pause":
+      return t("Goal paused");
+    case "resume":
+      return t("Goal resumed");
+    case "complete":
+      return t("Goal reached: {title}", { title: reply.title });
+    case "stop":
+      return t("Goal stopped");
+    default:
+      return reply?.title ?? "";
+  }
+}
+
 // src/client/goal-model.js
 init_i18n();
 var REPORTED = /* @__PURE__ */ new Set(["reported", "done"]);
@@ -87425,30 +87896,6 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
     faces,
     stages: stageViews
   };
-}
-function goalEventText(reply) {
-  switch (reply?.event) {
-    case "draft":
-      return t("Setting a goal");
-    case "start":
-      return t("Goal set: {title} · {count} stages", { title: reply.title, count: reply.count });
-    case "pass":
-      return reply.next === void 0 ? t("All {count} stages passed", { count: reply.count }) : t("Stage {n} passed · now stage {m}: {next}", { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next });
-    case "rework":
-      return t("Stage {n} sent back for rework", { n: reply.stage });
-    case "revise":
-      return t("Goal updated");
-    case "pause":
-      return t("Goal paused");
-    case "resume":
-      return t("Goal resumed");
-    case "complete":
-      return t("Goal reached: {title}", { title: reply.title });
-    case "stop":
-      return t("Goal stopped");
-    default:
-      return reply?.title ?? "";
-  }
 }
 
 // src/shared/failure-recovery.js
@@ -87585,7 +88032,7 @@ function failureText(code, { name, provider, status }) {
     case "TURN_PAUSED_SWITCH_LIMIT":
       return t("{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.", { name });
     default:
-      return knownFailure(code) ?? t("This turn failed.");
+      return knownFailure2(code) ?? t("This turn failed.");
   }
 }
 function fixesFor(code, { canSignIn, official, topUp, onAccount = false }) {
@@ -104770,7 +105217,8 @@ var import_react98 = require("react");
 init_i18n();
 function KeptPrivateSection({ roster, actions, run: run2, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
-  const kept = roster.privateArchives ?? [];
+  const deletedIds = new Set((roster.deletedBots ?? []).map((entry) => entry.id));
+  const kept = (roster.privateArchives ?? []).filter((entry) => !deletedIds.has(entry.id) && entry.purging !== true);
   const [confirming, setConfirming] = (0, import_react98.useState)(null);
   (0, import_react98.useEffect)(() => {
     if (confirming === null) return void 0;
@@ -114709,6 +115157,118 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   ];
 }
 
+// src/client/shortcuts-display.js
+var MOUSE_CODES = /* @__PURE__ */ new Set(["MouseBack", "MouseForward"]);
+function defaultMac() {
+  if (typeof navigator === "undefined") return false;
+  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+}
+function resolveMods(binding, mac) {
+  if (!binding) return { meta: false, ctrl: false, alt: false, shift: false };
+  return {
+    meta: mac ? Boolean(binding.mod) : false,
+    ctrl: mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl),
+    alt: Boolean(binding.alt),
+    shift: Boolean(binding.shift)
+  };
+}
+var SHORTCUT_GROUPS = [
+  { id: "navigation", label: "Navigation" },
+  { id: "panels", label: "Panels" },
+  { id: "conversation", label: "Conversation" },
+  { id: "application", label: "Application" },
+  { id: "chats", label: "Quick switch" }
+];
+function bindingToDshModifiers(binding) {
+  if (!binding) return [];
+  const mods = [];
+  if (binding.mod) mods.push("primary");
+  if (binding.ctrl) mods.push("control");
+  if (binding.alt) mods.push("alt");
+  if (binding.shift) mods.push("shift");
+  return mods;
+}
+function pluginShortcutDefaults(def) {
+  const code = def?.defaultBinding?.code;
+  if (!code || MOUSE_CODES.has(code)) return {};
+  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
+  const webModifiers = def?.plugin?.webModifiers;
+  return {
+    "desktop:macos": { code, modifiers: desktopModifiers },
+    "desktop:windows": { code, modifiers: desktopModifiers },
+    "desktop:linux": { code, modifiers: desktopModifiers },
+    ...webModifiers ? {
+      "web:macos": { code, modifiers: webModifiers },
+      "web:windows": { code, modifiers: webModifiers }
+    } : {}
+  };
+}
+var CODE_LABELS = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Space: "Space",
+  Enter: "Enter",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Escape: "Esc",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Home: "Home",
+  End: "End",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  MouseBack: "Mouse Back",
+  MouseForward: "Mouse Forward"
+};
+function codeLabel(code) {
+  if (!code) return "";
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
+  return CODE_LABELS[code] ?? code;
+}
+function formatBindingCaps(binding, mac = defaultMac()) {
+  if (!binding || !binding.code) return [];
+  const mods = resolveMods(binding, mac);
+  const caps = [];
+  if (mac) {
+    if (mods.ctrl) caps.push("⌃");
+    if (mods.alt) caps.push("⌥");
+    if (mods.shift) caps.push("⇧");
+    if (mods.meta) caps.push("⌘");
+  } else {
+    if (mods.ctrl) caps.push("Ctrl");
+    if (mods.alt) caps.push("Alt");
+    if (mods.shift) caps.push("Shift");
+    if (mods.meta) caps.push("Meta");
+  }
+  caps.push(codeLabel(binding.code));
+  return caps;
+}
+function formatBindingAria(binding, mac = defaultMac()) {
+  if (!binding || !binding.code || MOUSE_CODES.has(binding.code)) return void 0;
+  const mods = resolveMods(binding, mac);
+  const parts = [];
+  if (mods.ctrl) parts.push("Control");
+  if (mods.alt) parts.push("Alt");
+  if (mods.shift) parts.push("Shift");
+  if (mods.meta) parts.push("Meta");
+  parts.push(codeLabel(binding.code));
+  return parts.join("+");
+}
+
 // src/client/shortcuts-model.js
 init_text();
 var STORAGE_KEY = STORAGE.shortcuts;
@@ -114718,16 +115278,9 @@ function isMacPlatform() {
 }
 var MOUSE_BACK_CODE = "MouseBack";
 var MOUSE_FORWARD_CODE = "MouseForward";
-var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
-var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
-var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
-var SHORTCUT_GROUPS = [
-  { id: "navigation", label: "Navigation" },
-  { id: "panels", label: "Panels" },
-  { id: "conversation", label: "Conversation" },
-  { id: "application", label: "Application" },
-  { id: "chats", label: "Quick switch" }
-];
+var MOUSE_CODES2 = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
+var isMouseBindingCode = (code) => MOUSE_CODES2.has(code);
+var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES2.has(binding.code));
 var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
   code,
   mod: Boolean(mod),
@@ -114820,30 +115373,6 @@ var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]
 function shortcutsForHost(host = "desktop") {
   return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
 }
-function bindingToDshModifiers(binding) {
-  if (!binding) return [];
-  const mods = [];
-  if (binding.mod) mods.push("primary");
-  if (binding.ctrl) mods.push("control");
-  if (binding.alt) mods.push("alt");
-  if (binding.shift) mods.push("shift");
-  return mods;
-}
-function pluginShortcutDefaults(def) {
-  const code = def?.defaultBinding?.code;
-  if (!code || isMouseBindingCode(code)) return {};
-  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
-  const webModifiers = def?.plugin?.webModifiers;
-  return {
-    "desktop:macos": { code, modifiers: desktopModifiers },
-    "desktop:windows": { code, modifiers: desktopModifiers },
-    "desktop:linux": { code, modifiers: desktopModifiers },
-    ...webModifiers ? {
-      "web:macos": { code, modifiers: webModifiers },
-      "web:windows": { code, modifiers: webModifiers }
-    } : {}
-  };
-}
 var MODIFIER_CODES = /* @__PURE__ */ new Set([
   "ShiftLeft",
   "ShiftRight",
@@ -114873,35 +115402,35 @@ var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
 ]);
 var RESERVED_MAC_MOD_CODES = /* @__PURE__ */ new Set(["KeyM", "KeyR", "Minus", "Equal"]);
 var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
-var CODE_LABELS = {
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-  Space: "Space",
-  Enter: "Enter",
-  Tab: "Tab",
-  Backspace: "Backspace",
-  Delete: "Delete",
-  Escape: "Esc",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  Home: "Home",
-  End: "End",
-  PageUp: "PgUp",
-  PageDown: "PgDn",
-  MouseBack: "Mouse Back",
-  MouseForward: "Mouse Forward"
-};
+var NAMED_CODES = /* @__PURE__ */ new Set([
+  "Backquote",
+  "Minus",
+  "Equal",
+  "BracketLeft",
+  "BracketRight",
+  "Backslash",
+  "Semicolon",
+  "Quote",
+  "Comma",
+  "Period",
+  "Slash",
+  "Space",
+  "Enter",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "MouseBack",
+  "MouseForward"
+]);
 var KEY_TO_CODE = {
   "`": "Backquote",
   "~": "Backquote",
@@ -114937,7 +115466,7 @@ function codeOfEvent(event) {
     if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
   }
   if (FUNCTION_CODE.test(key)) return key;
-  if (key in CODE_LABELS) return key;
+  if (NAMED_CODES.has(key)) return key;
   return "";
 }
 function resolveModifiers(binding, mac = isMacPlatform()) {
@@ -114978,42 +115507,6 @@ function bindingsEqual(a, b2, mac = isMacPlatform()) {
   if (a === b2) return true;
   if (!a || !b2) return false;
   return bindingKey(a, mac) === bindingKey(b2, mac);
-}
-function codeLabel(code) {
-  if (!code) return "";
-  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
-  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
-  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
-  return CODE_LABELS[code] ?? code;
-}
-function formatBindingCaps(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code) return [];
-  const mods = resolveModifiers(binding, mac);
-  const caps = [];
-  if (mac) {
-    if (mods.ctrl) caps.push("⌃");
-    if (mods.alt) caps.push("⌥");
-    if (mods.shift) caps.push("⇧");
-    if (mods.meta) caps.push("⌘");
-  } else {
-    if (mods.ctrl) caps.push("Ctrl");
-    if (mods.alt) caps.push("Alt");
-    if (mods.shift) caps.push("Shift");
-    if (mods.meta) caps.push("Meta");
-  }
-  caps.push(codeLabel(binding.code));
-  return caps;
-}
-function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
-  const mods = resolveModifiers(binding, mac);
-  const parts = [];
-  if (mods.ctrl) parts.push("Control");
-  if (mods.alt) parts.push("Alt");
-  if (mods.shift) parts.push("Shift");
-  if (mods.meta) parts.push("Meta");
-  parts.push(codeLabel(binding.code));
-  return parts.join("+");
 }
 function isCommandAvailable(def, {
   hasSurface = true,
@@ -119409,6 +119902,7 @@ function settingsPreferences(ctx) {
 
 // src/client/settings-part.js
 var import_react119 = require("react");
+init_bot_recycle_bin_actions();
 init_i18n();
 var PAGES = /* @__PURE__ */ new Set(["overview", "account", "general", "voice", "shortcuts", "appearance", "models", "local-agents", "bot-models", "deepseek-services", "bots", "groups", "schedules", "connectors", "plugins", "im", "phone", "api", "computer", "browser", "web-search", "capabilities", "secrets", "usage", "about", "privacy", "feedback"]);
 var ALIASES = { team: "bots", extensions: "plugins", connect: "im", tools: "computer", guide: "overview" };
@@ -119914,6 +120408,305 @@ function MainBotsSection({ roster, actions, run: run2 }) {
     ) : null
   );
 }
+var RECYCLE_BIN_DAY_MS = 24 * 60 * 60 * 1e3;
+var RECYCLE_BIN_RETENTION_CHOICES = [30, 14, 7];
+function deletedAgoText(deletedAt, now3) {
+  if (!Number.isFinite(deletedAt)) return t("Deletion date unknown");
+  const elapsedMs = Math.max(0, now3 - deletedAt);
+  const hours = Math.floor(elapsedMs / (60 * 60 * 1e3));
+  if (hours < 1) return t("Deleted just now");
+  if (hours < 24) return t("Deleted {count}h ago", { count: hours });
+  const days = Math.floor(hours / 24);
+  return t("Deleted {count}d ago", { count: days });
+}
+function daysLeftText(deletedAt, retentionDays, now3) {
+  if (!Number.isFinite(deletedAt)) return "";
+  const remainingMs = deletedAt + retentionDays * RECYCLE_BIN_DAY_MS - now3;
+  if (remainingMs <= 0) return t("Expiring soon");
+  const days = Math.ceil(remainingMs / RECYCLE_BIN_DAY_MS);
+  if (days <= 1) return t("1 day left");
+  return t("{count} days left", { count: days });
+}
+function RecentlyDeletedSection({ roster, actions, run: run2 }) {
+  const readOnly = Boolean(roster?.readOnly);
+  const deleted = roster.deletedBots ?? [];
+  const rawDays = roster.prefs?.deletedBotRetentionDays;
+  const retentionDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 365 ? rawDays : 30;
+  const [confirmAction, setConfirmAction] = (0, import_react119.useState)(null);
+  const [pendingRetention, setPendingRetention] = (0, import_react119.useState)(null);
+  const [busy, setBusy] = (0, import_react119.useState)(null);
+  const deletedGenOf = (entry) => Number.isFinite(entry?.deletedAt) ? entry.deletedAt : void 0;
+  const sameDeletedGen = (a, b2) => a?.id === b2?.id && deletedGenOf(a) === deletedGenOf(b2);
+  const liveEmptyEntries = confirmAction?.kind === "empty" ? confirmAction.entries.filter((target) => deleted.some((item) => sameDeletedGen(item, target))) : [];
+  (0, import_react119.useEffect)(() => {
+    if (confirmAction === null) return;
+    if (confirmAction.kind === "empty" && liveEmptyEntries.length === 0) {
+      setConfirmAction(null);
+    } else if (confirmAction.kind === "purge" && !deleted.some((item) => sameDeletedGen(item, confirmAction.entry))) {
+      setConfirmAction(null);
+    }
+  }, [confirmAction, deleted, liveEmptyEntries.length]);
+  const retentionOptions = (0, import_react119.useMemo)(() => {
+    const daysList = RECYCLE_BIN_RETENTION_CHOICES.includes(retentionDays) ? RECYCLE_BIN_RETENTION_CHOICES : [retentionDays, ...RECYCLE_BIN_RETENTION_CHOICES];
+    return daysList.map((days) => ({ value: String(days), label: t("Keep {days} days", { days }) }));
+  }, [retentionDays]);
+  const now3 = Date.now();
+  const expiringEntriesFor = (days, at3) => {
+    const cutoff = at3 - days * RECYCLE_BIN_DAY_MS;
+    return deleted.filter((entry) => Number.isFinite(entry.deletedAt) && entry.deletedAt <= cutoff).map((entry) => ({ id: entry.id, deletedAt: entry.deletedAt }));
+  };
+  const livePendingEntries = (0, import_react119.useMemo)(() => {
+    if (pendingRetention === null) return [];
+    const localEntries = expiringEntriesFor(pendingRetention.days, now3);
+    const hostEntries = (Array.isArray(pendingRetention.entries) ? pendingRetention.entries : []).filter((target) => deleted.some((item) => sameDeletedGen(item, target)));
+    const seen = /* @__PURE__ */ new Set();
+    const merged = [];
+    for (const item of [...hostEntries, ...localEntries]) {
+      const key = `${item.id}\0${item.deletedAt ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+    return merged;
+  }, [pendingRetention, deleted, now3]);
+  const livePendingCount = livePendingEntries.length;
+  (0, import_react119.useEffect)(() => {
+    if (pendingRetention === null) return;
+    if (pendingRetention.days === retentionDays || livePendingCount === 0) {
+      setPendingRetention(null);
+    }
+  }, [pendingRetention, retentionDays, livePendingCount]);
+  const applyRetention = (nextDays, confirmedEntries) => {
+    if (readOnly || busy !== null) return;
+    setConfirmAction(null);
+    setPendingRetention(null);
+    setBusy("retention");
+    const payload = nextDays < retentionDays ? { deletedBotRetentionDays: nextDays, confirmedExpiredEntries: confirmedEntries ?? [] } : { deletedBotRetentionDays: nextDays };
+    void Promise.resolve(run2(actions.setPrefs(payload).then((res) => {
+      const cleanup = res?.recycleBinCleanup;
+      if (cleanup?.requiresConfirmation === true && Array.isArray(cleanup.expiringEntries) && cleanup.expiringEntries.length > 0) {
+        setPendingRetention({ days: nextDays, entries: cleanup.expiringEntries });
+        return;
+      }
+      if (cleanup?.failed === true) {
+        actions.notice?.(t("Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted."), { tone: "info" });
+      } else if (cleanup?.skipped > 0 && cleanup?.staged > 0) {
+        actions.notice?.(
+          t("Retention period saved. {skipped} expired Bot(s) remain in Recently deleted, and {staged} removed Bot(s) are still finishing memory cleanup in the background.", { skipped: cleanup.skipped, staged: cleanup.staged }),
+          { tone: "info" }
+        );
+      } else if (cleanup?.skipped > 0) {
+        actions.notice?.(
+          cleanup.skipped === 1 ? t("Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.") : t("Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.", { count: cleanup.skipped }),
+          { tone: "info" }
+        );
+      } else if (cleanup?.staged > 0) {
+        actions.notice?.(
+          cleanup.staged === 1 ? t("Retention period saved. 1 expired Bot was removed from Recently deleted, and its archived memory cleanup is finishing in the background.") : t("Retention period saved. {count} expired Bots were removed from Recently deleted, and their archived memory cleanup is finishing in the background.", { count: cleanup.staged }),
+          { tone: "info" }
+        );
+      }
+    }))).finally(() => setBusy(null));
+  };
+  const handleRestore = (entry) => {
+    if (readOnly || busy !== null) return;
+    setConfirmAction(null);
+    setPendingRetention(null);
+    setBusy(`restore:${entry.id}`);
+    void Promise.resolve(run2(actions.restoreBot(entry.id, deletedGenOf(entry)).then((restored) => {
+      actions.notice?.(formatRestoredBotToast(restored, entry.name), { tone: "info" });
+    }))).finally(() => setBusy(null));
+  };
+  const confirmPurgeNow = (entry) => {
+    if (readOnly || busy !== null) return;
+    setConfirmAction(null);
+    setBusy(`purge:${entry.id}`);
+    void Promise.resolve(run2(actions.purgeDeletedBot(entry.id, deletedGenOf(entry)))).finally(() => setBusy(null));
+  };
+  const confirmEmptyNow = () => {
+    if (readOnly || busy !== null || liveEmptyEntries.length === 0) return;
+    const entriesToEmpty = [...liveEmptyEntries];
+    setConfirmAction(null);
+    setBusy("empty");
+    void Promise.resolve(run2(actions.emptyDeletedBots(entriesToEmpty))).finally(() => setBusy(null));
+  };
+  const headerActions = (0, import_react119.createElement)(
+    "div",
+    { className: "bt-la-sec-actions bt-trash-head-actions" },
+    (0, import_react119.createElement)(SelectMenu, {
+      "aria-label": t("Retention period"),
+      value: String(retentionDays),
+      disabled: readOnly || busy !== null,
+      options: retentionOptions,
+      onChange: (value) => {
+        const nextDays = Number(value);
+        if (readOnly || busy !== null || !Number.isInteger(nextDays) || nextDays === retentionDays) return;
+        if (nextDays < retentionDays) {
+          const expiring = expiringEntriesFor(nextDays, Date.now());
+          if (expiring.length > 0) {
+            setConfirmAction(null);
+            setPendingRetention({ days: nextDays, entries: expiring });
+            return;
+          }
+          applyRetention(nextDays, []);
+          return;
+        }
+        applyRetention(nextDays);
+      }
+    }),
+    deleted.length > 0 ? (0, import_react119.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm bt-danger-btn",
+      disabled: readOnly || busy !== null,
+      onClick: () => {
+        if (readOnly || busy !== null) return;
+        setPendingRetention(null);
+        setConfirmAction({
+          kind: "empty",
+          entries: deleted.map((item) => ({ id: item.id, ...Number.isFinite(item.deletedAt) ? { deletedAt: item.deletedAt } : {} }))
+        });
+      }
+    }, t("Empty bin")) : null
+  );
+  const title = deleted.length > 0 ? t("Recently deleted · {count}", { count: deleted.length }) : t("Recently deleted");
+  return (0, import_react119.createElement)(
+    SettingSection,
+    { title, action: headerActions, settingId: "recently-deleted-bots" },
+    confirmAction !== null ? (0, import_react119.createElement)(
+      Dialog,
+      {
+        open: true,
+        variant: "confirm",
+        scrim: "blur",
+        size: "sm",
+        ariaLabelledBy: "bt-trash-confirm-title",
+        onClose: () => {
+          if (busy === null) setConfirmAction(null);
+        },
+        className: "bt-trash-confirm-dialog"
+      },
+      (0, import_react119.createElement)(
+        "h3",
+        { id: "bt-trash-confirm-title", className: "bt-trash-confirm-title" },
+        confirmAction.kind === "empty" ? t("Empty Recently deleted?") : t("Permanently delete {name}?", { name: confirmAction.entry.name })
+      ),
+      (0, import_react119.createElement)(
+        "p",
+        { className: "bt-set-hint bt-trash-confirm-body" },
+        confirmAction.kind === "empty" ? liveEmptyEntries.length === 1 ? t("This permanently removes 1 Bot in Recently deleted and its archived memory. This cannot be undone.") : t("This permanently removes all {count} Bots in Recently deleted and their archived memory. This cannot be undone.", { count: liveEmptyEntries.length }) : t("This permanently removes {name}, its archived memory, and saved settings. This cannot be undone.", { name: confirmAction.entry.name })
+      ),
+      (0, import_react119.createElement)(
+        "div",
+        { className: "bt-trash-confirm-actions" },
+        (0, import_react119.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: busy !== null,
+          onClick: () => setConfirmAction(null)
+        }, t("Cancel")),
+        (0, import_react119.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-danger-btn",
+          disabled: readOnly || busy !== null,
+          onClick: confirmAction.kind === "empty" ? confirmEmptyNow : () => confirmPurgeNow(confirmAction.entry)
+        }, confirmAction.kind === "empty" ? t("Empty bin") : t("Delete forever"))
+      )
+    ) : null,
+    pendingRetention !== null && livePendingCount > 0 ? (0, import_react119.createElement)(
+      "div",
+      { className: "bt-set-row bt-trash-row" },
+      (0, import_react119.createElement)(
+        "div",
+        { className: "bt-set-copy" },
+        (0, import_react119.createElement)(
+          "span",
+          { className: "bt-set-hint bt-trash-meta" },
+          livePendingCount === 1 ? t("Keeping {days} days will permanently delete 1 Bot now.", { days: pendingRetention.days }) : t("Keeping {days} days will permanently delete {count} Bots now.", { days: pendingRetention.days, count: livePendingCount })
+        )
+      ),
+      (0, import_react119.createElement)(
+        "div",
+        { className: "bt-set-control bt-trash-actions" },
+        (0, import_react119.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: readOnly || busy !== null,
+          onClick: () => setPendingRetention(null)
+        }, t("Cancel")),
+        (0, import_react119.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-danger-btn",
+          disabled: readOnly || busy !== null,
+          onClick: () => {
+            const currentEntries = expiringEntriesFor(pendingRetention.days, Date.now());
+            const seen = new Set(livePendingEntries.map((item) => `${item.id}\0${item.deletedAt ?? ""}`));
+            const newlyExpired = currentEntries.filter((item) => !seen.has(`${item.id}\0${item.deletedAt ?? ""}`));
+            if (newlyExpired.length > 0) {
+              setPendingRetention({ days: pendingRetention.days, entries: [...livePendingEntries, ...newlyExpired] });
+              return;
+            }
+            applyRetention(pendingRetention.days, livePendingEntries);
+          }
+        }, t("Confirm"))
+      )
+    ) : null,
+    deleted.length === 0 ? (0, import_react119.createElement)(
+      "div",
+      { className: "bt-set-row bt-trash-row" },
+      (0, import_react119.createElement)(
+        "div",
+        { className: "bt-set-copy" },
+        (0, import_react119.createElement)(
+          "span",
+          { className: "bt-set-hint bt-trash-meta" },
+          t("No recently deleted Bots. Deleted Bots stay here for {days} days before permanent removal.", { days: retentionDays })
+        )
+      )
+    ) : deleted.map((entry) => {
+      const isPrivate = entry.private === true;
+      const detail = [
+        deletedAgoText(entry.deletedAt, now3),
+        daysLeftText(entry.deletedAt, retentionDays, now3),
+        isPrivate ? t("Folder stays closed until restored") : t("Instructions, memory, and chats saved")
+      ].filter(Boolean).join(" · ");
+      return (0, import_react119.createElement)(
+        "div",
+        { key: entry.id, className: "bt-set-row bt-trash-row" },
+        (0, import_react119.createElement)(
+          "div",
+          { className: "bt-set-copy" },
+          (0, import_react119.createElement)(
+            "div",
+            { className: "bt-trash-title" },
+            (0, import_react119.createElement)("span", { className: "bt-row-title" }, entry.name),
+            isPrivate ? (0, import_react119.createElement)("span", { className: "bt-tag" }, t("Private")) : null
+          ),
+          (0, import_react119.createElement)("span", { className: "bt-set-hint bt-trash-meta" }, detail)
+        ),
+        (0, import_react119.createElement)(
+          "div",
+          { className: "bt-set-control bt-trash-actions" },
+          (0, import_react119.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm bt-trash-restore",
+            disabled: readOnly || busy !== null,
+            onClick: () => handleRestore(entry)
+          }, t("Restore")),
+          (0, import_react119.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm bt-trash-purge bt-danger",
+            disabled: readOnly || busy !== null,
+            onClick: () => {
+              if (readOnly || busy !== null) return;
+              setPendingRetention(null);
+              setConfirmAction({ kind: "purge", entry });
+            }
+          }, t("Delete forever"))
+        )
+      );
+    })
+  );
+}
 function BotsPage({ roster, actions, run: run2 }) {
   const readOnly = Boolean(roster?.readOnly);
   const newBotBtn = (0, import_react119.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "new-bot", disabled: readOnly, onClick: () => actions.openSettings("bots", "new") }, (0, import_react119.createElement)(PlusIcon), t("New Bot"));
@@ -119941,6 +120734,7 @@ function BotsPage({ roster, actions, run: run2 }) {
         (0, import_react119.createElement)("span", { className: "bt-chevron" }, (0, import_react119.createElement)(ChevronRightIcon))
       ))
     ),
+    (0, import_react119.createElement)(RecentlyDeletedSection, { key: "deleted", roster, actions, run: run2 }),
     (0, import_react119.createElement)(KeptPrivateSection, { key: "kept", roster, actions, run: run2, Section: SettingSection, Row: SettingRow })
   ];
 }
@@ -130331,6 +131125,13 @@ var collectKnownHomeDirs = (roster) => {
       if (Array.isArray(archive?.extraDirs)) for (const dir of archive.extraDirs) addFromPath(dir);
     }
   }
+  if (Array.isArray(roster?.deletedBots)) {
+    for (const deleted of roster.deletedBots) {
+      if (deleted?.private !== true) continue;
+      if (deleted.workDir) addFromPath(deleted.workDir);
+      if (Array.isArray(deleted.extraDirs)) for (const dir of deleted.extraDirs) addFromPath(dir);
+    }
+  }
   return [...homes];
 };
 var isAbsoluteNormPath = (norm3) => norm3.startsWith("/") || /^[a-z]:\//.test(norm3);
@@ -130497,6 +131298,12 @@ var isOtherPrivatePath = (filePath, root, roster, targetBotId) => {
   if (Array.isArray(roster?.privateArchives)) {
     for (const archive of roster.privateArchives) {
       if (matchesProtectedEntry(archive)) return true;
+    }
+  }
+  if (Array.isArray(roster?.deletedBots)) {
+    for (const deleted of roster.deletedBots) {
+      if (deleted?.private !== true) continue;
+      if (matchesProtectedEntry(deleted)) return true;
     }
   }
   return false;
@@ -147148,6 +147955,7 @@ function OpeningCover({ model, column, onNewSession, onRetry, actions }) {
   const recover = onNewSession ?? actions?.recoverOpening;
   const retry = onRetry ?? actions?.retryOpening;
   const timedOut = model.failed && model.reason === "timeout";
+  const canRetryMissing = model.failed && !timedOut && model.bot !== void 0 && model.bot.sessionMissing === model.target && recover;
   const buttons = [];
   if (timedOut && retry) {
     buttons.push((0, import_react168.createElement)("button", {
@@ -147156,13 +147964,20 @@ function OpeningCover({ model, column, onNewSession, onRetry, actions }) {
       className: "bt-soft bt-soft-sm bt-opening-retry",
       onClick: () => retry(model.target)
     }, t("Try again")));
+  } else if (canRetryMissing) {
+    buttons.push((0, import_react168.createElement)("button", {
+      key: "retry",
+      type: "button",
+      className: "bt-soft bt-soft-sm bt-opening-retry",
+      onClick: () => recover(model.bot.id, { mode: "retry" })
+    }, t("Try again")));
   }
   if (model.failed && model.bot !== void 0) {
     buttons.push((0, import_react168.createElement)("button", {
       key: "new",
       type: "button",
       className: "bt-soft bt-soft-sm bt-opening-new",
-      onClick: () => recover?.(model.bot.id)
+      onClick: () => canRetryMissing ? recover?.(model.bot.id, { mode: "fresh" }) : recover?.(model.bot.id)
     }, t("New session")));
   }
   const controls2 = buttons.length === 0 ? null : buttons.length === 1 ? buttons[0] : (0, import_react168.createElement)("div", { className: "bt-opening-actions" }, buttons);

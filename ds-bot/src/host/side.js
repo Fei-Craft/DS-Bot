@@ -154,6 +154,12 @@ export function install(rt) {
     for (const botId of Object.keys(state.bots)) await readBot(botId)
   })
 
+  const offAdopted = rt.onAdopted?.(() => {
+    for (const botId of dropped) {
+      if (Object.hasOwn(state.bots, botId) && !rt.deletingBots?.has(botId)) dropped.delete(botId)
+    }
+  })
+
   const offRefresh = rt.onRefresh?.(async ({ tookOver } = {}) => {
     // Taking over a team the other host closed makes this one the writer:
     // re-read the loaded Bots so a leftover 'answering' is recorded now.
@@ -373,15 +379,18 @@ export function install(rt) {
   async function sideDispose() {
     disposing = true
     offLoad?.()
+    offAdopted?.()
     offRefresh?.()
     offBotDelete?.()
+    offBotAfterDelete?.()
+    offBotRestore?.()
     for (const flight of flights.values()) flight.controller.abort()
     await drain()
     await writing
   }
 
-  // Clears the Bot's chats before the roster save, and waits out calls that
-  // would otherwise finish into the deleted team.
+  // Clears the Bot's in-memory chats and drains in-flight calls before the roster save;
+  // disk removal is deferred to the post-commit hook so pre-commit aborts leave files intact.
   async function dropBot(botId) {
     dropped.add(botId)
     chats.delete(botId)
@@ -389,11 +398,20 @@ export function install(rt) {
     const ids = [...(byBot.get(botId) ?? [])]
     for (const id of ids) flights.get(id)?.controller.abort()
     await drain(ids)
-    if (sideDir !== undefined && writes()) await rm(botFile(botId), { force: true }).catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
+  }
+
+  function purgeBotDisk(botId) {
+    writing = writing.then(async () => {
+      if (sideDir === undefined || !writes() || !dropped.has(botId) || rt.botOf(botId) !== undefined) return
+      await rm(botFile(botId), { force: true }).catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
+    })
+    return writing
   }
 
   // Channel can be installed without the roster (the thinking route test).
   const offBotDelete = rt.onBotDelete?.(dropBot)
+  const offBotAfterDelete = rt.onBotDelete?.(purgeBotDisk, { after: true })
+  const offBotRestore = rt.onBotRestore?.((botId) => { dropped.delete(botId) })
 
   const sideJoin = id => flights.get(id)?.done ?? Promise.resolve()
 

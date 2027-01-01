@@ -260,6 +260,13 @@ const collectKnownHomeDirs = (roster) => {
       if (Array.isArray(archive?.extraDirs)) for (const dir of archive.extraDirs) addFromPath(dir)
     }
   }
+  if (Array.isArray(roster?.deletedBots)) {
+    for (const deleted of roster.deletedBots) {
+      if (deleted?.private !== true) continue
+      if (deleted.workDir) addFromPath(deleted.workDir)
+      if (Array.isArray(deleted.extraDirs)) for (const dir of deleted.extraDirs) addFromPath(dir)
+    }
+  }
   return [...homes]
 }
 
@@ -455,6 +462,12 @@ const isOtherPrivatePath = (filePath, root, roster, targetBotId) => {
   if (Array.isArray(roster?.privateArchives)) {
     for (const archive of roster.privateArchives) {
       if (matchesProtectedEntry(archive)) return true
+    }
+  }
+  if (Array.isArray(roster?.deletedBots)) {
+    for (const deleted of roster.deletedBots) {
+      if (deleted?.private !== true) continue
+      if (matchesProtectedEntry(deleted)) return true
     }
   }
   return false

@@ -3044,14 +3044,24 @@ export function createEventRouter(rt, eventLedger, {
       }
       return w
     })
+    let firstError
     if (changed) {
-      if (!saveWatches(token, nextWatches)) return
-      watches = nextWatches
-      for (const wid of disabledIds) {
-        claimedOneShot.delete(wid)
-        try { clearPendingForWatch(wid, { token }) } catch (err) { rt.warn?.('ds-bot: failed to clear pending after handleTargetRemoved: %s', err) }
+      try {
+        if (saveWatches(token, nextWatches)) {
+          watches = nextWatches
+          for (const wid of disabledIds) {
+            claimedOneShot.delete(wid)
+            try {
+              clearPendingForWatch(wid, { token })
+            } catch (pendingError) {
+              firstError ??= pendingError
+            }
+          }
+          onWatchChanged?.(null, 'pruned')
+        }
+      } catch (watchesError) {
+        firstError ??= watchesError
       }
-      onWatchChanged?.(null, 'pruned')
     }
     if ((kind === 'bot' || kind === 'room') && contextQueue.length > 0) {
       const removedKey = `${kind}:${id}`
@@ -3084,10 +3094,17 @@ export function createEventRouter(rt, eventLedger, {
       if (gone) alertsChanged = true
       return !gone
     })
-    if (alertsChanged && saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: notifyReceivedKeys })) {
-      notifyAlerts = nextAlerts
-      rt.inboxChanged?.()
+    if (alertsChanged) {
+      try {
+        if (saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: notifyReceivedKeys })) {
+          notifyAlerts = nextAlerts
+          rt.inboxChanged?.()
+        }
+      } catch (alertsError) {
+        firstError ??= alertsError
+      }
     }
+    if (firstError !== undefined) throw firstError
   }
 
   // Legacy subscription wrappers for full backward compatibility (e.g. external-api.test.js)

@@ -76,6 +76,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     return next
   }
   const sectionSaves = new Map()
+  const undoWatch = { off: undefined }
+  const loadRecycleBin = () => import('./bot-recycle-bin-actions.js')
   const saveSection = async (payload) => {
     const { id, collapsed } = payload
     if (typeof id !== 'string' || !id || typeof collapsed !== 'boolean' || Object.keys(payload).some(key => key !== 'id' && key !== 'collapsed')) {
@@ -514,7 +516,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       }
     },
     setTeamWorkspace: path => after(call('team-workspace', { path })),
-    deleteBot: id => after(call('delete-bot', { id })),
+    deleteBot: async (id) => {
+      const { runDeleteBot } = await loadRecycleBin()
+      return runDeleteBot({ id, call, after, roster, ui, noteClientError, undoWatch })
+    },
+    restoreBot: (id, deletedAt) => after(call('restore-bot', Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
+    purgeDeletedBot: (id, deletedAt) => after(call('purge-deleted-bot', Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
+    emptyDeletedBots: async (targets) => {
+      const { runEmptyDeletedBots } = await loadRecycleBin()
+      return runEmptyDeletedBots({ targets, call, after })
+    },
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: (prefs) => after(Promise.resolve(call('set-prefs', prefs)).then((res) => {
@@ -934,12 +945,13 @@ export function createNavigationActions({
         if (!target) return
         onRetry(target)
       },
-      recoverOpening: async (botId) => {
+      recoverOpening: async (botId, options) => {
         if (!botId || recovering.has(botId)) return
         recovering.add(botId)
         const mySeq = ++seq
         try {
-          await after(call('recover-session', { botId }))
+          const mode = options?.mode === 'retry' || options?.mode === 'fresh' ? options.mode : undefined
+          await after(call('recover-session', mode ? { botId, mode } : { botId }))
           if (mySeq !== seq) return
           const bot = roster.getSnapshot().byId?.[botId]
           if (bot === undefined) {

@@ -577,6 +577,8 @@ export function install(rt) {
       const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
       return { ...room, ...(workers.length ? { workers } : {}), sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
+    // Soft-deleted Bots waiting in the recycle bin until restored or purged.
+    deletedBots: rt.deletedBotsView?.() ?? [],
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
     exchangeTurns: state.exchangeTurns,
@@ -1076,6 +1078,63 @@ export function install(rt) {
   registerChannelRoutes('resolved-views', resolvedViewsRoutes(rt))
   registerChannelRoutes('initiative', initiativeRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
+  registerChannelRoutes('recycle-bin', {
+    'restore-bot': {
+      handler: async ({ body }) => {
+        await rt.load()
+        if (body?.deletedAt !== undefined && (typeof body.deletedAt !== 'number' || !Number.isFinite(body.deletedAt))) {
+          throw invalid('Invalid deletedAt timestamp')
+        }
+        const deletedAt = body?.deletedAt
+        const { bot, renamed, droppedCapabilities = [], sessionWarning = false } = await rt.restoreBot(
+          String(body.id ?? ''),
+          deletedAt === undefined ? undefined : { deletedAt },
+        )
+        return {
+          ...view(),
+          restoredBot: {
+            id: bot.id,
+            name: bot.name,
+            renamed,
+            ...(droppedCapabilities.length > 0 ? { droppedCapabilities } : {}),
+            ...(sessionWarning ? { sessionWarning: true } : {}),
+          },
+        }
+      },
+    },
+    'purge-deleted-bot': {
+      handler: async ({ body }) => {
+        await rt.load()
+        if (body?.deletedAt !== undefined && (typeof body.deletedAt !== 'number' || !Number.isFinite(body.deletedAt))) {
+          throw invalid('Invalid deletedAt timestamp')
+        }
+        const deletedAt = body?.deletedAt
+        await rt.purgeDeletedBot(
+          String(body.id ?? ''),
+          deletedAt === undefined ? undefined : { deletedAt },
+        )
+        return view()
+      },
+    },
+    'empty-deleted-bots': {
+      handler: async ({ body }) => {
+        await rt.load()
+        if (body?.entries !== undefined && !Array.isArray(body.entries)) {
+          throw invalid('entries must be an array')
+        }
+        if (body?.ids !== undefined && !Array.isArray(body.ids)) {
+          throw invalid('ids must be an array')
+        }
+        const opts = body?.entries !== undefined
+          ? { entries: body.entries }
+          : body?.ids !== undefined
+            ? { ids: body.ids }
+            : undefined
+        await rt.emptyDeletedBots(opts)
+        return view()
+      },
+    },
+  })
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
   const liveVoiceLifetime = new AbortController()
   const liveVoiceRelay = createLiveRealtimeWsRelay(rt, { signal: liveVoiceLifetime.signal })
@@ -1147,48 +1206,123 @@ export function install(rt) {
       if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for approval review')
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
-    const hasWorkerUpdate = body.workerConfig !== undefined || body.workerChange !== undefined
-    let secretChanges
-    let addedWorkerRefs = []
-    if (!hasWorkerUpdate) {
-      const before = structuredClone(state.prefs)
-      try {
-        secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
-      } catch (error) {
-        for (const key of Object.keys(state.prefs)) delete state.prefs[key]
-        Object.assign(state.prefs, before)
-        throw error
-      }
-      if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
-      if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
-      if (before.learning !== state.prefs.learning) rt.learningChanged?.()
-      // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
-      await rt.save()
-    } else {
-      const saved = await saveTransactionalPrefs(() => applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests))
-      secretChanges = saved.secretChanges
-      addedWorkerRefs = saved.addedWorkerRefs
-      if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
-      if (saved.memoryReviewChanged) rt.memoryReviewChanged?.()
-      if (saved.learningChanged) rt.learningChanged?.()
+    let confirmedExpiredEntries
+    let cleanupNow
+    if (body.confirmedExpiredEntries !== undefined) {
+      if (!Array.isArray(body.confirmedExpiredEntries)) throw invalid('confirmedExpiredEntries must be an array')
+      confirmedExpiredEntries = body.confirmedExpiredEntries.map((item) => {
+        if (!item || typeof item !== 'object' || typeof item.id !== 'string' || item.id.trim() === '') {
+          throw invalid('Invalid confirmedExpiredEntries entry')
+        }
+        if (item.deletedAt !== undefined && (typeof item.deletedAt !== 'number' || !Number.isFinite(item.deletedAt))) {
+          throw invalid('Invalid confirmedExpiredEntries deletedAt')
+        }
+        return { id: item.id, deletedAt: item.deletedAt }
+      })
     }
-    if (hasWorkerUpdate) {
-      rt.syncLocalAgentRoutes?.()
-      if (addedWorkerRefs.length > 0 && typeof rt.cachedCatalog === 'function' && typeof rt.dropCatalog === 'function') {
-        const cached = new Map((rt.cachedCatalog() ?? []).map(entry => [entry.ref, entry]))
-        if (addedWorkerRefs.some(ref => cached.has(ref) && cached.get(ref)?.reasoning === undefined)) {
-          rt.dropCatalog()
+    const beforeRetentionDays = state.prefs.deletedBotRetentionDays
+    let shortenedRetention = false
+    if (body.deletedBotRetentionDays !== undefined) {
+      const oldDays = Number.isInteger(beforeRetentionDays) && beforeRetentionDays >= 1 && beforeRetentionDays <= 365
+        ? beforeRetentionDays
+        : 30
+      const rawDays = body.deletedBotRetentionDays
+      const nextDays = rawDays === null ? 30 : rawDays
+      if (Number.isInteger(nextDays) && nextDays >= 1 && nextDays <= 365 && nextDays < oldDays) {
+        shortenedRetention = true
+        cleanupNow = Date.now()
+        const cutoff = cleanupNow - nextDays * 86_400_000
+        const hostExpiring = (state.deletedBots ?? [])
+          .filter(entry => Number.isFinite(entry?.deletedAt) && entry.deletedAt <= cutoff)
+          .map(entry => ({ id: entry.id, deletedAt: entry.deletedAt }))
+        if (hostExpiring.length > 0) {
+          const confirmedKeys = confirmedExpiredEntries === undefined
+            ? undefined
+            : new Set(confirmedExpiredEntries.map(item => `${item.id}\0${item.deletedAt ?? ''}`))
+          const unconfirmed = confirmedKeys === undefined
+            || hostExpiring.some(entry => !confirmedKeys.has(`${entry.id}\0${entry.deletedAt ?? ''}`))
+          if (unconfirmed) {
+            return {
+              recycleBinCleanup: {
+                requiresConfirmation: true,
+                expiringEntries: hostExpiring,
+              },
+            }
+          }
         }
       }
     }
-    if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
-      rt.onSecretPrefsChanged?.({
-        shellModeChanged: secretChanges.secretShellModeChanged,
-        providersChanged: secretChanges.secretProvidersChanged,
-      })
+    const releaseRetentionHold = body.deletedBotRetentionDays !== undefined ? rt.holdExpiredBotPurge?.() : undefined
+    let recycleBinCleanup
+    try {
+      const hasWorkerUpdate = body.workerConfig !== undefined || body.workerChange !== undefined
+      let secretChanges
+      let addedWorkerRefs = []
+      if (!hasWorkerUpdate) {
+        const before = structuredClone(state.prefs)
+        try {
+          secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
+        } catch (error) {
+          for (const key of Object.keys(state.prefs)) delete state.prefs[key]
+          Object.assign(state.prefs, before)
+          throw error
+        }
+        if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
+        if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
+        if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+        // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
+        const appliedRetentionDays = state.prefs.deletedBotRetentionDays
+        try {
+          await rt.save()
+        } catch (error) {
+          if (before.deletedBotRetentionDays !== appliedRetentionDays && state.prefs.deletedBotRetentionDays === appliedRetentionDays) {
+            if (before.deletedBotRetentionDays === undefined) delete state.prefs.deletedBotRetentionDays
+            else state.prefs.deletedBotRetentionDays = before.deletedBotRetentionDays
+          }
+          throw error
+        }
+      } else {
+        const saved = await saveTransactionalPrefs(() => applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests))
+        secretChanges = saved.secretChanges
+        addedWorkerRefs = saved.addedWorkerRefs
+        if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
+        if (saved.memoryReviewChanged) rt.memoryReviewChanged?.()
+        if (saved.learningChanged) rt.learningChanged?.()
+      }
+      if (hasWorkerUpdate) {
+        rt.syncLocalAgentRoutes?.()
+        if (addedWorkerRefs.length > 0 && typeof rt.cachedCatalog === 'function' && typeof rt.dropCatalog === 'function') {
+          const cached = new Map((rt.cachedCatalog() ?? []).map(entry => [entry.ref, entry]))
+          if (addedWorkerRefs.some(ref => cached.has(ref) && cached.get(ref)?.reasoning === undefined)) {
+            rt.dropCatalog()
+          }
+        }
+      }
+      if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
+        rt.onSecretPrefsChanged?.({
+          shellModeChanged: secretChanges.secretShellModeChanged,
+          providersChanged: secretChanges.secretProvidersChanged,
+        })
+      }
+      if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
+      if (shortenedRetention && beforeRetentionDays !== state.prefs.deletedBotRetentionDays) {
+        try {
+          const purgeOpts = {
+            allowedEntries: confirmedExpiredEntries ?? [],
+            ...(cleanupNow === undefined ? {} : { now: cleanupNow }),
+          }
+          const res = await rt.purgeExpiredDeletedBots?.(purgeOpts)
+          if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, staged: res.staged ?? 0, failed: false }
+        } catch (error) {
+          rt.warn('ds-bot: recycle bin cleanup after retention change failed: %s', error?.message ?? error)
+          recycleBinCleanup = { purged: 0, skipped: 0, staged: 0, failed: true }
+        }
+      }
+    } finally {
+      releaseRetentionHold?.()
     }
-    if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
     if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
+    return recycleBinCleanup === undefined ? undefined : { recycleBinCleanup }
   }
 
   const workerModelRefs = config => [
@@ -1342,6 +1476,12 @@ export function install(rt) {
       if (seconds === null) delete state.prefs.backgroundAfterSec
       else if (Number.isInteger(seconds) && seconds >= 0 && seconds <= BACKGROUND_AFTER_MAX_SEC) state.prefs.backgroundAfterSec = seconds
       else throw invalid(`The background wait is 0 to ${BACKGROUND_AFTER_MAX_SEC} seconds`)
+    }
+    if (body.deletedBotRetentionDays !== undefined) {
+      const days = body.deletedBotRetentionDays
+      if (days === null || days === 30) delete state.prefs.deletedBotRetentionDays
+      else if (Number.isInteger(days) && days >= 1 && days <= 365) state.prefs.deletedBotRetentionDays = days
+      else throw invalid('Retention period must be between 1 and 365 days')
     }
     if (body.restHours !== undefined) {
       if (body.restHours === null) delete state.prefs.restHours
