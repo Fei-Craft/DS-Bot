@@ -265,6 +265,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-island::before{disp
 .bt-pill-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .bt-pill-count{flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-goal-pod{display:flex;flex-direction:column;min-width:0}
+.bt-goal-pod[hidden]{display:none}
 /* Every row lights up as one capsule: 32px high, 4px in from the rim, on the rim's own
    center (20 - 4 = 16). So no row meets the rim's curve or a line between rows. */
 .bt-goal-pod:not(:has(>.bt-island-slot:last-child:not([data-closing]))){padding-bottom:4px}

@@ -4,29 +4,14 @@
 // Every top-of-conversation notification, status pod, approval deck, background-task
 // deck, goal bar, pending-learning review, or connection alert mounts inside this single
 // morphing glass surface rather than inventing ad-hoc top banners or popups.
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../icons.js'
 import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, reducedEffects, reducedMotion, spring, useMorph } from '../motion.js'
-import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape, useInert } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
+import { IslandLiveContext, IslandLiveNodes, IslandLiveProvider, IslandLiveScope, IslandNotice, useIslandLiveRegion } from './island-live.js'
 
-// Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
-// Measures its real scrollWidth so the capsule's spring runs between true widths.
-export function IslandNotice({ shown, icon = null, label, className = '' }) {
-  const inner = useRef(null)
-  const [width, setWidth] = useState(0)
-  useLayoutEffect(() => {
-    if (shown) setWidth(inner.current?.scrollWidth ?? 0)
-  }, [label, shown])
-  return h('span', {
-    className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
-    'aria-hidden': true,
-    style: { '--bt-mem-w': `${width}px` },
-  },
-  h('span', { className: 'bt-pill-mem-in', ref: inner },
-    icon ? h('span', { className: 'bt-pill-mem-ico' }, icon) : null,
-    label))
-}
+export { IslandLiveNodes, IslandLiveProvider, IslandLiveScope, IslandNotice, useIslandLiveRegion }
 
 const canAnimateExit = () => typeof Element !== 'undefined'
   && typeof Element.prototype?.animate === 'function'
@@ -103,6 +88,9 @@ export function IslandPod({
   open = false,
   expandable = true,
   onClick = null,
+  live = 'off',
+  livePriority = 0,
+  announcement = null,
   className = '',
   barClassName = '',
   barAttrs = null,
@@ -140,8 +128,41 @@ export function IslandPod({
           ...barAttrs,
         }, ...lead, action, chevron)
       : h('div', { className: barClasses, ...barAttrs }, ...lead, action)
+  const liveRole = live === 'assertive' ? 'alert' : live === 'polite' ? 'status' : undefined
+  const liveText = announcement !== null && announcement !== undefined
+    ? String(announcement)
+    : typeof label === 'string' || typeof label === 'number'
+      ? String(label)
+      : ''
+  const liveChannel = useContext(IslandLiveContext)
+  const podTokenRef = useRef(null)
+  if (!podTokenRef.current) podTokenRef.current = Symbol('island-pod')
+  useEffect(() => {
+    if (!liveChannel) return undefined
+    const token = podTokenRef.current
+    if (!liveRole || !liveText) {
+      liveChannel.clear(token)
+      return undefined
+    }
+    liveChannel.report(token, live, liveText, livePriority)
+    return undefined
+  }, [liveChannel, liveRole, live, liveText, livePriority])
+  useEffect(() => () => {
+    liveChannel?.clear(podTokenRef.current)
+  }, [liveChannel])
+  // Keep status/alert live region outside interactive <button> so native button role stays intact.
+  // When mounted inside DynamicIsland / IslandLiveProvider, route announcements through its
+  // pre-mounted live region instead of inserting a fresh role="status" node with initial text.
+  const liveRegion = !liveChannel && liveRole
+    ? h('span', {
+        className: 'bt-sr',
+        role: liveRole,
+        'aria-live': live,
+        'aria-atomic': 'true',
+      }, liveText)
+    : null
   const panelSlot = useIslandExit(open, panel)
-  return h(Fragment, null, bar, panelSlot)
+  return h(Fragment, null, bar, liveRegion, panelSlot)
 }
 
 // Standardized expanded panel body inside DynamicIsland.
@@ -198,18 +219,51 @@ export function IslandPager({ count, index, onStep, onSelect = null, label = '',
     }, h(ChevronRightIcon)))
 }
 
-function IslandDismiss({ island, close }) {
+function IslandDismiss({ island, close, priority = ESCAPE_PRIORITY.ISLAND }) {
   const closeRef = useRef(close)
   closeRef.current = close
-  useEscape(() => closeRef.current?.(), true, { priority: ESCAPE_PRIORITY.ISLAND })
+  useEscape(() => closeRef.current?.('escape'), true, { priority })
   useEffect(() => {
     const onDown = (event) => {
-      if (!island.current?.contains(event.target)) closeRef.current?.()
+      if (!island.current?.contains(event.target)) closeRef.current?.('pointer')
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
   }, [island])
   return null
+}
+
+function isKeyboardFocus(target) {
+  if (!target || typeof target.matches !== 'function') return true
+  try {
+    return target.matches(':focus-visible')
+  } catch {
+    return true
+  }
+}
+
+const FOCUSABLE_SEL = 'button:not([disabled]):not([tabindex="-1"]):not([hidden]), [href]:not([tabindex="-1"]):not([hidden]), input:not([disabled]):not([type="hidden"]):not([tabindex="-1"]):not([hidden]), select:not([disabled]):not([tabindex="-1"]):not([hidden]), textarea:not([disabled]):not([tabindex="-1"]):not([hidden]), [tabindex]:not([tabindex="-1"]):not([hidden])'
+const TOP_TRIGGER_SEL = '.bt-island-top button:not([disabled]):not([tabindex="-1"]):not([hidden]), .bt-island-top [tabindex]:not([tabindex="-1"]):not([hidden])'
+
+function isTabbableElement(el) {
+  if (!el || el.disabled || el.hidden) return false
+  if (typeof el.tabIndex === 'number' && el.tabIndex < 0) return false
+  if (el.getAttribute?.('tabindex') === '-1') return false
+  if (typeof el.closest === 'function' && el.closest('[hidden], [inert]')) return false
+  return true
+}
+
+function findTopTrigger(root) {
+  if (!root) return null
+  if (typeof root.querySelectorAll === 'function') {
+    const candidates = root.querySelectorAll(TOP_TRIGGER_SEL)
+    for (const el of candidates) {
+      if (isTabbableElement(el)) return el
+    }
+    return null
+  }
+  const el = root.querySelector?.(TOP_TRIGGER_SEL)
+  return isTabbableElement(el) ? el : null
 }
 
 // The single canonical morphing top surface of DS Bot.
@@ -228,19 +282,147 @@ export function DynamicIsland({
   dataAttrs = null,
 }) {
   const island = useRef(null)
+  const podsRef = useRef(null)
   const leaveTimer = useRef(null)
+  const blurTimer = useRef(null)
+  const pointerBlurTimer = useRef(null)
+  const suppressFocusReveal = useRef(false)
+  const pendingFocusRescue = useRef(null)
+  const lastTabBackward = useRef(false)
+  const skipCompactFocusRestore = useRef(false)
   const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const focusedRef = useRef(false)
+  focusedRef.current = focused
+  const parentLive = useContext(IslandLiveContext)
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
   const hasPods = visiblePods.length > 0
   const anyOpen = expanded || visiblePods.some(entry => entry.open === true)
-  const compact = hoverReveal && hasPods && !anyOpen && !hovered
+  const anyOpenRef = useRef(false)
+  anyOpenRef.current = anyOpen
+  const revealed = hovered || focused
+  const compact = hoverReveal && hasPods && !anyOpen && !revealed
+  const compactRef = useRef(false)
+  compactRef.current = compact
+  const prevCompactRef = useRef(compact)
   const resolvedMorphKey = compact ? `compact:${morphKey}` : morphKey
   useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE })
 
-  useEffect(() => () => { if (leaveTimer.current) clearTimeout(leaveTimer.current) }, [])
+  useEffect(() => () => {
+    if (leaveTimer.current) clearTimeout(leaveTimer.current)
+    if (blurTimer.current) clearTimeout(blurTimer.current)
+    if (pointerBlurTimer.current) clearTimeout(pointerBlurTimer.current)
+  }, [])
   useEffect(() => {
-    if (!hoverReveal || !hasPods) setHovered(false)
+    if (!hoverReveal || typeof document === 'undefined') return undefined
+    const onKeyDown = (event) => {
+      skipCompactFocusRestore.current = false
+      if (event?.key === 'Tab') lastTabBackward.current = Boolean(event.shiftKey)
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [hoverReveal])
+  useEffect(() => {
+    if (!hoverReveal || !hasPods) {
+      if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
+      if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+      if (pointerBlurTimer.current) { clearTimeout(pointerBlurTimer.current); pointerBlurTimer.current = null }
+      pendingFocusRescue.current = null
+      setHovered(false)
+      setFocused(false)
+    }
   }, [hoverReveal, hasPods])
+
+  const restoreFocusFromPods = () => {
+    if (typeof document === 'undefined') return
+    const active = document.activeElement
+    const podsEl = podsRef.current ?? island.current?.querySelector?.('.bt-goal-pod')
+    if (active && podsEl?.contains?.(active)) {
+      const topTrigger = findTopTrigger(island.current)
+      if (typeof topTrigger?.focus === 'function') {
+        suppressFocusReveal.current = true
+        try {
+          topTrigger.focus()
+        } finally {
+          suppressFocusReveal.current = false
+        }
+      } else if (typeof active.blur === 'function') {
+        // No top pill trigger to receive focus; blur explicitly before podsEl becomes
+        // hidden + inert so focus does not remain trapped inside an inert subtree.
+        active.blur()
+      }
+    }
+  }
+
+  // Rescue focus when hoverReveal transitions compact false -> true (e.g. a mouse-opened
+  // pod closes via Enter/Space after pointer leave) while activeElement is still inside pods.
+  // For pointer-dismiss, defer a post-click check so genuine clicks on outside inputs keep
+  // focus, while blurring only if an outside target cancelled focus transfer and left focus
+  // trapped inside the hidden/inert podsEl.
+  useLayoutEffect(() => {
+    const wasCompact = prevCompactRef.current
+    prevCompactRef.current = compact
+    const skipRestore = skipCompactFocusRestore.current
+    skipCompactFocusRestore.current = false
+    if (hoverReveal && !wasCompact && compact) {
+      if (skipRestore) {
+        if (pointerBlurTimer.current) clearTimeout(pointerBlurTimer.current)
+        pointerBlurTimer.current = setTimeout(() => {
+          pointerBlurTimer.current = null
+          if (!compactRef.current || typeof document === 'undefined') return
+          const active = document.activeElement
+          const podsEl = podsRef.current ?? island.current?.querySelector?.('.bt-goal-pod')
+          if (active && podsEl?.contains?.(active) && typeof active.blur === 'function') {
+            active.blur()
+          }
+        }, 0)
+      } else {
+        restoreFocusFromPods()
+      }
+    }
+  }, [hoverReveal, compact])
+
+  // Clear any armed pointer-dismiss suppression or deferred blur check if a render commits
+  // while still expanded (e.g. onClose deferred/omitted or island re-opened).
+  useLayoutEffect(() => {
+    if (!compact) {
+      skipCompactFocusRestore.current = false
+      if (pointerBlurTimer.current) {
+        clearTimeout(pointerBlurTimer.current)
+        pointerBlurTimer.current = null
+      }
+    }
+  })
+
+  // Sync podsEl inert via ref-counted overlay-hooks lock with a stable ref object.
+  useInert(podsRef, compact)
+
+  // When keyboard focus (Tab / Shift+Tab) lands on compactBadge and expands the island,
+  // compactBadge unmounts; synchronously transfer focus into the revealed pods (first
+  // control on forward Tab, last control on Shift+Tab, or top pill trigger fallback) so
+  // focus never drops to document.body and wedges focused=true.
+  useLayoutEffect(() => {
+    const rescue = pendingFocusRescue.current
+    pendingFocusRescue.current = null
+    if (!hoverReveal || !focused || compact || !rescue || typeof document === 'undefined') return
+    const root = island.current
+    if (!root) return
+    const active = document.activeElement
+    if (active && root.contains?.(active)) return
+    if (root.contains?.(rescue.target)) return
+    const podsNode = podsRef.current ?? root.querySelector?.('.bt-goal-pod')
+    const rawFocusables = podsNode?.querySelectorAll?.(FOCUSABLE_SEL)
+    const podFocusables = rawFocusables ? Array.from(rawFocusables).filter(isTabbableElement) : []
+    const target = (podFocusables.length > 0
+      ? podFocusables[rescue.backward ? podFocusables.length - 1 : 0]
+      : null)
+      ?? findTopTrigger(root)
+    if (typeof target?.focus === 'function') {
+      target.focus()
+    } else {
+      setFocused(false)
+    }
+  }, [hoverReveal, focused, compact])
 
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
@@ -248,11 +430,70 @@ export function DynamicIsland({
   } : undefined
   const onLeave = hoverReveal ? () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
-    leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setHovered(false) }, 180)
+    leaveTimer.current = setTimeout(() => {
+      leaveTimer.current = null
+      if (!focusedRef.current && !anyOpenRef.current) restoreFocusFromPods()
+      setHovered(false)
+    }, 180)
+  } : undefined
+  const onFocus = hoverReveal ? (event) => {
+    if (suppressFocusReveal.current) return
+    if (!focusedRef.current && !isKeyboardFocus(event?.target)) return
+    if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+    if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
+    if (compactRef.current && compactBadge && event?.target && island.current?.contains?.(event.target)) {
+      pendingFocusRescue.current = { target: event.target, backward: lastTabBackward.current }
+    }
+    setFocused(true)
+  } : undefined
+  const onBlur = hoverReveal ? (event) => {
+    const next = event?.relatedTarget
+    if (next && island.current?.contains?.(next)) {
+      if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+      return
+    }
+    if (blurTimer.current) clearTimeout(blurTimer.current)
+    // Match leaveTimer delay so older WebKit builds where relatedTarget is null
+    // during clicks on non-focusable descendants do not collapse prematurely.
+    blurTimer.current = setTimeout(() => {
+      blurTimer.current = null
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      if (active && island.current?.contains?.(active)) return
+      setFocused(false)
+    }, 180)
   } : undefined
 
-  const canDismiss = (anyOpen || dismissible) && typeof onClose === 'function'
+  const hasOpenDismiss = (anyOpen || dismissible) && typeof onClose === 'function'
+  const dismissHoverReveal = (reason) => {
+    if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
+    if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
+    if (reason === 'escape') restoreFocusFromPods()
+    else if (reason === 'pointer' && (!anyOpenRef.current || hasOpenDismiss)) skipCompactFocusRestore.current = true
+    setHovered(false)
+    setFocused(false)
+  }
+  const handleDismiss = (reason) => {
+    if (hasOpenDismiss) onClose()
+    if (hoverReveal) dismissHoverReveal(reason)
+  }
+  const canDismiss = hasOpenDismiss || (hoverReveal && hasPods && revealed)
+  const dismissPriority = hasOpenDismiss ? ESCAPE_PRIORITY.ISLAND : ESCAPE_PRIORITY.PANEL
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
+  const topEl = hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null
+  // Keep pods mounted while compact (visually hidden & inert) so live IslandPod status
+  // updates continue reporting while collapsed and do not replay on every hover/focus reveal.
+  const podsEl = !hasPods
+    ? null
+    : h('div', {
+        ref: podsRef,
+        className: 'bt-goal-pod',
+        hidden: compact || undefined,
+        'aria-hidden': compact || undefined,
+      },
+      visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx }, entry.node)))
+  const contentEl = !parentLive
+    ? h(IslandLiveProvider, { key: 'live' }, topEl, podsEl)
+    : h(Fragment, { key: 'live' }, topEl, podsEl)
 
   return h('div', {
     ref: island,
@@ -262,14 +503,12 @@ export function DynamicIsland({
     'data-no-pill': hasTop ? undefined : '',
     onMouseEnter: onEnter,
     onMouseLeave: onLeave,
+    onFocus,
+    onBlur,
     ...dataAttrs,
   },
-  canDismiss ? h(IslandDismiss, { island, close: onClose }) : null,
-  hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null,
-  compact || !hasPods
-    ? null
-    : h('div', { className: 'bt-goal-pod' },
-        visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx }, entry.node))))
+  contentEl,
+  canDismiss ? h(IslandDismiss, { key: 'dismiss', island, close: handleDismiss, priority: dismissPriority }) : null)
 }
 
 export const ISLAND_CSS = `

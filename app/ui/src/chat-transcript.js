@@ -13,7 +13,7 @@ import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK } from './empty-hooks.js'
 import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
-import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers, sendIdOf } from './session-transcript.js'
+import { hasUserInputTurn, hasVisibleAssistantReply, isBareHandoffTurn, resolvePendingInboxUsers, sendIdOf } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { useTailEase } from './use-tail-ease.js'
@@ -641,8 +641,9 @@ function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageI
     return { ...current, partSessionId: pagePartSessionId, items: merged.items, pendingInbox: nextPendingInbox, cursor: mergedCursor, emptyTailKey: nextEmptyTailKey, windowEpoch: nextEpoch, loading: false, failed: false, refreshFailed: false }
   }
   const baseEpoch = current.sessionId === pageSessionId ? curEpoch : 0
+  const baseEarlierEpoch = current.sessionId === pageSessionId ? (current.earlierEpoch ?? 0) : 0
   const resetOnEmptyRefresh = refresh && current.sessionId === pageSessionId && nextEmptyTailKey !== null && nextEmptyTailKey !== prevEmptyTailKey
-  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, pendingInbox: nextPendingInbox, cursor: nextCursor, emptyTailKey: nextEmptyTailKey, windowEpoch: resetOnEmptyRefresh ? baseEpoch + 1 : baseEpoch, loading: false, failed: false, refreshFailed: false }
+  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, pendingInbox: nextPendingInbox, cursor: nextCursor, emptyTailKey: nextEmptyTailKey, windowEpoch: resetOnEmptyRefresh ? baseEpoch + 1 : baseEpoch, earlierEpoch: baseEarlierEpoch, loading: false, failed: false, refreshFailed: false }
 }
 
 function reduceEarlierRoomView(current, { pageSessionId, requestKey, pageItems, pageCursor }) {
@@ -654,6 +655,7 @@ function reduceEarlierRoomView(current, { pageSessionId, requestKey, pageItems, 
     ...current,
     items: prependRoomItems(current.items, pageItems),
     cursor: pageCursor ?? null,
+    earlierEpoch: (current.earlierEpoch ?? 0) + 1,
     loading: false,
     failed: false,
     refreshFailed: false,
@@ -1877,6 +1879,280 @@ export const Transcript = memo(function Transcript({
 
   const roomMatches = Boolean(room?.id) && roomChat.view.sessionId === room.id
   const dmMatches = dmChat.displaySessionId === viewedSessionId
+  const [replyAnnouncement, setReplyAnnouncement] = useState('')
+  const replyTickRef = useRef(0)
+  const announceReply = (sender) => {
+    const pad = (++replyTickRef.current % 2) === 1 ? '\u200B' : ''
+    setReplyAnnouncement(`${t('New reply from {name}', { name: sender || name || t('a Bot') })}${pad}`)
+  }
+  const dmWritingTurn = dmWriting ? (dmChat.log.writing?.turn ?? null) : null
+  const dmWritingStep = dmWriting ? (dmChat.log.writing?.step ?? null) : null
+  const dmWritingStartedAfterSeq = dmWriting ? (dmChat.log.writing?.startedAfterSeq ?? null) : null
+  const dmExchangeTurns = dmDisplaySessionId ? roster?.exchangeTurns?.[dmDisplaySessionId] : undefined
+  const dmRosterScope = useMemo(
+    () => (dmDisplaySessionId && dmExchangeTurns !== undefined
+      ? { exchangeTurns: { [dmDisplaySessionId]: dmExchangeTurns } }
+      : null),
+    [dmDisplaySessionId, dmExchangeTurns],
+  )
+  const isVisibleDmReply = (ev, eventIndex) => hasVisibleAssistantReply(ev, {
+    events: dmChat.log?.events,
+    roster: dmRosterScope,
+    sessionId: dmDisplaySessionId,
+    classic: Boolean(isClassic),
+    eventIndex,
+  })
+  const dmAssistantMetaCacheRef = useRef(null)
+  const dmAssistantMeta = useMemo(() => {
+    const events = dmChat.log?.events
+    const classic = Boolean(isClassic)
+    if (isRoom || !Array.isArray(events)) {
+      dmAssistantMetaCacheRef.current = null
+      return { count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1 }
+    }
+    const step = (acc, ev, eventIndex) => {
+      if (typeof ev?.seq === 'number' && ev.seq > acc.maxEventSeq) acc.maxEventSeq = ev.seq
+      if (ev?.type !== 'assistant/message') return
+      if (typeof ev.seq === 'number' && ev.seq > acc.allMaxSeq) acc.allMaxSeq = ev.seq
+      if (hasVisibleAssistantReply(ev, { events, roster: dmRosterScope, sessionId: dmDisplaySessionId, classic, eventIndex })) {
+        acc.count += 1
+        if (typeof ev.seq === 'number' && ev.seq > acc.maxSeq) acc.maxSeq = ev.seq
+      }
+    }
+    const prev = dmAssistantMetaCacheRef.current
+    const canAppend = prev
+      && prev.sid === dmDisplaySessionId
+      && prev.scope === dmRosterScope
+      && prev.classic === classic
+      && events.length === prev.events.length + 1
+      && (prev.events.length === 0 || (events[0] === prev.events[0] && events[prev.events.length - 1] === prev.events[prev.events.length - 1]))
+      && events[events.length - 1]?.type !== 'user/message'
+    const acc = canAppend
+      ? { ...prev.acc }
+      : { count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1 }
+    if (canAppend) step(acc, events[events.length - 1], events.length - 1)
+    else for (let i = 0; i < events.length; i += 1) step(acc, events[i], i)
+    dmAssistantMetaCacheRef.current = { events, sid: dmDisplaySessionId, scope: dmRosterScope, classic, acc }
+    const cursorSeq = Number.isFinite(dmChat.log?.cursor) ? dmChat.log.cursor : -1
+    return cursorSeq > acc.maxEventSeq ? { ...acc, maxEventSeq: cursorSeq } : acc
+  }, [isRoom, dmChat.log?.events, dmChat.log?.cursor, dmRosterScope, dmDisplaySessionId, isClassic])
+  const makeDmReply = (sid = null, extra = null) => ({
+    sid, synced: false, paging: false, tailEv: null, writing: false, turn: null, step: null, afterSeq: null,
+    count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null, ...extra,
+  })
+  const dmSynced = !dmChat.loading && !dmChat.failed && !dmChat.terminalError
+  const dmReplyRef = useRef(makeDmReply(viewedSessionId, dmMatches ? {
+    synced: dmSynced, paging: Boolean(dmChat.paging), tailEv: dmChat.paging ? (dmChat.log?.events?.at?.(-1) ?? null) : null, writing: dmWriting,
+    turn: dmWritingTurn, step: dmWritingStep, afterSeq: dmWritingStartedAfterSeq, ...dmAssistantMeta,
+  } : null))
+  useEffect(() => {
+    if (isRoom) { dmReplyRef.current = makeDmReply(); return }
+    const prev = dmReplyRef.current
+    const { count, maxSeq, allMaxSeq, maxEventSeq } = dmAssistantMeta
+    const events = Array.isArray(dmChat.log?.events) ? dmChat.log.events : []
+    const liveSnap = {
+      synced: dmSynced, paging: Boolean(dmChat.paging), tailEv: dmChat.paging ? (events.at(-1) ?? null) : null, writing: dmWriting,
+      turn: dmWritingTurn, step: dmWritingStep, afterSeq: dmWritingStartedAfterSeq, ...dmAssistantMeta,
+    }
+    if (prev.sid !== viewedSessionId) {
+      setReplyAnnouncement('')
+      dmReplyRef.current = makeDmReply(viewedSessionId, dmMatches ? liveSnap : null)
+      return
+    }
+    if (!dmMatches) { dmReplyRef.current = makeDmReply(viewedSessionId); return }
+    if (!prev.synced || dmChat.failed || dmChat.terminalError) { dmReplyRef.current = makeDmReply(viewedSessionId, liveSnap); return }
+    let pending = dmChat.terminalError ? null : prev.pending
+    let baseCount = prev.count
+    let baseSeq = prev.maxSeq
+    let baseAllSeq = prev.allMaxSeq
+    let baseEventSeq = prev.maxEventSeq
+    const prevBaselineSeq = Math.max(prev.maxSeq, prev.allMaxSeq, prev.maxEventSeq)
+    // When initial load had no numeric seq or cursor, prepended historical replies finishing
+    // a loadEarlier transition must seed the baseline without firing a false announcement,
+    // while replies appended after the pre-paging tail event still announce.
+    const exitingEmptyPaging = prev.paging && !dmChat.paging && prevBaselineSeq < 0
+    const tailIdx = exitingEmptyPaging && prev.tailEv ? events.lastIndexOf(prev.tailEv) : -1
+    const hasUnannouncedNonStreaming = exitingEmptyPaging
+      ? (tailIdx >= 0 && events.some((ev, i) => i > tailIdx && ev?.type === 'assistant/message' && isVisibleDmReply(ev, i)))
+      : (maxSeq >= 0 && maxSeq > prevBaselineSeq)
+    if (dmWriting) {
+      if (!prev.writing) {
+        setReplyAnnouncement('')
+        if (!dmChat.loading && !dmChat.paging && !hasUnannouncedNonStreaming) {
+          baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq
+        }
+        pending = null
+      }
+    } else {
+      if (prev.writing && !dmChat.terminalError) {
+        pending = { turn: prev.turn, step: prev.step, afterSeq: prev.afterSeq, count: prev.count, maxSeq: prev.maxSeq, allMaxSeq: prev.allMaxSeq }
+      }
+      let announced = false
+      if (pending && !dmChat.loading && !dmChat.terminalError) {
+        const matchesPendingStep = (ev) => {
+          if (ev?.type !== 'assistant/message') return false
+          if (pending.turn !== null && pending.step !== null) {
+            if (ev.data?.turn !== pending.turn) return false
+            if (typeof ev.data?.step === 'number') return ev.data.step >= pending.step
+          }
+          if (typeof pending.afterSeq === 'number' && typeof ev.seq === 'number') return ev.seq > pending.afterSeq
+          if (typeof ev.seq === 'number') {
+            const floorSeq = pending.allMaxSeq >= 0 ? pending.allMaxSeq : pending.maxSeq
+            if (floorSeq >= 0) return ev.seq > floorSeq
+            if (pending.turn !== null && ev.data?.turn === pending.turn) return true
+          }
+          return false
+        }
+        let matchedCount = 0
+        let hasVisibleMatch = false
+        for (let i = 0; i < events.length; i += 1) {
+          const ev = events[i]
+          if (!matchesPendingStep(ev)) continue
+          matchedCount += 1
+          if (isVisibleDmReply(ev, i)) { hasVisibleMatch = true; break }
+        }
+        const hasReply = hasVisibleMatch
+          || (pending.turn === null && pending.step === null && (maxSeq > pending.maxSeq || (maxSeq < 0 && !dmChat.paging && count > pending.count)))
+        if (hasReply) {
+          announceReply(bot?.name)
+          pending = null
+          announced = true
+        } else if (matchedCount > 0 || (pending.turn !== null && events.some(ev =>
+          ((ev?.type === 'turn/end' || ev?.type === 'turn/error') && ev.data?.turn === pending.turn)
+          || (typeof ev?.data?.turn === 'number' && ev.data.turn > pending.turn)
+        ))) {
+          pending = null
+        }
+      }
+      if (!announced && !pending && !dmChat.loading && !dmChat.paging && !dmChat.terminalError && hasUnannouncedNonStreaming) {
+        announceReply(bot?.name)
+      }
+      if (!pending && (announced || (!dmChat.loading && !dmChat.paging))) {
+        baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq
+      }
+    }
+    const nextTailEv = dmChat.paging
+      ? (prev.paging ? prev.tailEv : (events.at(-1) ?? null))
+      : null
+    dmReplyRef.current = makeDmReply(viewedSessionId, {
+      synced: true, paging: Boolean(dmChat.paging), tailEv: nextTailEv, writing: dmWriting,
+      turn: dmWriting ? (dmWritingTurn ?? prev.turn) : null,
+      step: dmWriting ? (dmWritingStep ?? prev.step) : null,
+      afterSeq: dmWriting ? (dmWritingStartedAfterSeq ?? prev.afterSeq) : null,
+      count: baseCount, maxSeq: baseSeq, allMaxSeq: baseAllSeq, maxEventSeq: baseEventSeq, pending,
+    })
+  }, [isRoom, viewedSessionId, dmMatches, dmDisplaySessionId, dmSynced, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.failed, dmChat.paging, dmChat.terminalError, dmChat.log?.events, dmRosterScope, isClassic, bot?.name, name])
+
+  const freshRoomReplyState = (roomId = null) => ({
+    roomId, seeded: false, seen: new Set(), seenSessions: new Set(),
+    maxPartIndex: -1, maxTime: -Infinity, maxRoomSeq: -Infinity, maxSeqBySession: new Map(), earlierEpoch: 0,
+  })
+  const roomReplyRef = useRef(freshRoomReplyState())
+  useEffect(() => {
+    if (!isRoom) { roomReplyRef.current = freshRoomReplyState(); return }
+    const roomKey = room?.id ?? sessionId ?? null
+    if (roomReplyRef.current.roomId !== roomKey) {
+      roomReplyRef.current = freshRoomReplyState(roomKey)
+      setReplyAnnouncement('')
+    }
+    if (!roomMatches || roomChat.view.loading) return
+    const items = Array.isArray(roomChat.view.items) ? roomChat.view.items : []
+    const keyOf = item => `${item.kind ?? ''}:${item.sessionId ?? ''}:${item.id ?? item.seq ?? ''}:${item.time ?? ''}`
+    const timeOf = (item) => {
+      if (typeof item?.time === 'number' && Number.isFinite(item.time)) return item.time
+      const parsed = typeof item?.time === 'string' && item.time ? Date.parse(item.time) : NaN
+      return Number.isFinite(parsed) ? parsed : null
+    }
+    const seqOf = (item) => {
+      if (typeof item?.seq === 'number' && Number.isFinite(item.seq)) return item.seq
+      const parsed = typeof item?.id === 'string' && /^\d+$/.test(item.id) ? Number.parseInt(item.id, 10) : NaN
+      return Number.isSafeInteger(parsed) ? parsed : null
+    }
+    const roomSeqOf = (item) => {
+      const m = typeof item?.messageId === 'string' ? /^line:(\d+)$/.exec(item.messageId) : null
+      if (!m) return null
+      const parsed = Number.parseInt(m[1], 10)
+      return Number.isSafeInteger(parsed) ? parsed : null
+    }
+    const ownParts = Array.isArray(room?.ownParts) ? room.ownParts : []
+    const currentRoomSessionId = room?.sessionId ?? null
+    const partIndexOf = (sid) => {
+      if (!sid) return -1
+      const idx = ownParts.indexOf(sid)
+      return idx >= 0 ? idx : (currentRoomSessionId && sid === currentRoomSessionId ? ownParts.length : -1)
+    }
+    const state = roomReplyRef.current
+    const recordSeen = (item) => {
+      if (!item) return
+      const key = keyOf(item)
+      state.seen.delete(key)
+      state.seen.add(key)
+      const ts = timeOf(item)
+      if (ts !== null && ts > state.maxTime) state.maxTime = ts
+      const rSeq = roomSeqOf(item)
+      if (rSeq !== null && rSeq > state.maxRoomSeq) state.maxRoomSeq = rSeq
+      const sid = item.sessionId ?? ''
+      if (sid) {
+        state.seenSessions.add(sid)
+        const partIdx = partIndexOf(sid)
+        if (partIdx > state.maxPartIndex) state.maxPartIndex = partIdx
+      }
+      const seq = seqOf(item)
+      if (seq !== null && seq > (state.maxSeqBySession.get(sid) ?? -Infinity)) state.maxSeqBySession.set(sid, seq)
+    }
+    const pruneSeen = () => {
+      let excess = state.seen.size - Math.max(400, items.length * 2)
+      for (const oldKey of state.seen) {
+        if (excess-- <= 0) break
+        state.seen.delete(oldKey)
+      }
+    }
+    const currentEarlierEpoch = roomChat.view.earlierEpoch ?? 0
+    if (!state.seeded) {
+      for (const item of items) recordSeen(item)
+      pruneSeen()
+      state.earlierEpoch = currentEarlierEpoch
+      state.seeded = true
+      return
+    }
+    const hadEarlierLoad = currentEarlierEpoch > state.earlierEpoch
+    state.earlierEpoch = currentEarlierEpoch
+    const isStrictlyNewer = (item) => {
+      const rSeq = roomSeqOf(item)
+      if (rSeq !== null && state.maxRoomSeq !== -Infinity) return rSeq > state.maxRoomSeq
+      const sid = item.sessionId ?? ''
+      const seq = seqOf(item)
+      const prevSeq = state.maxSeqBySession.get(sid)
+      if (seq !== null && prevSeq !== undefined) return seq > prevSeq
+      const ts = timeOf(item)
+      if (ts === null || state.maxTime === -Infinity) return false
+      if (ts > state.maxTime) return true
+      if (ts === state.maxTime && !hadEarlierLoad) {
+        const partIdx = partIndexOf(sid)
+        if (sid && state.seenSessions.has(sid)) {
+          return partIdx < 0 || state.maxPartIndex < 0 || partIdx >= state.maxPartIndex
+        }
+        return partIdx < 0 || state.maxPartIndex < 0 || partIdx > state.maxPartIndex
+      }
+      return false
+    }
+    let firstSeenIdx = -1
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i] && state.seen.has(keyOf(items[i]))) { firstSeenIdx = i; break }
+    }
+    const candidateItems = firstSeenIdx >= 0
+      ? items.filter((item, i) => item && !state.seen.has(keyOf(item)) && (i > firstSeenIdx || (!hadEarlierLoad && isStrictlyNewer(item))))
+      : state.seen.size === 0
+        ? (hadEarlierLoad ? [] : items)
+        : items.filter(item => item && isStrictlyNewer(item))
+    const appended = candidateItems.filter(item => item?.kind === 'post')
+    if (appended.length > 0) {
+      const senders = [...new Set(appended.map(post => post.name || roster?.byId?.[post.botId]?.name || name || t('a Bot')))]
+      announceReply(senders.join(', '))
+    }
+    for (const item of items) recordSeen(item)
+    pruneSeen()
+  }, [isRoom, room?.id, room?.ownParts, room?.sessionId, sessionId, roomMatches, roomChat.view.loading, roomChat.view.items, roomChat.view.earlierEpoch, roster, name])
   const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
   const canAutoLoadEarlier = isRoom
     ? Boolean(roomMatches && roomChat.view.cursor && !roomChat.view.loading && !roomChat.refreshing && !roomChat.view.failed)
@@ -2588,7 +2864,14 @@ export const Transcript = memo(function Transcript({
             }),
           tail,
           // The Bot views' activity row (from the header pill) draws itself in here.
-          !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null))),
+          !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null),
+        h('div', {
+          className: 'bt-sr',
+          'data-bt-reply-live': '',
+          role: 'status',
+          'aria-live': 'polite',
+          'aria-atomic': 'true',
+        }, replyAnnouncement))),
     !following ? h('button', {
       type: 'button',
       className: 'bt-to-bottom',

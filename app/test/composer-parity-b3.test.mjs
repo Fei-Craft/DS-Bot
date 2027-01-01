@@ -885,6 +885,10 @@ test('Fix #5: TodoIslandPod, ClassicGoalIslandPod, and ContextMeter render and h
   try {
     let tree = goalPod.render()
     assert.ok(textOf(tree).includes('Finish Batch 3'))
+    const activeLive = all(tree, n => n.props?.className === 'bt-sr')[0]
+    assert.equal(activeLive?.props?.role, 'status')
+    assert.equal(activeLive?.props?.['aria-live'], 'polite')
+    assert.match(textOf(activeLive), /Goal · Finish Batch 3/)
     const pauseBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Pause goal')[0]
     const clearBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Clear goal')[0]
     assert.ok(pauseBtn && clearBtn)
@@ -907,6 +911,18 @@ test('Fix #5: TodoIslandPod, ClassicGoalIslandPod, and ContextMeter render and h
     resumeBtn.props.onClick()
     await tick()
     assert.equal(goalCalls.at(-1), '/goal resume')
+
+    // Blocked goal escalates live region to assertive alert.
+    tree = goalPod.render({
+      sessionId: 'classic-1',
+      goal: { objective: 'Finish Batch 3', phase: 'blocked', roundsStarted: 2, maxGoalRounds: 5 },
+      disabled: false,
+      actions: goalActions,
+    })
+    const blockedLive = all(tree, n => n.props?.className === 'bt-sr')[0]
+    assert.equal(blockedLive?.props?.role, 'alert')
+    assert.equal(blockedLive?.props?.['aria-live'], 'assertive')
+    assert.equal(textOf(blockedLive), 'Blocked · Finish Batch 3 · 2/5')
   } finally {
     goalPod.unmount()
   }

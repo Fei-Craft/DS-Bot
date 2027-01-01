@@ -7,21 +7,23 @@ import { ArrowUpIcon, CloseIcon, ArrowDownIcon, MemoryIcon, SearchIcon } from '.
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
-import { clockLabel, EarlierParts, newDividerIn, openingTurn, subscribeNewDividers, unseenSince } from './cells.js'
-import { syncHostAncestors } from './chat-room.js'
+import { clockLabel, newDividerIn, openingTurn, subscribeNewDividers, unseenSince } from './cells.js'
 import { GoalIsland, goalView } from './goal.js'
+import { InlineCleanHistory } from './inline-clean-history.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
+import { IslandLiveNodes, IslandLiveProvider, IslandLiveScope, IslandNotice, useIslandLiveRegion } from './ui/island-live.js'
 import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
-import { EarlierUserAttachments } from './user-message.js'
-import { IslandNotice, IslandPod } from './ui/island.js'
+import { IslandPod } from './ui/island.js'
 import { WorkerPillStatus } from './worker-island.js'
 import { isWorkerPending } from './transcript-compaction.js'
 import { viewBottom } from './motion.js'
 import { botTintStyle } from '../shared/theme-palette.js'
 import { t } from './i18n.js'
+
+export { InlineCleanHistory, IslandLiveProvider }
 
 // -------------------------------------------------------------------------
 // Conversation header
@@ -49,247 +51,28 @@ function useMemoryNotice(ids, useMemoryNews) {
 }
 
 // The notice the pill stretches to show via the canonical `IslandNotice` carrier.
-function MemoryNotice({ shown }) {
-  return h(IslandNotice, { shown, icon: h(MemoryIcon), label: t('Memory updated') })
+function MemoryNotice({ shown, live = 'polite', liveChannel = null, ariaHidden = false }) {
+  return h(IslandNotice, { shown, icon: h(MemoryIcon), label: t('Memory updated'), live, liveChannel, ariaHidden })
 }
 
 export function ConnectionIslandPod({ status, onReconnect }) {
   if (!status || status === 'connected') return null
   const isError = status === 'error'
+  const label = isError ? t('Live updates paused: message too large') : t('Reconnecting…')
   return h(IslandPod, {
     dotTone: isError ? 'danger' : 'warn',
-    label: isError ? t('Live updates paused: message too large') : t('Reconnecting…'),
+    label,
     expandable: false,
+    live: isError ? 'assertive' : 'polite',
+    livePriority: 4,
+    announcement: label,
     barAttrs: {
-      role: isError ? 'alert' : 'status',
-      'aria-live': isError ? 'assertive' : 'polite',
       'data-tone': isError ? 'error' : 'warn',
     },
     action: isError && typeof onReconnect === 'function'
       ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-island-conn-btn', onClick: onReconnect }, t('Reconnect'))
       : null,
   })
-}
-
-function findCleanHistoryAnchor(scope, ownHost) {
-  const hasForeignEarlier = (root) => {
-    for (const node of root.querySelectorAll('.bt-earlier')) {
-      if (!ownHost || !ownHost.contains(node)) return true
-    }
-    return false
-  }
-  const flow = scope.querySelector('[data-bt-flow]')
-  if (flow) {
-    if (hasForeignEarlier(flow)) return null
-    return flow.parentElement ? { parent: flow.parentElement, before: flow } : null
-  }
-  const scroller = scope.querySelector('[data-bt-scroll]')
-  if (!scroller) return null
-  const column = scroller.querySelector('[data-bt-column]') ?? scroller
-  if (hasForeignEarlier(column)) return null
-  return { parent: column, before: column.firstChild }
-}
-
-// In stock DSH plugin mode, a clean part (`/new-part` or content-blocked recovery) has no
-// model-facing handoff cell to host `EarlierParts`. Mount `EarlierParts` directly at the top
-// of the chat transcript column so earlier history stays inline in the chat panel itself.
-export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMountedChange }) {
-  const [portal, setPortal] = useState(null)
-  const mountedRef = useRef(onMountedChange)
-  mountedRef.current = onMountedChange
-  useEffect(() => {
-    let lastMounted = null
-    const report = (mounted) => {
-      if (mounted === lastMounted) return
-      lastMounted = mounted
-      mountedRef.current?.(mounted)
-    }
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) {
-      setPortal(null)
-      report(false)
-      return undefined
-    }
-    const host = document.createElement('div')
-    host.className = 'bt-clean-earlier'
-    host.setAttribute('data-bt-clean-earlier', '')
-    let frame = 0
-    let scheduled = false
-    let active = true
-    let watchedScope = null
-    let watchedFlow = null
-    let watchedMode = ''
-    const ATTR_FILTER = ['data-bt-center', 'data-bt-flow', 'data-bt-scroll', 'data-bt-column']
-    const STRUCTURE_SELECTOR = '[data-bt-flow],[data-bt-scroll],[data-bt-column]'
-    const isRelevantNode = (node, checkEarlier) => {
-      if (!node || node.nodeType !== 1) return false
-      if (node === host || host.contains(node)) return false
-      if (checkEarlier && (node.classList?.contains('bt-earlier') || (node.firstElementChild !== null && node.querySelector?.('.bt-earlier') !== null))) return true
-      if (node.hasAttribute?.('data-bt-flow') || node.hasAttribute?.('data-bt-scroll') || node.hasAttribute?.('data-bt-column')) return true
-      return node.firstElementChild !== null && node.querySelector?.(STRUCTURE_SELECTOR) !== null
-    }
-    const scopeOf = () => {
-      if (headRef) {
-        const head = headRef.current
-        if (!head?.isConnected) return null
-        let scope = head.closest?.('[data-bt-center]') ?? null
-        if (!scope) {
-          syncHostAncestors(head)
-          scope = head.closest?.('[data-bt-center]') ?? null
-        }
-        return scope
-      }
-      return document.querySelector('[data-bt-center]') ?? null
-    }
-    const root = document.body ?? document.documentElement
-    const schedule = () => {
-      if (scheduled) return
-      scheduled = true
-      const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 0)
-      if (scheduled) frame = id
-    }
-    const observer = typeof MutationObserver === 'function' && root
-      ? new MutationObserver((records) => {
-        if (records.every(record => host.contains(record.target))) return
-        const head = headRef?.current ?? null
-        if (watchedMode === 'scope' && watchedScope?.isConnected) {
-          let relevant = false
-          for (const record of records) {
-            if (record.type === 'attributes') {
-              relevant = true
-              break
-            }
-            const target = record.target
-            if (watchedFlow?.isConnected && target !== watchedFlow && watchedFlow.contains(target)) {
-              for (const n of record.addedNodes) {
-                if (isRelevantNode(n, true)) { relevant = true; break }
-              }
-              if (!relevant) {
-                for (const n of record.removedNodes) {
-                  if (isRelevantNode(n, true)) { relevant = true; break }
-                }
-              }
-              if (relevant) break
-              continue
-            }
-            if (watchedFlow && target === watchedFlow) {
-              for (const n of record.addedNodes) {
-                if (isRelevantNode(n, true)) { relevant = true; break }
-              }
-              if (!relevant) {
-                for (const n of record.removedNodes) {
-                  if (isRelevantNode(n, true)) { relevant = true; break }
-                }
-              }
-              if (relevant) break
-              continue
-            }
-            // Outside `[data-bt-flow]` inside `scope`: ignore composer-internal churn.
-            const el = target?.nodeType === 1 ? target : target?.parentElement
-            if (el?.closest?.('[data-bt-composer]')) continue
-            relevant = true
-            break
-          }
-          if (!relevant) return
-        } else if (watchedMode === 'ancestors') {
-          let relevant = false
-          for (const record of records) {
-            if (record.type === 'attributes') { relevant = true; break }
-            if (head && [...record.removedNodes].some(n => n === head || n.contains?.(head))) {
-              relevant = true
-              break
-            }
-          }
-          if (!relevant) return
-        } else {
-          const scope = host.isConnected ? scopeOf() : null
-          if (scope && scope.contains(host)) {
-            const touchesScope = records.some(record => (
-              record.target === scope
-              || scope.contains(record.target)
-              || Boolean(record.target?.contains?.(scope))
-            ))
-            if (!touchesScope) return
-          }
-        }
-        schedule()
-      })
-      : null
-    const rebindObserver = (scope, flow) => {
-      if (!observer) return
-      observer.disconnect()
-      watchedScope = scope
-      watchedFlow = flow
-      const head = headRef?.current ?? null
-      if (scope?.isConnected) {
-        watchedMode = 'scope'
-        observer.observe(scope, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER })
-        // Shallow childList watches along ancestors detect `scope` or ancestor replacement/removal
-        // without subscribing to `document.body` subtree churn.
-        for (let cur = scope.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
-          observer.observe(cur, { childList: true })
-          if (cur === root) break
-        }
-        return
-      }
-      if (head?.isConnected) {
-        watchedMode = 'ancestors'
-        for (let cur = head.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
-          observer.observe(cur, { childList: true, attributes: true, attributeFilter: ATTR_FILTER })
-          if (cur === root) break
-        }
-        return
-      }
-      watchedMode = 'root'
-      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER })
-    }
-    const sync = () => {
-      scheduled = false
-      frame = 0
-      if (!active) return
-      const scope = scopeOf()
-      const target = scope ? findCleanHistoryAnchor(scope, host) : null
-      if (!target) {
-        if (host.isConnected) host.remove()
-        setPortal(null)
-        report(false)
-        rebindObserver(scope, scope?.querySelector?.('[data-bt-flow]') ?? null)
-        return
-      }
-      const { parent, before } = target
-      if (before !== host && (host.parentElement !== parent || host.nextSibling !== before)) {
-        parent.insertBefore(host, before)
-      }
-      const flow = scope.querySelector('[data-bt-flow]') ?? null
-      const scroller = scope.querySelector('[data-bt-scroll]') ?? parent
-      rebindObserver(scope, flow)
-      setPortal(prev => (prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller }))
-      report(true)
-    }
-    sync()
-    return () => {
-      active = false
-      if (frame) {
-        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
-        else clearTimeout(frame)
-      }
-      observer?.disconnect()
-      host.remove()
-      setPortal(null)
-      report(false)
-    }
-  }, [sessionId, headRef])
-  if (!portal) return null
-  return createPortal(
-    h(EarlierParts, {
-      sessionId,
-      roster,
-      actions,
-      useUi,
-      scrollRoot: portal.scroller,
-      renderUserAttachments: row => h(EarlierUserAttachments, { row, sessionId }),
-    }),
-    portal.host,
-  )
 }
 
 function followsCleanPart(owner, parts, sessionId) {
@@ -680,6 +463,22 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     document.body.dataset.btGoal = pods > 1 ? '2' : ''
     return () => { delete document.body.dataset.btGoal }
   }, [pods])
+  const headRef = useRef(null)
+  const islandLive = useIslandLiveRegion()
+  const memoryNoticeTokenRef = useRef(null)
+  if (!memoryNoticeTokenRef.current) memoryNoticeTokenRef.current = Symbol('memory-notice')
+  useEffect(() => {
+    const token = memoryNoticeTokenRef.current
+    if (!memoryNotice) {
+      islandLive.channel.clear(token)
+      return undefined
+    }
+    islandLive.channel.report(token, 'polite', t('Memory updated'), 2)
+    return undefined
+  }, [islandLive.channel, memoryNotice])
+  useEffect(() => () => {
+    islandLive.channel.clear(memoryNoticeTokenRef.current)
+  }, [islandLive.channel])
   const pill = h('button', {
     type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen, 'data-memory': memoryNotice ? 'updated' : undefined,
     'aria-label': away ? t('Back to chat') : memoryNotice ? t('Memory updated. Open {name}\'s memory', { name: roster.byId[changed]?.name ?? name }) : t('View conversation details'),
@@ -696,14 +495,18 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
     pendingWorkers > 0 && !memoryNotice ? h(WorkerPillStatus, { id: workStatusId, bot: workerOwner, useWork }) : null,
-    h(MemoryNotice, { shown: memoryNotice }),
+    h(MemoryNotice, { shown: memoryNotice, live: 'off', ariaHidden: true }),
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
-  const headRef = useRef(null)
+  const goalIsland = showIsland
+    ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill })
+    : null
+  const islandSlot = showIsland
+    ? h(IslandLiveScope, { channel: islandLive.channel }, goalIsland)
+    : pill
   return h('div', { ref: headRef, className: 'bt-head', 'data-bt-session': sessionId || undefined },
-    showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
+    islandSlot,
     cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
-    h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
       ? h('button', {
         type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': t('Search this group'), title: t('Search this group'),
@@ -711,7 +514,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       }, h(SearchIcon))
       : null,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
-    h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
+    h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }),
+    h(IslandLiveNodes, { polite: islandLive.polite, assertive: islandLive.assertive }))
 }
 
 // Checks whether the scroller is currently unpinned from the bottom using DS Bot's
