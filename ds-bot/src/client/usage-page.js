@@ -278,7 +278,7 @@ export function Chart({ range, columns, series, tipSeries, by, onBy, onPick }) {
 
 const capitalize = name => name.slice(0, 1).toUpperCase() + name.slice(1)
 
-function ModelColorSwatches({ value, defaultInk, onPick }) {
+export function ModelColorSwatches({ value, defaultInk, onPick }) {
   const customHex = isHex(value) ? value : null
   const pickerHex = customHex ?? (INKS[value]?.[0] ?? INKS[defaultInk]?.[0] ?? INKS.deepseek[0])
   return h('div', { className: 'bt-us-swatches', role: 'group', 'aria-label': t('Model colors') },
@@ -1081,7 +1081,7 @@ export const USAGE_CSS = `${PROVIDER_LOGO_CSS}
 .bt-us-card-reset:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-us-row-edit{align-items:flex-start}
 .bt-us-row-edit .bt-us-row-glyph,.bt-us-row-edit .bt-us-row-num{margin-top:2px}
-.bt-us-swatches{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:4px;animation:bt-us-fade .18s ease}
+.bt-us-swatches{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding-top:4px;animation:bt-us-fade .18s ease}
 .bt-us-swatch{width:18px;height:18px}
 .bt-us-chart-body{display:flex;flex-direction:column;gap:8px;padding-top:6px}
 .bt-us-plot{position:relative;height:200px;margin-left:40px}
