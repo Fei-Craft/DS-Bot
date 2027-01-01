@@ -32,6 +32,7 @@ import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { HarnessError, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND } from './constants.js'
+import { serviceOf } from './services.js'
 import { warnPersistenceError } from './errors.js'
 import { executionRoomId, isActiveTask, openSessions } from './threads.js'
 import { replaceFile, replaceFileSync, syncDir, syncFile, writeFileFlushed, writeFileFlushedSync } from './files.js'
@@ -1288,7 +1289,8 @@ export function install(rt) {
 
   // A change that was interrupted is finished when the host starts, and orphaned
   // snapshots from settled tasks or retired segments are pruned once loaded.
-  let snapshotPruneStopped = false
+  const pruneStop = new AbortController()
+  let inventoryInFlight
   let offSessionReleased
   /** @type {Set<Promise<unknown>>} */
   const activePrunes = new Set()
@@ -1302,9 +1304,9 @@ export function install(rt) {
   })
   ctx.effect(() => {
     void rt.load().then(async () => {
-      if (snapshotPruneStopped) return
+      if (pruneStop.signal.aborted) return
       await recover()
-      if (snapshotPruneStopped) return
+      if (pruneStop.signal.aborted) return
       await pruneInBackground()
     }).catch(error => rt.warn('ds-bot: memory recovery failed: %s', error?.message ?? error))
     const timer = setInterval(() => void pruneInBackground(), SNAPSHOT_PRUNE_MS)
@@ -1312,7 +1314,7 @@ export function install(rt) {
     return async () => {
       offSessionReleased?.()
       offSessionReleased = undefined
-      snapshotPruneStopped = true
+      pruneStop.abort()
       offSessionForgotten?.()
       clearInterval(timer)
       await Promise.allSettled([...activePrunes, ...snapshotOps.values()])
@@ -2290,7 +2292,7 @@ export function install(rt) {
     }
     return { live, liveRaw }
   }
-  const canPruneSnapshots = () => !snapshotPruneStopped && rt.hasLoaded?.() !== false && rt.readOnly() === undefined
+  const canPruneSnapshots = () => !pruneStop.signal.aborted && rt.hasLoaded?.() !== false && rt.readOnly() === undefined
     && (rt.teamWriteAccess === undefined || rt.teamWriteAccess() !== undefined)
   function pruneSnapshotMaps(live) {
     for (const map of [frozen, ownSnapshots, seenTimes, seenAtIds, groupSeen, noChangeMemoryUpdates, renewGen]) {
@@ -2300,6 +2302,35 @@ export function install(rt) {
       }
     }
   }
+  async function listWorkspaceSessions(signal) {
+    const query = serviceOf(ctx, 'sessionQuery')
+    if (query?.listSessions) {
+      try { return await query.listSessions(signal) } catch { /* try persistence */ }
+    }
+    if (!signal.aborted) return serviceOf(ctx, 'sessionPersistence')?.list?.({ signal })
+  }
+
+  async function workspaceInventory() {
+    const bindings = new Map(Object.entries(state.localAgents?.sessions ?? {}))
+    const workspaceIds = new Set()
+    if (!rt.pruneLocalAgentSessions || ![...bindings.keys()].some(id => !rt.isTeamSession?.(id))) {
+      return { bindings, workspaceIds }
+    }
+    const signal = AbortSignal.any([pruneStop.signal, AbortSignal.timeout(15_000)])
+    if (signal.aborted) return { bindings, workspaceIds: new Set(bindings.keys()) }
+    // A provider may ignore cancellation. Bound the wait for archive and disposal.
+    const stopped = new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
+    const records = await Promise.race([listWorkspaceSessions(signal).catch(() => undefined), stopped])
+    // Only a complete listing can prove a cold workspace thread was deleted.
+    if (!Array.isArray(records) || signal.aborted) return { bindings, workspaceIds: new Set(bindings.keys()) }
+    for (const record of records) {
+      const id = record?.header?.id
+      if (typeof id !== 'string' || !id) return { bindings, workspaceIds: new Set(bindings.keys()) }
+      if (bindings.has(id)) workspaceIds.add(id)
+    }
+    return { bindings, workspaceIds }
+  }
+
   function pruneSnapshotsAsync() {
     if (!canPruneSnapshots()) return Promise.resolve(0)
     const run = (async () => {
@@ -2335,9 +2366,14 @@ export function install(rt) {
         })
       }
       if (!canPruneSnapshots()) return removed
+      // Share the original bindings too: a late joiner must never use an older
+      // listing to delete a thread created while that listing was pending.
+      inventoryInFlight ??= workspaceInventory().finally(() => { inventoryInFlight = undefined })
+      const inventory = await inventoryInFlight
+      if (!canPruneSnapshots()) return removed
       const finalActive = collectLiveSnapshotIds()
       contextRuntime.prune(finalActive.liveRaw)
-      rt.pruneLocalAgentSessions?.(finalActive.liveRaw)
+      rt.pruneLocalAgentSessions?.(finalActive.liveRaw, inventory)
       pruneSnapshotMaps(finalActive.live)
       return removed
     })().finally(() => {
