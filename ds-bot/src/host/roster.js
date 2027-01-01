@@ -2529,6 +2529,9 @@ export function install(rt) {
       rt.assertTeamWriteLease(writeLease, 'deleteBot')
     }
     deleting.add(id)
+    // Set once state.json carries the deletion: past this point cleanup failures may
+    // only warn, never relabel the committed delete as torn.
+    let stateCommitted = false
     try {
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
@@ -2645,7 +2648,15 @@ export function install(rt) {
         // of its Sessions, and the next unrelated save would persist the deletion with
         // those Sessions still armed. Lock loss still tears the transaction down before
         // the irreversible secrets purge and commit.
+        // Past the commit (stateCommitted) the deletion is durable on disk: a cleanup
+        // failure here must only warn, because rethrowing would relabel the committed
+        // delete as torn and skip the stop/archive of the remaining Sessions. Before
+        // the commit a lost lock still tears the transaction down.
         const noteCleanupFailure = (what, error) => {
+          if (stateCommitted) {
+            rt.warn?.('ds-bot: %s cleanup for deleted Bot %s failed after the commit: %s', what, bot.name, error?.message ?? error)
+            return
+          }
           if (error?.code === 'ELOCKLOST' || rt.readOnly() !== undefined) throw error
           rt.warn?.('ds-bot: %s cleanup for deleted Bot %s failed: %s', what, bot.name, error?.message ?? error)
         }
@@ -2676,6 +2687,7 @@ export function install(rt) {
         // A transient failure here leaves the deletion in memory for a later save to
         // persist, and the id waits in pendingAfterDelete until that save's flush.
         const failed = await saveForDelete(writeLease)
+        if (failed === undefined) stateCommitted = true
         for (const room of touched) {
           try {
             await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
@@ -2717,7 +2729,7 @@ export function install(rt) {
         // this host torn: the in-memory team is partly cleaned while disk still carries
         // the Bot. The transient-save path marks deletedLocally instead, because that
         // deletion is kept in memory for the next save.
-        if (stateMutated && error?.deletedLocally !== true) {
+        if (stateMutated && !stateCommitted && error?.deletedLocally !== true) {
           try { error.stateTorn = true } catch { /* a frozen error still carries its message */ }
           rt.warn?.('ds-bot: deleteBot for %s failed after the local state was partly cleaned (%s); state.json still has the Bot, so this host must reload the team state or restart before deleting it again', bot.name, error?.message ?? error)
         }

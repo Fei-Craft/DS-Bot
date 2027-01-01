@@ -949,6 +949,55 @@ test('deleteBot finishes the stop and archive lifecycle when a pre-save cleanup 
   }
 })
 
+test('a post-commit cleanup failure that loses the lease keeps the delete committed and the remaining cleanup running', async (t) => {
+  const { rt, home, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  const origSave = rt.save
+  let committed = false
+  rt.save = async options => {
+    const result = await origSave(options)
+    if (options?.required === true) committed = true
+    return result
+  }
+  const origSelectRoom = rt.selectRoomSession
+  rt.selectRoomSession = async (...args) => {
+    if (committed) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
+    return origSelectRoom?.(...args)
+  }
+  const origReleaseSession = rt.releaseSession
+  const releasedParts = []
+  if (typeof origReleaseSession === 'function') {
+    rt.releaseSession = (sessionId, ...rest) => {
+      releasedParts.push(sessionId)
+      return origReleaseSession(sessionId, ...rest)
+    }
+  }
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+    assert.equal(out.deleted, true, 'a cleanup loss after the commit must not flip the committed deletion into a failure')
+    assert.equal(rt.botOf('b'), undefined, 'the Bot stays gone from memory')
+    const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(Object.hasOwn(saved.bots, 'b'), false, 'the deletion stays persisted in state.json')
+    assert.equal(warnings.some(line => line.includes('failed after the commit')), true, 'the post-commit cleanup failure is warned, not raised')
+    if (typeof origReleaseSession === 'function') {
+      assert.equal(releasedParts.includes('b'), true, 'the remaining Session cleanup still runs after the failed selection')
+    }
+  } finally {
+    rt.save = origSave
+    if (origSelectRoom === undefined) delete rt.selectRoomSession
+    else rt.selectRoomSession = origSelectRoom
+    if (typeof origReleaseSession === 'function') rt.releaseSession = origReleaseSession
+    rt.warn = origWarn
+  }
+})
+
 test('delete_bot changes nothing when the team write lease is lost', async (t) => {
   const { rt, tool, stop } = await start(team({ group: true }))
   t.after(stop)
