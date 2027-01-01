@@ -11,6 +11,8 @@ const PACKAGE_IMPORT = `import ${SYSTEM_PKG}.DsBotAndroidPackage`
 const PACKAGE_ADD = '          add(DsBotAndroidPackage())'
 const RELAY_IMPORT = `import ${SYSTEM_PKG}.DsBotRelaySockets`
 const RELAY_INSTALL = '    DsBotRelaySockets.install()'
+const I18N_ALLOW_RTL = '    com.facebook.react.modules.i18nmanager.I18nUtil.instance.allowRTL(this, false)'
+const I18N_FORCE_LTR = '    com.facebook.react.modules.i18nmanager.I18nUtil.instance.forceRTL(this, false)'
 
 const KOTLIN_FILES = [
   'ApkFileProvider.kt',
@@ -66,6 +68,17 @@ function patchMainApplication(contents) {
     if (!anchor.test(next)) throw new Error('android-native: MainApplication.kt has no loadReactNative call')
     next = next.replace(anchor, `${RELAY_INSTALL}\n$1`)
   }
+  // The manifest flag is what React Native 0.88 checks through
+  // ApplicationInfo.FLAG_SUPPORTS_RTL, and turning I18nUtil off as well keeps
+  // React Native's own layout direction LTR from the very first render. Each
+  // line is guarded on its own so a partially patched file heals on the next
+  // prebuild.
+  for (const line of [I18N_ALLOW_RTL, I18N_FORCE_LTR]) {
+    if (next.includes(line)) continue
+    const anchor = /(^[ \t]*loadReactNative\(this\)[ \t]*$)/mu
+    if (!anchor.test(next)) throw new Error('android-native: MainApplication.kt has no loadReactNative call')
+    next = next.replace(anchor, `${line}\n$1`)
+  }
   return next
 }
 
@@ -83,6 +96,8 @@ function upsertByName(list, entry) {
 
 function patchManifest(manifest) {
   const root = manifest.manifest
+  root.$ ??= {}
+  root.$['xmlns:tools'] ??= 'http://schemas.android.com/tools'
   const perms = ensureList(root, 'uses-permission')
   for (const name of REQUIRED_PERMISSIONS) {
     if (!perms.some(item => item?.$?.['android:name'] === name)) {
@@ -117,6 +132,16 @@ function patchManifest(manifest) {
 
   const app = root.application?.[0]
   if (!app) throw new Error('android-native: AndroidManifest.xml has no <application>')
+
+  // English and Chinese only, so an Arabic or Hebrew phone must not mirror the
+  // app: the drawer and its gestures are laid out from the left, and RTL put
+  // the panel off that edge and cut it across the screen. tools:replace keeps
+  // the merger from letting a dependency's manifest turn RTL back on.
+  app.$ ??= {}
+  app.$['android:supportsRtl'] = 'false'
+  const replace = (app.$['tools:replace'] ?? '').split(',').map(entry => entry.trim()).filter(Boolean)
+  if (!replace.includes('android:supportsRtl')) replace.push('android:supportsRtl')
+  app.$['tools:replace'] = replace.join(',')
 
   const providers = ensureList(app, 'provider')
   upsertByName(providers, {
