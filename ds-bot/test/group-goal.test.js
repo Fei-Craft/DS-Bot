@@ -1406,3 +1406,62 @@ test('a park resumed while its save is in flight is not reported as parked', asy
     .filter(text => text.includes('is parked, not finished'))
   assert.equal(parks.length, 0, 'a resumed goal must not be reported as parked')
 })
+
+test('goalDrive marks goal idle and settles roomReports when queueGoalRelay flush returns false', async (t) => {
+  const lab = { id: 'r2', name: 'Lab', members: ['b', 'c'], mode: 'admin', admin: 'b', named: true, sessions: { b: 'lb', c: 'lc' }, log: [], seq: 0, seen: {} }
+  const host = await start(t, {}, undefined, { r2: lab })
+  const stages = [{ title: 'Ship', acceptance: 'done', tasks: [{ bot: 'Tester', task: 'verify' }] }]
+  assert.match(await host.tool('group_goal', { action: 'start', title: 'Relay Flush False', objective: 'Ship', acceptance: 'done', stages }, 'lb'), /Started\./)
+  host.rt.openRoomReportCall(host.rt.roomOf('r2'), {
+    id: 'rep-flush-false-relay', botId: 'a', name: 'Chief', status: 'tracking', fromSeq: 1,
+  })
+  const origFlush = host.ctx.sessions.flush
+  host.ctx.sessions.flush = async (session) => (session?.id === 'r2' ? false : origFlush(session))
+  const origTaken = host.rt.roomRelayTaken
+  const taken = []
+  host.rt.roomRelayTaken = (roomId, exchangeId) => {
+    taken.push({ roomId, exchangeId })
+    return origTaken?.(roomId, exchangeId)
+  }
+  try {
+    await host.rt.goalDrive(host.rt.roomOf('r2'), { stoppedOnly: false, slots: [{ id: 'b', worked: false }] })
+    assert.equal(host.rt.roomOf('r2').goal.idle, true, 'failed flush relay must mark goal idle instead of stranding reports')
+    const relayPost = host.agentOf('r2').calls.find(call => call.source?.role === 'goal')
+    assert.ok(relayPost, 'goal relay message was enqueued before flush returned false')
+    assert.deepEqual(taken.map(item => item.exchangeId), [relayPost.source.exchangeId], 'failed flush must release the queued goal relay')
+    await settle(() => host.agentOf('a').calls.length === 1)
+    assert.deepEqual(activeRoomReports(host, 'r2'), [])
+  } finally {
+    host.ctx.sessions.flush = origFlush
+    host.rt.roomRelayTaken = origTaken
+  }
+})
+
+test('goalDraft and goalControl resume surface errors when queueGoalRelay flush returns false', async (t) => {
+  const host = await start(t)
+  const origFlush = host.ctx.sessions.flush
+  const failRoomFlush = async (session) => (session?.id === 'r1' ? false : origFlush(session))
+  host.ctx.sessions.flush = failRoomFlush
+  try {
+    await assert.rejects(
+      () => host.rt.goalDraft('r1', 'Ship the thing'),
+      err => err?.code === 'session/flush-failed' && err?.delivered === true && err?.sessionId === 'r1',
+    )
+    assert.equal(goal(host).status, 'drafting', 'draft state persists on flush failure like a thrown relay error')
+    const draftReply = await host.call('goal-draft', { roomId: 'r1', text: 'Ship the thing' })
+    assert.equal(draftReply.ok, false)
+    assert.match(draftReply.error.message, /Session flush for r1 returned false/)
+
+    host.ctx.sessions.flush = origFlush
+    await host.call('goal-control', { roomId: 'r1', goalId: goal(host).id, action: 'clear' })
+    assert.match(await startGoal(host), /Started\./)
+    assert.equal((await host.call('goal-control', { roomId: 'r1', goalId: goal(host).id, action: 'pause' })).ok, true)
+    host.ctx.sessions.flush = failRoomFlush
+    const resumeReply = await host.call('goal-control', { roomId: 'r1', goalId: goal(host).id, action: 'resume' })
+    assert.equal(resumeReply.ok, false)
+    assert.match(resumeReply.error.message, /Session flush for r1 returned false/)
+    assert.equal(goal(host).status, 'active', 'resume state persists on flush failure like a thrown relay error')
+  } finally {
+    host.ctx.sessions.flush = origFlush
+  }
+})

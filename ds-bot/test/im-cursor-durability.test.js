@@ -412,12 +412,14 @@ test('slack: a rejecting onMessage is contained at the dispatch boundary and lat
 // durability, driven through the real `im` module with a recording adapter.
 const fakeAdapter = () => {
   const sent = []
+  const edits = []
   const sends = new EventEmitter()
   let nextMessage = 0
   const adapter = {
     id: 'fake',
     quote: false,
     sent,
+    edits,
     handlers: null,
     env: null,
     async check() {
@@ -438,7 +440,9 @@ const fakeAdapter = () => {
           sends.emit('send', sent.at(-1))
           return { messageId }
         },
-        edit: async () => {},
+        edit: async (chat, messageId, body) => {
+          edits.push({ chat, messageId, ...body })
+        },
         typing: async () => {},
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
       }
@@ -1553,6 +1557,11 @@ test('host R2 P1-6: a flush-failed card answer rejects retryably; the redelivery
   await assert.rejects(s.fake.handlers.onAction(action), error => error?.durable === false,
     'the action rejects retryably while the answer cannot be proven durable')
   const answerCount = () => s.agentOf('a').followups.filter(message => String(message?.source?.rpcId ?? '').includes(':cq-flush')).length
+  const answer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes(':cq-flush'))
+  assert.ok(answer, 'the answer was enqueued before the flush failed')
+  s.emitEvent('a', 'user/message', { source: answer.source, content: answer.content })
+  assert.equal(s.rt.captureImOrigin('a')?.chatKey, 'dm-u1',
+    'the failed flush must keep the IM reply route so the enqueued answer still reaches the chat')
   failFlush = false
   await s.fake.handlers.onAction({ ...action })
   assert.equal(answerCount(), 1, 'the redelivery confirmed the existing admission — no duplicate answer was appended')
@@ -1795,6 +1804,11 @@ test('host R3 P1-1: a flush-failed view answer is never acked as stale on redeli
   await assert.rejects(s.fake.handlers.onAction(action), error => error?.durable === false,
     'the first view answer rejects retryably while its flush cannot be proven')
   assert.equal(s.rt.state.views.a, undefined, 'the answer admission claimed the view')
+  const viewAnswer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes(':cq-r3v'))
+  assert.ok(viewAnswer, 'the view answer was enqueued before the flush failed')
+  s.emitEvent('a', 'user/message', { source: viewAnswer.source, content: viewAnswer.content })
+  assert.equal(s.rt.captureImOrigin('a')?.chatKey, 'dm-u1',
+    'the failed view flush must keep the IM reply route so the enqueued answer still reaches the chat')
   // Redelivery with the flush still failing: the missing view must not be
   // treated as a consumed stale card.
   await assert.rejects(s.fake.handlers.onAction({ ...action }), error => error?.durable === false,
@@ -5320,4 +5334,1640 @@ test('host R9 P1: queued passive sync and cursor-reset failures obey recoveryAwa
   await until(() => s.fake.connects >= 3)
   assert.equal(one.pendingCursorReset, undefined)
   assert.equal(one.pendingAccountSwap, undefined)
+})
+
+test('host PR4910 R2 P1: user/message during flush-failed window settles wait and persists state on IM redelivery (question, view, typed)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r2p1' })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const previousExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = previousExistingCoordDb })
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlush = false
+  s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
+
+  // 1) Question card button redelivery via consumedCardAction.
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r2p1', question: 'Deploy now?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  const qWait = installCoordWait('q-r2p1', 'wt-r2p1-q', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Deploy now?'))),
+    'question card must be sent to IM')
+  const qAction = {
+    id: 'cq-r2p1-q',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-r2p1:0',
+  }
+  failFlush = true
+  await assert.rejects(s.fake.handlers.onAction(qAction), error => error?.durable === false)
+  const qAnswer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes(':cq-r2p1-q'))
+  assert.ok(qAnswer, 'question answer was enqueued before flush returned false')
+  // user/message and turn/end both fire while flush() still returns false.
+  s.emitEvent('a', 'user/message', { source: qAnswer.source, content: qAnswer.content })
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(qWait.status, 'open', 'wait must stay open while flush() still returns false')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r2p1',
+    'state.json must keep the question card while flush() still returns false')
+  // IM redelivery while flush() is still false must keep rejecting and never settle.
+  await assert.rejects(s.fake.handlers.onAction({ ...qAction }), error => error?.durable === false)
+  assert.equal(qWait.status, 'open', 'still-failing redelivery must not settle wait')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r2p1')
+  // Flush recovers; IM redelivers through consumedCardAction (no second user/message!).
+  failFlush = false
+  await s.fake.handlers.onAction({ ...qAction })
+  assert.equal(qWait.status, 'resolved', 'IM redelivery after flush recovery must resolve the pending user_question wait')
+  assert.deepEqual(resolvedWaits.filter(item => item.waitId === 'wt-r2p1-q').map(item => item.waitId), ['wt-r2p1-q'])
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'IM redelivery after flush recovery must persist the question card deletion to state.json')
+  // Subsequent turn/end and extra redelivery must not double-settle.
+  s.emitEvent('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await s.fake.handlers.onAction({ ...qAction })
+  assert.equal(resolvedWaits.filter(item => item.waitId === 'wt-r2p1-q').length, 1)
+
+  // 2) View card button redelivery via consumedCardAction.
+  await dm(s, 'u1', 'next-view', { messageId: 'pre-r2p1-v' })
+  s.imTurn('a')
+  s.rt.state.views.a = { id: 'v-r2p1', title: 'Approve plan?', view: { type: 'confirm', id: 'approve' } }
+  await s.rt.save()
+  const vWait = installCoordWait('v-r2p1', 'wt-r2p1-v', 'view')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r2p1:'))), 100),
+    'view card must be sent to IM')
+  const vAction = {
+    id: 'cq-r2p1-v',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'v:v-r2p1:0',
+  }
+  failFlush = true
+  await assert.rejects(s.fake.handlers.onAction(vAction), error => error?.durable === false)
+  const vAnswer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes(':cq-r2p1-v'))
+  assert.ok(vAnswer, 'view answer was enqueued before flush returned false')
+  s.emitEvent('a', 'user/message', { source: vAnswer.source, content: vAnswer.content })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(vWait.status, 'open')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a?.id, 'v-r2p1')
+  failFlush = false
+  await s.fake.handlers.onAction({ ...vAction })
+  assert.equal(vWait.status, 'resolved', 'IM view redelivery after flush recovery must resolve the pending user_question wait')
+  assert.equal(resolvedWaits.filter(item => item.waitId === 'wt-r2p1-v').length, 1)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined,
+    'IM view redelivery after flush recovery must persist the view card deletion to state.json')
+
+  // 3) Typed number card reply redelivery via checkPriorImAdmission.
+  s.emitEvent('a', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'next-typed', { messageId: 'pre-r2p1-t' })
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r2p1-typed', question: 'Pick flavor?', options: [{ label: 'Alpha' }, { label: 'Beta' }] }
+  await s.rt.save()
+  const tWait = installCoordWait('q-r2p1-typed', 'wt-r2p1-typed', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Pick flavor?'))),
+    'typed question card must be sent to IM')
+  failFlush = true
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r2p1-typed' }), error => error?.durable === false)
+  const tAnswer = s.agentOf('a').followups.find(message => String(message?.source?.rpcId ?? '').includes('msg-r2p1-typed'))
+  assert.ok(tAnswer, 'typed card answer was enqueued before flush returned false')
+  s.emitEvent('a', 'user/message', { source: tAnswer.source, content: tAnswer.content })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(tWait.status, 'open')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r2p1-typed')
+  failFlush = false
+  await dm(s, 'u1', '1', { messageId: 'msg-r2p1-typed' })
+  assert.equal(tWait.status, 'resolved', 'typed card reply redelivery via checkPriorImAdmission must resolve the pending wait')
+  assert.equal(resolvedWaits.filter(item => item.waitId === 'wt-r2p1-typed').length, 1)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'typed card reply redelivery via checkPriorImAdmission must persist the question card deletion')
+})
+
+test('host PR4910 R3 P1-2: post-restart prior.status === confirmed clears state.questions/views, saves, and resolves waits', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-restart-prior' })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const previousExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = previousExistingCoordDb })
+
+  // 1) Question card: post-restart shape (pendingImCardClaims empty, state.questions.a still open,
+  // DSH session already holds durable user/message for this deterministic action).
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-restart-prior', callId: 'call-qr', question: 'Ship release?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  const qWait = installCoordWait('q-restart-prior', 'wt-restart-q', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Ship release?'))),
+    'question card must be sent to IM')
+  const qRequestId = `im:telegram:${conn.id}:action:bot1:cq-restart-q`
+  const qStructuredReply = JSON.stringify({
+    kind: 'answer_to_pending_question',
+    tool: 'ask_user',
+    callId: 'call-qr',
+    questions: [{ id: 'q-restart-prior', question: 'Ship release?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false }],
+    answers: [{ id: 'q-restart-prior', selected: ['Yes'] }],
+  })
+  s.agentOf('a').session.promptEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: qStructuredReply }], source: { kind: 'ds-bot:reply', callId: 'call-qr', rpcId: qRequestId } },
+  })
+  const qAction = {
+    id: 'cq-restart-q',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-restart-prior:0',
+  }
+
+  // If rt.save() transiently fails during finalizeConfirmedCardState, the card stays open
+  // in memory and wait stays open so the next retry can persist and resolve cleanly.
+  const originalSave = s.rt.save
+  let failSaveOnce = true
+  s.rt.save = async (...args) => {
+    if (failSaveOnce) {
+      failSaveOnce = false
+      throw new Error('simulated transient state save error')
+    }
+    return originalSave.apply(s.rt, args)
+  }
+  await assert.rejects(s.fake.handlers.onAction(qAction), /simulated transient state save error/)
+  s.rt.save = originalSave
+  assert.equal(s.rt.state.questions.a?.id, 'q-restart-prior', 'failed save must restore state.questions.a for retry')
+  assert.equal(qWait.status, 'open', 'failed save must not resolve user_question wait prematurely')
+
+  // Retry succeeds via prior.status === 'confirmed': clears state, persists, resolves wait, no duplicate followup.
+  const followupsBeforeQ = s.agentOf('a').followups.length
+  await s.fake.handlers.onAction({ ...qAction })
+  assert.equal(s.agentOf('a').followups.length, followupsBeforeQ, 'must not append duplicate followup on prior confirmed')
+  assert.equal(s.rt.state.questions.a, undefined, 'post-restart prior confirmed must delete state.questions.a')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'post-restart prior confirmed must persist state.questions deletion to state.json')
+  assert.equal(qWait.status, 'resolved', 'post-restart prior confirmed must resolve user_question wait')
+  assert.deepEqual(resolvedWaits.find(item => item.waitId === 'wt-restart-q')?.resolution?.answer, { selected: ['Yes'] })
+
+  // 2) View card: same post-restart shape via submitViewCard -> prior.status === 'confirmed'.
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'next-view', { messageId: 'pre-restart-prior-v' })
+  s.imTurn('a')
+  s.rt.state.views.a = { id: 'v-restart-prior', callId: 'call-vr', title: 'Confirm rollout?', view: { type: 'confirm', id: 'rollout' } }
+  await s.rt.save()
+  const vWait = installCoordWait('v-restart-prior', 'wt-restart-v', 'view')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-restart-prior:'))), 100),
+    'view card must be sent to IM')
+  const vRequestId = `im:telegram:${conn.id}:action:bot1:cq-restart-v`
+  const vStructuredReply = JSON.stringify({
+    kind: 'answer_to_pending_view',
+    tool: 'show_view',
+    callId: 'call-vr',
+    views: [{ id: 'v-restart-prior', title: 'Confirm rollout?', view: { type: 'confirm', id: 'rollout' } }],
+    answers: [{ id: 'v-restart-prior', action: 'confirm', values: { confirmed: true } }],
+  })
+  s.agentOf('a').session.promptEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: vStructuredReply }], source: { kind: 'ds-bot:reply', callId: 'call-vr', rpcId: vRequestId } },
+  })
+  const vAction = {
+    id: 'cq-restart-v',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'v:v-restart-prior:0',
+  }
+  const followupsBeforeV = s.agentOf('a').followups.length
+  await s.fake.handlers.onAction(vAction)
+  assert.equal(s.agentOf('a').followups.length, followupsBeforeV, 'must not append duplicate view followup on prior confirmed')
+  assert.equal(s.rt.state.views.a, undefined, 'post-restart prior confirmed must delete state.views.a')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined,
+    'post-restart prior confirmed must persist state.views deletion to state.json')
+  assert.equal(vWait.status, 'resolved', 'post-restart prior confirmed must resolve view user_question wait')
+  assert.equal(resolvedWaits.filter(item => item.waitId === 'wt-restart-v').length, 1)
+})
+
+test('host PR4910 R4 P1-2: typed numeric "1" redelivery settles cards and finalizes state both in-process and post-restart without hurting new cards', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r4-typed' })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const previousExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = previousExistingCoordDb })
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlush = false
+  s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
+
+  // 1) In-process flush failure on typed "1": card is deleted in memory, data.cards stays open,
+  // and redelivery after flush heals must settle the IM card (edit), persist state deletion, and resolve wait.
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r4-inproc', callId: 'call-r4-1', question: 'In-process typed?', options: [{ label: 'Alpha' }, { label: 'Beta' }] }
+  await s.rt.save()
+  const w1 = installCoordWait('q-r4-inproc', 'wt-r4-inproc', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('In-process typed?'))))
+  const editsBeforeInproc = s.fake.edits.length
+  failFlush = true
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r4-inproc' }), error => error?.durable === false)
+  assert.equal(w1.status, 'open')
+  assert.equal(s.fake.edits.length, editsBeforeInproc, 'failed flush must not settle IM card')
+  failFlush = false
+  await dm(s, 'u1', '1', { messageId: 'msg-r4-inproc' })
+  assert.equal(w1.status, 'resolved', 'in-process typed "1" redelivery must resolve wait')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'in-process typed "1" redelivery must persist state.questions deletion')
+  assert.ok(s.fake.edits.length > editsBeforeInproc, 'in-process typed "1" redelivery must settle & edit the IM card')
+  assert.ok(one.seenInbound?.some(key => key.endsWith(':dm-u1:msg-r4-inproc')))
+
+  // 2) Post-restart shape for typed "1" on question card: pendingImCardClaims is empty,
+  // state.questions.a and data.cards are BOTH still open, DSH already holds durable user/message.
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'next-restart-q', { messageId: 'pre-r4-restart-q' })
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r4-restart', callId: 'call-r4-2', question: 'Restart typed?', options: [{ label: 'Alpha' }, { label: 'Beta' }] }
+  await s.rt.save()
+  const w2 = installCoordWait('q-r4-restart', 'wt-r4-restart', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Restart typed?'))))
+  const typedKeyQ = `${conn.id}:bot1:dm-u1:msg-r4-restart-q`
+  const typedReqIdQ = `im:telegram:${conn.id}:action:bot1:inbound:${typedKeyQ}`
+  const structuredReplyQ = JSON.stringify({
+    kind: 'answer_to_pending_question',
+    tool: 'ask_user',
+    callId: 'call-r4-2',
+    questions: [{ id: 'q-r4-restart', question: 'Restart typed?', options: [{ label: 'Alpha' }, { label: 'Beta' }], multiSelect: false }],
+    answers: [{ id: 'q-r4-restart', selected: ['Alpha'] }],
+  })
+  s.agentOf('a').session.promptEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: structuredReplyQ }], source: { kind: 'ds-bot:reply', callId: 'call-r4-2', rpcId: typedReqIdQ } },
+  })
+  const followupsBeforeRestartQ = s.agentOf('a').followups.length
+  const editsBeforeRestartQ = s.fake.edits.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r4-restart-q' })
+  assert.equal(s.agentOf('a').followups.length, followupsBeforeRestartQ, 'post-restart typed "1" must not send duplicate followup')
+  assert.equal(s.rt.state.questions.a, undefined, 'post-restart typed "1" must delete state.questions.a')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'post-restart typed "1" must persist state.questions deletion to state.json')
+  assert.equal(w2.status, 'resolved', 'post-restart typed "1" must resolve user_question wait')
+  assert.deepEqual(resolvedWaits.find(item => item.waitId === 'wt-r4-restart')?.resolution?.answer, { selected: ['Alpha'] })
+  assert.ok(s.fake.edits.length > editsBeforeRestartQ, 'post-restart typed "1" must settle & edit the IM question card')
+  assert.ok(one.seenInbound?.some(key => key.endsWith(':dm-u1:msg-r4-restart-q')))
+
+  // 3) Cross-card safety: simulate a post-restart redelivery (fresh messageId not in in-memory
+  // seenInboundIds) whose durable DSH receipt answered an earlier card `q-r4-prev`, while a NEW
+  // question `q-r4-new` is open on the same session: it must NOT destroy or settle `q-r4-new`.
+  s.emitEvent('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'next-cross-q', { messageId: 'pre-r4-cross-q' })
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r4-new', callId: 'call-r4-new', question: 'Brand new Q?', options: [{ label: 'One' }, { label: 'Two' }] }
+  await s.rt.save()
+  const wNew = installCoordWait('q-r4-new', 'wt-r4-new', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Brand new Q?'))))
+  const typedKeyCross = `${conn.id}:bot1:dm-u1:msg-r4-cross`
+  const typedReqIdCross = `im:telegram:${conn.id}:action:bot1:inbound:${typedKeyCross}`
+  const structuredReplyPrev = JSON.stringify({
+    kind: 'answer_to_pending_question',
+    tool: 'ask_user',
+    callId: 'call-r4-prev',
+    questions: [{ id: 'q-r4-prev', question: 'Earlier Q?', options: [{ label: 'Old' }], multiSelect: false }],
+    answers: [{ id: 'q-r4-prev', selected: ['Old'] }],
+  })
+  s.agentOf('a').session.promptEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: structuredReplyPrev }], source: { kind: 'ds-bot:reply', callId: 'call-r4-prev', rpcId: typedReqIdCross } },
+  })
+  const editsBeforeCross = s.fake.edits.length
+  const followupsBeforeCross = s.agentOf('a').followups.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r4-cross' })
+  assert.equal(s.agentOf('a').followups.length, followupsBeforeCross, 'cross-card redelivery must not send duplicate followup')
+  assert.equal(s.rt.state.questions.a?.id, 'q-r4-new', 'earlier card receipt must not delete a newly opened question')
+  assert.equal(wNew.status, 'open', 'earlier card receipt must not resolve a newly opened question wait')
+  assert.equal(s.fake.edits.length, editsBeforeCross, 'earlier card receipt must not settle a newly opened IM card')
+  delete s.rt.state.questions.a
+  await s.rt.save()
+
+  // 4) Post-restart shape for typed "1" on view card.
+  s.emitEvent('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await dm(s, 'u1', 'next-restart-v', { messageId: 'pre-r4-restart-v' })
+  s.imTurn('a')
+  s.rt.state.views.a = { id: 'v-r4-restart', callId: 'call-r4-v', title: 'Restart view?', view: { type: 'confirm', id: 'restart-confirm' } }
+  await s.rt.save()
+  const wv = installCoordWait('v-r4-restart', 'wt-r4-restart-v', 'view')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r4-restart:'))), 100))
+  const typedKeyV = `${conn.id}:bot1:dm-u1:msg-r4-restart-v`
+  const typedReqIdV = `im:telegram:${conn.id}:action:bot1:inbound:${typedKeyV}`
+  const vRestartReply = JSON.stringify({
+    kind: 'answer_to_pending_view',
+    tool: 'show_view',
+    callId: 'call-r4-v',
+    views: [{ id: 'v-r4-restart', title: 'Restart view?', view: { type: 'confirm', id: 'restart-confirm' } }],
+    answers: [{ id: 'v-r4-restart', action: 'confirm', values: { confirmed: true } }],
+  })
+  s.agentOf('a').session.promptEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: vRestartReply }], source: { kind: 'ds-bot:reply', callId: 'call-r4-v', rpcId: typedReqIdV } },
+  })
+  const editsBeforeRestartV = s.fake.edits.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r4-restart-v' })
+  assert.equal(s.rt.state.views.a, undefined, 'post-restart typed "1" must delete state.views.a')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined)
+  assert.equal(wv.status, 'resolved', 'post-restart typed "1" must resolve view wait')
+  assert.ok(s.fake.edits.length > editsBeforeRestartV, 'post-restart typed "1" must settle & edit the IM view card')
+})
+
+test('host PR4910 R4 P2-1: confirmDurableCardClaim propagates rt.save() errors without advancing cursor or double-resolving wait', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r4-save-err' })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const wait = {
+    waitId: 'wt-r4-save-err',
+    workId: 'fg-r4-save-err',
+    kind: 'user_question',
+    status: 'open',
+    targetId: 'question:q-r4-save-err',
+    required: true,
+  }
+  openWaits.set('q-r4-save-err', wait)
+  const previousExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => (cardId === 'q-r4-save-err' && wait.status === 'open' ? [wait] : []),
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      if (waitId === wait.waitId) wait.status = status
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = previousExistingCoordDb })
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlush = true
+  s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
+
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r4-save-err', callId: 'call-r4-se', question: 'Persist check?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Persist check?'))))
+
+  const action = {
+    id: 'cq-r4-save-err',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-r4-save-err:0',
+  }
+  await assert.rejects(s.fake.handlers.onAction(action), error => error?.durable === false)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r4-save-err')
+
+  // Flush recovers, but rt.save() fails once inside confirmImCardClaim(..., { throwOnSaveError: true }).
+  failFlush = false
+  const originalSave = s.rt.save
+  let failSaveOnce = true
+  s.rt.save = async (...args) => {
+    if (failSaveOnce) {
+      failSaveOnce = false
+      throw new Error('simulated confirm save boom')
+    }
+    return originalSave.apply(s.rt, args)
+  }
+  const editsBeforeSaveErr = s.fake.edits.length
+  await assert.rejects(s.fake.handlers.onAction({ ...action }), /simulated confirm save boom/,
+    'confirmDurableCardClaim must surface rt.save() failure so IM holds cursor instead of silently advancing')
+  s.rt.save = originalSave
+  assert.equal(s.fake.edits.length, editsBeforeSaveErr, 'failed save must not settle the IM card yet')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r4-save-err',
+    'state.json still holds the old card before retry succeeds')
+
+  // Retry succeeds cleanly: persists card deletion, settles IM card, and does not double-resolve wait.
+  await s.fake.handlers.onAction({ ...action })
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'retry after save heals must persist state.questions deletion')
+  assert.ok(s.fake.edits.length > editsBeforeSaveErr, 'retry after save heals must settle the IM card')
+  assert.equal(wait.status, 'resolved')
+  assert.equal(resolvedWaits.length, 1, 'retry must not resolve user_question wait twice')
+})
+
+test('host PR4910 R5 P1-1 & P2-1: cold-session receiptMatchesCard fails closed via readSessionEvidence and never passes string to sessions.flush()', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r5-cold' })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const previousExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = previousExistingCoordDb })
+
+  s.imTurn('a')
+  s.rt.state.questions.a = { id: 'q-r5-cold', callId: 'call-r5-cold', question: 'Cold check?', options: [{ label: 'Alpha' }, { label: 'Beta' }] }
+  await s.rt.save()
+  const wait = installCoordWait('q-r5-cold', 'wt-r5-cold', 'question')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Cold check?'))))
+
+  // Simulate post-restart COLD session: no live agent or session in memory; all evidence comes from readSessionEvidence.
+  const coldEvents = []
+  const origCtxGet = s.ctx.get
+  s.ctx.get = name => (name === 'agents' ? new Map() : origCtxGet(name))
+  const origReadEvidence = s.rt.readSessionEvidence
+  let evidenceReads = 0
+  s.rt.readSessionEvidence = async (sid) => {
+    evidenceReads += 1
+    if (sid !== 'a') return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+    return { status: 'ok', events: [...coldEvents], persisted: true, source: 'persisted' }
+  }
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  s.rt.findAdmittedForSend = async ({ requestId }) => {
+    const hit = coldEvents.some(ev => ev?.type === 'user/message' && ev.data?.source?.rpcId === requestId)
+    return hit ? { admitted: true, sessionId: 'a', durable: true, userMessage: true } : { admitted: false }
+  }
+  const flushArgs = []
+  const origFlush = s.ctx.sessions.flush
+  s.ctx.sessions.flush = async (arg) => {
+    flushArgs.push(arg)
+    return origFlush(arg)
+  }
+  t.after(() => {
+    s.ctx.get = origCtxGet
+    s.rt.readSessionEvidence = origReadEvidence
+    s.rt.findAdmittedForSend = origFindAdmitted
+    s.ctx.sessions.flush = origFlush
+  })
+
+  // 1) Cold session with persisted receipt belonging to DIFFERENT card `q-r5-other`: fails closed, protects `q-r5-cold`.
+  const reqOther = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r5-other`
+  coldEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r5-other',
+        questions: [{ id: 'q-r5-other', question: 'Older?', options: [{ label: 'Alpha' }], multiSelect: false }],
+        answers: [{ id: 'q-r5-other', selected: ['Alpha'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r5-other', rpcId: reqOther },
+    },
+  })
+  const editsBeforeOther = s.fake.edits.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r5-other' })
+  assert.ok(evidenceReads >= 1, 'cold session must consult readSessionEvidence')
+  assert.equal(s.rt.state.questions.a?.id, 'q-r5-cold', 'cold receipt for older card must NOT delete new card')
+  assert.equal(wait.status, 'open', 'cold receipt for older card must NOT resolve new card wait')
+  assert.equal(s.fake.edits.length, editsBeforeOther, 'cold receipt for older card must NOT settle new IM card')
+
+  // 2) Cold session with unstructured receipt (no structured cardId proof): fails closed, protects `q-r5-cold`.
+  const reqUnstructured = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r5-unstruct`
+  coldEvents.push({
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: 'Alpha' }], source: { kind: 'user', rpcId: reqUnstructured } },
+  })
+  await dm(s, 'u1', '1', { messageId: 'msg-r5-unstruct' })
+  assert.equal(s.rt.state.questions.a?.id, 'q-r5-cold', 'unstructured receipt without cardId proof must fail closed')
+  assert.equal(wait.status, 'open')
+  assert.equal(s.fake.edits.length, editsBeforeOther)
+
+  // 3) Cold session with persisted structured receipt matching `q-r5-cold`: positively matches and finalizes cleanly.
+  const reqMatch = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r5-match`
+  coldEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r5-cold',
+        questions: [{ id: 'q-r5-cold', question: 'Cold check?', options: [{ label: 'Alpha' }, { label: 'Beta' }], multiSelect: false }],
+        answers: [{ id: 'q-r5-cold', selected: ['Alpha'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r5-cold', rpcId: reqMatch },
+    },
+  })
+  await dm(s, 'u1', '1', { messageId: 'msg-r5-match' })
+  assert.equal(s.rt.state.questions.a, undefined, 'positively verified cold receipt must clear state.questions.a')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.equal(wait.status, 'resolved', 'positively verified cold receipt must resolve wait')
+  assert.ok(s.fake.edits.length > editsBeforeOther, 'positively verified cold receipt must settle & edit IM card')
+  assert.ok(flushArgs.every(arg => typeof arg !== 'string'),
+    `ctx.sessions.flush must never receive a raw string sessionId, got ${JSON.stringify(flushArgs)}`)
+})
+
+test('host PR4910 R7 P2-1: post-restart consumedCardAction finalizes live host question/view cards and resolves waits when data.cards was lost', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-imdur-r7-'))
+  const box = reapSeededHome(t, home)
+  const connId = 'im_r7cons01'
+  const seed = TEAM()
+  seed.im = {
+    connections: {
+      [connId]: {
+        id: connId,
+        platform: 'telegram',
+        account: { id: 'bot1', name: '@fakebot' },
+        botId: 'a',
+        settings: {},
+        secrets: {},
+        enabled: true,
+        paired: [{ id: 'u1', name: 'U1', at: 1 }],
+        requests: [],
+        chats: { 'dm-u1': { kind: 'direct', title: 'u1', at: 1 } },
+        createdAt: Date.now(),
+      },
+    },
+  }
+  seed.questions = {
+    a: { id: 'q-r7-cons', callId: 'call-r7-q', question: 'Ship R7?', options: [{ label: 'Yes' }, { label: 'No' }] },
+  }
+  seed.views = {
+    a: { id: 'v-r7-cons', callId: 'call-r7-v', title: 'Approve R7?', view: { type: 'confirm', id: 'approve-r7' } },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  mkdirSync(join(home, 'im'), { recursive: true })
+  // Simulate lost IM runtime cards after crash/restart (data.cards is empty, pendingImCardClaims is empty).
+  writeFileSync(join(home, 'im', `${connId}.json`), JSON.stringify({ runtime: {}, cards: {}, sent: {} }))
+
+  const s = box.session = await start({ home })
+  await until(() => s.fake.connects >= 1)
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, targetPrefix) => {
+    const wait = {
+      waitId,
+      workId: `fg-${waitId}`,
+      kind: 'user_question',
+      status: 'open',
+      targetId: `${targetPrefix}:${cardId}`,
+      required: true,
+    }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const qWait = installCoordWait('q-r7-cons', 'wt-r7-cons-q', 'question')
+  const vWait = installCoordWait('v-r7-cons', 'wt-r7-cons-v', 'view')
+  const prevExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = prevExistingCoordDb })
+
+  // Seed durable structured receipts in DSH session for both button actions.
+  const qReqId = `im:telegram:${connId}:action:bot1:cq-r7-cons-q`
+  const vReqId = `im:telegram:${connId}:action:bot1:cq-r7-cons-v`
+  s.agentOf('a').session.promptEvents.push(
+    {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: JSON.stringify({
+          kind: 'answer_to_pending_question',
+          tool: 'ask_user',
+          callId: 'call-r7-q',
+          questions: [{ id: 'q-r7-cons', question: 'Ship R7?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false }],
+          answers: [{ id: 'q-r7-cons', selected: ['Yes'] }],
+        }) }],
+        source: { kind: 'ds-bot:reply', callId: 'call-r7-q', rpcId: qReqId },
+      },
+    },
+    {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: JSON.stringify({
+          kind: 'answer_to_pending_view',
+          tool: 'show_view',
+          callId: 'call-r7-v',
+          views: [{ id: 'v-r7-cons', title: 'Approve R7?', view: { type: 'confirm', id: 'approve-r7' } }],
+          answers: [{ id: 'v-r7-cons', action: 'confirm', values: { confirmed: true } }],
+        }) }],
+        source: { kind: 'ds-bot:reply', callId: 'call-r7-v', rpcId: vReqId },
+      },
+    },
+  )
+
+  const followupsBefore = s.agentOf('a').followups.length
+  // Button presses miss openCard (data.cards was empty), so answerQuestionCard/answerViewCard return false
+  // and onAction falls into consumedCardAction -> finalizeConfirmedCardState.
+  await s.fake.handlers.onAction({
+    id: 'cq-r7-cons-q',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-r7-cons:0',
+  })
+  await s.fake.handlers.onAction({
+    id: 'cq-r7-cons-v',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'v:v-r7-cons:0',
+  })
+
+  assert.equal(s.agentOf('a').followups.length, followupsBefore, 'consumedCardAction must not send duplicate followups')
+  assert.equal(s.rt.state.questions.a, undefined, 'consumedCardAction must finalize live host question card')
+  assert.equal(s.rt.state.views.a, undefined, 'consumedCardAction must finalize live host view card')
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(saved.questions.a, undefined, 'consumedCardAction must persist question deletion to state.json')
+  assert.equal(saved.views.a, undefined, 'consumedCardAction must persist view deletion to state.json')
+  assert.equal(qWait.status, 'resolved', 'consumedCardAction must resolve question wait')
+  assert.equal(vWait.status, 'resolved', 'consumedCardAction must resolve view wait')
+  assert.deepEqual(resolvedWaits.map(item => item.waitId), ['wt-r7-cons-q', 'wt-r7-cons-v'])
+})
+
+test('host PR4910 R8 P1: cross-bot group card redelivery of "1" checks confirmStaleActionReceipt and never mis-answers Bot B new question/view', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+
+  // Add Bot B and a shared group room bound to IM group chat `grp-r8`.
+  s.rt.state.bots.b = { id: 'b', name: 'Builder', role: 'Build', sessionId: 'b', createdAt: 2 }
+  s.rt.state.rooms.roomR8 = {
+    id: 'roomR8',
+    name: 'R8 Room',
+    members: ['a', 'b'],
+    sessions: { a: 'g-r8-a', b: 'g-r8-b' },
+    log: [],
+    seq: 0,
+  }
+  one.chats['grp-r8'] = { kind: 'group', title: 'R8 Room', at: 1, target: { roomId: 'roomR8' } }
+  await s.rt.save()
+  s.rt.groupOwners.set('g-r8-a', { botId: 'a', roomId: 'roomR8' })
+  s.rt.groupOwners.set('g-r8-b', { botId: 'b', roomId: 'roomR8' })
+
+  const groupOrigin = { connId: conn.id, chatKey: 'grp-r8', senderId: 'u1', binding: 'room:roomR8' }
+  const sendGroupNum = (messageId) => s.fake.handlers.onMessage({
+    chat: { key: 'grp-r8', kind: 'group', title: 'R8 Room' },
+    sender: { id: 'u1', name: 'U1' },
+    text: '1',
+    mentioned: true,
+    messageId,
+  })
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlushA = false
+  s.ctx.sessions.flush = async (session) => (failFlushA && session?.id === 'g-r8-a' ? false : realFlush(session))
+  t.after(() => { s.ctx.sessions.flush = realFlush })
+
+  // 1) Question card on Bot B (`g-r8-b`) while Bot A (`g-r8-a`) already admitted `"1"` (`msg-r8-q`).
+  s.rt.state.questions['g-r8-b'] = {
+    id: 'q-r8-botb',
+    callId: 'call-r8-qb',
+    question: 'Bot B question?',
+    options: [{ label: 'Opt1' }, { label: 'Opt2' }],
+    imOrigin: groupOrigin,
+    roomId: 'roomR8',
+  }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Bot B question?'))),
+    'Bot B question card must be sent to group chat')
+
+  const typedReqQ = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:grp-r8:msg-r8-q`
+  s.agentOf('g-r8-a').session.promptEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r8-qa',
+        questions: [{ id: 'q-r8-bota', question: 'Bot A old?', options: [{ label: 'Old' }], multiSelect: false }],
+        answers: [{ id: 'q-r8-bota', selected: ['Old'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r8-qa', rpcId: typedReqQ },
+    },
+  })
+
+  const followupsBStart = s.agentOf('g-r8-b').followups.length
+  const editsBeforeQ = s.fake.edits.length
+  // 1a) Bot A's receipt is UNCONFIRMED: redelivered "1" must reject retryably (durable: false), NOT answer Bot B.
+  failFlushA = true
+  await assert.rejects(sendGroupNum('msg-r8-q'), error => error?.durable === false,
+    'unconfirmed cross-bot receipt on Bot A must throw durable: false instead of answering Bot B')
+  assert.equal(s.agentOf('g-r8-b').followups.length, followupsBStart, 'Bot B must receive zero followups')
+  assert.equal(s.rt.state.questions['g-r8-b']?.id, 'q-r8-botb', 'Bot B question must stay open')
+  assert.equal(s.fake.edits.length, editsBeforeQ, 'Bot B IM card must not be settled')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r8:msg-r8-q')), false, 'cursor/seenInbound must not advance on unconfirmed')
+
+  // 1b) Bot A's receipt is CONFIRMED: redelivered "1" confirms Bot A and persists seenInbound WITHOUT touching Bot B.
+  failFlushA = false
+  await sendGroupNum('msg-r8-q')
+  assert.equal(s.agentOf('g-r8-b').followups.length, followupsBStart, 'confirmed Bot A receipt must never send followup to Bot B')
+  assert.equal(s.rt.state.questions['g-r8-b']?.id, 'q-r8-botb', 'Bot B question must remain intact')
+  assert.equal(s.fake.edits.length, editsBeforeQ, 'Bot B IM card must remain unsettled')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r8:msg-r8-q')), true, 'seenInbound persisted once Bot A receipt confirmed')
+
+  // Clear Bot B question so Bot B's view becomes newestOpenCard.
+  delete s.rt.state.questions['g-r8-b']
+  await s.rt.save()
+
+  // 2) View card on Bot B (`g-r8-b`) while Bot A (`g-r8-a`) already admitted `"1"` (`msg-r8-v`).
+  s.rt.state.views['g-r8-b'] = {
+    id: 'v-r8-botb',
+    callId: 'call-r8-vb',
+    title: 'Bot B view?',
+    view: { type: 'confirm', id: 'botb-confirm' },
+    imOrigin: groupOrigin,
+    roomId: 'roomR8',
+  }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r8-botb:'))), 100),
+    'Bot B view card must be sent to group chat')
+
+  const typedReqV = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:grp-r8:msg-r8-v`
+  s.agentOf('g-r8-a').session.promptEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_view',
+        tool: 'show_view',
+        callId: 'call-r8-va',
+        views: [{ id: 'v-r8-bota', title: 'Bot A old view?', view: { type: 'confirm', id: 'bota-confirm' } }],
+        answers: [{ id: 'v-r8-bota', action: 'confirm', values: { confirmed: true } }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r8-va', rpcId: typedReqV },
+    },
+  })
+
+  const editsBeforeV = s.fake.edits.length
+  // 2a) Bot A's receipt is UNCONFIRMED: redelivered "1" rejects retryably, leaves Bot B view untouched.
+  failFlushA = true
+  await assert.rejects(sendGroupNum('msg-r8-v'), error => error?.durable === false,
+    'unconfirmed cross-bot receipt on Bot A must throw durable: false instead of answering Bot B view')
+  assert.equal(s.agentOf('g-r8-b').followups.length, followupsBStart)
+  assert.equal(s.rt.state.views['g-r8-b']?.id, 'v-r8-botb')
+  assert.equal(s.fake.edits.length, editsBeforeV)
+
+  // 2b) Bot A's receipt is CONFIRMED: persists seenInbound and leaves Bot B view completely untouched.
+  failFlushA = false
+  await sendGroupNum('msg-r8-v')
+  assert.equal(s.agentOf('g-r8-b').followups.length, followupsBStart)
+  assert.equal(s.rt.state.views['g-r8-b']?.id, 'v-r8-botb')
+  assert.equal(s.fake.edits.length, editsBeforeV)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r8:msg-r8-v')), true)
+})
+
+test('host PR4910 R9 P1: confirmStaleActionReceipt matching THIS open question/view on a rotated member segment finalizes host state, wait, and IM card', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+
+  s.rt.state.rooms.roomR9 = {
+    id: 'roomR9',
+    name: 'R9 Room',
+    members: ['a'],
+    sessions: { a: 'g-r9-a-now' },
+    segments: { a: [{ sessionId: 'g-r9-a-old', at: 1 }] },
+    log: [],
+    seq: 0,
+  }
+  one.chats['grp-r9'] = { kind: 'group', title: 'R9 Room', at: 1, target: { roomId: 'roomR9' } }
+  await s.rt.save()
+  s.rt.groupOwners.set('g-r9-a-now', { botId: 'a', roomId: 'roomR9' })
+  s.rt.pastOwners.set('g-r9-a-old', { botId: 'a', roomId: 'roomR9' })
+
+  const groupOrigin = { connId: conn.id, chatKey: 'grp-r9', senderId: 'u1', binding: 'room:roomR9' }
+  const sendGroupNum = (messageId) => s.fake.handlers.onMessage({
+    chat: { key: 'grp-r9', kind: 'group', title: 'R9 Room' },
+    sender: { id: 'u1', name: 'U1' },
+    text: '1',
+    mentioned: true,
+    messageId,
+  })
+
+  const openWaits = new Map()
+  const resolvedWaits = []
+  const installCoordWait = (cardId, waitId, kind) => {
+    const wait = { waitId, workId: `wk-${waitId}`, kind: 'user_question', targetId: `${kind}:${cardId}`, status: 'open' }
+    openWaits.set(cardId, wait)
+    return wait
+  }
+  const qWait = installCoordWait('q-r9-seg', 'wt-r9-seg-q', 'question')
+  const vWait = installCoordWait('v-r9-seg', 'wt-r9-seg-v', 'view')
+  const prevExistingCoordDb = s.rt.existingCoordDb
+  s.rt.existingCoordDb = () => ({
+    readonly: false,
+    isClosed: () => false,
+    findUserQuestionWaitsByCard: ({ cardId }) => {
+      const wait = openWaits.get(cardId)
+      return wait !== undefined && wait.status === 'open' ? [wait] : []
+    },
+    getWork: workId => ({ workId, kind: 'foreground', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    getWorkBySessionId: () => undefined,
+    listWorks: () => [],
+    peekReady: () => undefined,
+    transaction: fn => fn(),
+    resolveWait: ({ waitId, status, resolution }) => {
+      resolvedWaits.push({ waitId, status, resolution })
+      for (const wait of openWaits.values()) {
+        if (wait.waitId === waitId) wait.status = status
+      }
+    },
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  t.after(() => { s.rt.existingCoordDb = prevExistingCoordDb })
+
+  // 1) Open question on current member session `g-r9-a-now`, while its durable
+  // receipt lives on rotated member segment `g-r9-a-old` (so `confirmActionAdmission`
+  // on `g-r9-a-now` returns 'absent' and `confirmStaleActionReceipt` finds it).
+  s.rt.state.questions['g-r9-a-now'] = {
+    id: 'q-r9-seg',
+    callId: 'call-r9-q',
+    question: 'R9 rotated question?',
+    options: [{ label: 'OptA' }, { label: 'OptB' }],
+    imOrigin: groupOrigin,
+    roomId: 'roomR9',
+  }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R9 rotated question?'))),
+    'question card must be sent to group chat')
+
+  const typedReqQ = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:grp-r9:msg-r9-q`
+  s.agentOf('g-r9-a-old').session.promptEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r9-q',
+        questions: [{ id: 'q-r9-seg', question: 'R9 rotated question?', options: [{ label: 'OptA' }, { label: 'OptB' }], multiSelect: false }],
+        answers: [{ id: 'q-r9-seg', selected: ['OptA'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r9-q', rpcId: typedReqQ },
+    },
+  })
+
+  // Confirm precondition: scoped `confirmActionAdmission` misses the rotated segment.
+  const directCheckQ = await s.rt.findAdmittedForSend({
+    ref: 'g-r9-a-now',
+    refs: ['g-r9-a-now'],
+    requestId: typedReqQ,
+    callerSupplied: true,
+    targetOnly: true,
+  })
+  assert.equal(directCheckQ.admitted, false, 'direct session scan must miss rotated member segment so stale branch runs')
+
+  const followupsNowBeforeQ = s.agentOf('g-r9-a-now').followups.length
+  const editsBeforeQ = s.fake.edits.length
+  await sendGroupNum('msg-r9-q')
+
+  assert.equal(s.agentOf('g-r9-a-now').followups.length, followupsNowBeforeQ, 'must not append duplicate followup')
+  assert.equal(s.rt.state.questions['g-r9-a-now'], undefined, 'matching stale proof must clear live host question')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions['g-r9-a-now'], undefined,
+    'matching stale proof must persist question deletion to state.json')
+  assert.equal(qWait.status, 'resolved', 'matching stale proof must resolve user_question wait')
+  assert.deepEqual(resolvedWaits.at(-1)?.resolution, {
+    kind: 'question',
+    cardId: 'q-r9-seg',
+    sessionId: 'g-r9-a-now',
+    answer: { selected: ['OptA'] },
+  })
+  assert.ok(s.fake.edits.length > editsBeforeQ, 'matching stale proof must settle IM question card')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r9:msg-r9-q')), true)
+
+  // 2) Same flow for a view card on `g-r9-a-now` with durable receipt on `g-r9-a-old`.
+  s.rt.state.views['g-r9-a-now'] = {
+    id: 'v-r9-seg',
+    callId: 'call-r9-v',
+    title: 'R9 rotated view?',
+    view: { type: 'confirm', id: 'r9-confirm' },
+    imOrigin: groupOrigin,
+    roomId: 'roomR9',
+  }
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.buttons?.some(button => String(button.data).startsWith('v:v-r9-seg:'))), 100),
+    'view card must be sent to group chat')
+
+  const typedReqV = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:grp-r9:msg-r9-v`
+  s.agentOf('g-r9-a-old').session.promptEvents.push({
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_view',
+        tool: 'show_view',
+        callId: 'call-r9-v',
+        views: [{ id: 'v-r9-seg', title: 'R9 rotated view?', view: { type: 'confirm', id: 'r9-confirm' } }],
+        answers: [{ id: 'v-r9-seg', action: 'r9-confirm', values: { confirmed: true } }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r9-v', rpcId: typedReqV },
+    },
+  })
+
+  const directCheckV = await s.rt.findAdmittedForSend({
+    ref: 'g-r9-a-now',
+    refs: ['g-r9-a-now'],
+    requestId: typedReqV,
+    callerSupplied: true,
+    targetOnly: true,
+  })
+  assert.equal(directCheckV.admitted, false, 'direct session scan must miss rotated member segment so stale branch runs for view')
+
+  const followupsNowBeforeV = s.agentOf('g-r9-a-now').followups.length
+  const editsBeforeV = s.fake.edits.length
+  await sendGroupNum('msg-r9-v')
+
+  assert.equal(s.agentOf('g-r9-a-now').followups.length, followupsNowBeforeV, 'must not append duplicate followup for view')
+  assert.equal(s.rt.state.views['g-r9-a-now'], undefined, 'matching stale proof must clear live host view')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views['g-r9-a-now'], undefined,
+    'matching stale proof must persist view deletion to state.json')
+  assert.equal(vWait.status, 'resolved', 'matching stale proof must resolve view user_question wait')
+  assert.deepEqual(resolvedWaits.at(-1)?.resolution, {
+    kind: 'view',
+    cardId: 'v-r9-seg',
+    sessionId: 'g-r9-a-now',
+    action: 'r9-confirm',
+    values: { confirmed: true },
+  })
+  assert.ok(s.fake.edits.length > editsBeforeV, 'matching stale proof must settle IM view card')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':grp-r9:msg-r9-v')), true)
+})
+
+test('host PR4910 R12 P1: post-restart checkPriorImAdmission and cardKey-less consumedCardAction finalize matching open cards, reject on read error, and protect unrelated newer cards', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r12' })
+
+  const { work } = s.rt.coordDb.createWork({ botId: 'a', kind: 'foreground', sessionId: 'a', priority: 'interactive' })
+  s.rt.coordDb.parkWaiting(work.workId)
+  const openWaitFor = (targetId) => s.rt.coordDb
+    .listWaits({ workId: work.workId, status: 'open' })
+    .find(item => item.targetId === targetId)
+
+  // 1) Post-restart shadowed `"1"` entering `checkPriorImAdmission`:
+  // Open question `q-r12-shadow` on session `a`, shadowed by a newer approval card `a:<id>`
+  // so `onMessage` does NOT enter `answerQuestionCard` and hits `checkPriorImAdmission` instead.
+  s.imTurn('a')
+  s.rt.state.questions.a = {
+    id: 'q-r12-shadow',
+    callId: 'call-r12-q',
+    question: 'R12 shadowed question?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+  }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:q-r12-shadow', required: true })
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R12 shadowed question?'))))
+
+  const emitApproval = (reason) => {
+    const fns = s.ctx.listeners.get('approval/request') ?? []
+    const req = { agent: { id: 'a' }, toolName: 'bash', reason, signal: new AbortController().signal }
+    const hang = () => new Promise(() => {})
+    return [...fns].reduce((rest, listener) => () => listener(req, rest), hang)()
+  }
+
+  // Emit a newer approval card on the same chat so `newestOpenCard` picks `a:<id>` over `q:q-r12-shadow`.
+  const appr1Promise = emitApproval('Shadow R12 step 1')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Shadow R12 step 1')), 100),
+    'newer approval card must shadow the open question card')
+  const appr1Id = s.rt.approvalsView().find(entry => entry.reason === 'Shadow R12 step 1')?.id
+  assert.ok(appr1Id !== undefined)
+  t.after(async () => {
+    for (const appr of s.rt.approvalsView()) s.rt.answerApproval(appr.id, 'reject')
+    await appr1Promise.catch(() => {})
+  })
+
+  const typedReqQ = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r12-q`
+  const qReceiptEvent = {
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_question',
+        tool: 'ask_user',
+        callId: 'call-r12-q',
+        questions: [{ id: 'q-r12-shadow', question: 'R12 shadowed question?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false }],
+        answers: [{ id: 'q-r12-shadow', selected: ['Yes'] }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r12-q', rpcId: typedReqQ },
+    },
+  }
+
+  // Simulate cold post-restart session where readSessionEvidence first fails transiently.
+  const origCtxGet = s.ctx.get
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  const origReadEvidence = s.rt.readSessionEvidence
+  let failEvidenceRead = true
+  let coldEvents = [qReceiptEvent]
+  s.ctx.get = name => (name === 'agents' ? new Map() : origCtxGet(name))
+  s.rt.findAdmittedForSend = async (args) => {
+    if (args?.requestId === typedReqQ) return { admitted: true, durable: true, userMessage: true, sessionId: 'a' }
+    return origFindAdmitted(args)
+  }
+  s.rt.readSessionEvidence = async (sid) => {
+    if (sid !== 'a') return { status: 'not_found', events: [], persisted: true }
+    if (failEvidenceRead) return { status: 'error', error: new Error('transient disk read error') }
+    return { status: 'ok', events: [...coldEvents], persisted: true }
+  }
+  t.after(() => {
+    s.ctx.get = origCtxGet
+    s.rt.findAdmittedForSend = origFindAdmitted
+    s.rt.readSessionEvidence = origReadEvidence
+  })
+
+  // 1a) Transient read error during `receiptMatchesCard` must reject `durable: false` and NOT ack `seenInbound`.
+  const editsBeforeQ = s.fake.edits.length
+  await assert.rejects(
+    dm(s, 'u1', '1', { messageId: 'msg-r12-q' }),
+    error => error?.durable === false,
+    'transient evidence read failure must reject durable: false instead of acking seenInbound',
+  )
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-q')), false,
+    'seenInbound must NOT persist when evidence lookup failed')
+  assert.equal(s.rt.state.questions.a?.id, 'q-r12-shadow', 'question card stays open on read failure')
+  assert.ok(openWaitFor('question:q-r12-shadow') !== undefined)
+
+  // 1b) Once evidence read succeeds, shadowed redelivery via `checkPriorImAdmission` finalizes state.json, wait, and data.cards.
+  failEvidenceRead = false
+  await dm(s, 'u1', '1', { messageId: 'msg-r12-q' })
+  assert.equal(s.rt.state.questions.a, undefined, 'checkPriorImAdmission must delete matching open question')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined,
+    'checkPriorImAdmission must persist question deletion to state.json')
+  assert.equal(openWaitFor('question:q-r12-shadow'), undefined, 'checkPriorImAdmission must resolve SQLite user_question wait')
+  assert.ok(s.fake.edits.length > editsBeforeQ, 'checkPriorImAdmission must settle open q: card in data.cards')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-q')), true,
+    'seenInbound persists after card & wait are durably finalized')
+
+  // 2) Post-restart `!card V99 ok` entering `consumedCardAction(..., undefined, ...)`:
+  // View `v-r12-code` exists in state.views.a (and SQLite wait) while data.cards has NO V99 entry.
+  s.rt.state.views.a = {
+    id: 'v-r12-code',
+    callId: 'call-r12-v',
+    title: 'R12 form view',
+    view: { type: 'confirm', id: 'r12-confirm' },
+  }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'view:v-r12-code', required: true })
+  const typedReqV = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r12-v`
+  coldEvents = [{
+    type: 'user/message',
+    data: {
+      content: [{ type: 'text', text: JSON.stringify({
+        kind: 'answer_to_pending_view',
+        tool: 'show_view',
+        callId: 'call-r12-v',
+        views: [{ id: 'v-r12-code', title: 'R12 form view', view: { type: 'confirm', id: 'r12-confirm' } }],
+        answers: [{ id: 'v-r12-code', action: 'r12-confirm', values: { confirmed: true } }],
+      }) }],
+      source: { kind: 'ds-bot:reply', callId: 'call-r12-v', rpcId: typedReqV },
+    },
+  }]
+  s.rt.findAdmittedForSend = async (args) => {
+    if (args?.requestId === typedReqV) return { admitted: true, durable: true, userMessage: true, sessionId: 'a' }
+    return origFindAdmitted(args)
+  }
+
+  await dm(s, 'u1', '!card V99 ok', { messageId: 'msg-r12-v' })
+  assert.equal(s.rt.state.views.a, undefined, 'cardKey-less consumedCardAction must clear matching live view')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined,
+    'cardKey-less consumedCardAction must persist view deletion to state.json')
+  assert.equal(openWaitFor('view:v-r12-code'), undefined, 'cardKey-less consumedCardAction must resolve SQLite view wait')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-v')), true)
+
+  // 3) Unrelated newer question `q-r12-new` and view `v-r12-new` on session `a` must NOT be touched
+  // when redelivered receipts from older cards `q-r12-old` / `v-r12-old` hit those exact same paths.
+  s.rt.state.questions.a = {
+    id: 'q-r12-new',
+    callId: 'call-r12-qnew',
+    question: 'Unrelated newer question?',
+    options: [{ label: 'Keep' }],
+  }
+  s.rt.state.views.a = {
+    id: 'v-r12-new',
+    callId: 'call-r12-vnew',
+    title: 'Unrelated newer view?',
+    view: { type: 'confirm', id: 'keep-confirm' },
+  }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:q-r12-new', required: true })
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'view:v-r12-new', required: true })
+  const typedReqOldQ = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r12-oldq`
+  const typedReqOldV = `im:telegram:${conn.id}:action:bot1:inbound:${conn.id}:bot1:dm-u1:msg-r12-oldv`
+  coldEvents = [
+    {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: JSON.stringify({
+          kind: 'answer_to_pending_question',
+          tool: 'ask_user',
+          callId: 'call-r12-qold',
+          questions: [{ id: 'q-r12-old', question: 'Old?', options: [{ label: 'Old' }], multiSelect: false }],
+          answers: [{ id: 'q-r12-old', selected: ['Old'] }],
+        }) }],
+        source: { kind: 'ds-bot:reply', callId: 'call-r12-qold', rpcId: typedReqOldQ },
+      },
+    },
+    {
+      type: 'user/message',
+      data: {
+        content: [{ type: 'text', text: JSON.stringify({
+          kind: 'answer_to_pending_view',
+          tool: 'show_view',
+          callId: 'call-r12-vold',
+          views: [{ id: 'v-r12-old', title: 'Old view?', view: { type: 'confirm', id: 'old-confirm' } }],
+          answers: [{ id: 'v-r12-old', action: 'old-confirm', values: { confirmed: true } }],
+        }) }],
+        source: { kind: 'ds-bot:reply', callId: 'call-r12-vold', rpcId: typedReqOldV },
+      },
+    },
+  ]
+  s.rt.findAdmittedForSend = async (args) => {
+    if (args?.requestId === typedReqOldQ || args?.requestId === typedReqOldV) {
+      return { admitted: true, durable: true, userMessage: true, sessionId: 'a' }
+    }
+    return origFindAdmitted(args)
+  }
+
+  // Re-shadow with an even newer approval card so `"1"` hits `checkPriorImAdmission`.
+  const appr2Promise = emitApproval('Shadow R12 step 3')
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Shadow R12 step 3')), 100))
+  t.after(async () => {
+    for (const appr of s.rt.approvalsView()) s.rt.answerApproval(appr.id, 'reject')
+    await appr2Promise.catch(() => {})
+  })
+
+  const editsBeforeOld = s.fake.edits.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r12-oldq' })
+  await dm(s, 'u1', '!card V88 old', { messageId: 'msg-r12-oldv' })
+
+  assert.equal(s.rt.state.questions.a?.id, 'q-r12-new', 'unrelated newer question must stay open')
+  assert.equal(s.rt.state.views.a?.id, 'v-r12-new', 'unrelated newer view must stay open')
+  assert.ok(openWaitFor('question:q-r12-new') !== undefined, 'unrelated newer question wait must stay open')
+  assert.ok(openWaitFor('view:v-r12-new') !== undefined, 'unrelated newer view wait must stay open')
+  assert.equal(s.fake.edits.length, editsBeforeOld, 'unrelated newer IM cards must NOT be settled')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-oldq')), true)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r12-oldv')), true)
+})
+
+test('host PR4910 R13 P1-1: IM button, !card, and numeric answers on held coordDirectContinuation hold cursor without stale/fallback and settle once pumped', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { conn, one } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r13-p1' })
+  s.imTurn('a')
+  const dmOrigin = { connId: conn.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' }
+  const promptsBefore = s.prompts.length
+
+  const makePausedWork = (targetId) => {
+    const { work } = s.rt.coordDb.createWork({ botId: 'a', kind: 'task', sessionId: 'a', priority: 'interactive' })
+    s.rt.coordDb.parkWaiting(work.workId)
+    s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId, required: true })
+    s.rt.coordDb.pauseWork(work.workId, { reason: 'paused-r13' })
+    return work
+  }
+  const openWaitCount = workId => s.rt.coordDb.listWaits({ workId, status: 'open' }).length
+
+  // --- 1) Button press on paused coordDirectContinuation question ---
+  const qBtn = { id: 'q-r13-btn', callId: 'call-r13-btn', question: 'R13 btn question?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  const wBtn = makePausedWork(`question:${qBtn.id}`)
+  s.rt.state.questions.a = qBtn
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R13 btn question?'))))
+
+  const btnAction = {
+    id: 'act-r13-btn',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: `q:${qBtn.id}:0`,
+  }
+  const staleBeforeBtn = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false,
+    'held coordDirectContinuation button press must reject durable: false')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, qBtn.id,
+    'held IM button answer must preserve question in state.json')
+  assert.equal(openWaitCount(wBtn.workId), 1, 'wait must remain open while continuation is held')
+
+  // Redelivery while still paused must keep rejecting durable: false and NEVER emit stale.
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false,
+    'redelivery while continuation still held must reject durable: false instead of stale')
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBeforeBtn)
+  assert.equal(openWaitCount(wBtn.workId), 1)
+
+  // Resume work & pump continuation into DSH -> deferred imClaim settles, redelivery settles IM card.
+  const editsBeforeBtn = s.fake.edits.length
+  s.rt.coordDb.resumeWork(wBtn.workId, { resumeChain: false })
+  await s.rt.scanPendingDirectContinuations()
+  assert.ok(await until(() => openWaitCount(wBtn.workId) === 0, 100),
+    'pumping held continuation into DSH must settle deferred imClaim and resolve wait')
+  await s.fake.handlers.onAction(btnAction)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.ok(s.fake.edits.length > editsBeforeBtn, 'button IM card must settle after durable pump')
+
+  // Complete wBtn's turn so session `a` claim clears for the next work.
+  const btnMsg = s.agentOf('a').followups.at(-1)
+  s.emitEvent('a', 'turn/start', { turn: 10 })
+  s.emitEvent('a', 'user/message', { content: btnMsg.content, source: btnMsg.source })
+  s.emitEvent('a', 'turn/end', { turn: 10, reason: { kind: 'completed' } })
+  await Promise.resolve()
+
+  // --- 2) Bare numeric `"1"` on paused coordDirectContinuation question ---
+  const qNum = { id: 'q-r13-num', callId: 'call-r13-num', question: 'R13 num question?', options: [{ label: 'Alpha' }, { label: 'Beta' }], imOrigin: dmOrigin }
+  const wNum = makePausedWork(`question:${qNum.id}`)
+  s.rt.state.questions.a = qNum
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R13 num question?'))))
+
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r13-num' }), error => error?.durable === false,
+    'held numeric card answer must reject durable: false')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, qNum.id)
+  assert.equal(openWaitCount(wNum.workId), 1)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-num')), false)
+
+  // Redelivery while still paused must NOT fall through to rt.sendUser("1")!
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r13-num' }), error => error?.durable === false)
+  assert.equal(s.prompts.length, promptsBefore, 'held numeric redelivery must NEVER fall through to ordinary sendUser("1")')
+  assert.equal(openWaitCount(wNum.workId), 1)
+
+  const editsBeforeNum = s.fake.edits.length
+  s.rt.coordDb.resumeWork(wNum.workId, { resumeChain: false })
+  await s.rt.scanPendingDirectContinuations()
+  assert.ok(await until(() => openWaitCount(wNum.workId) === 0, 100))
+  await dm(s, 'u1', '1', { messageId: 'msg-r13-num' })
+  assert.equal(s.prompts.length, promptsBefore, 'confirmed numeric redelivery must never enqueue ordinary prompt')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.ok(s.fake.edits.length > editsBeforeNum)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-num')), true)
+
+  const numMsg = s.agentOf('a').followups.at(-1)
+  s.emitEvent('a', 'turn/start', { turn: 11 })
+  s.emitEvent('a', 'user/message', { content: numMsg.content, source: numMsg.source })
+  s.emitEvent('a', 'turn/end', { turn: 11, reason: { kind: 'completed' } })
+  await Promise.resolve()
+
+  // --- 3) `!card V...` form reply on paused coordDirectContinuation view ---
+  const vForm = {
+    id: 'v-r13-form',
+    callId: 'call-r13-form',
+    title: 'R13 form view',
+    imOrigin: dmOrigin,
+    view: {
+      type: 'form',
+      id: 'r13-form',
+      fields: [{ id: 'note', label: 'Note', value: 'Default' }],
+    },
+  }
+  const wForm = makePausedWork(`view:${vForm.id}`)
+  s.rt.state.views.a = vForm
+  await s.rt.save()
+  const formSent = await until(() => s.fake.sent.find(entry => entry.text?.includes('R13 form view') && /!card\s+(V\d+)/i.test(entry.text)))
+  assert.ok(formSent, 'form view card with !card code must be sent to IM')
+  const viewCode = /!card\s+(V\d+)/i.exec(formSent.text)[1]
+
+  const staleBeforeForm = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+  await assert.rejects(dm(s, 'u1', `!card ${viewCode}\n1: hello`, { messageId: 'msg-r13-form' }), error => error?.durable === false,
+    'held !card form reply must reject durable: false')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a?.id, vForm.id)
+  assert.equal(openWaitCount(wForm.workId), 1)
+
+  // Redelivery while still paused must keep rejecting durable: false and NEVER reply stale.
+  await assert.rejects(dm(s, 'u1', `!card ${viewCode}\n1: hello`, { messageId: 'msg-r13-form' }), error => error?.durable === false)
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBeforeForm)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-form')), false)
+
+  const editsBeforeForm = s.fake.edits.length
+  s.rt.coordDb.resumeWork(wForm.workId, { resumeChain: false })
+  await s.rt.scanPendingDirectContinuations()
+  assert.ok(await until(() => openWaitCount(wForm.workId) === 0, 100))
+  await dm(s, 'u1', `!card ${viewCode}\n1: hello`, { messageId: 'msg-r13-form' })
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined)
+  assert.ok(s.fake.edits.length > editsBeforeForm)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-form')), true)
+  assert.equal(s.prompts.length, promptsBefore)
+})
+
+test('host PR4910 R13 P1-2: unloaded session after flush() === false restores deferred IM card on redelivery (button, !card, numeric) instead of stale or sendUser', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r13-p2' })
+  s.imTurn('a')
+  const promptsBefore = s.prompts.length
+
+  const { work } = s.rt.coordDb.createWork({ botId: 'a', kind: 'foreground', sessionId: 'a', priority: 'interactive' })
+  s.rt.coordDb.parkWaiting(work.workId)
+  const openWaitFor = targetId => s.rt.coordDb
+    .listWaits({ workId: work.workId, status: 'open' })
+    .find(item => item.targetId === targetId)
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlush = false
+  s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
+  t.after(() => { s.ctx.sessions.flush = realFlush })
+
+  // --- 1) Button press: flush === false -> unload live session (DSH loses unflushed enqueue) -> restore -> answer cleanly ---
+  s.rt.state.questions.a = { id: 'q-r13-unload-btn', callId: 'call-r13-ub', question: 'Unload btn?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:q-r13-unload-btn', required: true })
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Unload btn?'))))
+
+  const btnAction = {
+    id: 'act-r13-ub',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: 'q:q-r13-unload-btn:0',
+  }
+  failFlush = true
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false)
+  assert.equal(s.rt.state.questions.a, undefined, 'in-memory card is claimed while deferred')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, 'q-r13-unload-btn')
+
+  // Unload/dispose live session before flush succeeded -> DSH loses the unflushed enqueue.
+  s.agents.delete('a')
+  const staleBeforeBtn = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false,
+    'redelivery after session unload must restore card and hold cursor instead of emitting stale')
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBeforeBtn)
+  assert.equal(s.rt.state.questions.a?.id, 'q-r13-unload-btn', 'card must be restored into live memory')
+  assert.ok(openWaitFor('question:q-r13-unload-btn') !== undefined)
+
+  // Next redelivery with healthy flush answers the restored card cleanly.
+  failFlush = false
+  const editsBeforeBtn = s.fake.edits.length
+  await s.fake.handlers.onAction(btnAction)
+  assert.equal(s.rt.state.questions.a, undefined)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.equal(openWaitFor('question:q-r13-unload-btn'), undefined)
+  assert.ok(s.fake.edits.length > editsBeforeBtn)
+
+  // --- 2) Bare numeric `"1"`: flush === false -> unload live session -> restore (NO sendUser("1")) -> answer cleanly ---
+  s.rt.state.questions.a = { id: 'q-r13-unload-num', callId: 'call-r13-un', question: 'Unload num?', options: [{ label: 'One' }, { label: 'Two' }] }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:q-r13-unload-num', required: true })
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('Unload num?'))))
+
+  failFlush = true
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r13-un' }), error => error?.durable === false)
+  assert.equal(s.rt.state.questions.a, undefined)
+  s.agents.delete('a')
+  await assert.rejects(dm(s, 'u1', '1', { messageId: 'msg-r13-un' }), error => error?.durable === false,
+    'numeric redelivery after session unload must restore card instead of falling through to sendUser("1")')
+  assert.equal(s.prompts.length, promptsBefore, 'must NEVER fall through to ordinary sendUser("1")')
+  assert.equal(s.rt.state.questions.a?.id, 'q-r13-unload-num')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-un')), false)
+
+  failFlush = false
+  const editsBeforeNum = s.fake.edits.length
+  await dm(s, 'u1', '1', { messageId: 'msg-r13-un' })
+  assert.equal(s.prompts.length, promptsBefore)
+  assert.equal(s.rt.state.questions.a, undefined)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+  assert.equal(openWaitFor('question:q-r13-unload-num'), undefined)
+  assert.ok(s.fake.edits.length > editsBeforeNum)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-un')), true)
+
+  // --- 3) `!card V...` form view reply: flush === false -> unload live session -> restore (NO stale) -> answer cleanly ---
+  s.rt.state.views.a = {
+    id: 'v-r13-unload-form',
+    callId: 'call-r13-uf',
+    title: 'Unload form view',
+    view: {
+      type: 'form',
+      id: 'r13-uf',
+      fields: [{ id: 'note', label: 'Note', value: 'Default' }],
+    },
+  }
+  await s.rt.save()
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'view:v-r13-unload-form', required: true })
+  const formSent = await until(() => s.fake.sent.find(entry => entry.text?.includes('Unload form view') && /!card\s+(V\d+)/i.test(entry.text)))
+  assert.ok(formSent)
+  const viewCode = /!card\s+(V\d+)/i.exec(formSent.text)[1]
+
+  failFlush = true
+  await assert.rejects(dm(s, 'u1', `!card ${viewCode}\n1: world`, { messageId: 'msg-r13-uf' }), error => error?.durable === false)
+  assert.equal(s.rt.state.views.a, undefined)
+  s.agents.delete('a')
+  const staleBeforeForm = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+  await assert.rejects(dm(s, 'u1', `!card ${viewCode}\n1: world`, { messageId: 'msg-r13-uf' }), error => error?.durable === false)
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBeforeForm)
+  assert.equal(s.rt.state.views.a?.id, 'v-r13-unload-form')
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-uf')), false)
+
+  failFlush = false
+  const editsBeforeForm = s.fake.edits.length
+  await dm(s, 'u1', `!card ${viewCode}\n1: world`, { messageId: 'msg-r13-uf' })
+  assert.equal(s.rt.state.views.a, undefined)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).views.a, undefined)
+  assert.equal(openWaitFor('view:v-r13-unload-form'), undefined)
+  assert.ok(s.fake.edits.length > editsBeforeForm)
+  assert.equal((one.seenInbound ?? []).some(k => k.endsWith(':dm-u1:msg-r13-uf')), true)
+  assert.equal(s.prompts.length, promptsBefore)
+})
+
+test('host PR4910 R14 P1-3: IM button on coordDirectContinuation hitting flush === false keeps claim coordHeld across session unload until pump confirms', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedHost(s)
+  await dm(s, 'u1', 'hi', { messageId: 'pre-r14-p1-3' })
+  s.imTurn('a')
+
+  const q = { id: 'q-r14-coord-flush', callId: 'call-r14-cf', question: 'R14 coord flush?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  const { work } = s.rt.coordDb.createWork({ botId: 'a', kind: 'task', sessionId: 'a', priority: 'interactive' })
+  s.rt.coordDb.parkWaiting(work.workId)
+  s.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: `question:${q.id}`, required: true })
+  const openWaitCount = () => s.rt.coordDb.listWaits({ workId: work.workId, status: 'open' }).length
+
+  s.rt.state.questions.a = q
+  await s.rt.save()
+  assert.ok(await until(() => s.fake.sent.some(entry => entry.text?.includes('R14 coord flush?'))))
+
+  const realFlush = s.ctx.sessions.flush
+  let failFlush = true
+  s.ctx.sessions.flush = async (session) => (failFlush ? false : realFlush(session))
+  t.after(() => { s.ctx.sessions.flush = realFlush })
+
+  const btnAction = {
+    id: 'act-r14-cf',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'U1' },
+    data: `q:${q.id}:0`,
+  }
+  const staleBefore = s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length
+
+  // 1) Initial button click hits flush === false on coordDirectContinuation -> held + durable: false.
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false)
+  assert.equal(s.rt.state.questions.a, undefined, 'in-memory card stays claimed')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a?.id, q.id)
+  assert.equal(openWaitCount(), 1)
+
+  // 2) Live session unloads transiently while continuation is still in coordDb.
+  // Redelivery must hit reconcileAbsentImCardClaim -> coordHeld -> 'unconfirmed'
+  // (holding cursor WITHOUT restoring the card into live memory or replying stale!).
+  const savedAgent = s.agents.get('a')
+  s.agents.delete('a')
+  await assert.rejects(s.fake.handlers.onAction(btnAction), error => error?.durable === false)
+  assert.equal(s.rt.state.questions.a, undefined, 'coordHeld claim must NOT restore live card while continuation is held')
+  assert.equal(s.fake.sent.filter(entry => /stale|no longer/i.test(String(entry.text ?? ''))).length, staleBefore)
+  assert.equal(openWaitCount(), 1)
+
+  // 3) Live session returns and flush recovers -> scanPendingDirectContinuations confirms
+  // and settles deferred IM claim; next redelivery settles the IM card cleanly.
+  const editsBefore = s.fake.edits.length
+  s.agents.set('a', savedAgent)
+  failFlush = false
+  await s.rt.scanPendingDirectContinuations()
+  assert.ok(await until(() => openWaitCount() === 0, 100),
+    'background continuation scan must settle deferred IM claim and resolve wait')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a, undefined)
+
+  await s.fake.handlers.onAction(btnAction)
+  assert.ok(s.fake.edits.length > editsBefore, 'confirmed IM card must settle cleanly after durable pump and redelivery')
 })

@@ -1021,13 +1021,25 @@ export function createScriptSchedules(rt) {
     const message = createUserMessage({ content: [{ type: 'text', text: framed }], source: { kind: 'schedule' } })
     await withAgent(sessionId, async (agent) => {
       if (agent === undefined) throw new Error(`Could not activate target session ${sessionId}`)
+      const sessions = ctx.get?.('sessions')
+      const flush = async () => {
+        if (typeof sessions?.flush !== 'function') return
+        const flushed = await sessions.flush(agent.session)
+        if (flushed === false) {
+          throw Object.assign(
+            new Error(`Session flush for ${sessionId} returned false`),
+            { code: 'session/flush-failed', delivered: true, durable: false, sessionId },
+          )
+        }
+      }
       if (typeof agent.followup === 'function') {
         agent.followup(message)
-        await ctx.get?.('sessions')?.flush?.(agent.session)
+        await flush()
       } else if (typeof agent.send === 'function') {
         await agent.send(message)
       } else if (typeof agent.inbox?.enqueue === 'function') {
         agent.inbox.enqueue(message)
+        await flush()
       } else {
         throw new Error(`Target agent ${sessionId} cannot accept scheduled messages`)
       }

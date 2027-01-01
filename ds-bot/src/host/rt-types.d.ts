@@ -440,6 +440,8 @@ export interface HostRuntime {
   config: any
   /** @owner src/host/turns.js */
   configureDispatchedSessions: any
+  /** @owner src/host/channel.js */
+  confirmImCardClaim: any
   /** @owner src/host/bot-tasks.js */
   confirmSessionFlushed: any
   /** @owner src/host/connectors/index.js */
@@ -848,6 +850,8 @@ export interface HostRuntime {
   hasLocalFeedClient: any
   /** @owner src/host/approvals.js */
   hasPendingApproval: any
+  /** @owner src/host/dsh-adapter.js */
+  hasPendingDirectContinuation: any
   /** @owner src/host/turns.js */
   hasPendingHandback: any
   /** @owner src/host/parts.js */
@@ -1198,6 +1202,8 @@ export interface HostRuntime {
   markWorkDeliveredPairs: any
   /** @owner src/host/handoffs.js */
   markWorkWorked: any
+  /** @owner src/host/channel.js */
+  matchesPendingImCardClaim: any
   /** @owner src/host/mcp-calls.js */
   mcpCalls: any
   /** @owner src/host/memory.js */
@@ -1548,6 +1554,8 @@ export interface HostRuntime {
   reasoningOf: any
   /** @owner src/host/chat-index.js */
   recallToolOutput: any
+  /** @owner src/host/channel.js */
+  reconcileAbsentImCardClaim: any
   /** @owner src/host/api/runs.js */
   reconcileApiRuns: any
   /** @owner src/host/capabilities.js */
@@ -1620,6 +1628,8 @@ export interface HostRuntime {
   registerAdoptMigration: any
   /** @owner src/host/approvals.js */
   registerApprovalSource: any
+  /** @owner src/host/store.js */
+  registerCardSnapshotProvider: any
   /** @owner src/host/channel.js */
   registerChannelRoutes: any
   /** @owner src/host/store.js */

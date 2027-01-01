@@ -16,6 +16,7 @@ import { ensureSessionInboxFlushed, hasSessionEventsReader, markSessionInboxDirt
 import { isMissingSessionError, threadOfPart } from './threads.js'
 import { providerRetryAfterMsOf } from './overload.js'
 import { answerSender, BLOCKING_CODES, turnFailure } from './turns.js'
+import { classifyDeliveryInEvents, isDurableDeliveryKind } from './persisted-delivery.js'
 import { terminalWorkResultText } from './work-result.js'
 
 const isWakingPreStepMessage = (msg) => {
@@ -6366,6 +6367,27 @@ export function install(rt) {
     if (next <= 0) pendingContinuationRebinds.delete(id)
     else pendingContinuationRebinds.set(id, next)
   }
+  const notifyDeferredImCardConfirmed = (entry, sid) => {
+    const rpcId = entry?.source?.rpcId
+    if (typeof rpcId !== 'string' || rpcId === '') return
+    void rt.confirmImCardClaim?.(rpcId, {
+      sessionId: sid,
+      alreadyDurable: true,
+      onlyIfDeferred: true,
+    })?.catch?.(() => {})
+  }
+
+  const hasPendingDirectContinuation = (workId, idempotencyKey) => {
+    if (typeof workId !== 'string' || workId === '' || typeof idempotencyKey !== 'string' || idempotencyKey === '') return false
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (isStopped(coordDb)) return false
+    const work = coordDb.getWork(workId)
+    if (continuationTerminal(work)) return false
+    return pendingContinuationsOf(work).some(
+      entry => entry.idempotencyKey === idempotencyKey && entry.source?.coordDiscardContinuation !== true,
+    )
+  }
+
   async function pumpDirectContinuation(workId, wantedKey) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     const dispatchLease = rt.teamWriteLease?.()
@@ -6382,8 +6404,9 @@ export function install(rt) {
         dropPendingContinuation(coordDb, workId, item.idempotencyKey)
         return { sent: false, held: false, terminal: true, discarded: item.source?.coordDiscardContinuation === true }
       }
+      const undurableIfEnqueued = () => (item.state === 'enqueued' ? { durable: false } : {})
       if (work.status === 'paused' || work.status === 'needs_verification' || work.status === 'stopping') {
-        return { sent: false, held: true, status: work.status }
+        return { sent: false, held: true, status: work.status, ...undurableIfEnqueued() }
       }
       const matchesContinuationClaim = (claim, entry) => claim !== undefined
         && claim.workId === workId
@@ -6393,8 +6416,96 @@ export function install(rt) {
         const sid = activeWorkClaims.get(workId)
         return sid !== undefined ? activeClaims.get(sid) : activeClaims.get(entry.sessionId)
       }
-      if (item.state === 'enqueued' && matchesContinuationClaim(activeClaimForItem(item), item)) {
-        return { sent: true, held: false, alreadyEnqueued: true }
+      const confirmAlreadyEnqueuedFlush = async (sid, existingClaim) => {
+        const agentsSvc = serviceOf(ctx, 'agents')
+        const sessionsSvc = serviceOf(ctx, 'sessions')
+        const hasLiveRegistry = typeof agentsSvc?.get === 'function' || typeof sessionsSvc?.get === 'function'
+        const liveAgent = typeof sid === 'string' && sid !== '' && typeof agentsSvc?.get === 'function'
+          ? agentsSvc.get(sid)
+          : undefined
+        const liveFromRegistry = liveAgent?.status === 'disposed'
+          ? undefined
+          : (liveAgent?.session ?? (typeof sid === 'string' && sid !== '' && typeof sessionsSvc?.get === 'function'
+            ? sessionsSvc.get(sid)
+            : undefined))
+        const liveSession = (liveFromRegistry !== null && typeof liveFromRegistry === 'object')
+          ? liveFromRegistry
+          : (!hasLiveRegistry && existingClaim?.session !== null && typeof existingClaim?.session === 'object'
+            ? existingClaim.session
+            : undefined)
+        const matchesPersistedSource = (src, id) => (
+          (typeof item.continuationToken === 'string' && item.continuationToken !== ''
+            && src?.coordContinuationToken === item.continuationToken)
+          || (typeof item.idempotencyKey === 'string' && item.idempotencyKey !== ''
+            && (src?.idempotencyKey === item.idempotencyKey
+              || src?.coordDeliveryKey === item.idempotencyKey
+              || id === item.idempotencyKey))
+        )
+        const classifyEvents = events => classifyDeliveryInEvents(
+          events,
+          ev => matchesPersistedSource(ev.data?.source, ev.data?.id ?? ev.data?.message?.id),
+          msg => matchesPersistedSource(msg?.source, msg?.id),
+        )
+        const isDurableKind = kind => isDurableDeliveryKind(kind, {
+          superseded: typeof sid === 'string' && sid !== '' && rt.isSupersededPart?.(sid) === true,
+        })
+        let flushError
+        if (liveSession !== undefined && typeof ctx.sessions?.flush === 'function') {
+          try {
+            const flushed = await boundedDispatchStage(
+              Promise.resolve().then(() => ctx.sessions.flush(liveSession)),
+              'session flush',
+              sid,
+              flushTimeoutMs(),
+            )
+            if (flushed !== false) {
+              if (typeof liveSession.snapshotEvents === 'function') {
+                const liveKind = classifyEvents(liveSession.snapshotEvents())
+                if (isDurableKind(liveKind)) {
+                  pendingContinuationRetryDelayMs = 0
+                  notifyDeferredImCardConfirmed(item, sid)
+                  return { sent: true, held: false, alreadyEnqueued: true }
+                }
+                flushError = Object.assign(
+                  new Error(`Direct continuation for ${sid} has no durable live event after flush`),
+                  { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: sid },
+                )
+              }
+            } else {
+              flushError = Object.assign(
+                new Error(`Session flush for ${sid} returned false`),
+                { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: sid },
+              )
+            }
+          } catch (error) {
+            flushError = error
+          }
+        }
+        if (typeof rt.readSessionEvidence === 'function' && typeof sid === 'string' && sid !== '') {
+          try {
+            const read = await rt.readSessionEvidence(sid, AbortSignal.timeout(flushTimeoutMs()), { preferPersisted: true })
+            const persistedKind = read?.status === 'ok' && read.persisted === true
+              ? classifyEvents(read.events)
+              : 'none'
+            if (isDurableKind(persistedKind)) {
+              pendingContinuationRetryDelayMs = 0
+              notifyDeferredImCardConfirmed(item, sid)
+              return { sent: true, held: false, alreadyEnqueued: true }
+            }
+          } catch {
+            // Fall through to fail closed when persisted evidence cannot be verified.
+          }
+        }
+        const error = flushError ?? Object.assign(
+          new Error(`Session flush for ${sid ?? workId} could not be confirmed`),
+          { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: sid },
+        )
+        if (!disposed) schedulePendingContinuationRetry()
+        return { sent: false, held: true, durable: false, sessionId: sid, error }
+      }
+      const initialClaim = activeClaimForItem(item)
+      if (item.state === 'enqueued' && matchesContinuationClaim(initialClaim, item)) {
+        return confirmAlreadyEnqueuedFlush(activeWorkClaims.get(workId) ?? item.sessionId, initialClaim)
       }
       const isContinuationAlreadyAdmittedMeta = (workRow, entry) => {
         if (entry.state === 'enqueued') return true
@@ -6425,18 +6536,19 @@ export function install(rt) {
           sent: false,
           held: true,
           status: isContinuationAlreadyAdmittedMeta(work, item) ? 'already_admitted' : 'session_unavailable',
+          ...undurableIfEnqueued(),
         }
       } else if (liveSessionId !== item.sessionId) {
         // Keep already-admitted continuations on the existing exact-delivery handoff path.
         if (isContinuationAlreadyAdmittedMeta(work, item)) {
-          return { sent: false, held: true, status: 'already_admitted' }
+          return { sent: false, held: true, status: 'already_admitted', ...undurableIfEnqueued() }
         }
         const oldSessionId = item.sessionId
         const oldLiveAgent = ctx.get?.('agents')?.get?.(oldSessionId)
         const inOldLiveInbox = [...(oldLiveAgent?.inbox?.nextStep ?? []), ...(oldLiveAgent?.inbox?.nextTurn ?? [])]
           .some(msg => matchesPendingMessage(item, msg))
         if (inOldLiveInbox) {
-          return { sent: false, held: true, status: 'already_admitted' }
+          return { sent: false, held: true, status: 'already_admitted', ...undurableIfEnqueued() }
         }
         const binding = work.meta?.activeDirectContinuation && typeof work.meta.activeDirectContinuation === 'object'
           ? work.meta.activeDirectContinuation
@@ -6448,7 +6560,7 @@ export function install(rt) {
         // `readSessionInbox` only exposes unconsumed inbox entries and cannot prove
         // a previously-claimed continuation was never consumed on `oldSessionId`.
         if (wasPreviouslyClaimedOnOld && !hasStatusBackend) {
-          return { sent: false, held: true, status: 'admission_unverified' }
+          return { sent: false, held: true, status: 'admission_unverified', ...undurableIfEnqueued() }
         }
         if (hasStatusBackend || hasColdInboxReader) {
           let admittedOnOld = false
@@ -6502,8 +6614,8 @@ export function install(rt) {
             endWorkDispatch(workId)
             endContinuationRebind(workId)
           }
-          if (admittedOnOld) return { sent: false, held: true, status: 'already_admitted' }
-          if (unverified) return { sent: false, held: true, status: 'admission_unverified' }
+          if (admittedOnOld) return { sent: false, held: true, status: 'already_admitted', ...undurableIfEnqueued() }
+          if (unverified) return { sent: false, held: true, status: 'admission_unverified', ...undurableIfEnqueued() }
           if (!hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true }
           work = coordDb.getWork(workId)
           item = pendingContinuationsOf(work).find(candidate =>
@@ -6515,13 +6627,13 @@ export function install(rt) {
             return { sent: false, held: false, terminal: true, discarded: item.source?.coordDiscardContinuation === true }
           }
           if (work.status === 'paused' || work.status === 'needs_verification' || work.status === 'stopping') {
-            return { sent: false, held: true, status: work.status }
+            return { sent: false, held: true, status: work.status, ...undurableIfEnqueued() }
           }
           if (isContinuationAlreadyAdmittedMeta(work, item)) {
-            return { sent: false, held: true, status: 'already_admitted' }
+            return { sent: false, held: true, status: 'already_admitted', ...undurableIfEnqueued() }
           }
           liveSessionId = resolveLiveContinuationSession(work, item)
-          if (liveSessionId === undefined) return { sent: false, held: true, status: 'session_unavailable' }
+          if (liveSessionId === undefined) return { sent: false, held: true, status: 'session_unavailable', ...undurableIfEnqueued() }
         }
         if (liveSessionId !== item.sessionId) {
           if (!hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true }
@@ -6541,10 +6653,12 @@ export function install(rt) {
           sent: false,
           held: true,
           status: isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching',
+          ...undurableIfEnqueued(),
         }
       }
-      if (item.state === 'enqueued' && matchesContinuationClaim(activeClaimForItem(item), item)) {
-        return { sent: true, held: false, alreadyEnqueued: true }
+      const matchedClaim = activeClaimForItem(item)
+      if (item.state === 'enqueued' && matchesContinuationClaim(matchedClaim, item)) {
+        return confirmAlreadyEnqueuedFlush(targetSessionId, matchedClaim)
       }
       const source = {
         ...(item.source ?? {}),
@@ -6555,7 +6669,7 @@ export function install(rt) {
         coordContinuationToken: item.continuationToken,
       }
       const claim = adoptDirectContinuation(targetSessionId, source)
-      if (claim === undefined) return { sent: false, held: true, status: coordDb.getWork(workId)?.status }
+      if (claim === undefined) return { sent: false, held: true, status: coordDb.getWork(workId)?.status, ...undurableIfEnqueued() }
       const claimRecord = claim.claimRecord ?? claim
       const sessionGuard = acquireSessionGeneration(targetSessionId)
       const releaseReleasedContinuationBeforeSend = () => {
@@ -6571,7 +6685,7 @@ export function install(rt) {
           allowAlreadyClaimedSqlRelease: canReleaseSqlClaim,
         })
         if (!canReleaseSqlClaim || !hasDispatchLease(coordDb, dispatchLease)) {
-          return { sent: false, held: true, status: 'session_released' }
+          return { sent: false, held: true, status: 'session_released', ...undurableIfEnqueued() }
         }
         try {
           const afterRelease = coordDb.getWork(workId)
@@ -6610,7 +6724,7 @@ export function install(rt) {
             warnPersistenceError(rt, `checking continuation rescan for ${workId}`, error, { disposed })
           }
         }
-        return { sent: false, held: true, status: 'session_released' }
+        return { sent: false, held: true, status: 'session_released', ...undurableIfEnqueued() }
       }
       let enqueued = false
       let sendAttempted = false
@@ -6625,7 +6739,7 @@ export function install(rt) {
         )
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-          return { sent: false, held: false, stopped: true }
+          return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
         }
         if (!sessionGuard.isValid()) {
           return releaseReleasedContinuationBeforeSend()
@@ -6638,7 +6752,7 @@ export function install(rt) {
         )
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-          return { sent: false, held: false, stopped: true }
+          return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
         }
         if (!sessionGuard.isValid()) {
           return releaseReleasedContinuationBeforeSend()
@@ -6654,11 +6768,11 @@ export function install(rt) {
           } else {
             pruneStaleActiveClaim(targetSessionId)
           }
-          return { sent: false, held: true, status: latest?.status }
+          return { sent: false, held: true, status: latest?.status, ...undurableIfEnqueued() }
         }
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-          return { sent: false, held: false, stopped: true }
+          return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
         }
         const latestItem = pendingContinuationsOf(latest).find(candidate =>
           candidate.idempotencyKey === item.idempotencyKey
@@ -6674,6 +6788,7 @@ export function install(rt) {
               status: targetBlocked
                 ? (isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching')
                 : 'already_admitted',
+              ...undurableIfEnqueued(),
             }
           }
           const afterRelease = coordDb.getWork(workId)
@@ -6702,6 +6817,7 @@ export function install(rt) {
             status: targetBlocked
               ? (isSessionSamePartStalled(targetSessionId) ? 'part_switch_stalled' : 'part_switching')
               : (latestLiveSessionId === undefined ? 'session_unavailable' : 'session_changed'),
+            ...undurableIfEnqueued(),
           }
         }
         if (!sessionGuard.isValid()) {
@@ -6710,24 +6826,40 @@ export function install(rt) {
         sendAttempted = true
         claimRecord.admitted = true
         claimRecord.verifyingSend = true
+        claimRecord.session = agent.session
         agent.followup(createUserMessage({
           content: item.content,
           source: { ...source, coordClaimToken: claim.claimToken, coordDeliveryKey: claim.deliveryKey },
         }), { idempotencyKey: item.idempotencyKey })
         enqueued = true
-        await boundedDispatchStage(
+        const flushed = await boundedDispatchStage(
           Promise.resolve().then(() => ctx.sessions?.flush?.(agent.session)),
           'session flush',
           targetSessionId,
           flushTimeoutMs(),
         )
+        if (flushed === false) {
+          throw Object.assign(
+            new Error(`Session flush for ${targetSessionId} returned false`),
+            { code: 'session/flush-failed', delivered: true, durable: false, sessionId: targetSessionId },
+          )
+        }
         claimRecord.verifyingSend = false
         if (!hasDispatchLease(coordDb, dispatchLease)) {
           releaseClaimRecord(targetSessionId, claimRecord)
           return { sent: false, held: false, stopped: true }
         }
         if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
-          return { sent: false, held: false }
+          return {
+            sent: false,
+            held: false,
+            durable: false,
+            sessionId: targetSessionId,
+            error: Object.assign(
+              new Error(`Session ${targetSessionId} was released or archived while confirming direct continuation`),
+              { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: targetSessionId },
+            ),
+          }
         }
       } catch (error) {
         if (!enqueued) {
@@ -6736,18 +6868,18 @@ export function install(rt) {
             if (ownsCreatedClaim) claimRecord.admitted = false
             if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
               releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-              return { sent: false, held: false, stopped: true }
+              return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
             }
             if (!sessionGuard.isValid()) return releaseReleasedContinuationBeforeSend()
             releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
             if (isActivationClassDispatchError(error)) schedulePendingContinuationRetry()
-            return { sent: false, held: true, error }
+            return { sent: false, held: true, error, ...undurableIfEnqueued() }
           }
           if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
             claimRecord.verifyingSend = false
             if (ownsCreatedClaim) claimRecord.admitted = false
             releaseUncommittedClaim(coordDb, claim, { sessionId: targetSessionId, dispatchLease })
-            return { sent: false, held: false, stopped: true }
+            return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
           }
           const matchesOriginalContinuation = (current) => current !== undefined
             && current.status === 'running'
@@ -6764,7 +6896,7 @@ export function install(rt) {
                 if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(statusError)) {
                   if (ownsCreatedClaim) claimRecord.admitted = false
                   releaseClaimRecord(targetSessionId, claimRecord)
-                  return { sent: false, held: false, stopped: true }
+                  return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
                 }
                 statusCheckFailed = true
                 if (ownsCreatedClaim) claimRecord.admitted = false
@@ -6785,7 +6917,7 @@ export function install(rt) {
                   })
                   if (paused?.wokenParents?.length > 0) kickSchedulerSafe()
                 } catch (pauseError) {
-                  if (isStopped(coordDb) || isWriteLeaseLossError(pauseError)) return { sent: false, held: false, stopped: true }
+                  if (isStopped(coordDb) || isWriteLeaseLossError(pauseError)) return { sent: false, held: false, stopped: true, durable: false }
                   throw pauseError
                 }
               }
@@ -6802,16 +6934,16 @@ export function install(rt) {
           } finally {
             claimRecord.verifyingSend = false
           }
-          if (statusCheckFailed) return { sent: false, held: true, error }
+          if (statusCheckFailed) return { sent: false, held: true, durable: false, error }
           if (!hasDispatchLease(coordDb, dispatchLease)) {
             if (ownsCreatedClaim) claimRecord.admitted = false
             releaseClaimRecord(targetSessionId, claimRecord)
-            return { sent: false, held: false, stopped: true }
+            return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
           }
           if (!matchesOriginalContinuation(coordDb.getWork(workId))) {
             if (ownsCreatedClaim) claimRecord.admitted = false
             releaseClaimRecord(targetSessionId, claimRecord)
-            return { sent: false, held: true, error }
+            return { sent: false, held: true, error, ...undurableIfEnqueued() }
           }
           if (status.status === 'running' || status.status === 'queued') {
             if (sessionGuard.isValid() || isDeliveryStillAliveOnLiveAgent(targetSessionId, claimRecord, status)) {
@@ -6824,7 +6956,8 @@ export function install(rt) {
               } catch (markError) {
                 if (!isWriteLeaseLossError(markError)) throw markError
               }
-              return { sent: false, held: true, error }
+              if (!disposed) schedulePendingContinuationRetry()
+              return { sent: false, held: true, durable: false, sessionId: targetSessionId, error }
             }
             const inboxSweep = await sweepIdleParkedInboxBeforeUncertainPause(
               targetSessionId,
@@ -6835,7 +6968,7 @@ export function install(rt) {
             )
             if (ownsCreatedClaim) claimRecord.admitted = false
             releaseClaimRecord(targetSessionId, claimRecord)
-            if (disposed || !hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true }
+            if (disposed || !hasDispatchLease(coordDb, dispatchLease)) return { sent: false, held: false, stopped: true, durable: false }
             try {
               const paused = coordDb.transaction(() => {
                 if (!matchesOriginalContinuation(coordDb.getWork(workId))) return undefined
@@ -6853,10 +6986,10 @@ export function install(rt) {
               })
               if (paused?.wokenParents?.length > 0) kickSchedulerSafe()
             } catch (pauseError) {
-              if (isStopped(coordDb) || isWriteLeaseLossError(pauseError)) return { sent: false, held: false, stopped: true }
+              if (isStopped(coordDb) || isWriteLeaseLossError(pauseError)) return { sent: false, held: false, stopped: true, durable: false }
               throw pauseError
             }
-            return { sent: false, held: true, status: 'session_released', error }
+            return { sent: false, held: true, status: 'session_released', durable: false, error }
           }
           if (ownsCreatedClaim) claimRecord.admitted = false
           if ((status.status === 'not_found' && status.truncated !== true)
@@ -6876,31 +7009,45 @@ export function install(rt) {
             } catch (reconcileError) {
               if (isStopped(coordDb) || isWriteLeaseLossError(reconcileError)) {
                 releaseClaimRecord(targetSessionId, claimRecord)
-                return { sent: false, held: false, stopped: true }
+                return { sent: false, held: false, stopped: true, ...undurableIfEnqueued() }
               }
               releaseClaimRecord(targetSessionId, claimRecord)
               throw reconcileError
             }
             releaseClaimRecord(targetSessionId, claimRecord)
           }
-          if (!sessionGuard.isValid()) return { sent: false, held: true, status: 'session_released' }
+          if (!sessionGuard.isValid()) return { sent: false, held: true, status: 'session_released', ...undurableIfEnqueued() }
           if (isActivationClassDispatchError(error)) schedulePendingContinuationRetry()
         } else {
           claimRecord.verifyingSend = false
           if (!hasDispatchLease(coordDb, dispatchLease) || isWriteLeaseLossError(error)) {
             releaseClaimRecord(targetSessionId, claimRecord)
-            return { sent: false, held: false, stopped: true }
+            return { sent: false, held: false, stopped: true, durable: false, error }
           }
           if (reconcilePostEnqueueSessionRelease(targetSessionId, claimRecord, { work, claimToken: claim.claimToken, deliveryKey: claim.deliveryKey })) {
-            return { sent: false, held: false, error }
+            const releaseErr = error?.code === 'session/flush-failed' && error?.durable === false
+              ? (error.held === true ? error : Object.assign(new Error(error.message, { cause: error }), { code: 'session/flush-failed', delivered: error.delivered ?? true, durable: false, held: true, sessionId: targetSessionId }))
+              : Object.assign(
+                new Error(`Session ${targetSessionId} was released or archived while confirming direct continuation`, error !== undefined ? { cause: error } : undefined),
+                { code: 'session/flush-failed', delivered: true, durable: false, held: true, sessionId: targetSessionId },
+              )
+            return {
+              sent: false,
+              held: false,
+              durable: false,
+              sessionId: targetSessionId,
+              error: releaseErr,
+            }
           }
           try {
             markPendingContinuationEnqueued(coordDb, workId, item.idempotencyKey, item.continuationToken, claim)
           } catch (markError) {
             if (!isWriteLeaseLossError(markError)) throw markError
           }
+          if (!disposed) schedulePendingContinuationRetry()
+          return { sent: false, held: true, durable: false, sessionId: targetSessionId, error }
         }
-        return { sent: false, held: true, error }
+        return { sent: false, held: true, error, ...undurableIfEnqueued() }
       } finally {
         claimRecord.verifyingSend = false
         sessionGuard.release()
@@ -6916,6 +7063,7 @@ export function install(rt) {
         if (!isWriteLeaseLossError(markError)) throw markError
       }
       pendingContinuationRetryDelayMs = 0
+      notifyDeferredImCardConfirmed(item, targetSessionId)
       return { sent: true, held: false }
     })().finally(() => {
       if (continuationPumps.get(pumpKey) === run) continuationPumps.delete(pumpKey)
@@ -6995,15 +7143,30 @@ export function install(rt) {
   async function sendDirectContinuation({ sessionId, workId, coordWaitTarget, content, source, idempotencyKey }) {
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (isStopped(coordDb) || typeof workId !== 'string' || workId === '') return { sent: false, held: false, unavailable: true }
+    const key = typeof idempotencyKey === 'string' && idempotencyKey !== ''
+      ? idempotencyKey
+      : (typeof source?.idempotencyKey === 'string' && source.idempotencyKey !== ''
+        ? source.idempotencyKey
+        : `coord-direct:${workId}:${randomUUID()}`)
+    const existingWork = coordDb.getWork(workId)
+    if (existingWork !== undefined && !continuationTerminal(existingWork)) {
+      const alreadyEnqueued = pendingContinuationsOf(existingWork).find(entry =>
+        entry?.state === 'enqueued'
+        && (entry.idempotencyKey === key
+          || (typeof coordWaitTarget === 'string' && coordWaitTarget !== '' && entry.coordWaitTarget === coordWaitTarget)))
+      if (alreadyEnqueued !== undefined) {
+        return pumpDirectContinuation(workId, alreadyEnqueued.idempotencyKey)
+      }
+    }
     const continuationToken = randomUUID()
     const item = {
-      idempotencyKey: typeof idempotencyKey === 'string' && idempotencyKey !== '' ? idempotencyKey : `coord-direct:${workId}:${randomUUID()}`,
+      idempotencyKey: key,
       continuationToken,
       sessionId,
       workId,
       ...(typeof coordWaitTarget === 'string' && coordWaitTarget !== '' ? { coordWaitTarget } : {}),
       content,
-      source: { ...(source ?? {}), coordContinuationToken: continuationToken },
+      source: { ...source, idempotencyKey: key, coordContinuationToken: continuationToken },
       createdAt: Date.now(),
     }
     const durable = putPendingContinuation(coordDb, item)
@@ -13092,6 +13255,7 @@ export function install(rt) {
     releaseAdoptedDispatchedContinuation,
     rotateCoordRetryDelivery,
     sendDirectContinuation,
+    hasPendingDirectContinuation,
     scanPendingDirectContinuations,
     adoptQueuedDelivery: (work, sessionId) => adoptActiveDelivery(work, sessionId, { status: 'queued' }),
     onWorkSettled,

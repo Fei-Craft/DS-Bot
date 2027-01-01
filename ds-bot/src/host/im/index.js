@@ -9,7 +9,7 @@ import { basename, extname, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { createTrackedMap } from '../live-versions.js'
-import { viewCardImText } from '../parts.js'
+import { readReply, viewCardImText } from '../parts.js'
 import { isScheduleChangeNotice } from '../schedules.js'
 import { stripReasoning } from '../text.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
@@ -3696,6 +3696,226 @@ export function install(rt) {
       throw undurableActionError()
     }
   }
+  const confirmDurableCardClaim = async (proof, conn, expectedEpoch, expectedRunner) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+    assertDurableProof(proof)
+    if (proof === undefined) return
+    if (await rt.confirmImCardClaim?.(proof.requestId, { sessionId: proof.sessionId, throwOnSaveError: true, alreadyDurable: true }) === false) {
+      throw undurableActionError()
+    }
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+  }
+  const messageMatchesCardReply = (content, kind, cardId) => {
+    const textPart = typeof content === 'string'
+      ? content
+      : (Array.isArray(content)
+        ? content.find(part => part?.type === 'text' && typeof part.text === 'string')?.text
+        : undefined)
+    if (textPart === undefined) return false
+    const parsed = readReply(textPart)
+    if (parsed === undefined) return false
+    if (kind === 'question') {
+      return Array.isArray(parsed.questions) && parsed.questions.some(item => item.id === cardId)
+    }
+    if (kind === 'view') {
+      return Array.isArray(parsed.views) && parsed.views.some(item => item.id === cardId)
+    }
+    return false
+  }
+  const eventsMatchCardReply = (events, requestId, kind, cardId) => {
+    if (!Array.isArray(events)) return 'not_found'
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i]
+      if (ev?.type === 'user/message') {
+        const ids = [ev.data?.source?.rpcId, ev.data?.id, ev.data?.message?.id, ev.source?.rpcId]
+        if (!ids.includes(requestId)) continue
+        const content = ev.data?.content ?? ev.data?.message?.content ?? ev.content
+        return messageMatchesCardReply(content, kind, cardId) ? 'match' : 'mismatch'
+      }
+      if (ev?.type === 'agent/inbox/spliced' && Array.isArray(ev.data?.inserted)) {
+        for (let j = ev.data.inserted.length - 1; j >= 0; j -= 1) {
+          const msg = ev.data.inserted[j]
+          if (msg?.id !== requestId && msg?.source?.rpcId !== requestId) continue
+          return messageMatchesCardReply(msg.content, kind, cardId) ? 'match' : 'mismatch'
+        }
+      }
+    }
+    return 'not_found'
+  }
+  // Fail-closed guard against a redelivered typed-action receipt (derived from
+  // messageId, not cardId) from an earlier card on the same session colliding
+  // with a newly opened card: only when we can positively prove from the
+  // pending claim, live inbox/events, or persisted session evidence that
+  // `requestId` answered `(kind, cardId)` may we finalize/settle this card.
+  const receiptMatchesCard = async (sessionId, requestId, kind, cardId, { claimMatched = false, throwOnReadError = false } = {}) => {
+    if (claimMatched === true) return true
+    if (typeof requestId !== 'string' || requestId === '' || typeof cardId !== 'string' || cardId === '') return false
+    if (rt.matchesPendingImCardClaim?.(requestId, kind, cardId) === true) return true
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+    if (liveAgent !== undefined) {
+      for (const list of [liveAgent.inbox?.nextStep ?? [], liveAgent.inbox?.nextTurn ?? []]) {
+        for (const msg of list) {
+          if (msg?.id !== requestId && msg?.source?.rpcId !== requestId) continue
+          return messageMatchesCardReply(msg.content, kind, cardId)
+        }
+      }
+    }
+    const live = liveAgent?.session ?? ctx.sessions?.get?.(sessionId)
+    if (live !== undefined) {
+      const events = typeof live.snapshotEvents === 'function'
+        ? live.snapshotEvents()
+        : (Array.isArray(live.promptEvents) ? live.promptEvents : undefined)
+      const verdict = eventsMatchCardReply(events, requestId, kind, cardId)
+      if (verdict === 'match') return true
+      if (verdict === 'mismatch') return false
+    }
+    if (typeof rt.readSessionEvidence === 'function') {
+      try {
+        const read = await rt.readSessionEvidence(sessionId, undefined, { preferPersisted: true })
+        if (read?.status === 'ok' && eventsMatchCardReply(read.events, requestId, kind, cardId) === 'match') {
+          return true
+        }
+        if (throwOnReadError && read?.status === 'error' && !rt.isCorruptSessionError?.(read.error)) {
+          throw undurableActionError()
+        }
+      } catch (error) {
+        if (throwOnReadError && !rt.isCorruptSessionError?.(error)) {
+          throw error?.durable === false ? error : undurableActionError()
+        }
+        // Fail closed below when persisted evidence cannot be read.
+      }
+    }
+    return false
+  }
+  // After a restart (or an in-process flush rejection that restored the card),
+  // `pendingImCardClaims` is empty while `state.questions` / `state.views` may
+  // still carry a card whose answer is already durably flushed in the DSH
+  // session. Clear the host card, persist `state.json`, and resolve its
+  // `user_question` wait before marking the IM card answered.
+  const finalizeConfirmedCardState = async ({ sessionId, kind, cardId, resolution }, conn, expectedEpoch, expectedRunner) => {
+    const bag = kind === 'view' ? state.views : state.questions
+    const liveCard = rt.own(bag, sessionId)
+    if (liveCard === undefined || liveCard.id !== cardId) return
+    delete bag[sessionId]
+    try {
+      await rt.save()
+    } catch (error) {
+      bag[sessionId] ??= liveCard
+      throw error
+    }
+    rt.resolveUserQuestionWait?.({
+      sessionId,
+      kind,
+      cardId: liveCard.id,
+      callId: liveCard.callId,
+      status: 'resolved',
+      resolution,
+    })
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+  }
+  const settleConfirmedCardProof = async ({ proof, sessionId, kind, cardId, cardKey, label, resolution, proofRef }, conn, expectedEpoch, expectedRunner) => {
+    const claimMatched = rt.matchesPendingImCardClaim?.(proof.requestId, kind, cardId) === true
+    await confirmDurableCardClaim(proof, conn, expectedEpoch, expectedRunner)
+    assertDurableProof(proof)
+    const matches = await receiptMatchesCard(proof.sessionId, proof.requestId, kind, cardId, { claimMatched, throwOnReadError: true })
+    assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+    if (matches) {
+      await finalizeConfirmedCardState({
+        sessionId,
+        kind,
+        cardId,
+        resolution,
+      }, conn, expectedEpoch, expectedRunner)
+      await settleCard(conn.id, cardKey, label, expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      await settledEdits(conn)
+    }
+    assertDurableProof(proof)
+    if (proofRef !== undefined) proofRef.proof = proof
+    return 'answered'
+  }
+  const finalizeConfirmedOpenCardForProof = async (proof, { conn, chatKey, expectedEpoch, expectedRunner }) => {
+    const candidateSids = []
+    if (typeof proof?.sessionId === 'string' && proof.sessionId !== '') {
+      candidateSids.push(proof.sessionId)
+      const past = rt.pastOwners?.get?.(proof.sessionId)
+      const rotatedSid = past?.roomId !== undefined
+        ? rt.roomOf?.(past.roomId)?.sessions?.[past.botId]
+        : (past?.botId !== undefined ? rt.botOf?.(past.botId)?.sessionId : undefined)
+      if (typeof rotatedSid === 'string' && rotatedSid !== '' && !candidateSids.includes(rotatedSid)) {
+        candidateSids.push(rotatedSid)
+      }
+    }
+    const candidates = []
+    const seenCardKeys = new Set()
+    for (const sid of candidateSids) {
+      for (const { kind, bag, prefix } of [
+        { kind: 'question', bag: state.questions, prefix: 'q:' },
+        { kind: 'view', bag: state.views, prefix: 'v:' },
+      ]) {
+        const card = rt.own(bag, sid)
+        if (card === undefined || typeof card.id !== 'string' || card.id === '') continue
+        const cardKey = `${prefix}${card.id}`
+        if (seenCardKeys.has(cardKey)) continue
+        seenCardKeys.add(cardKey)
+        candidates.push({
+          sessionId: sid,
+          kind,
+          cardId: card.id,
+          cardKey,
+          claimMatched: rt.matchesPendingImCardClaim?.(proof.requestId, kind, card.id) === true,
+        })
+      }
+    }
+    if (chatKey !== undefined) {
+      const data = runtimes.get(conn.id)?.data
+      for (const [cardKey, entries] of Object.entries(data?.cards ?? {})) {
+        if (seenCardKeys.has(cardKey) || !Array.isArray(entries)) continue
+        const kind = cardKey.startsWith('q:') ? 'question' : cardKey.startsWith('v:') ? 'view' : undefined
+        if (kind === undefined) continue
+        if (!entries.some(entry => entry?.chatKey === chatKey && entry.answer === undefined)) continue
+        const cardId = cardKey.slice(2)
+        if (cardId === '') continue
+        seenCardKeys.add(cardKey)
+        const found = kind === 'view' ? viewById(cardId) : questionById(cardId)
+        candidates.push({
+          sessionId: found?.sessionId,
+          kind,
+          cardId,
+          cardKey,
+          claimMatched: rt.matchesPendingImCardClaim?.(proof.requestId, kind, cardId) === true,
+        })
+      }
+    }
+    await confirmDurableCardClaim(proof, conn, expectedEpoch, expectedRunner)
+    assertDurableProof(proof)
+    let settledAny = false
+    for (const candidate of candidates) {
+      const matches = await receiptMatchesCard(
+        proof.sessionId,
+        proof.requestId,
+        candidate.kind,
+        candidate.cardId,
+        { claimMatched: candidate.claimMatched, throwOnReadError: true },
+      )
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (!matches) continue
+      if (candidate.sessionId !== undefined) {
+        await finalizeConfirmedCardState({
+          sessionId: candidate.sessionId,
+          kind: candidate.kind,
+          cardId: candidate.cardId,
+          resolution: { outcome: 'replied' },
+        }, conn, expectedEpoch, expectedRunner)
+      }
+      await settleCard(conn.id, candidate.cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      settledAny = true
+    }
+    if (settledAny) await settledEdits(conn)
+    assertDurableProof(proof)
+  }
   const confirmActionAdmission = async (sessionId, requestId) => {
     if (typeof rt.findAdmittedForSend !== 'function') return { status: 'absent' }
     const admitted = await rt.findAdmittedForSend({
@@ -3704,6 +3924,7 @@ export function install(rt) {
       requestId,
       callerSupplied: true,
       targetOnly: true,
+      includeMemberSegments: true,
     })
     if (admitted?.admitted !== true) return { status: 'absent' }
     let userMessage = admitted.userMessage === true
@@ -3732,11 +3953,22 @@ export function install(rt) {
   // durably recorded and the redelivery is a genuine no-op; 'unconfirmed'
   // throws retryably so the adapter holds its cursor; 'absent' means the
   // action truly never reached anything and the card is just stale.
+  const absentOrReconciled = async (requestId) => {
+    const reconciled = await rt.reconcileAbsentImCardClaim?.(requestId)
+    if (reconciled?.status === 'unconfirmed' || reconciled?.status === 'restored') {
+      return { status: 'unconfirmed' }
+    }
+    return { status: 'absent' }
+  }
+
   const confirmStaleActionReceipt = async (conn, chat, actionId, accountPin) => {
     if (typeof actionId !== 'string' || actionId.trim() === '' || typeof rt.findAdmittedForSend !== 'function') return { status: 'absent' }
     const requestId = cardAnswerRequestId(conn, actionId, accountPin)
     const known = requests.get(requestId)
-    if (known?.sessionId !== undefined) return confirmActionAdmission(known.sessionId, requestId)
+    if (known?.sessionId !== undefined) {
+      const knownVerdict = await confirmActionAdmission(known.sessionId, requestId)
+      if (knownVerdict.status !== 'absent') return knownVerdict
+    }
     // The route record is the in-memory fast path; it is consulted BEFORE
     // anything touches the chat record, so a redelivery whose chat has since
     // been removed is still confirmed through it. Beyond that point a missing
@@ -3744,7 +3976,7 @@ export function install(rt) {
     // a TypeError — the scan simply works with what survives: a direct chat
     // still falls back to the connection's default Bot, a group without its
     // record has no target at all and reads 'absent'.
-    if (chat === undefined || chat === null) return { status: 'absent' }
+    if (chat === undefined || chat === null) return absentOrReconciled(requestId)
     const stored = conn.chats?.[chat.key]
     const target = resolveTarget(conn, stored ?? (chat.kind === 'direct' ? { kind: 'direct' } : undefined))
     const targetRef = target?.botId ?? target?.roomId
@@ -3770,7 +4002,7 @@ export function install(rt) {
       // throw into — and poison — the group's receipt verdict.
       ...((stored?.kind ?? chat.kind) === 'direct' && Array.isArray(conn.pastBotIds) ? conn.pastBotIds : []),
     ].filter(ref => ref !== undefined)
-    if (refs.length === 0) return { status: 'absent' }
+    if (refs.length === 0) return absentOrReconciled(requestId)
     const admitted = await rt.findAdmittedForSend({
       ref: targetRef,
       refs,
@@ -3779,7 +4011,7 @@ export function install(rt) {
       targetOnly: true,
       includeMemberSegments: true,
     })
-    if (admitted?.admitted !== true) return { status: 'absent' }
+    if (admitted?.admitted !== true) return absentOrReconciled(requestId)
     let userMessage = admitted.userMessage === true
     let confirmed = admitted.durable === true
       && isDurableImProofValid(admitted.sessionId, requestId, userMessage)
@@ -3802,10 +4034,37 @@ export function install(rt) {
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (verdict.status === 'unconfirmed') throw undurableActionError()
     if (verdict.status !== 'confirmed') return undefined
-    if (cardKey !== undefined) {
-      await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+    if (cardKey === undefined) {
+      await finalizeConfirmedOpenCardForProof(verdict.proof, {
+        conn,
+        chatKey: chat?.key,
+        expectedEpoch,
+        expectedRunner,
+      })
+    } else {
+      const cardKind = cardKey.startsWith('v:') ? 'view' : cardKey.startsWith('q:') ? 'question' : undefined
+      const cardId = cardKind !== undefined ? cardKey.slice(2) : undefined
+      const claimMatched = cardKind !== undefined && rt.matchesPendingImCardClaim?.(verdict.proof.requestId, cardKind, cardId) === true
+      await confirmDurableCardClaim(verdict.proof, conn, expectedEpoch, expectedRunner)
+      const matches = cardKind === undefined
+        || await receiptMatchesCard(verdict.proof.sessionId, verdict.proof.requestId, cardKind, cardId, { claimMatched, throwOnReadError: true })
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-      await settledEdits(conn)
+      if (matches) {
+        if (cardKind !== undefined) {
+          const found = cardKind === 'view' ? viewById(cardId) : questionById(cardId)
+          if (found !== undefined) {
+            await finalizeConfirmedCardState({
+              sessionId: found.sessionId,
+              kind: cardKind,
+              cardId,
+              resolution: { outcome: 'replied' },
+            }, conn, expectedEpoch, expectedRunner)
+          }
+        }
+        await settleCard(conn.id, cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+        await settledEdits(conn)
+      }
     }
     assertDurableProof(verdict.proof)
     if (proofRef !== undefined) proofRef.proof = verdict.proof
@@ -3843,15 +4102,24 @@ export function install(rt) {
       // or a crash confirms the flush instead of appending the answer again.
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-      if (prior.status === 'confirmed') {
-        await settleCard(conn.id, cardKey, choice.label, expectedEpoch, conn, expectedRunner)
-        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-        await settledEdits(conn)
-        assertDurableProof(prior.proof)
-        if (proofRef !== undefined) proofRef.proof = prior.proof
-        return 'answered'
-      }
       if (prior.status === 'unconfirmed') throw undurableActionError()
+      const confirmed = prior.status === 'confirmed'
+        ? prior
+        : await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
+      if (prior.status !== 'confirmed') assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (confirmed.status === 'unconfirmed') throw undurableActionError()
+      if (confirmed.status === 'confirmed') {
+        return settleConfirmedCardProof({
+          proof: confirmed.proof,
+          sessionId: found.sessionId,
+          kind: 'view',
+          cardId: found.view.id,
+          cardKey,
+          label: choice.label,
+          resolution: { action: choice.action, ...(choice.values !== undefined ? { values: choice.values } : {}) },
+          proofRef,
+        }, conn, expectedEpoch, expectedRunner)
+      }
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
@@ -3985,15 +4253,24 @@ export function install(rt) {
     if (deterministic) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-      if (prior.status === 'confirmed') {
-        await settleCard(conn.id, held.cardKey, valid.join(', '), expectedEpoch, conn, expectedRunner)
-        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-        await settledEdits(conn)
-        assertDurableProof(prior.proof)
-        if (proofRef !== undefined) proofRef.proof = prior.proof
-        return 'answered'
-      }
       if (prior.status === 'unconfirmed') throw undurableActionError()
+      const confirmed = prior.status === 'confirmed'
+        ? prior
+        : await confirmStaleActionReceipt(conn, chat, actionId, accountPin)
+      if (prior.status !== 'confirmed') assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      if (confirmed.status === 'unconfirmed') throw undurableActionError()
+      if (confirmed.status === 'confirmed') {
+        return settleConfirmedCardProof({
+          proof: confirmed.proof,
+          sessionId: found.sessionId,
+          kind: 'question',
+          cardId: found.question.id,
+          cardKey: held.cardKey,
+          label: valid.join(', '),
+          resolution: { answer: { selected: valid } },
+          proofRef,
+        }, conn, expectedEpoch, expectedRunner)
+      }
     }
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
@@ -4218,7 +4495,7 @@ export function install(rt) {
     const releaseInboundSeen = () => {
       if (inboundKey !== '') seenInboundIds.delete(inboundKey)
     }
-    const checkPriorImAdmission = async () => {
+    const checkPriorImAdmission = async ({ includeTypedAction = true } = {}) => {
       if (inboundKey === '' || typeof rt.findAdmittedForSend !== 'function') return false
       const targetRef = target?.botId ?? target?.roomId
       // The receipt scan is scoped to this chat's current target AND its
@@ -4299,7 +4576,7 @@ export function install(rt) {
       // BEFORE the dispatch paths below and BEFORE the ordinary enqueue — is
       // what keeps a redelivery whose card already left the pending list from
       // falling through into the Bot as a duplicate ordinary message.
-      if (typedActionId !== undefined) {
+      if (includeTypedAction && typedActionId !== undefined) {
         const verdict = await deferScan(() => confirmStaleActionReceipt(conn, msg.chat, typedActionId, accountPin))
         if (verdict?.status === 'unconfirmed') {
           throw Object.assign(
@@ -4308,7 +4585,12 @@ export function install(rt) {
           )
         }
         if (verdict?.status === 'confirmed') {
-          assertDurableProof(verdict.proof)
+          await finalizeConfirmedOpenCardForProof(verdict.proof, {
+            conn,
+            chatKey: msg.chat.key,
+            expectedEpoch: inboundEpoch,
+            expectedRunner: inboundRunner,
+          })
           await persistInboundSeen()
           return true
         }
@@ -4447,11 +4729,16 @@ export function install(rt) {
         const localOnlyKind = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
           ? openLocalOnlyCardKind(conn, msg.chat.key)
           : null
+        const heldCanUseTypedAction = held !== undefined && (held.cardKey.startsWith('q:') || held.cardKey.startsWith('v:'))
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
         // across restart) so a redelivered "1" never answers a newly opened card (#2077).
+        // When `held` is an open question/view card, skip the typed-action branch here so
+        // a redelivered numeric reply reaches `answerQuestionCard` / `answerViewCard` (or
+        // `consumedCardAction`), which runs `confirmDurableCardClaim`,
+        // `finalizeConfirmedCardState`, `settleCard`, and `settledEdits`.
         if (held !== undefined || localOnlyKind !== null) {
-          const prior = await checkPriorImAdmission()
+          const prior = await checkPriorImAdmission({ includeTypedAction: !heldCanUseTypedAction })
           assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
           if (prior) return
         }
@@ -4474,6 +4761,11 @@ export function install(rt) {
               const answered = await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id, typedActionId, accountPin, qProof, inboundEpoch, inboundRunner)
               if (answered !== false) { assertDurableProof(qProof.proof); await persistInboundSeen(); return }
             }
+          } else if (typedActionId !== undefined) {
+            const qProof = {}
+            const consumed = await consumedCardAction(conn, msg.chat, held.cardKey, typedActionId, accountPin, qProof, inboundEpoch, inboundRunner)
+            assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+            if (consumed === 'answered') { assertDurableProof(qProof.proof); await persistInboundSeen(); return }
           }
         } else if (held !== undefined && held.cardKey.startsWith('v:') && picked.length === 1) {
           const found = viewById(held.cardKey.slice(2))
@@ -4481,6 +4773,11 @@ export function install(rt) {
             const vProof = {}
             const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id, typedActionId, accountPin, vProof, inboundEpoch, inboundRunner)
             if (answered !== false) { assertDurableProof(vProof.proof); await persistInboundSeen(); return }
+          } else if (found === undefined && typedActionId !== undefined) {
+            const vProof = {}
+            const consumed = await consumedCardAction(conn, msg.chat, held.cardKey, typedActionId, accountPin, vProof, inboundEpoch, inboundRunner)
+            assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+            if (consumed === 'answered') { assertDurableProof(vProof.proof); await persistInboundSeen(); return }
           }
         } else if (held !== undefined && held.cardKey.startsWith('a:')
           && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)) {

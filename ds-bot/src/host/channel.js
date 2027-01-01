@@ -15,6 +15,7 @@ import { isAccent } from '../shared/inks.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
+import { classifyDeliveryInEvents, isDurableDeliveryKind } from './persisted-delivery.js'
 import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
@@ -472,7 +473,7 @@ export function install(rt) {
       return {
         ...base,
         coordDirectContinuation: true,
-        idempotencyKey: `coord-direct:${work.workId}:${kind}:${cardId}:${randomUUID()}`,
+        idempotencyKey: `coord-direct:${work.workId}:${kind}:${cardId}`,
       }
     }
     return terminal ?? fallback ?? foregroundSource()
@@ -2728,6 +2729,542 @@ export function install(rt) {
     return issuePrompt()
   }
 
+  const flushFailedError = (sessionId, cause) => {
+    if (cause?.code === 'session/flush-failed' && cause?.durable === false) return cause
+    const message = cause instanceof Error && cause.message
+      ? `Session flush for ${sessionId} failed: ${cause.message}`
+      : `Session flush for ${sessionId} returned false`
+    return Object.assign(
+      new Error(message, cause !== undefined ? { cause } : undefined),
+      { code: 'session/flush-failed', delivered: true, durable: false, sessionId },
+    )
+  }
+
+  const throwContinuationFailure = (sessionId, contRes, { requireImmediateAdmission = false, allowTerminalDiscard = false } = {}) => {
+    if (contRes?.sent === true) return
+    const effectiveSessionId = (typeof contRes?.sessionId === 'string' && contRes.sessionId !== '')
+      ? contRes.sessionId
+      : (typeof contRes?.error?.sessionId === 'string' && contRes.error.sessionId !== ''
+        ? contRes.error.sessionId
+        : sessionId)
+    if (contRes?.stopped === true) {
+      const base = contRes.error instanceof Error && contRes.error.code === 'ELOCKLOST'
+        ? contRes.error
+        : Object.assign(
+          new Error('ds-bot lost the state lock during continuation dispatch', contRes.error !== undefined ? { cause: contRes.error } : undefined),
+          { code: 'ELOCKLOST' },
+        )
+      if (contRes.durable === false && base.durable !== false) {
+        if (Object.isExtensible(base)) base.durable = false
+        else throw Object.assign(new Error(base.message, { cause: base }), { code: 'ELOCKLOST', durable: false })
+      }
+      throw base
+    }
+    if (contRes?.durable === false) {
+      const err = flushFailedError(effectiveSessionId, contRes.error)
+      if ((contRes.held === true || contRes.error?.held === true) && err.held !== true) {
+        if (Object.isExtensible(err)) err.held = true
+        else {
+          throw Object.assign(
+            new Error(err.message, { cause: err }),
+            { code: 'session/flush-failed', delivered: err.delivered ?? true, durable: false, held: true, sessionId: effectiveSessionId },
+          )
+        }
+      }
+      if (err.sessionId !== effectiveSessionId && Object.isExtensible(err)) {
+        err.sessionId = effectiveSessionId
+      }
+      throw err
+    }
+    if (contRes?.held === true) {
+      if (requireImmediateAdmission) {
+        throw Object.assign(
+          new Error(`Direct continuation for ${effectiveSessionId} is held pending admission`, contRes.error !== undefined ? { cause: contRes.error } : undefined),
+          { code: 'session/flush-failed', delivered: false, durable: false, held: true, sessionId: effectiveSessionId },
+        )
+      }
+      return
+    }
+    if (contRes?.terminal === true) {
+      if (allowTerminalDiscard && !requireImmediateAdmission) return
+      throw contRes.error ?? Object.assign(
+        new Error(`Direct continuation for ${effectiveSessionId} is no longer active`),
+        { code: 'bot/stale', terminal: true },
+      )
+    }
+    throw contRes?.error ?? Object.assign(
+      new Error(contRes?.missing === true
+        ? `Direct continuation for ${effectiveSessionId} was dropped before admission`
+        : `Direct continuation for ${effectiveSessionId} is unavailable`),
+      { code: 'bot/unavailable', ...(contRes?.missing === true ? { missing: true } : {}) },
+    )
+  }
+
+  const flushReplySession = async (sessionId, agent) => {
+    let flushed
+    try {
+      flushed = await ctx.sessions.flush(agent.session)
+    } catch (error) {
+      throw flushFailedError(sessionId, error)
+    }
+    if (flushed === false) {
+      throw flushFailedError(sessionId)
+    }
+  }
+
+  // Only deterministic IM card receipts (`im:<platform>:<connId>:action:<accountId>:<actionId>`,
+  // derived by `cardAnswerRequestId`) can be reconciled on redelivery after a
+  // flush failure. Random `im:<platform>:<uuid>` ids have no deterministic
+  // redelivery receipt and must fall back to restoring the open card.
+  const IM_CARD_ACTION_RE = /^im:[^:]+:[^:]+:action:[\s\S]*:\S[\s\S]*$/
+  const isImCardAction = requestId => typeof requestId === 'string' && IM_CARD_ACTION_RE.test(requestId)
+  const IM_CARD_PENDING_MAX = 100
+  const IM_CARD_PENDING_HARD_MAX = IM_CARD_PENDING_MAX * 10
+  const IM_CARD_RECHECK_MAX = 2
+  const IM_CARD_RETRY_EVENT_TYPES = new Set(['user/message', 'assistant/message', 'turn/end'])
+  const pendingImCardClaims = new Map()
+  const pendingImCardFlushes = new Map()
+  const botIdOfSession = sessionId => rt.selfOf?.(sessionId) ?? rt.chatOwners?.get?.(sessionId) ?? rt.pastOwners?.get?.(sessionId)?.botId
+  const ownDmBotIdOfSession = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    if (rt.groupOwners?.has?.(sessionId) || rt.workerOwners?.has?.(sessionId) || rt.taskOwners?.has?.(sessionId) || rt.roomOwners?.has?.(sessionId)) {
+      return undefined
+    }
+    const liveOwner = rt.chatOwners?.get?.(sessionId)
+    if (liveOwner !== undefined) return liveOwner
+    const past = rt.pastOwners?.get?.(sessionId)
+    if (past !== undefined && past.roomId === undefined && past.taskId === undefined && past.botId !== undefined) {
+      return past.botId
+    }
+    return undefined
+  }
+  const prunePendingImCardClaims = () => {
+    if (pendingImCardClaims.size <= IM_CARD_PENDING_MAX) return
+    // Evict oldest deferred, unobserved, non-flushing claims first so in-flight
+    // or observed claims awaiting flush recovery are never prematurely dropped.
+    for (const [key, entry] of pendingImCardClaims) {
+      if (pendingImCardClaims.size <= IM_CARD_PENDING_MAX) break
+      if (entry.deferred !== true || entry.observed === true || entry.flushed === true || entry.coordHeld === true || pendingImCardFlushes.has(key)) continue
+      pendingImCardClaims.delete(key)
+    }
+    if (pendingImCardClaims.size <= IM_CARD_PENDING_HARD_MAX) return
+    for (const [key, entry] of pendingImCardClaims) {
+      if (pendingImCardClaims.size <= IM_CARD_PENDING_HARD_MAX) break
+      if (entry.deferred !== true || pendingImCardFlushes.has(key)) continue
+      pendingImCardClaims.delete(key)
+      rt.warn?.('ds-bot: evicted pending IM card claim (%s) after exceeding %d pending claims', entry.cardId ?? key, IM_CARD_PENDING_HARD_MAX)
+    }
+  }
+  const rememberImCardClaim = (requestId, claim) => {
+    pendingImCardClaims.delete(requestId)
+    const groupOwner = rt.groupOwners?.get?.(claim.sessionId)
+    const entry = {
+      ...claim,
+      botId: claim.botId ?? botIdOfSession(claim.sessionId),
+      dmBotId: claim.dmBotId ?? ownDmBotIdOfSession(claim.sessionId),
+      roomId: claim.roomId ?? rt.roomOf?.(claim.sessionId)?.id ?? groupOwner?.roomId,
+      groupRoomId: claim.groupRoomId ?? groupOwner?.roomId,
+      deferred: false,
+      coordHeld: false,
+      coordWorkId: undefined,
+      coordIdempotencyKey: undefined,
+      flushed: false,
+      observed: false,
+      observedSession: undefined,
+      observedSessionId: undefined,
+      recheckFlush: false,
+      recheckSession: undefined,
+      recheckSessionId: undefined,
+      recheckAlreadyDurable: false,
+      waitResolved: false,
+      settled: false,
+      settledPromise: undefined,
+    }
+    pendingImCardClaims.set(requestId, entry)
+    prunePendingImCardClaims()
+    return entry
+  }
+  const isImCardOwnerAlive = (claim) => (
+    (claim.botId === undefined || rt.botOf?.(claim.botId) !== undefined)
+    && (claim.roomId === undefined || rt.roomOf?.(claim.roomId) !== undefined)
+    && (claim.groupRoomId === undefined || rt.groupOwners?.get?.(claim.sessionId)?.roomId === claim.groupRoomId)
+  )
+  // While an IM card answer is in flight or deferred awaiting flush
+  // confirmation, keep the card removed in memory (to refuse double clicks)
+  // while preserving it in serialized `state.json` snapshots so concurrent
+  // unrelated `rt.save()` calls cannot erase the open card on disk before
+  // durability is proven.
+  const unconfirmedCardSnapshots = () => {
+    if (pendingImCardClaims.size === 0) return undefined
+    let questions
+    let views
+    for (const claim of pendingImCardClaims.values()) {
+      if (claim.settled === true || claim.flushed === true || claim.card === undefined) continue
+      if (!isImCardOwnerAlive(claim)) continue
+      if (claim.kind === 'question') {
+        questions ??= {}
+        questions[claim.sessionId] ??= claim.card
+      } else if (claim.kind === 'view') {
+        views ??= {}
+        views[claim.sessionId] ??= claim.card
+      }
+    }
+    if (questions === undefined && views === undefined) return undefined
+    return { ...(questions !== undefined ? { questions } : {}), ...(views !== undefined ? { views } : {}) }
+  }
+  const markImCardClaimDeferred = (requestId, session, { coordHeld = false, coordWorkId, coordIdempotencyKey, sessionId } = {}) => {
+    if (typeof requestId !== 'string') return
+    const claim = pendingImCardClaims.get(requestId)
+    if (claim === undefined) return
+    claim.deferred = true
+    if (typeof sessionId === 'string' && sessionId !== '' && sessionId !== claim.sessionId) {
+      claim.observedSessionId = sessionId
+    }
+    if (coordHeld === true) {
+      claim.coordHeld = true
+      if (typeof coordWorkId === 'string' && coordWorkId !== '') claim.coordWorkId = coordWorkId
+      if (typeof coordIdempotencyKey === 'string' && coordIdempotencyKey !== '') claim.coordIdempotencyKey = coordIdempotencyKey
+    }
+    if (session !== null && typeof session === 'object' && claim.session === undefined) {
+      claim.session = session
+    }
+  }
+  const forgetImCardClaim = requestId => {
+    if (typeof requestId !== 'string') return
+    const claim = pendingImCardClaims.get(requestId)
+    if (claim !== undefined) {
+      claim.settled = true
+      claim.waitResolved = true
+    }
+    pendingImCardClaims.delete(requestId)
+  }
+  const resolveImCardWaitOnce = claim => {
+    if (claim.waitResolved === true) return
+    claim.waitResolved = true
+    try {
+      resolveUserQuestionWait({
+        sessionId: claim.sessionId,
+        kind: claim.kind,
+        cardId: claim.cardId,
+        callId: claim.callId,
+        status: 'resolved',
+        resolution: claim.resolution,
+      })
+    } catch (error) {
+      rt.warn?.('ds-bot: resolving user_question wait (%s) failed: %s', claim.cardId ?? claim.sessionId, error?.message ?? error)
+    }
+  }
+  const settleImCardClaim = async (rpcId, claim) => {
+    if (claim.settled === true) {
+      if (pendingImCardClaims.get(rpcId) === claim) pendingImCardClaims.delete(rpcId)
+      await claim.settledPromise
+      return { result: true }
+    }
+    claim.flushed = true
+    resolveImCardWaitOnce(claim)
+    try {
+      await rt.save()
+    } catch (saveError) {
+      rt.warn?.('ds-bot: saving a confirmed IM card answer (%s) failed: %s', claim.cardId ?? claim.sessionId, saveError?.message ?? saveError)
+      return { saveError }
+    }
+    claim.settled = true
+    if (pendingImCardClaims.get(rpcId) === claim) pendingImCardClaims.delete(rpcId)
+    return { result: true }
+  }
+  const sessionMatchesImCardClaim = (evSessionId, claim) => {
+    if (typeof evSessionId !== 'string' || evSessionId === '') return false
+    if (claim.observed === true) {
+      return evSessionId === (claim.observedSessionId ?? claim.sessionId)
+    }
+    if (evSessionId === claim.sessionId) return true
+    if (claim.dmBotId !== undefined && ownDmBotIdOfSession(evSessionId) === claim.dmBotId) return true
+    if (claim.groupRoomId !== undefined && claim.botId !== undefined) {
+      const group = rt.groupOwners?.get?.(evSessionId)
+      if (group?.roomId === claim.groupRoomId && group?.botId === claim.botId) return true
+    }
+    return false
+  }
+  const resolveImCardTargetSessionId = (claim, sessionId) => (
+    claim.observed === true || (typeof claim.observedSessionId === 'string' && claim.observedSessionId !== '')
+      ? (claim.observedSessionId ?? claim.sessionId)
+      : (typeof sessionId === 'string' && sessionId !== '' && sessionMatchesImCardClaim(sessionId, claim)
+        ? sessionId
+        : claim.sessionId)
+  )
+  const resolveImCardFlushSession = (claim, session, sessionId) => {
+    // Only flush a currently live Session object that holds the answer —
+    // never an unrelated event's session, never a raw sessionId string, and
+    // never a stale/disposed cached Session once unloaded from live registries.
+    const targetId = resolveImCardTargetSessionId(claim, sessionId)
+    if (typeof targetId !== 'string' || targetId === '') return undefined
+    const agentsSvc = ctx.get?.('agents')
+    const sessionsSvc = ctx.sessions
+    const hasLiveRegistry = typeof agentsSvc?.get === 'function' || typeof sessionsSvc?.get === 'function'
+    const liveAgent = typeof agentsSvc?.get === 'function' ? agentsSvc.get(targetId) : undefined
+    if (liveAgent?.status === 'disposed') return undefined
+    const live = liveAgent?.session ?? (typeof sessionsSvc?.get === 'function' ? sessionsSvc.get(targetId) : undefined)
+    if (live !== null && typeof live === 'object') return live
+    if (hasLiveRegistry) return undefined
+    if (claim.observedSession !== null && typeof claim.observedSession === 'object'
+      && claim.observedSession.id === targetId) {
+      return claim.observedSession
+    }
+    if (session !== null && typeof session === 'object' && session.id === targetId) {
+      return session
+    }
+    if (targetId === claim.sessionId && claim.session !== null && typeof claim.session === 'object') {
+      return claim.session
+    }
+    return undefined
+  }
+  const matchesPendingImCardClaim = (rpcId, kind, cardId) => {
+    if (typeof rpcId !== 'string' || rpcId === '' || typeof cardId !== 'string' || cardId === '') return false
+    const claim = pendingImCardClaims.get(rpcId)
+    return claim !== undefined && claim.kind === kind && claim.cardId === cardId
+  }
+  // When IM redelivery finds DSH reporting `'absent'` for a deterministic
+  // action that still has a deferred in-memory claim:
+  // 1) If the reply is actively held in `coordDb` pending direct continuation
+  //    (paused / switching / busy), report `'unconfirmed'` so IM holds its
+  //    cursor until DSH admits & flushes it (never `'stale'` or ordinary send).
+  // 2) If the live session unloaded/disposed before the unflushed enqueue
+  //    reached disk (so DSH genuinely lost it), restore `claim.card` back into
+  //    live `state.questions` / `state.views`, drop the dead claim, and report
+  //    `'restored'` so IM retries cleanly against the restored open card.
+  const reconcileAbsentImCardClaim = async (rpcId) => {
+    if (typeof rpcId !== 'string' || rpcId === '') return { status: 'absent' }
+    const claim = pendingImCardClaims.get(rpcId)
+    if (claim === undefined || claim.settled === true) return { status: 'absent' }
+    if (pendingImCardFlushes.has(rpcId) || claim.deferred !== true || claim.flushed === true) {
+      return { status: 'unconfirmed' }
+    }
+    if (claim.coordHeld === true) {
+      if (rt.hasPendingDirectContinuation?.(claim.coordWorkId, claim.coordIdempotencyKey) === true) {
+        return { status: 'unconfirmed' }
+      }
+      const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+      const work = coordDb && !coordDb.isClosed?.() && typeof claim.coordWorkId === 'string' && claim.coordWorkId !== ''
+        ? coordDb.getWork?.(claim.coordWorkId)
+        : undefined
+      if (work !== undefined && (work.status === 'done' || work.status === 'failed' || work.status === 'stopped')) {
+        claim.flushed = true
+        try {
+          await rt.save()
+        } catch {
+          claim.flushed = false
+          return { status: 'unconfirmed' }
+        }
+        forgetImCardClaim(rpcId)
+        return { status: 'absent' }
+      }
+    }
+    const targetIds = []
+    if (typeof claim.observedSessionId === 'string' && claim.observedSessionId !== '') targetIds.push(claim.observedSessionId)
+    if (typeof claim.sessionId === 'string' && claim.sessionId !== '' && !targetIds.includes(claim.sessionId)) targetIds.push(claim.sessionId)
+    if (targetIds.length > 0 && typeof rt.findAdmittedForSend === 'function') {
+      try {
+        const admitted = await rt.findAdmittedForSend({
+          ref: targetIds[0],
+          refs: targetIds,
+          requestId: rpcId,
+          callerSupplied: true,
+          targetOnly: true,
+          includeMemberSegments: true,
+        })
+        if (admitted?.admitted === true) return { status: 'unconfirmed' }
+      } catch {
+        return { status: 'unconfirmed' }
+      }
+    }
+    if (pendingImCardClaims.get(rpcId) !== claim || claim.settled === true) return { status: 'absent' }
+    if (pendingImCardFlushes.has(rpcId) || claim.flushed === true) return { status: 'unconfirmed' }
+    if (claim.coordHeld === true && rt.hasPendingDirectContinuation?.(claim.coordWorkId, claim.coordIdempotencyKey) === true) {
+      return { status: 'unconfirmed' }
+    }
+    if (!isImCardOwnerAlive(claim) || claim.card === undefined) {
+      forgetImCardClaim(rpcId)
+      return { status: 'absent' }
+    }
+    const bag = claim.kind === 'view' ? state.views : state.questions
+    bag[claim.sessionId] ??= claim.card
+    forgetImCardClaim(rpcId)
+    return { status: 'restored', sessionId: claim.sessionId, kind: claim.kind, cardId: claim.cardId }
+  }
+
+  const confirmImCardClaim = async (rpcId, { session, sessionId, throwOnSaveError = false, alreadyDurable = false, yieldBeforeFlush = false, onlyIfDeferred = false } = {}) => {
+    if (typeof rpcId !== 'string' || rpcId === '') return undefined
+    const claim = pendingImCardClaims.get(rpcId)
+    if (onlyIfDeferred === true && (claim === undefined || claim.deferred !== true)) return undefined
+    const existing = pendingImCardFlushes.get(rpcId)
+    const unwrapOutcome = async (promise) => {
+      const outcome = await promise
+      if (outcome?.saveError !== undefined) {
+        if (throwOnSaveError) throw outcome.saveError
+        return false
+      }
+      return outcome?.result
+    }
+    if (claim === undefined) return existing !== undefined ? unwrapOutcome(existing) : undefined
+    if (claim.settled === true) {
+      pendingImCardClaims.delete(rpcId)
+      await claim.settledPromise
+      return true
+    }
+    if (existing !== undefined) {
+      // Request one bounded recheck if an earlier in-flight flush started before
+      // recovery and fails, using the freshest matching session reference available.
+      claim.recheckFlush = true
+      if (alreadyDurable === true) claim.recheckAlreadyDurable = true
+      const evSid = typeof sessionId === 'string' && sessionId !== ''
+        ? sessionId
+        : (session !== null && typeof session === 'object' ? session.id : undefined)
+      if (evSid === undefined || sessionMatchesImCardClaim(evSid, claim)) {
+        if (session !== null && typeof session === 'object') claim.recheckSession = session
+        if (typeof sessionId === 'string' && sessionId !== '') claim.recheckSessionId = sessionId
+      }
+      return unwrapOutcome(existing)
+    }
+    claim.recheckFlush = false
+    claim.recheckSession = undefined
+    claim.recheckSessionId = undefined
+    claim.recheckAlreadyDurable = false
+    const run = (async () => {
+      let nextSession = session
+      let nextSessionId = sessionId
+      let nextAlreadyDurable = alreadyDurable === true
+      let rechecks = 0
+      if (yieldBeforeFlush === true) {
+        // Yield one microtask before flushing so any DSH persistence listener
+        // registered after `offImCardConfirmed` enqueues the event first.
+        await Promise.resolve()
+        // Merge any coalesced recheck flags recorded while suspended on the yield.
+        if (claim.recheckAlreadyDurable === true) nextAlreadyDurable = true
+        if (claim.recheckSession !== undefined) nextSession = claim.recheckSession
+        if (claim.recheckSessionId !== undefined) nextSessionId = claim.recheckSessionId
+      }
+      for (;;) {
+        claim.recheckFlush = false
+        claim.recheckSession = undefined
+        claim.recheckSessionId = undefined
+        claim.recheckAlreadyDurable = false
+        if (disposed || claim.settled === true || pendingImCardClaims.get(rpcId) !== claim) {
+          if (claim.settled === true) await claim.settledPromise
+          return { result: claim.settled === true ? true : undefined }
+        }
+        if (claim.flushed === true) {
+          return settleImCardClaim(rpcId, claim)
+        }
+        const finalizeConfirmed = async () => {
+          if (pendingImCardClaims.get(rpcId) !== claim) {
+            if (claim.settled === true) await claim.settledPromise
+            return { result: claim.settled === true ? true : undefined }
+          }
+          return settleImCardClaim(rpcId, claim)
+        }
+        if (nextAlreadyDurable === true) {
+          return finalizeConfirmed()
+        }
+        try {
+          const targetId = resolveImCardTargetSessionId(claim, nextSessionId)
+          const supersededTarget = typeof targetId === 'string' && targetId !== ''
+            && (rt.isSupersededPart?.(targetId) === true || isSupersededPart(targetId))
+          const flushSession = resolveImCardFlushSession(claim, nextSession, nextSessionId)
+          if (flushSession !== undefined && typeof ctx.sessions?.flush === 'function') {
+            try {
+              const flushed = await ctx.sessions.flush(flushSession)
+              if (disposed) return { result: false }
+              if (flushed !== false) {
+                const liveSupersededVerified = !supersededTarget
+                  || claim.observed === true
+                  || (typeof flushSession.snapshotEvents === 'function'
+                    && classifyDeliveryInEvents(
+                      flushSession.snapshotEvents(),
+                      ev => [ev.data?.source?.rpcId, ev.data?.id, ev.data?.message?.id].includes(rpcId),
+                      msg => msg?.id === rpcId || msg?.source?.rpcId === rpcId,
+                    ) === 'user_message')
+                if (liveSupersededVerified) {
+                  return finalizeConfirmed()
+                }
+              }
+            } catch {
+              // Fall through to persisted evidence verification below.
+            }
+          }
+          if (disposed) return { result: false }
+          if (typeof rt.readSessionEvidence === 'function' && typeof targetId === 'string' && targetId !== '') {
+            const read = await rt.readSessionEvidence(targetId, undefined, { preferPersisted: true })
+            if (disposed) return { result: false }
+            const persistedKind = read?.status === 'ok' && read.persisted === true
+              ? classifyDeliveryInEvents(
+                read.events,
+                ev => [ev.data?.source?.rpcId, ev.data?.id, ev.data?.message?.id].includes(rpcId),
+                msg => msg?.id === rpcId || msg?.source?.rpcId === rpcId,
+              )
+              : 'none'
+            if (isDurableDeliveryKind(persistedKind, { superseded: supersededTarget })) {
+              return finalizeConfirmed()
+            }
+          }
+        } catch {
+          // Leave the claim pending so a later flush confirmation or redelivery can still settle it.
+        }
+        if (disposed || claim.settled === true || pendingImCardClaims.get(rpcId) !== claim) {
+          if (claim.settled === true) await claim.settledPromise
+          return { result: claim.settled === true ? true : false }
+        }
+        if (claim.recheckFlush !== true) return { result: false }
+        const forceRecheck = claim.recheckAlreadyDurable === true
+        if (!forceRecheck && rechecks >= IM_CARD_RECHECK_MAX) return { result: false }
+        rechecks += 1
+        nextSession = claim.recheckSession ?? nextSession
+        nextSessionId = claim.recheckSessionId ?? nextSessionId
+        nextAlreadyDurable = forceRecheck
+      }
+    })()
+    pendingImCardFlushes.set(rpcId, run)
+    try {
+      return await unwrapOutcome(run)
+    } finally {
+      if (pendingImCardFlushes.get(rpcId) === run) pendingImCardFlushes.delete(rpcId)
+    }
+  }
+  const offImCardConfirmed = typeof ctx.on === 'function'
+    ? ctx.on('session/event', (session, event) => {
+      if (pendingImCardClaims.size === 0) return
+      const evSessionId = typeof session === 'string' ? session : (session?.id ?? event?.sessionId)
+      const matchedRpcId = event?.type === 'user/message' && typeof event.data?.source?.rpcId === 'string' && event.data.source.rpcId !== ''
+        ? event.data.source.rpcId
+        : undefined
+      if (matchedRpcId !== undefined) {
+        const claim = pendingImCardClaims.get(matchedRpcId)
+        if (claim !== undefined && sessionMatchesImCardClaim(evSessionId, claim)) {
+          claim.observed = true
+          if (session !== null && typeof session === 'object') claim.observedSession = session
+          if (typeof evSessionId === 'string' && evSessionId !== '') claim.observedSessionId = evSessionId
+          if (claim.deferred === true) {
+            void confirmImCardClaim(matchedRpcId, { session, sessionId: evSessionId, yieldBeforeFlush: true }).catch(() => {})
+          }
+        }
+      }
+      // Retry flush confirmation for previously observed deferred claims only on
+      // lifecycle-significant events on the exact observed session (never on
+      // high-frequency streaming deltas).
+      if (!IM_CARD_RETRY_EVENT_TYPES.has(event?.type)) return
+      for (const [rpcId, claim] of pendingImCardClaims) {
+        if (claim.deferred !== true || claim.observed !== true) continue
+        if (rpcId === matchedRpcId) continue
+        const targetSid = claim.observedSessionId ?? claim.sessionId
+        if (evSessionId !== targetSid) continue
+        void confirmImCardClaim(rpcId, {
+          session: session !== null && typeof session === 'object' && session.id === targetSid ? session : claim.observedSession,
+          sessionId: targetSid,
+          yieldBeforeFlush: true,
+        }).catch(() => {})
+      }
+    })
+    : undefined
+
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
   // earlier part of its own chat means the current one.
   async function answerQuestion(sessionRef, questionId, answer, requestId) {
@@ -2737,32 +3274,7 @@ export function install(rt) {
     const reply = questionReply(question, answer)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
     const coordinationSource = userQuestionReplySource({ sessionId, kind: 'question', cardId: questionId, callId: question.callId })
-    // Claim the question before queueing so a second answer is refused.
-    delete state.questions[sessionId]
-    try {
-      const content = [{ type: 'text', text: reply.text }]
-      const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
-      if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
-        await rt.sendDirectContinuation({
-          sessionId,
-          workId: coordinationSource.coordWorkId,
-          coordWaitTarget: coordinationSource.coordWaitTarget,
-          idempotencyKey: coordinationSource.idempotencyKey,
-          content,
-          source,
-        })
-      } else {
-        await rt.ensureCapabilities(sessionId, { visible: true })
-        const agent = await rt.resolveAgent(sessionId)
-        await rt.drainPendingNotes?.(sessionId, { agent })
-        agent.followup(createUserMessage({ content, source }))
-        await ctx.sessions.flush(agent.session)
-      }
-    } catch (error) {
-      state.questions[sessionId] ??= question
-      throw error
-    }
-    resolveUserQuestionWait({
+    const settleQuestionWait = () => resolveUserQuestionWait({
       sessionId,
       kind: 'question',
       cardId: questionId,
@@ -2770,7 +3282,71 @@ export function install(rt) {
       status: 'resolved',
       resolution: { answer },
     })
+    // Claim the question before queueing so a second answer is refused.
+    delete state.questions[sessionId]
+    const idempotencyKey = isImCardAction(requestId) ? requestId : `card:question:${sessionId}:${questionId}`
+    let agent
+    const imClaim = isImCardAction(requestId)
+      ? rememberImCardClaim(requestId, {
+        sessionId,
+        kind: 'question',
+        cardId: questionId,
+        callId: question.callId,
+        resolution: { answer },
+        card: question,
+      })
+      : undefined
+    try {
+      const content = [{ type: 'text', text: reply.text }]
+      const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
+      if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
+        const contRes = await rt.sendDirectContinuation({
+          sessionId,
+          workId: coordinationSource.coordWorkId,
+          coordWaitTarget: coordinationSource.coordWaitTarget,
+          idempotencyKey: coordinationSource.idempotencyKey,
+          content,
+          source,
+        })
+        throwContinuationFailure(sessionId, contRes, {
+          requireImmediateAdmission: imClaim !== undefined,
+          allowTerminalDiscard: coordinationSource.coordDiscardContinuation === true,
+        })
+      } else {
+        await rt.ensureCapabilities(sessionId, { visible: true })
+        agent = await rt.resolveAgent(sessionId)
+        if (imClaim !== undefined && agent?.session !== null && typeof agent?.session === 'object') {
+          imClaim.session = agent.session
+        }
+        await rt.drainPendingNotes?.(sessionId, { agent })
+        agent.followup(createUserMessage({ content, source }), { idempotencyKey })
+        await flushReplySession(sessionId, agent)
+      }
+    } catch (error) {
+      if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
+        // Keep the in-memory claim; confirmation settles once flush recovers.
+        const deferredSessionId = typeof error?.sessionId === 'string' && error.sessionId !== '' ? error.sessionId : sessionId
+        markImCardClaimDeferred(requestId, agent?.session ?? ctx.get?.('agents')?.get?.(deferredSessionId)?.session, {
+          coordHeld: coordinationSource.coordDirectContinuation === true && error?.held === true,
+          coordWorkId: coordinationSource.coordWorkId,
+          coordIdempotencyKey: coordinationSource.idempotencyKey,
+          sessionId: deferredSessionId,
+        })
+      } else {
+        forgetImCardClaim(requestId)
+        state.questions[sessionId] ??= question
+      }
+      throw error
+    }
+    const alreadySettled = imClaim?.settled === true || imClaim?.waitResolved === true
+    if (imClaim !== undefined) {
+      imClaim.flushed = true
+      imClaim.deferred = true
+      imClaim.waitResolved = true
+    }
+    if (!alreadySettled) settleQuestionWait()
     await rt.save()
+    forgetImCardClaim(requestId)
     return true
   }
 
@@ -2783,14 +3359,35 @@ export function install(rt) {
     const reply = viewReply(pending, action, values)
     if (reply === undefined) throw Object.assign(new Error('Nothing to send'), { code: 'bot/invalid' })
     const coordinationSource = userQuestionReplySource({ sessionId, kind: 'view', cardId: viewId, callId: pending.callId })
+    const settleViewWait = () => resolveUserQuestionWait({
+      sessionId,
+      kind: 'view',
+      cardId: viewId,
+      callId: pending.callId,
+      status: 'resolved',
+      resolution: { action, ...(values !== undefined ? { values } : {}) },
+    })
     // Claim the view before queueing so a second answer is refused.
     delete state.views[sessionId]
     let consumed = false
     let issueReportResult
+    let agent
+    const isPublishIssue = pending.issueDraft !== undefined && action === PUBLISH_ISSUE && checked.confirmed === true
+    const idempotencyKey = isImCardAction(requestId) ? requestId : `card:view:${sessionId}:${viewId}`
+    const imClaim = !isPublishIssue && isImCardAction(requestId)
+      ? rememberImCardClaim(requestId, {
+        sessionId,
+        kind: 'view',
+        cardId: viewId,
+        callId: pending.callId,
+        resolution: { action, ...(values !== undefined ? { values } : {}) },
+        card: pending,
+      })
+      : undefined
     try {
       await rt.ensureCapabilities(sessionId, { visible: true })
-      const agent = await rt.resolveAgent(sessionId)
-      if (pending.issueDraft !== undefined && action === PUBLISH_ISSUE && checked.confirmed === true) {
+      agent = await rt.resolveAgent(sessionId)
+      if (isPublishIssue) {
         // Persist the claim before sending a write that cannot be safely retried.
         await rt.save({ required: true })
         consumed = true
@@ -2799,8 +3396,11 @@ export function install(rt) {
       }
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
+      if (imClaim !== undefined && agent?.session !== null && typeof agent?.session === 'object') {
+        imClaim.session = agent.session
+      }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
-        await rt.sendDirectContinuation({
+        const contRes = await rt.sendDirectContinuation({
           sessionId,
           workId: coordinationSource.coordWorkId,
           coordWaitTarget: coordinationSource.coordWaitTarget,
@@ -2808,24 +3408,42 @@ export function install(rt) {
           content,
           source,
         })
+        throwContinuationFailure(sessionId, contRes, {
+          requireImmediateAdmission: imClaim !== undefined,
+          allowTerminalDiscard: coordinationSource.coordDiscardContinuation === true,
+        })
       } else {
         await rt.drainPendingNotes?.(sessionId, { agent })
-        agent.followup(createUserMessage({ content, source }))
-        await ctx.sessions.flush(agent.session)
+        agent.followup(createUserMessage({ content, source }), { idempotencyKey })
+        await flushReplySession(sessionId, agent)
       }
     } catch (error) {
-      if (!consumed) state.views[sessionId] ??= pending
+      if (consumed) {
+        if (error?.code === 'session/flush-failed') settleViewWait()
+      } else if (isImCardAction(requestId) && error?.code === 'session/flush-failed') {
+        // Keep the in-memory claim; confirmation settles once flush recovers.
+        const deferredSessionId = typeof error?.sessionId === 'string' && error.sessionId !== '' ? error.sessionId : sessionId
+        markImCardClaimDeferred(requestId, agent?.session ?? ctx.get?.('agents')?.get?.(deferredSessionId)?.session, {
+          coordHeld: coordinationSource.coordDirectContinuation === true && error?.held === true,
+          coordWorkId: coordinationSource.coordWorkId,
+          coordIdempotencyKey: coordinationSource.idempotencyKey,
+          sessionId: deferredSessionId,
+        })
+      } else {
+        forgetImCardClaim(requestId)
+        state.views[sessionId] ??= pending
+      }
       throw error
     }
-    resolveUserQuestionWait({
-      sessionId,
-      kind: 'view',
-      cardId: viewId,
-      callId: pending.callId,
-      status: 'resolved',
-      resolution: { action, ...(values !== undefined ? { values } : {}) },
-    })
+    const alreadySettled = imClaim?.settled === true || imClaim?.waitResolved === true
+    if (imClaim !== undefined) {
+      imClaim.flushed = true
+      imClaim.deferred = true
+      imClaim.waitResolved = true
+    }
+    if (!alreadySettled) settleViewWait()
     await rt.save()
+    forgetImCardClaim(requestId)
     return issueReportResult === undefined ? true : { issueReportResult }
   }
 
@@ -2851,7 +3469,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait })
+  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait, confirmImCardClaim, matchesPendingImCardClaim, reconcileAbsentImCardClaim })
 
   async function handleBinaryUpload(request) {
     const jsonRes = (payload, status = 200) => new Response(JSON.stringify(payload), {
@@ -3038,14 +3656,37 @@ export function install(rt) {
   }
 
   const offCardClosed = rt.onCardClosed?.(({ sessionId, card, outcome }) => {
+    const kind = card?.view !== undefined ? 'view' : 'question'
     resolveUserQuestionWait({
       sessionId,
-      kind: card?.view !== undefined ? 'view' : 'question',
+      kind,
       cardId: card?.id,
       status: outcome === 'replied' ? 'resolved' : 'cancelled',
       resolution: { outcome },
     })
+    if (typeof card?.id !== 'string' || card.id === '') return
+    for (const [rpcId, claim] of pendingImCardClaims) {
+      if (claim.kind !== kind || claim.cardId !== card.id || claim.sessionId !== sessionId) continue
+      claim.waitResolved = true
+      if (outcome !== 'replied') {
+        claim.settled = true
+        pendingImCardClaims.delete(rpcId)
+        claim.settledPromise = Promise.resolve()
+        continue
+      }
+      claim.flushed = true
+      if (!pendingImCardFlushes.has(rpcId)) {
+        const run = settleImCardClaim(rpcId, claim).finally(() => {
+          if (pendingImCardFlushes.get(rpcId) === run) pendingImCardFlushes.delete(rpcId)
+        })
+        pendingImCardFlushes.set(rpcId, run)
+      } else {
+        claim.recheckFlush = true
+        claim.recheckAlreadyDurable = true
+      }
+    }
   })
+  const offCardSnapshots = rt.registerCardSnapshotProvider?.(unconfirmedCardSnapshots)
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
     const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
@@ -3089,6 +3730,10 @@ export function install(rt) {
       offLiveHolds?.()
       offLiveInbox?.()
       offCardClosed?.()
+      offCardSnapshots?.()
+      offImCardConfirmed?.()
+      pendingImCardClaims.clear()
+      pendingImCardFlushes.clear()
       clearInterval(timer)
       void stagedUploads.dispose()
       staged.clear()
