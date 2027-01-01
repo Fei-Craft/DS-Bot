@@ -243,6 +243,71 @@ test('botOwnCss preserves effects tokens, backdrop relief and off-tier rules whi
   assert.doesNotMatch(own, /\[class\^="bt-"\]/)
 })
 
+test('targeted reduced-motion rules override base animations in cascade order', () => {
+  const findMediaRuleIndex = (css, rulePattern) => {
+    const mediaRe = /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{/g
+    let match
+    while ((match = mediaRe.exec(css)) !== null) {
+      let depth = 1
+      let i = match.index + match[0].length
+      while (i < css.length && depth > 0) {
+        if (css[i] === '{') depth++
+        else if (css[i] === '}') depth--
+        i++
+      }
+      const block = css.slice(match.index, i)
+      const inner = rulePattern.exec(block)
+      if (inner) return match.index + inner.index
+    }
+    return -1
+  }
+  const assertRuleAfter = (css, basePattern, overrideIndex, label) => {
+    const baseMatch = basePattern.exec(css)
+    assert.ok(baseMatch, `${label}: base animation rule must exist`)
+    assert.ok(overrideIndex >= 0, `${label}: reduced-motion override rule must exist`)
+    assert.ok(
+      overrideIndex > baseMatch.index,
+      `${label}: override rule (index ${overrideIndex}) must appear after base rule (index ${baseMatch.index})`,
+    )
+  }
+
+  const settingsShellSrc = readFileSync(join(PLUGIN, 'src/client/settings-shell.js'), 'utf8')
+  const spinBase = /\.bt-spin\{[^}]*animation:/
+  assertRuleAfter(
+    settingsShellSrc,
+    spinBase,
+    findMediaRuleIndex(settingsShellSrc, /\.bt-spin\{[^}]*animation-duration:\s*2s;\s*animation-timing-function:\s*steps\(8\)/),
+    'settings-shell .bt-spin @media',
+  )
+  assertRuleAfter(
+    settingsShellSrc,
+    spinBase,
+    settingsShellSrc.search(/body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\]\)\s+\.bt-spin\{[^}]*animation-duration:\s*2s;\s*animation-timing-function:\s*steps\(8\)/),
+    'settings-shell .bt-spin effects=reduced|off',
+  )
+
+  const islandSrc = readFileSync(join(PLUGIN, 'src/client/ui/island.js'), 'utf8')
+  const waveBase = /:where\(\.bt-live-wave\[data-phase=speaking\]\s+i\)\{[^}]*animation:/
+  assertRuleAfter(
+    islandSrc,
+    waveBase,
+    findMediaRuleIndex(islandSrc, /\.bt-live-wave\s+i\)\{animation:\s*none\}/),
+    'island.js .bt-live-wave i @media',
+  )
+  assertRuleAfter(
+    islandSrc,
+    /:where\(\.bt-live-wave\s+i\)\{[^}]*--bt-level/,
+    findMediaRuleIndex(islandSrc, /:where\(\.bt-live-wave\s+i\)\{--bt-level:\s*0\}/),
+    'island.js .bt-live-wave i --bt-level @media',
+  )
+  assertRuleAfter(
+    islandSrc,
+    waveBase,
+    islandSrc.search(/body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\]\)\s+\.bt-live-wave\s+i\{animation:\s*none;\s*--bt-level:\s*0\}/),
+    'island.js .bt-live-wave i effects=reduced|off',
+  )
+})
+
 test('Traditional Chinese phrase mapping translates 界面动效 and its tier labels', () => {
   assert.equal(toTraditional('界面动效'), '介面動效')
   assert.equal(toTraditional('标准'), '標準')

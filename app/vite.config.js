@@ -453,10 +453,10 @@ export function createOwnPrimitivesPlugin(paths = {}) {
 const ownPrimitives = createOwnPrimitivesPlugin()
 
 // Shared client code that no first screen uses. A module goes into a chunk whole, so these
-// parts are files of their own, and `icons.js`, `motion.js` and `ui/deep-view.js` re-export
-// them. A re-export counts as an import of the start code, so without a chunk of their own
-// they would load at start. `npm run first-load` lists what else could move here.
-const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-controls|ui[\\/]deep-view-row)\.js$/
+// parts are files of their own, and `icons.js`, `motion.js`, `themes.js` and `ui/deep-view.js`
+// re-export them. A re-export counts as an import of the start code, so without a chunk of
+// their own they would load at start. `npm run first-load` lists what else could move here.
+const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/](?:client[\\/](?:icons-more|motion-controls|ui[\\/]deep-view-row)|shared[\\/]theme-editor)\.js$/
 
 // The window loads the build from the app's own scheme, so asset paths stay relative.
 export default defineConfig({

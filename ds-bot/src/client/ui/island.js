@@ -368,5 +368,6 @@ export const ISLAND_CSS = `
 .bt-live-panel .bt-seg>.bt-thumb{border-radius:6px}
 :where(.bt-live-setup-row){display:flex;align-items:center}
 :where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
-@media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
+@media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-live-wave i){--bt-level:0}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-live-wave i{animation:none;--bt-level:0}
 `
