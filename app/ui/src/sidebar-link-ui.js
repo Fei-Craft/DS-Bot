@@ -54,7 +54,7 @@ const cloneClickEvent = event => ({
   preventDefault() { this.defaultPrevented = true },
 })
 
-const UI_BLOCK = 'settings,newChat,palette,groupSearch,exchange,groupActivity,voice,memory,releaseNotes,signIn,pendingOpen'.split(',')
+const UI_BLOCK = 'settings,newChat,palette,groupSearch,exchange,groupActivity,voice,memory,releaseNotes,announcements,signIn,pendingOpen'.split(',')
 const UI_TRUE = 'inbox,chatCovered,overlayModal,shortcuts,leftDrawer'.split(',')
 const blockedByUi = ui => Boolean(ui && (UI_BLOCK.some(k => ui[k]) || UI_TRUE.some(k => ui[k] === true)))
 

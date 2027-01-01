@@ -851,7 +851,10 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         if (downloadFallback && opened === 'download-canceled') return { ok: false, fallback: true }
         return { ok: false, error: navError || 'Could not open that page.' }
       }
-      if (!targetHolds()) return { ok: false, error: 'This Bot has no browser panel here.' }
+      if (!targetHolds()) {
+        await closeTab(target.ownerId, tabId).catch(() => {})
+        return { ok: false, error: 'This Bot has no browser panel here.' }
+      }
       if (!panelIntentHolds()) return { ok: true }
       showPanel()
       return { ok: true }

@@ -339,6 +339,7 @@ test('unsafe URLs are never routed to the sidebar or its external fallback', asy
     'http://[::ffff:100.100.100.200]/x',
     'http://[64:ff9b::169.254.169.254]/x',
     'http://[::ffff:127.0.0.2]:4123/',
+    'http://[::127.0.0.1]:4123/',
     'https://bots.local/b1',
     'https://bot.mention.invalid/b1',
     'javascript:alert(1)',
@@ -418,7 +419,7 @@ test('sidebar link context requires a visible Bot chat, browser bridge and open 
     { settings: { page: 'general' } }, { newChat: 'new' }, { inbox: true }, { chatCovered: true },
     { overlayModal: true }, { palette: {} }, { groupSearch: {} }, { exchange: ['b1', 'b2'] },
     { groupActivity: {} }, { voice: 's1' }, { memory: 'b1' }, { shortcuts: true }, { releaseNotes: {} },
-    { signIn: 'b1' }, { pendingOpen: {} }, { leftDrawer: true },
+    { announcements: {} }, { signIn: 'b1' }, { pendingOpen: {} }, { leftDrawer: true },
   ]) {
     assert.equal(resolveSidebarLinkBotId({ ...base, ui }), null, `overlay blocks sidebar context: ${JSON.stringify(ui)}`)
     assert.equal(sidebarLinksBlockedByUi(ui), true)

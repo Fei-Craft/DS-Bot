@@ -539,3 +539,7 @@ export function fileSizeText(bytes) {
   while (value >= 1024 && unit < SIZE_UNITS.length - 1) { value /= 1024; unit += 1 }
   return `${unit === 0 ? value : value.toFixed(value < 10 ? 1 : 0)} ${SIZE_UNITS[unit]}`
 }
+
+// Local previews of just-sent images, by request and place among its images: the row that shows
+// the stored image can be a new element, and keeps the preview until its own copy has loaded.
+export const sentPreviews = new Map()

@@ -12,7 +12,7 @@ export function sidebarLinksBlockedByUi(ui) {
   return Boolean(
     ui.settings || ui.newChat || ui.inbox === true || ui.chatCovered === true || ui.overlayModal === true
     || ui.palette || ui.groupSearch || ui.exchange || ui.groupActivity || ui.voice
-    || ui.memory || ui.shortcuts === true || ui.releaseNotes || ui.signIn
+    || ui.memory || ui.shortcuts === true || ui.releaseNotes || ui.announcements || ui.signIn
     || ui.pendingOpen || ui.leftDrawer === true,
   )
 }

@@ -108,7 +108,8 @@ if (startPage !== undefined) {
     },
     // The Bot whose chat is on screen, for the native link menu's sidebar entry; null when none.
     setSidebarLinkContext: (botId) => {
-      const clean = typeof botId === 'string' && botId.trim() !== '' ? botId.trim().slice(0, 200) : null
+      const id = typeof botId === 'string' ? botId.trim() : ''
+      const clean = id && id.length <= 200 ? id : null
       ipcRenderer.send('ds-bot:sidebar-link-context', clean)
     },
     onOpenSidebarLink: (run) => {

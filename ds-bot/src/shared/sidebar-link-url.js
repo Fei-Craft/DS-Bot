@@ -13,7 +13,7 @@ export function isAppHost(url, origin) {
     || LOOPBACK.has(name)
     || name.endsWith('.localhost')
     || name.startsWith('127.')
-    || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/u.test(name)
+    || /^\[::(?:ffff:)?7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/u.test(name)
 }
 
 export const credentialFree = url => url.username === '' && url.password === ''

@@ -712,6 +712,20 @@ test('a stalled download-fallback open settles at the navigation bound so the pa
     ctl.actions.browserCommand(tabId, 'stop')
     assert.equal(stopped, true)
     assert.deepEqual(await opening, { ok: true })
+
+    const pending = ctl.actions.browserOpenUrlResult('a', 'https://example.org/', true)
+    await tick()
+    const pendingTab = tabId
+    roster.set({ ...roster.getSnapshot(), browser: false })
+    t.mock.timers.tick(8_000)
+    await tick()
+    assert.equal(ui.getSnapshot().view, 'details')
+    release(true)
+    assert.equal((await pending).ok, false)
+    assert.equal(ctl.browsers.tabs.getSnapshot().a.ids.includes(pendingTab), false)
+    assert.equal(ui.getSnapshot().view, 'details')
+    assert.equal((await ctl.actions.browserOpenUrlResult('a', 'https://example.org/', true)).ok, false)
+    assert.equal(tabId, pendingTab, 'disabled browser does not create another native tab')
   } finally {
     stop()
   }

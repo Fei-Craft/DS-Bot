@@ -173,8 +173,10 @@ test('preload exposes setSidebarLinkContext and onOpenSidebarLink with unsubscri
   exposed.setSidebarLinkContext('  b1  ')
   exposed.setSidebarLinkContext('')
   exposed.setSidebarLinkContext(null)
+  exposed.setSidebarLinkContext('b'.repeat(201))
   assert.deepEqual(sent.filter(([channel]) => channel === 'ds-bot:sidebar-link-context'), [
     ['ds-bot:sidebar-link-context', 'b1'],
+    ['ds-bot:sidebar-link-context', null],
     ['ds-bot:sidebar-link-context', null],
     ['ds-bot:sidebar-link-context', null],
   ])
