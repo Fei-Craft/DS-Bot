@@ -857,7 +857,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   async openCwdFor(live, sessionId, signal) {
     signal?.throwIfAborted()
     const pending = Promise.resolve()
-      .then(() => this.deps.cwdFor(sessionId))
+      .then(() => this.deps.cwdFor(sessionId, undefined, live.route))
       .catch((error) => {
         if (error?.wslCwdError === true) throw error
         return undefined
@@ -883,7 +883,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const session = !explicitlyScoped && model !== 'default' && spec?.modelScopedThoughtLevels
       ? this.deps.rt?.ctx?.get?.('agents')?.currentInitiator?.()?.session : undefined
     const workspaceModels = session === undefined ? undefined : this.modelsInWorkspace(route, model,
-      this.sessionCwd(session.id, route) ?? await this.deps.cwdFor(session.id, session))
+      this.sessionCwd(session.id, route) ?? await this.deps.cwdFor(session.id, session, route))
     let listed = (await (workspaceModels ?? this.listModels(route)).catch(() => [])).find(entry => entry.id === model)
     // DSH validates the requested reasoning effort on every turn against what this
     // answers, but 'default' and used-but-unprobed entries carry no levels — after a
@@ -2257,7 +2257,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       return undefined
     }
     const candidateCwd = cwd ?? liveNow?.cwd ?? recordNow?.cwd
-    const resolvedCwd = candidateCwd !== undefined ? candidateCwd : await this.deps.cwdFor(toId)
+    const resolvedCwd = candidateCwd !== undefined ? candidateCwd : await this.deps.cwdFor(toId, undefined, route)
     if (candidateCwd === undefined && isRouteInvalidated()) return undefined
     const liveReady = candidateCwd === undefined ? this.live.get(fromId) : liveNow
     const recordReady = candidateCwd === undefined ? this.deps.record(fromId) : recordNow
@@ -2776,7 +2776,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       quotaCwd = existingLive !== undefined && !existingLive.dead && existingLive.engineSession !== undefined && existingLive.cwd !== undefined
         ? existingLive.cwd
         : (typeof this.deps.cwdFor === 'function'
-          ? await Promise.resolve(this.deps.cwdFor(sessionId, options.session)).catch(() => existingLive?.cwd)
+          ? await Promise.resolve(this.deps.cwdFor(sessionId, options.session, requestedRoute)).catch(() => existingLive?.cwd)
           : existingLive?.cwd)
     }
     await this.ensureCodexVersionForCwd(effectiveRoute, routeSpec, quotaCwd)
@@ -5766,7 +5766,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         let sharedEngine
         let maintenanceRecord
         if (isSharedAcp && isCold) {
-          targetCwd = await this.openCwdFor(live ?? { cwd: latestRecord?.cwd }, key, effectiveSignal)
+          targetCwd = await this.openCwdFor(live ?? { route, cwd: latestRecord?.cwd }, key, effectiveSignal)
           throwIfCancelled()
           maintenanceRecord = buildMaintenanceRecord(targetCwd)
           sharedEngine = this.engine(route)

@@ -47,10 +47,8 @@ test('engineOf clones base spec for WSL routes without mutating ENGINES, strips 
   assert.equal(agySpec.name, 'Antigravity · WSL · My Ubuntu 24.04')
   // WSL signInFor quotes distro names with spaces and uses safe Linux command literal.
   const agySignIn = signInFor(agySpec, '/home/user/.local/bin/agy', { platform: 'win32', version: '1.5.30' })
-  assert.ok(agySignIn.startsWith("wsl -d 'My Ubuntu 24.04' --exec /bin/sh -c "))
-  assert.ok(agySignIn.includes('PATH="${1%/*}:$PATH"'))
-  assert.ok(agySignIn.endsWith("-- '/home/user/.local/bin/agy' login"))
-  assert.ok(signInFor(agySpec, "/home/it's here/agy", { version: '1.5.30' }).endsWith("-- '/home/it''s here/agy' login"))
+  assert.equal(agySignIn, "wsl -d 'My Ubuntu 24.04' --exec '/usr/bin/env' 'PATH=/home/user/.local/bin:/usr/local/bin:/usr/bin:/bin' '/home/user/.local/bin/agy' login")
+  assert.ok(signInFor(agySpec, "/home/it's here/agy", { version: '1.5.30' }).endsWith(" '/home/it''s here/agy' login"))
   // WSL signedInFor strips macKeychain and winCred probes so Windows Credential Manager is never queried.
   const agyCheck = signedInFor(agySpec, '/home/user/.local/bin/agy', { platform: 'win32', version: '1.5.30' })
   for (let cur = agyCheck; cur !== undefined; cur = cur.fallback) {
@@ -62,7 +60,7 @@ test('engineOf clones base spec for WSL routes without mutating ENGINES, strips 
   const qoderRoute = encodeWslRoute('Ubuntu', 'qoder')
   const qoderSpec = engineOf(qoderRoute)
   const qoderCnSignIn = signInFor(qoderSpec, '/home/user/.local/bin/qoderclicn', { platform: 'win32' })
-  assert.ok(qoderCnSignIn.endsWith("-- '/home/user/.local/bin/qoderclicn'"))
+  assert.ok(qoderCnSignIn.endsWith(" '/home/user/.local/bin/qoderclicn'"))
 })
 
 test('WSL routes are blocked from profiles, Windows AccountManager flows, Windows file identity, and host custom-provider/quota probes', async () => {

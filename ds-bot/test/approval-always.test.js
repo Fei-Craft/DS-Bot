@@ -293,6 +293,14 @@ test('extra-folder Always allow never walks up missing ancestors, refuses root/h
 
   // Ancestor above homedir() (e.g. /Users, /home, C:\Users) is also refused even when DSH_HOME is isolated elsewhere.
   const homeReal = realpathSync.native(userHome)
+  // A WSL alias can resolve to the host home only during cleanWorkDir.
+  const clean = env.rt.cleanWorkDir
+  env.rt.cleanWorkDir = async () => homeReal
+  try {
+    await assert.rejects(() => env.rt.grantExtraDirs({ botId: 'b1', dirs: [env.extraDir] }), { code: 'bot/refused' })
+  } finally {
+    env.rt.cleanWorkDir = clean
+  }
   const homeAncestor = dirname(homeReal)
   if (homeAncestor && homeAncestor !== homeReal) {
     assert.deepEqual(await env.rt.resolvableExtraDirs({ session: agent.session, botId: 'b1', name: 'write', args: { file_path: join(homeAncestor, 'foo.txt') } }), [])

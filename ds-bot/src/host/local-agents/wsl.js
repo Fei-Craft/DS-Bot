@@ -1014,11 +1014,9 @@ export class WslInventory {
         { code: 'LOCAL_AGENT_MISSING' },
       )
     }
-    let entry = this.cache.byRoute.get(route)
-    if (entry === undefined || forceRefresh || this.cache.at === 0) {
-      await this.scan({ force: forceRefresh || entry === undefined, signal })
-      entry = this.cache.byRoute.get(route)
-    }
+    // scan owns both TTLs and shares in-flight refreshes, including cache hits.
+    await this.scan({ force: forceRefresh || !this.cache.byRoute.has(route), signal })
+    const entry = this.cache.byRoute.get(route)
     if (entry === undefined) {
       throw Object.assign(
         new Error(`${spec.name} is not installed in WSL distribution "${distro}". Install "${spec.command}" inside "${distro}" and refresh Local agents.`),

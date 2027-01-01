@@ -157,10 +157,10 @@ test('WslInventory caches 30s on success, 5s on failure, deduplicates in-flight,
   assert.equal(listCalls, 1)
   assert.equal(scanned.length, 2)
 
-  // After 30s TTL, re-scans.
+  // A launch must also refresh an expired route, even if still listed as running.
   clock += 20_000
-  await inv.scan()
-  assert.equal(listCalls, 2)
+  await inv.ensureLaunch({ wsl: { distribution: 'Ubuntu', provider: UBUNTU_OPENCODE_ROUTE } })
+  assert.equal(listCalls, 3)
   assert.equal(scanned.length, 4)
 
   // Generational force refresh: an older in-flight scan must not overwrite a newer forced refresh.
@@ -553,6 +553,10 @@ test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initi
   rt.sessionFolder = () => home
   const cwd = '\\\\wsl.localhost\\Ubuntu\\home\\project'
   assert.equal(await adapter.deps.cwdFor('s1', { id: 's1', header: { cwd } }), cwd)
+  assert.equal(await adapter.deps.cwdFor('first', { header: { cwd } }, UBUNTU_CLAUDE_ROUTE), cwd)
+  await assert.rejects(adapter.deps.cwdFor('s1', { header: { cwd } }, encodeWslRoute('Debian', 'opencode')), /belongs to WSL distribution/)
+  assert.equal(await adapter.deps.cwdFor('s1', { header: { cwd: home } }, 'local-claude-code'), home)
+  assert.equal(parseRunningWsl2Distributions('Ubuntu      Wird ausgeführt 2', 'Ubuntu')[0]?.name, 'Ubuntu')
   rt.selfOf = previousSelfOf
   assert.equal(canFork, true, 'WSL fork capability waits for initialWslScan and resolves true')
   assert.equal(probedVersion, '2.1.10 (Claude Code)', 'ensureVersionForBase waits for initialWslScan')

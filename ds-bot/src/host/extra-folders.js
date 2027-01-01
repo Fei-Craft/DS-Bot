@@ -246,7 +246,10 @@ export function install(rt) {
       if (roots.some(root => within(resolved, root))) continue
       const parentDir = dirname(resolved)
       if (parentDir === resolved || !(await rt.isFolder(parentDir))) return []
-      const realDir = await rt.real(parentDir)
+      let realDir = await rt.real(parentDir)
+      if (parseWslUncPath(realDir)) {
+        try { realDir = await rt.cleanWorkDir(realDir) } catch { return [] }
+      }
       if (await isRootOrHome(realDir) || await rt.guarded(realDir)) return []
       if (await rt.privateClash?.(realDir, clashOpts)) return []
       if (!needed.includes(realDir)) needed.push(realDir)
@@ -345,7 +348,8 @@ export function install(rt) {
     const current = Array.isArray(holder.extraDirs) ? [...holder.extraDirs] : []
     const cleaned = await cleanExtraDirs([...current, ...incoming])
     for (const dir of cleaned) {
-      if (await rt.privateClash?.(dir, clashOpts)) throw refused()
+      // Guest symlinks and drive aliases may resolve above the user's home.
+      if (await isRootOrHome(dir) || await rt.privateClash?.(dir, clashOpts)) throw refused()
     }
     const snapshot = JSON.stringify(current)
     const verifySync = () => {

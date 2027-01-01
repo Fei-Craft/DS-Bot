@@ -327,7 +327,7 @@ export function parseRunningWsl2Distributions(verboseRaw, runningQuietRaw) {
     for (const row of rows) {
       if (!row.startsWith(name)) continue
       const tail = row.slice(name.length)
-      const colMatch = /^(?:\s{2,}|\t+)\S+(?:\s+\S+)*?(?:\s{2,}|\t+)(\d+)$/u.exec(tail)
+      const colMatch = /^(?:\s{2,}|\t+)\S+(?:\s+\S+)*?\s+(\d+)$/u.exec(tail)
       if (colMatch !== null) {
         matches.push(Number(colMatch[1]))
         continue

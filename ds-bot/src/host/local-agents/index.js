@@ -1062,13 +1062,13 @@ export function install(rt, {
       rt.renewMemory?.(sessionId)
     },
     switchOnResumeLost: sessionId => rt.isBotSession?.(sessionId) === true && !rt.workerOwners?.has(sessionId) && rt.readOnly?.() === undefined,
-    cwdFor: async (sessionId, session) => {
+    cwdFor: async (sessionId, session, requestedRoute) => {
       const worker = rt.workerOwners?.get(sessionId)
-      const sessionRoute = (() => {
+      const sessionRoute = requestedRoute ?? (() => {
         if (worker?.model) return splitRef(worker.model)?.provider
         const bot = rt.botOf?.(rt.selfOf?.(sessionId))
         const ref = bot?.model ?? bot?.appliedModel
-        return ref ? splitRef(ref)?.provider : store().sessions[sessionId]?.route
+        return ref ? splitRef(ref)?.provider : session?.requestHeader?.()?.config?.provider ?? session?.header?.config?.provider ?? store().sessions[sessionId]?.route
       })()
       const wslDistro = parseWslRoute(sessionRoute)?.distribution
       const checkFolder = async candidate => (typeof rt.isFolder === 'function' ? await rt.isFolder(candidate) : true)
@@ -1128,6 +1128,11 @@ export function install(rt, {
           return verifyDirForSession(explicitDir, 'Working folder')
         }
       }
+      if (!botId && !worker && !taskEntry && !roomId) {
+        const header = session?.header ?? await rt.readSessionHeader?.(sessionId)
+        const cwd = header?.cwd || rt.sessionFolder?.(session ?? { id: sessionId, header })
+        if (cwd && (wslDistro !== undefined || looksLikeWslUncPath(cwd))) return verifyDirForSession(cwd, 'Session folder')
+      }
       if (wslDistro !== undefined) {
         const running = await isWslDistroRunning(wslDistro)
         if (!running) {
@@ -1135,11 +1140,6 @@ export function install(rt, {
             new Error(`WSL distribution "${wslDistro}" is not running. Start "${wslDistro}" in WSL and try again.`),
             { code: 'LOCAL_AGENT_MISSING', wslCwdError: true },
           )
-        }
-        if (!botId && !worker && !taskEntry && !roomId) {
-          const header = session?.header ?? await rt.readSessionHeader?.(sessionId)
-          const cwd = header?.cwd || rt.sessionFolder?.(session ?? { id: sessionId, header })
-          if (cwd) return verifyDirForSession(cwd, 'Session folder')
         }
         const team = rt.teamFolder?.()
         if (typeof team === 'string' && team !== '') {

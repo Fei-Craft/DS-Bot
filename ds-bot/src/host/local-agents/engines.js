@@ -339,11 +339,13 @@ export function signInFor(spec, path, { platform = process.platform, version } =
     if (typeof distro !== 'string' || distro === '' || hasControlChars(distro)) return undefined
     const tokens = base.split(/\s+/u).filter(Boolean)
     if (tokens.length === 0) return undefined
-    // PowerShell owns argument quoting. Pass the executable as data so the
-    // distro shell only evaluates the fixed PATH setup for toolchain shims.
-    if (typeof path === 'string' && path.startsWith('/')) tokens[0] = path
-    const launch = 'PATH="${1%/*}:$PATH"; export PATH; exec "$@"'
-    return `wsl -d ${quoteWslArg(distro)} --exec /bin/sh -c ${quotePowerShellSingle(launch)} -- ${tokens.map(quoteWslArg).join(' ')}`
+    // Avoid embedded shell quotes, which legacy PowerShell strips for native commands.
+    if (typeof path === 'string' && path.startsWith('/')) {
+      tokens[0] = path
+      const bin = path.slice(0, path.lastIndexOf('/')) || '/'
+      tokens.unshift('/usr/bin/env', `PATH=${bin}:/usr/local/bin:/usr/bin:/bin`)
+    }
+    return `wsl -d ${quoteWslArg(distro)} --exec ${tokens.map(quoteWslArg).join(' ')}`
   }
   if (platform === 'win32' && isBundledExecutable(spec.command, path)) {
     base = `& ${quotePowerShellSingle(path)}${base.slice(spec.command.length)}`

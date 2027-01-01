@@ -406,11 +406,14 @@ export function install(rt) {
     const totalCount = combined.length
     const truncated = totalCount > FOLDER_LIST_MAX
     const parent = dirname(folder)
+    const crumbs = folderCrumbs(folder)
+    const wsl = parseWslUncPath(folder)
+    if (wsl) crumbs.shift()
     return {
       path: folder,
-      parent: parent === folder ? null : parent,
+      parent: parent === folder || (wsl && crumbs.length === 1) ? null : parent,
       home,
-      crumbs: folderCrumbs(folder),
+      crumbs,
       entries: combined.slice(0, FOLDER_LIST_MAX),
       truncated,
     }
