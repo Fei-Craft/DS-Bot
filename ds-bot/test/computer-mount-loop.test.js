@@ -307,3 +307,186 @@ test('plain DSH session keeps external computer provider tools when DS Bot switc
   assert.match(turn.sessionSystem, /USE MACOS CUA/)
   assert.doesNotMatch(turn.sessionSystem, /## Using the computer/)
 })
+
+test('#4998: isolated Desktop Next provider with real dsh-tools adopts cua_driver_native__* without duplicate registration, masks off bots, and leaves plain sessions untouched', async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+
+  const root = new Context()
+  t.after(async () => root.fiber.dispose())
+  await mountAgentLoopTestDependencies(root)
+
+  const seen = []
+  class MockAdapter extends LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } }
+    }
+    async *stream(req) {
+      const systemBlocks = (req.messages ?? [])
+        .filter(msg => msg.role === 'system')
+        .flatMap(msg => (msg.content ?? []).map(part => part.text ?? ''))
+        .join('\n')
+      seen.push({
+        sessionId: String(req.sessionId),
+        tools: (req.tools ?? []).map(tool => tool.name).sort(),
+        system: systemBlocks,
+      })
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: 'ok' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'ok' } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  root.llm.registerAdapter(['mock'], new MockAdapter())
+  await mountAgentLoopTestHarness(root)
+
+  // Mount an isolated Desktop Next driver that registers cua_driver_native__* into
+  // global `root.tools` while keeping `computerUse` isolated out of the main realm.
+  const driverPlugin = (ctx) => {
+    ctx.effect(() => {
+      const disposers = [
+        ctx.systemPrompt.section({ name: 'computer-use:driver', order: 500, text: 'USE NATIVE DRIVER' }),
+        ctx.tools.register(defineTool({
+          name: 'cua_driver_native__list_apps',
+          description: 'List apps',
+          parameters: {},
+          output,
+          async execute() { return '[]' },
+        })),
+        ctx.tools.register(defineTool({
+          name: 'cua_driver_native__click',
+          description: 'Click window',
+          parameters: {},
+          output,
+          async execute() { return 'ok' },
+        })),
+      ]
+      return () => { for (const dispose of disposers.reverse()) dispose() }
+    })
+  }
+  driverPlugin.inject = ['tools', 'systemPrompt']
+  const driverFiber = root.plugin(driverPlugin)
+  await driverFiber.await()
+  assert.equal(root.reflect.get('computerUse'), undefined, 'computerUse must remain absent in main realm')
+
+  let importCalls = 0
+  const entries = [
+    {
+      options: {
+        id: 'computer-use',
+        name: '@deepseek-ai/dsh-computer-use',
+        isolate: { computerUse: 'computer-use-next' },
+      },
+    },
+    {
+      options: {
+        id: 'computer-use-cua-driver-native',
+        name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
+        disabled: false,
+        isolate: { computerUse: 'computer-use-next' },
+      },
+      fiber: driverFiber,
+    },
+  ]
+  root.provide('loader', {
+    entries: function* () { yield* entries },
+    async import(name) {
+      importCalls += 1
+      throw new Error(`unexpected duplicate mount import of ${name}`)
+    },
+  })
+
+  const state = {
+    bots: {
+      'bot-on': { id: 'bot-on', name: 'BotOn' },
+      'bot-off': { id: 'bot-off', name: 'BotOff', computer: { level: 'off' } },
+    },
+    rooms: {},
+    computer: { enabled: true },
+  }
+  const savedListeners = new Set()
+  const rt = {
+    ctx: root,
+    state,
+    load: async () => {},
+    save: async (options = {}) => {
+      if (typeof options.stage === 'function' || typeof options.commit === 'function' || typeof options.beforeCommit === 'function') {
+        const undo = options.stage?.()
+        undo?.()
+        try {
+          options.beforeCommit?.()
+          options.commit?.()
+        } catch (error) {
+          undo?.()
+          throw error
+        }
+      }
+      for (const listener of savedListeners) await listener()
+    },
+    onSaved: (listener) => {
+      savedListeners.add(listener)
+      return () => savedListeners.delete(listener)
+    },
+    readOnly: () => undefined,
+    botOf: id => state.bots[id],
+    selfOf: id => id,
+    isBotSession: id => Boolean(state.bots[id]),
+    chatOwners: new Map(),
+    warn: () => {},
+    redactSecrets: text => text,
+  }
+
+  installComputer(rt)
+  await tick(30)
+
+  assert.deepEqual(rt.computerStatus(), { state: 'ready', name: 'cua-driver-native', shared: true })
+  assert.equal(importCalls, 0, 'real dsh-tools adoption must never trigger duplicate loader.import')
+
+  const runTurn = async (agent, text) => {
+    const done = new Promise((resolve) => {
+      const dispose = root.on('agent/status', ({ agent: subject, status }) => {
+        if (subject === agent && status === 'idle') {
+          dispose()
+          resolve()
+        }
+      })
+    })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+    await done
+    const lastSystem = agent.session.snapshotEvents()
+      .filter(event => event.type === 'system/message')
+      .map(event => (event.data?.message?.content ?? []).map(part => part.text ?? '').join(''))
+      .at(-1) ?? ''
+    return { ...seen.at(-1), sessionSystem: lastSystem }
+  }
+
+  const botOn = await createTestAgent(root, SessionId('bot-on'), { provider: 'mock', model: 'm' })
+  const botOff = await createTestAgent(root, SessionId('bot-off'), { provider: 'mock', model: 'm' })
+  const plain = await createTestAgent(root, SessionId('plain-next'), { provider: 'mock', model: 'm' })
+  await tick(20)
+
+  const onTurn = await runTurn(botOn, 'enabled bot')
+  assert.deepEqual(onTurn.tools, ['computer_handoff', 'cua_driver_native__click', 'cua_driver_native__list_apps'])
+  assert.match(onTurn.sessionSystem, /USE NATIVE DRIVER/)
+  assert.match(onTurn.sessionSystem, /## Using the computer/)
+
+  const offTurn = await runTurn(botOff, 'off bot')
+  assert.deepEqual(offTurn.tools, [])
+  assert.doesNotMatch(offTurn.sessionSystem, /USE NATIVE DRIVER/)
+  assert.doesNotMatch(offTurn.sessionSystem, /## Using the computer/)
+
+  const plainTurn = await runTurn(plain, 'plain session')
+  assert.deepEqual(plainTurn.tools, ['cua_driver_native__click', 'cua_driver_native__list_apps'])
+  assert.match(plainTurn.sessionSystem, /USE NATIVE DRIVER/)
+  assert.doesNotMatch(plainTurn.sessionSystem, /## Using the computer/)
+
+  // Turning DS Bot switch off leaves the isolated driver and plain session intact.
+  await rt.computerEndpoint('set-enabled', { enabled: false })
+  await tick(20)
+  assert.equal(driverFiber.state, 2, 'turning DS Bot off must keep the isolated driver fiber active')
+  const plainAfterOff = await runTurn(plain, 'plain after off')
+  assert.deepEqual(plainAfterOff.tools, ['cua_driver_native__click', 'cua_driver_native__list_apps'])
+  const botAfterOff = await runTurn(botOn, 'bot after off')
+  assert.deepEqual(botAfterOff.tools, [])
+})
