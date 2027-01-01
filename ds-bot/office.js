@@ -659,11 +659,11 @@ var require_dom = __commonJS({
       validateQualifiedName(qualifiedName);
       namespace = namespace || null;
       var prefix = null;
-      var localName = qualifiedName;
+      var localName2 = qualifiedName;
       if (qualifiedName.indexOf(":") >= 0) {
         var splitResult = qualifiedName.split(":");
         prefix = splitResult[0];
-        localName = splitResult[1];
+        localName2 = splitResult[1];
       }
       if (prefix !== null && namespace === null) {
         throw new DOMException(DOMException.NAMESPACE_ERR, "prefix is non-null and namespace is null");
@@ -683,7 +683,7 @@ var require_dom = __commonJS({
           'namespace is the XMLNS namespace and neither qualifiedName nor prefix is "xmlns"'
         );
       }
-      return [namespace, prefix, localName];
+      return [namespace, prefix, localName2];
     }
     function copy(src, dest) {
       for (var p in src) {
@@ -895,9 +895,9 @@ var require_dom = __commonJS({
       }
       return bucket;
     }
-    function _nnmIndexFind(map, namespaceURI, localName) {
+    function _nnmIndexFind(map, namespaceURI, localName2) {
       var bucket = _nnmBucket(map, namespaceURI, false);
-      var found = bucket && bucket[localName];
+      var found = bucket && bucket[localName2];
       return found ? found : null;
     }
     function _nnmIndexAdd(map, attr) {
@@ -957,14 +957,14 @@ var require_dom = __commonJS({
        * The attribute with the given local name, or null if no such attribute exists.
        * @see https://dom.spec.whatwg.org/#concept-element-attributes-get-by-name
        */
-      getNamedItem: function(localName) {
+      getNamedItem: function(localName2) {
         if (this._ownerElement && this._ownerElement._isInHTMLDocumentAndNamespace()) {
-          localName = localName.toLowerCase();
+          localName2 = localName2.toLowerCase();
         }
         var i = 0;
         while (i < this.length) {
           var attr = this[i];
-          if (attr.nodeName === localName) {
+          if (attr.nodeName === localName2) {
             return attr;
           }
           i++;
@@ -1027,10 +1027,10 @@ var require_dom = __commonJS({
        * @see https://dom.spec.whatwg.org/#dom-namednodemap-removenameditem
        * @see https://dom.spec.whatwg.org/#concept-element-attributes-remove-by-name
        */
-      removeNamedItem: function(localName) {
-        var attr = this.getNamedItem(localName);
+      removeNamedItem: function(localName2) {
+        var attr = this.getNamedItem(localName2);
         if (!attr) {
-          throw new DOMException(DOMException.NOT_FOUND_ERR, localName);
+          throw new DOMException(DOMException.NOT_FOUND_ERR, localName2);
         }
         _removeNamedNode(this._ownerElement, this, attr);
         return attr;
@@ -1051,10 +1051,10 @@ var require_dom = __commonJS({
        * @see https://dom.spec.whatwg.org/#dom-namednodemap-removenameditemns
        * @see https://dom.spec.whatwg.org/#concept-element-attributes-remove-by-namespace
        */
-      removeNamedItemNS: function(namespaceURI, localName) {
-        var attr = this.getNamedItemNS(namespaceURI, localName);
+      removeNamedItemNS: function(namespaceURI, localName2) {
+        var attr = this.getNamedItemNS(namespaceURI, localName2);
         if (!attr) {
-          throw new DOMException(DOMException.NOT_FOUND_ERR, namespaceURI ? namespaceURI + " : " + localName : localName);
+          throw new DOMException(DOMException.NOT_FOUND_ERR, namespaceURI ? namespaceURI + " : " + localName2 : localName2);
         }
         _removeNamedNode(this._ownerElement, this, attr);
         return attr;
@@ -1071,14 +1071,14 @@ var require_dom = __commonJS({
        * exists.
        * @see https://dom.spec.whatwg.org/#concept-element-attributes-get-by-namespace
        */
-      getNamedItemNS: function(namespaceURI, localName) {
+      getNamedItemNS: function(namespaceURI, localName2) {
         if (!namespaceURI) {
           namespaceURI = null;
         }
         var i = 0;
         while (i < this.length) {
           var node = this[i];
-          if (node.localName === localName && node.namespaceURI === namespaceURI) {
+          if (node.localName === localName2 && node.namespaceURI === namespaceURI) {
             return node;
           }
           i++;
@@ -2526,12 +2526,12 @@ var require_dom = __commonJS({
         return this.attributes.removeNamedItem(oldAttr.nodeName);
       },
       //get real attribute name,and remove it by removeAttributeNode
-      removeAttributeNS: function(namespaceURI, localName) {
-        var old = this.getAttributeNodeNS(namespaceURI, localName);
+      removeAttributeNS: function(namespaceURI, localName2) {
+        var old = this.getAttributeNodeNS(namespaceURI, localName2);
         old && this.removeAttributeNode(old);
       },
-      hasAttributeNS: function(namespaceURI, localName) {
-        return this.getAttributeNodeNS(namespaceURI, localName) != null;
+      hasAttributeNS: function(namespaceURI, localName2) {
+        return this.getAttributeNodeNS(namespaceURI, localName2) != null;
       },
       /**
        * Returns element’s attribute whose namespace is `namespaceURI` and local name is
@@ -2542,8 +2542,8 @@ var require_dom = __commonJS({
        * @param {string} localName
        * @returns {string | null}
        */
-      getAttributeNS: function(namespaceURI, localName) {
-        var attr = this.getAttributeNodeNS(namespaceURI, localName);
+      getAttributeNS: function(namespaceURI, localName2) {
+        var attr = this.getAttributeNodeNS(namespaceURI, localName2);
         return attr ? attr.value : null;
       },
       /**
@@ -2557,8 +2557,8 @@ var require_dom = __commonJS({
        */
       setAttributeNS: function(namespaceURI, qualifiedName, value) {
         var validated = validateAndExtract(namespaceURI, qualifiedName);
-        var localName = validated[2];
-        var attr = this.getAttributeNodeNS(namespaceURI, localName);
+        var localName2 = validated[2];
+        var attr = this.getAttributeNodeNS(namespaceURI, localName2);
         if (attr) {
           attr.value = attr.nodeValue = "" + value;
         } else {
@@ -2567,8 +2567,8 @@ var require_dom = __commonJS({
           this.setAttributeNode(attr);
         }
       },
-      getAttributeNodeNS: function(namespaceURI, localName) {
-        return this.attributes.getNamedItemNS(namespaceURI, localName);
+      getAttributeNodeNS: function(namespaceURI, localName2) {
+        return this.attributes.getNamedItemNS(namespaceURI, localName2);
       },
       /**
        * Returns a LiveNodeList of all child elements which have **all** of the given class name(s).
@@ -2658,11 +2658,11 @@ var require_dom = __commonJS({
           return ls;
         });
       },
-      getElementsByTagNameNS: function(namespaceURI, localName) {
+      getElementsByTagNameNS: function(namespaceURI, localName2) {
         return new LiveNodeList(this, function(base) {
           var ls = [];
           _visitNode(base, function(node) {
-            if (node !== base && node.nodeType === ELEMENT_NODE && (namespaceURI === "*" || node.namespaceURI === namespaceURI) && (localName === "*" || node.localName == localName)) {
+            if (node !== base && node.nodeType === ELEMENT_NODE && (namespaceURI === "*" || node.namespaceURI === namespaceURI) && (localName2 === "*" || node.localName == localName2)) {
               ls.push(node);
             }
           });
@@ -5841,14 +5841,14 @@ var require_sax = __commonJS({
         var nsp = qName.indexOf(":");
         if (nsp > 0) {
           var prefix = a.prefix = qName.slice(0, nsp);
-          var localName = qName.slice(nsp + 1);
-          var nsPrefix = prefix === "xmlns" && localName;
+          var localName2 = qName.slice(nsp + 1);
+          var nsPrefix = prefix === "xmlns" && localName2;
         } else {
-          localName = qName;
+          localName2 = qName;
           prefix = null;
           nsPrefix = qName === "xmlns" && "";
         }
-        a.localName = localName;
+        a.localName = localName2;
         if (nsPrefix !== false) {
           if (localNSMap == null) {
             localNSMap = /* @__PURE__ */ Object.create(null);
@@ -5874,15 +5874,15 @@ var require_sax = __commonJS({
       var nsp = tagName.indexOf(":");
       if (nsp > 0) {
         prefix = el.prefix = tagName.slice(0, nsp);
-        localName = el.localName = tagName.slice(nsp + 1);
+        localName2 = el.localName = tagName.slice(nsp + 1);
       } else {
         prefix = null;
-        localName = el.localName = tagName;
+        localName2 = el.localName = tagName;
       }
       var ns = el.uri = currentNSMap[prefix || ""];
-      domBuilder.startElement(ns, localName, tagName, el);
+      domBuilder.startElement(ns, localName2, tagName, el);
       if (el.closed) {
-        domBuilder.endElement(ns, localName, tagName);
+        domBuilder.endElement(ns, localName2, tagName);
         if (localNSMap) {
           for (prefix in localNSMap) {
             if (hasOwn(localNSMap, prefix)) {
@@ -6298,9 +6298,9 @@ var require_dom_parser = __commonJS({
         var impl = new DOMImplementation();
         this.doc = isHTMLMimeType(this.mimeType) ? impl.createHTMLDocument(false) : impl.createDocument(this.defaultNamespace, "");
       },
-      startElement: function(namespaceURI, localName, qName, attrs) {
+      startElement: function(namespaceURI, localName2, qName, attrs) {
         var doc = this.doc;
-        var el = doc.createElementNS(namespaceURI, qName || localName);
+        var el = doc.createElementNS(namespaceURI, qName || localName2);
         var len = attrs.length;
         appendElement(this, el);
         this.currentElement = el;
@@ -6315,7 +6315,7 @@ var require_dom_parser = __commonJS({
           el.setAttributeNode(attr);
         }
       },
-      endElement: function(namespaceURI, localName, qName) {
+      endElement: function(namespaceURI, localName2, qName) {
         this.currentElement = this.currentElement.parentNode;
       },
       startPrefixMapping: function(prefix, uri) {
@@ -7302,25 +7302,75 @@ function hasIdAnywhere(doc, tag, id) {
 
 // src/office/docx.js
 var RUN_MARKS = { "w:tab": "	", "w:br": "\n", "w:cr": "\n" };
+var TEXT_ELEMENTS = /* @__PURE__ */ new Set(["w:t", "m:t", "a:t"]);
+var MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+var isMc = (el, local) => el.tagName === `mc:${local}` || el.namespaceURI === MC_NS && el.localName === local;
+function alternateBranch(node) {
+  let fallback;
+  for (let child2 = node.firstChild; child2; child2 = child2.nextSibling) {
+    if (child2.nodeType !== 1) continue;
+    if (isMc(child2, "Choice")) return child2;
+    if (!fallback && isMc(child2, "Fallback")) fallback = child2;
+  }
+  return fallback;
+}
+function elementText(el) {
+  let out = "";
+  for (let child2 = el.firstChild; child2; child2 = child2.nextSibling) {
+    if (child2.nodeType === 3 || child2.nodeType === 4) out += child2.data;
+  }
+  return out;
+}
+var isRunChild = (node) => {
+  let p = node.parentNode;
+  while (p && (isMc(p, "Choice") || isMc(p, "Fallback") || isMc(p, "AlternateContent"))) p = p.parentNode;
+  return p?.tagName === "w:r";
+};
+function paragraphsOf(root) {
+  const found = [];
+  const walk = (node) => {
+    if (node.nodeType !== 1) return;
+    if (isMc(node, "AlternateContent")) {
+      const branch = alternateBranch(node);
+      if (branch) walk(branch);
+      return;
+    }
+    if (node.tagName === "w:p") {
+      found.push(node);
+      return;
+    }
+    for (let child2 = node.firstChild; child2; child2 = child2.nextSibling) walk(child2);
+  };
+  walk(root);
+  return found;
+}
 var parts = (pkg) => [...pkg.parts.keys()].filter((name) => name === "word/document.xml" || /^word\/(header|footer)\d+\.xml$/.test(name) || /^word\/(footnotes|endnotes|comments)\.xml$/.test(name));
 function blockText(el, changes = false) {
   let out = "";
   const walk = (node, inside) => {
-    if (node.nodeType === 3 || node.nodeType === 4) {
-      if (!inside.del) out += node.data;
-      return;
-    }
     if (node.nodeType !== 1) return;
     const tag = node.tagName;
+    if (isMc(node, "AlternateContent")) {
+      const branch = alternateBranch(node);
+      if (branch) walk(branch, inside);
+      return;
+    }
+    if (tag === "w:instrText" || tag === "w:delInstrText") return;
+    if (TEXT_ELEMENTS.has(tag)) {
+      out += elementText(node);
+      return;
+    }
+    if (tag === "w:delText") {
+      if (changes && inside.del) out += elementText(node);
+      return;
+    }
     if (tag in RUN_MARKS) {
-      if (node.parentNode?.tagName === "w:r") out += RUN_MARKS[tag];
+      if (isRunChild(node)) out += RUN_MARKS[tag];
       return;
     }
     if (!changes) {
-      for (const child2 of [...node.childNodes]) {
-        if (tag === "w:del" || tag === "w:moveFrom") continue;
-        walk(child2, inside);
-      }
+      if (tag === "w:del" || tag === "w:moveFrom" || tag === "w:rPrChange" || tag === "w:pPrChange") return;
+      for (let child2 = node.firstChild; child2; child2 = child2.nextSibling) walk(child2, inside);
       return;
     }
     let mark = inside;
@@ -7329,19 +7379,17 @@ function blockText(el, changes = false) {
     if (tag === "w:ins") {
       pre = `{+`;
       post = ` (${author})+}`;
-      mark = { ...inside, del: false };
     } else if (tag === "w:del") {
       pre = `{-`;
       post = ` (${author})-}`;
-      mark = { ...inside, del: false };
+      mark = { ...inside, del: true };
     } else if (tag === "w:moveFrom") {
       pre = `{<`;
       post = ` (${author})<}`;
-      mark = { ...inside, del: false };
+      mark = { ...inside, del: true };
     } else if (tag === "w:moveTo") {
       pre = `{>`;
       post = ` (${author})>}`;
-      mark = { ...inside, del: false };
     } else if (tag === "w:rPrChange" || tag === "w:pPrChange") {
       out += "{~fmt~}";
       return;
@@ -7356,7 +7404,7 @@ function blockText(el, changes = false) {
       return;
     }
     out += pre;
-    for (const child2 of [...node.childNodes]) walk(child2, mark);
+    for (let child2 = node.firstChild; child2; child2 = child2.nextSibling) walk(child2, mark);
     out += post;
   };
   walk(el, { del: false });
@@ -7401,7 +7449,7 @@ function docxRead(pkg, { changes = false } = {}) {
       kind: ref.tagName === "w:headerReference" ? "header" : "footer",
       type: ref.getAttribute("w:type"),
       part: target,
-      text: elementsOf(part.documentElement, "w:p").map((p) => blockText(p, changes)).filter(Boolean).join("\n")
+      text: paragraphsOf(part.documentElement).map((p) => blockText(p, changes)).filter(Boolean).join("\n")
     });
   }
   const notes = [];
@@ -7410,7 +7458,7 @@ function docxRead(pkg, { changes = false } = {}) {
     for (const note of elementsOf(pkg.xml(part).documentElement, `w:${kind}`)) {
       const id = note.getAttribute("w:id");
       if (id === "-1" || id === "0") continue;
-      notes.push({ kind, id, text: elementsOf(note, "w:p").map((p) => blockText(p, changes)).join(" ") });
+      notes.push({ kind, id, text: paragraphsOf(note).map((p) => blockText(p, changes)).join(" ") });
     }
   }
   return { blocks, sections, notes, comments: commentsList(pkg, changes) };
@@ -7437,7 +7485,7 @@ function commentsList(pkg, changes) {
     author: c.getAttribute("w:author"),
     initials: c.getAttribute("w:initials"),
     date: c.getAttribute("w:date"),
-    text: elementsOf(c, "w:p").map((p) => blockText(p, changes)).join(" "),
+    text: paragraphsOf(c).map((p) => blockText(p, changes)).join(" "),
     anchorsTo: anchors.get(c.getAttribute("w:id"))
   }));
 }
@@ -7458,7 +7506,7 @@ function tableRows(tbl, changes) {
     const gridSpan = firstOf(firstOf(tc, "w:tcPr") ?? tc, "w:gridSpan")?.getAttribute("w:val");
     const vMerge = firstOf(firstOf(tc, "w:tcPr") ?? tc, "w:vMerge");
     return {
-      text: elementsOf(tc, "w:p").map((p) => blockText(p, changes)).join(" "),
+      text: paragraphsOf(tc).map((p) => blockText(p, changes)).join(" "),
       ...gridSpan ? { gridSpan: Number(gridSpan) } : {},
       ...vMerge ? { vMerge: vMerge.getAttribute("w:val") ?? "continue" } : {}
     };
@@ -8395,9 +8443,34 @@ function numFmts(pkg) {
   }
   return map;
 }
+var localName = (el) => el?.localName ?? el?.tagName?.replace(/^[^:]+:/, "");
+var childOfLocal = (node, name) => childrenOf(node).find((el) => localName(el) === name);
+function runText(node) {
+  let out = "";
+  for (let child2 = node?.firstChild; child2; child2 = child2.nextSibling) {
+    if (child2.nodeType === 3 || child2.nodeType === 4) out += child2.data;
+    else if (child2.nodeType === 1 && localName(child2) !== "rPh") out += runText(child2);
+  }
+  return out;
+}
+function spreadsheetText(node) {
+  if (!node) return "";
+  let out = "";
+  for (const child2 of childrenOf(node)) {
+    const name = localName(child2);
+    if (name === "t") {
+      out += runText(child2);
+    } else if (name === "r") {
+      for (const part of childrenOf(child2)) {
+        if (localName(part) === "t") out += runText(part);
+      }
+    }
+  }
+  return out;
+}
 function sharedStrings(pkg) {
   if (!pkg.parts.has("xl/sharedStrings.xml")) return [];
-  return elementsOf(pkg.xml("xl/sharedStrings.xml").documentElement, "si").map((si) => textOf(si));
+  return childrenOf(pkg.xml("xl/sharedStrings.xml").documentElement).filter((el) => localName(el) === "si").map(spreadsheetText);
 }
 function sheetList(pkg) {
   const wb = pkg.xml("xl/workbook.xml");
@@ -8419,7 +8492,7 @@ function cellValue(c, shared, fmt, epoch = 25569) {
   let value = v == null ? void 0 : v.textContent;
   if (t === "s" && value !== void 0) value = shared[Number(value)] ?? `#SST${value}`;
   else if (t === "b") value = value === "1";
-  else if (t === "str" || t === "inlineStr") value = t === "inlineStr" ? textOf(firstOf(c, "is") ?? c) : value;
+  else if (t === "str" || t === "inlineStr") value = t === "inlineStr" ? spreadsheetText(childOfLocal(c, "is")) : value;
   else if (t === "e") value = value;
   else if (value !== void 0 && (fmt.get(Number(c.getAttribute("s") ?? 0)) === "date" || dateLike(fmt.get(Number(c.getAttribute("s") ?? 0)), Number(value))) && !Number.isNaN(Number(value))) {
     const days = Number(value) - epoch;
