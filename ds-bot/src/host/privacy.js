@@ -1833,8 +1833,8 @@ const hasEmptyBraceAlternative = raw => /(?:\{\s*,|,\s*,|,\s*\}|\{\s*\})/.test(r
 const MAX_OVERFLOW_BRACE_DEPTH = 32
 const MAX_OVERFLOW_SAFE_PREFIX = 32
 const IDENTITY_MASK3 = 0x111
-const IDENTITY_MASK4 = 0x8421
 const IDENTITY_8 = Uint8Array.from([1, 2, 4, 8, 16, 32, 64, 128])
+const IDENTITY_9 = Uint16Array.from([1, 2, 4, 8, 16, 32, 64, 128, 256])
 const SAFE_NO_DOT_POSIX_CLASSES = new Set([
   'alnum', 'alpha', 'blank', 'cntrl', 'digit', 'lower', 'space', 'upper', 'word', 'xdigit',
 ])
@@ -1872,11 +1872,31 @@ function union8(a, b) {
   return out
 }
 
-// 8-state NFA for root/drive/provider/flag-attached/assignment escapes at token start:
-// `^/`, `^~`, `^[A-Za-z][A-Za-z0-9_.-]*:`, `^-[A-Za-z](/|~)`, `^--?[A-Za-z][A-Za-z0-9_-]*[:=](/|~|drive:)`,
-// `^[A-Za-z_][A-Za-z0-9_]*=(/|~|drive:)`.
+function compose9(a, b) {
+  const out = new Uint16Array(9)
+  for (let s = 0; s < 9; s += 1) {
+    const mid = a[s]
+    let dst = 0
+    for (let m = 0; m < 9; m += 1) {
+      if (mid & (1 << m)) dst |= b[m]
+    }
+    out[s] = dst
+  }
+  return out
+}
+
+function union9(a, b) {
+  const out = new Uint16Array(9)
+  for (let s = 0; s < 9; s += 1) out[s] = a[s] | b[s]
+  return out
+}
+
+// 8-state NFA for root/drive/provider/flag-attached/`@`-file/assignment escapes at token start:
+// `^/`, `^~`, `^[A-Za-z][A-Za-z0-9_.-]*:`, `^-[A-Za-z]+(/|~)`, `^--?[A-Za-z][A-Za-z0-9_-]*[:=](/|~|drive:)`,
+// `^[A-Za-z_][A-Za-z0-9_]*=(/|~|drive:)`, and `@`/`<` file-read prefixes (`@/`, `-d@/`, `--data=@/`, `file=@/`, `file=</`).
 // States: 0=START, 1=DRIVE_OR_IDENT, 2=IDENT, 3=FLAG_DASH, 4=FLAG_LONG, 5=FLAG_SHORT1, 6=DEAD, 7=ACCEPT.
-const RE_SLASH = Uint8Array.from([128, 64, 64, 64, 64, 128, 64, 128])
+const RE_SLASH = Uint8Array.from([128, 64, 64, 64, 128, 128, 64, 128])
+const RE_AT = Uint8Array.from([1, 64, 64, 64, 1, 1, 64, 128])
 const RE_LETTER = Uint8Array.from([2, 2, 4, 32, 16, 16, 64, 128])
 const RE_DIGIT = Uint8Array.from([64, 2, 4, 64, 16, 16, 64, 128])
 const RE_UNDERSCORE = Uint8Array.from([4, 2, 4, 64, 16, 16, 64, 128])
@@ -1888,14 +1908,19 @@ const RE_OTHER = Uint8Array.from([64, 64, 64, 64, 64, 64, 64, 128])
 // Unexpanded `{`/`}` can act as Zsh BRACE_CCL (e.g. `{c}:/`), so keep prefix states open.
 const RE_BRACE = Uint8Array.from([1 | 2, 2, 4, 8, 16, 32, 64, 128])
 
-// 4-state DFA for Windows `%VAR%` (`%[A-Za-z_][A-Za-z0-9_]*%`) and batch specials (`%~`, `%*`, `%%`),
-// avoiding false positives on benign JSON like `"12.5%"`, `"%20"`, `"50%off"`, `"%Y-%m-%d"`.
-// States: 0=NORMAL, 1=SAW_PCT, 2=IN_VAR, 3=ACCEPT.
-const PCT_SIGN_MASK = 0x8882
-const PCT_START_MASK = 0x8441
-const PCT_DIGIT_MASK = 0x8411
-const PCT_SPECIAL_MASK = 0x8181
-const PCT_OTHER_MASK = 0x8111
+// 6-state DFA (packed in Uint8Array(8)) for Windows `%VAR%`, `%ProgramFiles(x86)%`,
+// `%VAR:old=new%`, `%VAR:~0,5%`, and batch specials (`%~`, `%*`, `%%`), while avoiding
+// false positives on benign JSON like `"12.5%"`, `"%20"`, `"50%off"`, `"%Y-%m-%d"`, `"%H:%M:%S"`, `"%s=%d"`.
+// States: 0=NORMAL, 1=SAW_PCT, 2=IN_VAR, 3=IN_SUB, 4=IN_SUB_EQ, 5=ACCEPT (6/7 unused identity).
+const PCT_SIGN = Uint8Array.from([2, 32, 32, 2, 32, 32, 64, 128])
+const PCT_START = Uint8Array.from([1, 4, 4, 8, 16, 32, 64, 128])
+const PCT_DIGIT_PAREN = Uint8Array.from([1, 1, 4, 8, 16, 32, 64, 128])
+const PCT_COLON = Uint8Array.from([1, 1, 8, 8, 16, 32, 64, 128])
+const PCT_EQUALS = Uint8Array.from([1, 1, 1, 16, 16, 32, 64, 128])
+const PCT_TILDE = Uint8Array.from([1, 32, 1, 32, 16, 32, 64, 128])
+const PCT_STAR = Uint8Array.from([1, 32, 1, 8, 16, 32, 64, 128])
+const PCT_SUB_CHAR = Uint8Array.from([1, 1, 1, 8, 16, 32, 64, 128])
+const PCT_BREAK = Uint8Array.from([1, 1, 1, 1, 1, 32, 64, 128])
 
 // 3-state DFA for `~` at token start or after `=`/`:`.
 // States: 0=AT_START, 1=MID, 2=ACCEPT.
@@ -1904,22 +1929,30 @@ const TILDE_BOUNDARY_MASK = (1 << 0) | (1 << (3 + 0)) | (1 << (6 + 2))
 const TILDE_OTHER_MASK = (1 << 1) | (1 << (3 + 1)) | (1 << (6 + 2))
 const TILDE_BRACE_MASK = ((1 << 0) | (1 << 1)) | (1 << (3 + 1)) | (1 << (6 + 2))
 
-// 8-state NFA for any path segment matching `..` (including globs `.?`, `.*`, `*.`, `[.][.]`,
-// POSIX `[]a.][!x]`, and Zsh BRACE_CCL), while avoiding false positives on complete classes
-// that cannot match `.` (e.g. `[ab][cd]`, `[0-9][0-9]`, `[[:alpha:]][[:digit:]]`).
-// States: 0=P0, 1=P0_STAR, 2=P1, 3=P2, 4=B0, 5=B1, 6=DEAD, 7=ACCEPT.
-const DD_SLASH = Uint8Array.from([1, 1, 1, 128, 1, 1, 1, 128])
-const DD_DOT = Uint8Array.from([4, 4 | 8, 8, 64, 16, 32, 64, 128])
-const DD_STAR = Uint8Array.from([2, 2, 4 | 8, 8, 16, 32, 64, 128])
-const DD_OPEN = Uint8Array.from([16, 16 | 32, 32, 64, 16, 32, 64, 128])
-const DD_CLOSE = Uint8Array.from([64, 64, 64, 64, 4 | 16, 8 | 32, 64, 128])
-const DD_OTHER = Uint8Array.from([64, 64, 64, 64, 16, 32, 64, 128])
+// 9-state NFA for any path segment matching `..` (including globs `.?`, `.*`, `*.`, `[.][.]`,
+// POSIX `[]a.][!x]`, Bash extglob `..?(x)`/`..*(x)`/`.@(.)`/`!(x)`, Zsh grouping/EXTENDED_GLOB
+// `..(|x)`/`.(.|x)`/`..#`/`x#..`/`^x`, and Zsh BRACE_CCL), while avoiding false positives on
+// complete non-dot classes (`[ab][cd]`, `[0-9][0-9]`, `[[:alpha:]][[:digit:]]`) and URL segments `/(v1)/`.
+// States: 0=P0, 1=P0_STAR, 2=P1, 3=P2, 4=B0, 5=B1, 6=DEAD, 7=ACCEPT, 8=EXT_OP.
+const DD_SLASH = Uint16Array.from([1, 1, 1, 128, 1, 1, 1, 128, 1])
+const DD_DOT = Uint16Array.from([4, 4 | 8, 8, 64, 16, 32, 64, 128, 64])
+const DD_QMARK = Uint16Array.from([4 | 256, 4 | 8 | 256, 8 | 256, 64 | 256, 16, 32, 64, 128, 64])
+const DD_STAR = Uint16Array.from([2 | 256, 2 | 256, 4 | 8 | 256, 8 | 256, 16, 32, 64, 128, 64])
+const DD_EXT_OP = Uint16Array.from([64 | 256, 64 | 256, 64 | 256, 64 | 256, 16, 32, 64, 128, 64])
+const DD_PAREN = Uint16Array.from([128, 128, 128, 128, 16, 32, 64, 128, 128])
+const DD_PAREN_SAFE_P0 = Uint16Array.from([64, 128, 128, 128, 16, 32, 64, 128, 128])
+const DD_CARET = Uint16Array.from([128, 64, 64, 64, 16, 32, 64, 128, 64])
+const DD_HASH = Uint16Array.from([1 | 64, 2, 1 | 4 | 8, 4 | 8, 16, 32, 1 | 64, 128, 1 | 64])
+const DD_OPEN = Uint16Array.from([16, 16 | 32, 32, 64, 16, 32, 64, 128, 64])
+const DD_CLOSE = Uint16Array.from([64, 64, 64, 64, 4 | 16, 8 | 32, 64, 128, 64])
+const DD_OTHER = Uint16Array.from([64, 64, 64, 64, 16, 32, 64, 128, 64])
 // Complete literal bracket class `[...]`: rows 4/5 still allow its `]` to close an outer brace-split `[`.
-const DD_CLASS_DOT = Uint8Array.from([4, 4 | 8, 8, 64, 4 | 16, 8 | 32, 64, 128])
-const DD_CLASS_NODOT = Uint8Array.from([64, 64, 64, 64, 4 | 16, 8 | 32, 64, 128])
+const DD_CLASS_DOT = Uint16Array.from([4, 4 | 8, 8, 64, 4 | 16, 8 | 32, 64, 128, 64])
+const DD_CLASS_NODOT = Uint16Array.from([64, 64, 64, 64, 4 | 16, 8 | 32, 64, 128, 64])
 
 function reStepOfCode(code) {
   if (code === 47 || code === 126) return RE_SLASH
+  if (code === 64 || code === 60) return RE_AT
   if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) return RE_LETTER
   if (code >= 48 && code <= 57) return RE_DIGIT
   if (code === 95) return RE_UNDERSCORE
@@ -1931,11 +1964,15 @@ function reStepOfCode(code) {
 }
 
 function pctStepOfCode(code) {
-  if (code === 37) return PCT_SIGN_MASK
-  if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95) return PCT_START_MASK
-  if (code >= 48 && code <= 57) return PCT_DIGIT_MASK
-  if (code === 126 || code === 42) return PCT_SPECIAL_MASK
-  return PCT_OTHER_MASK
+  if (code === 37) return PCT_SIGN
+  if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95) return PCT_START
+  if ((code >= 48 && code <= 57) || code === 40 || code === 41) return PCT_DIGIT_PAREN
+  if (code === 58) return PCT_COLON
+  if (code === 61) return PCT_EQUALS
+  if (code === 126) return PCT_TILDE
+  if (code === 42) return PCT_STAR
+  if (code >= 32 && code !== 34 && code !== 39) return PCT_SUB_CHAR
+  return PCT_BREAK
 }
 
 function tildeStepOfCode(code) {
@@ -1946,20 +1983,42 @@ function tildeStepOfCode(code) {
 
 function ddStepOfCode(code) {
   if (code === 47) return DD_SLASH
-  if (code === 46 || code === 63) return DD_DOT
+  if (code === 46) return DD_DOT
+  if (code === 63) return DD_QMARK
   if (code === 42) return DD_STAR
+  if (code === 33 || code === 43 || code === 64) return DD_EXT_OP
+  if (code === 40) return DD_PAREN
+  if (code === 94) return DD_CARET
+  if (code === 35) return DD_HASH
   if (code === 91 || code === 123) return DD_OPEN
   if (code === 93 || code === 125) return DD_CLOSE
   return DD_OTHER
+}
+
+// Returns true iff `raw[start] === '('` closes at a matching `)` before `end` with only
+// `[A-Za-z0-9_-]+` inside (e.g. `/(v1)/`), so it cannot match `..` on its own from `P0`.
+function isSimpleAlnumParenGroup(raw, start, end) {
+  let j = start + 1
+  if (j >= end || raw[j] === ')') return false
+  while (j < end) {
+    const code = raw.charCodeAt(j)
+    if (code === 41) return true
+    if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+      || (code >= 48 && code <= 57) || code === 95 || code === 45)) {
+      return false
+    }
+    j += 1
+  }
+  return false
 }
 
 const EMPTY_BRACE_SUMMARY = {
   canBeEmpty: true,
   canStartHashOrEq: false,
   rootEscape: IDENTITY_8,
-  pctMask: IDENTITY_MASK4,
+  pct: IDENTITY_8,
   tildeMask: IDENTITY_MASK3,
-  dotDot: IDENTITY_8,
+  dotDot: IDENTITY_9,
   safePrefix: '',
   exactSafeLit: true,
 }
@@ -1968,7 +2027,7 @@ const UNEXPANDED_OPEN_BRACE_SUMMARY = {
   canBeEmpty: false,
   canStartHashOrEq: false,
   rootEscape: RE_BRACE,
-  pctMask: PCT_OTHER_MASK,
+  pct: PCT_BREAK,
   tildeMask: TILDE_BRACE_MASK,
   dotDot: DD_OPEN,
   safePrefix: '',
@@ -1979,7 +2038,7 @@ const UNEXPANDED_CLOSE_BRACE_SUMMARY = {
   canBeEmpty: false,
   canStartHashOrEq: false,
   rootEscape: RE_BRACE,
-  pctMask: PCT_OTHER_MASK,
+  pct: PCT_BREAK,
   tildeMask: TILDE_OTHER_MASK,
   dotDot: DD_CLOSE,
   safePrefix: '',
@@ -2017,9 +2076,9 @@ function catBraceSummary(a, b) {
     canBeEmpty: a.canBeEmpty && b.canBeEmpty,
     canStartHashOrEq: a.canStartHashOrEq || (a.canBeEmpty && b.canStartHashOrEq),
     rootEscape: compose8(a.rootEscape, b.rootEscape),
-    pctMask: composeMask(a.pctMask, b.pctMask, 4),
+    pct: compose8(a.pct, b.pct),
     tildeMask: composeMask(a.tildeMask, b.tildeMask, 3),
-    dotDot: compose8(a.dotDot, b.dotDot),
+    dotDot: compose9(a.dotDot, b.dotDot),
     safePrefix,
     exactSafeLit,
   }
@@ -2030,9 +2089,9 @@ function altBraceSummary(a, b) {
     canBeEmpty: a.canBeEmpty || b.canBeEmpty,
     canStartHashOrEq: a.canStartHashOrEq || b.canStartHashOrEq,
     rootEscape: union8(a.rootEscape, b.rootEscape),
-    pctMask: a.pctMask | b.pctMask,
+    pct: union8(a.pct, b.pct),
     tildeMask: a.tildeMask | b.tildeMask,
-    dotDot: union8(a.dotDot, b.dotDot),
+    dotDot: union9(a.dotDot, b.dotDot),
     safePrefix: commonPrefix(a.safePrefix, b.safePrefix),
     exactSafeLit: false,
   }
@@ -2093,9 +2152,9 @@ function parseCompleteBracketClass(raw, start, end) {
 function evalBraceLiteral(raw, start, end) {
   if (start >= end) return EMPTY_BRACE_SUMMARY
   let rootEscape = IDENTITY_8
-  let pctMask = IDENTITY_MASK4
+  let pct = IDENTITY_8
   let tildeMask = IDENTITY_MASK3
-  let dotDot = IDENTITY_8
+  let dotDot = IDENTITY_9
   let safePrefix = ''
   let prefixOpen = true
   let exactSafeLit = true
@@ -2111,10 +2170,10 @@ function evalBraceLiteral(raw, start, end) {
         for (let k = i; k <= parsed.close; k += 1) {
           const code = raw.charCodeAt(k)
           rootEscape = compose8(rootEscape, reStepOfCode(code))
-          pctMask = composeMask(pctMask, pctStepOfCode(code), 4)
+          pct = compose8(pct, pctStepOfCode(code))
           tildeMask = composeMask(tildeMask, tildeStepOfCode(code), 3)
         }
-        dotDot = compose8(dotDot, parsed.canMatchDot ? DD_CLASS_DOT : DD_CLASS_NODOT)
+        dotDot = compose9(dotDot, parsed.canMatchDot ? DD_CLASS_DOT : DD_CLASS_NODOT)
         i = parsed.close
         continue
       }
@@ -2124,22 +2183,25 @@ function evalBraceLiteral(raw, start, end) {
         if (safePrefix.length < MAX_OVERFLOW_SAFE_PREFIX) safePrefix += ch
         else exactSafeLit = false
       } else {
-        if (ch === '#' || ch === '=') safePrefix = ''
+        if (ch === '#' || ch === '=' || (ch === ':' && safePrefix.startsWith('-'))) safePrefix = ''
         prefixOpen = false
         exactSafeLit = false
       }
     }
     const code = raw.charCodeAt(i)
     rootEscape = compose8(rootEscape, reStepOfCode(code))
-    pctMask = composeMask(pctMask, pctStepOfCode(code), 4)
+    pct = compose8(pct, pctStepOfCode(code))
     tildeMask = composeMask(tildeMask, tildeStepOfCode(code), 3)
-    dotDot = compose8(dotDot, ddStepOfCode(code))
+    const ddStep = code === 40 && isSimpleAlnumParenGroup(raw, i, end)
+      ? DD_PAREN_SAFE_P0
+      : ddStepOfCode(code)
+    dotDot = compose9(dotDot, ddStep)
   }
   return {
     canBeEmpty: false,
     canStartHashOrEq: raw[start] === '#' || raw[start] === '=',
     rootEscape,
-    pctMask,
+    pct,
     tildeMask,
     dotDot,
     safePrefix,
@@ -2156,8 +2218,8 @@ function unexpandedBraceCanProduceSpecial(raw, start, end) {
       const lo = raw.charCodeAt(k - 1)
       const hi = raw.charCodeAt(k + 1)
       if (lo <= hi) {
-        // Zsh BRACE_CCL range lo..hi covering `$`, `%`, `*`, `.`, `/`, `:`, `=`, `?`, `[`, `]`, `` ` ``, or `~`.
-        for (const code of [36, 37, 42, 46, 47, 58, 61, 63, 91, 93, 96, 126]) {
+        // Zsh BRACE_CCL range lo..hi covering `#`, `$`, `%`, `(`, `*`, `.`, `/`, `:`, `=`, `?`, `[`, `]`, `^`, `` ` ``, or `~`.
+        for (const code of [35, 36, 37, 40, 42, 46, 47, 58, 61, 63, 91, 93, 94, 96, 126]) {
           if (lo <= code && code <= hi) return true
         }
       }
@@ -2170,20 +2232,21 @@ function unexpandedBraceCanProduceSpecial(raw, start, end) {
 // any single character or ASCII `lo-hi` range inside it (e.g. `c{!:}/x`, `{@-Z}:/x`, `p{<->}~/x`).
 function evalUnexpandedBraceSingleChars(raw, start, end) {
   const rootEscape = new Uint8Array(8)
-  let pctMask = 0
+  const pct = new Uint8Array(8)
   let tildeMask = 0
-  const dotDot = new Uint8Array(8)
+  const dotDot = new Uint16Array(9)
   let canStartHashOrEq = false
   const applyCode = (code) => {
     if (code === 35 || code === 61) canStartHashOrEq = true
     const reStep = reStepOfCode(code)
-    pctMask |= pctStepOfCode(code)
+    const pctStep = pctStepOfCode(code)
     tildeMask |= tildeStepOfCode(code)
     const ddStep = ddStepOfCode(code)
     for (let s = 0; s < 8; s += 1) {
       rootEscape[s] |= reStep[s]
-      dotDot[s] |= ddStep[s]
+      pct[s] |= pctStep[s]
     }
+    for (let s = 0; s < 9; s += 1) dotDot[s] |= ddStep[s]
   }
   for (let i = start; i < end; i += 1) {
     applyCode(raw.charCodeAt(i))
@@ -2197,7 +2260,7 @@ function evalUnexpandedBraceSingleChars(raw, start, end) {
     canBeEmpty: false,
     canStartHashOrEq,
     rootEscape,
-    pctMask,
+    pct,
     tildeMask,
     dotDot,
     safePrefix: '',
@@ -2206,27 +2269,31 @@ function evalUnexpandedBraceSingleChars(raw, start, end) {
 }
 
 function evalDotDotLiteral(raw, start, end) {
-  let dotDot = IDENTITY_8
+  let dotDot = IDENTITY_9
   for (let i = start; i < end; i += 1) {
     if (raw[i] === '[') {
       const parsed = parseCompleteBracketClass(raw, i, end)
       if (parsed !== null) {
-        dotDot = compose8(dotDot, parsed.canMatchDot ? DD_CLASS_DOT : DD_CLASS_NODOT)
+        dotDot = compose9(dotDot, parsed.canMatchDot ? DD_CLASS_DOT : DD_CLASS_NODOT)
         i = parsed.close
         continue
       }
-      dotDot = compose8(dotDot, DD_OPEN)
+      dotDot = compose9(dotDot, DD_OPEN)
       continue
     }
-    dotDot = compose8(dotDot, ddStepOfCode(raw.charCodeAt(i)))
+    const code = raw.charCodeAt(i)
+    const ddStep = code === 40 && isSimpleAlnumParenGroup(raw, i, end)
+      ? DD_PAREN_SAFE_P0
+      : ddStepOfCode(code)
+    dotDot = compose9(dotDot, ddStep)
   }
   return dotDot
 }
 
 // Sound check for `[`-prefixed segments containing `{` (e.g. JSON arrays `[{"a":1}]`,
 // `[{"url":"https://example.com/a"}]`, or comma-split `[{"a":1` vs real dot-dot globs
-// `[.]{foo}`, `[.]{./a}`, `[{./a}][.]`, `[.]{>-@}`), avoiding `globSegmentCouldMatch`'s
-// empty static-prefix false positive on `..`.
+// `[.]{foo}`, `[.]{./a}`, `[{./a}][.]`, `[.]{>-@}`, `[.][.](|{a})`, `[.][.]?({a})`),
+// avoiding `globSegmentCouldMatch`'s empty static-prefix false positive on `..`.
 function bracketSegmentCouldMatchDotDot(seg) {
   if (/[$`,]/.test(seg)) return true
   const len = seg.length
@@ -2244,7 +2311,7 @@ function bracketSegmentCouldMatchDotDot(seg) {
   const hasUnclosedBrace = stack.length !== 0
 
   const evalDotDotRange = (start, end) => {
-    let acc = IDENTITY_8
+    let acc = IDENTITY_9
     let litStart = start
     let i = start
     while (i < end) {
@@ -2252,18 +2319,18 @@ function bracketSegmentCouldMatchDotDot(seg) {
         i += 1
         continue
       }
-      if (i > litStart) acc = compose8(acc, evalDotDotLiteral(seg, litStart, i))
+      if (i > litStart) acc = compose9(acc, evalDotDotLiteral(seg, litStart, i))
       const close = closeOf[i]
       const inner = evalDotDotRange(i + 1, close)
-      const bashLiteral = compose8(DD_OPEN, compose8(inner, DD_CLOSE))
+      const bashLiteral = compose9(DD_OPEN, compose9(inner, DD_CLOSE))
       const combined = i + 1 < close
-        ? union8(bashLiteral, evalUnexpandedBraceSingleChars(seg, i + 1, close).dotDot)
+        ? union9(bashLiteral, evalUnexpandedBraceSingleChars(seg, i + 1, close).dotDot)
         : bashLiteral
-      acc = compose8(acc, combined)
+      acc = compose9(acc, combined)
       i = close + 1
       litStart = i
     }
-    if (end > litStart) acc = compose8(acc, evalDotDotLiteral(seg, litStart, end))
+    if (end > litStart) acc = compose9(acc, evalDotDotLiteral(seg, litStart, end))
     return acc
   }
 
@@ -2347,7 +2414,7 @@ function overflowBraceWildcardSingle(raw) {
   if (root === null) return '/**'
   if (
     (root.rootEscape[0] & (1 << 7)) !== 0
-    || ((root.pctMask & 0xf) & (1 << 3)) !== 0
+    || (root.pct[0] & (1 << 5)) !== 0
     || ((root.tildeMask & 0x7) & (1 << 2)) !== 0
     || (root.dotDot[0] & ((1 << 3) | (1 << 7))) !== 0
   ) {
