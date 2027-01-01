@@ -47,8 +47,12 @@ const run = (code, sandbox) => {
 const mod = run(outputFiles[0].text)
 const unwrapCard = (tree) => {
   if (!tree || typeof tree !== 'object') return tree
-  if (typeof tree.type === 'function' && ['AppAccessCard', 'DeepView', 'PendingFrame', 'SettledFrame', 'IslandPod', 'IslandPanel'].includes(tree.type.name)) {
+  if (typeof tree.type === 'function' && ['AppAccessCard', 'DeepView', 'PendingFrame', 'SettledFrame', 'DeepViewActions', 'IslandPod', 'IslandPanel'].includes(tree.type.name)) {
     return unwrapCard(tree.type(tree.props))
+  }
+  if (tree.props?.children) {
+    const next = Array.isArray(tree.props.children) ? tree.props.children.map(unwrapCard) : unwrapCard(tree.props.children)
+    return { ...tree, props: { ...tree.props, children: next } }
   }
   return tree
 }
@@ -74,11 +78,10 @@ const buttons = (node, found = []) => {
   return found
 }
 
-test('the app-access card orders its buttons Deny, This time, Always, Full access', () => {
+test('the app-access card orders its buttons Reject, Allow once (primary), Always allow, Full access (danger with inline confirm)', () => {
   const answered = []
   const actions = { computerAppAnswer: async (id, choice) => { answered.push([id, choice]); return true } }
   const ask = { id: 'a1', sessionId: 'w1', botName: 'Writer', appName: 'Notes' }
-  const tree = render('PendingAppAccess', { ask, actions, inline: true })
   const findButtons = (node, list = []) => {
     if (Array.isArray(node)) node.forEach(item => findButtons(item, list))
     else if (node && typeof node === 'object') {
@@ -87,12 +90,35 @@ test('the app-access card orders its buttons Deny, This time, Always, Full acces
     }
     return list
   }
+  current = { index: 0, slots: [], effects: [] }
+  const rerender = () => {
+    current.index = 0
+    return unwrapCard(mod.PendingAppAccess({ ask, actions, inline: true }))
+  }
+  const tree = rerender()
   const rendered = findButtons(tree)
-  assert.deepEqual(rendered.map(btn => texts(btn.props?.children).join('')), ['Deny', 'This time', 'Always', 'Full access'])
+  assert.deepEqual(rendered.map(btn => texts(btn.props?.children).join('')), ['Reject', 'Allow once', 'Always allow', 'Full access'])
+  const allowOnceBtn = rendered.find(btn => texts(btn.props?.children).join('') === 'Allow once')
+  assert.ok(allowOnceBtn)
+  assert.match(allowOnceBtn.props.className, /\bbt-q-submit\b/)
   const fullBtn = rendered.find(btn => texts(btn.props?.children).join('') === 'Full access')
   assert.ok(fullBtn)
   assert.match(fullBtn.props.className, /bt-card-btn-danger/)
+  // First click opens inline confirmation bar instead of calling computerAppAnswer immediately.
   fullBtn.props.onClick()
+  assert.deepEqual(answered, [])
+  const confirmingTree = rerender()
+  const confirmBtns = findButtons(confirmingTree)
+  assert.deepEqual(confirmBtns.map(btn => texts(btn.props?.children).join('')), ['Cancel', 'Confirm full access'])
+  // Cancel restores the default buttons without answering.
+  confirmBtns[0].props.onClick()
+  assert.deepEqual(answered, [])
+  const restored = findButtons(rerender())
+  assert.deepEqual(restored.map(btn => texts(btn.props?.children).join('')), ['Reject', 'Allow once', 'Always allow', 'Full access'])
+  // Confirming calls computerAppAnswer(id, 'full').
+  restored[3].props.onClick()
+  const confirmAgain = findButtons(rerender())
+  confirmAgain[1].props.onClick()
   assert.deepEqual(answered, [['a1', 'full']])
   const roTree = render('PendingAppAccess', { ask, actions, inline: true, readOnly: true })
   const roBtns = findButtons(roTree)

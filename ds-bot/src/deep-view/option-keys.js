@@ -55,7 +55,7 @@ export function useOptionKeys(count, onPick, ownRef) {
     const onKey = (event) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key.length !== 1) return
       if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return
-      if (document.querySelector?.('[role="dialog"], [aria-modal="true"]') !== null) return
+      if (document.querySelector?.('[role="dialog"], [aria-modal="true"], [data-inline-confirm]') !== null) return
       if (keyCards.getSnapshot() !== 1) return
       const index = event.key.toUpperCase().charCodeAt(0) - 65
       if (index >= 0 && index < count) {

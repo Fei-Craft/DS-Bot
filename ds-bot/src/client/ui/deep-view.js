@@ -5,17 +5,44 @@
 // `deep-view`. Layout/placement is owned by the enclosing container (`.bt-q-inline` in
 // transcript and tail, or panel body inside DynamicIsland / Inbox / details), never by
 // frame props.
-import { createElement as h, useId, useMemo, useState, useSyncExternalStore } from 'react'
-import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon } from '../icons.js'
+import { createElement as h, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon, WarnIcon } from '../icons.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, spring } from '../motion.js'
+import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
 export { DeepViewRow, IntoTranscript } from './deep-view-row.js'
 export { DeepViewFileRows } from './file-rows.js'
+
+const inlineConfirmStore = (() => {
+  let count = 0
+  const listeners = new Set()
+  return {
+    subscribe: fn => (listeners.add(fn), () => listeners.delete(fn)),
+    getSnapshot: () => count,
+    change: (delta) => {
+      count = Math.max(0, count + delta)
+      for (const fn of listeners) fn()
+    },
+  }
+})()
+
+export function useInlineConfirmCount() {
+  return useSyncExternalStore(
+    inlineConfirmStore.subscribe,
+    inlineConfirmStore.getSnapshot,
+    inlineConfirmStore.getSnapshot,
+  )
+}
+
+export function hasActiveInlineConfirm() {
+  return inlineConfirmStore.getSnapshot() > 0
+}
 
 const ACTION_CLASS = {
   primary: 'bt-q-submit',
   secondary: 'bt-q-btn',
   danger: 'bt-q-btn bt-card-btn-danger',
+  'danger-solid': 'bt-q-submit bt-card-btn-danger-solid',
 }
 
 export function renderActionButton(item, index) {
@@ -95,8 +122,7 @@ function PendingFrame({
   const footNode = footer !== null && footer !== undefined
     ? footer
     : Array.isArray(buttons) && buttons.some(Boolean)
-      ? h('div', { className: footClassName ? `bt-q-foot ${footClassName}` : 'bt-q-foot' },
-          buttons.map(renderActionButton))
+      ? h(DeepViewActions, { actions: buttons, hidden, className: footClassName })
       : null
 
   return h(as, {
@@ -386,14 +412,205 @@ export function DeepViewCode({
       : null)
 }
 
-export function DeepViewActions({ actions: items = [], start = null, className = '' }) {
-  const list = Array.isArray(items) ? items.filter(Boolean) : []
+function normalizeConfirm(confirm, item) {
+  if (!confirm) return null
+  if (typeof confirm === 'string') {
+    return {
+      prompt: confirm,
+      confirmLabel: item.label,
+      cancelLabel: t('Cancel'),
+      variant: item.variant === 'danger' ? 'danger' : 'primary',
+    }
+  }
+  if (typeof confirm !== 'object') return null
+  return {
+    prompt: confirm.prompt ?? '',
+    confirmLabel: confirm.confirmLabel ?? item.label,
+    cancelLabel: confirm.cancelLabel ?? t('Cancel'),
+    variant: confirm.variant ?? (item.variant === 'danger' ? 'danger' : 'primary'),
+  }
+}
+
+const isEditableTarget = (node) => {
+  if (!node || typeof node !== 'object') return false
+  if (node.isContentEditable === true) return true
+  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : ''
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+
+const isDocumentFocusRoot = (node, doc) => {
+  if (!node) return true
+  if (doc && (node === doc.body || node === doc.documentElement)) return true
+  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : ''
+  return tag === 'BODY' || tag === 'HTML'
+}
+
+function inlineConfirmOwnsKeyboard(bar, doc = typeof document === 'undefined' ? null : document) {
+  if (bar && bar.isConnected === false) return false
+  if (!doc) return true
+  const active = doc.activeElement ?? null
+  if (isEditableTarget(active)) return false
+  if (bar && typeof bar.contains === 'function') {
+    const inBar = Boolean(active && bar.contains(active))
+    const card = typeof bar.closest === 'function' ? (bar.closest('.bt-ib-row') ?? bar.closest('.bt-q')) : null
+    const inCard = Boolean(active && card && typeof card.contains === 'function' && card.contains(active))
+    if (!inBar && !inCard && !isDocumentFocusRoot(active, doc)) return false
+  }
+  if (typeof doc.querySelectorAll !== 'function') return true
+  for (const overlay of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
+    if (overlay === bar) continue
+    if (bar && typeof bar.contains === 'function' && bar.contains(overlay)) continue
+    if (bar && typeof overlay.contains === 'function' && overlay.contains(bar)) continue
+    if (typeof overlay.closest === 'function' && overlay.closest('[data-leaving]')) continue
+    return false
+  }
+  return true
+}
+
+function assignRef(ref, node) {
+  if (typeof ref === 'function') ref(node)
+  else if (ref && typeof ref === 'object') ref.current = node
+}
+
+// Actions with `confirm` intercept button clicks to show an inline confirmation
+// bar before invoking `item.onClick`. Native Enter submission on a `<form>`
+// dispatches `submit` directly without firing a button's `onClick`, so callers
+// guarding destructive form actions should use `type: 'button'` and submit
+// explicitly inside `onClick` (or guard the form's `onSubmit`).
+export function DeepViewActions({ actions: items = [], start = null, hidden = false, className = '' }) {
+  const list = useMemo(() => (Array.isArray(items) ? items.filter(Boolean) : []), [items])
+  const [confirmingKey, setConfirmingKey] = useState(null)
+  const confirmingKeyRef = useRef(confirmingKey)
+  confirmingKeyRef.current = confirmingKey
+  const confirmBarRef = useRef(null)
+  const cancelBtnRef = useRef(null)
+  const triggerRefs = useRef(new Map())
+  const pendingReturnKeyRef = useRef(undefined)
+  const wasActiveRef = useRef(false)
+
+  const activeEntry = useMemo(() => {
+    if (hidden || confirmingKey === null) return null
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i]
+      if (!item || typeof item !== 'object' || !('label' in item)) continue
+      const key = item.key ?? i
+      if (key !== confirmingKey) continue
+      const confirm = normalizeConfirm(item.confirm, item)
+      if (!confirm || item.disabled || item.busy) return null
+      return { item, key, confirm }
+    }
+    return null
+  }, [hidden, confirmingKey, list])
+
+  const cancelConfirm = useCallback(() => {
+    pendingReturnKeyRef.current = confirmingKeyRef.current ?? undefined
+    setConfirmingKey(null)
+  }, [])
+
+  useEscape(cancelConfirm, Boolean(activeEntry), {
+    priority: ESCAPE_PRIORITY.INLINE_CONFIRM,
+    when: () => inlineConfirmOwnsKeyboard(confirmBarRef.current),
+  })
+
+  useEffect(() => {
+    if (!activeEntry) return undefined
+    inlineConfirmStore.change(1)
+    return () => { inlineConfirmStore.change(-1) }
+  }, [Boolean(activeEntry)])
+
+  useEffect(() => {
+    if (confirmingKey !== null && !activeEntry) {
+      if (hidden) pendingReturnKeyRef.current = undefined
+      setConfirmingKey(null)
+    }
+  }, [hidden, confirmingKey, activeEntry])
+
+  useEffect(() => {
+    const isActive = Boolean(activeEntry)
+    const wasActive = wasActiveRef.current
+    wasActiveRef.current = isActive
+    if (isActive && !wasActive) {
+      cancelBtnRef.current?.focus?.()
+    } else if (!isActive && wasActive && !hidden) {
+      const returnKey = pendingReturnKeyRef.current
+      pendingReturnKeyRef.current = undefined
+      if (returnKey !== undefined) {
+        triggerRefs.current.get(returnKey)?.focus?.()
+      }
+    } else if (hidden) {
+      pendingReturnKeyRef.current = undefined
+    }
+  }, [Boolean(activeEntry), hidden])
+
   if (list.length === 0 && !start) return null
+
+  if (activeEntry) {
+    const { item, confirm } = activeEntry
+    const off = Boolean(item.disabled || item.busy)
+    const confirmVariant = confirm.variant === 'danger' ? 'danger-solid' : 'primary'
+    const confirmButtons = [
+      {
+        key: 'cancel',
+        ref: cancelBtnRef,
+        label: confirm.cancelLabel,
+        variant: 'secondary',
+        disabled: off,
+        onClick: cancelConfirm,
+      },
+      {
+        key: 'confirm',
+        type: item.type ?? 'button',
+        label: confirm.confirmLabel,
+        variant: confirmVariant,
+        disabled: off,
+        busy: item.busy,
+        onClick: (event) => {
+          const form = item.type === 'submit' ? event?.currentTarget?.form : null
+          pendingReturnKeyRef.current = undefined
+          setConfirmingKey(null)
+          item.onClick?.(event)
+          if (form && !event?.defaultPrevented && typeof form.requestSubmit === 'function') {
+            event?.preventDefault?.()
+            form.requestSubmit()
+          }
+        },
+      },
+    ]
+    return h('div', { ref: confirmBarRef, tabIndex: -1, className: ['bt-q-confirm', className].filter(Boolean).join(' '), 'data-inline-confirm': '' },
+      confirm.prompt
+        ? h('div', { className: 'bt-q-confirm-bar', role: 'alert', 'data-tone': confirm.variant === 'danger' ? 'danger' : undefined },
+            h('span', { className: 'bt-q-confirm-ico', 'aria-hidden': true }, h(WarnIcon)),
+            h('span', { className: 'bt-q-confirm-text' }, confirm.prompt))
+        : null,
+      h('div', { className: 'bt-q-foot' }, confirmButtons.map(renderActionButton)))
+  }
+
+  const guarded = list.map((item, idx) => {
+    if (!item || typeof item !== 'object' || !('label' in item) || !normalizeConfirm(item.confirm, item)) return item
+    const key = item.key ?? idx
+    const prevRef = item.ref
+    return {
+      ...item,
+      type: 'button',
+      ref: (node) => {
+        assignRef(prevRef, node)
+        if (node) triggerRefs.current.set(key, node)
+        else triggerRefs.current.delete(key)
+      },
+      onClick: (event) => {
+        if (item.disabled || item.busy) return
+        event?.preventDefault?.()
+        pendingReturnKeyRef.current = undefined
+        setConfirmingKey(key)
+      },
+    }
+  })
+
   return h('div', { className: ['bt-q-foot', start ? 'bt-q-foot-split' : '', className].filter(Boolean).join(' ') },
     start ? h('div', { className: 'bt-q-foot-start' }, start) : null,
     start
-      ? h('div', { className: 'bt-q-foot-end' }, list.map(renderActionButton))
-      : list.map(renderActionButton))
+      ? h('div', { className: 'bt-q-foot-end' }, guarded.map(renderActionButton))
+      : guarded.map(renderActionButton))
 }
 
 export const DEEP_VIEW_CSS = `
@@ -448,6 +665,14 @@ button.bt-from:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2
 .bt-q-btn:hover:not(:disabled){background:var(--bt-active)}
 .bt-q-btn.bt-card-btn-danger{color:var(--bt-danger)}
 .bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
+.bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-danger-ink)}
+.bt-q-confirm{display:flex;flex-direction:column;gap:10px;min-width:0}
+.bt-q-confirm:focus{outline:none}
+.bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 10%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-ink);font-size:13px;line-height:18px;font-weight:500}
+.bt-q-confirm-bar[data-tone=danger]{background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger)}
+.bt-q-confirm-ico{flex:none;display:inline-flex;align-items:center;justify-content:center}
+.bt-q-confirm-ico svg{width:16px;height:16px}
+.bt-q-confirm-text{min-width:0;overflow-wrap:anywhere}
 .bt-q-submit .bt-card-kbd{background:transparent;box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 44%,transparent);font-weight:600;opacity:1}
 .bt-q-submit:focus-visible,.bt-q-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-q-foot{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px}

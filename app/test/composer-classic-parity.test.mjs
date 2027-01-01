@@ -809,7 +809,7 @@ test('ClassicQuestionTail handles multi-question batches, Recommended badges, mu
     tree = inst.render()
 
     // Move to Question 2 and skip it -> submits both answers (raw label preserved + skipped `{ id: 'q2', selected: [] }`).
-    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next question')[0].props.onClick()
+    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Go to next question')[0].props.onClick()
     tree = inst.render()
     const skipBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Skip')[0]
     skipBtn.props.onClick()
@@ -850,6 +850,79 @@ test('ClassicQuestionTail handles multi-question batches, Recommended badges, mu
     assert.equal(all(tree, n => n.type === 'textarea' && n.props?.className === 'bt-q-input')[0].props.value, 'in progress note', 'draft text survives blocking -> continued transition')
     assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')[0].props['aria-pressed'], true, 'recommended option stays selected across blocking -> continued transition')
     assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')[1].props['aria-pressed'], true, 'selected option survives blocking -> continued transition')
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('ClassicQuestionCard multi-question Enter on empty custom input does not bypass disabled Next question', async () => {
+  const submitted = []
+  const entry = {
+    id: 'req-empty-enter',
+    sessionId: 'classic-1',
+    kind: 'question',
+    mode: 'blocking',
+    questions: [
+      { id: 'q1', question: 'Step 1?', options: [{ label: 'Alpha' }, { label: 'Beta' }] },
+      { id: 'q2', question: 'Step 2?', options: [{ label: 'Gamma' }, { label: 'Delta' }] },
+    ],
+  }
+  const team = makeTeam({
+    userQuestions: [entry],
+    actions: {
+      answerUserQuestion: async (sid, reqId, answers) => { submitted.push({ sid, reqId, answers }); return { accepted: true } },
+    },
+  })
+  const inst = mount(mod.ClassicQuestionTail, {
+    ctx: mod.makeTailContext({
+      sessionId: 'classic-1',
+      hooks: {
+        useUserQuestions: team.hooks.useUserQuestions,
+        useRoster: team.hooks.useRoster,
+      },
+      actions: team.actions,
+    }),
+  })
+  try {
+    let tree = inst.render()
+    assert.ok(textOf(tree).includes('Question 1 of 2'))
+    const footerNext = all(tree, n => n.type === 'button' && textOf(n) === 'Next question')[0]
+    assert.equal(footerNext.props.disabled, true)
+
+    // Enter on empty Q1 input must not advance past disabled Next question.
+    all(tree, n => n.type === 'textarea')[0].props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+    tree = inst.render()
+    assert.ok(textOf(tree).includes('Question 1 of 2'))
+
+    // Navigate to Q2 via pager arrow; Enter on empty Q2 input must not jump back to Q1.
+    all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Go to next question')[0].props.onClick()
+    tree = inst.render()
+    assert.ok(textOf(tree).includes('Question 2 of 2'))
+    all(tree, n => n.type === 'textarea')[0].props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+    tree = inst.render()
+    assert.ok(textOf(tree).includes('Question 2 of 2'))
+    assert.deepEqual(submitted, [])
+
+    // Typing a custom answer on Q2 and pressing Enter jumps to the unanswered Q1.
+    all(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'Q2 custom' } })
+    tree = inst.render()
+    all(tree, n => n.type === 'textarea')[0].props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+    tree = inst.render()
+    assert.ok(textOf(tree).includes('Question 1 of 2'))
+
+    // Typing a custom answer on Q1 and pressing Enter submits both answers.
+    all(tree, n => n.type === 'textarea')[0].props.onChange({ target: { value: 'Q1 custom' } })
+    tree = inst.render()
+    all(tree, n => n.type === 'textarea')[0].props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+    await tick()
+    assert.deepEqual(plain(submitted), [{
+      sid: 'classic-1',
+      reqId: 'req-empty-enter',
+      answers: [
+        { id: 'q1', selected: [], custom: 'Q1 custom' },
+        { id: 'q2', selected: [], custom: 'Q2 custom' },
+      ],
+    }])
   } finally {
     inst.unmount()
   }

@@ -568,7 +568,7 @@ test('a waiting handoff and app access card are at the call that asked, not at a
   for (const [View, name, waits, hooks] of [
     [BrowserToolView, 'browser_handoff', /I'm done/, { useBrowserHolds: select => select({ b1: hold }) }],
     [ComputerToolView, 'computer_handoff', /I'm done/, computer({ holds: { b1: hold } })],
-    [ComputerToolView, 'cua', /This time/, computer({ asks: { ask: { ...place, id: 'ask', botId: 'b1', appName: 'Notes' } } })],
+    [ComputerToolView, 'cua', /Allow once/, computer({ asks: { ask: { ...place, id: 'ask', botId: 'b1', appName: 'Notes' } } })],
   ]) {
     assert.match(drawn(View, name, hooks, asked), waits, name)
     assert.doesNotMatch(drawn(View, name, hooks, later), waits, name)

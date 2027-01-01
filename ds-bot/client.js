@@ -264,6 +264,8 @@ var init_zh = __esm({
       "Question {current} of {total}": "第 {current} / {total} 题",
       "Previous question": "上一题",
       "Next question": "下一题",
+      "Go to previous question": "切换到上一题",
+      "Go to next question": "切换到下一题",
       "Minimize": "收起",
       "Expand": "展开",
       "Withdraw to input": "撤回到输入框",
@@ -4324,6 +4326,8 @@ var init_zh = __esm({
       "Allow using {tool}?": "允许使用 {tool} 吗？",
       "Allow {name} to continue?": "允许 {name} 继续吗？",
       "Allow {name} to use all apps without asking": "允许 {name} 使用所有应用，不再逐个询问",
+      "Allow {name} to use all apps without asking?": "允许 {name} 使用所有应用且不再逐个询问吗？",
+      "Confirm full access": "确认完全权限",
       "This time": "这一次",
       "Always": "一直允许",
       "Needs your confirmation": "需要你确认",
@@ -5027,6 +5031,8 @@ var init_ja = __esm({
       "Question {current} of {total}": "質問 {current} / {total}",
       "Previous question": "前の質問",
       "Next question": "次の質問",
+      "Go to previous question": "前の質問へ移動",
+      "Go to next question": "次の質問へ移動",
       "Minimize": "最小化",
       "Expand": "展開",
       "Withdraw to input": "入力欄に戻す",
@@ -7564,6 +7570,8 @@ var init_ja = __esm({
       "Allow using {tool}?": "{tool} の使用を許可しますか？",
       "Allow {name} to continue?": "{name} の続行を許可しますか？",
       "Allow {name} to use all apps without asking": "{name} にすべてのアプリの使用を確認なしで許可",
+      "Allow {name} to use all apps without asking?": "{name} にすべてのアプリの使用を確認なしで許可しますか？",
+      "Confirm full access": "フルアクセスを確認",
       "This time": "今回のみ",
       "Always": "常に許可",
       "Needs your confirmation": "確認が必要です",
@@ -10187,6 +10195,8 @@ var init_ko = __esm({
       "Question {current} of {total}": "질문 {current} / {total}",
       "Previous question": "이전 질문",
       "Next question": "다음 질문",
+      "Go to previous question": "이전 질문으로 이동",
+      "Go to next question": "다음 질문으로 이동",
       "Minimize": "최소화",
       "Expand": "펼치기",
       "Withdraw to input": "입력창으로 되돌리기",
@@ -12768,6 +12778,8 @@ var init_ko = __esm({
       "Allow using {tool}?": "{tool}을(를) 사용하도록 허용하시겠습니까?",
       "Allow {name} to continue?": "{name}이(가) 계속하도록 허용하시겠습니까?",
       "Allow {name} to use all apps without asking": "{name}이(가) 묻지 않고 모든 앱을 사용하도록 허용",
+      "Allow {name} to use all apps without asking?": "{name}이(가) 묻지 않고 모든 앱을 사용하도록 허용하시겠습니까?",
+      "Confirm full access": "전체 권한 확인",
       "This time": "이번에만",
       "Always": "항상 허용",
       "Needs your confirmation": "사용자 확인 필요",
@@ -15392,6 +15404,8 @@ var init_es = __esm({
       "Question {current} of {total}": "Pregunta {current} de {total}",
       "Previous question": "Pregunta anterior",
       "Next question": "Siguiente pregunta",
+      "Go to previous question": "Ir a la pregunta anterior",
+      "Go to next question": "Ir a la siguiente pregunta",
       "Minimize": "Minimizar",
       "Expand": "Expandir",
       "Withdraw to input": "Devolver al campo de entrada",
@@ -17973,6 +17987,8 @@ var init_es = __esm({
       "Allow using {tool}?": "¿Permitir usar {tool}?",
       "Allow {name} to continue?": "¿Permitir que {name} continúe?",
       "Allow {name} to use all apps without asking": "Permitir que {name} use todas las aplicaciones sin preguntar",
+      "Allow {name} to use all apps without asking?": "¿Permitir que {name} use todas las aplicaciones sin preguntar?",
+      "Confirm full access": "Confirmar acceso total",
       "This time": "Esta vez",
       "Always": "Siempre",
       "Needs your confirmation": "Requiere tu confirmación",
@@ -20597,6 +20613,8 @@ var init_fr = __esm({
       "Question {current} of {total}": "Question {current} sur {total}",
       "Previous question": "Question précédente",
       "Next question": "Question suivante",
+      "Go to previous question": "Aller à la question précédente",
+      "Go to next question": "Aller à la question suivante",
       "Minimize": "Réduire",
       "Expand": "Déplier",
       "Withdraw to input": "Renvoyer dans la saisie",
@@ -23134,6 +23152,8 @@ var init_fr = __esm({
       "Allow using {tool}?": "Autoriser l'utilisation de {tool} ?",
       "Allow {name} to continue?": "Autoriser {name} à continuer ?",
       "Allow {name} to use all apps without asking": "Autoriser {name} à utiliser toutes les applications sans demander",
+      "Allow {name} to use all apps without asking?": "Autoriser {name} à utiliser toutes les applications sans demander ?",
+      "Confirm full access": "Confirmer l'accès complet",
       "This time": "Cette fois-ci",
       "Always": "Toujours",
       "Needs your confirmation": "Nécessite votre confirmation",
@@ -25757,6 +25777,8 @@ var init_de = __esm({
       "Question {current} of {total}": "Frage {current} von {total}",
       "Previous question": "Vorherige Frage",
       "Next question": "Nächste Frage",
+      "Go to previous question": "Zur vorherigen Frage wechseln",
+      "Go to next question": "Zur nächsten Frage wechseln",
       "Minimize": "Minimieren",
       "Expand": "Ausklappen",
       "Withdraw to input": "In das Eingabefeld zurückziehen",
@@ -28338,6 +28360,8 @@ var init_de = __esm({
       "Allow using {tool}?": "Nutzung von {tool} erlauben?",
       "Allow {name} to continue?": "{name} erlauben fortzufahren?",
       "Allow {name} to use all apps without asking": "{name} erlauben, alle Apps ohne Rückfrage zu nutzen",
+      "Allow {name} to use all apps without asking?": "{name} erlauben, alle Apps ohne Rückfrage zu nutzen?",
+      "Confirm full access": "Vollzugriff bestätigen",
       "This time": "Diesmal",
       "Always": "Immer erlauben",
       "Needs your confirmation": "Bestätigung erforderlich",
@@ -45928,18 +45952,7 @@ function resolveThemes(prefs, custom = {}) {
   return { ...BUILT_IN_THEMES, ...custom, ...own };
 }
 
-// src/client/themes.js
-var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
-var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
-.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
-var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
-var SIDEBAR_TINT = 0.4;
-var FLOATING = 0.94;
-var round = (alpha) => Math.round(alpha * 100) / 100;
-var washColor = (mode, alpha) => rgba(mode.bg, alpha);
-var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
-var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
-var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+// src/shared/theme-edit.js
 var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
 var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
@@ -46042,9 +46055,24 @@ function deriveThemeMode(canvasHex, accentHex, appearance) {
     userText: accentInk(accent)
   };
 }
+
+// src/client/themes.js
+var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
+var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
+.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
+var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
+var SIDEBAR_TINT = 0.4;
+var FLOATING = 0.94;
+var round = (alpha) => Math.round(alpha * 100) / 100;
+var washColor = (mode, alpha) => rgba(mode.bg, alpha);
+var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
+var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
+var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+var channels2 = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var distance2 = (a, b2) => Math.max(...channels2(a).map((value, index) => Math.abs(value - channels2(b2)[index])));
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
-  const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
+  const taken = (ink) => isHex(accent) && distance2(INKS[ink][dark ? 1 : 0], accent) < 40;
   return [
     ...CHART_INKS.filter((ink) => !taken(ink)).map((ink) => `var(--bt-ink-${ink})`),
     ...CHART_INKS.filter(taken).map((ink) => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`)
@@ -47312,131 +47340,6 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
-}
 
 // src/client/managed-style.js
 var PLUGIN_ID2 = "ds-bot";
@@ -47535,7 +47438,7 @@ function springEasing(stiffness, damping, velocity = 0) {
   const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
   return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
 }
-var springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+var springFrom = (curve, distance3, velocity) => Math.abs(distance3) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance3);
 function launch(node, frames, options) {
   const animation = node.animate(frames, options);
   const now3 = globalThis.document?.timeline?.currentTime;
@@ -48246,6 +48149,133 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
+}
+
+// src/client/style-compiled.js
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
 }
 
 // src/client/styles.js
@@ -50673,8 +50703,168 @@ var FolderIcon = lineIcon(["M3 6A1.5 1.5 0 0 1 4.5 4.5h3.2l1.8 2h6A1.5 1.5 0 0 1
 var GoalIcon = lineIcon(["M15.1 8.8A6.5 6.5 0 1 1 11.2 4.9", "M9 8a3 3 0 1 0 0 6 3 3 0 1 0 0-6", "M9 11l7.5-7.5", "M14.6 2.8v2.6h2.6"]);
 var ChatsIcon = lineIcon(["M3.5 5.5A1.5 1.5 0 0 1 5 4h7a1.5 1.5 0 0 1 1.5 1.5V10A1.5 1.5 0 0 1 12 11.5H8L5 14v-2.5A1.5 1.5 0 0 1 3.5 10z", "M13.5 7.5H15A1.5 1.5 0 0 1 16.5 9v4.5A1.5 1.5 0 0 1 15 15v2l-2.5-2h-3A1.5 1.5 0 0 1 8 13.5V13"]);
 
-// src/client/ui/deep-view-row.js
+// src/client/overlay-hooks.js
 var import_react7 = require("react");
+var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react7.useLayoutEffect === "function" ? import_react7.useLayoutEffect : import_react7.useEffect;
+var inertLocks = /* @__PURE__ */ new WeakMap();
+function acquireInert(element) {
+  if (!element || typeof element !== "object") return;
+  const existing = inertLocks.get(element);
+  if (existing) {
+    existing.count += 1;
+    element.inert = true;
+    return;
+  }
+  inertLocks.set(element, { count: 1, initial: Boolean(element.inert) });
+  element.inert = true;
+}
+function releaseInert(element) {
+  if (!element || typeof element !== "object") return;
+  const existing = inertLocks.get(element);
+  if (!existing) return;
+  existing.count -= 1;
+  if (existing.count <= 0) {
+    inertLocks.delete(element);
+    element.inert = existing.initial;
+  }
+}
+function useInert(ref, active) {
+  useSafeLayoutEffect(() => {
+    const element = ref.current;
+    if (!active || !element) return void 0;
+    acquireInert(element);
+    return () => releaseInert(element);
+  }, [ref, active]);
+}
+var ESCAPE_PRIORITY = {
+  PANEL: -1,
+  DRAWER: 0,
+  DIALOG: 0,
+  ISLAND: 2,
+  TOUR: 5,
+  PALETTE: 10,
+  INLINE_ACTION: 12,
+  INLINE_CONFIRM: 13,
+  MENU: 15,
+  SHORTCUTS: 20,
+  MODAL_CHILD: 30,
+  SELECT_MENU: 35,
+  LIGHTBOX: 40,
+  ALERT: 40,
+  RECORDING: 100
+};
+var CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION;
+var escapeLayers = [];
+var topEscapeLayer = () => {
+  let top = null;
+  for (const layer of escapeLayers) {
+    if (layer.whenRef?.current && !layer.whenRef.current()) continue;
+    if (top === null || layer.priority >= top.priority) top = layer;
+  }
+  return top;
+};
+function hasEscapeLayer() {
+  return topEscapeLayer() !== null;
+}
+function settingsOwnsKeyboard(dialog, doc = typeof document === "undefined" ? null : document) {
+  if (dialog && dialog.isConnected === false) return false;
+  if (!doc || typeof doc.querySelectorAll !== "function") return true;
+  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
+    if (modal === dialog) continue;
+    if (dialog && typeof dialog.contains === "function" && dialog.contains(modal)) continue;
+    if (dialog && typeof modal.contains === "function" && modal.contains(dialog)) continue;
+    if (typeof modal.closest === "function" && modal.closest("[data-leaving]")) continue;
+    return false;
+  }
+  return true;
+}
+function topEscapePriority() {
+  const top = topEscapeLayer();
+  return top === null ? -Infinity : top.priority;
+}
+var isEscapeEvent = (event) => !event.defaultPrevented && event.key === "Escape" && !event.isComposing && event.keyCode !== 229;
+var onCaptureEscapeKey = (event) => {
+  if (!isEscapeEvent(event)) return;
+  const top = topEscapeLayer();
+  if (!top || top.priority < CAPTURE_ESCAPE_MIN_PRIORITY) return;
+  event.preventDefault?.();
+  event.stopPropagation?.();
+  top.ref.current();
+};
+var onBubbleEscapeKey = (event) => {
+  if (!isEscapeEvent(event)) return;
+  const top = topEscapeLayer();
+  if (!top) return;
+  event.preventDefault?.();
+  event.stopPropagation?.();
+  top.ref.current();
+};
+var listening = false;
+var captureTarget = null;
+var attachEscapeListeners = () => {
+  if (listening) return;
+  listening = true;
+  captureTarget = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null;
+  if (captureTarget) captureTarget.addEventListener("keydown", onCaptureEscapeKey, true);
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("keydown", onBubbleEscapeKey, false);
+  }
+};
+var detachEscapeListeners = () => {
+  if (!listening) return;
+  listening = false;
+  if (captureTarget) captureTarget.removeEventListener("keydown", onCaptureEscapeKey, true);
+  captureTarget = null;
+  if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+    window.removeEventListener("keydown", onBubbleEscapeKey, false);
+  }
+};
+function useEscape(onClose, active = true, { priority = 0, when: when3 = null } = {}) {
+  const ref = (0, import_react7.useRef)(onClose);
+  ref.current = onClose;
+  const whenRef = (0, import_react7.useRef)(when3);
+  whenRef.current = when3;
+  (0, import_react7.useEffect)(() => {
+    if (!active) return void 0;
+    const layer = { ref, whenRef, priority };
+    if (escapeLayers.length === 0) attachEscapeListeners();
+    escapeLayers.push(layer);
+    return () => {
+      const index = escapeLayers.indexOf(layer);
+      if (index !== -1) escapeLayers.splice(index, 1);
+      if (escapeLayers.length === 0) detachEscapeListeners();
+    };
+  }, [active, priority]);
+}
+var closeLayers = [];
+function hasCloseLayer() {
+  return closeLayers.length > 0;
+}
+function closeTopCloseLayer() {
+  let top = null;
+  for (const layer of closeLayers) {
+    if (top === null || layer.priority >= top.priority) top = layer;
+  }
+  if (!top) return false;
+  top.ref.current?.();
+  return true;
+}
+function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
+  const ref = (0, import_react7.useRef)(onClose);
+  ref.current = onClose;
+  (0, import_react7.useEffect)(() => {
+    if (!active) return void 0;
+    const layer = { ref, priority };
+    closeLayers.push(layer);
+    return () => {
+      const index = closeLayers.indexOf(layer);
+      if (index !== -1) closeLayers.splice(index, 1);
+    };
+  }, [active, priority]);
+}
+
+// src/client/ui/deep-view-row.js
+var import_react8 = require("react");
 var import_react_dom = require("react-dom");
 init_i18n();
 function DeepViewRow({
@@ -50703,31 +50893,31 @@ function DeepViewRow({
   const running = phase === "preparing" || phase === "start";
   const interactive = hasBody || typeof onToggle === "function";
   const headContent = [
-    (0, import_react7.createElement)("span", { key: "dot", className: "dsb-tool-dot", "aria-hidden": true }),
-    icon4 ? (0, import_react7.createElement)("span", { key: "ico", className: "dsb-tool-icon", "aria-hidden": true }, typeof icon4 === "function" ? (0, import_react7.createElement)(icon4) : icon4) : null,
-    (0, import_react7.createElement)("span", { key: "name", className: "dsb-tool-name" }, label),
-    summary ? (0, import_react7.createElement)("span", { key: "sum", className: "dsb-tool-summary", title: summaryTitle ?? (typeof summary === "string" ? summary : void 0) }, summary) : null,
-    (0, import_react7.createElement)(
+    (0, import_react8.createElement)("span", { key: "dot", className: "dsb-tool-dot", "aria-hidden": true }),
+    icon4 ? (0, import_react8.createElement)("span", { key: "ico", className: "dsb-tool-icon", "aria-hidden": true }, typeof icon4 === "function" ? (0, import_react8.createElement)(icon4) : icon4) : null,
+    (0, import_react8.createElement)("span", { key: "name", className: "dsb-tool-name" }, label),
+    summary ? (0, import_react8.createElement)("span", { key: "sum", className: "dsb-tool-summary", title: summaryTitle ?? (typeof summary === "string" ? summary : void 0) }, summary) : null,
+    (0, import_react8.createElement)(
       "span",
       { key: "meta", className: "dsb-tool-meta" },
       badges,
-      running ? (0, import_react7.createElement)("span", { className: "dsb-tool-state" }, t("Running")) : isError && (!badges || Array.isArray(badges) && badges.length === 0) ? (0, import_react7.createElement)("span", { className: "dsb-tool-state" }, t("Error")) : duration ? (0, import_react7.createElement)("span", { className: "dsb-tool-time" }, duration) : null,
-      hasBody && showChevron ? (0, import_react7.createElement)("span", { className: "dsb-tool-chev", "aria-hidden": true }, (0, import_react7.createElement)(ChevronRightIcon)) : null
+      running ? (0, import_react8.createElement)("span", { className: "dsb-tool-state" }, t("Running")) : isError && (!badges || Array.isArray(badges) && badges.length === 0) ? (0, import_react8.createElement)("span", { className: "dsb-tool-state" }, t("Error")) : duration ? (0, import_react8.createElement)("span", { className: "dsb-tool-time" }, duration) : null,
+      hasBody && showChevron ? (0, import_react8.createElement)("span", { className: "dsb-tool-chev", "aria-hidden": true }, (0, import_react8.createElement)(ChevronRightIcon)) : null
     )
   ];
-  const headButton = interactive ? (0, import_react7.createElement)("button", {
+  const headButton = interactive ? (0, import_react8.createElement)("button", {
     type: "button",
     className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
     title: headTitle,
     "aria-expanded": hasBody && collapsible ? expanded : void 0,
     onClick: onToggle,
     ...headDataAttrs
-  }, ...headContent) : (0, import_react7.createElement)("div", {
+  }, ...headContent) : (0, import_react8.createElement)("div", {
     className: headClassName ? `dsb-tool-head ${headClassName}` : "dsb-tool-head",
     title: headTitle,
     ...headDataAttrs
   }, ...headContent);
-  return (0, import_react7.createElement)(
+  return (0, import_react8.createElement)(
     "div",
     {
       className: className ? `dsb-tool ${className}` : "dsb-tool",
@@ -50737,13 +50927,13 @@ function DeepViewRow({
       "data-tone": tone,
       ...dataAttrs
     },
-    headerAction ? (0, import_react7.createElement)(
+    headerAction ? (0, import_react8.createElement)(
       "div",
       { className: "dsb-tool-head-row" },
       headButton,
-      (0, import_react7.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
+      (0, import_react8.createElement)("div", { className: "dsb-tool-head-action" }, headerAction)
     ) : headButton,
-    hasBody ? collapsible ? (0, import_react7.createElement)(Collapse, { open: expanded }, expanded ? (0, import_react7.createElement)("div", { className: "dsb-tool-body" }, children) : null) : expanded ? (0, import_react7.createElement)("div", { className: "dsb-tool-body" }, children) : null : null
+    hasBody ? collapsible ? (0, import_react8.createElement)(Collapse, { open: expanded }, expanded ? (0, import_react8.createElement)("div", { className: "dsb-tool-body" }, children) : null) : expanded ? (0, import_react8.createElement)("div", { className: "dsb-tool-body" }, children) : null : null
   );
 }
 var DEFAULT_COLUMN_SELECTORS = Object.freeze({
@@ -50790,15 +50980,15 @@ function movePreservingFocus(host, move) {
   }
 }
 function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELECTORS, children }) {
-  const anchorRef = (0, import_react7.useRef)(null);
-  const hostRef = (0, import_react7.useRef)(null);
+  const anchorRef = (0, import_react8.useRef)(null);
+  const hostRef = (0, import_react8.useRef)(null);
   if (hostRef.current === null && typeof document !== "undefined" && typeof document.createElement === "function") {
     const el = document.createElement("div");
     el.className = "bt-tail-host";
     el.style.display = "contents";
     hostRef.current = el;
   }
-  (0, import_react7.useLayoutEffect)(() => {
+  (0, import_react8.useLayoutEffect)(() => {
     const host = hostRef.current;
     const anchor = anchorRef.current;
     if (!host || !anchor) return void 0;
@@ -50858,7 +51048,7 @@ function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELE
       detach();
     };
   }, [blank3, selectors.center, selectors.flow, selectors.seat]);
-  return (0, import_react7.createElement)(
+  return (0, import_react8.createElement)(
     "span",
     { ref: anchorRef, className: "bt-tail-anchor", hidden: true },
     hostRef.current !== null ? (0, import_react_dom.createPortal)(children, hostRef.current) : children
@@ -50866,7 +51056,7 @@ function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELE
 }
 
 // src/client/ui/file-rows.js
-var import_react8 = require("react");
+var import_react9 = require("react");
 init_i18n();
 var baseNameOf = (path2) => String(path2 ?? "").split(/[\\/]/).filter(Boolean).at(-1) || String(path2 ?? "");
 function DeepViewFileRows({
@@ -50882,16 +51072,16 @@ function DeepViewFileRows({
   moreCount = 0,
   onMore = null
 }) {
-  const [expanded, setExpanded] = (0, import_react8.useState)(false);
+  const [expanded, setExpanded] = (0, import_react9.useState)(false);
   const list = Array.isArray(files) ? files : [];
   if (list.length === 0) return null;
   if (variant === "chips") {
     const shown = collapseAt > 0 && !expanded ? list.slice(0, collapseAt) : list;
     const hiddenCount = moreCount > 0 ? moreCount : Math.max(0, list.length - shown.length);
-    return (0, import_react8.createElement)(
+    return (0, import_react9.createElement)(
       "div",
       { className: ["bt-changes-files", className].filter(Boolean).join(" ") },
-      shown.map((file, index) => (0, import_react8.createElement)("button", {
+      shown.map((file, index) => (0, import_react9.createElement)("button", {
         key: file.key ?? `${file.index ?? index}:${file.path}`,
         type: "button",
         className: "bt-changes-file bt-changes-file-btn",
@@ -50899,7 +51089,7 @@ function DeepViewFileRows({
         title: file.path,
         onClick: () => onOpen?.(file, index)
       }, file.name ?? file.path)),
-      hiddenCount > 0 ? (0, import_react8.createElement)("button", {
+      hiddenCount > 0 ? (0, import_react9.createElement)("button", {
         type: "button",
         className: "bt-changes-file bt-changes-more bt-changes-file-btn",
         onClick: () => typeof onMore === "function" ? onMore() : setExpanded(true)
@@ -50908,7 +51098,7 @@ function DeepViewFileRows({
   }
   const collapsible = Number.isFinite(collapseAt) && collapseAt > 0 && list.length > collapseAt;
   const visibleFiles = collapsible && !expanded ? list.slice(0, collapseAt) : list;
-  return (0, import_react8.createElement)(
+  return (0, import_react9.createElement)(
     "div",
     {
       className: ["dsb-deliverables", className].filter(Boolean).join(" "),
@@ -50921,24 +51111,24 @@ function DeepViewFileRows({
       const key = file.key ?? `${file.path ?? name}:${index}`;
       const rowActions = typeof actions === "function" ? (actions(file, index) ?? []).filter(Boolean) : [];
       const canOpen = typeof onOpen === "function" && file.canOpen !== false;
-      const iconNode = file.icon ? file.icon : (0, import_react8.createElement)("span", { className: "dsb-deliverable-icon", "aria-hidden": true }, (0, import_react8.createElement)(FileIcon));
-      const card = (0, import_react8.createElement)(
+      const iconNode = file.icon ? file.icon : (0, import_react9.createElement)("span", { className: "dsb-deliverable-icon", "aria-hidden": true }, (0, import_react9.createElement)(FileIcon));
+      const card = (0, import_react9.createElement)(
         "div",
         { key, className: "dsb-deliverable" },
         iconNode,
-        (0, import_react8.createElement)(
+        (0, import_react9.createElement)(
           "span",
           { className: "dsb-deliverable-text" },
-          canOpen ? (0, import_react8.createElement)("button", {
+          canOpen ? (0, import_react9.createElement)("button", {
             type: "button",
             className: "dsb-deliverable-link",
             title: file.path || name,
             "aria-label": t("Open {name}", { name }),
             onClick: () => onOpen(file, index)
-          }, name) : (0, import_react8.createElement)("span", { className: "dsb-deliverable-name", title: file.path || name }, name),
-          file.description ? (0, import_react8.createElement)("span", { className: "dsb-deliverable-desc" }, file.description) : null
+          }, name) : (0, import_react9.createElement)("span", { className: "dsb-deliverable-name", title: file.path || name }, name),
+          file.description ? (0, import_react9.createElement)("span", { className: "dsb-deliverable-desc" }, file.description) : null
         ),
-        rowActions.length > 0 ? (0, import_react8.createElement)("div", { className: "dsb-deliverable-actions" }, rowActions.map((act, actIdx) => typeof act.render === "function" ? (0, import_react8.createElement)(import_react8.Fragment, { key: act.key ?? actIdx }, act.render()) : (0, import_react8.createElement)("button", {
+        rowActions.length > 0 ? (0, import_react9.createElement)("div", { className: "dsb-deliverable-actions" }, rowActions.map((act, actIdx) => typeof act.render === "function" ? (0, import_react9.createElement)(import_react9.Fragment, { key: act.key ?? actIdx }, act.render()) : (0, import_react9.createElement)("button", {
           key: act.key ?? actIdx,
           type: "button",
           className: "bt-icon-btn dsb-deliverable-act",
@@ -50950,7 +51140,7 @@ function DeepViewFileRows({
       );
       return typeof renderImage === "function" && file.image === true ? renderImage(file, card, index) : card;
     }),
-    collapsible ? (0, import_react8.createElement)(
+    collapsible ? (0, import_react9.createElement)(
       "button",
       {
         type: "button",
@@ -50958,19 +51148,42 @@ function DeepViewFileRows({
         "aria-expanded": expanded,
         onClick: () => setExpanded((value) => !value)
       },
-      (0, import_react8.createElement)("span", null, expanded ? t("Show fewer files") : t("Show all {count} files", { count: list.length })),
-      expanded ? (0, import_react8.createElement)(ChevronUpIcon) : (0, import_react8.createElement)(ChevronDownIcon)
+      (0, import_react9.createElement)("span", null, expanded ? t("Show fewer files") : t("Show all {count} files", { count: list.length })),
+      expanded ? (0, import_react9.createElement)(ChevronUpIcon) : (0, import_react9.createElement)(ChevronDownIcon)
     ) : null
   );
 }
 
 // src/client/ui/deep-view.js
-var import_react9 = require("react");
+var import_react10 = require("react");
 init_i18n();
+var inlineConfirmStore = /* @__PURE__ */ (() => {
+  let count = 0;
+  const listeners6 = /* @__PURE__ */ new Set();
+  return {
+    subscribe: (fn2) => (listeners6.add(fn2), () => listeners6.delete(fn2)),
+    getSnapshot: () => count,
+    change: (delta) => {
+      count = Math.max(0, count + delta);
+      for (const fn2 of listeners6) fn2();
+    }
+  };
+})();
+function useInlineConfirmCount() {
+  return (0, import_react10.useSyncExternalStore)(
+    inlineConfirmStore.subscribe,
+    inlineConfirmStore.getSnapshot,
+    inlineConfirmStore.getSnapshot
+  );
+}
+function hasActiveInlineConfirm() {
+  return inlineConfirmStore.getSnapshot() > 0;
+}
 var ACTION_CLASS = {
   primary: "bt-q-submit",
   secondary: "bt-q-btn",
-  danger: "bt-q-btn bt-card-btn-danger"
+  danger: "bt-q-btn bt-card-btn-danger",
+  "danger-solid": "bt-q-submit bt-card-btn-danger-solid"
 };
 function renderActionButton(item, index) {
   if (!item) return null;
@@ -50978,10 +51191,10 @@ function renderActionButton(item, index) {
   const cls = [ACTION_CLASS[item.variant ?? "secondary"] ?? "bt-q-btn", item.className].filter(Boolean).join(" ");
   const content = !item.icon && !item.kbd ? [item.label] : [
     item.icon ? item.icon : null,
-    (0, import_react9.createElement)("span", null, item.label),
-    item.kbd ? (0, import_react9.createElement)("kbd", { className: "bt-card-kbd", "aria-hidden": true }, item.kbd) : null
+    (0, import_react10.createElement)("span", null, item.label),
+    item.kbd ? (0, import_react10.createElement)("kbd", { className: "bt-card-kbd", "aria-hidden": true }, item.kbd) : null
   ];
-  return (0, import_react9.createElement)("button", {
+  return (0, import_react10.createElement)("button", {
     key: item.key ?? index,
     ref: item.ref,
     type: item.type ?? "button",
@@ -51037,18 +51250,14 @@ function PendingFrame({
   onCompositionEndCapture = void 0,
   children = null
 }) {
-  const autoTitleId = (0, import_react9.useId)();
+  const autoTitleId = (0, import_react10.useId)();
   const titleId = givenTitleId ?? (title ? autoTitleId : void 0);
   const cardClasses = ["bt-q", wide ? "bt-q-wide" : "", className].filter(Boolean).join(" ");
-  const shownIcon = icon4 ? (0, import_react9.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
-  const shownDot = !icon4 && dotTone ? (0, import_react9.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
+  const shownIcon = icon4 ? (0, import_react10.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
+  const shownDot = !icon4 && dotTone ? (0, import_react10.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
   const hasHead = Boolean(shownIcon || shownDot || title || detail || headMeta || badge || headerAction || onDismiss);
-  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? (0, import_react9.createElement)(
-    "div",
-    { className: footClassName ? `bt-q-foot ${footClassName}` : "bt-q-foot" },
-    buttons.map(renderActionButton)
-  ) : null;
-  return (0, import_react9.createElement)(
+  const footNode = footer !== null && footer !== void 0 ? footer : Array.isArray(buttons) && buttons.some(Boolean) ? (0, import_react10.createElement)(DeepViewActions, { actions: buttons, hidden, className: footClassName }) : null;
+  return (0, import_react10.createElement)(
     as,
     {
       ref: cardRef,
@@ -51072,31 +51281,31 @@ function PendingFrame({
       style: hidden ? { display: "none" } : void 0,
       ...dataAttrs
     },
-    header !== null ? header : hasHead ? (0, import_react9.createElement)(
+    header !== null ? header : hasHead ? (0, import_react10.createElement)(
       "div",
       { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
       shownDot,
       shownIcon,
-      (0, import_react9.createElement)(
+      (0, import_react10.createElement)(
         "div",
         { className: "bt-q-text" },
-        title ? (0, import_react9.createElement)("div", { className: "bt-q-title", id: titleId }, title) : null,
-        detail ? (0, import_react9.createElement)("div", { className: "bt-q-detail" }, detail) : null,
+        title ? (0, import_react10.createElement)("div", { className: "bt-q-title", id: titleId }, title) : null,
+        detail ? (0, import_react10.createElement)("div", { className: "bt-q-detail" }, detail) : null,
         headMeta
       ),
       badge,
-      headerAction ? (0, import_react9.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null,
-      onDismiss ? (0, import_react9.createElement)("button", {
+      headerAction ? (0, import_react10.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null,
+      onDismiss ? (0, import_react10.createElement)("button", {
         type: "button",
         className: "bt-q-x",
         "aria-label": dismissLabel || t("Dismiss"),
         title: dismissTitle || dismissLabel || t("Dismiss"),
         disabled: dismissDisabled,
         onClick: onDismiss
-      }, (0, import_react9.createElement)(CloseIcon)) : null
+      }, (0, import_react10.createElement)(CloseIcon)) : null
     ) : null,
     children,
-    error ? (0, import_react9.createElement)("div", { className: "bt-q-error", role: "alert" }, error) : null,
+    error ? (0, import_react10.createElement)("div", { className: "bt-q-error", role: "alert" }, error) : null,
     footNode
   );
 }
@@ -51137,9 +51346,9 @@ function SettledFrame({
     dismissed ? "bt-q-dismissed" : "",
     className
   ].filter(Boolean).join(" ");
-  const statusTrailing = badge ?? (checked ? (0, import_react9.createElement)("span", { className: "bt-q-check", title: checkedLabel || t("Done") }, (0, import_react9.createElement)(CheckIcon)) : null);
-  const shownIcon = icon4 ? (0, import_react9.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
-  const shownDot = !icon4 && dotTone ? (0, import_react9.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
+  const statusTrailing = badge ?? (checked ? (0, import_react10.createElement)("span", { className: "bt-q-check", title: checkedLabel || t("Done") }, (0, import_react10.createElement)(CheckIcon)) : null);
+  const shownIcon = icon4 ? (0, import_react10.createElement)("span", { className: "bt-card-icon", "aria-hidden": true }, icon4) : null;
+  const shownDot = !icon4 && dotTone ? (0, import_react10.createElement)("span", { className: "bt-card-dot", "data-tone": dotTone, "aria-hidden": true }) : null;
   const onHeadKeyDown = (event) => {
     if (!expandable || typeof onToggle !== "function") return;
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -51150,19 +51359,19 @@ function SettledFrame({
   const headContent = [
     shownDot,
     shownIcon,
-    (0, import_react9.createElement)(
+    (0, import_react10.createElement)(
       "div",
       { key: "text", className: "bt-q-text" },
-      title ? (0, import_react9.createElement)("div", { className: "bt-q-title" }, title) : null,
-      detail ? (0, import_react9.createElement)("div", { className: "bt-q-detail" }, detail) : null,
+      title ? (0, import_react10.createElement)("div", { className: "bt-q-title" }, title) : null,
+      detail ? (0, import_react10.createElement)("div", { className: "bt-q-detail" }, detail) : null,
       headMeta
     ),
     statusTrailing,
-    expandable ? (0, import_react9.createElement)("span", { key: "chev", className: "bt-q-chevron", "aria-hidden": true }, (0, import_react9.createElement)(ChevronDownIcon)) : null
+    expandable ? (0, import_react10.createElement)("span", { key: "chev", className: "bt-q-chevron", "aria-hidden": true }, (0, import_react10.createElement)(ChevronDownIcon)) : null
   ];
   let head = null;
   if (expandable) {
-    const foldHead = (0, import_react9.createElement)("div", {
+    const foldHead = (0, import_react10.createElement)("div", {
       role: "button",
       tabIndex: 0,
       className: ["bt-q-head", "bt-q-fold", headClassName].filter(Boolean).join(" "),
@@ -51171,16 +51380,16 @@ function SettledFrame({
       onClick: onToggle,
       onKeyDown: onHeadKeyDown
     }, ...headContent);
-    head = headerAction ? (0, import_react9.createElement)("div", { className: "bt-q-head-row" }, foldHead, (0, import_react9.createElement)("div", { className: "bt-q-head-action" }, headerAction)) : foldHead;
+    head = headerAction ? (0, import_react10.createElement)("div", { className: "bt-q-head-row" }, foldHead, (0, import_react10.createElement)("div", { className: "bt-q-head-action" }, headerAction)) : foldHead;
   } else if (shownDot || shownIcon || title || detail || headMeta || statusTrailing || headerAction) {
-    head = (0, import_react9.createElement)(
+    head = (0, import_react10.createElement)(
       "div",
       { className: headClassName ? `bt-q-head ${headClassName}` : "bt-q-head" },
       ...headContent,
-      headerAction ? (0, import_react9.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null
+      headerAction ? (0, import_react10.createElement)("div", { className: "bt-q-head-action" }, headerAction) : null
     );
   }
-  return (0, import_react9.createElement)(
+  return (0, import_react10.createElement)(
     "div",
     {
       ref: cardRef,
@@ -51195,7 +51404,7 @@ function SettledFrame({
     },
     head,
     !open ? summary : null,
-    showBody ? (0, import_react9.createElement)("div", {
+    showBody ? (0, import_react10.createElement)("div", {
       ref: bodyRef,
       className: "bt-q-expand",
       "data-leaving": leaving ? "" : void 0,
@@ -51206,7 +51415,7 @@ function SettledFrame({
 function DeepView(props) {
   const { settled = false, children, ...rest } = props;
   const kids = children === void 0 ? [] : Array.isArray(children) ? children : [children];
-  return (0, import_react9.createElement)(settled ? SettledFrame : PendingFrame, rest, ...kids);
+  return (0, import_react10.createElement)(settled ? SettledFrame : PendingFrame, rest, ...kids);
 }
 var blueprintRenderer = null;
 var blueprintListeners = /* @__PURE__ */ new Set();
@@ -51225,20 +51434,20 @@ function getBlueprintRenderer() {
   return blueprintRenderer;
 }
 function BlueprintSlot(props) {
-  const renderer = (0, import_react9.useSyncExternalStore)(
+  const renderer = (0, import_react10.useSyncExternalStore)(
     subscribeBlueprintRenderer,
     getBlueprintRenderer,
     getBlueprintRenderer
   );
   if (renderer === null) {
-    return (0, import_react9.createElement)(DeepView, {
+    return (0, import_react10.createElement)(DeepView, {
       title: props?.title ?? null,
       icon: props?.icon ?? null,
       wide: props?.wide === true,
       className: props?.className ?? ""
-    }, (0, import_react9.createElement)("div", { className: "bt-q-detail" }, t("This view could not be shown.")));
+    }, (0, import_react10.createElement)("div", { className: "bt-q-detail" }, t("This view could not be shown.")));
   }
-  return (0, import_react9.createElement)(renderer, props);
+  return (0, import_react10.createElement)(renderer, props);
 }
 function clipLongText(text, foldLines = 12, foldChars = 1200) {
   if (typeof text !== "string" || text === "") return { shown: "", folded: false, lines: 0 };
@@ -51268,13 +51477,13 @@ function DeepViewCode({
   renderAnsi = null,
   className = ""
 }) {
-  const [expanded, setExpanded] = (0, import_react9.useState)(false);
-  const [copied, setCopied] = (0, import_react9.useState)(false);
-  const ansiResult = (0, import_react9.useMemo)(() => {
+  const [expanded, setExpanded] = (0, import_react10.useState)(false);
+  const [copied, setCopied] = (0, import_react10.useState)(false);
+  const ansiResult = (0, import_react10.useMemo)(() => {
     if (!ansi || typeof renderAnsi !== "function") return null;
     return renderAnsi(text, { expanded, foldLines, foldChars });
   }, [ansi, renderAnsi, text, expanded, foldLines, foldChars]);
-  const clipped = (0, import_react9.useMemo)(
+  const clipped = (0, import_react10.useMemo)(
     () => ansiResult ? { folded: ansiResult.folded, lines: ansiResult.lines, shown: "" } : clipLongText(text, foldLines, foldChars),
     [ansiResult, text, foldLines, foldChars]
   );
@@ -51289,29 +51498,29 @@ function DeepViewCode({
     });
   };
   if (label === null && !copyable) {
-    return (0, import_react9.createElement)(
+    return (0, import_react10.createElement)(
       "pre",
       { className: ["bt-approval-code", className].filter(Boolean).join(" "), "data-error": error || void 0 },
-      (0, import_react9.createElement)("code", null, content)
+      (0, import_react10.createElement)("code", null, content)
     );
   }
-  return (0, import_react9.createElement)(
+  return (0, import_react10.createElement)(
     "div",
     { className: ["dsb-tool-sec", className].filter(Boolean).join(" "), "data-error": error || void 0 },
-    label !== null || copyable ? (0, import_react9.createElement)(
+    label !== null || copyable ? (0, import_react10.createElement)(
       "div",
       { className: "dsb-tool-sec-head" },
-      label !== null ? (0, import_react9.createElement)("span", { className: "dsb-tool-sec-label" }, label) : null,
-      copyable ? (0, import_react9.createElement)("button", {
+      label !== null ? (0, import_react10.createElement)("span", { className: "dsb-tool-sec-label" }, label) : null,
+      copyable ? (0, import_react10.createElement)("button", {
         type: "button",
         className: "bt-mini dsb-tool-copy",
         "aria-label": copied ? t("Copied") : t("Copy"),
         title: copied ? t("Copied") : t("Copy"),
         onClick: copy2
-      }, copied ? (0, import_react9.createElement)(CheckIcon) : (0, import_react9.createElement)(CopyIcon)) : null
+      }, copied ? (0, import_react10.createElement)(CheckIcon) : (0, import_react10.createElement)(CopyIcon)) : null
     ) : null,
-    (0, import_react9.createElement)("pre", { className: "dsb-tool-pre" }, (0, import_react9.createElement)("code", null, content)),
-    clipped.folded ? (0, import_react9.createElement)("button", {
+    (0, import_react10.createElement)("pre", { className: "dsb-tool-pre" }, (0, import_react10.createElement)("code", null, content)),
+    clipped.folded ? (0, import_react10.createElement)("button", {
       type: "button",
       className: "dsb-tool-fold",
       "aria-expanded": expanded,
@@ -51319,14 +51528,191 @@ function DeepViewCode({
     }, expanded ? t("Show less") : t("Show all {count} lines", { count: clipped.lines })) : null
   );
 }
-function DeepViewActions({ actions: items = [], start = null, className = "" }) {
-  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+function normalizeConfirm(confirm, item) {
+  if (!confirm) return null;
+  if (typeof confirm === "string") {
+    return {
+      prompt: confirm,
+      confirmLabel: item.label,
+      cancelLabel: t("Cancel"),
+      variant: item.variant === "danger" ? "danger" : "primary"
+    };
+  }
+  if (typeof confirm !== "object") return null;
+  return {
+    prompt: confirm.prompt ?? "",
+    confirmLabel: confirm.confirmLabel ?? item.label,
+    cancelLabel: confirm.cancelLabel ?? t("Cancel"),
+    variant: confirm.variant ?? (item.variant === "danger" ? "danger" : "primary")
+  };
+}
+var isEditableTarget = (node) => {
+  if (!node || typeof node !== "object") return false;
+  if (node.isContentEditable === true) return true;
+  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+};
+var isDocumentFocusRoot = (node, doc) => {
+  if (!node) return true;
+  if (doc && (node === doc.body || node === doc.documentElement)) return true;
+  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+  return tag === "BODY" || tag === "HTML";
+};
+function inlineConfirmOwnsKeyboard(bar, doc = typeof document === "undefined" ? null : document) {
+  if (bar && bar.isConnected === false) return false;
+  if (!doc) return true;
+  const active = doc.activeElement ?? null;
+  if (isEditableTarget(active)) return false;
+  if (bar && typeof bar.contains === "function") {
+    const inBar = Boolean(active && bar.contains(active));
+    const card = typeof bar.closest === "function" ? bar.closest(".bt-ib-row") ?? bar.closest(".bt-q") : null;
+    const inCard = Boolean(active && card && typeof card.contains === "function" && card.contains(active));
+    if (!inBar && !inCard && !isDocumentFocusRoot(active, doc)) return false;
+  }
+  if (typeof doc.querySelectorAll !== "function") return true;
+  for (const overlay of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
+    if (overlay === bar) continue;
+    if (bar && typeof bar.contains === "function" && bar.contains(overlay)) continue;
+    if (bar && typeof overlay.contains === "function" && overlay.contains(bar)) continue;
+    if (typeof overlay.closest === "function" && overlay.closest("[data-leaving]")) continue;
+    return false;
+  }
+  return true;
+}
+function assignRef(ref, node) {
+  if (typeof ref === "function") ref(node);
+  else if (ref && typeof ref === "object") ref.current = node;
+}
+function DeepViewActions({ actions: items = [], start = null, hidden = false, className = "" }) {
+  const list = (0, import_react10.useMemo)(() => Array.isArray(items) ? items.filter(Boolean) : [], [items]);
+  const [confirmingKey, setConfirmingKey] = (0, import_react10.useState)(null);
+  const confirmingKeyRef = (0, import_react10.useRef)(confirmingKey);
+  confirmingKeyRef.current = confirmingKey;
+  const confirmBarRef = (0, import_react10.useRef)(null);
+  const cancelBtnRef = (0, import_react10.useRef)(null);
+  const triggerRefs = (0, import_react10.useRef)(/* @__PURE__ */ new Map());
+  const pendingReturnKeyRef = (0, import_react10.useRef)(void 0);
+  const wasActiveRef = (0, import_react10.useRef)(false);
+  const activeEntry = (0, import_react10.useMemo)(() => {
+    if (hidden || confirmingKey === null) return null;
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      if (!item || typeof item !== "object" || !("label" in item)) continue;
+      const key = item.key ?? i;
+      if (key !== confirmingKey) continue;
+      const confirm = normalizeConfirm(item.confirm, item);
+      if (!confirm || item.disabled || item.busy) return null;
+      return { item, key, confirm };
+    }
+    return null;
+  }, [hidden, confirmingKey, list]);
+  const cancelConfirm = (0, import_react10.useCallback)(() => {
+    pendingReturnKeyRef.current = confirmingKeyRef.current ?? void 0;
+    setConfirmingKey(null);
+  }, []);
+  useEscape(cancelConfirm, Boolean(activeEntry), {
+    priority: ESCAPE_PRIORITY.INLINE_CONFIRM,
+    when: () => inlineConfirmOwnsKeyboard(confirmBarRef.current)
+  });
+  (0, import_react10.useEffect)(() => {
+    if (!activeEntry) return void 0;
+    inlineConfirmStore.change(1);
+    return () => {
+      inlineConfirmStore.change(-1);
+    };
+  }, [Boolean(activeEntry)]);
+  (0, import_react10.useEffect)(() => {
+    if (confirmingKey !== null && !activeEntry) {
+      if (hidden) pendingReturnKeyRef.current = void 0;
+      setConfirmingKey(null);
+    }
+  }, [hidden, confirmingKey, activeEntry]);
+  (0, import_react10.useEffect)(() => {
+    const isActive = Boolean(activeEntry);
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive) {
+      cancelBtnRef.current?.focus?.();
+    } else if (!isActive && wasActive && !hidden) {
+      const returnKey = pendingReturnKeyRef.current;
+      pendingReturnKeyRef.current = void 0;
+      if (returnKey !== void 0) {
+        triggerRefs.current.get(returnKey)?.focus?.();
+      }
+    } else if (hidden) {
+      pendingReturnKeyRef.current = void 0;
+    }
+  }, [Boolean(activeEntry), hidden]);
   if (list.length === 0 && !start) return null;
-  return (0, import_react9.createElement)(
+  if (activeEntry) {
+    const { item, confirm } = activeEntry;
+    const off = Boolean(item.disabled || item.busy);
+    const confirmVariant = confirm.variant === "danger" ? "danger-solid" : "primary";
+    const confirmButtons = [
+      {
+        key: "cancel",
+        ref: cancelBtnRef,
+        label: confirm.cancelLabel,
+        variant: "secondary",
+        disabled: off,
+        onClick: cancelConfirm
+      },
+      {
+        key: "confirm",
+        type: item.type ?? "button",
+        label: confirm.confirmLabel,
+        variant: confirmVariant,
+        disabled: off,
+        busy: item.busy,
+        onClick: (event) => {
+          const form = item.type === "submit" ? event?.currentTarget?.form : null;
+          pendingReturnKeyRef.current = void 0;
+          setConfirmingKey(null);
+          item.onClick?.(event);
+          if (form && !event?.defaultPrevented && typeof form.requestSubmit === "function") {
+            event?.preventDefault?.();
+            form.requestSubmit();
+          }
+        }
+      }
+    ];
+    return (0, import_react10.createElement)(
+      "div",
+      { ref: confirmBarRef, tabIndex: -1, className: ["bt-q-confirm", className].filter(Boolean).join(" "), "data-inline-confirm": "" },
+      confirm.prompt ? (0, import_react10.createElement)(
+        "div",
+        { className: "bt-q-confirm-bar", role: "alert", "data-tone": confirm.variant === "danger" ? "danger" : void 0 },
+        (0, import_react10.createElement)("span", { className: "bt-q-confirm-ico", "aria-hidden": true }, (0, import_react10.createElement)(WarnIcon)),
+        (0, import_react10.createElement)("span", { className: "bt-q-confirm-text" }, confirm.prompt)
+      ) : null,
+      (0, import_react10.createElement)("div", { className: "bt-q-foot" }, confirmButtons.map(renderActionButton))
+    );
+  }
+  const guarded = list.map((item, idx) => {
+    if (!item || typeof item !== "object" || !("label" in item) || !normalizeConfirm(item.confirm, item)) return item;
+    const key = item.key ?? idx;
+    const prevRef = item.ref;
+    return {
+      ...item,
+      type: "button",
+      ref: (node) => {
+        assignRef(prevRef, node);
+        if (node) triggerRefs.current.set(key, node);
+        else triggerRefs.current.delete(key);
+      },
+      onClick: (event) => {
+        if (item.disabled || item.busy) return;
+        event?.preventDefault?.();
+        pendingReturnKeyRef.current = void 0;
+        setConfirmingKey(key);
+      }
+    };
+  });
+  return (0, import_react10.createElement)(
     "div",
     { className: ["bt-q-foot", start ? "bt-q-foot-split" : "", className].filter(Boolean).join(" ") },
-    start ? (0, import_react9.createElement)("div", { className: "bt-q-foot-start" }, start) : null,
-    start ? (0, import_react9.createElement)("div", { className: "bt-q-foot-end" }, list.map(renderActionButton)) : list.map(renderActionButton)
+    start ? (0, import_react10.createElement)("div", { className: "bt-q-foot-start" }, start) : null,
+    start ? (0, import_react10.createElement)("div", { className: "bt-q-foot-end" }, guarded.map(renderActionButton)) : guarded.map(renderActionButton)
   );
 }
 var DEEP_VIEW_CSS = `
@@ -51381,6 +51767,14 @@ button.bt-from:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2
 .bt-q-btn:hover:not(:disabled){background:var(--bt-active)}
 .bt-q-btn.bt-card-btn-danger{color:var(--bt-danger)}
 .bt-q-btn.bt-card-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent)}
+.bt-q-submit.bt-card-btn-danger-solid{background:var(--bt-danger);color:var(--bt-danger-ink)}
+.bt-q-confirm{display:flex;flex-direction:column;gap:10px;min-width:0}
+.bt-q-confirm:focus{outline:none}
+.bt-q-confirm-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 10%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-accent) 28%,transparent);color:var(--bt-ink);font-size:13px;line-height:18px;font-weight:500}
+.bt-q-confirm-bar[data-tone=danger]{background:var(--bt-danger-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 28%,transparent);color:var(--bt-danger)}
+.bt-q-confirm-ico{flex:none;display:inline-flex;align-items:center;justify-content:center}
+.bt-q-confirm-ico svg{width:16px;height:16px}
+.bt-q-confirm-text{min-width:0;overflow-wrap:anywhere}
 .bt-q-submit .bt-card-kbd{background:transparent;box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 44%,transparent);font-weight:600;opacity:1}
 .bt-q-submit:focus-visible,.bt-q-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-q-foot{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px}
@@ -51536,162 +51930,6 @@ function ownedPopups(roots) {
     }
   }
   return allowed2.slice(roots.length);
-}
-
-// src/client/overlay-hooks.js
-var import_react10 = require("react");
-var useSafeLayoutEffect = typeof window !== "undefined" && typeof document !== "undefined" && typeof import_react10.useLayoutEffect === "function" ? import_react10.useLayoutEffect : import_react10.useEffect;
-var inertLocks = /* @__PURE__ */ new WeakMap();
-function acquireInert(element) {
-  if (!element || typeof element !== "object") return;
-  const existing = inertLocks.get(element);
-  if (existing) {
-    existing.count += 1;
-    element.inert = true;
-    return;
-  }
-  inertLocks.set(element, { count: 1, initial: Boolean(element.inert) });
-  element.inert = true;
-}
-function releaseInert(element) {
-  if (!element || typeof element !== "object") return;
-  const existing = inertLocks.get(element);
-  if (!existing) return;
-  existing.count -= 1;
-  if (existing.count <= 0) {
-    inertLocks.delete(element);
-    element.inert = existing.initial;
-  }
-}
-function useInert(ref, active) {
-  useSafeLayoutEffect(() => {
-    const element = ref.current;
-    if (!active || !element) return void 0;
-    acquireInert(element);
-    return () => releaseInert(element);
-  }, [ref, active]);
-}
-var ESCAPE_PRIORITY = {
-  PANEL: -1,
-  DRAWER: 0,
-  DIALOG: 0,
-  ISLAND: 2,
-  TOUR: 5,
-  PALETTE: 10,
-  INLINE_ACTION: 12,
-  MENU: 15,
-  SHORTCUTS: 20,
-  MODAL_CHILD: 30,
-  SELECT_MENU: 35,
-  LIGHTBOX: 40,
-  ALERT: 40,
-  RECORDING: 100
-};
-var CAPTURE_ESCAPE_MIN_PRIORITY = ESCAPE_PRIORITY.INLINE_ACTION;
-var escapeLayers = [];
-function hasEscapeLayer() {
-  return escapeLayers.length > 0;
-}
-function settingsOwnsKeyboard(dialog, doc = typeof document === "undefined" ? null : document) {
-  if (dialog && dialog.isConnected === false) return false;
-  if (!doc || typeof doc.querySelectorAll !== "function") return true;
-  for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
-    if (modal === dialog) continue;
-    if (dialog && typeof dialog.contains === "function" && dialog.contains(modal)) continue;
-    if (dialog && typeof modal.contains === "function" && modal.contains(dialog)) continue;
-    if (typeof modal.closest === "function" && modal.closest("[data-leaving]")) continue;
-    return false;
-  }
-  return true;
-}
-var topEscapeLayer = () => {
-  let top = null;
-  for (const layer of escapeLayers) {
-    if (top === null || layer.priority >= top.priority) top = layer;
-  }
-  return top;
-};
-function topEscapePriority() {
-  const top = topEscapeLayer();
-  return top === null ? -Infinity : top.priority;
-}
-var isEscapeEvent = (event) => !event.defaultPrevented && event.key === "Escape" && !event.isComposing && event.keyCode !== 229;
-var onCaptureEscapeKey = (event) => {
-  if (!isEscapeEvent(event)) return;
-  const top = topEscapeLayer();
-  if (!top || top.priority < CAPTURE_ESCAPE_MIN_PRIORITY) return;
-  event.preventDefault?.();
-  event.stopPropagation?.();
-  top.ref.current();
-};
-var onBubbleEscapeKey = (event) => {
-  if (!isEscapeEvent(event)) return;
-  const top = topEscapeLayer();
-  if (!top) return;
-  event.preventDefault?.();
-  event.stopPropagation?.();
-  top.ref.current();
-};
-var listening = false;
-var captureTarget = null;
-var attachEscapeListeners = () => {
-  if (listening) return;
-  listening = true;
-  captureTarget = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null;
-  if (captureTarget) captureTarget.addEventListener("keydown", onCaptureEscapeKey, true);
-  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("keydown", onBubbleEscapeKey, false);
-  }
-};
-var detachEscapeListeners = () => {
-  if (!listening) return;
-  listening = false;
-  if (captureTarget) captureTarget.removeEventListener("keydown", onCaptureEscapeKey, true);
-  captureTarget = null;
-  if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-    window.removeEventListener("keydown", onBubbleEscapeKey, false);
-  }
-};
-function useEscape(onClose, active = true, { priority = 0 } = {}) {
-  const ref = (0, import_react10.useRef)(onClose);
-  ref.current = onClose;
-  (0, import_react10.useEffect)(() => {
-    if (!active) return void 0;
-    const layer = { ref, priority };
-    if (escapeLayers.length === 0) attachEscapeListeners();
-    escapeLayers.push(layer);
-    return () => {
-      const index = escapeLayers.indexOf(layer);
-      if (index !== -1) escapeLayers.splice(index, 1);
-      if (escapeLayers.length === 0) detachEscapeListeners();
-    };
-  }, [active, priority]);
-}
-var closeLayers = [];
-function hasCloseLayer() {
-  return closeLayers.length > 0;
-}
-function closeTopCloseLayer() {
-  let top = null;
-  for (const layer of closeLayers) {
-    if (top === null || layer.priority >= top.priority) top = layer;
-  }
-  if (!top) return false;
-  top.ref.current?.();
-  return true;
-}
-function useCloseLayer(onClose, active = true, { priority = 0 } = {}) {
-  const ref = (0, import_react10.useRef)(onClose);
-  ref.current = onClose;
-  (0, import_react10.useEffect)(() => {
-    if (!active) return void 0;
-    const layer = { ref, priority };
-    closeLayers.push(layer);
-    return () => {
-      const index = closeLayers.indexOf(layer);
-      if (index !== -1) closeLayers.splice(index, 1);
-    };
-  }, [active, priority]);
 }
 
 // src/client/ui/scroll-fade-measure.js
@@ -52550,13 +52788,15 @@ function useOptionKeys(count, onPick, ownRef) {
   const pick2 = (0, import_react14.useRef)(onPick);
   pick2.current = onPick;
   const listening2 = (0, import_react14.useSyncExternalStore)(keyCards.subscribe, keyCards.getSnapshot, keyCards.getSnapshot);
+  const confirming = useInlineConfirmCount();
   (0, import_react14.useEffect)(() => {
     if (count === 0 || typeof document === "undefined" || typeof document.addEventListener !== "function") return void 0;
     keyCards.set((value) => value + 1);
     const onKey = (event) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key?.length !== 1) return;
       if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
-      if (typeof document.querySelector === "function" && document.querySelector('[role="dialog"], [aria-modal="true"]') !== null) return;
+      if (hasActiveInlineConfirm()) return;
+      if (typeof document.querySelector === "function" && document.querySelector('[role="dialog"], [aria-modal="true"], [data-inline-confirm]') !== null) return;
       if (keyCards.getSnapshot() !== 1) return;
       const index = event.key.toUpperCase().charCodeAt(0) - 65;
       if (index >= 0 && index < count) {
@@ -52573,7 +52813,220 @@ function useOptionKeys(count, onPick, ownRef) {
       keyCards.set((value) => value - 1);
     };
   }, [count, ownRef]);
-  return count > 0 && listening2 <= 1;
+  return count > 0 && listening2 <= 1 && confirming === 0;
+}
+function isStepDraftReady(draft) {
+  if (!draft || typeof draft !== "object") return false;
+  return draft.skipped === true || Array.isArray(draft.selected) && draft.selected.length > 0 || String(draft.custom ?? "").trim() !== "";
+}
+function buildStepAnswers(drafts2) {
+  return (Array.isArray(drafts2) ? drafts2 : []).map((draft) => {
+    if (draft?.skipped) return { id: draft.id, selected: [] };
+    const custom = String(draft?.custom ?? "").trim();
+    return {
+      id: draft?.id,
+      selected: Array.isArray(draft?.selected) ? [...draft.selected] : [],
+      ...custom !== "" ? { custom } : {}
+    };
+  });
+}
+function defaultCreateDraft(step) {
+  return {
+    id: step?.id,
+    selected: [],
+    custom: "",
+    skipped: false
+  };
+}
+function DeepViewStepPager({
+  index = 0,
+  total = 0,
+  onPrev = null,
+  onNext = null,
+  busy = false,
+  label = null,
+  prevLabel = null,
+  nextLabel = null,
+  className = ""
+}) {
+  if (total <= 1) return null;
+  const safeIndex = Math.max(0, Math.min(index, total - 1));
+  const text = label ?? t("Question {current} of {total}", { current: safeIndex + 1, total });
+  const prevText = prevLabel ?? t("Go to previous question");
+  const nextText2 = nextLabel ?? t("Go to next question");
+  return (0, import_react14.createElement)(
+    "div",
+    { className: ["bt-q-pager", className].filter(Boolean).join(" ") },
+    (0, import_react14.createElement)("span", { className: "bt-q-step" }, text),
+    (0, import_react14.createElement)(
+      "div",
+      { className: "bt-q-nav" },
+      (0, import_react14.createElement)("button", {
+        type: "button",
+        className: "bt-q-nav-btn",
+        disabled: safeIndex === 0 || busy,
+        "aria-label": prevText,
+        title: prevText,
+        onClick: () => {
+          if (!busy && safeIndex > 0) onPrev?.(safeIndex - 1);
+        }
+      }, (0, import_react14.createElement)(ChevronLeftIcon)),
+      (0, import_react14.createElement)("button", {
+        type: "button",
+        className: "bt-q-nav-btn",
+        disabled: safeIndex >= total - 1 || busy,
+        "aria-label": nextText2,
+        title: nextText2,
+        onClick: () => {
+          if (!busy && safeIndex < total - 1) onNext?.(safeIndex + 1);
+        }
+      }, (0, import_react14.createElement)(ChevronRightIcon))
+    )
+  );
+}
+function useStepDrafts(steps, {
+  resetKey = null,
+  createDraft = defaultCreateDraft,
+  loadInitial = null,
+  isReady = isStepDraftReady,
+  onReset = null
+} = {}) {
+  const list = Array.isArray(steps) ? steps : [];
+  const total = list.length;
+  const makeInitial = () => {
+    if (typeof loadInitial === "function") {
+      const restored = loadInitial(resetKey, list);
+      if (restored && Array.isArray(restored.drafts)) {
+        const clamped = Math.max(0, Math.min(restored.index ?? 0, Math.max(0, total - 1)));
+        const visited2 = Array.isArray(restored.visited) && restored.visited.length > 0 ? Array.from(/* @__PURE__ */ new Set([...restored.visited.filter((n) => Number.isInteger(n) && n >= 0 && n < total), clamped])) : [clamped];
+        return { index: clamped, drafts: restored.drafts, visited: visited2, extra: restored };
+      }
+    }
+    return {
+      index: 0,
+      drafts: list.map((step2, idx) => createDraft(step2, idx)),
+      visited: [0],
+      extra: null
+    };
+  };
+  const [initial] = (0, import_react14.useState)(makeInitial);
+  const [stateKey, setStateKey] = (0, import_react14.useState)(resetKey);
+  const [index, setIndexState] = (0, import_react14.useState)(() => initial.index);
+  const [drafts2, setDraftsState] = (0, import_react14.useState)(() => initial.drafts);
+  const [visited, setVisited] = (0, import_react14.useState)(() => initial.visited);
+  const prevKeyRef = (0, import_react14.useRef)(resetKey);
+  const draftsRef = (0, import_react14.useRef)(drafts2);
+  draftsRef.current = drafts2;
+  const indexRef = (0, import_react14.useRef)(index);
+  indexRef.current = index;
+  const onResetRef = (0, import_react14.useRef)(onReset);
+  onResetRef.current = onReset;
+  (0, import_react14.useEffect)(() => {
+    if (prevKeyRef.current === resetKey) return;
+    prevKeyRef.current = resetKey;
+    const restored = makeInitial();
+    draftsRef.current = restored.drafts;
+    indexRef.current = restored.index;
+    setStateKey(resetKey);
+    setIndexState(restored.index);
+    setDraftsState(restored.drafts);
+    setVisited(restored.visited);
+    onResetRef.current?.(restored.extra ?? restored);
+  }, [resetKey]);
+  (0, import_react14.useEffect)(() => {
+    if (stateKey !== resetKey) return;
+    setVisited((prev) => prev.includes(index) ? prev : [...prev, index]);
+  }, [index, stateKey, resetKey]);
+  const safeIndex = Math.max(0, Math.min(index, Math.max(0, total - 1)));
+  const setIndex = (0, import_react14.useCallback)((next) => {
+    const resolved = typeof next === "function" ? next(indexRef.current) : next;
+    const clamped = Math.max(0, Math.min(resolved, Math.max(0, total - 1)));
+    indexRef.current = clamped;
+    setIndexState(clamped);
+  }, [total]);
+  const setDrafts = (0, import_react14.useCallback)((next) => {
+    const resolved = typeof next === "function" ? next(draftsRef.current) : next;
+    draftsRef.current = resolved;
+    setDraftsState(resolved);
+    return resolved;
+  }, []);
+  const updateDraft = (0, import_react14.useCallback)((at3, updater) => {
+    return setDrafts((prev) => prev.map((item, idx) => idx === at3 ? updater(item) : item));
+  }, [setDrafts]);
+  const goPrev = (0, import_react14.useCallback)(() => {
+    setIndex((cur) => Math.max(0, cur - 1));
+  }, [setIndex]);
+  const goNext = (0, import_react14.useCallback)(() => {
+    setIndex((cur) => Math.min(Math.max(0, total - 1), cur + 1));
+  }, [setIndex, total]);
+  const toggleOption = (0, import_react14.useCallback)((at3, value) => {
+    return updateDraft(at3, (cur) => {
+      const selected = Array.isArray(cur.selected) ? cur.selected : [];
+      const has2 = selected.includes(value);
+      return {
+        ...cur,
+        skipped: false,
+        selected: has2 ? selected.filter((x) => x !== value) : [...selected, value]
+      };
+    });
+  }, [updateDraft]);
+  const selectOption = (0, import_react14.useCallback)((at3, value) => {
+    return updateDraft(at3, (cur) => ({
+      ...cur,
+      selected: [value],
+      custom: "",
+      skipped: false
+    }));
+  }, [updateDraft]);
+  const setCustom = (0, import_react14.useCallback)((at3, value, { clearSelectedOnText = false } = {}) => {
+    return updateDraft(at3, (cur) => ({
+      ...cur,
+      skipped: false,
+      custom: value,
+      selected: clearSelectedOnText && String(value).trim() !== "" ? [] : cur.selected
+    }));
+  }, [updateDraft]);
+  const skipStep = (0, import_react14.useCallback)((at3) => {
+    return updateDraft(at3, (cur) => ({
+      id: cur.id,
+      selected: [],
+      custom: "",
+      skipped: true
+    }));
+  }, [updateDraft]);
+  const step = list[safeIndex];
+  const draft = drafts2[safeIndex] ?? (step ? createDraft(step, safeIndex) : null);
+  const answeredCount = drafts2.filter(isReady).length;
+  const allReady = total > 0 && drafts2.length === total && drafts2.every(isReady);
+  const allVisited = total <= 1 || visited.length >= total;
+  const currentReady = isReady(draft);
+  return {
+    initial: initial.extra ?? initial,
+    stateKey,
+    index: safeIndex,
+    total,
+    step,
+    draft,
+    drafts: drafts2,
+    draftsRef,
+    visited,
+    answeredCount,
+    currentReady,
+    allReady,
+    allVisited,
+    canPrev: safeIndex > 0,
+    canNext: safeIndex < total - 1,
+    setIndex,
+    goPrev,
+    goNext,
+    setDrafts,
+    updateDraft,
+    toggleOption,
+    selectOption,
+    setCustom,
+    skipStep,
+    buildAnswers: (target = draftsRef.current) => buildStepAnswers(target)
+  };
 }
 var stepOption = (event) => {
   const { target } = event;
@@ -53033,6 +53486,15 @@ function useCardAction(send, {
 }
 var DEEP_VIEW_BLOCKS_CSS = `
 .bt-q-options{display:flex;flex-direction:column;gap:8px;min-width:0}
+.bt-q-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.bt-q-step{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-q-nav{display:inline-flex;align-items:center;gap:4px}
+.bt-q-nav-btn{width:28px;height:28px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;box-shadow:inset 0 0 0 1px var(--bt-q-rule);color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-q-nav-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-q-nav-btn:disabled{opacity:.35;cursor:default}
+.bt-q-nav-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+body[data-bt-effects=off] .bt-q-nav-btn{transition:none}
+@media (prefers-reduced-motion:reduce){.bt-q-nav-btn{transition:none}}
 .bt-q-list{display:flex;flex-direction:column;gap:2px;min-width:0;box-sizing:border-box;margin:0 -8px}
 .bt-q>.bt-q-head:has(+.bt-q-list),.bt-q>.bt-q-head:has(+.bt-q-options){padding-bottom:10px;border-bottom:1px solid var(--bt-q-rule)}
 .bt-q.bt-q-settled>.bt-q-head:not(.bt-q-fold):has(+.bt-q-list){padding-bottom:0;border-bottom:0}
@@ -58476,13 +58938,67 @@ function SettledQuestion({ question, answer, closed }) {
     ) : null
   );
 }
-function QuestionCard({ sessionId, matched, actions }) {
+function QuestionStepView({
+  titleId,
+  busy,
+  header,
+  title,
+  detail,
+  headMeta,
+  onDismiss,
+  footer,
+  onSubmit,
+  options,
+  multi,
+  selectable,
+  picked,
+  onPick,
+  ownAnswer
+}) {
+  return (0, import_react28.createElement)(
+    DeepView,
+    {
+      as: "form",
+      titleId,
+      busy,
+      header,
+      title,
+      detail,
+      headMeta,
+      onDismiss,
+      dismissLabel: t("Dismiss question"),
+      dismissTitle: t("Dismiss"),
+      dismissDisabled: busy,
+      footer,
+      onSubmit
+    },
+    (0, import_react28.createElement)(DeepViewOptions, {
+      options,
+      multi,
+      selectable,
+      picked,
+      onPick,
+      busy,
+      ownAnswer
+    })
+  );
+}
+function QuestionCard({ sessionId, matched, actions, enterToSend = true }) {
   const pending = matched;
   const requestId = blockingQuestionId(pending);
   const effectiveSessionId = sessionId ?? pending.sessionId;
   const questions = pending.questions ?? [];
-  const [index, setIndex] = (0, import_react28.useState)(0);
-  const [answers, setAnswers] = (0, import_react28.useState)([]);
+  const titleId = (0, import_react28.useId)();
+  const isStillOpen = typeof pending.getSnapshot === "function" ? () => pending.getSnapshot()?.closed === false : void 0;
+  const stepper = useStepDrafts(questions, {
+    resetKey: requestId,
+    createDraft: (q2, idx) => ({
+      id: q2?.id,
+      selected: [],
+      custom: actions?.readQuestionDraft?.("blocking", requestId, q2?.id ?? String(idx)) ?? "",
+      skipped: false
+    })
+  });
   const { busy, run: runAction } = useCardAction(async ({ outcome, task }) => {
     actions?.beginQuestionSettle?.("blocking", requestId, outcome);
     try {
@@ -58493,35 +59009,170 @@ function QuestionCard({ sessionId, matched, actions }) {
       throw failure;
     }
   });
-  const isStillOpen = typeof pending.getSnapshot === "function" ? () => pending.getSnapshot()?.closed === false : void 0;
-  const question = questions[index];
-  if (question === void 0) return null;
-  const subId = question.id ?? String(index);
-  const initialOwn = actions?.readQuestionDraft?.("blocking", requestId, subId) ?? "";
-  const onOwnChange = (text) => {
-    if (effectiveSessionId) actions?.noteQuestionDraft?.({ kind: "blocking", id: requestId, subId, sessionId: effectiveSessionId, text, isStillOpen });
+  const { index: safeIndex, total, step: question, draft, answeredCount, currentReady, allReady, allVisited } = stepper;
+  if (question === void 0 || draft === null) return null;
+  const options = optionsOf(question);
+  const multi = question.multiSelect === true;
+  const withheld = question.imWithheld;
+  const platform = withheld && imPlatform(withheld.platform)?.name;
+  const noteCustomDraft = (q2, idx, text) => {
+    if (!effectiveSessionId) return;
+    actions?.noteQuestionDraft?.({
+      kind: "blocking",
+      id: requestId,
+      subId: q2?.id ?? String(idx),
+      sessionId: effectiveSessionId,
+      text,
+      isStillOpen
+    });
   };
-  const onAnswer = (answer) => {
+  const submitAll = (targetDrafts = stepper.draftsRef.current) => {
     if (busy) return;
-    const next = [...answers, { id: question.id, ...answer }];
-    if (index + 1 < questions.length) {
-      if (effectiveSessionId) {
-        const keptCustom = typeof answer?.custom === "string" ? answer.custom.trim() : "";
-        actions?.noteQuestionDraft?.({ kind: "blocking", id: requestId, subId, sessionId: effectiveSessionId, text: keptCustom, isStillOpen });
-      }
-      setAnswers(next);
-      setIndex(index + 1);
+    void runAction({
+      outcome: "answered",
+      task: () => pending.answer({ answers: stepper.buildAnswers(targetDrafts) })
+    });
+  };
+  const chooseOption = (label) => {
+    if (busy) return;
+    if (multi) {
+      stepper.toggleOption(safeIndex, label);
       return;
     }
-    void runAction({ outcome: "answered", task: () => pending.answer({ answers: next }) });
+    noteCustomDraft(question, safeIndex, "");
+    const nextDrafts = stepper.selectOption(safeIndex, label);
+    if (total === 1) {
+      submitAll(nextDrafts);
+      return;
+    }
+    const nextUnanswered = nextDrafts.findIndex((item, idx) => idx > safeIndex && !isStepDraftReady(item));
+    if (nextUnanswered >= 0) stepper.setIndex(nextUnanswered);
+    else if (safeIndex < total - 1) stepper.setIndex(safeIndex + 1);
+  };
+  const skipCurrent = () => {
+    if (busy) return;
+    noteCustomDraft(question, safeIndex, "");
+    const nextDrafts = stepper.skipStep(safeIndex);
+    if (total === 1) {
+      submitAll(nextDrafts);
+      return;
+    }
+    if (safeIndex < total - 1) {
+      stepper.setIndex(safeIndex + 1);
+    } else if (nextDrafts.every(isStepDraftReady)) {
+      submitAll(nextDrafts);
+    }
+  };
+  const handleSubmit = () => {
+    if (busy) return;
+    const latestDrafts = stepper.draftsRef.current;
+    const latestCurrent = latestDrafts[safeIndex];
+    const latestCurrentReady = isStepDraftReady(latestCurrent);
+    const latestAllReady = latestDrafts.length === total && latestDrafts.every(isStepDraftReady);
+    if (total === 1) {
+      if (latestCurrentReady) submitAll(latestDrafts);
+      return;
+    }
+    if (latestAllReady && (allVisited || safeIndex === total - 1)) {
+      submitAll(latestDrafts);
+    } else if (safeIndex < total - 1) {
+      if (latestCurrentReady) stepper.setIndex(safeIndex + 1);
+    } else if (latestCurrentReady) {
+      const firstOpen = latestDrafts.findIndex((item) => !isStepDraftReady(item));
+      if (firstOpen >= 0) stepper.setIndex(firstOpen);
+    }
   };
   const onDismiss = () => {
     void runAction({ outcome: "dismissed", task: () => pending.dismiss() });
   };
+  const headMeta = [
+    withheld ? (0, import_react28.createElement)("div", { key: "im", className: "bt-q-detail" }, t("This question wasn't sent to {platform}; answer it here.", { platform: platform ? t(platform) : "IM" })) : null,
+    multi ? (0, import_react28.createElement)("div", { key: "multi", className: "bt-q-detail" }, t("Choose all that apply")) : null
+  ].filter(Boolean);
+  let footActions = null;
+  if (total > 1) {
+    footActions = [
+      { key: "skip", label: t("Skip"), variant: "secondary", disabled: busy, onClick: skipCurrent },
+      safeIndex < total - 1 && (!allReady || !allVisited) ? { key: "next", label: t("Next question"), variant: "primary", disabled: !currentReady || busy, onClick: stepper.goNext } : { key: "submit", type: "submit", label: t("Submit ({answered}/{total})", { answered: answeredCount, total }), variant: "primary", disabled: !allReady || busy }
+    ];
+  } else if (multi) {
+    footActions = [
+      { key: "skip", label: t("Skip"), variant: "secondary", disabled: busy, onClick: onDismiss },
+      { key: "submit", label: t("Submit"), variant: "primary", type: "submit", disabled: !currentReady || busy }
+    ];
+  } else if (currentReady) {
+    footActions = [
+      { key: "submit", label: t("Submit"), variant: "primary", type: "submit", disabled: busy }
+    ];
+  }
+  const multiHeader = total > 1 ? (0, import_react28.createElement)(
+    import_react28.Fragment,
+    null,
+    (0, import_react28.createElement)(DeepViewStepPager, {
+      index: safeIndex,
+      total,
+      busy,
+      onPrev: stepper.goPrev,
+      onNext: stepper.goNext
+    }),
+    (0, import_react28.createElement)(
+      "div",
+      { className: "bt-q-head" },
+      (0, import_react28.createElement)(
+        "div",
+        { className: "bt-q-text" },
+        (0, import_react28.createElement)("div", { className: "bt-q-title", id: titleId }, question.header ? `${question.header} · ` : "", question.question),
+        question.detail ? (0, import_react28.createElement)("div", { className: "bt-q-detail" }, question.detail) : null,
+        headMeta.length > 0 ? headMeta : null
+      ),
+      (0, import_react28.createElement)("button", {
+        type: "button",
+        className: "bt-q-x",
+        "aria-label": t("Dismiss question"),
+        title: t("Dismiss"),
+        disabled: busy,
+        onClick: onDismiss
+      }, (0, import_react28.createElement)(CloseIcon))
+    )
+  ) : null;
   return (0, import_react28.createElement)(
     "div",
     { className: "bt-q-inline" },
-    (0, import_react28.createElement)(QuestionView, { key: `${requestId}:${index}`, question, initialOwn, onOwnChange, onAnswer, onDismiss, busy, ownAnswer: true, inlineOwn: false })
+    (0, import_react28.createElement)(QuestionStepView, {
+      key: requestId,
+      titleId,
+      busy,
+      header: multiHeader,
+      title: total > 1 ? null : [question.header ? `${question.header} · ` : "", question.question],
+      detail: total > 1 ? null : question.detail || null,
+      headMeta: total > 1 ? null : headMeta.length > 0 ? headMeta : null,
+      onDismiss,
+      footer: footActions ? (0, import_react28.createElement)(DeepViewActions, {
+        start: total > 1 && draft.skipped ? (0, import_react28.createElement)("span", { className: "bt-q-badge" }, t("Skipped")) : null,
+        actions: footActions
+      }) : null,
+      onSubmit: (event) => {
+        event.preventDefault();
+        handleSubmit();
+      },
+      options,
+      multi,
+      selectable: total > 1,
+      picked: draft.selected,
+      onPick: chooseOption,
+      ownAnswer: {
+        value: draft.custom,
+        row: "row",
+        enterToSend,
+        allowModEnter: true,
+        canSubmit: currentReady,
+        onChange: (value) => {
+          noteCustomDraft(question, safeIndex, value);
+          stepper.setCustom(safeIndex, value, { clearSelectedOnText: !multi });
+        },
+        onSubmit: handleSubmit
+      }
+    })
   );
 }
 function PendingQuestion({ sessionId, question, actions, inline, enterToSend = true, bare: bare3 = false }) {
@@ -58771,8 +59422,8 @@ function PendingHandoff({ sessionId, bot, hold, hooks, actions, inline }) {
     ],
     buttons: [
       { key: "skip", label: t("Skip"), variant: "secondary", disabled: busy, onClick: () => answer("skip") },
-      taken ? null : { key: "takeover", label: t("Take over"), variant: "secondary", disabled: busy, onClick: takeOver },
-      { key: "done", label: t("I'm done"), variant: "primary", disabled: busy, onClick: () => answer("done") }
+      { key: "done", label: t("I'm done"), variant: taken ? "primary" : "secondary", disabled: busy, onClick: () => answer("done") },
+      taken ? null : { key: "takeover", label: t("Take over"), variant: "primary", disabled: busy, onClick: takeOver }
     ]
   });
 }
@@ -59209,13 +59860,13 @@ function AppAccessCard({ ask, botName, actions, readOnly = false, onAnswer = nul
     error,
     title: t("Allow {name} to use {app}?", { name, app: ask.appName }),
     buttons: [
-      { key: "deny", label: t("Deny"), variant: "secondary", disabled: off, onClick: () => {
+      { key: "deny", label: t("Reject"), variant: "secondary", disabled: off, onClick: () => {
         void answer("deny");
       } },
-      { key: "once", label: t("This time"), variant: "secondary", disabled: off, onClick: () => {
+      { key: "once", label: t("Allow once"), variant: "primary", disabled: off, onClick: () => {
         void answer("once");
       } },
-      { key: "always", label: t("Always"), variant: "primary", disabled: off, onClick: () => {
+      { key: "always", label: t("Always allow"), variant: "secondary", disabled: off, onClick: () => {
         void answer("always");
       } },
       {
@@ -59224,6 +59875,12 @@ function AppAccessCard({ ask, botName, actions, readOnly = false, onAnswer = nul
         variant: "danger",
         disabled: off,
         title: t("Allow {name} to use all apps without asking", { name }),
+        confirm: {
+          prompt: t("Allow {name} to use all apps without asking?", { name }),
+          confirmLabel: t("Confirm full access"),
+          cancelLabel: t("Cancel"),
+          variant: "danger"
+        },
         onClick: () => {
           void answer("full");
         }
@@ -69241,7 +69898,7 @@ function useOptionKeys2(count, onPick, ownRef) {
     const onKey = (event) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key.length !== 1) return;
       if (isTypingTarget2(event.target) || isTypingTarget2(document.activeElement)) return;
-      if (document.querySelector?.('[role="dialog"], [aria-modal="true"]') !== null) return;
+      if (document.querySelector?.('[role="dialog"], [aria-modal="true"], [data-inline-confirm]') !== null) return;
       if (keyCards2.getSnapshot() !== 1) return;
       const index = event.key.toUpperCase().charCodeAt(0) - 65;
       if (index >= 0 && index < count) {
@@ -75238,7 +75895,8 @@ function useBlueprintOptionKeySync(active) {
   const emptyRef = (0, import_react47.useRef)(null);
   useOptionKeys(active ? 1 : 0, noop, emptyRef);
   const blocksCount = useOptionKeyCount();
-  useOptionKeys2(active && blocksCount > 1 ? 1 : 0, noop, emptyRef);
+  const confirming = useInlineConfirmCount();
+  useOptionKeys2(active && (blocksCount > 1 || confirming > 0) ? 1 : 0, noop, emptyRef);
 }
 function useChartHandles2() {
   const [, bump] = (0, import_react47.useState)(0);
@@ -123921,15 +124579,15 @@ function useReleaseArc(cards, leaving) {
     function paint() {
       slides.forEach((node, i) => {
         const d = deltaTo(i);
-        const distance2 = Math.abs(d);
-        const edge = Math.max(0, Math.min(1, (1.5 - distance2) * 2));
+        const distance3 = Math.abs(d);
+        const edge = Math.max(0, Math.min(1, (1.5 - distance3) * 2));
         node.style.visibility = edge ? "" : "hidden";
         if (!edge) return;
-        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance2));
+        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance3));
         const radius = step / Math.sin(angle);
         const x = radius * Math.sin(angle * d);
         const y = radius * (1 - Math.cos(angle * d));
-        node.style.transform = distance2 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
+        node.style.transform = distance3 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
         node.style.opacity = String(edge);
         node.style.setProperty("--rn-light", String(0.75 + 0.25 * focus));
       });
@@ -123949,17 +124607,17 @@ function useReleaseArc(cards, leaving) {
       stop();
       target = count < 3 ? Math.max(0, Math.min(count - 1, next)) : next;
       setIndex(wrap3(target, count));
-      const from = position, distance2 = target - from;
-      const curve = springFrom(SPRING_SLIDE, distance2 * step, speed * step);
+      const from = position, distance3 = target - from;
+      const curve = springFrom(SPRING_SLIDE, distance3 * step, speed * step);
       const start = window.performance.now();
       function tick2(now3) {
         const elapsed = now3 - start;
-        if (!distance2 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
+        if (!distance3 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
           target = position = wrap3(target, count);
           speed = animation = 0;
         } else {
-          position = from + distance2 * curve.progress(elapsed);
-          speed = distance2 * curve.speed(elapsed);
+          position = from + distance3 * curve.progress(elapsed);
+          speed = distance3 * curve.speed(elapsed);
           animation = window.requestAnimationFrame(tick2);
         }
         paint();
@@ -126690,8 +127348,8 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
   }
   const platforms = normalizeStringEnumList(raw.platforms, ANNOUNCEMENT_PLATFORMS, { strict, field: "platforms", context: entryCtx });
   if (platforms === null) return null;
-  const channels2 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
-  if (channels2 === null) return null;
+  const channels3 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
+  if (channels3 === null) return null;
   let minVersion;
   if (raw.minVersion !== void 0) {
     minVersion = cleanSemver(raw.minVersion);
@@ -126740,7 +127398,7 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
       rawSeverity
     ),
     ...platforms ? { platforms } : {},
-    ...channels2 ? { channels: channels2 } : {},
+    ...channels3 ? { channels: channels3 } : {},
     ...minVersion ? { minVersion } : {},
     ...maxVersion ? { maxVersion } : {},
     locales
@@ -138722,13 +139380,15 @@ function InteractionTail({ ctx }) {
   const apv = interactionApprovalOf(raw);
   const drawn = ctx.use.cards((state) => apv ? isApprovalDrawnInSession(state, ctx.sessionId, apv) : false);
   const botName = ctx.use.roster((r) => ctx.botId ? r?.byId?.[ctx.botId]?.name ?? r?.byId?.[ctx.sessionId]?.name ?? "" : "");
+  const enterToSend = ctx.use.roster((r) => sendsOnEnter(r?.prefs));
   const question = interactionQuestionOf(raw);
   if (question) {
     return (0, import_react149.createElement)(QuestionCard, {
       key: raw?.key ?? blockingQuestionId(question),
       sessionId: ctx.sessionId,
       matched: question,
-      actions: ctx.actions
+      actions: ctx.actions,
+      enterToSend
     });
   }
   if (apv && !drawn) {
@@ -141331,7 +141991,7 @@ function ExchangeDialog({ pair: pair2, paneLeft, roster, actions }) {
     { className: "bt-pane bt-exchange", style: { left: paneLeft }, "data-leaving": leaving || void 0 },
     (0, import_react157.createElement)(
       Dialog,
-      { variant: "sheet", label: t("Bot exchange"), onClose: close, className: "bt-dialog" },
+      { variant: "sheet", leaving, label: t("Bot exchange"), onClose: close, className: "bt-dialog" },
       (0, import_react157.createElement)("div", { className: "bt-head" }, (0, import_react157.createElement)(
         "span",
         { className: "bt-pill", style: { cursor: "default" } },
