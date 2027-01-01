@@ -105871,9 +105871,13 @@ function phoneErrorText(phone) {
   if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code]);
   return hostText(raw);
 }
+function linkStopped(phone) {
+  return phone.on && (phone.status === "off" || phone.status === "stopped");
+}
 function statusText3(phone, mode) {
   if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return null;
+  if (linkStopped(phone)) return t("Not connected");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
   }
@@ -105943,6 +105947,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const dshAuth = phone.dshAuth ?? null;
   const dshSignedIn = Boolean(dshAuth?.signedIn);
   const dshPending = dshAuth?.pending ?? null;
+  const officialNeedsSignIn = mode === "official" && dshAuth !== null && !dshSignedIn;
   const showCustomCloudRow = Boolean(actions.openSettings) && mode === "custom-relay" && (cloudSignedIn || phone.authRequired);
   const savedCustomServer = phone.customServer ?? (phone.server && phone.server !== OFFICIAL_RELAY && phone.server !== LEGACY_OFFICIAL_RELAY ? phone.server : "");
   const [server, setServer] = (0, import_react101.useState)(savedCustomServer);
@@ -106026,7 +106031,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     const newlyFailed = Boolean(phone.error) && phone.error !== prev.error;
     const newlyOffline = phone.status === "offline" && prev.status !== "offline";
     const turnedOff = !phone.on && prev.on;
-    if (newlyFailed || newlyOffline || turnedOff) {
+    if (newlyFailed || newlyOffline || turnedOff || linkStopped(phone) || officialNeedsSignIn) {
       wantPairRef.current = false;
       setWantPair(false);
       return;
@@ -106036,7 +106041,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       setWantPair(false);
       void run2(actions.phonePair());
     }
-  }, [wantPair, phone.on, phone.status, phone.pairing, phone.error]);
+  }, [wantPair, phone.on, phone.status, phone.pairing, phone.error, officialNeedsSignIn]);
   const switchMode = (nextMode) => {
     if (readOnly || busy || nextMode === mode) return;
     testGen.current += 1;
@@ -106105,13 +106110,17 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       }
     }));
   };
+  const online = phone.on && phone.status === "online";
+  const offline = phone.on && phone.status === "offline";
+  const unavailable = offline || linkStopped(phone);
+  const customNeedsSignIn = offline && showCustomCloudRow && !cloudSignedIn && typeof actions.cloudAuthStatus === "function";
+  const pairLabel = online || officialNeedsSignIn ? t("Show QR code") : unavailable ? t("Not connected") : phone.on ? t("Connecting…") : t("Turn on & pair");
   const startPair = () => {
-    if (readOnly || busy) return;
-    if (phone.on && phone.status === "online") {
+    if (readOnly || busy || unavailable || officialNeedsSignIn) return;
+    if (online) {
       void run2(actions.phonePair());
       return;
     }
-    if (phone.on && phone.status === "offline") return;
     wantPairRef.current = true;
     setWantPair(true);
     if (!phone.on) {
@@ -106135,7 +106144,6 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       copyTimer.current = setTimeout(() => setCopiedKey(null), 2e3);
     }));
   };
-  const online = phone.on && phone.status === "online";
   let browserUrl = null;
   if (phone.pairing?.browserUri && phone.webSupported !== false) {
     try {
@@ -106150,11 +106158,10 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     mode === "tailscale" && ts.useServe && tsProbe?.running && tsProbe.cliPath !== null && Boolean(tsProbe.dnsName) && tsProbe.httpsEnabled === false
   );
   const sshNeedsPublicUrl = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server;
-  const officialNeedsSignIn = mode === "official" && dshAuth !== null && !dshSignedIn;
   const officialPending = mode === "official" && Boolean(dshPending) && !dshSignedIn;
-  const qrHint = sshNeedsPublicUrl ? t("Set a wss:// Public address first") : tsNoHttps && !online ? t("Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS") : null;
   const accessHint = officialPending ? t("Connecting…") : officialNeedsSignIn && phone.on && phone.authRequired ? t("Not signed in") : statusText3(phone, mode);
-  const accessWarn = !officialPending && !(officialNeedsSignIn && phone.authRequired) && Boolean(phone.error || phone.status === "offline");
+  const accessWarn = !officialPending && !(officialNeedsSignIn && phone.authRequired) && Boolean(phone.error || unavailable);
+  const qrHint = sshNeedsPublicUrl ? t("Set a wss:// Public address first") : tsNoHttps && !online ? t("Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS") : customNeedsSignIn ? t("Sign in required for this Relay Server") : unavailable && !officialPending ? accessHint : null;
   return (0, import_react101.createElement)(
     "div",
     { className: "bt-phone" },
@@ -106654,7 +106661,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           hint: qrHint,
           className: qrHint ? "bt-phone-warn" : ""
         },
-        wantPair ? [
+        wantPair && !unavailable && !officialNeedsSignIn ? [
           (0, import_react101.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),
           (0, import_react101.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
             wantPairRef.current = false;
@@ -106663,9 +106670,9 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         ] : (0, import_react101.createElement)("button", {
           type: "button",
           className: "bt-send bt-soft-sm",
-          disabled: busy || readOnly || officialNeedsSignIn || phone.on && phone.status === "offline" || online && !phone.server,
-          onClick: startPair
-        }, online ? t("Show QR code") : officialNeedsSignIn ? t("Show QR code") : phone.on ? t("Connecting…") : t("Turn on & pair"))
+          disabled: busy || readOnly || officialNeedsSignIn || unavailable && !customNeedsSignIn || online && !phone.server,
+          onClick: customNeedsSignIn ? () => actions.openSettings("account") : startPair
+        }, customNeedsSignIn ? t("Sign in") : pairLabel)
       ),
       (0, import_react101.createElement)(
         Row4,

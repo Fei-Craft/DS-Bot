@@ -66,9 +66,14 @@ function phoneErrorText(phone) {
   return hostText(raw)
 }
 
+function linkStopped(phone) {
+  return phone.on && (phone.status === 'off' || phone.status === 'stopped')
+}
+
 function statusText(phone, mode) {
   if (phone.error) return phoneErrorText(phone)
   if (!phone.on) return null
+  if (linkStopped(phone)) return t('Not connected')
   if (phone.status === 'online') {
     return (phone.phones ?? []).some(entry => entry.connected) ? t('Phone online') : t('Ready')
   }
@@ -139,6 +144,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
   const dshAuth = phone.dshAuth ?? null
   const dshSignedIn = Boolean(dshAuth?.signedIn)
   const dshPending = dshAuth?.pending ?? null
+  const officialNeedsSignIn = mode === 'official' && dshAuth !== null && !dshSignedIn
   const showCustomCloudRow = Boolean(actions.openSettings) && mode === 'custom-relay' && (cloudSignedIn || phone.authRequired)
 
   const savedCustomServer = phone.customServer ?? (phone.server && phone.server !== OFFICIAL_RELAY && phone.server !== LEGACY_OFFICIAL_RELAY ? phone.server : '')
@@ -225,13 +231,13 @@ export function PhonePage({ roster, actions, Section, Row }) {
     const newlyFailed = Boolean(phone.error) && phone.error !== prev.error
     const newlyOffline = phone.status === 'offline' && prev.status !== 'offline'
     const turnedOff = !phone.on && prev.on
-    if (newlyFailed || newlyOffline || turnedOff) { wantPairRef.current = false; setWantPair(false); return }
+    if (newlyFailed || newlyOffline || turnedOff || linkStopped(phone) || officialNeedsSignIn) { wantPairRef.current = false; setWantPair(false); return }
     if (phone.on && phone.status === 'online') {
       wantPairRef.current = false
       setWantPair(false)
       void run(actions.phonePair())
     }
-  }, [wantPair, phone.on, phone.status, phone.pairing, phone.error])
+  }, [wantPair, phone.on, phone.status, phone.pairing, phone.error, officialNeedsSignIn])
 
   const switchMode = (nextMode) => {
     if (readOnly || busy || nextMode === mode) return
@@ -321,13 +327,20 @@ export function PhonePage({ roster, actions, Section, Row }) {
     }))
   }
 
+  const online = phone.on && phone.status === 'online'
+  const offline = phone.on && phone.status === 'offline'
+  const unavailable = offline || linkStopped(phone)
+  // The official relay has its own DSH sign-in flow. Only custom relays use Account.
+  const customNeedsSignIn = offline && showCustomCloudRow && !cloudSignedIn && typeof actions.cloudAuthStatus === 'function'
+  const pairLabel = online || officialNeedsSignIn ? t('Show QR code')
+    : unavailable ? t('Not connected') : phone.on ? t('Connecting…') : t('Turn on & pair')
+
   const startPair = () => {
-    if (readOnly || busy) return
-    if (phone.on && phone.status === 'online') {
+    if (readOnly || busy || unavailable || officialNeedsSignIn) return
+    if (online) {
       void run(actions.phonePair())
       return
     }
-    if (phone.on && phone.status === 'offline') return
     wantPairRef.current = true
     setWantPair(true)
     if (!phone.on) {
@@ -348,7 +361,6 @@ export function PhonePage({ roster, actions, Section, Row }) {
     }))
   }
 
-  const online = phone.on && phone.status === 'online'
   let browserUrl = null
   if (phone.pairing?.browserUri && phone.webSupported !== false) {
     try { browserUrl = browserPairingUrl(phone.server, phone.pairing.browserUri) } catch { /* malformed server URL */ }
@@ -366,13 +378,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
     && tsProbe.httpsEnabled === false,
   )
   const sshNeedsPublicUrl = mode === 'ssh' && ssh.managed && ssh.remoteBind === '127.0.0.1' && !phone.server
-  const officialNeedsSignIn = mode === 'official' && dshAuth !== null && !dshSignedIn
   const officialPending = mode === 'official' && Boolean(dshPending) && !dshSignedIn
-  const qrHint = sshNeedsPublicUrl
-    ? t('Set a wss:// Public address first')
-    : tsNoHttps && !online
-      ? t('Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS')
-      : null
   const accessHint = officialPending
     ? t('Connecting…')
     : (officialNeedsSignIn && phone.on && phone.authRequired)
@@ -380,7 +386,13 @@ export function PhonePage({ roster, actions, Section, Row }) {
       : statusText(phone, mode)
   const accessWarn = !officialPending
     && !(officialNeedsSignIn && phone.authRequired)
-    && Boolean(phone.error || phone.status === 'offline')
+    && Boolean(phone.error || unavailable)
+  const qrHint = sshNeedsPublicUrl
+    ? t('Set a wss:// Public address first')
+    : tsNoHttps && !online
+      ? t('Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS')
+      : customNeedsSignIn ? t('Sign in required for this Relay Server')
+        : unavailable && !officialPending ? accessHint : null
 
   return h('div', { className: 'bt-phone' },
     h(Section, {},
@@ -767,7 +779,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
         hint: qrHint,
         className: qrHint ? 'bt-phone-warn' : '',
       },
-        wantPair
+        wantPair && !unavailable && !officialNeedsSignIn
           ? [
               h('span', { key: 'wait', className: 'bt-set-hint' }, t('Waiting for connection…')),
               h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { wantPairRef.current = false; setWantPair(false) } }, t('Cancel')),
@@ -775,9 +787,9 @@ export function PhonePage({ roster, actions, Section, Row }) {
           : h('button', {
             type: 'button',
             className: 'bt-send bt-soft-sm',
-            disabled: busy || readOnly || officialNeedsSignIn || (phone.on && phone.status === 'offline') || (online && !phone.server),
-            onClick: startPair,
-          }, online ? t('Show QR code') : officialNeedsSignIn ? t('Show QR code') : phone.on ? t('Connecting…') : t('Turn on & pair'))),
+            disabled: busy || readOnly || officialNeedsSignIn || (unavailable && !customNeedsSignIn) || (online && !phone.server),
+            onClick: customNeedsSignIn ? () => actions.openSettings('account') : startPair,
+          }, customNeedsSignIn ? t('Sign in') : pairLabel)),
       h(Row, { key: 'app', label: t('Android beta') },
         h('a', { className: 'bt-soft bt-soft-sm', href: APP_DOWNLOAD, target: '_blank', rel: 'noopener noreferrer' }, t('Download')))),
 
