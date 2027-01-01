@@ -1187,13 +1187,13 @@ test('B20: failed post-move forward retries automatically via backoff without du
 })
 
 test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not expose earlier tool results of the same turn', async (t) => {
-  const oldHugeOutput = 'TURN1_OLD_LOG '.repeat(5_000) // ~70k chars (~17.5k tokens)
+  const oldHugeOutput = 'TURN1_OLD_LOG '.repeat(8_000) // ~112k chars (~28k tokens)
   const turn2FirstOutput = `T2_FIRST_HEAD ${'T2_FIRST_KEEP '.repeat(700)} T2_FIRST_TAIL` // ~10k chars (>8192)
   const turn2SecondOutput = `T2_SECOND_HEAD ${'T2_SECOND_KEEP '.repeat(700)} T2_SECOND_TAIL` // ~10k chars (>8192)
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
+    contextWindow: 80_000,
     defaultMaxTokens: 4_000,
-    checkRatio: 0.7, // usable=46k, check=32.2k, hard=43.7k
+    checkRatio: 0.7, // usable=76k, check=53.2k, hard=72.2k
     withPruner: true,
     toolExecute: async ({ path }) => {
       if (path === 't2-first.log') {
@@ -1209,10 +1209,10 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
     },
     onTurn: (step) => {
       if (step === 1) return { toolCall: { id: 'tc-t1', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
-      if (step === 2) return { text: 'Done turn 1', usage: { inputTokens: 20_000, outputTokens: 100 } }
-      if (step === 3) return { toolCall: { id: 'tc-t2-a', name: 'inspect_file', args: { path: 't2-first.log' } }, usage: { inputTokens: 24_000, outputTokens: 100 } }
-      if (step === 4) return { toolCall: { id: 'tc-t2-b', name: 'inspect_file', args: { path: 't2-second.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
-      return { text: 'BOTH_TURN2_LOGS_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
+      if (step === 2) return { text: 'Done turn 1', usage: { inputTokens: 32_000, outputTokens: 100 } }
+      if (step === 3) return { toolCall: { id: 'tc-t2-a', name: 'inspect_file', args: { path: 't2-first.log' } }, usage: { inputTokens: 36_000, outputTokens: 100 } }
+      if (step === 4) return { toolCall: { id: 'tc-t2-b', name: 'inspect_file', args: { path: 't2-second.log' } }, usage: { inputTokens: 73_000, outputTokens: 100 } }
+      return { text: 'BOTH_TURN2_LOGS_INTACT', usage: { inputTokens: 30_000, outputTokens: 100 } }
     },
   })
 

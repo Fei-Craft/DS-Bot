@@ -3,7 +3,7 @@ import { isProviderGateRewritten } from './provider-gate.js'
 
 export const BUILTIN_PACKS = {
   'team-admin': {
-    tools: ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'delete_section'],
+    tools: ['create_bot', 'delete_bot', 'stop_bot', 'create_group', 'delete_group', 'delete_section'],
     defaults: { main: 'always', bot: 'off' },
   },
 }

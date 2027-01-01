@@ -2417,6 +2417,8 @@ export function install(rt) {
   }
 
   async function deleteBot(id) {
+    const readOnly = rt.readOnly?.()
+    if (readOnly !== undefined) throw Object.assign(new Error(readOnly), { code: 'bot/read-only' })
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')

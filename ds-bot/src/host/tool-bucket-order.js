@@ -37,6 +37,7 @@ const UNIVERSAL_BASE_TOOLS = new Set([
 // all unconditional shared team tools stay byte-identical across sibling Bots.
 const ROLE_OR_CONDITIONAL_TOOLS = new Set([
   'create_bot',
+  'delete_bot',
   'stop_bot',
   'create_group',
   'delete_group',

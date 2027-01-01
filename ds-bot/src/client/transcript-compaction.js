@@ -9,7 +9,7 @@ import { extractProviderReason, shouldShowProviderReason } from './diagnostics.j
 import { contentText, currentPart, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
 
 const GAP_MS = 18e5
-export const EVENT_TOOLS = new Set('message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search'.split(','))
+export const EVENT_TOOLS = new Set('message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,delete_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search'.split(','))
 export const CARD_TOOLS = new Set('worker_start,worker_batch,group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader'.split(','))
 const FOLD_EVENTS = new Set('update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer'.split(','))
 const FOLD_RELAYS = new Set('goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done'.split(','))
@@ -55,6 +55,16 @@ const findBot = (roster, ref) => (ref && roster
   ? (roster.byId?.[ref] ?? roster.bots?.find(b => typeof b?.name === 'string' && b.name.toLowerCase() === String(ref).toLowerCase()))
   : undefined)
 
+export const parseDeleteBotResult = (r) => {
+  if (typeof r !== 'string' || !r) return null
+  if (r.startsWith('Deleted ')) {
+    if (r.includes(' Failed:') || r.includes(' Skipped:')) return ['p', r]
+    const m = /^Deleted (?:Bot "(.+)"\.|(\d+) Bots:)/.exec(r)
+    return m ? (m[1] ? ['1', m[1]] : ['n', +m[2]]) : null
+  }
+  return /^(?:Deletion was declined|The confirmation was cancelled)/.test(r) ? ['c'] : null
+}
+
 function isEventOnlyTool(block, roster, sid, turn) {
   if (!block || typeof block !== 'object' || (roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn))) return false
   let vis = 0
@@ -66,6 +76,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
     const { text: arg } = toolArgs(c)
     const res = contentText(c.content)
     if (n === 'create_bot') { if (findBot(roster, arg('name'))) vis += 1 }
+    else if (n === 'delete_bot') { const p = parseDeleteBotResult(res); if (!p || (p[0] !== '1' && p[0] !== 'n')) return false; vis += 1 }
     else if (n === 'update_bot') { if (!res.startsWith('Updated ')) return false; if (findBot(roster, arg('name')) || findBot(roster, arg('bot')) || (!arg('bot') && roster?.byId?.[sid])) vis += 1 }
     else if (n === 'read_group_chat') { if (roster?.rooms?.some(r => r?.name === arg('group'))) vis += 1 }
     else if (n.endsWith('_group') || n === 'post_to_group') { if (!GRP_OK.test(res)) return false; vis += 1 }

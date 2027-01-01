@@ -21,7 +21,7 @@ Settings paths in the references often abbreviate to a page name. See the [setti
 
 Every Bot can change its own supported profile settings with `update_bot`, manage its own memory, and use the tools it has been granted. A Main Bot can create Bots and change other Bots. Group administration has separate rules; being a member is not the same as being the admin.
 
-Only the user deletes Bots, changes Main Bot status, switches between DS Bot models and local agent CLIs, changes privacy or permission controls, authorizes accounts, and grants computer access. A Main Bot is not exempt from user approval. Folder changes can require approval. Local MCP commands need user permission before they run. Browser actions and computer applications have their own approval boundaries.
+Only the user approves Bot deletion (in Settings, or on a local confirmation card sent by a Main Bot via `delete_bot` for one or more non-Main Bots), changes Main Bot status, switches between DS Bot models and local agent CLIs, changes privacy or permission controls, authorizes accounts, and grants computer access. A Main Bot is not exempt from user approval. Folder changes can require approval. Local MCP commands need user permission before they run. Browser actions and computer applications have their own approval boundaries.
 
 ## Index
 

@@ -246,10 +246,29 @@ export function MailBody({ request, call, p }: { request: MailRequest; call: Cal
   )
 }
 
+const deleteBotsOf = (approval: Approval) => (
+  approval.tool === 'delete_bot' && Array.isArray(approval.detail?.bots)
+    ? approval.detail.bots.filter(b => b && typeof b.name === 'string' && b.name.trim() !== '')
+    : []
+)
+
+export function approvalTitle(approval: Approval): string {
+  if (approval.tool === 'delete_bot') {
+    const bots = deleteBotsOf(approval)
+    if (bots.length === 1) return t('Delete {name}?', { name: bots[0].name })
+    if (bots.length > 1) return t('Delete {count} Bots?', { count: bots.length })
+    return t('Delete Bots?')
+  }
+  return approval.tool || t('Approval')
+}
+
 // ---------------------------------------------------------------------------
 export function ApprovalBody({ approval, call, p }: { approval: Approval; call: Call; p: Palette }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const isBotDelete = approval.tool === 'delete_bot'
+  const deleteBots = deleteBotsOf(approval)
+  const deleteNote = isBotDelete && typeof approval.detail?.note === 'string' ? approval.detail.note.trim() : ''
   const answer = async (choice: 'allow' | 'reject') => {
     setBusy(true); setFailed(false)
     try { await call('approval-answer', { id: approval.id, choice }); void Haptics.notificationAsync(choice === 'allow' ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Warning) }
@@ -259,12 +278,31 @@ export function ApprovalBody({ approval, call, p }: { approval: Approval; call: 
     <View accessibilityLabel={t('{name} is waiting for your approval', { name: '' })}>
       {typeof approval.detail?.text === 'string' && approval.detail.text !== ''
         ? <Text selectable style={[type.small, { color: p.ink }]}>{approval.detail.text}</Text> : null}
-      {approval.reason !== '' ? <Text selectable style={[type.small, { color: p.ink2, marginTop: 4 }]} numberOfLines={4}>{approval.reason}</Text> : null}
+      {deleteBots.length > 0 ? (
+        <View style={{ marginTop: 4, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: p.line, paddingVertical: 4 }}>
+          {deleteBots.map((bot, idx) => (
+            <View key={bot.id ?? `${bot.name}:${idx}`} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, paddingVertical: 3 }}>
+              <Text selectable style={[type.small, { color: p.ink, fontWeight: '500', flexShrink: 1 }]} numberOfLines={1}>{bot.name}</Text>
+              {bot.role ? <Text style={[type.caption, { color: p.ink3, flexShrink: 1 }]} numberOfLines={1}>{bot.role}</Text> : null}
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {deleteNote !== '' ? <Text selectable style={[type.small, { color: p.ink2, marginTop: 6 }]}>{deleteNote}</Text> : null}
+      {deleteBots.length > 0
+        ? <Text style={[type.caption, { color: p.ink2, marginTop: 6 }]}>{t('Chat history will be archived. This cannot be undone.')}</Text>
+        : (approval.reason !== '' ? <Text selectable style={[type.small, { color: p.ink2, marginTop: 4 }]} numberOfLines={4}>{approval.reason}</Text> : null)}
       {approval.detail?.code ? <Text selectable style={[type.small, { color: p.ink3, marginTop: 6, fontFamily: Platform.OS === 'ios' ? 'Menlo' : MONO }]} numberOfLines={3}>{approval.detail.code}</Text> : null}
       {approval.answerable === true
         ? <View style={styles.answerRow}>
-            <DeepViewButton label={t('Reject')} variant="secondary" disabled={busy} onPress={() => void answer('reject')} p={p} />
-            <DeepViewButton label={t('Allow once')} variant="primary" disabled={busy} onPress={() => void answer('allow')} p={p} />
+            <DeepViewButton label={isBotDelete ? t('Cancel') : t('Reject')} variant="secondary" disabled={busy} onPress={() => void answer('reject')} p={p} />
+            <DeepViewButton
+              label={isBotDelete ? (deleteBots.length > 1 ? t('Delete {count} Bots', { count: deleteBots.length }) : t('Delete Bot')) : t('Allow once')}
+              variant={isBotDelete ? 'danger' : 'primary'}
+              disabled={busy}
+              onPress={() => void answer('allow')}
+              p={p}
+            />
           </View>
         : <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{t('Answer on the computer.')}</Text>}
       {failed ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{t('This approval is no longer open.')}</Text> : null}
@@ -607,7 +645,7 @@ export function PendingTailCard({ spec, p, indent = false, onOpenConnector, onVi
       )
     case 'approval':
       return (
-        <DeepViewCard variant="active" indent={indent} p={p} title={spec.approval.tool || t('Approval')}
+        <DeepViewCard variant="active" indent={indent} p={p} title={approvalTitle(spec.approval)}
           detail={spec.approval.taskTitle ? <Text style={[type.caption, { color: p.ink2, marginTop: 2 }]} numberOfLines={1}>{spec.approval.taskTitle}</Text> : undefined}>
           <ApprovalBody approval={spec.approval} call={call} p={p} />
         </DeepViewCard>

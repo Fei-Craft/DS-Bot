@@ -533,6 +533,7 @@ function decideCalls(body) {
       case 'create_group':
       case 'update_group':
       case 'delete_group':
+      case 'delete_bot':
       case 'post_to_group':
         return [text(/^(Created|Updated|Deleted|Posted|Nothing changed)/.test(resultText) ? `办好了：${resultText}` : `没办成：${resultText}`)]
       case 'read_own_chat': {
@@ -763,6 +764,11 @@ function decideCalls(body) {
     return [tool('update_group', { group: order[1], ...field })]
   }
   if ((order = /^删群\s*(\S+)$/.exec(userText))) return [tool('delete_group', { group: order[1] })]
+  if ((order = /^删\s*Bot\s+([^:：\n]+?)(?:\s*[:：]\s*(.+))?$/i.exec(userText))) {
+    const bots = order[1].split(/[,，、\s]+/).map(s => s.trim()).filter(Boolean)
+    const reason = order[2]?.trim()
+    return [tool('delete_bot', { bots, ...(reason ? { reason } : {}) })]
+  }
   if ((order = /^转告\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me' })]
   if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'now' })]
   if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'queue' })]

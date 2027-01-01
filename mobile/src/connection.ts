@@ -136,7 +136,13 @@ export interface Approval {
   at?: number
   tool: string
   reason: string
-  detail?: { text?: string; code?: string }
+  displayReason?: Record<string, string>
+  detail?: {
+    text?: string
+    code?: string
+    bots?: { id?: string; name: string; role?: string }[]
+    note?: string
+  }
   answerable?: boolean
 }
 

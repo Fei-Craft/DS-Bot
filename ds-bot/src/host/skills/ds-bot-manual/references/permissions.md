@@ -6,7 +6,7 @@ Bot authority, tool access and user approval are different checks. A Main Bot ca
 
 Review the Bot's settings for its permission preset, **Privacy**, **Capabilities**, **Connectors** and control access. Use **Settings → Browser** for website action grants and **Settings → Computer use** for host application access. **Settings → Secrets** controls credential scope. These controls do not all share one permission switch.
 
-Folder changes through `update_bot`, `create_bot` or `update_group` can request user approval. A local-command MCP server saved with `save_capability` requires the user's **Allow** in **Capabilities** before it works. Browser posting, upload, download and deletion have their own action grants; payments always stay with the user. Computer applications require the user's grant for the particular Bot.
+Folder changes through `update_bot`, `create_bot` or `update_group` can request user approval. `delete_bot` always requires local user confirmation on a card before deleting one or more non-Main Bots (never auto-approved by Full access or automatic review). A local-command MCP server saved with `save_capability` requires the user's **Allow** in **Capabilities** before it works. Browser posting, upload, download and deletion have their own action grants; payments always stay with the user. Computer applications require the user's grant for the particular Bot.
 
 `ask_user` presents a choice card and ends the turn. Write any explanation before the call. `show_view` can present a chart, table or form in your own chat; an answer-seeking view also ends the turn. Neither is a secret-entry form. Use `request_secret` for credentials and `request_connector` for account setup.
 

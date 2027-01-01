@@ -36,7 +36,7 @@ import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
 import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
-import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
+import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, parseDeleteBotResult, walkCalls } from './transcript-compaction.js'
 import { EventGroup, GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
 import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade-measure.js'
@@ -2203,7 +2203,7 @@ const TOOL_PHRASES = [
   [/write|edit|patch|apply|replace/i, 'Writing changes'],
   [/image|photo|draw/i, 'Working on an image'],
 ]
-const GROUP_PHRASES = { create_group: 'Creating a group', update_group: 'Updating the group', delete_group: 'Deleting the group', post_to_group: 'Posting in the group' }
+const GROUP_PHRASES = { delete_bot: 'Deleting Bots', create_group: 'Creating a group', update_group: 'Updating the group', delete_group: 'Deleting the group', post_to_group: 'Posting in the group' }
 function toolActivity(name, arg, findBot, self) {
   switch (name) {
     case 'ask_user': return null
@@ -2396,6 +2396,13 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       }
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
+    }
+    case 'delete_bot': {
+      if (!done) return h(CellEmpty)
+      const result = contentText(call.content)
+      const p = !call.isError ? parseDeleteBotResult(result) : null
+      return h('div', { className: 'bt-event', title: result },
+        p?.[0] === 'p' ? p[1] : p?.[0] === '1' ? t('Deleted {name}', { name: p[1] }) : p?.[0] === 'n' ? t('Deleted {count} Bots', { count: p[1] }) : t(p ? 'Cancelled deleting Bots' : "Couldn't delete Bots"))
     }
     case 'group_relay':
       return h(GroupReplies, { sessionId, callId: call.callId, done, content: call.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS })

@@ -28,6 +28,7 @@ import { radius, type as typeScale, useTheme, type Palette } from '../ui/tokens.
 import type { ChatTarget } from './TeamList.tsx'
 import {
   ApprovalBody,
+  approvalTitle,
   ComputerAskBody,
   ConnectorBody,
   HandoffBody,
@@ -243,7 +244,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       if (!approval || !bot) return fallback
       return (
         <View style={styles.bodyStack}>
-          <Text style={[styles.cardTitle, { color: p.ink }]}>{approval.tool || t('Approval')}</Text>
+          <Text style={[styles.cardTitle, { color: p.ink }]}>{approvalTitle(approval)}</Text>
           {approval.taskTitle ? <Text style={[typeScale.caption, { color: p.ink2 }]} numberOfLines={1}>{approval.taskTitle}</Text> : null}
           <ApprovalBody approval={approval} call={call} p={p} />
         </View>
