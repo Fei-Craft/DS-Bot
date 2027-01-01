@@ -405,3 +405,32 @@ test('a clear with pending artifact cleanup shows a partial prompt instead of cl
     hooks.restore()
   }
 })
+
+test('a clear that is both memory-partial and cleanup-pending shows both warnings', async () => {
+  const { hooks, calls, actions, render, closed } = setupDialog()
+  actions.sideCall = (endpoint, payload) => {
+    calls.push(['clear', endpoint, payload])
+    return Promise.resolve({ sessionId: 'fresh-17', memoryCleared: false, cleanupPending: true })
+  }
+  try {
+    let nodes = render()
+    switchRowOf(nodes).props.onChange(true)
+    nodes = render()
+    buttonWith(nodes, 'Clear chat history').props.onClick()
+    await tick()
+    assert.deepEqual(plain(calls), [
+      ['clear', 'clear-bot-history', { botId: 'b1', clearMemory: true }],
+      ['openSession', 'fresh-17'],
+    ])
+    assert.equal(closed(), 0, 'the dialog stays up to explain both partial results')
+    nodes = render()
+    const text = nodes.filter(node => node.type === 'p').map(node => textOf(node)).join('\n')
+    assert.match(text, /memory could not be deleted/, 'the memory failure is explained')
+    assert.match(text, /side chats, aside cards, or chat tail files could not be removed yet/, 'the pending cleanup is not hidden behind the memory warning')
+    buttonWith(nodes, 'Close').props.onClick()
+    assert.equal(closed(), 1)
+    assert.ok(plain(calls).some(([name]) => name === 'closeSettings'))
+  } finally {
+    hooks.restore()
+  }
+})

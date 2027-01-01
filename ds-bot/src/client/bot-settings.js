@@ -215,17 +215,19 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
   const memoryAvailable = roster?.memory !== false
   const [error, setError] = useState('')
   const [partial, setPartial] = useState(undefined)
+  const [cleanupPending, setCleanupPending] = useState(false)
   useEffect(() => {
     if (!open) return
     setBusy(false)
     setClearMemory(false)
     setError('')
     setPartial(undefined)
+    setCleanupPending(false)
   }, [open, bot.id])
   const close = () => {
     if (busy) return
     onClose?.()
-    if (partial) actions.closeSettings?.()
+    if (partial || cleanupPending) actions.closeSettings?.()
   }
   const confirm = async () => {
     if (busy) return
@@ -235,14 +237,15 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
       const result = await actions.sideCall('clear-bot-history', { botId: bot.id, ...(memoryAvailable && clearMemory ? { clearMemory: true } : {}) })
       setBusy(false)
       const memoryPartial = memoryAvailable && clearMemory && result?.memoryCleared === false
-      const cleanupPending = result?.cleanupPending === true
-      if (memoryPartial || cleanupPending) {
+      const pendingCleanup = result?.cleanupPending === true
+      if (memoryPartial || pendingCleanup) {
         // The chat is already wiped: land the user in the fresh session and say so,
         // instead of leaving the destructive confirm above the untouched memory.
         actions.openSession?.(result?.sessionId ?? bot.id)
         setPartial(memoryPartial
           ? (result?.memoryClearFailure ?? (result?.memoryArchived === true ? 'cutoff' : 'in-place'))
-          : 'cleanup')
+          : undefined)
+        setCleanupPending(pendingCleanup)
         return
       }
       onClose?.()
@@ -257,28 +260,29 @@ export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
     open,
     variant: 'confirm',
     portal: true,
-    title: partial ? t('Chat history cleared') : t('Clear chat history?'),
+    title: partial || cleanupPending ? t('Chat history cleared') : t('Clear chat history?'),
     onClose: close,
     busy,
-    footer: partial ? [
+    footer: partial || cleanupPending ? [
       h('button', { key: 'close', type: 'button', className: 'bt-soft bt-soft-sm', onClick: close }, t('Close')),
     ] : [
       h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: close }, t('Cancel')),
       h('button', { key: 'confirm', type: 'button', className: 'bt-soft bt-soft-sm bt-danger-btn', disabled: busy, onClick: () => { void confirm() } }, busy ? t('Clearing…') : t('Clear chat history')),
     ],
   },
-  partial
-    ? h('p', { style: { margin: 0 } }, partial === 'cleanup'
-      ? t("The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.")
-      : partial === 'registration'
-      ? t("The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.")
-      : partial === 'journal'
-        ? t("The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.")
-        : partial === 'rollback'
-          ? t("The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.")
-          : partial === 'cutoff'
-          ? t("The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.")
-          : t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page."))
+  partial || cleanupPending
+    ? [
+      partial ? h('p', { key: 'memory', style: { margin: 0 } },
+        partial === 'registration'
+          ? t("The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.")
+          : partial === 'journal'
+            ? t("The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.")
+            : partial === 'rollback'
+              ? t("The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.")
+              : partial === 'cutoff'
+                ? t("The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.")
+                : t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.")) : null,
+      cleanupPending ? h('p', { key: 'cleanup', style: { margin: 0 } }, t('The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.')) : null]
     : h('div', { style: { padding: '10px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 } },
       h('p', { style: { margin: 0 } }, t('This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.')),
       memoryAvailable ? h(SwitchRow, {
