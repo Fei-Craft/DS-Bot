@@ -13,8 +13,9 @@ const bundleCache = new Map()
 // once while each test still evaluates the immutable JS string in a fresh module scope.
 const SETTINGS_BUNDLE_ENTRY = [
   "export { GeneralPage, SettingsPages as SettingsDialog } from './src/client/settings.js'",
+  "export { OverviewPage } from './src/client/settings-overview.js'",
   "export { searchHits } from './src/client/settings-palette.js'",
-  "export { SettingsTour, TOUR_SEEN_KEY, computeCardLayout, hasSectionTour, measureSpotlightElement, placeCard, stepsForTour } from './src/client/settings-tour.js'",
+  "export { SettingsTour, TOUR_SEEN_KEY, canAutoStartTour, computeCardLayout, hasSectionTour, markTourSeen, measureSpotlightElement, placeCard, stepsForTour } from './src/client/settings-tour.js'",
 ].join('\n')
 
 function loadBundle(contents, extraOptions = {}) {
@@ -778,7 +779,7 @@ test('A searched hit opens its page: settings, Bots, a model for Bot models, and
   })
 })
 
-test('SettingsTour auto-runs once on first open, catches Escape before Settings, and replays from About and per-section header', async () => {
+test('SettingsTour stays opt-in on first open, offers a dismissible Overview banner below Attention, catches Escape before Settings, and launches from Overview Guide, About, and per-section header', async () => {
   const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async (listeners) => {
     const store = new Map()
@@ -795,7 +796,8 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
 
     let closed = 0
     const opened = []
-    let currentPage = 'general'
+    let currentPage = 'overview'
+    let roster = baseRoster
     const actions = {
       openSettings: (page, id) => { opened.push([page, id ?? null]); currentPage = page },
       closeSettings: () => { closed += 1 },
@@ -808,13 +810,44 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
       setPrefs: () => Promise.resolve(),
     }
     const draw = () => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null },
-      page: currentPage, id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
+      page: currentPage, id: null, roster, actions, useUpdate: sel => sel({}),
     }))
 
-    // First open: full walkthrough starts automatically with a top-right Close (×) button.
+    // First open on Overview with empty localStorage: does NOT auto-start a blocking tour,
+    // and renders the inline first-visit tour banner below Attention alerts.
+    roster = { ...baseRoster, models: [] }
     let tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'full walkthrough must not auto-start on first open')
+    const overviewSections = findAll(tree, n => n.type === 'section' && (n.props?.className === 'bt-ov-attention' || n.props?.className === 'bt-ov-tour'))
+    assert.deepEqual(overviewSections.map(n => n.props.className), ['bt-ov-attention', 'bt-ov-tour'], 'first-visit tour banner must render below Attention alerts')
+
+    // Clicking Dismiss hides the banner, persists TOUR_SEEN_KEY, and keeps it hidden on subsequent opens.
+    const dismissBtn = findAll(overviewSections[1], n => n.type === 'button' && textOf(n) === 'Dismiss')[0]
+    assert.ok(dismissBtn, 'tour banner must expose a Dismiss button')
+    dismissBtn.props.onClick()
+    assert.equal(store.get(TOUR_SEEN_KEY), '1', 'dismissing the tour banner persists seen flag')
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'dismissing the tour banner hides it immediately')
+    harness.unmount()
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'tour banner stays hidden on subsequent opens after dismissal')
+
+    // Reset seen flag: clicking "Take a quick tour" hides the banner, persists TOUR_SEEN_KEY, and launches the full tour.
+    store.clear()
+    roster = baseRoster
+    harness.unmount()
+    currentPage = 'overview'
+    tree = draw()
+    const tourBanner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+    assert.ok(tourBanner, 'tour banner renders on Overview when TOUR_SEEN_KEY is unset')
+    const takeTourBtn = findAll(tourBanner, n => n.type === 'button' && textOf(n) === 'Take a quick tour')[0]
+    assert.ok(takeTourBtn, 'tour banner must expose Take a quick tour button')
+    takeTourBtn.props.onClick()
+    assert.equal(store.get(TOUR_SEEN_KEY), '1', 'starting tour from banner persists seen flag')
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'starting tour from banner hides the banner')
     let tourLayer = findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0]
-    assert.ok(tourLayer, 'full walkthrough should auto-start on first open')
+    assert.ok(tourLayer, 'Take a quick tour launches the full walkthrough')
     assert.equal(tourLayer.props['data-tour-mode'], 'full')
     assert.equal(tourLayer.props['data-tour-step'], 'search')
     const tourCloseBtn = findAll(tourLayer, n => n.type === 'button' && n.props?.className === 'bt-tour-close')[0]
@@ -837,7 +870,7 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
     tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
 
-    // Re-mounting Settings on General does NOT auto-start a second time.
+    // Re-mounting Settings on General does NOT auto-start a tour.
     harness.unmount()
     currentPage = 'general'
     tree = draw()
@@ -1007,6 +1040,144 @@ test('SettingsTour auto-runs once on first open, catches Escape before Settings,
   })
 })
 
+test('SettingsTour banner stays hidden for the session when localStorage.setItem throws', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  const runReadOnlyCase = async (actionLabel) => {
+    await withGlobals(async () => {
+      globalThis.window.localStorage = {
+        getItem: () => null,
+        setItem: () => { throw new Error('QuotaExceededError') },
+      }
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog, canAutoStartTour, markTourSeen } = mod.exports
+      assert.equal(canAutoStartTour(), true, 'banner can show initially when storage is readable and unset')
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+        deepseekServices: () => Promise.resolve(null),
+        folders: () => Promise.resolve({ team: '/work' }),
+        schedules: () => Promise.resolve({ available: true, tasks: [] }),
+        diagnostics: () => Promise.resolve({ entries: [], total: 0, markdown: '' }),
+        repoStars: () => Promise.resolve(null),
+        setPrefs: () => Promise.resolve(),
+      }
+      const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'overview',
+        id: null,
+        roster: baseRoster,
+        actions,
+        useUpdate: sel => sel({}),
+      }))
+
+      let tree = draw()
+      const banner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+      assert.ok(banner, `tour banner renders before ${actionLabel} under read-only storage`)
+      const btn = findAll(banner, n => n.type === 'button' && textOf(n) === actionLabel)[0]
+      assert.ok(btn, `tour banner exposes ${actionLabel} button`)
+      btn.props.onClick()
+      assert.equal(canAutoStartTour(), false, `${actionLabel} suppresses banner for the session when setItem throws`)
+      assert.equal(markTourSeen(), false, 'markTourSeen returns false when localStorage.setItem throws')
+
+      harness.unmount()
+      tree = draw()
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, `tour banner stays hidden after remounting Settings following ${actionLabel}`)
+      harness.unmount()
+    })
+  }
+
+  await runReadOnlyCase('Dismiss')
+  await runReadOnlyCase('Take a quick tour')
+
+  await withGlobals(async () => {
+    const store = new Map()
+    globalThis.window.localStorage = {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, val) => { store.set(key, String(val)) },
+    }
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { TOUR_SEEN_KEY, canAutoStartTour, markTourSeen } = mod.exports
+    assert.equal(markTourSeen(), true, 'markTourSeen returns true when localStorage.setItem succeeds')
+    assert.equal(store.get(TOUR_SEEN_KEY), '1')
+    assert.equal(canAutoStartTour(), false)
+  })
+})
+
+test('OverviewPage hides TourBanner on Dismiss and Take a quick tour in semi-controlled mode without mutating storage', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  await withGlobals(async () => {
+    const store = new Map()
+    globalThis.window.localStorage = {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, val) => { store.set(key, String(val)) },
+    }
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { OverviewPage, TOUR_SEEN_KEY, canAutoStartTour } = mod.exports
+    let dismissed = 0
+    let started = 0
+    const Icon = () => harness.React.createElement('svg')
+    const makeProps = () => ({
+      roster: baseRoster,
+      actions: {
+        providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+      },
+      run: () => {},
+      icons: { general: Icon, models: Icon, bots: Icon, groups: Icon, schedules: Icon, connectors: Icon, usage: Icon, appearance: Icon },
+      hasProviders: true,
+      needsModel: false,
+      homeGroups: [],
+      homeStatus: () => null,
+      onHomeOpen: () => {},
+      onNavigate: () => {},
+      onStartTour: () => { started += 1 },
+      onDismissTourBanner: () => { dismissed += 1 },
+    })
+
+    // Dismiss path
+    let draw = () => harness.render(harness.React.createElement(OverviewPage, makeProps()))
+    let tree = draw()
+    let banner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+    assert.ok(banner, 'semi-controlled OverviewPage renders TourBanner initially')
+    const dismissBtn = findAll(banner, n => n.type === 'button' && textOf(n) === 'Dismiss')[0]
+    assert.ok(dismissBtn, 'TourBanner exposes Dismiss button')
+    dismissBtn.props.onClick()
+    assert.equal(dismissed, 1, 'onDismissTourBanner callback is invoked')
+    assert.equal(store.has(TOUR_SEEN_KEY), false, 'semi-controlled Dismiss does not directly mutate localStorage')
+    assert.equal(canAutoStartTour(), true, 'semi-controlled Dismiss does not directly mutate session seen state')
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'TourBanner hides immediately on Dismiss even when tourSeen prop is omitted')
+    harness.unmount()
+
+    // Take a quick tour path
+    draw = () => harness.render(harness.React.createElement(OverviewPage, makeProps()))
+    tree = draw()
+    banner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+    assert.ok(banner, 'semi-controlled OverviewPage renders TourBanner on fresh mount')
+    const startBtn = findAll(banner, n => n.type === 'button' && textOf(n) === 'Take a quick tour')[0]
+    assert.ok(startBtn, 'TourBanner exposes Take a quick tour button')
+    startBtn.props.onClick()
+    assert.equal(started, 1, 'onStartTour callback is invoked')
+    assert.equal(store.has(TOUR_SEEN_KEY), false, 'semi-controlled Take a quick tour does not directly mutate localStorage')
+    assert.equal(canAutoStartTour(), true, 'semi-controlled Take a quick tour does not directly mutate session seen state')
+    tree = draw()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, 'TourBanner hides immediately on Take a quick tour even when tourSeen prop is omitted')
+    harness.unmount()
+  })
+})
+
 test('SettingsTour replays from step 0 without unmounting, ends when the input is asked for, and avoids snap-back', async () => {
   const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
   await withGlobals(async () => {
@@ -1022,7 +1193,7 @@ test('SettingsTour replays from step 0 without unmounting, ends when the input i
     ))
     const { SettingsDialog, SettingsTour, TOUR_SEEN_KEY } = mod.exports
 
-    let currentPage = 'general'
+    let currentPage = 'overview'
     const opened = []
     const actions = {
       openSettings: (page, id) => { opened.push([page, id ?? null]); currentPage = page },
@@ -1041,8 +1212,11 @@ test('SettingsTour replays from step 0 without unmounting, ends when the input i
       page: currentPage, id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
     }))
 
-    // First-run full tour starts on step 0 (the window's input, which carries data-tour="search").
+    // Launch the full tour explicitly from Overview's first-visit banner (starts on step 0: search).
     let tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0, 'tour does not auto-start before user opts in')
+    findAll(tree, n => n.type === 'button' && textOf(n) === 'Take a quick tour')[0].props.onClick()
+    tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer'))[0].props['data-tour-step'], 'search')
 
     // ⌘K goes to the input; the walkthrough ends there (and is marked seen) so the field
@@ -1258,6 +1432,9 @@ test('SettingsTour keeps spotlight stable across stacked-domain mountedPages, di
       frameRef: { current: null }, page: currentPage, id: currentId, roster: baseRoster, actions, useUpdate: sel => sel({}),
     }))
     let tree = draw()
+    assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 0)
+    findAll(tree, n => n.type === 'button' && textOf(n) === 'Take a quick tour')[0].props.onClick()
+    tree = draw()
     assert.equal(findAll(tree, n => String(n.props?.className ?? '').split(/\s+/).includes('bt-tour-layer')).length, 1)
     // Jump via step dot 2 to Team (bots), then drill into a Bot detail page (depth === 1).
     const dots = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-tour-dot')

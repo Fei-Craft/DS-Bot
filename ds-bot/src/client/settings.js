@@ -124,7 +124,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null }
     setSearchSpot(null)
   }, [])
-  const [tour, setTour] = useState(() => (!leaving && !covered && !arrival?.page && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
+  const [tour, setTour] = useState(null)
+  const [tourSeen, setTourSeen] = useState(() => !canAutoStartTour())
   const scrollRef = useRef(null)
   const pluginsView = useRef(null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
@@ -171,20 +172,25 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     return undefined
   }, [hostActions, transition, onMove])
   const update = useUpdate?.(value => value) ?? {}
+  const markFullTourSeen = useCallback(() => {
+    markTourSeen()
+    setTourSeen(true)
+  }, [])
   const takeOverRef = useRef(null)
   const startTour = useCallback((mode) => {
     closeActiveQuotaPopover()
     clearSearchHighlight()
     tourNavTargetsRef.current.clear()
-    if (mode !== 'full') takeOverRef.current?.()
+    if (mode === 'full') markFullTourSeen()
+    else takeOverRef.current?.()
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
-  }, [clearSearchHighlight])
+  }, [clearSearchHighlight, markFullTourSeen])
   const dismissTour = useCallback(() => {
     tourNavTargetsRef.current.clear()
-    if (tourRef.current?.mode === 'full') markTourSeen()
+    if (tourRef.current?.mode === 'full') markFullTourSeen()
     setTour(null)
-  }, [])
+  }, [markFullTourSeen])
   const actions = useMemo(
     () => new Proxy(hostActions, {
       get: (target, key) => (key === 'openSettings'
@@ -896,6 +902,9 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
           homeStatus: key => groupStatus(key),
           onHomeOpen: item => (item.page === 'dsh' ? goUser('dsh', item.id) : goUser(item.page)),
           onNavigate: goUser,
+          onStartTour: () => startTour('full'),
+          tourSeen,
+          onDismissTourBanner: markFullTourSeen,
           narrow: narrowNav,
           keyMissing,
         }) : null,
