@@ -847,6 +847,7 @@ export class AcpEngine {
         mcpMode: mcpHttp === true ? 'http' : mcpHttp === false ? 'stdio' : undefined,
         mcpSse: mcpCaps?.sse === true,
         close: sessionCaps?.close != null,
+        resume: sessionCaps?.resume != null,
         image: promptCaps?.image === true,
       }
       return peer
@@ -1353,6 +1354,19 @@ export class AcpEngine {
         }
         const text = String(error?.message ?? error)
         if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
+        // Resume-only ACP agents (e.g. DSH) advertise sessionCapabilities.resume without session/load.
+        // Try session/resume on the same transport before falling back to another bridge or a new session.
+        if (this.caps.resume === true) {
+          checkPinned?.()
+          try {
+            const resumeReply = await peer.request('session/resume', { cwd, mcpServers: serversFor(mcp, mode, mcpServerName), sessionId: resumeId }, { timeout: 60_000 })
+            if (mcp !== undefined) this.caps.mcpMode = mode
+            return { reply: resumeReply, loaded: true, mcpAttached: mcp !== undefined && mode !== 'none' }
+          } catch (resumeError) {
+            const resumeText = String(resumeError?.message ?? resumeError)
+            if (peer.closeError !== undefined || resumeError?.code === 'LOCAL_AGENT_EXIT' || AUTH_ERROR.test(resumeText) || TIMEOUT_ERROR.test(resumeText)) throw resumeError
+          }
+        }
         if (++index === modes.length) {
           if (resumeOnly) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
           const reply = await this.newSession(peer, { cwd, mcp, mcpServerName })
