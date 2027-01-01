@@ -331,6 +331,27 @@ const BRANCHES = [
 ]
 const rosterFor = callId => team({ questions: { chief: question(callId) }, secretRequests: { chief: [request(callId)] } })
 
+test('a settled Worker dispatch keeps its props, so an unrelated redraw skips it', () => {
+  const root = call('worker_start', 'direct', { content: { worker_id: 'w', title: 'Draft' } })
+  const roster = team()
+  const actions = {}
+  const line = () => {
+    const find = (node) => {
+      if (Array.isArray(node)) return node.map(find).find(Boolean)
+      if (node === null || typeof node !== 'object') return undefined
+      if (node.type?.name === 'RelayEvent') return node.props
+      return find(typeof node.type === 'function' ? node.type(node.props) : node.props?.children)
+    }
+    const found = find(ToolCell(props(root, { roster, actions })))
+    effects = []
+    return found
+  }
+  const [first, second] = [line(), line()]
+  assert.equal(first.call.callId, 'direct')
+  assert.equal(typeof first.locale, 'string', 'a language change still redraws it')
+  for (const key of Object.keys(first).filter(key => key !== 'children')) assert.ok(Object.is(first[key], second[key]), key)
+})
+
 test('every call ToolCell draws shows the same nested in a PTC program as on its own', () => {
   assert.equal(BRANCHES.length, 17)
   for (const [name, options, expected] of BRANCHES) {

@@ -2382,7 +2382,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
     }
     case 'worker_start':
     case 'worker_batch':
-      return done ? h(MemoRelayEvent, { reply: { kind: 'worker', call }, roster, sessionId, actions }) : h(CellEmpty)
+      return done ? h(MemoRelayEvent, { call, roster, sessionId, actions, locale: localeKey() }) : h(CellEmpty)
     case 'create_bot': {
       const created = findBot(arg('name'))
       if (!done || created === undefined) return h(CellEmpty)

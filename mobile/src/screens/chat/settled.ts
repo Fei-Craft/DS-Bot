@@ -22,6 +22,7 @@ export interface RelayReplyData {
   idle?: boolean
   count?: number
   names?: string[]
+  workers?: { id?: string; title?: string }[]
 }
 
 export const stripLongNote = (text: string) => text.replace(/^\[A long message: \d+ characters\.[^\]\n]*\]\r?\n/, '')
@@ -157,5 +158,7 @@ export function relayReplyText(reply?: RelayReplyData): string | undefined {
       ? t('{names} went back and forth {count} times without progress and paused. Write here to go on', { count: reply.count ?? 0, names: [name, ...(reply.names ?? [])].join(joiner) })
       : t('Paused after {count} Bot relays. Waiting: {names}', { count: reply.count ?? 0, names: (reply.names ?? []).join(joiner) })
   }
+  const count = reply.workers?.length ?? 0
+  if (kind === 'worker' && count > 1) return t('{name} started {count} Worker Sessions: {text}', { name, count, text: reply.text ?? '' })
   return roundEventText(name, kind, reply.text, reply.code, reply.status)
 }

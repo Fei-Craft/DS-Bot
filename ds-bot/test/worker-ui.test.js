@@ -12,7 +12,7 @@ import { FAILURE_SHORT_LABELS } from '../src/shared/failure-reason.js'
 import { endedSteps, groupSteps, groupWorkers, reportFiles, workerState, workerSummary } from '../src/client/worker-model.js'
 
 const { outputFiles } = await build({
-  stdin: { contents: "export * from './src/client/worker-result.js'; export { RelayEvent } from './src/client/transcript-grouping.js'; export { WorkerDispatch } from './src/client/worker-dispatch.js'; export { WorkerFiles, WorkerPane } from './src/client/worker-view.js'; export { WorkMode } from './src/client/work-mode.js'; export { WorkerRoutingSection } from './src/client/worker-settings.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
+  stdin: { contents: "export * from './src/client/worker-result.js'; export { RelayEvent } from './src/client/transcript-grouping.js'; export { WorkerDispatch } from './src/client/worker-dispatch.js'; export { WorkerFiles, WorkerPane } from './src/client/worker-view.js'; export { WorkMode } from './src/client/work-mode.js'; export { WorkerRoutingSection } from './src/client/worker-settings.js'; export * as i18n from './src/client/i18n.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
   bundle: true, write: false, format: 'cjs', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
   external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/*'],
 })
@@ -58,9 +58,26 @@ test('the chat says where work was handed on, and to which Workers', () => {
   assert.equal(batch.match(/bt-wk-face/g).length, 1, 'one past the listed page keeps its name')
   assert.match(sent('Error: Unknown Worker profile'), /start the Worker Session/)
   const said = reply => render(RelayEvent, { reply: { kind: 'worker', ...reply }, bot: { name: 'Chief' }, roster: { byId: {}, roomsById: { room: { workers: [row({ look })] } } }, sessionId: 'room', actions })
-  assert.match(said({ workerId: 'w', text: 'Draft' }), /Chief.*Started Worker Session.*--bt-ink-green.*Draft/, 'a group names who started it')
+  assert.match(said({ workerId: 'w', text: 'Draft' }), /Chief.*started Worker Session.*--bt-ink-green.*Draft/, 'a group names who started it')
   assert.doesNotMatch(said({ text: 'Draft' }), /<button|start the Worker/, 'a line without its Worker opens nothing')
   assert.doesNotMatch(said({ workers: [{ id: 'w', title: 'Draft' }] }), /Chief/)
+})
+
+test("a group's dispatch line reads as a sentence in every language", async () => {
+  const { DICTIONARY, ensureLocale, installLocale } = client.exports.i18n
+  for (const id of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+    await ensureLocale(id)
+    const words = DICTIONARY[id]['{name} started Worker Session {worker}']
+    assert.match(words, /\{name\}.*\{worker\}/, id)
+    const restore = installLocale({
+      getLocale: () => ({ active: id, locales: [{ id, label: id }] }), subscribe: () => () => {}, addLanguage: () => () => {},
+      register: () => () => {}, bind: () => key => DICTIONARY[id][key] ?? key,
+    })
+    try {
+      const line = render(RelayEvent, { reply: { kind: 'worker', workerId: 'w', text: 'Draft' }, bot: { name: 'Chief' }, roster: { byId: {}, roomsById: {} }, sessionId: 'room', actions })
+      assert.equal(line.replace(/<[^>]+>/g, ''), words.replace('{name}', 'Chief').replace('{worker}', 'Draft'), id)
+    } finally { restore() }
+  }
 })
 
 test('a listed Worker names the model that runs it', () => {
