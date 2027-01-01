@@ -799,6 +799,14 @@ test('list_bot_models discards a workspace that becomes private while its catalo
   assert.doesNotMatch(await listing, /diary\/model/)
 })
 
+test('a non-Main caller does not learn a private Bot exists through delete_bot', async (t) => {
+  const { run, tool, stop } = await start()
+  t.after(stop)
+  assert.deepEqual(await run('delete_bot', { bot: 'Diary' }, 'b'), { ran: true }, 'the privacy guard leaves a non-Main delete_bot to the tool')
+  const out = await tool('delete_bot', { bot: 'Diary' }, 'b')
+  assert.deepEqual(out, { deleted: false, message: 'Only a Main Bot can delete Bots. Ask the Main Bot instead.' })
+})
+
 test('other Bots cannot reach a private Bot through the tools between Bots', async (t) => {
   const { run, stop } = await start()
   t.after(stop)
@@ -807,6 +815,7 @@ test('other Bots cannot reach a private Bot through the tools between Bots', asy
     ['message_bot', { to: '@diary', message: 'hi' }, 'b'],
     ['message_bot', { to: P, message: 'hi' }, 'b'],
     ['stop_bot', { bot: 'Diary' }, 'a'],
+    ['delete_bot', { bot: 'Diary' }, 'a'],
     ['attach_capability', { bot: 'Diary', name: 'x' }, 'a'],
     ['detach_capability', { bot: 'Diary', name: 'x' }, 'a'],
     ['update_bot', { bot: 'Diary', instructions: 'x' }, 'a'],

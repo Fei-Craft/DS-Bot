@@ -10,7 +10,7 @@ const { outputFiles } = await build({
     contents: [
       "import './src/client/locales/all.js'",
       "export { EventGroup, compactChatRows, compactGroupReplies, compactSessionRows, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
-      "export { EVENT_TOOLS, visibleTurnTailSet } from './src/client/transcript-compaction.js'",
+      "export { EVENT_TOOLS, visibleTurnTailSet, deleteBotOutcome } from './src/client/transcript-compaction.js'",
       "export { clearFailedAnswer, failedAnswers, recordFailedAnswer } from './src/client/learning-state.js'",
       "export { probeLearning } from './src/client/request-registry.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
@@ -851,4 +851,153 @@ test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGro
   const earlier = new Date(2026, 11, 17, 23, 4, 0).getTime()
   assert.ok(clockTitle(today, messageClock(today, now), now), 'today short clock keeps full date tooltip')
   assert.equal(clockTitle(earlier, messageClock(earlier, now), now), undefined, 'earlier day stamp already shows full date and omits duplicate native tooltip')
+})
+
+test('delete_bot legacy events without meta fold only on the exact success sentence and preview the outcome', () => {
+  const refusedBlock = {
+    kind: 'tool-result',
+    callId: 'd1',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Coder' }),
+    content: [{ type: 'text', text: 'The user did not allow deleting Coder, so nothing was deleted.' }],
+  }
+  const okBlock = {
+    kind: 'tool-result',
+    callId: 'd2',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Coder' }),
+    content: [{ type: 'text', text: 'Deleted Coder. Its open work was stopped and its memory and history are archived.' }],
+  }
+
+  assert.equal(summarizeEventGroup([{ kind: 'tool', key: 'd:1', block: refusedBlock }], { roster, sessionId: 'self' }).preview, "Couldn't delete the Bot")
+  const okSummary = summarizeEventGroup([{ kind: 'tool', key: 'd:2', block: okBlock }], { roster, sessionId: 'self' })
+  assert.equal(okSummary.preview, 'Deleted Coder')
+  assert.deepEqual([...okSummary.bots].map(bot => bot.name), ['Coder'])
+
+  // The sentence's captured name survives even when the roster no longer lists the Bot.
+  const ghostBlock = {
+    kind: 'tool-result',
+    callId: 'd5',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Ghost' }),
+    content: [{ type: 'text', text: 'Deleted Ghost. Its open work was stopped and its memory and history are archived.' }],
+  }
+  assert.equal(summarizeEventGroup([{ kind: 'tool', key: 'd:5', block: ghostBlock }], { roster, sessionId: 'self' }).preview, 'Deleted Ghost')
+
+  // A new Bot later created with the deleted name must not lend its identity to the old record.
+  const namesakeRoster = {
+    ...roster,
+    byId: { ...roster.byId, b9: { id: 'b9', name: 'Coder', color: 'orange', sessionId: 'b9' } },
+    bots: [...roster.bots.filter(bot => bot.id !== 'b2'), { id: 'b9', name: 'Coder', color: 'orange', sessionId: 'b9' }],
+  }
+  const namesakeSummary = summarizeEventGroup([{ kind: 'tool', key: 'd:2', block: okBlock }], { roster: namesakeRoster, sessionId: 'self' })
+  assert.equal(namesakeSummary.preview, 'Deleted Coder')
+  assert.deepEqual([...namesakeSummary.bots].map(bot => ({ ...bot })), [{ name: 'Coder', color: 'gray' }])
+
+  const refusedRows = compactSessionRows(
+    [
+      { kind: 'tool', key: 'd:1', time: 1000, block: refusedBlock },
+      { kind: 'tool', key: 'd:3', time: 1010, block: { ...refusedBlock, callId: 'd3' } },
+    ],
+    { roster, sessionId: 'self' },
+  )
+  assert.equal(refusedRows.some(row => row.kind === 'event-group'), false, 'refused deletes never fold into an event group')
+
+  const okRows = compactSessionRows(
+    [
+      { kind: 'tool', key: 'd:2', time: 1000, block: okBlock },
+      { kind: 'tool', key: 'd:4', time: 1010, block: { ...okBlock, callId: 'd4' } },
+    ],
+    { roster, sessionId: 'self' },
+  )
+  const group = okRows.find(row => row.kind === 'event-group')
+  assert.notEqual(group, undefined, 'successful deletes still fold as quiet events')
+  assert.equal(group.items.length, 2)
+})
+
+test('delete_bot trusts the structured outcome over the model-facing sentence', () => {
+  const { deleteBotOutcome } = mod.exports
+  assert.equal(typeof deleteBotOutcome, 'function')
+
+  // A Bot name may carry a line separator: the strict sentence stops matching, the meta still says deleted.
+  const separator = {
+    kind: 'tool-result',
+    callId: 'm1',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Temp\u2028Bot' }),
+    content: [{ type: 'text', text: 'Deleted Temp\u2028Bot. Its open work was stopped and its memory and history are archived.' }],
+    meta: { deleted: true, name: 'Temp\u2028Bot' },
+  }
+  assert.deepEqual({ ...deleteBotOutcome(separator) }, { deleted: true, name: 'Temp\u2028Bot' })
+  const sepSummary = summarizeEventGroup([{ kind: 'tool', key: 'm:1', block: separator }], { roster, sessionId: 'self' })
+  assert.equal(sepSummary.preview, 'Deleted Temp\u2028Bot')
+  assert.deepEqual([...sepSummary.bots].map(bot => bot.name), ['Temp\u2028Bot'])
+
+  // A saved secret whose value sits inside the fixed suffix rewrites the sentence before it is
+  // shown to the model; the meta is untouched, and the old exact-sentence path would fail.
+  const redacted = {
+    kind: 'tool-result',
+    callId: 'm2',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Writer' }),
+    content: [{ type: 'text', text: 'Deleted Writer. Its open [secret:WORK_PIN] was stopped and its memory and history are archived.' }],
+    meta: { deleted: true, name: 'Writer' },
+  }
+  assert.deepEqual({ ...deleteBotOutcome(redacted) }, { deleted: true, name: 'Writer' })
+  const redactedSummary = summarizeEventGroup([{ kind: 'tool', key: 'm:2', block: redacted }], { roster, sessionId: 'self' })
+  assert.equal(redactedSummary.preview, 'Deleted Writer')
+
+  // A structured failure is a failure even if an event carries a sentence that looks successful.
+  const failed = {
+    kind: 'tool-result',
+    callId: 'm3',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Writer' }),
+    content: [{ type: 'text', text: 'Deleted Writer. Its open work was stopped and its memory and history are archived.' }],
+    meta: { deleted: false },
+  }
+  assert.deepEqual({ ...deleteBotOutcome(failed) }, { deleted: false })
+  assert.equal(summarizeEventGroup([{ kind: 'tool', key: 'm:3', block: failed }], { roster, sessionId: 'self' }).preview, "Couldn't delete the Bot")
+
+  // Events from before meta existed keep the exact-sentence fallback.
+  const legacy = { ...separator, content: [{ type: 'text', text: 'Deleted Coder. Its open work was stopped and its memory and history are archived.' }] }
+  delete legacy.meta
+  assert.deepEqual({ ...deleteBotOutcome(legacy) }, { deleted: true, name: 'Coder' })
+  const legacyFailed = { ...legacy, content: [{ type: 'text', text: 'Deleted memory and history are archived became a private Bot while the approval was open, and other Bots cannot delete it.' }] }
+  assert.deepEqual({ ...deleteBotOutcome(legacyFailed) }, { deleted: false })
+
+  // A legacy event without meta still recognizes a deletion whose state.json save failed.
+  const legacySaveFailed = {
+    ...legacy,
+    content: [{ type: 'text', text: 'Deleted Writer. Its open work was stopped and its memory and history are archived, but state.json could not be saved: EIO: disk write error. The deletion is kept in memory and will be persisted by the next save.' }],
+  }
+  assert.deepEqual({ ...deleteBotOutcome(legacySaveFailed) }, { deleted: true, name: 'Writer', persisted: false })
+  assert.deepEqual({ ...deleteBotOutcome({ ...legacySaveFailed, meta: { deleted: false } }) }, { deleted: false })
+  // A structured persisted:false outcome keeps the pending-save signal in the preview.
+  const pendingSave = {
+    kind: 'tool-result',
+    callId: 'm6',
+    name: 'delete_bot',
+    argsRaw: JSON.stringify({ bot: 'Writer' }),
+    content: [{ type: 'text', text: 'Deleted Writer. Its open work was stopped and its memory and history are archived, but state.json could not be saved: EIO: disk write error. The deletion is kept in memory and will be persisted by the next save.' }],
+    meta: { deleted: true, name: 'Writer', persisted: false },
+  }
+  assert.deepEqual({ ...deleteBotOutcome(pendingSave) }, { deleted: true, name: 'Writer', persisted: false })
+  const pendingSummary = summarizeEventGroup([{ kind: 'tool', key: 'm:6', block: pendingSave }], { roster, sessionId: 'self' })
+  assert.equal(pendingSummary.preview, 'Deleted Writer · Not saved yet')
+  assert.deepEqual({ ...deleteBotOutcome({ ...pendingSave, meta: { deleted: true, name: 'Writer' } }) }, { deleted: true, name: 'Writer' })
+  const legacyHardFail = { ...legacy, content: [{ type: 'text', text: 'Could not delete the Bot: ds-bot lost the state lock to another dsh' }] }
+  assert.deepEqual({ ...deleteBotOutcome(legacyHardFail) }, { deleted: false })
+  const legacyTorn = { ...legacy, content: [{ type: 'text', text: "The deletion of Writer lost the state lock before state.json was saved. state.json was not changed, but this host's in-memory team state was already partly cleaned up; restart the host or wait for the team state to reload, then check whether Writer is still there before retrying." }] }
+  assert.deepEqual({ ...deleteBotOutcome(legacyTorn) }, { deleted: false })
+
+  // Folding follows the same outcome.
+  const metaOnlyRows = compactSessionRows(
+    [
+      { kind: 'tool', key: 'm:4', time: 1000, block: { ...redacted, callId: 'm4' } },
+      { kind: 'tool', key: 'm:5', time: 1010, block: { ...redacted, callId: 'm5' } },
+    ],
+    { roster, sessionId: 'self' },
+  )
+  assert.notEqual(metaOnlyRows.find(row => row.kind === 'event-group'), undefined, 'meta-only successes still fold')
 })

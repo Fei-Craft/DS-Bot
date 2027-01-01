@@ -1935,6 +1935,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       // so concurrent readers and queued saves never observe uncommitted edits.
       const epoch = lockEpoch
       let snapshot
+      let savedBotIds
       if (typeof stage === 'function') {
         const prevRevision = state.revision
         const prevExchanges = state.exchanges
@@ -1943,6 +1944,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
           state.revision = prevRevision + 1
           if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
           snapshot = JSON.stringify(state)
+          savedBotIds = new Set(Object.keys(state.bots ?? {}))
         } finally {
           state.revision = prevRevision
           state.exchanges = prevExchanges
@@ -1952,6 +1954,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         state.revision += 1
         if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
         snapshot = JSON.stringify(state)
+        savedBotIds = new Set(Object.keys(state.bots ?? {}))
       }
       const temp = `${statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
@@ -2060,7 +2063,11 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         } catch (error) {
           flushError = error
         }
-        savedRegistry.emit()
+        // The Bot ids are the ones the published snapshot carried; listeners that react
+        // to a deletion must check this snapshot, not only the current memory state, so
+        // an older save that finished after the deletion was staged cannot look like
+        // the save that persisted it.
+        savedRegistry.emit({ botIds: savedBotIds })
         if (flushError !== undefined) {
           if (requireDurable === true) {
             const error = Object.assign(

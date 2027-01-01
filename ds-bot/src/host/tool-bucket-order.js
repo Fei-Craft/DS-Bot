@@ -38,6 +38,7 @@ const UNIVERSAL_BASE_TOOLS = new Set([
 const ROLE_OR_CONDITIONAL_TOOLS = new Set([
   'create_bot',
   'stop_bot',
+  'delete_bot',
   'create_group',
   'delete_group',
   'delete_section',

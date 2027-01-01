@@ -36,7 +36,7 @@ import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
 import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
-import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
+import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, deleteBotOutcome, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
 import { EventGroup, GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
 import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade-measure.js'
@@ -686,11 +686,17 @@ const activityParts = line => line.split('`').map((part, index) => (index % 2 ==
 
 const eventText = text => h('div', { className: 'bt-event' }, text)
 
-function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
+function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false, suffix }) {
+  const note = suffix ? h('span', { className: 'bt-event-note' }, suffix) : null
   if (whole && bots.length === 1) {
+    // A whole line without an onOpen target (the deleted Bot no longer exists) is plain
+    // text: a focusable button that does nothing on click or Enter would read as
+    // interactive to keyboards and screen readers.
+    const line = h('span', null, prefix), mark = h(BotMark, { bot: bots[0], size: 16 }), name = h('span', { className: 'bt-event-name' }, bots[0].name)
+    if (!onOpen) return h('div', { className: 'bt-event' }, line, mark, name, note)
     return h('div', { className: 'bt-event' },
       h('button', { type: 'button', className: 'bt-event-whole', title: bots[0].name, onClick: () => onOpen?.(bots[0]) },
-        h('span', null, prefix), h(BotMark, { bot: bots[0], size: 16 }), h('span', { className: 'bt-event-name' }, bots[0].name)))
+        line, mark, name, note))
   }
   const parts = []
   parts.push(h('span', { key: 'p' }, prefix))
@@ -699,6 +705,7 @@ function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
     parts.push(h('button', { key: bot.id ?? index, type: 'button', onClick: () => onOpen?.(bot) },
       h(BotMark, { bot, size: 16 }), bot.name))
   })
+  if (note) parts.push(note)
   return eventText(parts)
 }
 
@@ -2235,6 +2242,10 @@ function toolActivity(name, arg, findBot, self) {
       return { label: target ? t('Stopping {name}', { name: target.name }) : t('Stopping another Bot'), state: 'sending' }
     }
     case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
+    case 'delete_bot': {
+      const target = findBot(arg('bot'))
+      return { label: target ? t('Deleting {name}', { name: target.name }) : t('Deleting a Bot'), state: 'sending' }
+    }
     case 'update_bot': {
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
@@ -2387,6 +2398,17 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       const created = findBot(arg('name'))
       if (!done || created === undefined) return h(CellEmpty)
       return h(EventLine, { prefix: t('Created'), bots: [created], onOpen: bot => actions.openSession(bot.id) })
+    }
+    case 'delete_bot': {
+      if (!done) return h(CellEmpty)
+      const outcome = deleteBotOutcome(call)
+      if (!outcome.deleted) return h('div', { className: 'bt-event' }, t("Couldn't delete the Bot"))
+      return h(EventLine, {
+        prefix: t('Deleted'),
+        bots: [{ name: outcome.name ?? arg('bot') ?? '…', color: 'gray' }],
+        whole: true,
+        ...(outcome.persisted === false ? { suffix: t('Not saved yet') } : {}),
+      })
     }
     case 'update_bot': {
       if (!done) return h(CellEmpty)

@@ -87,7 +87,7 @@ All options are optional and live under the `bot` entry in the profile's `cordis
 
 ### Roles, groups & Local API
 
-- **Roles**: Only the user deletes Bots, changes Main Bot status, or changes Bot permission/agent presets. Main Bots create/update other Bots and manage groups; group admins manage their own group.
+- **Roles**: Main Bots create/update other Bots and manage groups; a Main Bot may also delete another non-Main, non-private Bot through `delete_bot` only after the user confirms on the approval card. Only the user deletes Bots in the GUI, deletes a private Bot, changes Main Bot status, or changes Bot permission/agent presets; group admins manage their own group.
 - **Groups**: In a Bot's group reply, `@Name` is display-only—Bots assign in-group work via `delegate_work` (and reach a group from outside via `post_to_group` with `intent: "request"`). Each member keeps a dedicated Session per group; multi-stage work runs under `group_goal` (`/goal`).
 - **Local API & MCP**: Unified loopback gateway in `src/host/api/` (off by default, `127.0.0.1:17830`) serving `/v1/*` REST + SSE, Streamable HTTP MCP (`/mcp`), optional OpenAI-compatible `/compat/openai/v1/*`, and `ds-bot` CLI commands with scoped, hashed Bearer tokens.
 

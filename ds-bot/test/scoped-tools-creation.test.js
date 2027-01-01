@@ -241,7 +241,7 @@ test('team-admin filtering preserves other tools and sessions, including empty a
   t.after(host.stop)
   await host.call('state', {})
   const names = BUILTIN_PACKS['team-admin'].tools
-  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group', 'delete_section'])
+  assert.deepEqual(names, ['create_bot', 'delete_bot', 'stop_bot', 'create_group', 'delete_group', 'delete_section'])
   const filter = host.ctx.listeners.get('llm/stream').find(fn => fn.name === 'filterBuiltinTools')
   assert.ok(filter)
   host.ctx.llm.stream = options => filter(options, () => options)
@@ -306,7 +306,17 @@ for (const main of [false, true]) {
       await agent.whenIdle()
       assert.equal(seen.length, 3)
       for (const [index, tools] of seen.entries()) {
-        for (const name of BUILTIN_PACKS['team-admin'].tools) assert.equal(tools.includes(name), index < 2 ? main : !main, `${name} at request ${index}`)
+        for (const name of BUILTIN_PACKS['team-admin'].tools) {
+          const expectTeamAdmin = index < 2 ? main : !main
+          // delete_bot also rides on team composition: once every Bot is a Main Bot
+          // (or private), there is nothing left to delete and the tool is pruned —
+          // rooms do not keep it alive; only the local-codex-cli engine, whose cached
+          // first tools/list can never gain it back mid-session, is exempt.
+          const engineExempt = rt.engineOfBot?.(rt.botOf(rt.selfOf(id))) === 'local-codex-cli'
+          const deletable = Object.values(rt.state.bots).some(bot => bot.private !== true && !rt.state.mainBotIds.includes(bot.id))
+          const expect = name === 'delete_bot' ? expectTeamAdmin && (engineExempt || deletable) : expectTeamAdmin
+          assert.equal(tools.includes(name), expect, `${name} at request ${index}`)
+        }
         for (const name of ['update_bot', 'update_group', 'list_bot_models']) assert.ok(tools.includes(name), `${name} stays available at request ${index}`)
         assert.ok(tools.includes('list_bots'))
         assert.ok(tools.includes('save_capability'))
@@ -602,6 +612,23 @@ test('Main Router guidance matches scoped management tools without Direct execut
     assert.equal(rt.workerToolAllowed('research', name), true)
     assert.ok(scopedNames(host, 'research').includes(name), name)
   }
+})
+
+test('a Router-mode Main Bot can see and call delete_bot while Workers stay denied', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.a.workMode = 'router'
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  await host.agentCreated('a')
+  assert.ok(scopedNames(host, 'a').includes('delete_bot'), 'Router-mode Main Bot sees delete_bot')
+  assert.equal(rt.workerToolAllowed('a', 'delete_bot'), true, 'Router-mode Main Bot may call delete_bot')
+  rt.workerOwners.set('research', { id: 'w', sessionId: 'research', botId: 'a', status: 'running', model: 'test/model' })
+  await host.agentCreated('research')
+  assert.equal(rt.workerToolAllowed('research', 'delete_bot'), false, 'a Worker session never gets delete_bot')
+  const exec = { agent: host.agentOf('research'), name: 'delete_bot', arguments: { bot: 'Writer' } }
+  const workerGuard = host.ctx.listeners.get('tools/execute').find(fn => fn.name === 'guardWorkerTools')
+  await assert.rejects(workerGuard(exec, assert.fail), /not available in this session/)
 })
 
 test('a warm Router executes a peer request and restores dispatch on the same Agent', async t => {

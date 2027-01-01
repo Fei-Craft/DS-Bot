@@ -1649,6 +1649,8 @@ var init_zh = __esm({
       "Asking {name}": "询问 {name}",
       "Asking another Bot": "询问其他 Bot",
       "Stopping {name}": "叫停 {name}",
+      "Deleting {name}": "删除 {name}",
+      "Deleting a Bot": "删除 Bot",
       "Stopping another Bot": "叫停其他 Bot",
       "Creating {name}": "创建 {name}",
       "Updating {name}": "更新 {name}",
@@ -1733,6 +1735,7 @@ var init_zh = __esm({
       "Couldn't create the group": "没能创建群聊",
       "Updated group": "已更新群聊",
       "Couldn't update the Bot": "没能更新 Bot",
+      "Couldn't delete the Bot": "无法删除 Bot",
       "Couldn't update the group": "没能更新群聊",
       "Deleted group": "已删除群聊",
       "Couldn't delete the group": "没能删除群聊",
@@ -2024,6 +2027,7 @@ var init_zh = __esm({
       "Cache hit": "缓存命中",
       "Deleted Bot": "已删除的 Bot",
       Deleted: "已删除",
+      "Not saved yet": "尚未保存",
       "Deleted group chat": "已删除的群聊",
       "Group chat": "群聊",
       "Own chat": "单聊",
@@ -6313,6 +6317,8 @@ var init_ja = __esm({
       "Asking {name}": "{name} に確認中",
       "Asking another Bot": "他の Bot に確認中",
       "Stopping {name}": "{name} を停止中",
+      "Deleting {name}": "{name} を削除中",
+      "Deleting a Bot": "Bot を削除中",
       "Stopping another Bot": "他の Bot を停止中",
       "Creating {name}": "{name} を作成中",
       "Updating {name}": "{name} を更新中",
@@ -6396,6 +6402,7 @@ var init_ja = __esm({
       "Couldn't create the group": "グループを作成できませんでした",
       "Updated group": "グループを更新しました",
       "Couldn't update the Bot": "Bot を更新できませんでした",
+      "Couldn't delete the Bot": "Bot を削除できませんでした",
       "Couldn't update the group": "グループを更新できませんでした",
       "Deleted group": "グループを削除しました",
       "Couldn't delete the group": "グループを削除できませんでした",
@@ -6678,6 +6685,7 @@ var init_ja = __esm({
       "Cache hit": "キャッシュヒット",
       "Deleted Bot": "削除された Bot",
       "Deleted": "削除済み",
+      "Not saved yet": "未保存",
       "Deleted group chat": "削除されたグループチャット",
       "Group chat": "グループチャット",
       "Own chat": "個別チャット",
@@ -11502,6 +11510,8 @@ var init_ko = __esm({
       "Asking {name}": "{name}에게 질문 중",
       "Asking another Bot": "다른 Bot에게 질문 중",
       "Stopping {name}": "{name} 중지하는 중",
+      "Deleting {name}": "{name} 삭제하는 중",
+      "Deleting a Bot": "Bot 삭제하는 중",
       "Stopping another Bot": "다른 Bot 중지하는 중",
       "Creating {name}": "{name} 만드는 중",
       "Updating {name}": "{name} 업데이트 중",
@@ -11586,6 +11596,7 @@ var init_ko = __esm({
       "Couldn't create the group": "그룹 채팅을 만들지 못했습니다",
       "Updated group": "그룹 채팅 업데이트됨",
       "Couldn't update the Bot": "Bot을 업데이트하지 못했습니다",
+      "Couldn't delete the Bot": "Bot을 삭제하지 못했습니다",
       "Couldn't update the group": "그룹 채팅을 업데이트하지 못했습니다",
       "Deleted group": "그룹 채팅 삭제됨",
       "Couldn't delete the group": "그룹 채팅을 삭제하지 못했습니다",
@@ -11875,6 +11886,7 @@ var init_ko = __esm({
       "Cache hit": "캐시 적중",
       "Deleted Bot": "삭제된 Bot",
       Deleted: "삭제됨",
+      "Not saved yet": "아직 저장되지 않음",
       "Deleted group chat": "삭제된 그룹 채팅",
       "Group chat": "그룹 채팅",
       "Own chat": "개인 대화",
@@ -16707,6 +16719,8 @@ var init_es = __esm({
       "Asking {name}": "Preguntando a {name}",
       "Asking another Bot": "Preguntando a otro Bot",
       "Stopping {name}": "Deteniendo a {name}",
+      "Deleting {name}": "Eliminando a {name}",
+      "Deleting a Bot": "Eliminando un Bot",
       "Stopping another Bot": "Deteniendo a otro Bot",
       "Creating {name}": "Creando a {name}",
       "Updating {name}": "Actualizando a {name}",
@@ -16791,6 +16805,7 @@ var init_es = __esm({
       "Couldn't create the group": "No se pudo crear el grupo",
       "Updated group": "Grupo actualizado",
       "Couldn't update the Bot": "No se pudo actualizar el Bot",
+      "Couldn't delete the Bot": "No se pudo eliminar el Bot",
       "Couldn't update the group": "No se pudo actualizar el grupo",
       "Deleted group": "Grupo eliminado",
       "Couldn't delete the group": "No se pudo eliminar el grupo",
@@ -17080,6 +17095,7 @@ var init_es = __esm({
       "Cache hit": "Acierto de caché",
       "Deleted Bot": "Bot eliminado",
       Deleted: "Eliminado",
+      "Not saved yet": "Aún no guardado",
       "Deleted group chat": "Chat grupal eliminado",
       "Group chat": "Chat grupal",
       "Own chat": "Chat individual",
@@ -21883,6 +21899,8 @@ var init_fr = __esm({
       "Asking {name}": "Demande à {name}",
       "Asking another Bot": "Demande à un autre Bot",
       "Stopping {name}": "Arrêt de {name}",
+      "Deleting {name}": "Suppression de {name}",
+      "Deleting a Bot": "Suppression d’un Bot",
       "Stopping another Bot": "Arrêt d’un autre Bot",
       "Creating {name}": "Création de {name}",
       "Updating {name}": "Mise à jour de {name}",
@@ -21966,6 +21984,7 @@ var init_fr = __esm({
       "Couldn't create the group": "Impossible de créer le groupe",
       "Updated group": "Groupe mis à jour",
       "Couldn't update the Bot": "Impossible de mettre à jour le Bot",
+      "Couldn't delete the Bot": "Impossible de supprimer le Bot",
       "Couldn't update the group": "Impossible de mettre à jour le groupe",
       "Deleted group": "Groupe supprimé",
       "Couldn't delete the group": "Impossible de supprimer le groupe",
@@ -22248,6 +22267,7 @@ var init_fr = __esm({
       "Cache hit": "Cache atteint",
       "Deleted Bot": "Bot supprimé",
       "Deleted": "Supprimé",
+      "Not saved yet": "Pas encore enregistré",
       "Deleted group chat": "Discussion de groupe supprimée",
       "Group chat": "Discussion de groupe",
       "Own chat": "Discussion privée",
@@ -27073,6 +27093,8 @@ var init_de = __esm({
       "Asking another Bot": "Fragt einen anderen Bot",
       "Stopping {name}": "Stoppt {name}",
       "Stopping another Bot": "Stoppt einen anderen Bot",
+      "Deleting {name}": "Löscht {name}",
+      "Deleting a Bot": "Löscht einen Bot",
       "Creating {name}": "Erstellt {name}",
       "Updating {name}": "Aktualisiert {name}",
       "Checking the team": "Prüft das Team",
@@ -27156,6 +27178,7 @@ var init_de = __esm({
       "Couldn't create the group": "Gruppenchat konnte nicht erstellt werden",
       "Updated group": "Gruppenchat aktualisiert",
       "Couldn't update the Bot": "Bot konnte nicht aktualisiert werden",
+      "Couldn't delete the Bot": "Bot konnte nicht gelöscht werden",
       "Couldn't update the group": "Gruppenchat konnte nicht aktualisiert werden",
       "Deleted group": "Gruppenchat gelöscht",
       "Couldn't delete the group": "Gruppenchat konnte nicht gelöscht werden",
@@ -27445,6 +27468,7 @@ var init_de = __esm({
       "Cache hit": "Cache-Treffer",
       "Deleted Bot": "Gelöschter Bot",
       Deleted: "Gelöscht",
+      "Not saved yet": "Noch nicht gespeichert",
       "Deleted group chat": "Gelöschter Gruppenchat",
       "Group chat": "Gruppenchat",
       "Own chat": "Einzelchat",
@@ -40529,7 +40553,7 @@ var MARK_STATES = ["idle", "thinking", "searching", "working", "sending", "orbit
 var RUNNING_STATES = /* @__PURE__ */ new Set(["thinking", "searching", "working", "sending", "orbit", "done"]);
 var BETWEEN = /* @__PURE__ */ new Set(["waiting", "background", "failed", "replied"]);
 var botState = (running, activity, alert, { failed = false, background = false, replied = false } = {}) => running ? MARK_STATES.includes(activity) && !BETWEEN.has(activity) ? activity : "working" : alert ? "alert" : failed ? "failed" : activity === "waiting" ? "waiting" : background ? "background" : replied ? "replied" : "idle";
-var toolState = (name) => /^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? "sending" : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? "searching" : "working";
+var toolState = (name) => /^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|delete_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? "sending" : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? "searching" : "working";
 var avatarBadge = (state, { main = false, admin = false, badge = true } = {}) => !badge ? null : state === "alert" ? "alert" : RUNNING_STATES.has(state) ? "working" : admin ? "admin" : main ? "main" : null;
 var isBrowserHandoff = (hold) => hold?.callId !== void 0;
 var isComputerHandoff = (hold) => hold != null && (hold.by === "bot" || hold.fromBot === true || hold.callId !== void 0 || typeof hold.reason === "string" && hold.reason !== "" && hold.reason !== "takeover");
@@ -47312,131 +47336,6 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
-}
 
 // src/client/managed-style.js
 var PLUGIN_ID2 = "ds-bot";
@@ -48246,6 +48145,138 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
+}
+
+// src/client/style-compiled.js
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  let remounted = false;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) {
+      document.head.appendChild(entry.style);
+      remounted = true;
+    }
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+  if (remounted) syncTailOrder();
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
 }
 
 // src/client/styles.js
@@ -87027,12 +87058,30 @@ function withBtwRows(items, cards) {
 // src/client/transcript-compaction.js
 init_text();
 var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
+var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,delete_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
 var CARD_TOOLS = new Set("worker_start,worker_batch,group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
 var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
 var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
 var MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
 var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
+var DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\b/;
+function deleteBotOutcome(call2) {
+  if (call2?.isError === true) return { deleted: false };
+  const meta = call2?.meta;
+  const text = contentText(call2?.content);
+  const matched = DELETE_BOT_OK.exec(text);
+  if (meta !== null && typeof meta === "object") {
+    if (meta.deleted === false) return { deleted: false };
+    if (meta.deleted === true) {
+      const name = typeof meta.name === "string" ? meta.name : matched?.[1];
+      const persisted2 = meta.persisted === false ? { persisted: false } : {};
+      return { deleted: true, ...name === void 0 ? {} : { name }, ...persisted2 };
+    }
+  }
+  if (matched === null) return { deleted: false };
+  const persisted = /, but state\.json could not be saved:/.test(text) ? { persisted: false } : {};
+  return { deleted: true, name: matched[1], ...persisted };
+}
 var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
 var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
 var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
@@ -87083,6 +87132,9 @@ function isEventOnlyTool(block, roster, sid, turn) {
     } else if (n === "update_bot") {
       if (!res.startsWith("Updated ")) return false;
       if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
+    } else if (n === "delete_bot") {
+      if (!deleteBotOutcome(c).deleted) return false;
+      vis += 1;
     } else if (n === "read_group_chat") {
       if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
     } else if (n.endsWith("_group") || n === "post_to_group") {
@@ -88377,6 +88429,19 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
               recordBatch(tool, target, entryKey2, changedBotFields(argValue));
             } else homogeneous = false;
             itemCalls += 1;
+            break;
+          }
+          case "delete_bot": {
+            homogeneous = false;
+            const outcome = deleteBotOutcome(call2);
+            if (!outcome.deleted) {
+              preview = t("Couldn't delete the Bot");
+              break;
+            }
+            const deletedName = outcome.name ?? arg("bot") ?? t("a Bot");
+            addBot({ name: deletedName, color: "gray" });
+            preview = joinLabel(t("Deleted"), deletedName);
+            if (outcome.persisted === false) preview += ` · ${t("Not saved yet")}`;
             break;
           }
           case "create_group":
@@ -90534,17 +90599,21 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
 }
 var activityParts = (line) => line.split("`").map((part, index) => index % 2 === 1 ? (0, import_react76.createElement)("code", { key: index }, part) : part);
 var eventText = (text) => (0, import_react76.createElement)("div", { className: "bt-event" }, text);
-function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
+function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false, suffix }) {
+  const note = suffix ? (0, import_react76.createElement)("span", { className: "bt-event-note" }, suffix) : null;
   if (whole2 && bots.length === 1) {
+    const line = (0, import_react76.createElement)("span", null, prefix), mark2 = (0, import_react76.createElement)(BotMark, { bot: bots[0], size: 16 }), name = (0, import_react76.createElement)("span", { className: "bt-event-name" }, bots[0].name);
+    if (!onOpen) return (0, import_react76.createElement)("div", { className: "bt-event" }, line, mark2, name, note);
     return (0, import_react76.createElement)(
       "div",
       { className: "bt-event" },
       (0, import_react76.createElement)(
         "button",
         { type: "button", className: "bt-event-whole", title: bots[0].name, onClick: () => onOpen?.(bots[0]) },
-        (0, import_react76.createElement)("span", null, prefix),
-        (0, import_react76.createElement)(BotMark, { bot: bots[0], size: 16 }),
-        (0, import_react76.createElement)("span", { className: "bt-event-name" }, bots[0].name)
+        line,
+        mark2,
+        name,
+        note
       )
     );
   }
@@ -90559,6 +90628,7 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
       bot.name
     ));
   });
+  if (note) parts.push(note);
   return eventText(parts);
 }
 function SpeakerHead({ bot, time }) {
@@ -91939,6 +92009,10 @@ function toolActivity(name, arg, findBot2, self) {
     }
     case "create_bot":
       return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
+    case "delete_bot": {
+      const target = findBot2(arg("bot"));
+      return { label: target ? t("Deleting {name}", { name: target.name }) : t("Deleting a Bot"), state: "sending" };
+    }
     case "update_bot": {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
@@ -92084,6 +92158,17 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       const created = findBot2(arg("name"));
       if (!done || created === void 0) return (0, import_react76.createElement)(CellEmpty);
       return (0, import_react76.createElement)(EventLine, { prefix: t("Created"), bots: [created], onOpen: (bot) => actions.openSession(bot.id) });
+    }
+    case "delete_bot": {
+      if (!done) return (0, import_react76.createElement)(CellEmpty);
+      const outcome = deleteBotOutcome(call2);
+      if (!outcome.deleted) return (0, import_react76.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
+      return (0, import_react76.createElement)(EventLine, {
+        prefix: t("Deleted"),
+        bots: [{ name: outcome.name ?? arg("bot") ?? "…", color: "gray" }],
+        whole: true,
+        ...outcome.persisted === false ? { suffix: t("Not saved yet") } : {}
+      });
     }
     case "update_bot": {
       if (!done) return (0, import_react76.createElement)(CellEmpty);

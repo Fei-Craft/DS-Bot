@@ -585,6 +585,11 @@ test('localHumanOnly and mandatory categories skip automatic review model comple
       askOpts: { capture: false, toolName: 'custom_gate', evidence: { kind: 'tool', tool: 'custom_gate', localHumanOnly: true } },
       expectedCode: 'policy-manual',
     },
+    {
+      label: 'delete_bot team evidence',
+      askOpts: { capture: false, toolName: 'delete_bot', evidence: { kind: 'team', bot: 'Writer', arguments: { bot: 'Writer' } } },
+      expectedCode: 'policy-manual',
+    },
   ]
 
   for (const item of cases) {
@@ -611,6 +616,7 @@ test('localHumanOnly and mandatory categories skip automatic review model comple
     [{ request: { toolName: 'working_directory' }, evidence: { kind: 'folder', path: '/tmp/outside' } }, 'policy-manual'],
     [{ request: { toolName: 'bash', localHumanOnly: true }, evidence: { kind: 'tool', tool: 'bash' } }, 'policy-manual'],
     [{ request: { toolName: 'bash' }, evidence: { kind: 'tool', tool: 'bash' }, localHumanOnly: true }, 'policy-manual'],
+    [{ request: { toolName: 'delete_bot' }, evidence: { kind: 'team', bot: 'Writer', arguments: {} } }, 'policy-manual'],
     [{ request: { toolName: 'message_bot', privacy: true }, evidence: undefined }, 'protected-evidence'],
   ]
   for (const [params, expectedCode] of directCases) {

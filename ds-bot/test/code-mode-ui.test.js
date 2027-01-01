@@ -142,3 +142,36 @@ test('cells.js marks wait_for_script and tool_search as Bot tools, leaves run_co
   assert.equal(render('tool_search', { query: '', namespace: 'browser' }), 'Searched tools')
   assert.equal(render('tool_search', { query: 'issues' }, { isError: true }), "Couldn't search tools")
 })
+
+test('ToolCell draws a deleted Bot from the structured outcome even when the sentence is redacted or the name has a line separator', () => {
+  const render = (block) => {
+    const root = { kind: 'tool-result', name: 'delete_bot', callId: 'c1', call: { name: 'delete_bot', argsRaw: '{"bot":"Writer"}' }, isError: false, subCalls: [], ...block }
+    const out = expand(ToolCell({
+      node: { key: 'n1', data: { root }, location: { turn: { turn: 0 } } },
+      sessionId: 'coder',
+      useRoster: select => select(roster),
+      actions: {},
+    }))
+    return textOf(out)
+  }
+  // A saved secret named WORK_PIN with value "work" rewrites the model-facing sentence.
+  const redacted = render({
+    content: [{ type: 'text', text: 'Deleted Writer. Its open [secret:WORK_PIN] was stopped and its memory and history are archived.' }],
+    meta: { deleted: true, name: 'Writer' },
+  })
+  assert.equal(redacted, 'DeletedWriter')
+  // The Bot name itself contains U+2028, which the old strict sentence regex could not match.
+  const separator = render({
+    content: [{ type: 'text', text: 'Deleted Temp\u2028Bot. Its open work was stopped and its memory and history are archived.' }],
+    meta: { deleted: true, name: 'Temp\u2028Bot' },
+  })
+  assert.equal(separator, 'DeletedTemp\u2028Bot')
+  // A structured failure is drawn as a failure even if the sentence looks successful.
+  assert.equal(render({
+    content: [{ type: 'text', text: 'Deleted Writer. Its open work was stopped and its memory and history are archived.' }],
+    meta: { deleted: false },
+  }), "Couldn't delete the Bot")
+  // Legacy events without meta still fall back to the exact sentence, and near-misses stay failures.
+  assert.equal(render({ content: [{ type: 'text', text: 'Deleted Writer. Its open work was stopped and its memory and history are archived.' }] }), 'DeletedWriter')
+  assert.equal(render({ content: [{ type: 'text', text: 'Deleted memory and history are archived became a private Bot while the approval was open, and other Bots cannot delete it.' }] }), "Couldn't delete the Bot")
+})

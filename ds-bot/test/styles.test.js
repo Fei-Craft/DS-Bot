@@ -17,7 +17,7 @@ const { JSDOM } = requireHarness('jsdom')
 // motion.js; they run in each test's jsdom document through the vm context.
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installCompiledStyles } from './src/client/styles.js'",
+    contents: "export { SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles } from './src/client/styles.js'; export { ensureManagedStyle, disposeManagedStyles } from './src/client/managed-style.js'",
     resolveDir: PLUGIN,
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -191,6 +191,34 @@ test('a compiled style removed from outside comes back, until its cleanup runs',
   document.head.appendChild(late)
   await tick()
   assert.equal(style.isConnected, false)
+})
+
+test('a remounted compiled style returns before tail sheets and the user stylesheet', async (t) => {
+  const { window, module } = bench([])
+  const { installCompiledStyles, installLastStyles, ensureManagedStyle, disposeManagedStyles } = module.exports
+  const { document } = window
+  t.after(() => disposeManagedStyles(document))
+  // A managed tail sheet behind the compiled one and the user's own stylesheet that
+  // promises to stay loaded last.
+  const dispose = installCompiledStyles('.b{position:fixed}', 'shell')
+  const tail = ensureManagedStyle('.tail{opacity:1}', 'managed-tail', { afterLazy: true })
+  const user = installLastStyles('user-stylesheet')
+  const [style] = tagged(document, 'shell')
+  const order = () => [...document.head.querySelectorAll('style')]
+  const before = order()
+  assert.ok(before.indexOf(style) < before.indexOf(tail))
+  assert.equal(before.at(-1), user)
+
+  // Removing it from outside makes the observer re-append it, which would put it after
+  // the tail and user sheets unless the tail order is restored.
+  style.remove()
+  await tick()
+  const after = order()
+  assert.ok(after.indexOf(style) >= 0, 'the observer puts the removed node back')
+  assert.ok(after.indexOf(style) < after.indexOf(tail), 'the remounted compiled sheet stays before tail sheets')
+  assert.ok(after.indexOf(style) < after.indexOf(user), 'the remounted compiled sheet stays before the user stylesheet')
+  assert.ok(after.indexOf(tail) < after.indexOf(user), 'the user stylesheet remains loaded last')
+  dispose()
 })
 
 test('mounting and unmounting compiled styles twice leaves no extra nodes', async () => {

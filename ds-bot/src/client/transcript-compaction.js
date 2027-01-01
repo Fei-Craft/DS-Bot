@@ -9,12 +9,34 @@ import { extractProviderReason, shouldShowProviderReason } from './diagnostics.j
 import { contentText, currentPart, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
 
 const GAP_MS = 18e5
-export const EVENT_TOOLS = new Set('message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search'.split(','))
+export const EVENT_TOOLS = new Set('message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,delete_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search'.split(','))
 export const CARD_TOOLS = new Set('worker_start,worker_batch,group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader'.split(','))
 const FOLD_EVENTS = new Set('update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer'.split(','))
 const FOLD_RELAYS = new Set('goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done'.split(','))
 const MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /
 const GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/
+// The history sentence is followed by extra text when state.json could not be saved, so
+// legacy events without meta still need to match the confirmed-deletion prefix.
+export const DELETE_BOT_OK = /^Deleted ([\s\S]+)\. Its open work was stopped and its memory and history are archived\b/
+export function deleteBotOutcome(call) {
+  if (call?.isError === true) return { deleted: false }
+  const meta = call?.meta
+  const text = contentText(call?.content)
+  const matched = DELETE_BOT_OK.exec(text)
+  if (meta !== null && typeof meta === 'object') {
+    if (meta.deleted === false) return { deleted: false }
+    if (meta.deleted === true) {
+      const name = typeof meta.name === 'string' ? meta.name : matched?.[1]
+      const persisted = meta.persisted === false ? { persisted: false } : {}
+      return { deleted: true, ...(name === undefined ? {} : { name }), ...persisted }
+    }
+  }
+  if (matched === null) return { deleted: false }
+  // Legacy events without meta still carry the save-failure sentence when the
+  // deletion stayed in memory only.
+  const persisted = /, but state\.json could not be saved:/.test(text) ? { persisted: false } : {}
+  return { deleted: true, name: matched[1], ...persisted }
+}
 const REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i
 export const isCua = n => n === 'cua' || n === 'cua_run_code' || n?.startsWith('cua_driver_native__') === true
 const isDone = c => c?.kind === 'tool-result' || c?.phase === 'result'
@@ -67,6 +89,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
     const res = contentText(c.content)
     if (n === 'create_bot') { if (findBot(roster, arg('name'))) vis += 1 }
     else if (n === 'update_bot') { if (!res.startsWith('Updated ')) return false; if (findBot(roster, arg('name')) || findBot(roster, arg('bot')) || (!arg('bot') && roster?.byId?.[sid])) vis += 1 }
+    else if (n === 'delete_bot') { if (!deleteBotOutcome(c).deleted) return false; vis += 1 }
     else if (n === 'read_group_chat') { if (roster?.rooms?.some(r => r?.name === arg('group'))) vis += 1 }
     else if (n.endsWith('_group') || n === 'post_to_group') { if (!GRP_OK.test(res)) return false; vis += 1 }
     else if (n.includes('remember') || n.includes('forget')) { if (!MEM_OK.test(res)) return false; vis += 1 }

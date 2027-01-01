@@ -84,7 +84,7 @@ Each bot can have its own working folder, extra folders, and permission preset�
 
 ### Main bot
 
-The Main Bot is your chief. It has elevated rights to create and manage other bots and group chats (only you delete bots or change Main Bot status). A new team starts with a Main Bot named **Chief**—talk to it whenever you want to build out your team or ask how something works.
+The Main Bot is your chief. It has elevated rights to create and manage other bots and group chats. It can also delete another non-Main, non-private bot once you confirm on the approval card; only you delete bots in the GUI, delete a private bot, or change Main Bot status. A new team starts with a Main Bot named **Chief**—talk to it whenever you want to build out your team or ask how something works.
 
 You can rename Chief or change its avatar in **Settings → Team → Bots** without changing its Main Bot role.
 

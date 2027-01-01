@@ -50,6 +50,28 @@ import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.j
 import { mergeCapabilityLibrary } from './catalog-skills.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
+const deleteBotOutput = {
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      deleted: { type: 'boolean', required: true },
+      name: { type: 'string' },
+      message: { type: 'string', required: true },
+      // Present only when the Bot left memory and its work stopped but the state.json
+      // commit failed: the deletion is kept in memory and the next save persists it.
+      persisted: { type: 'boolean' },
+    },
+  },
+  render: (_args, value) => [{ type: 'text', text: value.message }],
+  presentationMeta: (_args, value) => (value.deleted === true
+    ? {
+        deleted: true,
+        ...(typeof value.name === 'string' ? { name: value.name } : {}),
+        ...(value.persisted === false ? { persisted: false } : {}),
+      }
+    : { deleted: false }),
+}
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
 
 function clonePlainJson(value, seen = new WeakSet()) {
@@ -1674,7 +1696,12 @@ export function install(rt) {
         await rt.approveFolder(exec, { path: workDir, who: { en: `the new Bot ${name}`, zh: `新 Bot ${name} ` } })
         const creator = callerBot(exec)
         const fallbackModels = [state.prefs.defaultBotModel, creator?.model]
+        const hadDeletableBots = Object.values(state.bots).some(candidate => candidate.private !== true && !rt.isMain(candidate.id))
         const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, duty: args.duty || undefined, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, createdBy: creator?.id, forDuty: rt.forDuty?.(exec.agent?.id) === true })
+        // Refresh whenever the turn's frozen scope still says hasDeletableBots=false: a
+        // deletable Bot may have appeared mid-turn through the GUI or another Main Bot,
+        // and the frozen list would keep hiding delete_bot for the rest of the turn.
+        if (!hadDeletableBots || rt.toolScopeForTurn?.(exec.agent?.id)?.hasDeletableBots === false) rt.refreshToolScopeForSession?.(exec.agent?.id)
         return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}. It is greeting the user now.`
       } catch (error) {
         return `Could not create the Bot: ${error.message}`
@@ -1767,6 +1794,110 @@ export function install(rt) {
         return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${cares}${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${cares}${extras}${hygieneNote}`
       } catch (error) {
         return `Could not update the Bot: ${error.message}`
+      }
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'delete_bot',
+    description: 'Main Bot only. Delete a Bot from the team: its open work is stopped, it leaves every group, and its memory and history are archived. Asks the user to confirm first. Only when the user asks.',
+    parameters: {
+      bot: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
+    },
+    output: deleteBotOutput,
+    async execute(args, exec) {
+      const fail = message => ({ deleted: false, message })
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      if (!rt.isMain(self)) return fail('Only a Main Bot can delete Bots. Ask the Main Bot instead.')
+      const target = rt.findBot(args.bot)
+      // The roster echo must not leak private Bots: list_bots filters them, so the
+      // correction suggests only names the caller could have meant.
+      if (target === undefined) {
+        const visible = Object.values(state.bots).filter(bot => bot.private !== true && !rt.isMain(bot.id)).map(bot => bot.name)
+        return fail(`No Bot named ${args.bot}.${visible.length > 0 ? ` Team: ${visible.join(', ')}` : ''}`)
+      }
+      if (target.private === true) return fail(`${target.name} is a private Bot, and other Bots cannot delete it.`)
+      // Same pre-card refusal as the private check: a Main Bot target (the caller's own
+      // name included) can never be deleted, so asking the user to confirm it first would
+      // only end in a refusal after they allowed it.
+      if (rt.isMain(target.id)) return fail('Could not delete the Bot: A Main Bot cannot be deleted; remove its Main Bot role first.')
+      // botOf/findBot hand out the live state entry, so a rename during the approval
+      // would mutate target too: keep the confirmed name as a primitive to compare against.
+      const confirmedName = target.name
+      try {
+        // Fence the deletion up front: a read-only host or one that lost the state lock
+        // must fail before anything is stopped, archived, or removed, like deleteRoom.
+        if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+          rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
+        }
+      } catch (error) {
+        return fail(`Could not delete the Bot: ${error.message}`)
+      }
+      // Deleting is irreversible, so the user confirms on a host-level approval card before
+      // the Bot's turns are killed and its profile leaves the team.
+      const approval = rt.requestActionApproval ?? ((request) => {
+        if (exec.agent?.session === undefined) throw new Error('A delete needs the user\'s approval, and there is no way to ask for it here, so it was not done.')
+        return ctx.get('approval').request(request)
+      })
+      const reason = `Delete the Bot ${target.name} from the team? Its open work is stopped and its memory and history are archived.`
+      let outcome
+      try {
+        outcome = await approval({
+          agent: exec.agent,
+          // Fixed identity instead of exec.name: an adapter that omits or aliases the
+          // tool name must not let the delete fall out of mandatory human approval.
+          toolName: 'delete_bot',
+          localHumanOnly: true,
+          ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+          reason,
+          displayReason: { en: reason, zh: `从团队删除机器人 ${target.name} 吗？它的在途工作会被停止，记忆与历史会归档。` },
+          ...(exec.signal ? { signal: exec.signal } : {}),
+        }, { kind: 'team', tool: 'delete_bot', bot: target.name, arguments: exec.arguments })
+      } catch {
+        return fail('The approval service was unavailable, so nothing was deleted.')
+      }
+      if (outcome !== 'allowed-once') return outcome === 'rejected'
+        ? fail(`The user did not allow deleting ${confirmedName}, so nothing was deleted.`)
+        : fail(`The deletion approval was not answered, so nothing was deleted.`)
+      try {
+        // The approval card can hang for a long time: re-check the fences before deleting,
+        // because the caller may have lost its Main role, the target may have been deleted or
+        // turned private in the GUI, or the host may have gone read-only or lost the state
+        // lock while the card was open.
+        await rt.load()
+        if (!rt.isMain(rt.selfOf(exec.agent?.id))) return fail('Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore, so nothing was deleted.')
+        const live = rt.botOf(target.id)
+        if (live === undefined) return fail(`${confirmedName} was already deleted, so there was nothing left to do.`)
+        if (live.name !== confirmedName) return fail(`The Bot confirmed as ${confirmedName} was renamed to ${live.name} while the approval was open, so nothing was deleted. Ask to delete it again if it is still the right Bot.`)
+        if (live.private === true) return fail(`${confirmedName} became a private Bot while the approval was open, and other Bots cannot delete it.`)
+        if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+          rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
+        }
+        if (exec.signal?.aborted) return fail('The deletion was cancelled before it started, so nothing was deleted.')
+        await rt.deleteBot(live.id)
+        return { deleted: true, name: live.name, message: `Deleted ${live.name}. Its open work was stopped and its memory and history are archived.` }
+      } catch (error) {
+        // roster.deleteBot marks a post-commit save failure: the Bot is already removed
+        // from the team in memory and stopped, so reporting "could not delete" would be
+        // false and a retry would only say the Bot no longer exists. Say what happened.
+        if (error?.deletedLocally === true && rt.botOf(target.id) === undefined) {
+          return {
+            deleted: true,
+            name: confirmedName,
+            persisted: false,
+            message: `Deleted ${confirmedName}. Its open work was stopped and its memory and history are archived, but state.json could not be saved: ${error.message}. The deletion is kept in memory and will be persisted by the next save.`,
+          }
+        }
+        // The delete failed after this host already cleaned part of the Bot out of memory
+        // but before state.json was committed: say so instead of claiming nothing changed.
+        if (error?.stateTorn === true && rt.botOf(target.id) === undefined) {
+          const detail = error?.code === 'ELOCKLOST'
+            ? 'lost the state lock before state.json was saved'
+            : `failed before state.json was saved: ${error?.message ?? error}`
+          return fail(`The deletion of ${confirmedName} ${detail}. state.json was not changed, but this host's in-memory team state was already partly cleaned up; restart the host or wait for the team state to reload, then check whether ${confirmedName} is still there before retrying.`)
+        }
+        return fail(`Could not delete the Bot: ${error.message}`)
       }
     },
   }))
@@ -2574,6 +2705,7 @@ export function install(rt) {
   const scopeOf = id => rt.toolScopeForTurn?.(id) ?? {
     main: rt.isMain(rt.selfOf(id)),
     hasRooms: Object.keys(state.rooms ?? {}).length > 0,
+    hasDeletableBots: Object.values(state.bots ?? {}).some(bot => bot.private !== true && !rt.isMain(bot.id)),
     inRoom: rt.roomsOf?.(rt.selfOf(id))?.length > 0,
     isGroup: rt.groupOwners?.has(id) === true,
     isTask: rt.taskOwners?.has(id) === true,
@@ -2582,18 +2714,22 @@ export function install(rt) {
     hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
   }
   // Codex caches tools/list and does not listen for the MCP list_changed notification.
-  const mainGroupToolsAvailable = (id, scope) => {
-    if (scope.hasRooms) return true
+  const isCodexCliSession = (id) => {
     const route = rt.engineOfBot?.(rt.botOf(rt.selfOf(id)))
     return (splitProfileRoute(route)?.baseRoute ?? route) === 'local-codex-cli'
   }
+  const mainGroupToolsAvailable = (id, scope) => scope.hasRooms || isCodexCliSession(id)
+  // Codex CLI caches the first tools/list and ignores MCP list_changed, so a Main Bot there
+  // must never lose delete_bot mid-session: exempt only that engine from the
+  // no-deletable-Bot pruning — rooms do not keep delete_bot alive.
+  const mainDeleteBotAvailable = (id, scope) => scope.hasDeletableBots !== false || isCodexCliSession(id)
   const scopeKeyOf = (id, scope) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
     const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}:${lazyMcp ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.main && !mainDeleteBotAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}:${lazyMcp ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2617,6 +2753,10 @@ export function install(rt) {
       for (const name of GROUP_ONLY_TOOLS) hidden.add(name)
       hidden.add('delete_group')
     }
+    // delete_bot rides with delete_group's on-demand pruning: with no deletable Bot left,
+    // the Main-only tool would only bloat every request — except on Codex CLI, which
+    // caches its first tool list and can never gain it back mid-session.
+    if (s.main && s.hasDeletableBots === false && !mainDeleteBotAvailable(id, s)) hidden.add('delete_bot')
     if (s.isGroup || s.hasTaskRoom) {
       hidden.add('prepare_ds_bot_issue')
       hidden.add('come_back')

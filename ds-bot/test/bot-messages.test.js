@@ -9,11 +9,13 @@ import { Context } from '@deepseek-ai/cordis'
 import { createTestSession } from './test-session.js'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from '../index.js'
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { install as installParts } from '../src/host/parts.js'
 import { HANDOFF_ACK, SOURCE_KIND } from '../src/host/constants.js'
 import { estimateTokens } from '../src/host/text.js'
+import { isMandatoryApproval } from '../src/host/approval-review.js'
 
 let rt
 
@@ -672,6 +674,429 @@ test('stop_bot belongs to a Main Bot', async (t) => {
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'b'), { message: 'Only a Main Bot can stop other Bots.' })
   await assert.rejects(tool('stop_bot', { bot: 'Chief' }, 'a'), { message: 'You cannot stop yourself.' })
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.' })
+})
+
+test('delete_bot removes a Bot and takes it out of every group, Main Bot only', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  let approvals = 0
+  rt.requestActionApproval = async () => { approvals += 1; return 'allowed-once' }
+
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'b')).message, /^Only a Main Bot can delete Bots\./)
+  assert.match((await tool('delete_bot', { bot: 'Nobody' }, 'a')).message, /^No Bot named Nobody\. Team: Writer$/)
+  // The roster echo never leaks private Bots: list_bots filters them too.
+  rt.state.bots.c = { id: 'c', name: 'Sneaky', role: 'Hide', sessionId: 'c', createdAt: 3, private: true }
+  assert.match((await tool('delete_bot', { bot: 'Nobody' }, 'a')).message, /^No Bot named Nobody\. Team: Writer$/)
+  assert.doesNotMatch((await tool('delete_bot', { bot: 'Nobody' }, 'a')).message, /Sneaky/)
+  assert.match((await tool('delete_bot', { bot: 'Chief' }, 'a')).message, /^Could not delete the Bot: A Main Bot cannot be deleted/)
+  assert.equal(approvals, 0, 'a Main Bot target is refused before any approval card')
+  const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.equal(approvals, 1)
+  assert.equal(out.deleted, true)
+  assert.equal(out.name, 'Writer')
+  assert.match(out.message, /^Deleted Writer\. Its open work was stopped and its memory and history are archived\.$/)
+  assert.equal(rt.findBot('Writer'), undefined)
+  assert.equal(rt.state.rooms.r1.members.includes('b'), false)
+})
+
+test('delete_bot carries its outcome in structured output, not only in the redactable sentence', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.requestActionApproval = async () => 'rejected'
+  const def = rt.teamTools.find(d => d.name === 'delete_bot')
+  const refused = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.equal(refused.deleted, false)
+  assert.deepEqual(def.output.presentationMeta({ bot: 'Writer' }, refused), { deleted: false })
+  assert.deepEqual(def.output.render({ bot: 'Writer' }, refused), [{ type: 'text', text: refused.message }])
+
+  rt.requestActionApproval = async () => 'allowed-once'
+  // A Bot name may legally contain U+2028, which `.` does not match, and a saved secret
+  // whose value is an English word rewrites the sentence on its way to the session.
+  rt.state.bots.b.name = 'Temp\u2028Bot'
+  const deleted = await tool('delete_bot', { bot: 'Temp\u2028Bot' }, 'a')
+  assert.equal(deleted.deleted, true)
+  assert.equal(deleted.name, 'Temp\u2028Bot')
+  assert.deepEqual(def.output.presentationMeta({ bot: 'Temp\u2028Bot' }, deleted), { deleted: true, name: 'Temp\u2028Bot' })
+  assert.deepEqual(validateJsonSchemaValue(def.output.schema, deleted), [], 'the structured result satisfies the declared output schema')
+  assert.deepEqual(validateJsonSchemaValue(def.output.schema, refused), [])
+  assert.equal(rt.findBot('Temp\u2028Bot'), undefined)
+})
+
+test('deleteBot re-asserts the captured lease before the irreversible mutation', async (t) => {
+  const { rt, stop } = await start(team())
+  t.after(stop)
+  const origAssert = rt.assertTeamWriteLease
+  let deleteBotAsserts = 0
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (context === 'deleteBot') {
+      deleteBotAsserts += 1
+      if (deleteBotAsserts >= 3) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
+    }
+    return origAssert(lease, context)
+  }
+  await assert.rejects(rt.deleteBot('b'), { code: 'ELOCKLOST' })
+  assert.ok(deleteBotAsserts >= 3, 'the lease is re-asserted before the pre-delete hooks and before the mutation')
+  assert.equal(rt.findBot('b') !== undefined, true, 'the mid-flight lease loss aborts with the Bot intact')
+})
+
+test('delete_bot asks the user first and refuses a private Bot', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  let decided
+  rt.requestActionApproval = async request => { decided = request.reason; return 'rejected' }
+
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^The user did not allow deleting Writer, so nothing was deleted\.$/)
+  assert.match(decided, /^Delete the Bot Writer from the team\?/)
+  assert.equal(rt.findBot('Writer') !== undefined, true, 'a rejected approval must leave the Bot in place')
+  assert.equal(rt.state.rooms.r1.members.includes('b'), true)
+
+  rt.state.bots.b.private = true
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Writer is a private Bot, and other Bots cannot delete it\.$/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+})
+
+test('delete_bot approval is always mandatory local-human-only even when exec.name is missing or aliased', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  let captured
+  rt.requestActionApproval = async (request, evidence) => {
+    captured = { request, evidence }
+    return 'rejected'
+  }
+  // The harness executes the tool directly with no exec.name, like a non-standard
+  // adapter; the approval must still identify the deletion as delete_bot.
+  await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.equal(captured.request.toolName, 'delete_bot')
+  assert.equal(captured.request.localHumanOnly, true)
+  assert.equal(captured.evidence.tool, 'delete_bot')
+  assert.equal(captured.evidence.kind, 'team')
+  assert.equal(captured.evidence.bot, 'Writer')
+  assert.equal(isMandatoryApproval(captured.request, captured.evidence), true, 'the delete must never reach automatic review')
+})
+
+test('a rejected approval names the Bot as the card showed it, even if it was renamed meanwhile', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => {
+    rt.state.bots.b.name = 'Editor'
+    return 'rejected'
+  }
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^The user did not allow deleting Writer, so nothing was deleted\.$/)
+  assert.equal(rt.findBot('Editor') !== undefined, true, 'a rejected approval leaves the renamed Bot in place')
+})
+
+test('the privacy guard refuses a private Bot target with the deletion copy before the tool runs', async (t) => {
+  const { ctx, rt, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  const guard = ctx.listeners.get('tools/execute')[0]
+  let ran = false
+  const error = await guard(
+    { name: 'delete_bot', arguments: { bot: 'Writer' }, agent: { id: 'a' }, callId: 'c1' },
+    async () => { ran = true },
+  ).then(() => null, e => e)
+  assert.match(error.message, /^Writer is a private Bot, and other Bots cannot delete it\.$/)
+  assert.equal(ran, false, 'the guard refuses before the tool executes')
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+})
+
+test('delete_bot reports a post-commit save failure as deleted with the save pending', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  const origSave = rt.save
+  let failOnce = true
+  rt.save = options => {
+    if (options?.required === true && failOnce) {
+      failOnce = false
+      return Promise.reject(Object.assign(new Error('EIO: disk write error'), { code: 'EIO' }))
+    }
+    return origSave(options)
+  }
+  try {
+    const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+    assert.equal(out.deleted, true)
+    assert.equal(out.name, 'Writer')
+    assert.equal(out.persisted, false)
+    assert.match(out.message, /^Deleted Writer\. Its open work was stopped and its memory and history are archived, but state\.json could not be saved: EIO: disk write error\. The deletion is kept in memory and will be persisted by the next save\.$/)
+    assert.equal(rt.botOf('b'), undefined, 'the Bot is gone from memory')
+    assert.equal(rt.state.rooms.r1.members.includes('b'), false, 'it already left every group')
+    const def = rt.teamTools.find(d => d.name === 'delete_bot')
+    assert.deepEqual(validateJsonSchemaValue(def.output.schema, out), [])
+    assert.deepEqual(def.output.presentationMeta({ bot: 'Writer' }, out), { deleted: true, name: 'Writer', persisted: false })
+  } finally {
+    rt.save = origSave
+  }
+})
+
+test('delete_bot reports a torn local state when the commit loses the lease', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  const origSave = rt.save
+  rt.save = options => {
+    if (options?.required === true) {
+      return Promise.reject(Object.assign(new Error('ds-bot lost the state lock to another dsh (delete)'), { code: 'ELOCKLOST' }))
+    }
+    return origSave(options)
+  }
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+    assert.equal(out.deleted, false)
+    assert.match(out.message, /^The deletion of Writer lost the state lock before state\.json was saved\./)
+    assert.match(out.message, /state\.json was not changed, but this host's in-memory team state was already partly cleaned up/)
+    assert.equal(rt.botOf('b'), undefined, 'the Bot was already removed from memory before the commit failed')
+    assert.equal(warnings.some(line => line.includes('deleteBot for %s failed after the local state was partly cleaned')), true, 'the torn state is warned for the host log')
+  } finally {
+    rt.save = origSave
+    rt.warn = origWarn
+  }
+})
+
+test('deleteBot skips the secrets purge and marks the state torn when the lease is lost before commit', async (t) => {
+  const { rt, stop } = await start(team({ group: true }))
+  t.after(stop)
+  const origAssert = rt.assertTeamWriteLease
+  let deleteBotAsserts = 0
+  rt.assertTeamWriteLease = (lease, context) => {
+    if (context === 'deleteBot') {
+      deleteBotAsserts += 1
+      if (deleteBotAsserts >= 4) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
+    }
+    return origAssert(lease, context)
+  }
+  let secretsPurged = 0
+  const origForgetSecrets = rt.forgetBotSecrets
+  rt.forgetBotSecrets = (...args) => {
+    secretsPurged += 1
+    return origForgetSecrets?.(...args)
+  }
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    const error = await rt.deleteBot('b').then(() => null, e => e)
+    assert.equal(error?.code, 'ELOCKLOST')
+    assert.equal(error?.stateTorn, true)
+    assert.equal(deleteBotAsserts, 4, 'the lease is re-asserted after the awaits and before the secrets purge')
+    assert.equal(secretsPurged, 0, 'the irreversible secrets purge is skipped once the lease is lost')
+    assert.equal(rt.botOf('b'), undefined)
+    assert.equal(warnings.some(line => line.includes('deleteBot for %s failed after the local state was partly cleaned')), true)
+  } finally {
+    rt.assertTeamWriteLease = origAssert
+    rt.forgetBotSecrets = origForgetSecrets
+    rt.warn = origWarn
+  }
+})
+
+test('deleteBot finishes the stop and archive lifecycle when a pre-save cleanup fails with a non-lock error', async (t) => {
+  const { ctx, home, rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  const archivedParts = []
+  const origArchiveSession = ctx.workspaceRegistry.archiveSession
+  ctx.workspaceRegistry.archiveSession = async (sessionId, options) => {
+    archivedParts.push([sessionId, options])
+    return origArchiveSession?.(sessionId, options)
+  }
+  const origSelectRoom = rt.selectRoomSession
+  if (typeof origSelectRoom === 'function') {
+    rt.selectRoomSession = async (...args) => origSelectRoom(...args)
+  }
+  const origReleaseSession = rt.releaseSession
+  const releasedParts = []
+  if (typeof origReleaseSession === 'function') {
+    rt.releaseSession = (sessionId, ...rest) => {
+      releasedParts.push(sessionId)
+      return origReleaseSession(sessionId, ...rest)
+    }
+  }
+  rt.archiveBotMemory = async () => { throw new Error('EIO: memory archive write failed') }
+  rt.forgetBotSecrets = async () => { throw new Error('EIO: secrets store write failed') }
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+    assert.equal(out.deleted, true, 'the committed deletion is still reported as done')
+    assert.equal(rt.botOf('b'), undefined, 'the Bot is gone from memory')
+    assert.equal(archivedParts.some(([sessionId, options]) => sessionId === 'b' && options?.stopActivity === true), true,
+      'the Session must still be archived with stopActivity even when a pre-save cleanup failed')
+    if (typeof origReleaseSession === 'function') {
+      assert.equal(releasedParts.includes('b'), true, 'the Session must still be released')
+    }
+    const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(Object.hasOwn(saved.bots, 'b'), false, 'the deletion must be persisted instead of left for the next unrelated save')
+    assert.equal(warnings.some(line => line.includes('EIO: memory archive write failed')), true, 'the memory archive failure is warned')
+    assert.equal(warnings.some(line => line.includes('EIO: secrets store write failed')), true, 'the secrets cleanup failure is warned')
+  } finally {
+    rt.warn = origWarn
+    ctx.workspaceRegistry.archiveSession = origArchiveSession
+    if (typeof origSelectRoom === 'function') rt.selectRoomSession = origSelectRoom
+    if (typeof origReleaseSession === 'function') rt.releaseSession = origReleaseSession
+  }
+})
+
+test('a post-commit cleanup failure that loses the lease keeps the delete committed and the remaining cleanup running', async (t) => {
+  const { rt, home, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  const origSave = rt.save
+  let committed = false
+  rt.save = async options => {
+    const result = await origSave(options)
+    if (options?.required === true) committed = true
+    return result
+  }
+  const origSelectRoom = rt.selectRoomSession
+  rt.selectRoomSession = async (...args) => {
+    if (committed) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
+    return origSelectRoom?.(...args)
+  }
+  const origReleaseSession = rt.releaseSession
+  const releasedParts = []
+  if (typeof origReleaseSession === 'function') {
+    rt.releaseSession = (sessionId, ...rest) => {
+      releasedParts.push(sessionId)
+      return origReleaseSession(sessionId, ...rest)
+    }
+  }
+  const warnings = []
+  const origWarn = rt.warn
+  rt.warn = (...args) => {
+    warnings.push(args.map(String).join(' '))
+    origWarn?.(...args)
+  }
+  try {
+    const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+    assert.equal(out.deleted, true, 'a cleanup loss after the commit must not flip the committed deletion into a failure')
+    assert.equal(rt.botOf('b'), undefined, 'the Bot stays gone from memory')
+    const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.equal(Object.hasOwn(saved.bots, 'b'), false, 'the deletion stays persisted in state.json')
+    assert.equal(warnings.some(line => line.includes('failed after the commit')), true, 'the post-commit cleanup failure is warned, not raised')
+    if (typeof origReleaseSession === 'function') {
+      assert.equal(releasedParts.includes('b'), true, 'the remaining Session cleanup still runs after the failed selection')
+    }
+  } finally {
+    rt.save = origSave
+    if (origSelectRoom === undefined) delete rt.selectRoomSession
+    else rt.selectRoomSession = origSelectRoom
+    if (typeof origReleaseSession === 'function') rt.releaseSession = origReleaseSession
+    rt.warn = origWarn
+  }
+})
+
+test('delete_bot changes nothing when the team write lease is lost', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  rt.teamWriteLease = () => undefined
+
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Could not delete the Bot: ds-bot lost the state lock/)
+  assert.equal(rt.findBot('Writer') !== undefined, true, 'an ELOCKLOST host must leave the Bot in the state')
+  assert.equal(rt.state.rooms.r1.members.includes('b'), true)
+})
+
+test('delete_bot stops the in-flight work of the deleted Bot', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  await tool('delegate_work', { to: 'Writer', goal: 'check it', when: 'queue', deliver_to: 'me' }, 'a')
+  assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 1)
+
+  const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.equal(out.deleted, true)
+  assert.match(out.message, /^Deleted Writer\./)
+  assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 0, 'the in-flight work was aborted by the deletion')
+})
+
+test('delete_bot re-checks the fences after the approval card comes back', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.requestActionApproval = async () => {
+    // The approval card hangs: while it is open, the target goes private, then the caller
+    // loses its Main role. Each flip must stop the deletion with nothing touched.
+    rt.state.bots.b.private = true
+    return 'allowed-once'
+  }
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Writer became a private Bot while the approval was open/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+
+  rt.state.bots.b.private = false
+  rt.requestActionApproval = async () => {
+    delete rt.state.mainBotIds[rt.state.mainBotIds.indexOf('a')]
+    return 'allowed-once'
+  }
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+
+  rt.state.mainBotIds = ['a']
+  rt.requestActionApproval = async () => {
+    rt.state.bots.b.name = 'Editor'
+    return 'allowed-once'
+  }
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^The Bot confirmed as Writer was renamed to Editor while the approval was open/)
+  assert.equal(rt.findBot('Editor') !== undefined, true, 'a renamed target must stay in the team')
+  rt.state.bots.b.name = 'Writer'
+
+  rt.requestActionApproval = async () => {
+    delete rt.state.bots.b
+    return 'allowed-once'
+  }
+  assert.match((await tool('delete_bot', { bot: 'Writer' }, 'a')).message, /^Writer was already deleted/)
+})
+
+test('delete_bot deletes nothing when the turn is cancelled as the approval resolves', async (t) => {
+  const { rt, stop } = await start(team())
+  t.after(stop)
+  const controller = new AbortController()
+  rt.requestActionApproval = async () => {
+    controller.abort()
+    return 'allowed-once'
+  }
+  const def = rt.teamTools.find(d => d.name === 'delete_bot')
+  const out = await def.execute({ bot: 'Writer' }, { agent: { id: 'a' }, signal: controller.signal })
+  assert.deepEqual(out, { deleted: false, message: 'The deletion was cancelled before it started, so nothing was deleted.' })
+  assert.equal(rt.findBot('Writer') !== undefined, true, 'a cancellation racing the approval must leave the Bot in place')
+})
+
+test('create_bot surfaces delete_bot in the same turn when it creates the first deletable Bot', async (t) => {
+  const { rt, emit, tool, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  emit('a', 'turn/start', { turn: 1 })
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), true, 'the frozen turn scope hides delete_bot with no deletable Bot')
+  const out = await tool('create_bot', { name: 'Painter', role: 'Paint', instructions: 'Paint things.' }, 'a')
+  assert.match(out, /^Created Painter/)
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), false, 'the same turn can delete the Bot it just created')
+  emit('a', 'turn/end', { turn: 1 })
+})
+
+test('create_bot refreshes a frozen no-deletable scope when a deletable Bot appeared mid-turn', async (t) => {
+  const { rt, emit, tool, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  emit('a', 'turn/start', { turn: 1 })
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), true, 'the frozen turn scope hides delete_bot with no deletable Bot')
+  // A deletable Bot appears mid-turn through the GUI or another Main Bot: the live team
+  // has one before create_bot runs, so a live-state check alone would skip the refresh.
+  rt.state.bots.b.private = false
+  const out = await tool('create_bot', { name: 'Painter', role: 'Paint', instructions: 'Paint things.' }, 'a')
+  assert.match(out, /^Created Painter/)
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), false, 'the frozen scope must not keep hiding delete_bot after create_bot')
+  emit('a', 'turn/end', { turn: 1 })
 })
 
 function turnsHost() {

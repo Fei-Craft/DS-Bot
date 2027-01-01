@@ -58,6 +58,16 @@ function cleanBrowserGrants(input) {
   return grants
 }
 
+// Test-only override for the after-delete backoff delays, kept outside the rt surface
+// so the rt ownership contract needs no new external hook.
+let afterDeleteRetryDelaysOverride
+export function setAfterDeleteRetryDelaysForTest(delays) {
+  afterDeleteRetryDelaysOverride = Array.isArray(delays)
+    && delays.every(ms => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0)
+    ? [...delays]
+    : undefined
+}
+
 export function install(rt) {
   const { ctx, defaults, state } = rt
 
@@ -582,6 +592,93 @@ export function install(rt) {
   const deletingRooms = rt.deletingRooms instanceof Set ? rt.deletingRooms : new Set()
   const botDeleteHooks = []
   const botAfterDeleteHooks = []
+  const pendingAfterDelete = new Set()
+  let flushingAfterDelete = false
+  let flushTask = null
+  let rerunAfterDelete = false
+  // Retry timers that fired while another pass was draining carry their own id: the
+  // running pass may be scoped to a different id, so those requests must survive the
+  // pass and select those ids for the next round instead of being dropped with the
+  // timer that made them.
+  const rerunAfterDeleteIds = new Set()
+  // The Bot ids present in the snapshot of the latest successful save. A pending id is
+  // only retired when a published snapshot no longer carries it: an older in-flight
+  // save that serialized the Bot before the deletion must not let the hooks run ahead
+  // of the save that actually removes the Bot from disk.
+  let lastSavedBotIds
+  let warnedMissingSavedBotIds = false
+  // A hook that fails after its save had already persisted the deletion is parked
+  // again; waiting only for an unrelated future save can lose the cleanup when the
+  // host exits first. A bounded backoff retries it against the same saved snapshot,
+  // unref'd so it never holds the process open and cleared on disposal.
+  const afterDeleteRetryDelaysMs = [250, 1000, 5000]
+  const afterDeleteRetryDelays = () => {
+    const configured = afterDeleteRetryDelaysOverride ?? afterDeleteRetryDelaysMs
+    return Array.isArray(configured) && configured.every(ms => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0)
+      ? configured
+      : afterDeleteRetryDelaysMs
+  }
+  // Retry budgets and timers are per deleted Bot: one id exhausting its backoff must
+  // not cut a later deletion's retries short while the earlier one is still parked.
+  const afterDeleteRetryState = new Map()
+  // Entries of `botAfterDeleteHooks` that already succeeded for an id, so a retry for
+  // a different failing hook does not run the succeeded ones a second time.
+  const afterDeleteHookDone = new Map()
+  let disposedAfterDelete = false
+  const clearAfterDeleteRetry = (id) => {
+    const state = afterDeleteRetryState.get(id)
+    if (state?.timer === undefined) return
+    clearTimeout(state.timer)
+    state.timer = undefined
+  }
+  const forgetAfterDeleteRetry = (id) => {
+    clearAfterDeleteRetry(id)
+    afterDeleteRetryState.delete(id)
+    afterDeleteHookDone.delete(id)
+  }
+  const clearAllAfterDeleteRetries = () => {
+    for (const id of afterDeleteRetryState.keys()) clearAfterDeleteRetry(id)
+    afterDeleteRetryState.clear()
+    afterDeleteHookDone.clear()
+  }
+  const scheduleAfterDeleteRetry = (id) => {
+    if (disposedAfterDelete) return
+    let state = afterDeleteRetryState.get(id)
+    if (state === undefined) {
+      state = { attempts: 0, warned: false, timer: undefined }
+      afterDeleteRetryState.set(id, state)
+    }
+    if (state.timer !== undefined) return
+    const delays = afterDeleteRetryDelays()
+    const delay = delays[state.attempts]
+    if (delay === undefined) {
+      if (!state.warned) {
+        state.warned = true
+        rt.warn?.('ds-bot: after-delete hooks for %s are still pending after %d retries; they will run on the next save', id, delays.length)
+      }
+      return
+    }
+    state.attempts += 1
+    state.timer = setTimeout(() => {
+      state.timer = undefined
+      if (disposedAfterDelete) return
+      void flushPendingAfterDelete(id).catch(error => rt.warn?.('ds-bot: after-delete retry failed: %s', error?.message ?? error))
+    }, delay)
+    state.timer.unref?.()
+  }
+  // The flush starts once the triggering save has settled, not inside its write job,
+  // so the hooks' lease capture reads the post-save state the same way deleteBot's
+  // awaited call does and a lease lost with the save is not renewed mid-job.
+  const offSavedAfterDelete = rt.onSaved?.((event) => {
+    lastSavedBotIds = event?.botIds ?? lastSavedBotIds
+    setImmediate(() => { void flushPendingAfterDelete() })
+  })
+  ctx.effect?.(() => () => {
+    disposedAfterDelete = true
+    clearAllAfterDeleteRetries()
+    offSavedAfterDelete?.()
+    pendingAfterDelete.clear()
+  }, 'ds-bot: roster after-delete hooks')
   const botUpdateHooks = []
   const roomDeleteHooks = []
   const notifyBotUpdate = async (bot, prev) => {
@@ -2380,7 +2477,7 @@ export function install(rt) {
     return removed
   }
 
-  // The first Main Bot is the sidebar tile. `replace` gives a Main Bot's place to
+  // The first Main Bot is the sidebar tile (the team's anchor entry). `replace` gives a Main Bot's place to
   // another Bot in one step, so the team never has none; `primary` moves a Bot to the
   // front and keeps the others.
   async function setMain(id, main, { primary = false, replace } = {}) {
@@ -2420,10 +2517,28 @@ export function install(rt) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
+    // Fence the deletion with the team write lease up front: a read-only host or one that
+    // lost the state lock must fail before any turn is stopped or any Session archived.
+    // The captured lease is re-asserted before the irreversible state mutation and before
+    // the state.json commit: the cascade in between awaits hooks, work cancellation,
+    // memory archiving and session release, and a host that stalls past homeLock's stale
+    // window can lose the team to another dsh mid-flight, like deleteRoomInner.
+    let writeLease
+    if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+      writeLease = rt.teamWriteLease()
+      rt.assertTeamWriteLease(writeLease, 'deleteBot')
+    }
     deleting.add(id)
+    // Set once state.json carries the deletion: past this point cleanup failures may
+    // only warn, never relabel the committed delete as torn.
+    let stateCommitted = false
     try {
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
+      // The pre-delete hooks remove disk files (side/btw archives and more): re-assert
+      // the captured lease before they run, so a lock lost while this host stalled
+      // between the entry fence and here aborts before any irreversible effect.
+      if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
       for (const entry of [...botDeleteHooks]) await entry.hook(id)
       // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
       // BEFORE releasing turns, dropping state, or archiving Sessions.
@@ -2436,7 +2551,10 @@ export function install(rt) {
       rt.forgetBotTasks?.(bot)
       rt.forgetBotPermissions?.(id)
       // Before the Bot and its group Sessions leave the state, which the archive reads.
-      const archived = rt.archiveBotMemory(id)
+      const archived = Promise.resolve(rt.archiveBotMemory(id)).then(
+        path => ({ path }),
+        error => ({ error }),
+      )
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
       const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts])
@@ -2453,9 +2571,19 @@ export function install(rt) {
       const releaseRetains = bot.private === true
         ? []
         : [...parts].map(part => rt.retainLocalAgentSession?.(part))
+      let stateMutated = false
       try {
+        if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
         if (closedArchive !== undefined) state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
         delete state.bots[id]
+        stateMutated = true
+        // Any save from here on — this delete's own or a concurrent one — can be the
+        // one that persists the deletion, so the id joins the after-hook set before
+        // the first await. Registering only after saveForDelete left a window where a
+        // concurrent save persisted the deletion unobserved and a shutdown dropped the
+        // never-run hooks with the profile and check scripts still on disk.
+        pendingAfterDelete.add(id)
+        forgetAfterDeleteRetry(id)
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
         const noteCleanups = [rt.deleteSegmentNotes?.([...parts]), rt.deleteRestNote?.([...parts]), rt.deleteResolvedViews?.([...parts])]
@@ -2515,29 +2643,97 @@ export function install(rt) {
           noteCleanups.push(rt.dropGroupSession(room, id))
           touched.push(room)
         }
+        // Auxiliary cleanup must not abort the delete after the Bot already left memory:
+        // a non-lock failure here that escaped would skip the save and the stop/archive
+        // of its Sessions, and the next unrelated save would persist the deletion with
+        // those Sessions still armed. Lock loss still tears the transaction down before
+        // the irreversible secrets purge and commit.
+        // Past the commit (stateCommitted) the deletion is durable on disk: a cleanup
+        // failure here must only warn, because rethrowing would relabel the committed
+        // delete as torn and skip the stop/archive of the remaining Sessions. Before
+        // the commit a lost lock still tears the transaction down.
+        const noteCleanupFailure = (what, error) => {
+          if (stateCommitted) {
+            rt.warn?.('ds-bot: %s cleanup for deleted Bot %s failed after the commit: %s', what, bot.name, error?.message ?? error)
+            return
+          }
+          if (error?.code === 'ELOCKLOST' || rt.readOnly() !== undefined) throw error
+          rt.warn?.('ds-bot: %s cleanup for deleted Bot %s failed: %s', what, bot.name, error?.message ?? error)
+        }
         await Promise.allSettled(noteCleanups)
         await rt.forgetBotRoomReports?.(id, touched)
           .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
-        await followMemberNames(touched)
-        await rt.forgetBotSecrets(id)
-        const archivePath = await archived
+        try {
+          await followMemberNames(touched)
+        } catch (error) {
+          noteCleanupFailure('group title', error)
+        }
+        const archiveResult = await archived
+        const archivePath = archiveResult.path
+        if ('error' in archiveResult) noteCleanupFailure('memory archive', archiveResult.error)
         if (closedArchive !== undefined) {
           // No path means nothing was moved: a memory that stayed in place is a region already.
           if (archivePath !== undefined) closedArchive.archivePath = archivePath
           delete closedArchive.archiving
         }
-        const failed = await saveForDelete()
-        for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+        // Re-assert the lease before the last irreversible cleanup and the commit, so a
+        // lock lost during the awaits above skips the secrets purge as well.
+        if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
+        try {
+          await rt.forgetBotSecrets(id)
+        } catch (error) {
+          noteCleanupFailure('secrets', error)
+        }
+        // A transient failure here leaves the deletion in memory for a later save to
+        // persist, and the id waits in pendingAfterDelete until that save's flush.
+        const failed = await saveForDelete(writeLease)
+        if (failed === undefined) stateCommitted = true
+        for (const room of touched) {
+          try {
+            await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+          } catch (error) {
+            noteCleanupFailure('group Session selection', error)
+          }
+        }
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
         // Past parts are archived too: a part move can leave tasks on the old Session,
         // which otherwise stays armed and invisible. Already-archived ids are a no-op.
         for (const part of parts) {
           await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
             .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
-          rt.releaseSession?.(part, { reason: 'bot-deleted' })
+          try {
+            rt.releaseSession?.(part, { reason: 'bot-deleted' })
+          } catch (error) {
+            noteCleanupFailure('Session release', error)
+          }
         }
-        if (failed !== undefined) throw failed
-        for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
+        if (failed !== undefined) {
+          // The Bot is already gone from memory and stopped; only the state.json commit
+          // failed. Mark the error so delete_bot reports the removal and the pending save
+          // instead of telling the caller the deletion failed (a retry would now say the
+          // Bot does not exist). Keep the original message and an existing code intact.
+          if (failed !== null && typeof failed === 'object') {
+            try {
+              if (failed.code === undefined) failed.code = 'BOT_DELETED_SAVE_FAILED'
+              failed.deletedLocally = true
+            } catch { /* a frozen error still carries its original message */ }
+          }
+          throw failed
+        }
+        // The save above emitted onSaved, so the flush owns this id's hooks; joining
+        // it keeps the cleanup inside deleteBot's await and drains ids that queued
+        // while it ran.
+        await flushPendingAfterDelete()
+      } catch (error) {
+        // A failure after the Bot left memory but before state.json was committed leaves
+        // this host torn: the in-memory team is partly cleaned while disk still carries
+        // the Bot. The transient-save path marks deletedLocally instead, because that
+        // deletion is kept in memory for the next save.
+        if (stateMutated && !stateCommitted && error?.deletedLocally !== true) {
+          try { error.stateTorn = true } catch { /* a frozen error still carries its message */ }
+          rt.warn?.('ds-bot: deleteBot for %s failed after the local state was partly cleaned (%s); state.json still has the Bot, so this host must reload the team state or restart before deleting it again', bot.name, error?.message ?? error)
+        }
+        throw error
       } finally {
         for (const release of releaseRetains) release?.()
       }
@@ -2546,13 +2742,114 @@ export function install(rt) {
     }
   }
 
+  // Each id is claimed out of the set before its hooks run, so the onSaved trigger
+  // and deleteBot's awaited call share one drain instead of running hooks twice. A
+  // failed hook parks the id for a bounded backoff retry (and any later save) rather
+  // than retrying inside the drain, and ids registered while the drain runs are picked
+  // up by a further round, so a flush that overlaps a new registration never drops it.
+  // A retry timer that fires during a pass is queued for a further round as well, so a
+  // retry aimed at one id is never lost to a pass that is scoped to another id.
+  function flushPendingAfterDelete(retryId) {
+    if (disposedAfterDelete) return Promise.resolve()
+    if (retryId !== undefined && !pendingAfterDelete.has(retryId)) return Promise.resolve()
+    if (flushingAfterDelete) {
+      if (retryId === undefined) rerunAfterDelete = true
+      else rerunAfterDeleteIds.add(retryId)
+      return flushTask
+    }
+    if (pendingAfterDelete.size === 0) return Promise.resolve()
+    if (lastSavedBotIds === undefined) {
+      if (!warnedMissingSavedBotIds) {
+        warnedMissingSavedBotIds = true
+        rt.warn?.('ds-bot: after-delete hooks are waiting for a save snapshot carrying botIds; the saved event did not include them')
+      }
+      return Promise.resolve()
+    }
+    flushingAfterDelete = true
+    // The first round services this call; later rounds take the requests that arrived
+    // while it ran. A full request (no id) selects every pending id, while a timer
+    // retry selects only its own id so other parked ids keep their own backoff.
+    let selectAll = retryId === undefined
+    let selectIds = new Set(retryId === undefined ? [] : [retryId])
+    const task = (async () => {
+      const failedIds = []
+      try {
+        do {
+          rerunAfterDelete = false
+          rerunAfterDeleteIds.clear()
+          while (pendingAfterDelete.size > 0) {
+            let consumed = false
+            for (const id of [...pendingAfterDelete]) {
+              if (!selectAll && !selectIds.has(id)) continue
+              if (lastSavedBotIds.has(id)) continue
+              pendingAfterDelete.delete(id)
+              consumed = true
+              if (rt.botOf(id) !== undefined) {
+                forgetAfterDeleteRetry(id)
+                continue
+              }
+              let done = afterDeleteHookDone.get(id)
+              if (done === undefined) {
+                done = new Set()
+                afterDeleteHookDone.set(id, done)
+              }
+              let failed = false
+              for (const entry of [...botAfterDeleteHooks]) {
+                if (done.has(entry)) continue
+                try {
+                  await entry.hook(id)
+                  done.add(entry)
+                } catch (error) {
+                  failed = true
+                  rt.warn?.('ds-bot: onBotDelete hook failed for %s: %s', id, error?.message ?? error)
+                }
+              }
+              if (failed) failedIds.push(id)
+              else forgetAfterDeleteRetry(id)
+            }
+            if (!consumed) break
+          }
+          if (rerunAfterDelete) {
+            selectAll = true
+            selectIds = new Set()
+          } else if (rerunAfterDeleteIds.size > 0) {
+            selectAll = false
+            selectIds = new Set(rerunAfterDeleteIds)
+          } else {
+            break
+          }
+        } while (pendingAfterDelete.size > 0)
+      } finally {
+        flushingAfterDelete = false
+        flushTask = null
+        rerunAfterDelete = false
+        rerunAfterDeleteIds.clear()
+        if (disposedAfterDelete) {
+          pendingAfterDelete.clear()
+          clearAllAfterDeleteRetries()
+        } else {
+          for (const id of failedIds) {
+            pendingAfterDelete.add(id)
+            scheduleAfterDeleteRetry(id)
+          }
+        }
+      }
+    })()
+    flushTask = task
+    return task
+  }
+
   // A deletion whose save fails stays in memory, and the next save writes it, so its
   // Sessions are stopped anyway: left armed, their scheduled tasks would keep running
   // with nothing in the team to show or delete them. Only a host that lost the team
   // to another dsh keeps them, since the other host's copy still has them.
-  async function saveForDelete() {
+  async function saveForDelete(lease) {
     try {
-      await rt.save({ required: true })
+      // Carrying the captured lease fences the state.json commit itself: the store
+      // re-asserts the lease at queue entry and again inside the write job, so a lock
+      // lost between the last checkpoint and the commit fails the delete's own save
+      // instead of being papered over by a later ordinary save.
+      await rt.save({ required: true, lease })
       return undefined
     } catch (error) {
       if (error?.code === 'ELOCKLOST' || rt.readOnly() !== undefined) throw error
