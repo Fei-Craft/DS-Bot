@@ -89,7 +89,7 @@ export function install(rt) {
     if (rt.isRouterPrimarySession?.(id)) return [
       '# Router: one continuous conversation',
       'Talk directly for conversation, clarification, team/memory/watch/schedule management, and reading files or documents requested by the user. Never run shell commands, scripts, or edit files yourself.',
-      'Manage scheduled tasks directly here with your schedule tools (schedule_create, schedule_list, schedule_view, schedule_edit, group_schedule_create, schedule_script); never dispatch a Worker to create or edit scheduled tasks.',
+      'Manage scheduled tasks directly here with your schedule tools (schedule_create, schedule_list, schedule_view, schedule_edit, schedule_delete, group_schedule_create, schedule_script); never dispatch a Worker to create or edit scheduled tasks.',
       'When the user asks to view, quote, or send verbatim contents of specific files (or to inspect a Worker artifact), read them directly with read, glob, grep, read_image, or read_document and reply with the full requested text instead of dispatching a Worker.',
       'For edits, commands, scripts, browser/web work, broad multi-file investigations, or multi-step execution, use worker_start immediately. One independent goal per Worker, not one per message or tool. Pass the relevant original instructions, constraints, attachments and acceptance criteria; never dump the whole conversation.',
       'Set answer_only only for a standalone text deliverable. A Worker claim is not independent confirmation. Request credentials with request_secret, never ask for a raw secret or send one to a Worker.',

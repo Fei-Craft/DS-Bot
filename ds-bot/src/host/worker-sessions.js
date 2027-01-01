@@ -6,6 +6,7 @@ import { isContextOnlySource } from './context-messages.js'
 import { sameImOrigin } from './im/origin.js'
 import { splitRef } from './text.js'
 import { WORKER_REF_PREFIX } from '../shared/worker-source.js'
+import { workerLook } from './worker-look.js'
 import { WORKER_LIMITS, activeWorker, checkBatchSize, waitingWorker } from './worker-journal.js'
 import {
   INSPECT_DEFAULT_LIMIT,
@@ -117,7 +118,7 @@ export function install(rt) {
     if (w.sessionId) owners.set(w.sessionId, w)
     for (const sid of w.previousSessions ?? []) {
       owners.set(sid, {
-        id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir, sessionId: sid, model: w.model, status: 'retired',
+        id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir, sessionId: sid, model: w.model, color: w.color, status: 'retired',
         ...(w.dropSchedules === true ? { dropSchedules: true } : {}),
       })
     }
@@ -872,6 +873,8 @@ export function install(rt) {
     if (created) {
       changed(worker)
       schedule()
+      const room = worker.roomId && rt.roomOf(worker.roomId)
+      if (room) rt.sayWorkerStarted?.(room, bot, worker)
     }
     return { worker_id: worker.id, ...briefOf(worker) }
   }
@@ -881,6 +884,8 @@ export function install(rt) {
     if (!bot || retiringOwner(botId)) throw new Error('Unknown Bot')
     requireRouter(botId)
     if (typeof goal !== 'string' || !goal.trim()) throw new Error('A Worker needs a goal')
+    // A configured model's ID may hold spaces, so only its two parts are required.
+    if (model && !splitRef(model)?.model.trim()) throw new Error('Choose a Worker model or local agent')
     const parentSessionId = rt.chatOf(botId)
     const { worker, created } = journal().accept({
       botId, ...workerRoute(model ? { ...bot, workerModel: model } : bot, rt.state?.prefs?.workerConfig, profile ? { profile, model, effort } : { effort }),
@@ -1059,7 +1064,7 @@ export function install(rt) {
     return publicRow(w)
   }
   function publicRow(w) {
-    const row = { ...briefOf(w), effort: w.effort, startedAt: w.startedAt, workDir: w.workDir }
+    const row = { ...briefOf(w), look: workerLook(w, rt.botOf(w.botId)), effort: w.effort, startedAt: w.startedAt, workDir: w.workDir }
     // A turn may only become hidden at turn/end, after the receipt landed.
     if (!w.roomId && w.report) {
       const sid = w.resultSessionId ?? w.parentSessionId
