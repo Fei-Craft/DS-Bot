@@ -6,11 +6,27 @@ import { t } from '../i18n.js'
 
 const baseNameOf = path => String(path ?? '').split(/[\\/]/).filter(Boolean).at(-1) || String(path ?? '')
 
+function hasTextSelectionIn(node) {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function' || !node?.contains) return false
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || String(selection.toString?.() ?? '') === '') return false
+  if (typeof selection.containsNode === 'function') {
+    try {
+      if (selection.containsNode(node, true)) return true
+    } catch {
+      // Fall back to anchor/focus containment for partial DOM mocks.
+    }
+  }
+  const { anchorNode, focusNode } = selection
+  return Boolean((anchorNode && node.contains(anchorNode)) || (focusNode && node.contains(focusNode)))
+}
+
 export function DeepViewFileRows({
   files = [],
   collapseAt = 3,
   onOpen = null,
   actions = null,
+  onContextMenu = null,
   renderImage = null,
   variant = 'list',
   ariaLabel = undefined,
@@ -61,7 +77,18 @@ export function DeepViewFileRows({
     const iconNode = file.icon
       ? file.icon
       : h('span', { className: 'dsb-deliverable-icon', 'aria-hidden': true }, h(FileIcon))
-    const card = h('div', { key, className: 'dsb-deliverable' },
+    const card = h('div', {
+      key,
+      className: 'dsb-deliverable',
+      onContextMenu: typeof onContextMenu === 'function'
+        ? (event) => {
+            if (hasTextSelectionIn(event?.currentTarget)) return
+            // Contract: onContextMenu returns truthy iff it opened a custom menu.
+            const opened = onContextMenu(file, index, event)
+            if (opened) event?.preventDefault?.()
+          }
+        : undefined,
+    },
       iconNode,
       h('span', { className: 'dsb-deliverable-text' },
         canOpen
@@ -86,7 +113,7 @@ export function DeepViewFileRows({
                   'aria-label': act.label,
                   title: act.title ?? act.label,
                   onClick: act.onClick,
-                }, act.icon)
+                }, typeof act.icon === 'function' ? h(act.icon) : act.icon)
           )))
         : null)
     return typeof renderImage === 'function' && file.image === true

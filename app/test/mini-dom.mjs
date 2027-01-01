@@ -216,27 +216,45 @@ class FragmentMini extends NodeMini {
   }
 }
 
+function matchToken(element, token) {
+  if (token.startsWith('.')) return element.className.split(/\s+/).includes(token.slice(1))
+  if (token.startsWith('#')) return element.id === token.slice(1)
+  if (token.startsWith('[') && token.endsWith(']')) {
+    const inner = token.slice(1, -1)
+    const caret = inner.indexOf('^=')
+    if (caret !== -1) {
+      const key = inner.slice(0, caret).trim()
+      const val = inner.slice(caret + 2).trim().replace(/^['"]|['"]$/g, '')
+      const actual = element.getAttribute(key)
+      return actual !== null && actual.startsWith(val)
+    }
+    const eq = inner.indexOf('=')
+    if (eq === -1) return element.hasAttribute(inner.trim())
+    const key = inner.slice(0, eq).trim()
+    const val = inner.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '')
+    return element.getAttribute(key) === val
+  }
+  if (token === ':disabled') return element.disabled === true
+  if (token.startsWith(':not(') && token.endsWith(')')) return !matchesSimple(element, token.slice(5, -1))
+  if (token.startsWith(':')) return false
+  return element.localName === token.toLowerCase()
+}
+
 function matchesSimple(element, selector) {
+  const tokenRe = /([a-zA-Z0-9_-]+|\.[a-zA-Z0-9_-]+|#[a-zA-Z0-9_-]+|\[[^\]]+\]|:not\([^)]+\)|:[a-zA-Z-]+)/y
   for (const part of String(selector).split(',')) {
     const trimmed = part.trim()
     if (trimmed === '') continue
-    if (trimmed.startsWith('.')) {
-      if (element.className.split(/\s+/).includes(trimmed.slice(1))) return true
-    } else if (trimmed.startsWith('#')) {
-      if (element.id === trimmed.slice(1)) return true
-    } else if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-      const inner = trimmed.slice(1, -1)
-      const eq = inner.indexOf('=')
-      if (eq === -1) {
-        if (element.hasAttribute(inner)) return true
-      } else {
-        const key = inner.slice(0, eq).trim()
-        const val = inner.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '')
-        if (element.getAttribute(key) === val) return true
-      }
-    } else if (element.localName === trimmed.toLowerCase()) {
-      return true
+    tokenRe.lastIndex = 0
+    let ok = true
+    let count = 0
+    while (tokenRe.lastIndex < trimmed.length) {
+      const m = tokenRe.exec(trimmed)
+      if (!m) { ok = false; break }
+      count += 1
+      if (!matchToken(element, m[1])) { ok = false; break }
     }
+    if (ok && count > 0) return true
   }
   return false
 }

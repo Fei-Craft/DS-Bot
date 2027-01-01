@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
+import { existsSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 import { ES } from '../src/client/locales/es.js'
 
 // The tool cells and the card docks, bundled once and rendered with a minimal React:
@@ -58,11 +60,17 @@ const clipboard = {}
 class ClipboardItem {
   constructor(items) { this.getType = type => Promise.resolve(items[type]) }
 }
+const workspaceOpenCalls = []
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   document: { hidden: false, addEventListener() {}, removeEventListener() {} }, TextEncoder, MutationObserver: FakeObserver,
   navigator: { clipboard }, ClipboardItem, Blob,
+  fetch: (_url, init) => {
+    const body = JSON.parse(init?.body ?? '{}')
+    if (body.endpoint === 'workspace-open') workspaceOpenCalls.push(body.payload)
+    return Promise.resolve({ ok: true, json: async () => ({ ok: true }) })
+  },
   setTimeout: (fn) => { const timer = { fn }; timers.add(timer); return timer },
   clearTimeout: timer => timers.delete(timer),
   require: (name) => {
@@ -1809,6 +1817,86 @@ test('#3204: only a profile update gets a visible event in the passive context c
   assert.ok(emptied(expand(ProfileUpdateCell({ node: {} }))))
 })
 
+test('#4558: PresentedFiles exposes reveal, open-external, save, and context menu handler on deliverable cards', async () => {
+  const notices = []
+  const opened = []
+  const reveals = []
+  const replies = [
+    {
+      botId: 'writer',
+      text: 'Delivered.',
+      presented: [{ path: '/work/report.md', description: 'Summary', sessionId: 'member-s1', seq: 4, index: 1 }],
+    },
+  ]
+  const out = show(call('group_relay', 'direct', { content: { replies } }), {
+    sessionId: 'room',
+    openFile: path => { opened.push(path); return Promise.resolve() },
+    actions: {
+      revealFolder: target => { reveals.push(target); return Promise.resolve() },
+      notice: msg => notices.push(msg),
+    },
+  })
+  const card = find(out, node => node.props?.className === 'dsb-deliverable')
+  assert.ok(card, 'deliverable card renders')
+  assert.equal(typeof card.props.onContextMenu, 'function', 'deliverable card binds onContextMenu')
+  const actionButtons = findAll(card, node => node.type === 'button' && typeof node.props?.['data-deliverable-action'] === 'string')
+  assert.deepEqual(actionButtons.map(node => node.props['data-deliverable-action']), ['reveal', 'open-external', 'save'])
+
+  sets.length = 0
+  let prevented = false
+  card.props.onContextMenu({ preventDefault: () => { prevented = true }, clientX: 40, clientY: 60, currentTarget: card })
+  assert.equal(prevented, true, 'right-click prevents browser default menu when no text is selected')
+  const menuState = sets.find(entry => entry && Array.isArray(entry.items))
+  assert.ok(menuState, 'context menu state is captured')
+  assert.equal(menuState.trigger, card, 'menu trigger comes from event.currentTarget')
+  const menuActions = menuState.items.filter(item => !item.sep)
+  assert.deepEqual(Array.from(menuActions, item => item.key), ['open', 'reveal', 'open-external', 'save', 'copy-path'])
+  assert.deepEqual(Array.from(menuActions, item => item.label), ['Open', 'Reveal in folder', 'Open externally', 'Save', 'Copy path'])
+
+  workspaceOpenCalls.length = 0
+  menuActions.find(item => item.key === 'reveal').onClick()
+  menuActions.find(item => item.key === 'open-external').onClick()
+  assert.equal(workspaceOpenCalls.length, 2, 'reveal and open-external call workspace-open')
+  for (const payload of workspaceOpenCalls) {
+    assert.equal(payload.sessionId, 'member-s1', 'workspace-open scopes to file.sessionId rather than room sessionId')
+    assert.equal(payload.path, '/work/report.md')
+  }
+  assert.deepEqual(workspaceOpenCalls.map(item => item.action), ['reveal', 'open'])
+})
+
+test('#4642: PresentedFiles hides reveal and open-external when file.sessionId is absent even in a room', async () => {
+  const reveals = []
+  const replies = [
+    {
+      botId: 'writer',
+      text: 'Legacy file.',
+      presented: [{ path: 'report.md', description: 'Legacy' }],
+    },
+  ]
+  sets.length = 0
+  const out = show(call('group_relay', 'direct', { content: { replies } }), {
+    sessionId: 'room-1',
+    openFile: () => Promise.resolve(),
+    actions: {
+      revealFolder: target => { reveals.push(target); return Promise.resolve() },
+      notice: () => {},
+    },
+  })
+  const card = find(out, node => node.props?.className === 'dsb-deliverable')
+  assert.ok(card, 'deliverable card renders')
+  const actionButtons = findAll(card, node => node.type === 'button' && typeof node.props?.['data-deliverable-action'] === 'string')
+  assert.deepEqual(actionButtons.map(node => node.props['data-deliverable-action']), [], 'must not expose room-scoped reveal or open-external without file.sessionId')
+
+  card.props.onContextMenu({ preventDefault: () => {}, clientX: 10, clientY: 20, currentTarget: card })
+  const menuState = sets.find(entry => entry && Array.isArray(entry.items))
+  assert.ok(menuState, 'context menu still opens for Open and Copy path')
+  assert.deepEqual(
+    Array.from(menuState.items.filter(item => !item.sep), item => item.key),
+    ['open', 'copy-path'],
+  )
+  assert.deepEqual(reveals, [], 'never calls room-scoped revealFolder when file.sessionId is absent')
+})
+
 test('TriggerCell hides internal code-mode soft reminders while keeping background script notices visible', () => {
   const renderCodeMode = (key, content, source = { kind: 'code-mode', internal: true }) => {
     const out = expand(TriggerCell({
@@ -1855,4 +1943,253 @@ test('TriggerCell hides internal code-mode soft reminders while keeping backgrou
   )
   assert.ok(!emptied(scriptNotify), 'background script notify trigger must remain visible')
   assert.match(text(scriptNotify), /\[Script notify \(rc-bg-1\)\]/, 'script notify summary stays visible')
+})
+
+const walkR5Tree = (node, visit) => {
+  if (Array.isArray(node)) { for (const child of node) walkR5Tree(child, visit); return }
+  if (!node || typeof node !== 'object') return
+  visit(node)
+  walkR5Tree(node.children ?? [], visit)
+}
+const findR5Node = (node, pred) => {
+  let hit = null
+  walkR5Tree(node, n => { if (!hit && pred(n)) hit = n })
+  return hit
+}
+
+async function loadR5BundleCode() {
+  const cursorSpec = existsSync(fileURLToPath(new URL('../src/client/ui/cursor-menu.js', import.meta.url)))
+    ? './src/client/ui/cursor-menu.js'
+    : './src/client/ui/popover.js'
+  return loadClientBundle([
+    "export { DeepViewFileRows } from './src/client/ui/file-rows.js'",
+    "export { PresentedFiles } from './src/client/user-message.js'",
+    'export { CursorMenu } from ' + JSON.stringify(cursorSpec),
+  ].join('\n'))
+}
+
+function createR5Env(code) {
+  const fake = makeStatefulReact()
+  const mod = { exports: {} }
+  const docListeners = []
+  const winListeners = []
+  const selection = { current: { isCollapsed: true, toString: () => '', anchorNode: null, focusNode: null } }
+  const doc = {
+    body: {},
+    documentElement: { dataset: {} },
+    activeElement: null,
+    scrollingElement: null,
+    addEventListener(type, fn, capture) { docListeners.push({ type, fn, capture: Boolean(capture) }) },
+    removeEventListener(type, fn, capture) {
+      const idx = docListeners.findIndex(l => l.type === type && l.fn === fn && l.capture === Boolean(capture))
+      if (idx !== -1) docListeners.splice(idx, 1)
+    },
+    querySelectorAll: () => [],
+  }
+  doc.scrollingElement = { nodeType: 1, contains: () => false, tag: 'html-scroll' }
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    addEventListener(type, fn, capture) { winListeners.push({ type, fn, capture: Boolean(capture) }) },
+    removeEventListener(type, fn, capture) {
+      const idx = winListeners.findIndex(l => l.type === type && l.fn === fn && l.capture === Boolean(capture))
+      if (idx !== -1) winListeners.splice(idx, 1)
+    },
+  }
+  runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    document: doc,
+    window: win,
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
+    console,
+    fetch: () => Promise.resolve({ ok: true, json: async () => ({ ok: true }) }),
+    require: (name) => {
+      if (name === 'react') return fake.React
+      if (name === 'react-dom') return { createPortal: node => node }
+      if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
+      return {}
+    },
+  })
+  const renderFileRows = (props, onSelect) => {
+    win.getSelection = () => selection.current
+    const tree = fake.render(fake.React.createElement(mod.exports.DeepViewFileRows, props))
+    const card = findR5Node(tree, n => n.props?.className === 'dsb-deliverable')
+    assert.ok(card, 'deliverable card rendered')
+    return { card, select: value => { selection.current = value }, onSelect }
+  }
+  const attachMenuRef = (tree, menuNode) => {
+    walkR5Tree(tree, (n) => {
+      const cls = typeof n.props?.className === 'string' ? n.props.className.split(/\s+/) : []
+      if (cls.includes('bt-menu') && !cls.includes('bt-menu-scroll') && n.props?.ref && typeof n.props.ref === 'object') {
+        n.props.ref.current = menuNode
+      }
+    })
+  }
+  const pressEscape = () => {
+    const event = {
+      key: 'Escape', defaultPrevented: false, isComposing: false, keyCode: 0,
+      preventDefault() { this.defaultPrevented = true },
+      stopPropagation() {},
+    }
+    for (const l of [...docListeners]) if (l.type === 'keydown' && l.capture) l.fn(event)
+    if (!event.defaultPrevented) for (const l of [...winListeners]) if (l.type === 'keydown' && !l.capture) l.fn(event)
+  }
+  return { fake, mod, doc, win, winListeners, selection, renderFileRows, attachMenuRef, pressEscape }
+}
+
+test('#4642 R5 P2-3: cross-card selection containing the card keeps native menu with containsNode and safe fallbacks', async () => {
+  const code = await loadR5BundleCode()
+  const { renderFileRows, selection } = createR5Env(code)
+  const cardNode = { tag: 'card', contains: target => target === 'card-inner' }
+  let menuCalls = 0
+  let prevented = 0
+  const onContextMenu = () => { menuCalls += 1; return true }
+  const { card } = renderFileRows({
+    files: [{ path: '/work/a.md', name: 'a.md' }],
+    onContextMenu,
+  })
+  const rightClick = () => card.props.onContextMenu({
+    currentTarget: cardNode,
+    preventDefault: () => { prevented += 1 },
+    clientX: 10,
+    clientY: 20,
+  })
+
+  selection.current = {
+    isCollapsed: false,
+    toString: () => 'spans whole card',
+    anchorNode: 'outside-before',
+    focusNode: 'outside-after',
+    containsNode: (node, partial) => node === cardNode && partial === true,
+  }
+  rightClick()
+  assert.equal(menuCalls, 0, 'cross-card selection covering card does not open custom menu')
+  assert.equal(prevented, 0, 'cross-card selection leaves native menu unprevented')
+
+  selection.current = {
+    isCollapsed: false,
+    toString: () => 'inside text',
+    anchorNode: 'card-inner',
+    focusNode: 'outside-after',
+    containsNode: () => { throw new Error('containsNode unsupported in mock') },
+  }
+  rightClick()
+  assert.equal(menuCalls, 0, 'throwing containsNode falls back to anchor containment')
+  assert.equal(prevented, 0)
+
+  selection.current = {
+    isCollapsed: false,
+    toString: () => 'elsewhere',
+    anchorNode: 'outside-before',
+    focusNode: 'outside-after',
+  }
+  rightClick()
+  assert.equal(menuCalls, 1, 'without containsNode falls back to endpoints and opens when selection outside card')
+  assert.equal(prevented, 1, 'truthy onContextMenu prevents default')
+})
+
+test('#4642 R5 P2-4: empty menu callbacks return falsy and never prevent native context menu', async () => {
+  const code = await loadR5BundleCode()
+  const { renderFileRows, selection } = createR5Env(code)
+  selection.current = { isCollapsed: true, toString: () => '', anchorNode: null, focusNode: null }
+  const cardNode = { contains: () => false }
+  let directPrevented = 0
+  const directFalse = renderFileRows({ files: [{ path: '/work/a.md', name: 'a.md' }], onContextMenu: () => false })
+  directFalse.card.props.onContextMenu({ currentTarget: cardNode, preventDefault: () => { directPrevented += 1 } })
+  assert.equal(directPrevented, 0, 'DeepViewFileRows must not preventDefault when onContextMenu returns false')
+  directFalse.card.props.onContextMenu({ currentTarget: cardNode, preventDefault: () => { directPrevented += 1 } })
+  assert.equal(directPrevented, 0)
+
+  const fakeModEnv = createR5Env(code)
+  let presentedPrevented = 0
+  const tree = fakeModEnv.fake.render(fakeModEnv.fake.React.createElement(fakeModEnv.mod.exports.PresentedFiles, {
+    files: [{ name: 'unnamed-only' }],
+    openFile: undefined,
+    actions: {},
+  }))
+  const card = findR5Node(tree, n => n.props?.className === 'dsb-deliverable')
+  assert.ok(card, 'PresentedFiles renders card for pathless file')
+  const ret = card.props.onContextMenu({
+    currentTarget: cardNode,
+    clientX: 5,
+    clientY: 6,
+    preventDefault: () => { presentedPrevented += 1 },
+  })
+  assert.equal(presentedPrevented, 0, 'PresentedFiles with empty menuItems must leave native menu open')
+  assert.ok(ret === undefined || ret === false, 'DeepViewFileRows ignores return value, callback result is internal')
+})
+
+test('#4642 R5 P2-1: CursorMenu closes only for document, scrollingElement or owner ancestor scroll', async () => {
+  const code = await loadR5BundleCode()
+  const { fake, mod, doc, winListeners, attachMenuRef } = createR5Env(code)
+  const ownerEl = { tag: 'trigger-owner', contains: t => t === ownerEl }
+  const ownerAncestor = { nodeType: 1, contains: t => t === ownerEl || t === ownerAncestor }
+  const menuChild = { nodeType: 1, contains: () => false }
+  const menuNode = {
+    contains: t => t === menuNode || t === menuChild,
+    querySelector: () => null,
+    getBoundingClientRect: () => ({ width: 120, height: 60 }),
+    focus() {},
+  }
+  let closeCalls = 0
+  const onClose = () => { closeCalls += 1 }
+  const props = { menu: { x: 10, y: 20, trigger: ownerEl, name: 'Menu' }, onClose, label: 'Menu' }
+  fake.render(fake.React.createElement(mod.exports.CursorMenu, props), tree => attachMenuRef(tree, menuNode))
+  const registered = winListeners.filter(l => l.type === 'scroll').map(l => l.fn)
+  assert.ok(registered.length > 0, 'capture scroll listener registered')
+
+  const fireScroll = target => { for (const fn of registered) fn({ target }) }
+  fireScroll({ nodeType: 1, contains: () => false })
+  assert.equal(closeCalls, 0, 'unrelated container scroll must not close CursorMenu')
+  fireScroll(menuChild)
+  assert.equal(closeCalls, 0, 'scroll inside menu must not close CursorMenu')
+  fireScroll(ownerAncestor)
+  assert.equal(closeCalls, 1, 'owner ancestor scroll closes CursorMenu')
+  fireScroll(doc.scrollingElement)
+  assert.equal(closeCalls, 2, 'document.scrollingElement scroll closes CursorMenu')
+  fake.unmount()
+})
+
+test('#4642 R5 P2-2: CursorMenu refreshes restoreRef on direct trigger switch so Escape restores new trigger', async () => {
+  const code = await loadR5BundleCode()
+  const { fake, mod, doc, attachMenuRef, pressEscape } = createR5Env(code)
+  const makeFocusable = tag => ({
+    tagName: tag,
+    tabIndex: 0,
+    isConnected: true,
+    focusCount: 0,
+    focus() { this.focusCount += 1; doc.activeElement = this },
+  })
+  const triggerA = makeFocusable('BUTTON')
+  const triggerB = makeFocusable('BUTTON')
+  const menuItemNode = { tagName: 'BUTTON', tabIndex: 0, isConnected: true, focus() { doc.activeElement = menuItemNode } }
+  const menuNode = {
+    contains: t => t === menuNode || t === menuItemNode,
+    querySelector: () => menuItemNode,
+    getBoundingClientRect: () => ({ width: 140, height: 80 }),
+    focus() { doc.activeElement = menuNode },
+  }
+
+  let closeCount = 0
+  doc.activeElement = triggerA
+  fake.render(fake.React.createElement(mod.exports.CursorMenu, {
+    menu: { x: 10, y: 20, trigger: triggerA, name: 'A' },
+    onClose: () => { closeCount += 1 },
+  }), tree => attachMenuRef(tree, menuNode))
+  assert.equal(doc.activeElement, menuItemNode, 'menu item focused on open A')
+
+  fake.render(fake.React.createElement(mod.exports.CursorMenu, {
+    menu: { x: 40, y: 60, trigger: triggerB, name: 'B' },
+    onClose: () => { closeCount += 1 },
+  }), tree => attachMenuRef(tree, menuNode))
+
+  pressEscape()
+  assert.equal(closeCount, 1, 'Escape invokes onClose')
+  assert.equal(triggerB.focusCount, 1, 'Escape restores focus to current card B trigger')
+  assert.equal(triggerA.focusCount, 0, 'Escape must not restore focus to stale card A trigger')
+  fake.unmount()
 })

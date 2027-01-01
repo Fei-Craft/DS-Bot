@@ -20,6 +20,16 @@ const { outputFiles } = await build({
   write: false,
   logLevel: 'silent',
   external: ['react', 'react-dom'],
+  plugins: [{
+    name: 'session-rare-rows-dsh-primitives',
+    setup(bundler) {
+      bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({
+        path: fileURLToPath(new URL('../ui/src/primitives.js', import.meta.url)),
+        // ModelRetryRow never uses the file menu. Skip its DOM initialization in this timer-only VM.
+        sideEffects: false,
+      }))
+    },
+  }],
 })
 
 function createRetryHarness({ initialNow = 100_000, initialHidden = false } = {}) {

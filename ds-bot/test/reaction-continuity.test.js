@@ -988,7 +988,7 @@ test('#3544: malformed earlier file rows do not hide valid cards', async (t) => 
   t.after(() => inst.unmount())
   inst.render()
   await tick()
-  const cards = all(inst.render(), n => n.props?.['aria-label']?.startsWith('Open '))
+  const cards = all(inst.render(), n => n.props?.className === 'dsb-deliverable-link' && n.props?.['aria-label']?.startsWith('Open '))
   assert.equal(cards.length, 1)
   assert.equal(cards[0].props['aria-label'], 'Open ok.md')
 })
