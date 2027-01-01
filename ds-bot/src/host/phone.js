@@ -54,6 +54,7 @@ import {
   validateSshTarget,
 } from './phone-transports.js'
 import { replaceFileSync, syncDirRequiredSync, syncDirSync, writeFileFlushedSync } from './files.js'
+import { pendingCardEntries } from './pending-cards.js'
 import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import {
   DEFAULT_CLOUD_AUTH_ISSUER,
@@ -1937,7 +1938,7 @@ export function install(rt, {
         ? payload.questionId
         : (typeof payload?.id === 'string' ? payload.id : '')
       if (cardId !== '') {
-        for (const [sid, card] of Object.entries(rt.state?.questions ?? {})) {
+        for (const [sid, card] of pendingCardEntries(rt.state ?? {}, 'question')) {
           if (card?.id === cardId && isBrowserDeniedSession(sid)) return true
         }
       }
@@ -1947,7 +1948,7 @@ export function install(rt, {
         ? payload.viewId
         : (typeof payload?.id === 'string' ? payload.id : '')
       if (cardId !== '') {
-        for (const [sid, card] of Object.entries(rt.state?.views ?? {})) {
+        for (const [sid, card] of pendingCardEntries(rt.state ?? {}, 'view')) {
           if (card?.id === cardId && isBrowserDeniedSession(sid)) return true
         }
       }

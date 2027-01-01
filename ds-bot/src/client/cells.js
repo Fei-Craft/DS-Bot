@@ -14,9 +14,8 @@ import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
-import { callMarks, closedOutcome, isWaitingCall, requestOfCall } from '../shared/closed-cards.js'
-import { useShownCards } from './card-hold.js'
-import { isRefusedViewResult, viewRevisionOf } from '../shared/view-result.js'
+import { callMarks, closedOutcome, requestOfCall } from '../shared/closed-cards.js'
+import { pendingCardAtCall, useShownCards } from './card-hold.js'
 import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
@@ -2421,7 +2420,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
     case 'ask_user':
       return h(AskUserCell, { sessionId, ...marks, closed: closedOutcome(roster, sessionId, marks), arg, argValue, roster, actions, heldCards })
     case 'show_view':
-      return h(WidgetCell, { sessionId, turn, step: call.step, ...marks, revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, refused: done && isRefusedViewResult(contentText(call.content), call.isError === true), closedAs: closedOutcome(roster, sessionId, marks), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
+      return h(WidgetCell, { sessionId, turn, step: call.step, ...marks, result: done ? contentText(call.content) : undefined, closedAs: closedOutcome(roster, sessionId, marks), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
       return h(SecretToolCell, { sessionId, ...marks, name: arg('name'), done, content: call.content, roster, actions, heldCards })
     case 'request_connector':
@@ -2505,10 +2504,9 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ''}`, note)
   const waitingHere = (call) => {
     const marks = callMarks(call)
-    const single = record => (record && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, marks) ? record : undefined)
     switch (toolName(call)) {
-      case 'ask_user': return single(roster?.questions?.[sessionId])
-      case 'show_view': return single(roster?.views?.[sessionId])
+      case 'ask_user': return pendingCardAtCall(roster?.questions?.[sessionId], sessionId, marks)
+      case 'show_view': return pendingCardAtCall(roster?.views?.[sessionId], sessionId, marks)
       case 'request_secret': return requestOfCall(roster?.secretRequests?.[bot?.id], sessionId, marks)
       case 'request_connector': return requestOfCall(roster?.connectorRequests?.[bot?.id], sessionId, marks)
       case 'mail_send': return requestOfCall(roster?.mailRequests?.[bot?.id], sessionId, marks)

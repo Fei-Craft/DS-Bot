@@ -51,9 +51,9 @@ const TEAM = () => ({
   revision: 0,
 })
 
-async function start({ platform = 'feishu' } = {}) {
+async function start({ platform = 'feishu', team = TEAM() } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-im-withheld-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM()))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const ctx = fakeContext()
   const prompts = []
   const agents = new Map()
@@ -264,6 +264,57 @@ test('normal Feishu private turn (including desktop input joining) delivers card
   s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   await s.flush()
   assert.equal((await s.questions()).a?.imWithheld, undefined)
+})
+
+test('restored questions and views without IM provenance stay local across a later Feishu turn', async (t) => {
+  const question = id => ({ id, question: 'Desktop only ' + id, options: [{ label: 'Yes' }] })
+  const view = id => ({ id, title: 'Desktop only ' + id, view: { type: 'text', text: 'Local' } })
+  const saved = { connId: 'original', chatKey: 'prior', senderId: 'u2', binding: 'bot:b' }
+  const s = await start({ team: {
+    ...TEAM(),
+    questions: { a: question('q1'), b: { ...question('q3'), imOrigin: saved } },
+    questionBacklog: { a: [question('q2')] },
+    views: { a: view('v1') },
+    viewBacklog: { a: [view('v2')] },
+  } })
+  t.after(s.stop)
+  await s.addAndPair()
+  await s.dm('u1', 'new task')
+  s.imTurn()
+  await s.ask('a', 'New Feishu question?')
+  await s.flush()
+  assert.equal(s.fake.sent.length, 1, 'a new IM turn must not adopt restored cards')
+  assert.match(s.fake.sent[0].text, /New Feishu question/)
+  const state = JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8'))
+  for (const card of [state.questions.a, state.questionBacklog.a[0], state.views.a, state.viewBacklog.a[0]]) {
+    assert.equal(card.imOrigin, null)
+  }
+  assert.deepEqual(state.questions.b.imOrigin, saved)
+  assert.equal((await s.questions()).a.imWithheld, undefined)
+})
+
+test('a later Feishu turn does not give a desktop question an IM withholding reason', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await s.addAndPair()
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'desktop' }, content: [{ type: 'text', text: 'web' }] })
+  await s.ask('a', 'Desktop choice?')
+  const desktop = s.rt.state.questions.a
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal(desktop.imOrigin, null)
+  await s.dm('u1', 'new task')
+  s.imTurn()
+  await s.ask('a', 'New Feishu choice?')
+  await s.flush()
+  assert.equal(s.fake.sent.length, 1)
+  assert.match(s.fake.sent[0].text, /New Feishu choice/)
+  assert.equal((await s.questions()).a.id, desktop.id)
+  assert.equal((await s.questions()).a.imWithheld, undefined)
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.equal((await s.questions()).a.imWithheld, undefined)
 })
 
 test('desktop-only turns and desktop turns with unowned notices never mark imWithheld', async (t) => {

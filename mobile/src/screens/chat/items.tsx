@@ -17,7 +17,7 @@ import { fetchChatImageEntry, getImageCacheGeneration, isImageCacheInvalidatedEr
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
-import { cleanItemText, handoffTitleOf, relayReplyText, roundEventText, settledAnswerText, settledQuestionPicks, settledViewReplies, type RelayReplyData, type SettledQuestionData } from './settled.ts'
+import { closedCardStatus, cleanItemText, handoffTitleOf, relayReplyText, roundEventText, settledAnswerText, settledQuestionPicks, settledViewReplies, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
 
@@ -55,7 +55,7 @@ export interface ChatItem {
   pending?: boolean
   view?: unknown
   views?: { id: string; title: string; view: unknown }[]
-  closed?: string
+  closed?: string | { kind: 'withdrawn' | 'revised'; reason: string }
   question?: SettledQuestionData
   questions?: SettledQuestionData[]
   handoff?: { reason?: string; note?: string; outcome?: string }
@@ -155,7 +155,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('{name} {event}', { name: item.name ?? t('a Bot'), event: label })}</Text>
   }
   if (item.kind === 'closed') {
-    const badge = t(item.closed === 'replied' ? 'Answered by message' : 'Dismissed')
+    const { badge, reason } = closedCardStatus(item.closed)
     const prompt = item.question?.question ?? item.title ?? ''
     return (
       <DeepViewCard variant="settled" indent={inRoom && !flat} p={p}>
@@ -163,6 +163,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <Text style={[type.small, { color: p.ink2, fontWeight: '500', flex: 1, minWidth: 0 }]}>{prompt}</Text>
           <DeepViewBadge label={badge} p={p} />
         </View>
+        {reason ? <Text style={[type.small, { color: p.ink2 }]}>{reason}</Text> : null}
         {item.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={item.view} p={p} readOnly /> : null}
       </DeepViewCard>
     )

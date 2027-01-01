@@ -7,6 +7,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeOf as dshScopeOf } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import { pendingCards, putCard, removeCard, requeueAfterCard } from './pending-cards.js'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import { codeModeRegistries } from './code-mode/registry-view.js'
@@ -39,7 +40,6 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { isWaitingCall } from '../shared/closed-cards.js'
 import { callMark } from './call-mark.js'
 import { isDrawn, keepViewApart, placeView, placedViewKey, savedCallKey, savedCallView, staleViewNote, trimSavedCalls, unknownViewNote, viewRevisionNote } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
@@ -2264,10 +2264,79 @@ export function install(rt) {
     },
   }))
 
+  // Questions remain selectable during disk I/O. If another answer or a
+  // part switch wins, reject the staged revision rather than resurrect a card.
+  async function reviseQuestion(id, work, previous, reason, replacement) {
+    const db = rt.coordDb
+    const outcome = { kind: replacement ? 'revised' : 'withdrawn', reason }
+    const queue = pendingCards(state, 'question', id)
+    const stale = () => Object.assign(new Error('The pending question changed during review.'), { code: 'bot/stale' })
+    const check = () => {
+      const current = pendingCards(state, 'question', id)
+      if (current.length !== queue.length || current.some((card, index) => card !== queue[index])
+        || previous.pendingDelivery || previous.workId !== work.workId || rt.coordDb !== db
+        || rt.apiHasPendingCard?.(previous.id, { includeSiblings: true })) throw stale()
+    }
+    let next
+    let wait
+    let requeued = false
+    await rt.save({
+      required: true,
+      syncRename: true,
+      beforeCommit: check,
+      stage() {
+        check()
+        const original = {
+          questions: state.questions, questionBacklog: state.questionBacklog,
+          closedCards: state.closedCards, closedCardSeqs: state.closedCardSeqs,
+        }
+        const restore = () => Object.assign(state, original)
+        try {
+          for (const [key, map] of Object.entries(original)) state[key] = { ...map }
+          if (replacement && putCard(rt, 'question', id, replacement, work, value => { wait = value }) !== replacement) throw stale()
+          removeCard(state, 'question', id, previous)
+          rt.closeCard(id, previous, outcome, undefined, { stageOnly: true })
+          next = { questions: state.questions[id], questionBacklog: state.questionBacklog[id] }
+          return restore
+        } catch (error) {
+          restore()
+          throw error
+        }
+      },
+      publishInTransaction(publish) {
+        db.transaction(() => {
+          const open = db.findUserQuestionWaitsByCard({ cardKind: 'question', cardId: previous.id, exactCardOnly: true })
+          if (open.length !== 1 || open[0].workId !== work.workId
+            || rt.resolveWorkForSession(id, { ensureForeground: false })?.workId !== work.workId) throw stale()
+          if (wait) db.addWait(wait)
+          const result = db.resolveWait({
+            waitId: open[0].waitId, status: 'cancelled', wake: false,
+            resolution: { kind: 'question', cardId: previous.id, sessionId: id, outcome },
+          })
+          if (!result.resolved) throw stale()
+          if (!replacement) requeued = requeueAfterCard(db, work.workId)
+          publish()
+        })
+      },
+      commit() {
+        for (const [key, value] of Object.entries(next)) {
+          if (value === undefined) delete state[key]?.[id]
+          else (state[key] ??= {})[id] = value
+        }
+        rt.closeCard(id, previous, outcome)
+        if (replacement?.imOrigin === null && work.kind === 'foreground') {
+          rt.questionImWithheld?.(id, replacement, { atCreation: true })
+        }
+      },
+    })
+    if (requeued) void Promise.resolve().then(() => rt.kickScheduler?.({ workId: work.workId })).catch(() => {})
+  }
+
   rt.teamTools.push(defineTool({
     name: 'ask_user',
-    description: 'Show the user a short multiple-choice question card in the chat (in your own chat, the user can also type their own answer). Group cards accept listed choices only; do not set allowCustom in a group. Calling it ends your turn; the chosen answer arrives later as the user\'s next message.',
+    description: 'Show the user a short multiple-choice question card in the chat (in your own chat, the user can also type their own answer). Group cards accept listed choices only; do not set allowCustom in a group. Calling it ends your turn; match the answer_to_pending_question reply by card ID.',
     parameters: {
+      revises: { type: 'string', description: 'ID of your pending decision to update. Give the reason in detail and all new options, or [] to withdraw.' },
       question: { type: 'string', required: true, description: 'One short question' },
       options: {
         type: 'array',
@@ -2304,12 +2373,27 @@ export function install(rt) {
         }))
         .filter(option => option.label !== '')
         .slice(0, 6)
-      if (options.length === 0) return 'Give at least one option.'
-      const prevQuestion = rt.own(state.questions, id)
-      const mark = callMark(rt, id, exec.callId)
-      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || !isWaitingCall(prevQuestion, { callId: exec.callId, ...mark }))) {
-        rt.closeCard(id, prevQuestion, 'dismissed')
+      const work = writableCoordDb() ? rt.resolveWorkForSession?.(id) : undefined
+      let previous
+      let reason
+      const revises = typeof args.revises === 'string' ? args.revises.trim() : args.revises
+      if (revises != null && revises !== '') {
+        if (owner !== undefined || !work) return 'Review a question from its originating work in your own chat.'
+        previous = pendingCards(state, 'question', id).find(card => card.id === revises && card.workId === work.workId)
+        if (!previous || previous.pendingDelivery || rt.apiHasPendingCard?.(previous.id, { includeSiblings: true })) return 'That decision is unavailable for review in this work.'
+        const waits = rt.coordDb.findUserQuestionWaitsByCard({ cardKind: 'question', cardId: previous.id, exactCardOnly: true })
+        if (!waits.some(wait => wait.workId === work.workId)) return 'That decision is no longer waiting for this work.'
+        reason = typeof args.detail === 'string' ? args.detail.trim() : ''
+        if (!reason) return 'Explain which later answer or finding changed the decision in detail.'
+        if (!Array.isArray(args.options) || options.length !== args.options.length) return 'Provide the complete replacement options, or an empty array to withdraw.'
+        if (new Set(options.map(option => option.label)).size !== options.length) return 'Give each option a distinct label.'
+        if (options.length === 0) {
+          await reviseQuestion(id, work, previous, reason)
+          return 'The earlier question was withdrawn. The reason is visible in the chat.'
+        }
       }
+      if (options.length === 0) return 'Give at least one option.'
+      const mark = callMark(rt, id, exec.callId)
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
@@ -2322,39 +2406,17 @@ export function install(rt) {
         ...(args.allowCustom === true ? { allowCustom: true } : {}),
         // Group question cards intentionally only forward to the group's own `room:<roomId>` IM binding,
         // never cross-channel `room-report` callers (enforced by `cardOrigin` / `restoreCardRoomOrigin`).
-        ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(id, owner.roomId) }),
+        ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(id, owner.roomId) ?? null }),
         askedAt: Date.now(),
       }
-      state.questions[id] = card
-      if (owner !== undefined) {
+      if (previous) await reviseQuestion(id, work, previous, reason, card)
+      const pending = previous ? card : putCard(rt, 'question', id, card, work)
+      if (owner !== undefined && pending === card) {
         rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, questionId: card.id, text: `Asked: ${card.question}\n${options.map((option, index) => `${index + 1}. ${option.label}`).join('\n')}` })
       }
-      if (writableCoordDb()) {
-        const work = rt.resolveWorkForSession?.(id)
-        if (work !== undefined) {
-          rt.coordDb.transaction(() => {
-            if (prevQuestion?.id) {
-              rt.coordDb.resolveWait({
-                workId: work.workId,
-                kind: 'user_question',
-                targetId: `question:${prevQuestion.id}`,
-                status: 'cancelled',
-                resolution: { reason: 'dismissed' },
-              })
-            }
-            rt.coordDb.addWait({
-              workId: work.workId,
-              kind: 'user_question',
-              targetId: `question:${card.id}`,
-              required: true,
-              meta: { cardKind: 'question', sessionId: id, questionId: card.id, callId: exec.callId ?? null, question: card.question },
-            })
-          })
-        }
-      }
-      await rt.save()
+      if (!previous) await rt.save()
       yieldTurn(exec, 'waiting_user_question')
-      return 'The card is on screen; the user\'s answer arrives as their next message.'
+      return `The card is on screen. Look for answer_to_pending_question with this card ID. Other chat messages do not answer it. Card ID: ${pending.id}`
     },
   }))
 
@@ -2515,16 +2577,9 @@ export function install(rt) {
         }
         return `The view is on screen.${revisionNote}`
       }
-      // Group view cards intentionally only forward to the group's own `room:<roomId>` IM binding,
-      // never cross-channel `room-report` callers (enforced by `cardOrigin` / `restoreCardRoomOrigin`).
-      const imOrigin = owner === undefined
-        ? rt.captureImOrigin?.(id)
-        : rt.captureImOrigin?.(id, owner.roomId)
-      const prevView = rt.own(state.views, id)
+      const imOrigin = owner === undefined ? undefined : rt.captureImOrigin?.(id, owner.roomId) ?? null
+      const work = writableCoordDb() ? rt.resolveWorkForSession?.(id) : undefined
       const mark = callMark(rt, id, exec.callId)
-      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || !isWaitingCall(prevView, { callId: exec.callId, ...mark }))) {
-        rt.closeCard(id, prevView, 'dismissed')
-      }
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
@@ -2536,36 +2591,13 @@ export function install(rt) {
         ...(imOrigin === undefined ? {} : { imOrigin }),
         askedAt: Date.now(),
       }
-      state.views[id] = card
-      if (owner !== undefined) {
+      const pending = putCard(rt, 'view', id, card, work)
+      if (owner !== undefined && pending === card) {
         rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, viewId: card.id, text: viewCardText({ title, view }) || title })
-      }
-      if (writableCoordDb()) {
-        const work = rt.resolveWorkForSession?.(id)
-        if (work !== undefined) {
-          rt.coordDb.transaction(() => {
-            if (prevView?.id) {
-              rt.coordDb.resolveWait({
-                workId: work.workId,
-                kind: 'user_question',
-                targetId: `view:${prevView.id}`,
-                status: 'cancelled',
-                resolution: { reason: 'dismissed' },
-              })
-            }
-            rt.coordDb.addWait({
-              workId: work.workId,
-              kind: 'user_question',
-              targetId: `view:${card.id}`,
-              required: true,
-              meta: { cardKind: 'view', sessionId: id, viewId: card.id, callId: exec.callId ?? null, title },
-            })
-          })
-        }
       }
       await rt.save()
       yieldTurn(exec, 'waiting_user_view')
-      return `The view is on screen; the user's answer arrives as their next message.${revisionNote}`
+      return `The view is on screen. Look for answer_to_pending_view with this card ID. Other chat messages do not submit it. Card ID: ${pending.id}${revisionNote}`
     },
   }))
 

@@ -22,6 +22,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { replaceFile, replaceFileSync } from './files.js'
 import { createTrackedMap } from './live-versions.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
+import { moveCards, pendingCards } from './pending-cards.js'
 import { openTurnAt } from './btw.js'
 import { isProviderGateRewritten } from './provider-gate.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
@@ -6665,16 +6666,8 @@ export function install(rt) {
   // composer dock while pending, and closing it records at the part that asked it.
   // A group member's IM card is the same store, keyed by the session that asked.
   function movePendingCards(fromId, freshId) {
-    if (state.questions[fromId] !== undefined) {
-      const pending = state.questions[fromId]
-      state.questions[freshId] = pending.callId && !pending.callSessionId ? { ...pending, callSessionId: fromId } : pending
-      delete state.questions[fromId]
-    }
-    if (state.views?.[fromId] !== undefined) {
-      const pending = state.views[fromId]
-      state.views[freshId] = pending.callId && !pending.callSessionId ? { ...pending, callSessionId: fromId } : pending
-      delete state.views[fromId]
-    }
+    moveCards(state, 'question', fromId, freshId)
+    moveCards(state, 'view', fromId, freshId)
   }
 
   const applyRoomCursorAnchor = (room, botId, cursor, { cleanFloor = false } = {}) => {
@@ -7071,6 +7064,13 @@ export function install(rt) {
         snap(state.views, agent.id)
         snap(state.views, freshId)
         snap(state, 'views')
+        for (const key of ['questionBacklog', 'viewBacklog']) {
+          if (state[key]) {
+            snap(state[key], agent.id)
+            snap(state[key], freshId)
+          }
+          snap(state, key)
+        }
       }
       const switching = state.switching[agent.id]
       if (switching !== undefined) {
@@ -9012,6 +9012,8 @@ export function install(rt) {
     const relayCalls = new Set()
     const dispatchCalls = new Set()
     const viewSnapshots = new Map()
+    const openViews = pendingCards(state, 'view', partId)
+    const openQuestions = pendingCards(state, 'question', partId)
     const items = []
     // The turn/start still in effect. A steered or queued user message stays in
     // it; only another turn/start moves on. A later page does not repeat the
@@ -9115,10 +9117,10 @@ export function install(rt) {
           const callId = event.data?.callId ?? null
           const closed = callId === null ? undefined : closedOutcome(state, partId, { callId, callSeq: event.seq, callTime: event.time })
           if (named === 'ask_user') {
-            const waiting = rt.own(state.questions, partId)
-            // One kept from before its place was saved can be any call with this id that is not closed.
-            const isWaiting = waiting !== undefined && (waiting.callSessionId ?? partId) === partId && waiting.callId === callId
-              && (Number.isInteger(waiting.callSeq) ? waiting.callSeq === event.seq : rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`) === undefined)
+            const isWaiting = openQuestions.some(waiting => (waiting.callSessionId ?? partId) === partId && waiting.callId === callId
+              && (Number.isInteger(waiting.callSeq) ? waiting.callSeq === event.seq
+                : Number.isFinite(waiting.callTime) ? waiting.callTime === event.time
+                  : rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`) === undefined))
             if (!isWaiting && closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
@@ -9141,22 +9143,12 @@ export function install(rt) {
           const resolved = savedResolved !== undefined ? { shown: savedResolved } : own
           const shown = resolved.error === undefined ? resolved.shown : { error: resolved.error }
           const view = resolved.error === undefined ? resolved.shown.view : normalizeView(args?.view)
-          const pendingView = callId === null ? undefined : rt.own(state.views, partId)
-          const pendingHasSeq = typeof pendingView?.callSeq === 'number' && Number.isInteger(pendingView.callSeq)
-          // Match by exact tool/call event seq + callId so providers that reuse short
-          // call IDs (e.g. "call_0") never hijack an earlier display/closed view; legacy
-          // persisted records without callSeq stay out of the transcript and use the Dock.
+          const matching = callId === null ? [] : openViews.filter(card => (card.callSessionId ?? partId) === partId && card.callId === callId)
+          const pendingView = matching.find(card => Number.isInteger(card.callSeq)
+            ? card.callSeq === event.seq : Number.isFinite(card.callTime) && card.callTime === event.time)
           const isPendingView = pendingView !== undefined
-            && (pendingView.callSessionId ?? partId) === partId
-            && pendingView.callId === callId
-            && pendingHasSeq
-            && event.seq === pendingView.callSeq
-          const legacyPendingSameCall = pendingView !== undefined
-            && (pendingView.callSessionId ?? partId) === partId
-            && pendingView.callId === callId
-            && !pendingHasSeq
           const exactClosed = rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`)
-          const closedView = legacyPendingSameCall ? exactClosed : closed
+          const closedView = matching.some(card => !Number.isInteger(card.callSeq) && !Number.isFinite(card.callTime)) ? exactClosed : closed
           if (isPendingView) {
             if (!isHidden(event.data?.turn ?? turn, eventIndex)) {
               stamp(event, { kind: 'view', id: pendingView.id, title: pendingView.title, view: pendingView.view, callId, pending: true, time: event.time })
@@ -11944,11 +11936,13 @@ export function install(rt) {
       rt.chatOwners.set(freshId, bot.id)
       rt.chatOwners.delete(lostId)
       if (state.questions?.[lostId] !== undefined) {
-        rt.closeCard?.(lostId, state.questions[lostId], 'dismissed')
+        for (const card of pendingCards(state, 'question', lostId)) rt.closeCard?.(lostId, card, 'dismissed')
+        if (state.questionBacklog) delete state.questionBacklog[lostId]
         delete state.questions[lostId]
       }
       if (state.views?.[lostId] !== undefined) {
-        rt.closeCard?.(lostId, state.views[lostId], 'dismissed')
+        for (const card of pendingCards(state, 'view', lostId)) rt.closeCard?.(lostId, card, 'dismissed')
+        if (state.viewBacklog) delete state.viewBacklog[lostId]
         delete state.views[lostId]
       }
       rt.renewMemory?.(lostId)

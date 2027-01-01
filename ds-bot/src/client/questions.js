@@ -1,11 +1,10 @@
 import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { isWaitingCall } from '../shared/closed-cards.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { CheckIcon } from './icons.js'
 import { CellEmpty } from './cell-empty.js'
 import { sendsOnEnter } from './enter-key.js'
 import { t } from './i18n.js'
-import { useDockHold } from './card-hold.js'
+import { pendingCardAtCall, useDockHold } from './card-hold.js'
 import { blockingQuestionId } from './question-draft.js'
 import { SPRING_SLIDE, findScrollParent, noteScrollTop, reducedEffects, reducedMotion, restoreClampedScrollTop, scrollTopBefore, useMorph } from './motion.js'
 import { heldCardKey } from './sources.js'
@@ -116,7 +115,11 @@ function QuestionView({
 }
 
 // How a card closed without an answer on it reads on its badge.
-export const closedLabel = closed => t(closed === 'replied' ? 'Answered by message' : 'Dismissed')
+export const closedLabel = closed => {
+  if (closed?.kind === 'withdrawn') return t('No longer needed')
+  if (closed?.kind === 'revised') return t('Updated')
+  return t(closed === 'replied' ? 'Answered by message' : 'Dismissed')
+}
 
 // Carries the pending card's height across unmount when an inline answer lands on a
 // separate reply node, so a freshly answered card shrinks smoothly into its folded form
@@ -338,6 +341,7 @@ export function SettledQuestion({ question, answer, closed }) {
   const cardRef = useRef(null)
   const bodyRef = useRef(null)
   const fold = useFoldCard(cardRef, bodyRef, hasDetail)
+  const review = typeof closed?.reason === 'string' ? h('div', { className: 'bt-q-detail' }, closed.reason) : null
   useAnswerMorph(cardRef, 'question', question?.id)
   const badge = answered ? null : h('span', { className: 'bt-q-badge' }, closedLabel(closed))
   return h(DeepView, {
@@ -356,11 +360,12 @@ export function SettledQuestion({ question, answer, closed }) {
     showBody: fold.showBody,
     leaving: fold.leaving,
     foldTop: fold.foldTop,
-    summary: chosen.length > 0 ? h('div', { className: 'bt-q-list bt-q-summary', role: 'group', 'aria-label': t('Your answer') }, chosen.map(({ label, at }, index) =>
+    summary: review ?? (chosen.length > 0 ? h('div', { className: 'bt-q-list bt-q-summary', role: 'group', 'aria-label': t('Your answer') }, chosen.map(({ label, at }, index) =>
       h('div', { key: `${label}-${index}`, className: 'bt-q-opt', title: t('Selected') },
         at >= 0 ? h('span', { className: 'bt-key', 'aria-hidden': true }, keyLetter(at)) : null,
-        h('span', { className: 'bt-q-body' }, h('span', { className: 'bt-q-label' }, label))))) : null,
+        h('span', { className: 'bt-q-body' }, h('span', { className: 'bt-q-label' }, label))))) : null),
   },
+  review,
   detail !== '' ? h('div', { className: 'bt-q-detail' }, detail) : null,
   options.length > 0 || (answered && custom !== '')
     ? h('div', { className: 'bt-q-list bt-q-full-list', role: 'group', 'aria-label': answered ? t('Your answer') : undefined },
@@ -491,7 +496,7 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
   }
   const onDismiss = () => {
     void runAction({
-      make: () => actions.dismissQuestion(sessionId),
+      make: () => actions.dismissQuestion(sessionId, question.id),
       outcome: 'dismissed',
     })
   }
@@ -511,11 +516,15 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
     }))
 }
 
+export function pendingCardById(head, id) {
+  return head && String(head.id) === String(id) ? head : head?.queued?.find(card => String(card.id) === String(id))
+}
+
 // Inline ask_user call in the transcript: keeps a single wrapper across pending and
 // message/dismissed states so settling folds smoothly on SPRING_SLIDE.
 export function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
-  const question = roster.questions?.[sessionId]
-  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && isWaitingCall(question, { callId, modelCallId, callSeq, callTime })
+  const question = pendingCardAtCall(roster.questions?.[sessionId], sessionId, { callId, modelCallId, callSeq, callTime })
+  const isPending = Boolean(question)
   const held = isPending && heldCards?.[heldCardKey('question', question.id)] > 0
   const closed = isPending ? undefined : closedAs
   const cellRef = useRef(null)
@@ -532,10 +541,23 @@ export function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime,
   return h('div', { ref: cellRef, className: 'bt-q-inline' }, h(SettledQuestion, { question: asked, closed }))
 }
 
+export function usePendingTailItems(head, Item, props) {
+  const lastId = useRef(null)
+  // Keep the last keyed row for its exit animation, never switch child shapes.
+  if (head) lastId.current = head.id
+  return [head, ...(head?.queued ?? [])].map(card => h(Item, {
+    ...props, key: card?.id ?? lastId.current, card,
+  }))
+}
+
 // Tail renderer for questions whose tool call is not drawn inline in the transcript.
 export function QuestionTail({ ctx, inlineCards = true }) {
+  const head = ctx.use.roster(value => value.questions?.[ctx.sessionId])
+  return usePendingTailItems(head, QuestionTailItem, { ctx, inlineCards })
+}
+
+function QuestionTailItem({ card: question, ctx, inlineCards }) {
   const { sessionId, actions, use } = ctx
-  const question = use.roster(value => value.questions?.[sessionId])
   const enterToSend = use.roster(value => sendsOnEnter(value.prefs))
   const drawn = ctx.useDrawn(question?.id)
   const held = ctx.useHeld('question', question?.id)

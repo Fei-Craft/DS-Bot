@@ -1,4 +1,14 @@
 import { useLayoutEffect, useRef } from 'react'
+import { isWaitingCall } from '../shared/closed-cards.js'
+
+// Inline content and its dock registration must agree, even after queue promotion.
+// A reused model call id alone cannot distinguish multiple legacy cards.
+export function pendingCardAtCall(head, sessionId, marks) {
+  const matches = card => card && (card.callSessionId ?? sessionId) === sessionId && isWaitingCall(card, marks)
+  if (!head?.queued?.length) return matches(head) ? head : undefined
+  const matching = [head, ...head.queued].filter(matches)
+  return matching.length === 1 ? matching[0] : undefined
+}
 
 // Tells the docks which waiting cards the transcript draws, so a card shows in one place. A card
 // is known by its own id: the id of its call may be on other calls too.

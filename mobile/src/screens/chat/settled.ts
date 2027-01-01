@@ -3,6 +3,14 @@ import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
 import { stripLiveVoiceHeader } from '../../../../ds-bot/src/shared/live-voice-header.js'
 import type { ChatItem } from './items.tsx'
 
+export function closedCardStatus(closed: ChatItem['closed']): { badge: string; reason?: string } {
+  if (closed && typeof closed === 'object' && (closed.kind === 'withdrawn' || closed.kind === 'revised')) {
+    const badge = closed.kind === 'withdrawn' ? t('No longer needed') : t('Updated')
+    return typeof closed.reason === 'string' ? { badge, reason: closed.reason } : { badge }
+  }
+  return { badge: t(closed === 'replied' ? 'Answered by message' : 'Dismissed') }
+}
+
 export interface SettledQuestionData {
   id?: string
   question: string

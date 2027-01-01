@@ -319,5 +319,5 @@ export const showViewParameters = {
 }
 
 export function showViewDescription({ where = 'the chat', placement = 'Text before/after the call shows around it.' } = {}) {
-  return `Render an interactive or visual view in ${where} (charts, metrics, tables, flows, math, maps, calculators, or choices/confirmations/forms). ${placement} Accepts JSON or deepui-lang (plus view_id/base_revision patches; for display-only Markdown panels you may also emit a \`\`\`deepui or \`\`\`deepui-html fence). Never invent data or collect secrets. Answer controls end your turn. Keep view under 8 KB.`
+  return `Render an interactive or visual view in ${where} (charts, metrics, tables, flows, math, maps, calculators, or choices/confirmations/forms). ${placement} Accepts JSON or deepui-lang (plus view_id/base_revision patches; for display-only Markdown panels you may also emit a \`\`\`deepui or \`\`\`deepui-html fence). Never invent data or collect secrets. Answer controls end your turn. Match answer_to_pending_view by card ID. Keep view under 8 KB.`
 }

@@ -7,9 +7,10 @@ import { copyFile, mkdir, open as openFile, readdir, readFile, stat, unlink, wri
 import { dirname, join } from 'node:path'
 import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
 import { warnPersistenceError } from './errors.js'
-import { replaceFile, syncDir, syncDirRequired } from './files.js'
+import { replaceFile, replaceFileSync, syncDir, syncDirRequired } from './files.js'
 import { homeLock } from './home-lock.js'
 import { cleanDuty, cleanPace } from './pace.js'
+import { pendingCardEntries } from './pending-cards.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
 import { AMBIGUOUS_OLD_ROUTES, legacyRoute } from './local-agents/engines.js'
@@ -1407,8 +1408,19 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
         && (origin.mixed === true || (typeof origin.connId === 'string' && typeof origin.chatKey === 'string'))
       if (!validOrigin) delete state.imReplyOrigins[key]
     }
-    if (state.views === null || typeof state.views !== 'object' || Array.isArray(state.views)) state.views = {}
-    if (state.resolvedViews === null || typeof state.resolvedViews !== 'object' || Array.isArray(state.resolvedViews)) state.resolvedViews = {}
+    for (const key of ['questions', 'views', 'questionBacklog', 'viewBacklog', 'resolvedViews']) {
+      if (!state[key] || typeof state[key] !== 'object' || Array.isArray(state[key])) state[key] = {}
+    }
+    // Legacy cards predate per-card routing. An absent origin must not
+    // authorize a later IM turn to adopt a restored question or view.
+    for (const kind of ['question', 'view']) {
+      for (const [, card] of pendingCardEntries(state, kind)) {
+        if (typeof card === 'object' && card.imOrigin === undefined) {
+          card.imOrigin = null
+          migrated = true
+        }
+      }
+    }
     if (state.closedCards === null || typeof state.closedCards !== 'object' || Array.isArray(state.closedCards)) state.closedCards = {}
     if (state.closedCardSeqs === null || typeof state.closedCardSeqs !== 'object' || Array.isArray(state.closedCardSeqs)) state.closedCardSeqs = {}
     // LEGACY: v0.3.2 kept closed dock views here, pinning them above the composer.
@@ -1837,7 +1849,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
   )
 
   let queued
-  const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
+  const save = ({ required = false, stage, commit, lease, beforeCommit, publishInTransaction, syncRename = false, requireDurable = false } = {}) => {
     if (stopped) {
       if (lease !== undefined) {
         try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
@@ -1884,12 +1896,13 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     // never joining or letting concurrent `save()` calls coalesce onto uncommitted state.
     // A durability barrier is transactional by nature: joining it onto a queued write
     // would settle it on a flush timing the caller cannot tie to its own mutation.
-    if (typeof stage === 'function' || typeof commit === 'function' || lease !== undefined || typeof beforeCommit === 'function' || requireDurable === true) {
+    if (typeof stage === 'function' || typeof commit === 'function' || lease !== undefined || typeof beforeCommit === 'function' || typeof publishInTransaction === 'function' || requireDurable === true) {
       queued = undefined
       const job = queueWrite({
         stage,
         commit,
         beforeCommit,
+        publishInTransaction,
         syncRename,
         requireDurable,
         expectedEpoch: required ? epoch : undefined,
@@ -1913,7 +1926,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       return queued.then(settle)
     })
   }
-  const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
+  const queueWrite = ({ stage, commit, beforeCommit, publishInTransaction, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
       if (lease !== undefined) assertTeamWriteLease(lease)
@@ -2024,8 +2037,40 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
           }
         }
         const sync = lease !== undefined || syncRename === true
-        await replaceFile(temp, statePath, ensureLock, { sync, onReplaced: sync ? applyCommit : undefined })
-        applyCommit()
+        if (publishInTransaction) {
+          // A card revision spans state.json and the coordination DB. All
+          // fallible preparation precedes the synchronous SQLite transaction.
+          // Keep the previous bytes until COMMIT, which can itself fail even
+          // after the rename has succeeded. Never publish to subscribers early.
+          const backup = `${temp}.prior`
+          let replaced = false
+          try {
+            await copyFile(statePath, backup)
+            ensureLock()
+            publishInTransaction(() => {
+              replaceFileSync(temp, statePath, ensureLock)
+              replaced = true
+            })
+            if (!replaced) throw new Error('Transaction did not publish the staged state')
+          } catch (error) {
+            if (replaced) {
+              const restored = formatStamp(statSync(backup))
+              replaceFileSync(backup, statePath, () => {
+                if (lockReleased || lockEpoch !== epoch || (!lockBroken && !ownsLock())
+                  || stamp() !== formatStamp(published)) throw leaseLockLostError()
+              })
+              seen = restored
+            } else {
+              await unlink(backup).catch(() => {})
+            }
+            throw error
+          }
+          applyCommit()
+          await unlink(backup).catch(() => {})
+        } else {
+          await replaceFile(temp, statePath, ensureLock, { sync, onReplaced: sync ? applyCommit : undefined })
+          applyCommit()
+        }
         // The pre-rename stamp is final: rename(2) preserves dev, inode, mtime
         // and size, so refreshing it from statePath after the rename could only
         // ever re-observe the same file — or, in the race the stamp exists to
@@ -2554,6 +2599,8 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
     }
     delete state.switching[sessionId]
     if (state.questions !== undefined) delete state.questions[sessionId]
+    if (state.questionBacklog) delete state.questionBacklog[sessionId]
+    if (state.viewBacklog) delete state.viewBacklog[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
@@ -2608,8 +2655,8 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
   // answered by a message) stays in the chat, read-only: by the Session where it
   // was asked, its call id and how it closed. A card answered on the card shows
   // on its reply message.
-  const closeCard = (sessionId, card, outcome, input) => {
-    cardClosedRegistry.emit({ sessionId, card, outcome, input })
+  const closeCard = (sessionId, card, outcome, input, { stageOnly = false } = {}) => {
+    if (!stageOnly) cardClosedRegistry.emit({ sessionId, card, outcome, input })
     if (typeof card?.callId !== 'string') return
     const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
     state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }

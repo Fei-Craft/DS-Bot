@@ -1,4 +1,5 @@
 // Messaging (send, stage-image, stage-file), question/view cards, and btw/side chat channel routes.
+import { pendingCards, removeCard } from '../pending-cards.js'
 import { randomUUID } from 'node:crypto'
 import { formatLiveContextHeader } from '../live-realtime.js'
 
@@ -198,47 +199,30 @@ export function messagingRoutes(rt, ch) {
 
 export function cardRoutes(rt, ch) {
   const { state } = rt
+  const dismiss = kind => async ({ body }) => {
+    if (typeof body.sessionId !== 'string') throw ch.fail('Nothing to dismiss', 'bot/invalid')
+    await rt.load()
+    const id = kind === 'question' ? body.questionId : body.viewId
+    // An old client without the card id must never dismiss another part's decision.
+    const sessionId = id === undefined ? body.sessionId : ch.ownThreadTarget(body.sessionId) ?? body.sessionId
+    const cards = pendingCards(state, kind, sessionId)
+    if (id === undefined && cards.length > 1) throw ch.fail('Select the card to dismiss', 'bot/stale')
+    const card = id === undefined ? cards[0] : cards.find(item => item.id === id)
+    if (!card) {
+      if (id === undefined) return true
+      throw ch.fail('This card is no longer open', 'bot/stale')
+    }
+    rt.closeCard(sessionId, card, 'dismissed')
+    removeCard(state, kind, sessionId, card)
+    ch.resolveUserQuestionWait({
+      sessionId, kind, cardId: card.id, status: 'cancelled', resolution: { dismissed: true },
+    })
+    await rt.save()
+    return true
+  }
   return {
-    'dismiss-question': {
-      handler: async ({ body }) => {
-        if (typeof body.sessionId !== 'string') throw ch.fail('Nothing to dismiss', 'bot/invalid')
-        await rt.load()
-        if (rt.own(state.questions, body.sessionId) !== undefined) {
-          const card = state.questions[body.sessionId]
-          rt.closeCard(body.sessionId, card, 'dismissed')
-          delete state.questions[body.sessionId]
-          ch.resolveUserQuestionWait({
-            sessionId: body.sessionId,
-            kind: 'question',
-            cardId: card?.id,
-            status: 'cancelled',
-            resolution: { dismissed: true },
-          })
-          await rt.save()
-        }
-        return true
-      },
-    },
-    'dismiss-view': {
-      handler: async ({ body }) => {
-        if (typeof body.sessionId !== 'string') throw ch.fail('Nothing to dismiss', 'bot/invalid')
-        await rt.load()
-        if (rt.own(state.views, body.sessionId) !== undefined) {
-          const card = state.views[body.sessionId]
-          rt.closeCard(body.sessionId, card, 'dismissed')
-          delete state.views[body.sessionId]
-          ch.resolveUserQuestionWait({
-            sessionId: body.sessionId,
-            kind: 'view',
-            cardId: card?.id,
-            status: 'cancelled',
-            resolution: { dismissed: true },
-          })
-          await rt.save()
-        }
-        return true
-      },
-    },
+    'dismiss-question': { handler: dismiss('question') },
+    'dismiss-view': { handler: dismiss('view') },
     'answer-question': {
       handler: async ({ body }) => {
         if (typeof body.sessionId !== 'string') throw ch.fail('Nothing to send', 'bot/invalid')

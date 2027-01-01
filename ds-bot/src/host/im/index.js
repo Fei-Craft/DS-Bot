@@ -2,6 +2,7 @@
 // direct chats reach that Bot, platform group chats can be bound to a DS Bot group.
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
+import { pendingCardEntries, pendingCards } from '../pending-cards.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -2200,18 +2201,22 @@ export function install(rt) {
     return 'mixed-origin'
   }
   const pruneQuestionImState = () => {
-    const openIds = new Set(Object.values(state.questions ?? {}).map(question => question?.id).filter(Boolean))
+    const openIds = new Set(Array.from(pendingCardEntries(state, 'question'), ([, question]) => question?.id).filter(Boolean))
     for (const id of withheldQuestions.keys()) if (!openIds.has(id)) withheldQuestions.delete(id)
     for (const id of sentQuestions) if (!openIds.has(id)) sentQuestions.delete(id)
   }
-  const questionImWithheld = (sessionId, question) => {
+  const questionImWithheld = (sessionId, question, { atCreation = false } = {}) => {
     if (question === undefined || typeof question.id !== 'string' || question.id === '') return undefined
     if (rt.groupOwners.has(sessionId) || sentQuestions.has(question.id)) return undefined
     const cached = withheldQuestions.get(question.id)
     if (cached !== undefined) return cached
+    // Only the creating turn knows if an origin-less card was withheld.
+    // Later public-state reads must not borrow a different turn's destination.
+    if (!atCreation && question.imOrigin == null) return undefined
     if (cardOrigin(sessionId, question) !== undefined) return undefined
     const withheld = withheldOrigins.get(sessionId)
     const liveOrigin = origins.get(sessionId)
+    if (question.imOrigin && liveOrigin && !sameImChat(liveOrigin, question.imOrigin)) return undefined
     if (withheld === undefined && liveOrigin === undefined) return undefined
     const reason = withheld?.reason ?? 'IM origin is no longer routable'
     const rawPlatform = withheld?.platform ?? platformOfOrigin(liveOrigin?.connId)
@@ -2221,14 +2226,13 @@ export function install(rt) {
       ...(platform !== undefined ? { platform } : {}),
     }
     withheldQuestions.set(question.id, entry)
+    warnWithheldOrigin(sessionId, turnWork.get(sessionId)?.turn)
     return entry
   }
   const recordWithheldQuestions = () => {
     pruneQuestionImState()
-    for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
-      if (questionImWithheld(sessionId, question) !== undefined) {
-        warnWithheldOrigin(sessionId, turnWork.get(sessionId)?.turn)
-      }
+    for (const [sessionId, question] of pendingCardEntries(state, 'question')) {
+      questionImWithheld(sessionId, question)
     }
   }
   const clearImOrigin = (sessionId) => {
@@ -2298,11 +2302,9 @@ export function install(rt) {
     const roomMidTurn = rt.live.get(roomSid)?.turn !== undefined || rt.live.get(roomSid)?.retrying === true
     const hasNonMatchingCard = (sid) => {
       if (sid === undefined) return false
-      const q = state.questions?.[sid]
-      if (q !== undefined && (q.imOrigin === undefined || expectedOrigin === undefined || !sameImChat(q.imOrigin, expectedOrigin))) return true
-      const v = state.views?.[sid]
-      if (v !== undefined && (v.imOrigin === undefined || expectedOrigin === undefined || !sameImChat(v.imOrigin, expectedOrigin))) return true
-      return false
+      // A matching head does not establish the origin of the entire queue.
+      const conflicts = card => !sameImChat(card.imOrigin, expectedOrigin)
+      return pendingCards(state, 'question', sid).some(conflicts) || pendingCards(state, 'view', sid).some(conflicts)
     }
     const hasSessionExtraWork = (sid, { ignoreMatchingCard = false, includeCards = true } = {}) => {
       if (sid === undefined) return false
@@ -2468,7 +2470,7 @@ export function install(rt) {
   }
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   const cardOrigin = (sessionId, card) => {
-    if (card === undefined || card === null) return undefined
+    if (card == null || card.imOrigin === null) return undefined
     const owner = rt.groupOwners.get(sessionId)
     if (owner === undefined) {
       const room = rt.roomOf(sessionId)
@@ -2535,8 +2537,16 @@ export function install(rt) {
     if (live !== undefined && !sameImChat(live, saved)) return undefined
     return originFromSaved(saved)
   }
-  const canAnswerCard = (sessionId, card, conn, chat) => {
+  const canAnswerCard = (sessionId, card, conn, chat, cardKey) => {
     if (!rt.groupOwners.has(sessionId) && card.imOrigin === undefined) return true
+    if (card.imOrigin === null) {
+      // A pre-upgrade delivery proves where a reply is allowed, never a
+      // destination for a fresh send. Check the original Bot binding too.
+      const prior = openCard(conn, chat.key, cardKey, { requireDelivered: true })?.entry
+      return prior !== undefined && prior.delivered !== false
+        && (prior.delivered === true || prior.messageId !== undefined)
+        && legacyCardBinding(cardKey) === bindingOf(conn, chat.key)
+    }
     const origin = cardOrigin(sessionId, card)
     return origin !== undefined && origin.conn.id === conn.id && origin.chatKey === chat.key
   }
@@ -3616,13 +3626,13 @@ export function install(rt) {
     return entry === undefined ? undefined : { cardKey, entry }
   }
   const questionById = (id) => {
-    for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
+    for (const [sessionId, question] of pendingCardEntries(state, 'question')) {
       if (question.id === id) return { sessionId, question }
     }
     return undefined
   }
   const viewById = id => {
-    for (const [sessionId, view] of Object.entries(state.views ?? {})) {
+    for (const [sessionId, view] of pendingCardEntries(state, 'view')) {
       if (view.id === id) return { sessionId, view }
     }
     return undefined
@@ -3634,7 +3644,7 @@ export function install(rt) {
         : rt.approvalsView?.().find(entry => entry.id === id)
     const card = found?.question ?? found?.view ?? found
     const sessionId = found?.sessionId
-    if (card === undefined || card.imOrigin !== undefined || card.roomId !== undefined || rt.groupOwners.has(sessionId)) return undefined
+    if (card === undefined || card.imOrigin != null || card.roomId !== undefined || rt.groupOwners.has(sessionId)) return undefined
     const botId = rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
     return botId === undefined ? undefined : `bot:${botId}`
   }
@@ -3834,7 +3844,7 @@ export function install(rt) {
   const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
     if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined || found.view.issueDraft !== undefined) return false
-    if (!canAnswerCard(found.sessionId, found.view, conn, chat)) return false
+    if (!canAnswerCard(found.sessionId, found.view, conn, chat, cardKey)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
     const requestId = cardAnswerRequestId(conn, actionId, accountPin)
     if (deterministic) {
@@ -3930,7 +3940,7 @@ export function install(rt) {
     }
     const found = viewById(held[0].slice(2))
     if (found === undefined || openCard(conn, chat.key, held[0], { requireDelivered: true }) === undefined
-      || found.view.issueDraft !== undefined || !canAnswerCard(found.sessionId, found.view, conn, chat)) {
+      || found.view.issueDraft !== undefined || !canAnswerCard(found.sessionId, found.view, conn, chat, held[0])) {
       const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef, expectedEpoch, expectedRunner)
       assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
       if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
@@ -3979,7 +3989,7 @@ export function install(rt) {
     }
     const valid = labels.filter(label => (found.question.options ?? []).some(option => option.label === label))
     if (valid.length === 0) return false
-    if (!canAnswerCard(found.sessionId, found.question, conn, chat)) return false
+    if (!canAnswerCard(found.sessionId, found.question, conn, chat, cardKey)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
     const requestId = cardAnswerRequestId(conn, actionId, accountPin)
     if (deterministic) {
@@ -4958,7 +4968,7 @@ export function install(rt) {
       if (runner === undefined) continue
       await dataOf(conn.id)
       // Questions: one card per open question id, on the connection whose chat asked.
-      for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
+      for (const [sessionId, question] of pendingCardEntries(state, 'question')) {
         const cardKey = `q:${question.id}`
         const owner = rt.groupOwners.get(sessionId)
         const botId = owner?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
@@ -5007,7 +5017,7 @@ export function install(rt) {
         }
       }
       // Simple views use buttons or numbers; forms use an explicit delivery code.
-      for (const [sessionId, view] of Object.entries(state.views ?? {})) {
+      for (const [sessionId, view] of pendingCardEntries(state, 'view')) {
         const cardKey = `v:${view.id}`
         const owner = rt.groupOwners.get(sessionId)
         const botId = owner?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
@@ -5096,9 +5106,9 @@ export function install(rt) {
       const data = held.data
       let touched = false
       let needsEdit = false
-      const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
+      const openIds = new Set(Array.from(pendingCardEntries(state, 'question'), ([, question]) => `q:${question.id}`))
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
-      const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
+      const openViews = new Set(Array.from(pendingCardEntries(state, 'view'), ([, view]) => `v:${view.id}`))
       const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, localOnly: isLocalOnlyApprovalEntry(entry) }))
       const openCard = cardKey => cardKey.startsWith('q:') ? openIds.has(cardKey)
         : cardKey.startsWith('a:') ? openApprovals.some(({ entry, localOnly }) => `a:${entry.id}` === cardKey && !localOnly)

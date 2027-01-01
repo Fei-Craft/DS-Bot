@@ -985,3 +985,18 @@ test('pinned DSH client UI packages satisfy the sessionStatus, PendingQuestion, 
   assert.match(inputTypes, /insertText\(text: string, span: TokenSpan\): boolean;/)
   assert.match(inputTypes, /setDraft\(text: string\): void;/)
 })
+
+test('a queued custom draft stays with its card across promotion and is rescued only on removal', () => {
+  const tracker = createQuestionDrafts({ storage: memoryStorage() })
+  const q1 = { id: 'q1' }
+  const q2 = { id: 'q2' }
+  const draft = { kind: 'ask_user', id: 'q2', sessionId: 'chief', chatId: 'chief', text: 'Keep this choice' }
+  tracker.noteDraft(draft)
+  for (const head of [{ ...q1, queued: [q2] }, q2, { ...q1, queued: [q2] }]) {
+    assert.deepEqual(tracker.reconcileRoster(makeRoster({ questions: { chief: head } })), [])
+    assert.deepEqual(tracker.rescued.getSnapshot(), {})
+  }
+  const removed = makeRoster({ questions: { chief: q1 } })
+  assert.deepEqual(tracker.reconcileRoster(removed).map(item => item.text), [draft.text])
+  assert.deepEqual(tracker.reconcileRoster(removed), [])
+})

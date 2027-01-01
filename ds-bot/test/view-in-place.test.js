@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { cardRoutes } from '../src/host/channel-routes/messaging.js'
 import { closedOutcome } from '../src/shared/closed-cards.js'
 import { isRefusedViewResult, viewRevisionOf } from '../src/shared/view-in-place.js'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -161,8 +162,9 @@ test('a question under the id of a card already drawn stays on the phone, with o
   }
 })
 
-test('a card replaced by one with the same call id is closed as any other', async (t) => {
-  const { rt, show } = await bot(t)
+test('reusing a call id retains both cards until explicitly dismissing the older one', async (t) => {
+  const { rt, show, items } = await bot(t)
+  const routes = cardRoutes(rt, { ownThreadTarget: id => id, resolveUserQuestionWait() {} })
   const ask = rt.teamTools.find(entry => entry.name === 'ask_user')
   const question = (seq) => {
     rt.live.set('s1', { texts: [], shown: 0, turn: seq, calls: new Map([['call_0', { name: 'ask_user', step: 1, seq, since: 1000 + seq }]]) })
@@ -171,11 +173,23 @@ test('a card replaced by one with the same call id is closed as any other', asyn
   await show(1, 'call_0', { view: { type: 'confirm', id: 'go' } })
   const first = rt.state.views.s1
   await show(2, 'call_0', { view: { type: 'confirm', id: 'again' } })
-  assert.notEqual(rt.state.views.s1.id, first.id)
+  const second = rt.state.viewBacklog.s1[0]
+  assert.notEqual(second.id, first.id)
+  assert.equal(rt.state.views.s1.id, first.id)
+  assert.deepEqual(items().map(item => item.id), [first.id, second.id])
+  assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 1 }), undefined)
+  await routes['dismiss-view'].handler({ body: { sessionId: 's1', viewId: first.id } })
+  assert.equal(rt.state.views.s1.id, second.id)
+  assert.deepEqual(items().map(item => item.id), [second.id])
   assert.deepEqual({ ...rt.state.closedCardSeqs.s1 }, { 'call_0@1': 'dismissed', 'call_0@t1001': 'dismissed' })
   assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 2, callTime: 1002 }), undefined)
   await question(5)
+  const older = rt.state.questions.s1
   await question(6)
+  assert.equal(rt.state.questions.s1.id, older.id)
+  assert.equal(rt.state.questionBacklog.s1[0].question, 'Question 6')
+  assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 5 }), undefined)
+  await routes['dismiss-question'].handler({ body: { sessionId: 's1', questionId: older.id } })
   assert.equal(rt.state.questions.s1.question, 'Question 6')
   assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 5 }), 'dismissed')
   assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 6 }), undefined)

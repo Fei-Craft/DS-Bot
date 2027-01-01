@@ -1749,6 +1749,7 @@ var init_zh = __esm({
       "This question wasn't sent to {platform}; answer it here.": "这个问题未发送到 {platform}，请在这里回答。",
       "Dismiss question": "关闭问题",
       Dismiss: "关闭",
+      "No longer needed": "无需再选",
       Dismissed: "已关闭",
       "Answered by message": "已用消息回答",
       "Your answer": "你的回答",
@@ -6411,6 +6412,7 @@ var init_ja = __esm({
       "This question wasn't sent to {platform}; answer it here.": "この質問は {platform} に送信されませんでした。ここで回答してください。",
       "Dismiss question": "質問を閉じる",
       "Dismiss": "閉じる",
+      "No longer needed": "選択不要",
       "Dismissed": "閉じました",
       "Answered by message": "メッセージで回答済み",
       "Your answer": "あなたの回答",
@@ -11602,6 +11604,7 @@ var init_ko = __esm({
       "This question wasn't sent to {platform}; answer it here.": "이 질문은 {platform}(으)로 전송되지 않았습니다. 여기에서 답변하세요.",
       "Dismiss question": "질문 닫기",
       Dismiss: "닫기",
+      "No longer needed": "선택할 필요 없음",
       Dismissed: "닫힘",
       "Answered by message": "메시지로 답변함",
       "Your answer": "내 답변",
@@ -16807,6 +16810,7 @@ var init_es = __esm({
       "This question wasn't sent to {platform}; answer it here.": "Esta pregunta no se envió a {platform}; respóndela aquí.",
       "Dismiss question": "Descartar pregunta",
       Dismiss: "Descartar",
+      "No longer needed": "Ya no se necesita",
       Dismissed: "Descartado",
       "Answered by message": "Respondido por mensaje",
       "Your answer": "Tu respuesta",
@@ -21981,6 +21985,7 @@ var init_fr = __esm({
       "This question wasn't sent to {platform}; answer it here.": "Cette question n’a pas été envoyée sur {platform} ; répondez-y ici.",
       "Dismiss question": "Fermer la question",
       "Dismiss": "Fermer",
+      "No longer needed": "Choix devenu inutile",
       "Dismissed": "Fermé",
       "Answered by message": "Répondu par message",
       "Your answer": "Votre réponse",
@@ -27172,6 +27177,7 @@ var init_de = __esm({
       "This question wasn't sent to {platform}; answer it here.": "Diese Frage wurde nicht an {platform} gesendet. Beantworte sie hier.",
       "Dismiss question": "Frage schließen",
       Dismiss: "Schließen",
+      "No longer needed": "Keine Auswahl mehr nötig",
       Dismissed: "Geschlossen",
       "Answered by message": "Per Nachricht beantwortet",
       "Your answer": "Deine Antwort",
@@ -35928,8 +35934,9 @@ function createQuestionDrafts({ storage = globalThis.localStorage, storageKey = 
     if (!roster?.ready) return [];
     const pendingById = /* @__PURE__ */ new Map();
     for (const [sessionId, question] of Object.entries(roster.questions ?? {})) {
-      if (typeof question?.id === "string" && question.id !== "") {
-        pendingById.set(question.id, { sessionId, chatId: chatOfSession(roster, sessionId)?.id ?? null });
+      const owner = { sessionId, chatId: chatOfSession(roster, sessionId)?.id ?? null };
+      for (const card of [question, ...question?.queued ?? []]) {
+        if (typeof card?.id === "string" && card.id !== "") pendingById.set(card.id, owner);
       }
     }
     const results = [];
@@ -44300,9 +44307,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     stageFile: (name, data, mediaType, signal) => call2("stage-file", { name, data, ...mediaType ? { mediaType } : {} }, signal),
     stopChat: (botId) => after(call2("stop-chat", { botId })),
     answerQuestion: (sessionId, questionId, answer) => after(call2("answer-question", { sessionId: partFor(sessionId), questionId, answer })),
-    dismissQuestion: (sessionId) => after(call2("dismiss-question", { sessionId })),
+    dismissQuestion: (sessionId, questionId) => after(call2("dismiss-question", { sessionId: questionId === void 0 ? sessionId : partFor(sessionId), questionId })),
     answerView: (sessionId, viewId, action, values) => after(call2("view-reply", { sessionId: partFor(sessionId), viewId, action, values })),
-    dismissView: (sessionId) => after(call2("dismiss-view", { sessionId: partFor(sessionId) })),
+    dismissView: (sessionId, viewId) => after(call2("dismiss-view", { sessionId: viewId === void 0 ? sessionId : partFor(sessionId), viewId })),
     deleteBtw: (sessionId, cardId) => after(call2("btw-delete", { sessionId, cardId })),
     answerApproval: (id, choice) => after(call2("approval-answer", { id, choice })),
     computerSetEnabled: (enabled) => after(call2("computer-set-enabled", { enabled })),
@@ -52625,9 +52632,6 @@ function DeepViewOptions({
     },
     ownRef
   );
-  const prevHintsRef = (0, import_react14.useRef)(false);
-  if (!busy) prevHintsRef.current = liveHints;
-  const hints = busy ? prevHintsRef.current : liveHints;
   const ownLetter = flatOptions.length > 0 ? keyLetter(flatOptions.length) : void 0;
   const showPressed = multi || selectable;
   const ownMode = ownAnswer ? ownAnswer.row ?? (flatOptions.length > 0 ? "row" : "bare") : null;
@@ -52638,7 +52642,7 @@ function DeepViewOptions({
     const isRecommended = option.recommended === true || recInfo === true || recInfo?.recommended === true;
     const displayLabel = typeof recInfo === "object" && recInfo !== null && typeof recInfo.label === "string" ? recInfo.label : option.label;
     const disabled = Boolean(busy || option.disabled);
-    const letter = hints ? keyLetter(optionIndex) : null;
+    const letter = keys ? keyLetter(optionIndex) : null;
     return (0, import_react14.createElement)(
       "button",
       {
@@ -52718,7 +52722,7 @@ function DeepViewOptions({
       className: ownMode === "row" && flatOptions.length > 0 ? "bt-q-opt bt-q-ownrow" : "bt-q-ownfree",
       "data-filled": ownFilled ? "" : void 0
     },
-    ownMode === "row" && flatOptions.length > 0 && hints && ownLetter ? (0, import_react14.createElement)("span", { className: "bt-key", "aria-hidden": true }, ownLetter) : null,
+    ownMode === "row" && flatOptions.length > 0 && keys && ownLetter ? (0, import_react14.createElement)("span", { className: "bt-key", "aria-hidden": true }, ownLetter) : null,
     (0, import_react14.createElement)("span", { className: "bt-q-body" }, ownInput)
   ) : null;
   const hasList = flatOptions.length > 0 || ownRowInsideList !== null || trailingRow !== null;
@@ -57965,45 +57969,6 @@ function CellEmpty({ className }) {
   return (0, import_react26.createElement)("span", { ref, className, hidden: true, "data-bt-empty": true });
 }
 
-// src/shared/closed-cards.js
-var timeKey = (callId, callTime) => `${callId}@t${callTime}`;
-function closedCardKeys({ callId, callSeq, callTime }) {
-  return [
-    ...Number.isInteger(callSeq) ? [`${callId}@${callSeq}`] : [],
-    ...Number.isFinite(callTime) ? [timeKey(callId, callTime)] : []
-  ];
-}
-function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSeq, callTime }) {
-  if (typeof modelCallId !== "string" || modelCallId === "") return void 0;
-  const exact = roster?.closedCardSeqs?.[sessionId] ?? {};
-  const keys = closedCardKeys({ callId: modelCallId, callSeq, callTime });
-  const key = keys.find((item) => Object.hasOwn(exact, item));
-  if (key !== void 0) return exact[key];
-  const noted2 = Object.keys(exact).filter((item) => item.startsWith(`${modelCallId}@`));
-  const isUntimed = !Number.isInteger(callSeq) && Number.isFinite(callTime) && noted2.length === 1 && !noted2[0].startsWith(`${modelCallId}@t`);
-  if (noted2.length > 0 && !isUntimed) return void 0;
-  if (modelCallId !== callId) return void 0;
-  const byId = roster?.closedCards?.[sessionId];
-  return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;
-}
-function untimedCards(exact) {
-  return Object.keys(exact ?? {}).flatMap((key) => {
-    const [, callId, seq] = /^(.+)@(\d+)$/.exec(key) ?? [];
-    return callId === void 0 ? [] : [{ callId, seq: Number(seq), outcome: exact[key] }];
-  }).filter(({ callId }, _, cards) => cards.filter((card) => card.callId === callId).length > Object.keys(exact).filter((key) => key.startsWith(`${callId}@t`)).length);
-}
-function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime }) {
-  if (record.callId !== modelCallId) return false;
-  if (Number.isInteger(record.callSeq) && Number.isInteger(callSeq)) return record.callSeq === callSeq;
-  if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime;
-  return record.callId === callId && !Number.isInteger(record.callSeq) && !Number.isFinite(record.callTime);
-}
-var callTimeOf = (call2) => (call2.kind === "tool-result" || call2.phase === "result" ? call2.callTime : call2.phase === "start" ? call2.time : void 0) ?? void 0;
-var callMarks = (call2) => ({ callId: call2.callId, modelCallId: call2.modelCallId, callSeq: call2.callSeq, callTime: callTimeOf(call2) });
-var isRequestOf = (request2, sessionId, marks2) => typeof request2?.callId === "string" && (request2.sessionId ?? sessionId) === sessionId && isWaitingCall(request2, marks2);
-var requestOfCall = (requests, sessionId, marks2) => (requests ?? []).findLast((request2) => isRequestOf(request2, sessionId, marks2));
-var holdIdOf = (hold) => hold?.id ?? hold?.callId;
-
 // src/shared/im-platforms.js
 var IM_PLATFORMS = [
   {
@@ -58090,8 +58055,53 @@ var viaOf = (source) => {
 };
 var viaIsIm = (via) => typeof via === "string" && imPlatform(via) !== void 0;
 
+// src/shared/closed-cards.js
+var timeKey = (callId, callTime) => `${callId}@t${callTime}`;
+function closedCardKeys({ callId, callSeq, callTime }) {
+  return [
+    ...Number.isInteger(callSeq) ? [`${callId}@${callSeq}`] : [],
+    ...Number.isFinite(callTime) ? [timeKey(callId, callTime)] : []
+  ];
+}
+function closedOutcome(roster, sessionId, { callId, modelCallId = callId, callSeq, callTime }) {
+  if (typeof modelCallId !== "string" || modelCallId === "") return void 0;
+  const exact = roster?.closedCardSeqs?.[sessionId] ?? {};
+  const keys = closedCardKeys({ callId: modelCallId, callSeq, callTime });
+  const key = keys.find((item) => Object.hasOwn(exact, item));
+  if (key !== void 0) return exact[key];
+  const noted2 = Object.keys(exact).filter((item) => item.startsWith(`${modelCallId}@`));
+  const isUntimed = !Number.isInteger(callSeq) && Number.isFinite(callTime) && noted2.length === 1 && !noted2[0].startsWith(`${modelCallId}@t`);
+  if (noted2.length > 0 && !isUntimed) return void 0;
+  if (modelCallId !== callId) return void 0;
+  const byId = roster?.closedCards?.[sessionId];
+  return byId !== void 0 && byId !== null && Object.hasOwn(byId, modelCallId) ? byId[modelCallId] : void 0;
+}
+function untimedCards(exact) {
+  return Object.keys(exact ?? {}).flatMap((key) => {
+    const [, callId, seq] = /^(.+)@(\d+)$/.exec(key) ?? [];
+    return callId === void 0 ? [] : [{ callId, seq: Number(seq), outcome: exact[key] }];
+  }).filter(({ callId }, _, cards) => cards.filter((card) => card.callId === callId).length > Object.keys(exact).filter((key) => key.startsWith(`${callId}@t`)).length);
+}
+function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime }) {
+  if (record.callId !== modelCallId) return false;
+  if (Number.isInteger(record.callSeq) && Number.isInteger(callSeq)) return record.callSeq === callSeq;
+  if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime;
+  return record.callId === callId && !Number.isInteger(record.callSeq) && !Number.isFinite(record.callTime);
+}
+var callTimeOf = (call2) => (call2.kind === "tool-result" || call2.phase === "result" ? call2.callTime : call2.phase === "start" ? call2.time : void 0) ?? void 0;
+var callMarks = (call2) => ({ callId: call2.callId, modelCallId: call2.modelCallId, callSeq: call2.callSeq, callTime: callTimeOf(call2) });
+var isRequestOf = (request2, sessionId, marks2) => typeof request2?.callId === "string" && (request2.sessionId ?? sessionId) === sessionId && isWaitingCall(request2, marks2);
+var requestOfCall = (requests, sessionId, marks2) => (requests ?? []).findLast((request2) => isRequestOf(request2, sessionId, marks2));
+var holdIdOf = (hold) => hold?.id ?? hold?.callId;
+
 // src/client/card-hold.js
 var import_react27 = require("react");
+function pendingCardAtCall(head, sessionId, marks2) {
+  const matches = (card) => card && (card.callSessionId ?? sessionId) === sessionId && isWaitingCall(card, marks2);
+  if (!head?.queued?.length) return matches(head) ? head : void 0;
+  const matching = [head, ...head.queued].filter(matches);
+  return matching.length === 1 ? matching[0] : void 0;
+}
 function useShownCards(actions, sessionId, shownIds) {
   const key = JSON.stringify(shownIds);
   (0, import_react27.useLayoutEffect)(() => {
@@ -58212,7 +58222,11 @@ function QuestionView({
     })
   );
 }
-var closedLabel = (closed) => t(closed === "replied" ? "Answered by message" : "Dismissed");
+var closedLabel = (closed) => {
+  if (closed?.kind === "withdrawn") return t("No longer needed");
+  if (closed?.kind === "revised") return t("Updated");
+  return t(closed === "replied" ? "Answered by message" : "Dismissed");
+};
 var JUST_ANSWERED_TTL = 2e3;
 var justAnswered = /* @__PURE__ */ new Map();
 var answerKey = (kind, id) => `${kind}:${id}`;
@@ -58410,6 +58424,7 @@ function SettledQuestion({ question, answer, closed }) {
   const cardRef = (0, import_react28.useRef)(null);
   const bodyRef = (0, import_react28.useRef)(null);
   const fold = useFoldCard(cardRef, bodyRef, hasDetail);
+  const review = typeof closed?.reason === "string" ? (0, import_react28.createElement)("div", { className: "bt-q-detail" }, closed.reason) : null;
   useAnswerMorph(cardRef, "question", question?.id);
   const badge = answered ? null : (0, import_react28.createElement)("span", { className: "bt-q-badge" }, closedLabel(closed));
   return (0, import_react28.createElement)(
@@ -58430,13 +58445,14 @@ function SettledQuestion({ question, answer, closed }) {
       showBody: fold.showBody,
       leaving: fold.leaving,
       foldTop: fold.foldTop,
-      summary: chosen.length > 0 ? (0, import_react28.createElement)("div", { className: "bt-q-list bt-q-summary", role: "group", "aria-label": t("Your answer") }, chosen.map(({ label, at: at3 }, index) => (0, import_react28.createElement)(
+      summary: review ?? (chosen.length > 0 ? (0, import_react28.createElement)("div", { className: "bt-q-list bt-q-summary", role: "group", "aria-label": t("Your answer") }, chosen.map(({ label, at: at3 }, index) => (0, import_react28.createElement)(
         "div",
         { key: `${label}-${index}`, className: "bt-q-opt", title: t("Selected") },
         at3 >= 0 ? (0, import_react28.createElement)("span", { className: "bt-key", "aria-hidden": true }, keyLetter(at3)) : null,
         (0, import_react28.createElement)("span", { className: "bt-q-body" }, (0, import_react28.createElement)("span", { className: "bt-q-label" }, label))
-      ))) : null
+      ))) : null)
     },
+    review,
     detail !== "" ? (0, import_react28.createElement)("div", { className: "bt-q-detail" }, detail) : null,
     options.length > 0 || answered && custom !== "" ? (0, import_react28.createElement)(
       "div",
@@ -58579,7 +58595,7 @@ function PendingQuestion({ sessionId, question, actions, inline, enterToSend = t
   };
   const onDismiss = () => {
     void runAction({
-      make: () => actions.dismissQuestion(sessionId),
+      make: () => actions.dismissQuestion(sessionId, question.id),
       outcome: "dismissed"
     });
   };
@@ -58601,9 +58617,12 @@ function PendingQuestion({ sessionId, question, actions, inline, enterToSend = t
     })
   );
 }
+function pendingCardById(head, id) {
+  return head && String(head.id) === String(id) ? head : head?.queued?.find((card) => String(card.id) === String(id));
+}
 function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
-  const question = roster.questions?.[sessionId];
-  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && isWaitingCall(question, { callId, modelCallId, callSeq, callTime });
+  const question = pendingCardAtCall(roster.questions?.[sessionId], sessionId, { callId, modelCallId, callSeq, callTime });
+  const isPending = Boolean(question);
   const held = isPending && heldCards?.[heldCardKey("question", question.id)] > 0;
   const closed = isPending ? void 0 : closedAs;
   const cellRef = (0, import_react28.useRef)(null);
@@ -58622,9 +58641,21 @@ function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime, closed
   const asked = { question: arg("question") ?? "", detail: arg("detail"), options: Array.isArray(rawOptions) ? rawOptions : [], multiSelect: argValue("multiSelect") === true };
   return (0, import_react28.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react28.createElement)(SettledQuestion, { question: asked, closed }));
 }
+function usePendingTailItems(head, Item, props) {
+  const lastId = (0, import_react28.useRef)(null);
+  if (head) lastId.current = head.id;
+  return [head, ...head?.queued ?? []].map((card) => (0, import_react28.createElement)(Item, {
+    ...props,
+    key: card?.id ?? lastId.current,
+    card
+  }));
+}
 function QuestionTail({ ctx, inlineCards = true }) {
+  const head = ctx.use.roster((value) => value.questions?.[ctx.sessionId]);
+  return usePendingTailItems(head, QuestionTailItem, { ctx, inlineCards });
+}
+function QuestionTailItem({ card: question, ctx, inlineCards }) {
   const { sessionId, actions, use } = ctx;
-  const question = use.roster((value) => value.questions?.[sessionId]);
   const enterToSend = use.roster((value) => sendsOnEnter(value.prefs));
   const drawn = ctx.useDrawn(question?.id);
   const held = ctx.useHeld("question", question?.id);
@@ -58680,20 +58711,6 @@ function AnsweredCell({ node }) {
     question,
     answer: answers.find((answer) => answer.id === question.id) ?? { selected: [] }
   })));
-}
-
-// src/shared/view-result.js
-function viewRevisionOf(text) {
-  const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
-  return found === null ? void 0 : Number(found[1]);
-}
-var isViewShownResult = (text) => typeof text === "string" && /^The view is on screen(?:\.|;|$)/.test(text.trim());
-function isRefusedViewResult(text, isError = false) {
-  if (isError === true) return true;
-  if (typeof text !== "string") return false;
-  const trimmed2 = text.trim();
-  if (trimmed2 === "") return false;
-  return !isViewShownResult(trimmed2);
 }
 
 // src/client/handoff-card.js
@@ -61446,6 +61463,20 @@ var DEEP_VIEW_CSS2 = [
   vendorCss,
   COMPAT_CSS
 ].join("\n");
+
+// src/shared/view-result.js
+function viewRevisionOf(text) {
+  const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
+  return found === null ? void 0 : Number(found[1]);
+}
+var isViewShownResult = (text) => typeof text === "string" && /^The view is on screen(?:\.|;|$)/.test(text.trim());
+function isRefusedViewResult(text, isError = false) {
+  if (isError === true) return true;
+  if (typeof text !== "string") return false;
+  const trimmed2 = text.trim();
+  if (trimmed2 === "") return false;
+  return !isViewShownResult(trimmed2);
+}
 
 // src/shared/view-in-place.js
 var placedViewKey = (turn, viewId) => `@${turn}:${viewId}`;
@@ -75696,7 +75727,7 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     });
   };
   const onDismiss = () => {
-    void runAction({ make: () => actions.dismissView(sessionId) });
+    void runAction({ make: () => actions.dismissView(sessionId, view.id) });
   };
   return (0, import_react50.createElement)(
     "div",
@@ -75736,9 +75767,27 @@ function useCardWait({ sessionId, turn, viewId, baseRevision, done, actions }) {
   }, [isAsking, actions]);
   return viewId !== void 0 && isUpdate && (!done || isAsking && !isKnown);
 }
-function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision, refused, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
-  const record = roster.views?.[sessionId];
-  const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, modelCallId, callSeq, callTime });
+function WidgetCell({
+  sessionId,
+  turn,
+  step,
+  callSeq,
+  callTime,
+  callId,
+  modelCallId = callId,
+  closedAs,
+  args,
+  done,
+  isError,
+  roster,
+  actions,
+  heldCards,
+  result,
+  revision = done ? viewRevisionOf(result) ?? null : void 0,
+  refused = done && isRefusedViewResult(result, isError)
+}) {
+  const record = pendingCardAtCall(roster.views?.[sessionId], sessionId, { callId, modelCallId, callSeq, callTime });
+  const isPending = record !== void 0;
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
   const skipShown = isPending || done && isError;
   const viewId = args?.text?.("view_id");
@@ -75785,8 +75834,11 @@ function ClosedView({ title, view, closed, sessionId }) {
   return (0, import_react50.createElement)("div", { className: "bt-q-inline" }, (0, import_react50.createElement)(SettledView, { title, view, closed, sessionId }));
 }
 function ViewTail({ ctx }) {
-  const { sessionId, actions, use } = ctx;
-  const view = use.roster((value) => value.views?.[sessionId]);
+  const head = ctx.use.roster((value) => value.views?.[ctx.sessionId]);
+  return usePendingTailItems(head, ViewTailItem, { ctx });
+}
+function ViewTailItem({ card: view, ctx }) {
+  const { sessionId, actions } = ctx;
   const drawn = ctx.useDrawn(view?.id);
   const held = ctx.useHeld("view", view?.id);
   const inPart = (view?.callSessionId ?? sessionId) === sessionId;
@@ -75912,6 +75964,11 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check)::before{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt .dv-q-label{color:var(--bt-ink-2)}
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check) .dv-q-label{color:var(--bt-ink)}
+/* deep-view omits its keyboard badge when shortcuts are ambiguous. Keep the
+   option's letter and column, including on disabled choices during submission. */
+.dv-q-list:has(>button.dv-q-opt){counter-reset:bt-live-option}
+.dv-q-list>button.dv-q-opt{counter-increment:bt-live-option}
+.dv-q-list>button.dv-q-opt:not(:has(>.dv-key))::after{content:counter(bt-live-option,upper-alpha);content:counter(bt-live-option,upper-alpha) / "";order:-1;flex:none;box-sizing:border-box;width:var(--dv-key,24px);height:var(--dv-key,24px);border-radius:8px;background:var(--dv-hover);color:var(--dv-ink-2);font-size:12px;line-height:var(--dv-key,24px);font-weight:500;text-align:center;font-variant-numeric:tabular-nums}
 .dv-seg.dv-view-seg{flex-wrap:wrap}
 .dv-seg.dv-view-seg button{flex:0 1 auto;height:auto;min-height:30px;min-width:0;padding-block:5px;white-space:normal;overflow-wrap:anywhere}
 @media (pointer:coarse){.dv-seg.dv-view-seg button{min-height:40px}}
@@ -92117,7 +92174,7 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
     case "ask_user":
       return (0, import_react76.createElement)(AskUserCell, { sessionId, ...marks2, closed: closedOutcome(roster, sessionId, marks2), arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react76.createElement)(WidgetCell, { sessionId, turn, step: call2.step, ...marks2, revision: done ? viewRevisionOf(contentText(call2.content)) ?? null : void 0, refused: done && isRefusedViewResult(contentText(call2.content), call2.isError === true), closedAs: closedOutcome(roster, sessionId, marks2), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react76.createElement)(WidgetCell, { sessionId, turn, step: call2.step, ...marks2, result: done ? contentText(call2.content) : void 0, closedAs: closedOutcome(roster, sessionId, marks2), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
       return (0, import_react76.createElement)(SecretToolCell, { sessionId, ...marks2, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":
@@ -92192,12 +92249,11 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ""}`, note);
   const waitingHere = (call2) => {
     const marks2 = callMarks(call2);
-    const single = (record) => record && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, marks2) ? record : void 0;
     switch (toolName(call2)) {
       case "ask_user":
-        return single(roster?.questions?.[sessionId]);
+        return pendingCardAtCall(roster?.questions?.[sessionId], sessionId, marks2);
       case "show_view":
-        return single(roster?.views?.[sessionId]);
+        return pendingCardAtCall(roster?.views?.[sessionId], sessionId, marks2);
       case "request_secret":
         return requestOfCall(roster?.secretRequests?.[bot?.id], sessionId, marks2);
       case "request_connector":
@@ -140311,11 +140367,11 @@ function resolvePayload(item, bot, roster, hooks) {
       return bot ? hooks.asks[item.ref] ?? null : null;
     case "question": {
       const card = roster.questions?.[item.sessionId];
-      return card && (card.id === void 0 || String(card.id) === String(item.ref)) ? card : null;
+      return pendingCardById(card, item.ref) ?? null;
     }
     case "view": {
       const card = roster.views?.[item.sessionId];
-      return card && (card.id === void 0 || String(card.id) === String(item.ref)) ? card : null;
+      return pendingCardById(card, item.ref) ?? null;
     }
     case "secret":
       return bot ? secretRequestOf(roster, item) ?? null : null;

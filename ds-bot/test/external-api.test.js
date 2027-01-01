@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { moveCards } from '../src/host/pending-cards.js'
 import { createRuntime } from '../index.js'
 import { RelayTransport, RpcClient, SecureTransport, deviceIdFor, generateKeyPair, parsePairingUri, randomToken } from '../link.js'
 import { startRelayServer } from '../../link/server/server.ts'
@@ -783,7 +784,7 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
         rt.state.views[sessionId] = { id: 'v_1', title: 'Confirm' }
         emitSessionEvent(sessionId, { type: 'turn/end', seq: nextSeq(), time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
       } else if (text === 'need-question') {
-        rt.state.questions[sessionId] = { id: 'q_1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }
+        rt.state.questionBacklog[sessionId] = [{ id: 'q_1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }]
         emitSessionEvent(sessionId, { type: 'turn/end', seq: nextSeq(), time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
       } else if (text === 'need-secret') {
         rt.state.secretRequests = { [sessionId]: { id: 'sec_1', name: 'STRIPE_KEY' } }
@@ -849,6 +850,8 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   assert.equal(doneA.output.text, 'Approval outcome: allowed-once')
 
   // B. Question card -> waiting_human -> answered with message scope -> completed
+  const questionSid = h.rt.chatOf('b1')
+  h.rt.state.questions[questionSid] = { id: 'prior', question: 'Another decision', options: [{ label: 'Later' }] }
   const r2 = await fetch(`${view.baseUrl}/v1/bots/b1/messages`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${msgOnlyToken}`, 'Content-Type': 'application/json' },
@@ -858,6 +861,7 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   const runQ = await r2.json()
   assert.equal(runQ.status, 'waiting_human')
   assert.equal(runQ.pendingAction.kind, 'question')
+  assert.equal(runQ.pendingAction.actionId, 'q_1')
 
   const sid = runQ.pendingAction.sessionId
   h.emitSessionEvent(sid, { type: 'turn/start', data: { turn: 2 } })
@@ -868,10 +872,10 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   assert.equal(stillWaiting.output.text, '')
 
   assert.equal((await respond(runQ, { answer: 'Yes' })).status, 400)
-  const question = h.rt.state.questions[runQ.pendingAction.sessionId]
-  h.rt.state.questions[runQ.pendingAction.sessionId] = { ...question, id: 'replacement' }
+  const question = h.rt.state.questionBacklog[runQ.pendingAction.sessionId][0]
+  h.rt.state.questionBacklog[runQ.pendingAction.sessionId][0] = { ...question, id: 'replacement' }
   assert.equal((await respond(runQ, { actionId: runQ.pendingAction.actionId, answer: 'Yes' })).status, 409)
-  h.rt.state.questions[runQ.pendingAction.sessionId] = question
+  h.rt.state.questionBacklog[runQ.pendingAction.sessionId][0] = question
   for (const answer of [null, 42, {}, { custom: {} }, { selected: [123] }, { selected: ['Unknown'] }, { selected: ['Yes', 'No'] }, { selected: ['Yes'], extra: true }, 'Unlisted']) {
     assert.equal((await respond(runQ, { actionId: runQ.pendingAction.actionId, answer })).status, 400)
   }
@@ -882,6 +886,8 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
     body: JSON.stringify({ actionId: runQ.pendingAction.actionId, answer: 'Yes' }),
   })
   assert.equal(ansQ.status, 200)
+  assert.equal(h.rt.state.questions[questionSid].id, 'prior')
+  delete h.rt.state.questions[questionSid]
   await new Promise(resolve => setTimeout(resolve, 40))
   const doneQ = await fetch(`${view.baseUrl}/v1/runs/${runQ.runId}`, { headers: { Authorization: `Bearer ${msgOnlyToken}` } }).then(r => r.json())
   assert.equal(doneQ.status, 'completed')
@@ -939,6 +945,95 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   assert.equal(doneS.output.text, 'Continued after human input.')
 })
 
+test('a queued API chat claims only questions created after its own prompt enters the turn', async t => {
+  const h = createHarness()
+  t.after(h.stop)
+  await h.rt.load()
+  const sid = h.rt.chatOf('b1')
+  h.ensureSession(sid)
+  h.agents.get(sid).status = 'running'
+  let seq = 0
+  const emit = (type, data) => h.emitSessionEvent(sid, { type, seq: ++seq, time: Date.now(), data })
+  emit('turn/start', { turn: 1 })
+  const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+  const { token } = await h.rt.apiEndpoint('api-token-create', { name: 'Caller', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+  const post = text => fetch(`${view.baseUrl}/v1/bots/b1/messages`, {
+    method: 'POST', headers, body: JSON.stringify({ text, mode: 'chat' }),
+  })
+  const getRun = runId => fetch(`${view.baseUrl}/v1/runs/${runId}`, { headers }).then(r => r.json())
+  const run = await post('Second prompt').then(r => r.json())
+  assert.equal(run.status, 'queued')
+  const { requestId, content } = h.prompted.at(-1)
+  h.rt.state.questions[sid] = { id: 'first', callId: 'call-a', question: 'From turn one?' }
+  emit('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  emit('turn/start', { turn: 2 })
+  emit('user/message', { content, source: { kind: 'user', rpcId: requestId } })
+  h.rt.state.questionBacklog ??= {}
+  h.rt.state.questionBacklog[sid] = [{ id: 'second', callId: 'call-b', question: 'From turn two?' }]
+  emit('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  const waiting = await getRun(run.runId)
+  assert.equal(waiting.status, 'waiting_human')
+  assert.equal(waiting.pendingAction.actionId, 'second')
+  assert.equal(h.rt.state.questions[sid].id, 'first')
+})
+
+// GET /runs/:id is a snapshot. Unlike POST /messages, it does not honor
+// wait, and an accepted answer can still be running on the next request.
+async function readAfterCardAnswer(url, headers) {
+  const deadline = Date.now() + 2_000
+  for (;;) {
+    const response = await fetch(url, { headers })
+    assert.equal(response.status, 200)
+    const run = await response.json()
+    if (run.status !== 'running' || Date.now() >= deadline) return run
+    await delay(15)
+  }
+}
+
+for (const [overlap, callId] of [[false, 'my-call'], [true, 'my-call'], [false, undefined], [true, undefined]]) {
+  test(`an API chat can answer its moved question ${callId ? 'with' : 'without'} a call ID when handoff resumes ${overlap ? 'before' : 'after'} the old turn ends`, async t => {
+    const fresh = 'b1-part2'
+    const h = createHarness(undefined, {
+      async onPrompt({ sessionId, text, emitSessionEvent, rt, ensureSession, nextSeq }) {
+        const emit = (sid, type, data) => emitSessionEvent(sid, { type, seq: nextSeq(), time: Date.now(), data })
+        const end = sid => emit(sid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+        if (text !== 'Ask then switch') return end(sessionId)
+        rt.state.questionBacklog ??= {}
+        rt.state.questionBacklog[sessionId] = [{ id: 'mine', callId, question: 'Proceed?', options: [{ label: 'Yes' }] }]
+        ensureSession(fresh)
+        rt.botOf('b1').sessionId = fresh
+        rt.chatOwners.set(fresh, 'b1')
+        rt.live.get(sessionId).switched = true
+        moveCards(rt.state, 'question', sessionId, fresh)
+        if (!overlap) end(sessionId)
+        rt.state.questionBacklog[fresh].unshift({ id: 'local', callId: 'local-call', question: 'Local question?' })
+        emit(fresh, 'turn/start', { turn: 1 })
+        emit(fresh, 'user/message', { content: [], source: { kind: 'user', handoff: true, resume: true } })
+        if (overlap) end(sessionId)
+        end(fresh)
+      },
+    })
+    t.after(h.stop)
+    await h.rt.load()
+    h.rt.state.questions[h.rt.chatOf('b1')] = { id: 'prior', callId: 'old-call', question: 'Keep pending?' }
+    const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+    const { token } = await h.rt.apiEndpoint('api-token-create', { name: 'Caller', scopes: ['read', 'message'], targetScope: 'all_public' })
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    const post = (route, body) => fetch(`${view.baseUrl}/v1/${route}`, { method: 'POST', headers, body: JSON.stringify(body) })
+    const run = await post('bots/b1/messages', { text: 'Ask then switch', mode: 'chat', wait: 5 }).then(r => r.json())
+    assert.equal(run.status, 'waiting_human')
+    assert.equal(run.pendingAction.sessionId, fresh)
+    assert.equal(run.pendingAction.actionId, 'mine')
+    const answer = await post(`runs/${run.runId}/respond`, { actionId: 'mine', answer: 'Yes' })
+    assert.equal(answer.status, 200)
+    assert.equal(h.rt.state.questions[fresh].id, 'prior')
+    assert.deepEqual(h.rt.state.questionBacklog[fresh].map(card => card.id), ['local'])
+    const done = await readAfterCardAnswer(`${view.baseUrl}/v1/runs/${run.runId}`, headers)
+    assert.equal(done.status, 'completed')
+  })
+}
+
 test('an API run waiting for ask_user completes after a typed composer answer', async t => {
   const questionId = 'composer-question'
   const h = createHarness(undefined, {
@@ -970,8 +1065,11 @@ test('an API run waiting for ask_user completes after a typed composer answer', 
   assert.equal(run.pendingAction.actionId, questionId)
 
   const sid = run.pendingAction.sessionId
+  h.rt.state.questionBacklog ??= {}
+  h.rt.state.questionBacklog[sid] = [{ id: 'local-card', question: 'Keep me?', workId: 'fg:b1' }]
   await h.rt.sendUser({ sessionId: sid, requestId: '00000000-0000-4000-8000-000000000001', content: [{ type: 'text', text: 'Yes, please' }] })
-  assert.equal(h.rt.state.questions[sid], undefined)
+  assert.equal(h.rt.state.questions[sid].id, 'local-card')
+  delete h.rt.state.questions[sid]
   const done = await getRun(run.runId)
   assert.equal(done.status, 'completed')
   assert.equal(done.output.text, 'Continuing: Yes, please')
@@ -1034,6 +1132,12 @@ async function assertImTurnIsPrivate(t, { mixed = false } = {}) {
     requestId: mixed ? '00000000-0000-4000-8000-000000000001' : imRequestId,
     content: [{ type: 'text', text: mixed ? 'Yes, please' : 'IM prompt' }],
   })
+  if (!mixed) {
+    // A separate IM message neither answers the card nor owns its continuation.
+    assert.equal(h.rt.state.questions[sid]?.id, 'q-im')
+    assert.equal(h.rt.apiHasPendingCard('q-im'), true)
+    assert.equal((await h.rt.channelCall('dismiss-question', { sessionId: sid, id: 'q-im' })).ok, true)
+  }
   assert.equal(h.rt.state.questions[sid], undefined)
   await h.rt.apiEndpoint('api-set', { enabled: false })
   for (;;) {
@@ -1115,15 +1219,233 @@ test('a linked phone owner can type an answer on a waiting API run', async t => 
   assert.equal((await h.rt.channelCall('send', {
     sessionId, requestId: '1795886463885-unlinked', text: 'Not a link answer', ownerComposer: true,
   })).ok, true)
-  const stopped = await get(unlinked.runId)
-  assert.equal(stopped.status, 'stopped')
-  assert.equal(stopped.output.text, '')
+  const pending = await get(unlinked.runId)
+  assert.equal(pending.status, 'waiting_human')
+  assert.equal(pending.pendingAction.actionId, unlinked.pendingAction.actionId)
+  assert.equal(pending.output.text, '')
 })
 
-test('dismissing a question carried to a new chat part stops its API run', async t => {
+// Drive the continuation synchronously: it may finish before answerQuestion
+// or answerView has finished flushing the session that accepted the answer.
+async function startCardRun(t, { before, during } = {}) {
   const h = createHarness(undefined, {
     async onPrompt({ sessionId, rt, emitSessionEvent, nextSeq }) {
-      rt.state.questions[sessionId] = { id: 'q-rollover', callId: 'call-rollover', question: 'Proceed?' }
+      await during(rt, sessionId)
+      emitSessionEvent(sessionId, { type: 'turn/end', seq: nextSeq(), time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  const sid = h.rt.chatOf('b1')
+  h.ensureSession(sid)
+  const { baseUrl } = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+  const { token } = await h.rt.apiEndpoint('api-token-create', { name: 'Caller', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+  const post = (url, body) => fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })
+  await before?.(h.rt, sid)
+  const run = await post(`${baseUrl}/v1/bots/b1/messages`, { text: 'Start a decision', mode: 'chat', wait: 5 }).then(r => r.json())
+  const url = `${baseUrl}/v1/runs/${run.runId}`
+  const get = () => fetch(url, { headers }).then(r => r.json())
+  const respond = body => post(`${url}/respond`, body)
+  let turn = 1
+  const continueIn = (id, output) => {
+    const emit = (type, data) => h.emitSessionEvent(id, { type, seq: h.ensureSession(id).seq, time: Date.now(), data })
+    h.agents.get(id).followup = ({ content, source }) => {
+      emit('turn/start', { turn: ++turn })
+      emit('user/message', { content, source })
+      emit('assistant/message', { message: { content: [{ type: 'text', text: output }] } })
+      emit('turn/end', { turn, reason: { kind: 'completed' } })
+    }
+  }
+  return { h, sid, run, get, respond, continueIn }
+}
+
+const runQuestion = id => ({ id, question: 'Choose', callId: 'call_0', options: [{ label: 'Yes' }] })
+const runView = id => ({ id, title: 'Choose', callId: 'call_0', view: { type: 'options', id: 'pick', options: [{ label: 'A' }] } })
+const pickRunView = actionId => ({ actionId, action: 'pick', values: { selected: ['A'] } })
+
+for (const via of ['Web', 'IM']) {
+  test(`API card identity: ${via} answer with a reused call ID cannot resume or stop another decision`, async t => {
+    const { h, sid, run, get, respond, continueIn } = await startCardRun(t, {
+      before: (rt, id) => { rt.state.questions[id] = runQuestion('local') },
+      during: (rt, id) => { rt.state.questionBacklog[id] = [runQuestion('api')] },
+    })
+    assert.equal(run.pendingAction.actionId, 'api')
+    continueIn(sid, 'private local output')
+    await h.rt.answerQuestion(sid, 'local', { selected: ['Yes'] }, via === 'IM' ? 'im:private:chat' : undefined)
+    const waiting = await get()
+    assert.equal(waiting.status, 'waiting_human')
+    assert.equal(waiting.pendingAction.actionId, 'api')
+    assert.equal(waiting.output.text, '')
+    continueIn(sid, 'API output')
+    assert.equal((await respond({ actionId: 'api', answer: 'Yes' })).status, 200)
+    const done = await get()
+    assert.equal(done.status, 'completed')
+    assert.equal(done.output.text, 'API output')
+  })
+}
+
+test('API card identity: legacy replies need a unique call and a matching target kind', async t => {
+  const { h, sid, get, continueIn } = await startCardRun(t, {
+    before: (rt, id) => { rt.state.views[id] = runView('earlier') },
+    during: (rt, id) => { rt.state.questions[id] = runQuestion('api') },
+  })
+  // Both tools used call_0. The earlier view can be gone by the time the
+  // reply arrives, so checking the current pending set alone is insufficient.
+  delete h.rt.state.views[sid]
+  continueIn(sid, 'unrelated')
+  const reply = coordWaitTarget => h.agents.get(sid).followup({
+    content: [], source: { kind: 'user-question-reply', callId: 'call_0', coordWaitTarget },
+  })
+  reply('view:api')
+  reply('question:earlier')
+  reply(undefined)
+  const waiting = await get()
+  assert.equal(waiting.pendingAction.actionId, 'api')
+  assert.equal(waiting.output.text, '')
+  delete h.rt.state.questions[sid]
+  continueIn(sid, 'matched')
+  reply('question:api')
+  assert.equal((await get()).output.text, 'matched')
+})
+
+test('API card identity: an unambiguous legacy call still resumes after claim', async t => {
+  const { h, sid, get, continueIn } = await startCardRun(t, {
+    during: (rt, id) => { rt.state.questions[id] = runQuestion('api') },
+  })
+  // Some older envelopes carry the card identity but omit the kind tag.
+  // Never downgrade contradictory structured evidence to a call-only match.
+  continueIn(sid, 'wrong')
+  h.agents.get(sid).followup({
+    content: [{ type: 'text', text: JSON.stringify({ answers: [{ id: 'other', selected: ['Yes'] }] }) }],
+    source: { kind: 'user-question-reply', callId: 'call_0' },
+  })
+  assert.equal((await get()).output.text, '')
+  delete h.rt.state.questions[sid]
+  continueIn(sid, 'legacy')
+  h.agents.get(sid).followup({ content: [], source: { kind: 'user-question-reply', callId: 'call_0' } })
+  const done = await get()
+  assert.equal(done.status, 'completed')
+  assert.equal(done.output.text, 'legacy')
+})
+
+test('API card identity: a failed concurrent local claim cannot become a new API decision', async t => {
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let failed
+  const { h, sid, run } = await startCardRun(t, {
+    async before(rt, id) {
+      rt.state.questions[id] = runQuestion('local')
+      const resolve = rt.resolveAgent
+      rt.resolveAgent = async () => {
+        rt.resolveAgent = resolve
+        entered.resolve()
+        await release.promise
+        throw new Error('local prompt was not accepted')
+      }
+      failed = assert.rejects(rt.answerQuestion(id, 'local', { selected: ['Yes'] }), /local prompt was not accepted/)
+      await entered.promise
+      assert.equal(rt.state.questions[id], undefined)
+    },
+    async during() {
+      release.resolve()
+      await failed
+    },
+  })
+  assert.equal(h.rt.state.questions[sid]?.id, 'local')
+  assert.equal(run.status, 'completed')
+})
+
+test('API card identity: Web claims a migrated question before the next save notification', async t => {
+  const { h, sid, get, continueIn } = await startCardRun(t, {
+    during: (rt, id) => { rt.state.questions[id] = runQuestion('api') },
+  })
+  // moveCards and the thread index have committed, but onSaved has not run.
+  const next = 'new-part'
+  h.ensureSession(next)
+  Object.assign(h.rt.botOf('b1'), { sessionId: next, segments: [{ sessionId: sid }] })
+  h.rt.chatOwners.set(next, 'b1')
+  h.rt.pastOwners.set(sid, { botId: 'b1' })
+  moveCards(h.rt.state, 'question', sid, next)
+  continueIn(next, 'continued in new part')
+  await h.rt.answerQuestion(sid, 'api', { selected: ['Yes'] })
+  const done = await get()
+  assert.equal(done.status, 'completed')
+  assert.equal(done.sessionId, next)
+  assert.equal(done.output.text, 'continued in new part')
+})
+
+for (const kind of ['question', 'view']) {
+  test(`API card identity: a fast ${kind} response cannot clear the next action`, async t => {
+    const { sid, run, get, respond, continueIn } = await startCardRun(t, {
+      during(rt, id) {
+        if (kind === 'question') {
+          rt.state.questions[id] = runQuestion('first')
+          rt.state.views[id] = runView('second')
+        } else {
+          rt.state.views[id] = runView('first')
+          rt.state.viewBacklog[id] = [runView('second')]
+        }
+      },
+    })
+    assert.equal(run.pendingAction.actionId, 'first')
+    continueIn(sid, 'next')
+    assert.equal((await respond(kind === 'question' ? { actionId: 'first', answer: 'Yes' } : pickRunView('first'))).status, 200)
+    const waiting = await get()
+    assert.equal(waiting.status, 'waiting_human')
+    assert.equal(waiting.pendingAction.actionId, 'second')
+    assert.equal((await respond(pickRunView('second'))).status, 200)
+    assert.equal((await get()).status, 'completed')
+  })
+}
+
+test('API card identity: revision protection covers siblings without expanding composer routing', async t => {
+  const { h, sid, run } = await startCardRun(t, {
+    async during(rt, id) {
+      const ask = rt.teamTools.find(tool => tool.name === 'ask_user')
+      for (const callId of ['first', 'second']) {
+        await ask.execute({ question: callId, options: [{ label: 'Yes' }] }, { agent: { id }, callId, concludeTurn() {} })
+      }
+    },
+  })
+  const first = h.rt.state.questions[sid]
+  const [second] = h.rt.state.questionBacklog[sid]
+  assert.equal(run.pendingAction.actionId, first.id)
+  assert.equal(h.rt.apiHasPendingCard(first.id), true)
+  assert.equal(h.rt.apiHasPendingCard(second.id), false)
+  const ask = h.rt.teamTools.find(tool => tool.name === 'ask_user')
+  await ask.execute({ revises: second.id, question: second.question, options: [], detail: 'Unrelated work' },
+    { agent: { id: sid }, callId: 'withdraw', concludeTurn() {} })
+  assert.equal(h.rt.state.questionBacklog[sid]?.[0]?.id, second.id)
+  assert.equal(h.rt.apiHasPendingCard(second.id, { includeSiblings: true }), true)
+  assert.equal(h.rt.apiHasPendingCard('unrelated', { includeSiblings: true }), false)
+})
+
+test('API card identity: unavailable coordination returns 503 and leaves the view retryable', async t => {
+  const { h, sid, get, respond, continueIn } = await startCardRun(t, {
+    during: (rt, id) => { rt.state.views[id] = runView('api-view') },
+  })
+  const answer = h.rt.answerView
+  h.rt.answerView = async () => { throw Object.assign(new Error('Cannot confirm owner'), { code: 'bot/unavailable' }) }
+  const unavailable = await respond(pickRunView('api-view'))
+  assert.equal(unavailable.status, 503)
+  assert.equal((await unavailable.json()).error.code, 'bot/unavailable')
+  assert.equal((await get()).pendingAction.actionId, 'api-view')
+  h.rt.answerView = answer
+  continueIn(sid, 'recovered')
+  assert.equal((await respond(pickRunView('api-view'))).status, 200)
+  assert.equal((await get()).status, 'completed')
+})
+
+async function moveWaitingCard(t, kind = 'question', hasCallId = true) {
+  const h = createHarness(undefined, {
+    async onPrompt({ sessionId, rt, emitSessionEvent, nextSeq }) {
+      const card = { id: 'q-rollover', ...(hasCallId ? { callId: 'call-rollover' } : {}) }
+      if (kind === 'view') {
+        rt.state.views[sessionId] = { ...card, title: 'Pick', view: { type: 'options', id: 'pick', options: [{ label: 'A' }] } }
+      } else {
+        rt.state.questions[sessionId] = { ...card, question: 'Proceed?' }
+      }
       emitSessionEvent(sessionId, { type: 'turn/end', seq: nextSeq(), time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
     },
   })
@@ -1150,7 +1472,6 @@ test('dismissing a question carried to a new chat part stops its API run', async
     h.ensureSession(freshId)
     const fresh = h.agents.get(freshId)
     fresh.inbox = { nextStep: [], nextTurn: [] }
-    fresh.followup = message => fresh.inbox.nextTurn.push(message)
     return freshId
   }
   h.ctx.workspaceRegistry.archiveSession = async () => {}
@@ -1158,9 +1479,33 @@ test('dismissing a question carried to a new chat part stops its API run', async
   assert.deepEqual(await h.rt.recoverNewPart('b1', oldId), { sessionId: freshId })
   const { value: roster } = await h.rt.channelCall('state', {})
   assert.equal(roster.bots.find(bot => bot.id === 'b1').cleanParts, undefined)
-  assert.equal(h.rt.state.questions[oldId], undefined)
-  assert.equal(h.rt.state.questions[freshId].id, run.pendingAction.actionId)
-  assert.equal(h.rt.state.questions[freshId].callSessionId, oldId)
+  const slots = kind === 'view' ? h.rt.state.views : h.rt.state.questions
+  assert.equal(slots[oldId], undefined)
+  assert.equal(slots[freshId].id, run.pendingAction.actionId)
+  assert.equal(slots[freshId].callSessionId, oldId)
+  return { h, freshId, run, view, headers }
+}
+
+for (const [kind, hasCallId] of [['question', true], ['view', true], ['question', false], ['view', false]]) {
+  test(`API can answer a waiting ${kind} ${hasCallId ? 'with' : 'without'} a call ID after idle part recovery`, async t => {
+    const { freshId, run, view, headers } = await moveWaitingCard(t, kind, hasCallId)
+    const url = `${view.baseUrl}/v1/runs/${run.runId}`
+    const waiting = await fetch(url, { headers }).then(r => r.json())
+    const respond = actionId => fetch(`${url}/respond`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ actionId, ...(kind === 'view' ? { action: 'pick', values: { selected: ['A'] } } : { answer: 'Yes' }) }),
+    })
+    assert.equal((await respond('stale')).status, 409)
+    assert.equal((await respond(run.pendingAction.actionId)).status, 200)
+    assert.equal(waiting.pendingAction.sessionId, freshId)
+    assert.equal(waiting.sessionId, freshId)
+    const done = await readAfterCardAnswer(url, headers)
+    assert.equal(done.status, 'completed')
+  })
+}
+
+test('dismissing a question carried to a new chat part stops its API run', async t => {
+  const { h, freshId, run, view, headers } = await moveWaitingCard(t)
   assert.equal((await h.rt.channelCall('dismiss-question', { sessionId: freshId })).ok, true)
   assert.equal(h.rt.state.questions[freshId], undefined)
 

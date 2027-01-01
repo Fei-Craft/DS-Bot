@@ -1202,7 +1202,7 @@ test('P1-05 R2: pre-round Web turn and pre-round tainted proactive turn block ro
     imOrigin: { connId: s.conn.id, chatKey: 'g2', senderId: 'u1', binding: 'room:r1' },
   }
   await s.rt.save()
-  await delay(25)
+  await s.rt.imWhenIdle()
   gaAgent.lastFollowup = undefined
   s.fake.sent.length = 0
   s.emitEvent(roomSid, 'turn/start', { turn: 4 })
@@ -1215,10 +1215,13 @@ test('P1-05 R2: pre-round Web turn and pre-round tainted proactive turn block ro
   await s.fake.handlers.onAction({ chat: { key: 'g2', kind: 'group', title: 'Other Ops IM' }, sender: { id: 'u1', name: 'Alice' }, data: 'q:q-g2-r2-tainted-gate:0', messageId: 2 })
   assert.equal(gaAgent.lastFollowup, undefined, 'card click after proactive taint must be rejected at canAnswerCard gate')
   assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'rejected card click must not claim roomSid')
+  // onAction enqueues the rejection; drain it before measuring room traffic.
+  await s.rt.imWhenIdle()
   s.fake.sent.length = 0
   s.rt.logRoom(room, { who: 'Chief', botId: 'a', text: 'Tainted proactive line after rejected g2 card must stay off IM.' })
   s.emitEvent(roomSid, 'turn/end', { turn: 4, reason: { kind: 'completed' } })
   await delay(40)
+  await s.rt.imWhenIdle()
   assert.equal(s.fake.sent.length, 0, 'rejected g2 card click during tainted proactive turn must never leak room lines')
 
   // 4b) Pre-round proactive turn where g2's card answer is queued BEFORE `taintRoomImOrigin`, then
@@ -1651,6 +1654,28 @@ test('P1-05 R8: proactive trigger with pre-set proactiveTainted still taints act
     label: 'clean proactive event with own eventSeq in roomInbox delivers to g1',
   })
 })
+
+for (const [kind, local] of [['question', true], ['view', true], ['question', false]]) {
+  test(`a queued ${local ? 'desktop' : 'matching'} ${kind} behind an IM card ${local ? 'blocks' : 'allows'} a room origin`, async t => {
+    const s = await start(t)
+    const sid = s.rt.sessionOfRoom(s.rt.roomOf('r1'))
+    const imOrigin = { connId: s.conn.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' }
+    const card = id => kind === 'question'
+      ? { id, question: 'Choose', options: [{ label: 'Yes' }] }
+      : { id, title: 'Choose', view: { type: 'text', text: 'Choose' } }
+    s.rt.state[kind + 's'].g_a = { ...card('head'), imOrigin }
+    s.rt.state[kind + 'Backlog'].g_a = [{ ...card('queued'), imOrigin: local ? null : imOrigin }]
+    await s.fake.handlers.onMessage({
+      chat: { key: 'g1', kind: 'group', title: 'Ops IM' },
+      sender: { id: 'u1', name: 'Alice' }, text: '@Chief new task', mentioned: true,
+    })
+    const rpcId = s.prompts.at(-1)?.requestId
+    assert.match(rpcId, /^im:/)
+    s.emitEvent(sid, 'turn/start', { turn: 1 })
+    s.emitEvent(sid, 'user/message', { source: { kind: 'user', rpcId }, content: [{ type: 'text', text: 'new task' }] })
+    assert.equal(s.rt.captureImOrigin(sid)?.chatKey, local ? undefined : 'g1')
+  })
+}
 
 test('P1-05 R14: clean proactive and cold IM room-report rounds preserve member jobs, subagents, and delegations while failing closed on stale/Web returns and persisted member cards', async (t) => {
   const s = await start(t)

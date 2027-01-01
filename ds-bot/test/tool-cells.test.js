@@ -780,13 +780,13 @@ test('the question tail calls the same hooks whether its card shows or not', () 
   const empty = render(team({}))
   const roster = team({ questions: { chief: question('program:ptc:1') } })
   const waiting = render(roster)
-  assert.equal(empty.out, null)
-  assert.notEqual(waiting.out, null)
+  assert.deepEqual([...empty.out], [null])
+  assert.notEqual(waiting.out[0], null)
   assert.equal(waiting.calls, empty.calls)
   // The transcript drew the call: the dock steps back, still on the same hooks.
   store.state = { chief: { [roster.questions.chief.id]: 1 } }
   const drawn = render(roster)
-  assert.equal(drawn.out, null)
+  assert.deepEqual([...drawn.out], [null])
   assert.equal(drawn.calls, empty.calls)
   effects = []
 })
@@ -1180,8 +1180,8 @@ test('a hidden-turn card floats in the dock while pending, then leaves the dock 
     views: {},
     closedCards: { [chief.id]: { 'q-hidden': 'dismissed', 'v-hidden': 'replied' } },
   })
-  assert.equal(expand(ViewTail(dockProps(store, closedRoster))), null)
-  assert.equal(expand(QuestionTail(dockProps(store, closedRoster))), null)
+  assert.deepEqual([...expand(ViewTail(dockProps(store, closedRoster)))], [null])
+  assert.deepEqual([...expand(QuestionTail(dockProps(store, closedRoster)))], [null])
   const settledCell = show(root, { roster: closedRoster })
   assert.equal(text(settledCell), 'Which draft?DismissedPick a laneAnswered by message')
   assert.deepEqual(findAll(settledCell, each => each.type === 'div' && each.props?.role === 'button').map(each => each.props?.className), ['bt-q-head bt-q-fold', 'bt-q-head bt-q-fold'])
@@ -1212,7 +1212,7 @@ test("on DSH's own page a waiting card goes to the dock while an earlier call wi
     const store = cardStore()
     const own = draw({ ...call(Tail === QuestionTail ? 'ask_user' : 'show_view', 'call_0', { args: pick }), callTime: 2000 }, store, { roster })
     assert.match(text(own.out), wanted)
-    assert.equal(expand(Tail(dockProps(store, roster))), null)
+    assert.deepEqual([...expand(Tail(dockProps(store, roster)))], [null])
     own.unmount()
   }
 })
@@ -1321,7 +1321,7 @@ test('a card that still waits stays at its call when a later call takes its id',
       assert.match(text(expand(Tail(dockProps(store, roster)))), wanted)
       const own = draw(first, store, { roster })
       assert.match(text(own.out), wanted)
-      assert.equal(expand(Tail(dockProps(store, roster))), null)
+      assert.deepEqual([...expand(Tail(dockProps(store, roster)))], [null])
       own.unmount()
       newest.unmount()
     }
@@ -1333,7 +1333,7 @@ test('a card that still waits stays at its call when a later call takes its id',
   })
   const store = cardStore()
   draw({ ...call('ask_user', 'call_0', { args: ask }), callSeq: 9, callTime: 1009 }, store, { roster: both })
-  assert.equal(expand(QuestionTail(dockProps(store, both))), null)
+  assert.deepEqual([...expand(QuestionTail(dockProps(store, both)))], [null])
   assert.match(text(expand(ViewTail(dockProps(store, both)))), /Pick a lane/)
   const shownText = show(later[0], { roster: team({ views: { [chief.id]: { id: 'card', ...pick, callId: 'call_0', callSeq: 3, callTime: 1003 } } }) })
   assert.match(text(shownText), /All done/)
@@ -1855,4 +1855,75 @@ test('TriggerCell hides internal code-mode soft reminders while keeping backgrou
   )
   assert.ok(!emptied(scriptNotify), 'background script notify trigger must remain visible')
   assert.match(text(scriptNotify), /\[Script notify \(rc-bg-1\)\]/, 'script notify summary stays visible')
+})
+
+test('each pending task question draws its own choices at the matching tool call', () => {
+  const make = key => ({ id: key, callId: 'call-' + key, question: 'Choose ' + key, options: [{ label: 'Option ' + key }] })
+  const a = make('A')
+  const b = make('B')
+  const roster = team({ questions: { [chief.id]: { ...a, queued: [b] } } })
+  for (const card of [a, b]) {
+    const cell = show(call('ask_user', card.callId, { args: card }), { roster })
+    assert.match(text(cell), new RegExp(card.question))
+    assert.ok(findAll(cell, node => node.type === 'button').some(button => text(button).includes(card.options[0].label)))
+  }
+})
+
+test('two pending questions whose calls are hidden both keep selectable options in the dock', () => {
+  const first = { id: 'a', callId: 'ca', question: 'First decision', options: [{ label: 'Keep A' }, { label: 'Skip A' }] }
+  const second = { id: 'b', callId: 'cb', question: 'Second decision', options: [{ label: 'Keep B' }, { label: 'Skip B' }] }
+  const roster = team({ questions: { [chief.id]: { ...first, queued: [second] } } })
+  const store = cardStore()
+  const dock = expand(QuestionTail(dockProps(store, roster)))
+  const buttons = findAll(dock, node => node.type === 'button').map(text)
+  assert.ok(buttons.some(label => label.includes('Keep A')))
+  assert.ok(buttons.some(label => label.includes('Keep B')))
+  assert.deepEqual(findAll(dock, node => node.props?.className === 'bt-key').map(text), ['A', 'B', 'A', 'B'])
+})
+
+test('reused call ids draw each question and view exactly once across queue promotion', () => {
+  for (const [tool, field, Tail] of [['ask_user', 'questions', QuestionTail], ['show_view', 'views', ViewTail]]) {
+    const make = (id, callSeq) => {
+      const options = [{ label: 'Keep' }, { label: 'Change' }]
+      const content = tool === 'ask_user' ? { question: id, options } : { title: id, view: { type: 'options', options } }
+      return { id, callId: 'call_0', callSeq, ...content }
+    }
+    const a = make('First decision', 2)
+    const b = make('Second decision', 5)
+    const first = { ...call(tool, 'call_0@1.1', { args: a }), modelCallId: 'call_0', callSeq: 2 }
+    const next = { ...call(tool, 'call_0', { args: b }), callSeq: 5 }
+    const store = cardStore()
+    const roster = team({ [field]: { chief: { ...a, queued: [b] } } })
+    const seen = draw(next, store, { roster })
+    assert.match(text(seen.out), /Second decision/)
+    const dock = text(expand(Tail(dockProps(store, roster))))
+    assert.match(dock, /First decision/)
+    assert.doesNotMatch(dock, /Second decision/)
+    const older = draw(first, store, { roster })
+    assert.match(text(older.out), /First decision/)
+    assert.equal(text(expand(Tail(dockProps(store, roster)))), '')
+    older.unmount()
+    seen.unmount()
+    const settled = team({ [field]: { chief: b }, closedCardSeqs: { chief: { 'call_0@2': 'dismissed' } } })
+    assert.match(shown(first, { roster: settled }), /Dismissed/)
+    assert.doesNotMatch(shown(first, { roster: settled }), /Second decision/)
+    assert.match(shown(next, { roster: settled }), /Second decision/)
+    const reversed = team({ [field]: { chief: a }, closedCardSeqs: { chief: { 'call_0@5': 'dismissed' } } })
+    assert.match(shown(next, { roster: reversed }), /Dismissed/)
+    assert.doesNotMatch(shown(next, { roster: reversed }), /First decision/)
+  }
+})
+
+test('queued questions and views keep keyed rows when only the second card survives', () => {
+  for (const [field, Tail] of [['questions', QuestionTail], ['views', ViewTail]]) {
+    const a = { id: 'a', callId: 'call_0' }
+    const b = { id: 'b', callId: 'call_0' }
+    const rows = head => Tail(dockProps(cardStore(), team({ [field]: { chief: head } })))
+    const before = rows({ ...a, queued: [b] })
+    const after = rows(b)
+    assert.ok(Array.isArray(before) && Array.isArray(after))
+    assert.equal(after.length, 1)
+    assert.equal(before[1].type, after[0].type)
+    assert.equal(before[1].props.key, after[0].props.key)
+  }
 })

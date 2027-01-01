@@ -1073,7 +1073,7 @@ test('own-chat approval races DSH: IM allow resolves and withdraws the card; lat
     { agent: { id: 'a' }, toolName: 'bash', reason: 'run it', signal: original.signal },
     () => { seenSignal = undefined; return new Promise(() => {}) },
   )
-  await s.flush()
+  await s.rt.imWhenIdle()
   assert.equal(s.fake.sent.length, 1, 'ordinary manual approval sends one card')
   const card = s.fake.sent.at(-1)
   assert.match(card.text, /bash/)
@@ -1081,10 +1081,11 @@ test('own-chat approval races DSH: IM allow resolves and withdraws the card; lat
   const approvalId = card.buttons[0].data.split(':')[1]
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: `a:${approvalId}:allow`, messageId: 1 })
   assert.equal((await racing)[0], 'allowed-once')
-  await s.flush()
+  await s.rt.imWhenIdle()
   assert.equal(s.fake.edited.length, 1)
   // A press after the card settled gets the stale text, not a second answer.
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: `a:${approvalId}:allow`, messageId: 1 })
+  await waitFor(() => s.fake.sent.length > 1, { label: 'late approval response sent' })
   assert.match(s.fake.sent.at(-1).text, /already answered/)
   void seenSignal
 })
@@ -1145,12 +1146,12 @@ test('an approval button answers its own card, not the newest one in the chat', 
   s.fake.sent.length = 0
   const hang = () => new Promise(() => {})
   const first = s.fireApprovals({ agent: { id: 'a' }, toolName: 'bash', reason: 'first', signal: new AbortController().signal }, hang)
-  await s.flush()
+  await waitFor(() => s.fake.sent.length >= 1, { label: 'first approval sent' })
   const firstId = s.fake.sent.at(-1).buttons[0].data.split(':')[1]
   let secondOutcome
   void s.fireApprovals({ agent: { id: 'a' }, toolName: 'bash', reason: 'second', signal: new AbortController().signal }, hang)
     .then(([outcome]) => { secondOutcome = outcome })
-  await s.flush()
+  await waitFor(() => s.fake.sent.length >= 2, { label: 'second approval sent' })
   const secondId = s.fake.sent.at(-1).buttons[0].data.split(':')[1]
   assert.notEqual(firstId, secondId)
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: `a:${firstId}:allow`, messageId: 1 })
@@ -2477,9 +2478,14 @@ test('legacy own-chat question deliveries accept existing answers after restart 
     s.imTurn('a')
     await s.rt.teamTools.find(tool => tool.name === 'ask_user').execute({ question: 'Pre-upgrade route?', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: 'a' }, concludeTurn() {} })
     const question = s.rt.state.questions.a
-    assert.equal(question.imOrigin, undefined)
+    assert.equal(question.imOrigin.chatKey, 'dm-u1')
     await s.flush()
     await s.close()
+    // Recreate both persisted formats from before cards carried their own origin.
+    const statePath = join(s.home, 'state.json')
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+    delete saved.questions.a.imOrigin
+    writeFileSync(statePath, JSON.stringify(saved))
     const path = join(s.home, 'im', `${one.id}.json`)
     const data = JSON.parse(readFileSync(path, 'utf8'))
     delete data.cards[`q:${question.id}`][0].binding
@@ -2752,7 +2758,7 @@ test('a member question preserves its unshown lead-in in the room and originatin
   s.emitEvent('r1', 'turn/start', { turn: 2 })
   s.emitEvent('r1', 'user/message', post)
   await s.rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent: { id: 'r1', inbox: s.agentOf('r1').inbox }, callId: 'question-lead-in', signal: new AbortController().signal })
-  await s.flush()
+  await s.rt.imWhenIdle()
   assert.equal(room.log.filter(line => line.text?.includes('Both routes are safe; A is shorter.')).length, 1)
   assert.equal(s.fake.sent.filter(job => job.text.includes('Both routes are safe; A is shorter.')).length, 1)
   assert.equal(s.fake.sent.filter(job => job.text.includes('Which route?')).length, 1)
@@ -2778,7 +2784,7 @@ test('IM group display views are sent as room lines and unowned completions with
     await s.flush()
     assert.ok(s.fake.sent.some(job => job.text.includes('70%')))
     assert.ok(s.fake.sent.every(job => job.chat.key === 'g1'))
-    assert.match(await show({ title: 'Details', view: { type: 'form', id: 'details', fields: [{ id: 'name', label: 'Name' }] } }), /user's answer arrives/)
+    assert.match(await show({ title: 'Details', view: { type: 'form', id: 'details', fields: [{ id: 'name', label: 'Name' }] } }), /answer_to_pending_view/)
     await s.flush()
     s.fake.sent.length = 0
     const imOrigin = s.rt.captureImOrigin('r1')
@@ -4208,17 +4214,18 @@ test('reply origin: a stale card answered in a race does not claim the chat for 
   s.imTurn('a')
   s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] }
   await s.rt.save()
-  await s.flush()
+  await s.rt.imWhenIdle()
   s.fake.sent.length = 0
   s.emitEvent('a', 'turn/end', {})
   // The card is still on the phone, but the app settled it first: answering races it.
   s.rt.answerQuestion = async () => { throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' }) }
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 })
-  await s.flush()
+  await s.rt.imWhenIdle()
+  await waitFor(() => s.fake.sent.length > 0, { label: 'stale card response sent' })
   const stale = s.fake.sent.length
   assert.ok(stale >= 1, 'the stale answer is told')
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'a later, unrelated turn' }] } })
-  await s.flush()
+  await s.rt.imWhenIdle()
   assert.equal(s.fake.sent.length, stale, 'the stale answer did not claim the chat')
 })
 
@@ -8310,7 +8317,7 @@ test('P1-05 R4: post-restart empty roomWebRounds blocks stale IM restore over ac
   await s.rt.answerQuestion(roomSid, 'q-r4-desktop', { selected: ['Prod'] })
   const desktopReplySource = roomAgent.lastFollowup?.source
   assert.equal(desktopReplySource?.kind, 'user-question-reply')
-  assert.equal(desktopReplySource?.rpcId, undefined, 'Desktop UI answerQuestion emits no im: rpcId')
+  assert.equal(desktopReplySource?.rpcId, 'card:question:q-r4-desktop', 'the stable Desktop receipt is not an IM request')
   s.fake.sent.length = 0
   s.emitEvent(roomSid, 'user/message', { source: desktopReplySource, content: roomAgent.lastFollowup.content })
   assert.equal(s.rt.captureImOrigin(roomSid), undefined, 'Desktop UI user-question-reply on roomSid must immediately drop room IM origin')
@@ -8334,7 +8341,7 @@ test('P1-05 R4: post-restart empty roomWebRounds blocks stale IM restore over ac
   await s.rt.answerQuestion('ga', 'q-r4-desktop-member', { selected: ['EU'] })
   const desktopMemberReply = s.agentOf('ga').lastFollowup
   assert.equal(desktopMemberReply?.source?.kind, 'user-question-reply')
-  assert.equal(desktopMemberReply?.source?.rpcId, undefined)
+  assert.equal(desktopMemberReply?.source?.rpcId, 'card:question:q-r4-desktop-member')
   s.fake.sent.length = 0
   s.emitEvent('ga', 'turn/start', { turn: 7 })
   s.emitEvent('ga', 'user/message', { source: desktopMemberReply.source, content: desktopMemberReply.content })

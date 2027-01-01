@@ -1266,6 +1266,8 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
       m1: { id: 'q-bot', callId: 'c-qb', callSessionId: 'm1', question: 'Bot question?', options: ['Yes'], askedAt: 1 },
       [roomMemberSessionId]: { id: 'q-group', callId: 'c-qg', callSessionId: roomMemberSessionId, question: 'Group question?', options: ['Yes'], askedAt: 1 },
     },
+    questionBacklog: { [agentSessionId]: [{ id: 'q-agent-next', question: 'Queued question?', options: ['Yes'] }] },
+    viewBacklog: { [agentSessionId]: [{ id: 'v-agent-next', title: 'Queued view', view: { type: 'text', text: 'Next' } }] },
     views: {
       [agentSessionId]: { id: 'v-agent', callId: 'c-va', callSessionId: agentSessionId, title: 'Agent view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
       [classicSubagentId]: { id: 'v-subagent', callId: 'c-vs', callSessionId: classicSubagentId, title: 'Subagent view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
@@ -1401,6 +1403,11 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
     ['send', { sessionId: ` ${agentSessionId} `, text: 'hijack trimmed' }],
     ['send', { sessionId: classicSubagentId, text: 'hijack subagent' }],
     ['send', { sessionId: rawStandaloneId, text: 'hijack raw' }],
+    // A permitted session in the payload cannot authorize a different session's queued card.
+    ['answer-question', { sessionId: 'm1', questionId: 'q-agent-next', answer: 'Yes' }],
+    ['dismiss-question', { sessionId: 'm1', id: 'q-agent-next' }],
+    ['view-reply', { sessionId: 'm1', viewId: 'v-agent-next', action: 'ok', values: {} }],
+    ['dismiss-view', { sessionId: 'm1', id: 'v-agent-next' }],
     ['answer-question', { sessionId: agentSessionId, questionId: 'q-agent', answer: 'Yes' }],
     ['answer-question', { sessionId: 'm1', questionId: 'q-agent', answer: 'Yes' }],
     ['answer-question', { sessionId: classicSubagentId, questionId: 'q-subagent', answer: 'Yes' }],

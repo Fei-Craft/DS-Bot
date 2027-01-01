@@ -2,13 +2,13 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { t } from './i18n.js'
 import { reducedEffects, reducedMotion, useMorph } from './motion.js'
-import { AnsweredCell, cardScene, clearJustAnswered, closedLabel, noteJustAnswered, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
-import { useDockHold } from './card-hold.js'
+import { AnsweredCell, cardScene, clearJustAnswered, closedLabel, noteJustAnswered, usePendingTailItems, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
+import { pendingCardAtCall, useDockHold } from './card-hold.js'
 import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
 import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
-import { isWaitingCall } from '../shared/closed-cards.js'
+import { isRefusedViewResult, viewRevisionOf } from '../shared/view-result.js'
 import { savedView, savedViewQuery } from '../shared/view-in-place.js'
 import { useResolvedViews } from './resolved-views.js'
 import { asText, choiceValue, groupedText, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
@@ -215,7 +215,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
     })
   }
   const onDismiss = () => {
-    void runAction({ make: () => actions.dismissView(sessionId) })
+    void runAction({ make: () => actions.dismissView(sessionId, view.id) })
   }
   return h('div', { ref: boxRef, className: bare ? 'bt-q-hold' : 'bt-q-inline', onFocusCapture: hold, onPointerDownCapture: hold },
     h(BlueprintCard, { key: view.id, title: view.title ?? '', view: view.view, onSubmit, onDismiss, busy, sessionId }))
@@ -253,9 +253,13 @@ function useCardWait({ sessionId, turn, viewId, baseRevision, done, actions }) {
 }
 
 // The show_view call in the transcript.
-export function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision, refused, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
-  const record = roster.views?.[sessionId]
-  const isPending = record !== undefined && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, modelCallId, callSeq, callTime })
+// Parse the result here so desktop loads the view protocol with the card, not at startup.
+export function WidgetCell({
+  sessionId, turn, step, callSeq, callTime, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards,
+  result, revision = done ? viewRevisionOf(result) ?? null : undefined, refused = done && isRefusedViewResult(result, isError),
+}) {
+  const record = pendingCardAtCall(roster.views?.[sessionId], sessionId, { callId, modelCallId, callSeq, callTime })
+  const isPending = record !== undefined
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
   const skipShown = isPending || (done && isError)
   // Display-only and closed interactive cards draw from the recorded call arguments,
@@ -307,8 +311,12 @@ export function ClosedView({ title, view, closed, sessionId }) {
 
 // Tail renderer for views whose call the transcript does not draw inline.
 export function ViewTail({ ctx }) {
-  const { sessionId, actions, use } = ctx
-  const view = use.roster(value => value.views?.[sessionId])
+  const head = ctx.use.roster(value => value.views?.[ctx.sessionId])
+  return usePendingTailItems(head, ViewTailItem, { ctx })
+}
+
+function ViewTailItem({ card: view, ctx }) {
+  const { sessionId, actions } = ctx
   const drawn = ctx.useDrawn(view?.id)
   const held = ctx.useHeld('view', view?.id)
   const inPart = (view?.callSessionId ?? sessionId) === sessionId
@@ -429,6 +437,11 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check)::before{background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt .dv-q-label{color:var(--bt-ink-2)}
 .bt-q-expand .dv-view-body .dv-q-list>.dv-q-opt:has(.dv-q-check) .dv-q-label{color:var(--bt-ink)}
+/* deep-view omits its keyboard badge when shortcuts are ambiguous. Keep the
+   option's letter and column, including on disabled choices during submission. */
+.dv-q-list:has(>button.dv-q-opt){counter-reset:bt-live-option}
+.dv-q-list>button.dv-q-opt{counter-increment:bt-live-option}
+.dv-q-list>button.dv-q-opt:not(:has(>.dv-key))::after{content:counter(bt-live-option,upper-alpha);content:counter(bt-live-option,upper-alpha) / "";order:-1;flex:none;box-sizing:border-box;width:var(--dv-key,24px);height:var(--dv-key,24px);border-radius:8px;background:var(--dv-hover);color:var(--dv-ink-2);font-size:12px;line-height:var(--dv-key,24px);font-weight:500;text-align:center;font-variant-numeric:tabular-nums}
 .dv-seg.dv-view-seg{flex-wrap:wrap}
 .dv-seg.dv-view-seg button{flex:0 1 auto;height:auto;min-height:30px;min-width:0;padding-block:5px;white-space:normal;overflow-wrap:anywhere}
 @media (pointer:coarse){.dv-seg.dv-view-seg button{min-height:40px}}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledAnswerText, settledFormFieldValue, settledQuestionPicks, settledViewReplies, settledViewValues, stripLongNote } from '../screens/chat/settled.ts'
+import { closedCardStatus, cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledAnswerText, settledFormFieldValue, settledQuestionPicks, settledViewReplies, settledViewValues, stripLongNote } from '../screens/chat/settled.ts'
 import { setLang, weekdayShort } from '../ui/i18n.ts'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
 
@@ -267,4 +267,17 @@ test('every secret card shows the name chip and fail-closed allow, in English an
   assert.match(cards, /t\('Let \{bot\} use \{name\}\?'/)
   const i18n = fs.readFileSync(new URL('../ui/i18n.ts', import.meta.url), 'utf8')
   assert.match(i18n, /'Allow a secret': '允许使用密钥'/)
+})
+
+test('chat cards distinguish revisions and withdrawals and preserve the original reason', () => {
+  try {
+    setLang('zh')
+    assert.deepEqual(closedCardStatus({ kind: 'withdrawn', reason: '接口已停用' }), { badge: '无需再选', reason: '接口已停用' })
+    assert.deepEqual(closedCardStatus({ kind: 'revised', reason: '仅剩两项' }), { badge: '已更新', reason: '仅剩两项' })
+    setLang('en')
+    assert.deepEqual(closedCardStatus('replied'), { badge: 'Answered by message' })
+    assert.deepEqual(closedCardStatus('dismissed'), { badge: 'Dismissed' })
+  } finally {
+    setLang('system')
+  }
 })

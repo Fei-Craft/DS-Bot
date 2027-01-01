@@ -5,6 +5,7 @@ import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isTakenBack, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
+import { pendingCards, removeCard } from './pending-cards.js'
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
@@ -60,6 +61,15 @@ const requestIdOf = (message) => {
 // Re-exported for the turn pipeline's existing importers (models.js, tests); the
 // implementations live in `overload.js`, which the local-agent adapter uses too.
 export { isOverloadFailure, normalizeFailureCode }
+
+const COMPOSER_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+export function isComposerAnswer(source, ownerComposer) {
+  // Direct DSH composer submissions use UUIDs; linked submissions are marked at the host channel.
+  return source?.kind === 'user' && source.handoff !== true && source.principal === undefined
+    && source.imOrigin === undefined && typeof source.rpcId === 'string'
+    && (ownerComposer === true || COMPOSER_REQUEST_ID.test(source.rpcId))
+}
 
 export function turnFailure(error) {
   const raw = typeof error?.message === 'string' ? error.message.trim() : ''
@@ -4990,20 +5000,33 @@ export function install(rt) {
       rt.initiativeUserWrote?.(own)
       rt.resetBotLoops?.(own)
     }
-    let dropped = false
-    const question = state.questions[id]
-    if (question !== undefined) {
-      rt.closeCard(id, question, 'replied', { session, source, ownerComposer })
-      delete state.questions[id]
-      dropped = true
+    // Only a card submission carries its answer and ID. A chat message
+    // can match an option by accident. API runs retain their separate
+    // composer and cancellation contract in onApiCardClosed.
+    if (source.kind === 'user') {
+      const workId = source.coordWorkId ?? `fg:${own ?? id}`
+      const forWork = card => card.workId === undefined || card.workId === workId
+      const questions = pendingCards(state, 'question', id).filter(forWork)
+      const views = pendingCards(state, 'view', id).filter(forWork)
+      // Publishing an issue requires a fresh, explicit approval of the draft.
+      const drafts = views.filter(view => view.issueDraft !== undefined)
+      for (const draft of drafts) {
+        rt.closeCard(id, draft, 'dismissed', { session, source, ownerComposer })
+        removeCard(state, 'view', id, draft)
+      }
+      if (drafts.length) void rt.save().catch(() => {})
+      // Ordinary cards do not consume composer answers. Only an
+      // unambiguous API action can accept one without a card ID.
+      if (!isComposerAnswer(source, ownerComposer)) return
+      const apiQuestions = questions.filter(card => rt.apiHasPendingCard?.(card.id))
+      const apiViews = views.filter(card => card.issueDraft === undefined && rt.apiHasPendingCard?.(card.id))
+      if (apiQuestions.length + apiViews.length === 1) {
+        const card = apiQuestions[0] ?? apiViews[0]
+        rt.closeCard(id, card, 'replied', { session, source, ownerComposer })
+        removeCard(state, apiQuestions.length ? 'question' : 'view', id, card)
+        void rt.save().catch(() => {})
+      }
     }
-    const view = state.views?.[id]
-    if (view !== undefined) {
-      rt.closeCard(id, view, 'replied', { session, source, ownerComposer })
-      delete state.views[id]
-      dropped = true
-    }
-    if (dropped) void rt.save().catch(() => {})
   }
 
   function handleDispatchedSessionReceipt(id, entry, event, source, ownerComposer) {
