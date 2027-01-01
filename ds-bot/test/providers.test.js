@@ -153,7 +153,7 @@ test('Main provider tools use the settings lifecycle and one-time keys without e
   assert.match(await call('models', 'replace', { models: ['relay-1'] }), /still assigned/)
   assert.match(await call('gateway', 'remove'), /still assigned/)
   assert.match(await call('provider_key', 'clear'), /still assigned/)
-  assert.match(await call('models', 'replace', { models: ['alpha', 'relay-1'], from_discovery: true }), /replaced/)
+  assert.equal(JSON.parse(await call('models', 'replace', { models: ['alpha', 'relay-1'], from_discovery: true })).updated, 'relay')
   assert.equal((await rt.providerDetail('relay')).models.user[1].contextWindow, 128000)
   delete rt.state.bots.hidden
   assert.deepEqual(JSON.parse(await call('models', 'list')).models, ['alpha', 'relay-1'])
@@ -166,6 +166,40 @@ test('Main provider tools use the settings lifecycle and one-time keys without e
   assert.equal(store.RELAY_API_KEY, undefined)
   assert.match(await call('gateway', 'remove'), /removed/)
   assert.equal(row(await rt.providersView(), 'relay'), undefined)
+})
+
+test('Main chat connects a keyed relay without knowing model IDs, then maintains its live list', async () => {
+  const { rt, store, discovered } = dsh()
+  const { call, ref } = adminTools(rt)
+  const args = { base_url: 'https://relay.example/v1', with_key: true }
+  const card = JSON.parse(await call('gateway', 'add', args)).request_secret
+  assert.equal(card.purpose, 'Provider key: add relay at https://relay.example/v1')
+  const added = JSON.parse(await call('gateway', 'add', { ...args, secret_ref: ref }))
+  assert.deepEqual(added.models, ['relay-1', 'relay-2'])
+  assert.ok(discovered.some(([, req]) => req.baseURL === args.base_url && !req.provider && req.apiKey === store.RELAY_API_KEY))
+  assert.deepEqual(JSON.parse(await call('models', 'remove', { models: ['relay-2'] })).models, ['relay-1'])
+  assert.deepEqual(JSON.parse(await call('models', 'add', { models: ['manual'] })).models, ['relay-1', 'manual'])
+  assert.deepEqual(JSON.parse(await call('models', 'refresh')).models, ['relay-1', 'manual', 'relay-2'])
+  assert.equal((await rt.providerDetail('relay')).models.user[0].contextWindow, 128000)
+  assert.equal((await rt.catalog({ fresh: true })).some(row => row.ref === 'relay/manual'), true)
+})
+
+test('Main chat connects official API subscriptions and edits providers with no custom URL', async () => {
+  for (const provider of ['moonshotai', 'minimax-token-plan', 'deepseek-official']) {
+    const { rt } = dsh()
+    const { call, ref } = adminTools(rt)
+    if (provider === 'deepseek-official') {
+      assert.match(await call('provider_key', 'set', { provider, secret_ref: ref }), /saved/)
+    } else {
+      const args = { provider, with_key: true, models: ['first'] }
+      assert.equal(JSON.parse(await call('gateway', 'add', args)).request_secret.delivery, 'ref')
+      assert.equal(JSON.parse(await call('gateway', 'add', { ...args, secret_ref: ref })).added, provider)
+    }
+    assert.ok(JSON.parse(await call('provider_key', 'status', { provider })).configured)
+    assert.ok(JSON.parse(await call('models', 'add', { provider, models: ['second'] })).models.includes('second'))
+    assert.deepEqual(JSON.parse(await call('models', 'replace', { provider, models: ['second'] })).models, ['second'])
+    assert.deepEqual(JSON.parse(await call('models', 'list', { provider })).models, ['second'])
+  }
 })
 
 test('provider tools reject ordinary, detached, read-only and demoted sessions before writes', async () => {

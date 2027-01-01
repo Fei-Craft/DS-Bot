@@ -3,7 +3,7 @@ import { isSecretRef } from './secret-refs.js'
 import { keyRefFor } from './providers.js'
 
 const providerParam = { type: 'string', required: true, description: 'Exact provider id from manage_gateway.' }
-const modelsParam = { type: 'array', items: { type: 'string' }, description: 'Complete nonempty list of model IDs, without the provider prefix.' }
+const modelsParam = { type: 'array', items: { type: 'string' }, description: 'Model IDs without provider prefix. Omit on gateway add for discovery or provider defaults.' }
 const secretParam = { type: 'string', description: 'One-time handle from the exact request_secret arguments returned by this tool. Never pass a key value.' }
 const inUse = 'A model is still assigned. Migrate it in Settings before removing access.'
 
@@ -96,8 +96,15 @@ export function providerTools(rt, output) {
         if (!provider || provider.trim() !== provider) return 'Supply an exact provider id.'
         if (action === 'add') {
           const custom = baseURL !== undefined
-          if (custom && (!safeEndpoint(baseURL) || !validIds(models))) return 'Provide a credential-free HTTPS or loopback HTTP URL and at least one model ID.'
-          if (!custom && (models || name || api)) return 'For catalog add supply only the provider id and optional secret_ref.'
+          if (custom && !safeEndpoint(baseURL)) return 'Provide a credential-free HTTPS or loopback HTTP URL.'
+          if (models !== undefined && !validIds(models)) return 'Supply nonempty model IDs or omit models.'
+          if (!custom && (name || api)) return 'Catalog providers use their own name and protocol.'
+          const { addable, providers, protocols } = await rt.providersView()
+          if (providers.some(row => row.id === provider)) return 'Already connected. Use manage_models or manage_provider_key.'
+          const listed = addable.find(row => row.id === provider)
+          if (custom && (listed || !/^[a-z][a-z0-9-]*$/.test(provider))) return 'Choose an unused lowercase provider id.'
+          if (custom && api && !protocols.includes(api)) return 'Choose a protocol from manage_gateway list.'
+          if (!custom && (!listed || listed.auth)) return 'Choose a listed API provider or supply a custom base_url.'
           const derived = keyRefFor(provider)
           if (shared(provider, derived) || (await rt.ctx.get('credentials').describe(derived)).configured) return keyConflict
           const catalog = custom ? undefined : await rt.providerDetail(provider)
@@ -109,8 +116,20 @@ export function providerTools(rt, output) {
             key = await consume(request)
           }
           if (!allowed()) return denied
-          await rt.addProvider({ provider, custom, requireFreshKey: true, key, ...(custom ? { baseURL, name, api: api ?? 'openai-completions', models } : {}) })
-          return 'Provider added.'
+          const protocol = api ?? 'openai-completions'
+          let selected = models?.map(id => ({ id: id.trim() }))
+          if (custom && !selected) {
+            // Probe the draft directly. Supplying a provider id here could resolve a saved route instead.
+            try {
+              selected = await rt.discoverModels({ baseURL, api: protocol, key, source: 'remote' })
+            } catch { selected = [] }
+            if (!selected.length) return 'No models discovered. Retry add with explicit model IDs and a fresh key card if needed.'
+          }
+          if (!allowed()) return denied
+          const config = custom ? { baseURL, name, api: protocol, models: selected } : selected ? { config: { models: selected } } : {}
+          const view = await rt.addProvider({ provider, custom, requireFreshKey: true, key, ...config })
+          const row = view.providers.find(item => item.id === provider)
+          return { added: provider, models: modelIds(row?.models ?? selected ?? []) }
         }
         const detail = await detailFor(provider)
         if (!allowed()) return denied
@@ -133,9 +152,9 @@ export function providerTools(rt, output) {
     }),
     defineTool({
       name: 'manage_models',
-      description: 'Main Bot private chat only. List saved models, discover live models, or replace the complete gateway model list on user request. Keep all IDs still needed. Use update_bot separately for model selection.',
+      description: 'Main private chat. List or discover models, add/remove IDs, replace the full list, or refresh by appending newly discovered models. Use update_bot for selection.',
       parameters: {
-        action: { type: 'string', required: true, enum: ['list', 'discover', 'replace'] },
+        action: { type: 'string', required: true, enum: ['list', 'discover', 'add', 'remove', 'replace', 'refresh'] },
         provider: providerParam,
         models: modelsParam,
         from_discovery: { type: 'boolean', description: 'For replace after discover, set true to fetch capabilities for newly selected IDs.' },
@@ -144,19 +163,31 @@ export function providerTools(rt, output) {
       execute: run(async ({ action, provider, models, from_discovery: discover }, allowed) => {
         const detail = await detailFor(provider)
         if (!allowed()) return denied
-        if (action === 'list') return { models: modelIds(detail.models.user ?? detail.models.served) }
+        const { user, inherited, served, installed, overrides } = detail.models
+        const current = user?.length ? user : inherited.length ? inherited : served.length ? served : installed
+        const existing = modelIds(current)
+        if (action === 'list') return { models: existing }
         if (action === 'discover') return { models: modelIds(await rt.discoverModels({ provider, source: 'remote' })) }
-        if (action !== 'replace' || !validIds(models)) return 'Provide the complete nonempty model list.'
-        if (!detail.models.listable || !detail.baseURL.value || detail.family !== 'pi-ai') return 'Only refreshable gateways support replace.'
-        const ids = models.map(id => id.trim())
-        const saved = new Set(modelIds(detail.models.user ?? []))
-        const found = discover ? await rt.discoverModels({ provider, source: 'remote' }) : []
-        const byId = new Map(found.map(row => [row.id, row]))
-        const selected = ids.map(id => saved.has(id) ? id : byId.get(id) ?? id)
+        if (!detail.writable || !detail.fields.includes('models')) return 'This model list is read-only.'
+        if (action !== 'refresh' && !validIds(models)) return 'Provide at least one model ID.'
+        const found = action === 'refresh' || discover ? await rt.discoverModels({ provider, source: 'remote' }) : []
+        const requested = action === 'refresh' ? modelIds(found) : models.map(id => id.trim())
+        const ids = action === 'replace' ? requested : action === 'remove'
+          ? existing.filter(id => !requested.includes(id)) : [...new Set([...existing, ...requested])]
+        if (!ids.length) return 'Keep at least one model.'
+        if (ids.length === existing.length && ids.every((id, i) => id === existing[i])) return { unchanged: true, models: ids }
         if (!allowed()) return denied
         if (affectsAssignments(rt, provider, ids)) return inUse
-        await rt.saveProviderModels({ provider, models: selected, revision: detail.revision })
-        return 'Gateway models replaced.'
+        const byId = new Map(found.map(row => [row.id, row]))
+        const saved = new Map((user ?? inherited).map(row => [typeof row === 'string' ? row : row.id, row]))
+        const selected = ids.map(id => {
+          const old = saved.get(id)
+          const row = typeof old === 'object' ? old : byId.get(id)
+          return { ...row, ...(Object.hasOwn(overrides ?? {}, id) ? overrides[id] : undefined), id }
+        })
+        // The settings editor also supports official adapters without a user-defined URL.
+        await rt.saveProvider({ provider, revision: detail.revision, patch: { models: selected } })
+        return { updated: provider, models: ids }
       }),
     }),
     defineTool({
