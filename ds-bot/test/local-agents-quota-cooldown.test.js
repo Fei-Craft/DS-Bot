@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { test } from 'node:test'
+import { format } from 'node:util'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { ENGINES, engineOf, profileRoute } from '../src/host/local-agents/engines.js'
 import {
@@ -1257,7 +1258,7 @@ test('QuotaCooldownTracker generation guard protects model-scoped cooldowns from
   assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true, 'sibling model cooldown stays preserved')
 })
 
-test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and recovers cleanly across both aborted turns and suspended tool continuations', async () => {
+test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and logs a failed continuation after partial output', async () => {
   // Scenario 1: Turn 1 is aborted via AbortSignal while still running on gemini-4-neon,
   // leaving live.state === 'running'. Turn 2 switches to claude-opus-4-6-thinking; the
   // reused old-model CLI emits LOCAL_AGENT_QUOTA, which cools down ONLY gemini-4-neon
@@ -1366,7 +1367,8 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
   // Scenario 2: Suspended bridged tool call + explicit model switch on the same route.
   // Rewinding the handed cursor before closing the mismatched live ensures the fresh
   // replacement CLI receives the tool continuation instead of finishing with no input.
-  {
+  for (const partial of [false, true]) {
+    const warnings = []
     const home = mkdtempSync(join(tmpdir(), 'dsb-busy-tool-model-quota-'))
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
     const pool = new QuotaCooldownTracker({ now: () => clock })
@@ -1377,7 +1379,7 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
 
     const adapter = new LocalAgentAdapter({
       home,
-      rt: { warn() {} },
+      rt: { warn: (...args) => warnings.push(format(...args)) },
       profiles: () => profiles,
       customAgents: () => [],
       findExecutable: () => '/usr/bin/agy',
@@ -1428,7 +1430,8 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
       suspendedLive.pending.set('call-1', {
         name: 'ask_user',
         resolve: () => {
-          // Resuming the suspended old-model turn immediately hits quota before streaming output.
+          // A resumed old turn can hit quota before or after emitting a chunk.
+          if (partial) activeOldSession.push({ type: 'text', text: 'partial' })
           activeOldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
         },
       })
@@ -1436,7 +1439,7 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
       // User switches Bot to claude-opus-4-6-thinking and answers the tool call.
       // Pass team instructions so we also prove fresh ACP settled-continuation replay does
       // not dispatch a duplicate standalone instructions-only prompt.
-      const resumedChunks = await collectStream(adapter.stream({
+      const stream = adapter.stream({
         sessionId: 'busy-tool-sess',
         provider: 'local-antigravity',
         model: 'claude-opus-4-6-thinking',
@@ -1445,7 +1448,21 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
           { id: 'm1', role: 'user', content: [{ type: 'text', text: 'start' }] },
           { id: 'm2', role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: 'approved by user' }] },
         ],
-      }))
+      })
+      if (partial) {
+        const chunks = []
+        await assert.rejects(async () => {
+          for await (const chunk of stream) chunks.push(chunk)
+        }, { code: 'LOCAL_AGENT_QUOTA' })
+        assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'partial')
+        assert.equal(receivedPrompts.some(entry => entry.model === 'claude-opus-4-6-thinking'), false)
+        const failed = warnings.filter(line => line.includes('turn failed'))
+        assert.equal(failed.length, 1)
+        assert.match(failed[0], /local-antigravity.*LOCAL_AGENT_QUOTA.*busy-tool-sess/)
+        continue
+      }
+      const resumedChunks = await collectStream(stream)
+      assert.equal(warnings.some(line => line.includes('turn failed')), false)
       const resumedText = resumedChunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
       assert.equal(resumedText, 'continued-on-claude-opus-4-6-thinking')
       assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true)
@@ -10202,6 +10219,7 @@ test('explicit switch to a cooled or 429 target profile when the pinned previous
     const clock = Date.parse('2026-12-10T06:00:00.000Z')
     const pool = new QuotaCooldownTracker({ now: () => clock })
     const records = new Map()
+    const warnings = []
     const exhaustedCalls = []
     const workCooldownChecks = []
     let workPrompts = 0
@@ -10218,7 +10236,7 @@ test('explicit switch to a cooled or 429 target profile when the pinned previous
 
     const adapter = new LocalAgentAdapter({
       home,
-      rt: { warn() {} },
+      rt: { warn: (...args) => warnings.push(format(...args)) },
       idleCloseMs: 60_000,
       idleSessionCloseMs: 60_000,
       profiles: () => [{ id: 'work', name: 'Work', baseRoute: 'local-antigravity' }],
@@ -10294,6 +10312,11 @@ test('explicit switch to a cooled or 429 target profile when the pinned previous
 
       releaseS2.resolve()
       await assert.rejects(() => s2Promise, err => err?.code === 'LOCAL_AGENT_QUOTA')
+
+      const failed = warnings.filter(line => line.includes('turn failed'))
+      assert.equal(failed.length, 1, mode)
+      assert.match(failed[0], /local-antigravity@work.*LOCAL_AGENT_QUOTA/)
+      assert.ok(failed[0].includes(sid))
 
       // Personal MUST stay completely healthy (never poisoned by Work's cooldown/quota rejection!).
       assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), false, `Personal must stay healthy (${mode})`)

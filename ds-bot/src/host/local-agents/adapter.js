@@ -299,6 +299,7 @@ const ASK_IDENTITY_CHANGED = Symbol('ask identity changed')
 const ASK_ORIGIN_EPOCH = Symbol('ask origin epoch')
 const ASK_ORIGIN_GATED = Symbol('ask origin gated')
 const QUOTA_REPORTED = Symbol('quota reported')
+const FAILURE_LOGGED = Symbol('failure logged')
 const MODEL_MISMATCH_RETRIED = Symbol('model mismatch retried')
 const MAX_MODEL_MISMATCH_HOPS = 8
 const HANDOFF_FOLLOWUPS = Symbol('handoff followups')
@@ -2789,10 +2790,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(quotaCwd === undefined ? {} : { cwd: quotaCwd }),
       })
       if (cooldown?.coolingDown === true) {
-        throw Object.assign(
+        const quotaError = Object.assign(
           new LlmError(this.quotaExhaustedMessage(requestedRoute, { model: requestedModel, cooldown, cwd: quotaCwd }), 'LOCAL_AGENT_QUOTA'),
           { [QUOTA_REPORTED]: true },
         )
+        this.noteFailedTurn(undefined, quotaError, requestedRoute, sessionId, options)
+        throw quotaError
       }
     }
     let effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
@@ -3965,8 +3968,10 @@ export class LocalAgentAdapter extends LlmAdapter {
             return
           }
         }
+        this.noteFailedTurn(live, llmError, failedRoute, sessionId, options, error)
         throw llmError
       }
+      this.noteFailedTurn(live, llmError, live?.route ?? effectiveRoute, sessionId, options, error)
       throw error
     } finally {
       if (deferredInterruptPending.length > 0) {
@@ -4052,6 +4057,21 @@ export class LocalAgentAdapter extends LlmAdapter {
       followupsOwnedByStream = false
       if (pendingFollowups.length > 0) releaseOrRequeueFollowups()
     }
+  }
+
+  noteFailedTurn(live, error, route, sessionId, options, rawError) {
+    if (options?.signal?.aborted === true) return
+    if (error === null || typeof error !== 'object') return
+    if (error[FAILURE_LOGGED] === true || rawError?.[FAILURE_LOGGED] === true) return
+    const code = typeof error.code === 'string' && error.code !== '' ? error.code : 'LOCAL_AGENT_ERROR'
+    if (code === 'ABORTED' || code === 'LOCAL_AGENT_STOPPED') return
+    // Keep the raw error and its normalized wrapper tied to one diagnostic.
+    error[FAILURE_LOGGED] = true
+    if (rawError !== null && typeof rawError === 'object') rawError[FAILURE_LOGGED] = true
+    const status = Number.isInteger(error.failure?.status) ? error.failure.status
+      : Number.isInteger(error.status) ? error.status : undefined
+    this.deps.rt?.warn?.('local-agents: turn failed on %s (%s): status %s, code %s, session %s',
+      route, live?.spec?.kind ?? 'local', status === undefined ? 'none' : status, code, String(sessionId))
   }
 
   markHanded(live, id, promptHash, prevPromptHash = live.promptHash) {

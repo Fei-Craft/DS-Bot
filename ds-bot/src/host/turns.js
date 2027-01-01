@@ -7,7 +7,7 @@ import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isTakenBack, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
 import { cleanText } from './diagnostics.js'
 import { absoluteLinks } from './links.js'
-import { splitRef, stripReasoning, textOf } from './text.js'
+import { isPass, splitRef, stripOwnName, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { isWorkerResultSource } from '../shared/worker-source.js'
@@ -5323,6 +5323,8 @@ export function install(rt) {
     if (byItself) rt.initiativeSpent?.(id, entry.tokens ?? 0)
     const snap = {
       info,
+      // Delivery consumes the stop marker before goal settlement.
+      roomTurnStopped: info?.role === 'room' && info.exchangeId !== undefined && stoppedRoomTurns.has(info.exchangeId),
       joined: entry.joined ?? [],
       later: entry.later ?? [],
       claimed: entry.claimed ?? [],
@@ -5355,6 +5357,7 @@ export function install(rt) {
       watched: entry.turn !== undefined,
       turn: Number.isInteger(event.data?.turn) ? event.data.turn : entry.turn,
       since: entry.since,
+      began: info?.retried === true ? entry.began ?? entry.since : entry.since,
     }
     entry.turn = undefined
     entry.info = undefined
@@ -5492,6 +5495,23 @@ export function install(rt) {
     const premature = cutOff && prematureCutOff(snap.usage, route)
     rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
     if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
+    const normalizedReply = () => {
+      const raw = stripReasoning(snap.texts.join('\n\n').trim())
+      const name = groupOwner === undefined ? undefined : rt.botOf(groupOwner.botId)?.name
+      return name === undefined ? raw : stripOwnName(name, raw)
+    }
+    let goalTurnRealOutput = false
+    // Real output: tool calls or text a working admin produced, not a bare [PASS] or
+    // an empty reply. A resumed turn continues work it was already given, so it proves
+    // nothing either. Shared by completed/yielded turns and non-aborted max-tokens cuts.
+    const realOutputWith = (rawReply) => snap.info?.resumed !== true && (
+      snap.workToolCount > 0
+      || snap.uiToolCount > 0
+      || snap.shown === true
+      || state.questions?.[id]?.askedAt >= snap.began
+      || state.views?.[id]?.askedAt >= snap.began
+      || !isPass(rawReply)
+    )
     if (!suppressed && failure !== undefined) {
       if (snap.claimedUser.length > 0) rememberLostUserPrompt(id, snap.claimedUser)
       const endedGuard = runawayGuards.get(id)
@@ -5509,12 +5529,17 @@ export function install(rt) {
       unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
       // Reasoning markup a gateway inlined comes off before the pass test:
       // `<think>…</think>[PASS]` is still a pass, never an unblock signal.
-      const rawReply = stripReasoning(snap.texts.join('\n\n').trim())
-      const explicitPassOnly = snap.workToolCount === 0 && rawReply !== '' && (/^\s*[[【(（]\s*pass\s*[\]】)）]|^\s*pass\s*[.。!！]?\s*$/i.test(rawReply))
+      const rawReply = normalizedReply()
+      const explicitPassOnly = snap.workToolCount === 0 && rawReply !== '' && isPass(rawReply)
+      goalTurnRealOutput = realOutputWith(rawReply)
       if (groupOwner !== undefined && snap.info?.resumed === true) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'restarted' }, snap.since)
       else if (groupOwner !== undefined && !explicitPassOnly) rt.unblockTasks?.(groupOwner.roomId, groupOwner.botId)
       if (owner !== undefined && !rt.taskOwners?.has(id) && (snap.info === undefined || snap.info.role === 'continue' || snap.userInput)) rt.userAnswered(owner)
     } else {
+      // A max-token cut can still carry real work from the admin.
+      if (!suppressed && failure === undefined && reason?.kind === 'max-tokens') {
+        goalTurnRealOutput = realOutputWith(normalizedReply())
+      }
       const guard = runawayGuards.get(id)
       if (guard !== undefined) {
         guard.pendingArgs.clear()
@@ -5543,7 +5568,7 @@ export function install(rt) {
         ...(snap.info?.causalChain ? { triggerCausalChain: snap.info.causalChain } : {}),
       })
     }
-    return { cutOff, outputTokens, route }
+    return { cutOff, outputTokens, route, goalTurnRealOutput }
   }
 
   function maybeScheduleTurnRetry(id, entry, snap, reason, failure, suppressed) {
@@ -5706,7 +5731,7 @@ export function install(rt) {
     const selfStarted = info?.kind === SOURCE_KIND && (info.role === 'own-time' || info.role === 'come-back')
     // A card from an earlier turn stays open until the user answers. It is nothing new from
     // a turn of the Bot's own.
-    const began = info?.retried === true ? entry.began ?? since : since
+    const began = snap.began
     entry.began = retry ? began : undefined
     const asks = [state.questions?.[id], state.views?.[id]]
       .some(card => card !== undefined && !((selfStarted || byItself) && card.askedAt < began))
@@ -5813,18 +5838,18 @@ export function install(rt) {
     } else if (!retry && !suppressed && speaksInGroup(id, info)) {
       if (failure !== undefined) {
         const owner = rt.groupOwners.get(id)
+        const matchesWaiter = waiter => waiter !== undefined && (
+          waiter.sessionId === id
+          || (owner !== undefined && waiter.botId === owner.botId && waiter.roomId === owner.roomId)
+        )
         const waiterExchanges = new Set(
           claimedRoomSources
             .map(source => source.exchangeId)
-            .filter((exchangeId) => {
-              if (exchangeId === undefined) return false
-              const waiter = roomWaiters.get(exchangeId)
-              return waiter !== undefined && (
-                waiter.sessionId === id
-                || (owner !== undefined && waiter.botId === owner.botId && waiter.roomId === owner.roomId)
-              )
-            }),
+            .filter(exchangeId => exchangeId !== undefined && matchesWaiter(roomWaiters.get(exchangeId))),
         )
+        // failRoomTurn consumes the waiter. Keep its exchange so turn/end and
+        // the failed slot report the same incident even when no source arrived.
+        const waiting = info === undefined && [...roomWaiters.values()].find(matchesWaiter)
         const inRound = info === undefined && rt.failRoomTurn?.(id, failure) === true
         if (!inRound) {
           const claimedRoom = info === undefined ? claimedRoomSources.at(-1) : undefined
@@ -5836,6 +5861,7 @@ export function install(rt) {
           )
           const stopped = claimedRoom?.exchangeId !== undefined && stoppedRoomTurns.delete(claimedRoom.exchangeId)
           if (stopped) {
+            snap.roomTurnStopped = true
             rt.finishLateRoomExchange?.(claimedRoom.exchangeId)
             rt.clearGroupPresented?.(id)
             rt.settleUnadmittedRoomCall?.(id, claimedRoom)
@@ -5846,6 +5872,8 @@ export function install(rt) {
             void Promise.resolve(rt.lateRoomFailure?.(id, info ?? claimedRoom ?? {}, failure)).catch(error => rt.warn('ds-bot: a late failure in %s was lost: %s', id, error))
           }
         } else {
+          snap.failedExchangeId = waiting?.slot?.exchangeId
+          if (snap.failedExchangeId !== undefined && stoppedRoomTurns.delete(snap.failedExchangeId)) snap.roomTurnStopped = true
           settleUncommittedClaimedRooms(
             id,
             claimedRoomSources.filter(source => source.exchangeId !== undefined && !waiterExchanges.has(source.exchangeId)),
@@ -6108,11 +6136,20 @@ export function install(rt) {
     }
   }
 
-  function settleTurnRoomReports(id, echoed, retry) {
+  function settleTurnRoomReports(id, snap, { echoed, retry, suppressed, reason, failure, goalTurnRealOutput }) {
     if (!echoed && !retry) rt.dropRoomStepEcho?.(id)
     if (rt.groupOwners.has(id)) {
-      const roomId = rt.groupOwners.get(id).roomId
-      void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
+      const goalOwner = rt.groupOwners.get(id)
+      const roomId = goalOwner.roomId
+      const goalRoom = rt.roomOf(roomId)
+      const { info, turn } = snap
+      // Record the admin's outcome before settlement can wake the same failed turn.
+      if (goalRoom !== undefined && goalOwner.botId === goalRoom.admin
+        && !retry && !suppressed && !snap.roomTurnStopped && reason?.kind !== 'aborted') {
+        if (failure !== undefined) rt.noteGoalTurnFailure?.(goalRoom.id, { by: goalOwner.botId, sessionId: id, failureId: info?.exchangeId ?? snap.failedExchangeId ?? (turn === undefined ? undefined : `turn:${id}:${turn}`) })
+        else if (goalTurnRealOutput) rt.clearGoalTurnFailures?.(goalRoom.id, { by: goalOwner.botId, sessionId: id })
+      }
+      void rt.goalSettled?.(goalRoom).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
       void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
     }
   }
@@ -6144,13 +6181,13 @@ export function install(rt) {
       rt.dropRoomStepEcho?.(id)
       return
     }
-    const { cutOff, outputTokens, route } = recordTurnEndOutcome(id, session, snap, reason, failure, suppressed)
+    const { cutOff, outputTokens, route, goalTurnRealOutput } = recordTurnEndOutcome(id, session, snap, reason, failure, suppressed)
     const { wroteCall, retry, held, userTurn, worked } = maybeScheduleTurnRetry(id, entry, snap, reason, failure, suppressed)
     const { echoed, notifiedFailureCallers, answer } = deliverTurnReplyAndLifecycle(
       id, entry, snap, reason, failure, suppressed, claimedRoomSources, { wroteCall, cutOff, outputTokens, route, retry, held, userTurn, worked },
     )
     deliverDeferredTurnWork(id, snap, reason, failure, suppressed, notifiedFailureCallers, answer)
-    settleTurnRoomReports(id, echoed, retry)
+    settleTurnRoomReports(id, snap, { echoed, retry, suppressed, reason, failure, goalTurnRealOutput })
   }
 
   const sessionEventHandlers = Object.assign(Object.create(null), {

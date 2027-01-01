@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { redactSecretsForLog } from '../shared/secret-mask.js'
+import { CUSTOM_PREFIX, ENGINES, splitProfileRoute } from './local-agents/engines.js'
 
 export const KEEP = 200
 const LOG_MAX_BYTES = 1 << 20
@@ -1562,12 +1563,21 @@ const KNOWN_MODEL_PROVIDERS = new Set([
   'azure', 'bedrock', 'vertex', 'claude-code', 'codex', 'gemini', 'antigravity',
   'opencode', 'cursor', 'devin', 'qoder',
 ])
-const diagnosticModel = (ref) => {
-  const provider = String(ref ?? '').split('/')[0].trim().toLowerCase()
-  return KNOWN_MODEL_PROVIDERS.has(provider) ? ref : 'custom/[hidden]'
-}
-
 export function install(rt) {
+  // A custom HTTP provider may share the ACP prefix. Expose only registered
+  // ACP routes, built-ins and registered profiles on built-ins.
+  const localAgentProvider = (provider) => {
+    const key = String(provider ?? '').trim().toLowerCase()
+    if (key.startsWith(CUSTOM_PREFIX)) return rt.isLocalAgentAvailable?.(key) === true
+    const profile = splitProfileRoute(key)
+    if (profile) return Object.hasOwn(ENGINES, profile.baseRoute) && rt.isLocalAgentAvailable?.(key) === true
+    return Object.hasOwn(ENGINES, key)
+  }
+  const diagnosticModel = (ref) => {
+    const provider = String(ref ?? '').split('/')[0].trim().toLowerCase()
+    return KNOWN_MODEL_PROVIDERS.has(provider) || localAgentProvider(provider) ? ref : 'custom/[hidden]'
+  }
+
   const { ctx, home, config } = rt
   const logPath = join(home, 'logs', 'diagnostics.jsonl')
   const toFile = config.diagnosticsFile !== false
@@ -1685,7 +1695,7 @@ export function install(rt) {
     const addProvider = (provider) => {
       if (typeof provider !== 'string' || provider.trim() === '') return
       const key = provider.trim().toLowerCase()
-      if (!KNOWN_MODEL_PROVIDERS.has(key)) providers.add(provider.trim())
+      if (!KNOWN_MODEL_PROVIDERS.has(key) && !localAgentProvider(key)) providers.add(provider.trim())
     }
     const addRef = (ref) => {
       if (typeof ref !== 'string' || ref.trim() === '' || diagnosticModel(ref) !== 'custom/[hidden]') return
@@ -1867,7 +1877,7 @@ export function install(rt) {
     let providerIsCustom = false
     if (typeof out.provider === 'string') {
       const provider = cleanTechnical(out.provider)
-      out.provider = KNOWN_MODEL_PROVIDERS.has(provider.trim().toLowerCase()) ? provider : 'custom/[hidden]'
+      out.provider = KNOWN_MODEL_PROVIDERS.has(provider.trim().toLowerCase()) || localAgentProvider(provider) ? provider : 'custom/[hidden]'
       providerIsCustom = out.provider === 'custom/[hidden]'
     }
     for (const key of ['model', 'appliedModel', 'modelRef']) {

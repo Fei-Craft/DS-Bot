@@ -63,7 +63,7 @@ import { createRoomReports } from './room-reports.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { redactDeep } from './secrets.js'
 import { ensureSessionInboxFlushed, hasSessionEventsReader, markSessionInboxDirty, readSessionEventsPage, serviceOf } from './services.js'
-import { escapeRegExp, excerpt, headOf, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
+import { excerpt, headOf, isPass, reminderPrompts, splitRef, stripOwnName, stripReasoning, textOf } from './text.js'
 import { foregroundAddress, roomMemberAddress } from './threads.js'
 import { GROUP_REF, output } from './tools.js'
 import { failureLine, PAUSED_CODES } from './turns.js'
@@ -171,9 +171,7 @@ export const lineText = (line, text = line.text) => {
 }
 const transcript = (lines, textOfLine = line => line.text, project = line => line) => lines.map(line => lineText(project(line), textOfLine(line))).join('\n')
 
-// Models often echo the transcript format ("Name: …") despite the instruction.
-export const stripOwnName = (name, text) => text.replace(new RegExp(`^\\s*\\**${escapeRegExp(name)}\\**\\s*[:：]\\s*`), '').trim()
-export const isPass = text => text === '' || /^\s*[[【(（]\s*pass\s*[\]】)）]|^\s*pass\s*[.。!！]?\s*$/i.test(text)
+export { isPass, stripOwnName }
 // The write a drawn line queued is remembered per book AND seq: `room.seq` counts from 1 in
 // every room, so a bare seq would make two rooms share one entry in this host-wide table.
 export const lineWriteKeyOf = (roomId, seq) => `group-${roomId}:${seq}`
