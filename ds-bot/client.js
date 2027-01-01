@@ -45098,6 +45098,22 @@ function createBrowserController({
     return bot ? { ownerId: bot.id, detailsId: id, isClassic: false } : null;
   };
   const ownerOf = resolveOwner ?? defaultResolveOwner;
+  function browserOpenGuards(inst, target, resolveTarget) {
+    const mode = () => surface?.getSnapshot?.()?.mode;
+    const chat = () => {
+      const id = shown?.getSnapshot?.();
+      return chatOfSession(roster.getSnapshot(), id)?.id ?? id ?? null;
+    };
+    const initialMode = mode();
+    const initialChat = chat();
+    const targetHolds = () => {
+      if (currentBrowsers !== inst || roster.getSnapshot().browser === false) return false;
+      const now3 = resolveTarget();
+      return Boolean(now3 && now3.ownerId === target.ownerId && now3.isClassic === target.isClassic);
+    };
+    const panelIntentHolds = () => targetHolds() && mode() === initialMode && chat() === initialChat;
+    return { targetHolds, panelIntentHolds };
+  }
   const actions = {};
   if (hasBrowser) {
     const openBrowserWhenReady = (id, prepareTabs) => {
@@ -45107,19 +45123,8 @@ function createBrowserController({
       clearPendingOpen();
       const seq = pendingOpenSeq;
       const uiAtRequest = ui.getSnapshot();
-      const surfaceAtRequest = surface?.getSnapshot?.()?.mode;
-      const shownChat = (snap, sid) => chatOfSession(snap, sid)?.id ?? sid ?? null;
-      const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null;
-      const stillValid = () => {
-        if (pendingOpenSeq !== seq || currentBrowsers !== inst) return false;
-        const snap = roster.getSnapshot();
-        if (snap.browser === false) return false;
-        if (surface && surface.getSnapshot?.()?.mode !== surfaceAtRequest) return false;
-        if (shown && shownChat(snap, shown.getSnapshot?.()) !== shownAtRequest) return false;
-        const currentTarget = ownerOf(id);
-        if (!currentTarget || currentTarget.ownerId !== target.ownerId || currentTarget.isClassic !== target.isClassic) return false;
-        return true;
-      };
+      const { panelIntentHolds } = browserOpenGuards(inst, target, () => ownerOf(id));
+      const stillValid = () => pendingOpenSeq === seq && panelIntentHolds();
       const commit = (browsers) => {
         if (!stillValid()) return null;
         const result = prepareTabs(browsers);
@@ -45170,14 +45175,10 @@ function createBrowserController({
               }
             })
           ];
-          if (typeof surface?.subscribe === "function") {
-            offs.push(surface.subscribe(() => {
-              if (surface.getSnapshot?.()?.mode !== surfaceAtRequest) clearPendingOpen();
-            }));
-          }
-          if (typeof shown?.subscribe === "function") {
-            offs.push(shown.subscribe(() => {
-              if (shownChat(roster.getSnapshot(), shown.getSnapshot?.()) !== shownAtRequest) clearPendingOpen();
+          for (const source of [surface, shown]) {
+            if (typeof source?.subscribe !== "function") continue;
+            offs.push(source.subscribe(() => {
+              if (pendingOpenSeq === seq && !panelIntentHolds()) clearPendingOpen();
             }));
           }
           cleanup = () => {
@@ -45295,15 +45296,7 @@ function createBrowserController({
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
     const target = resolveTarget();
     if (!target) return noPanel;
-    const surfaceAtRequest = surface?.getSnapshot?.()?.mode;
-    const shownChat = (snap, id) => chatOfSession(snap, id)?.id ?? id ?? null;
-    const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null;
-    const targetHolds = () => {
-      if (currentBrowsers !== inst || roster.getSnapshot().browser === false) return false;
-      const now3 = resolveTarget();
-      return Boolean(now3 && now3.ownerId === target.ownerId && now3.isClassic === target.isClassic);
-    };
-    const panelIntentHolds = () => targetHolds() && (!surface || surface.getSnapshot?.()?.mode === surfaceAtRequest) && (!shown || shownChat(roster.getSnapshot(), shown.getSnapshot?.()) === shownAtRequest);
+    const { targetHolds, panelIntentHolds } = browserOpenGuards(inst, target, resolveTarget);
     let browsers = inst;
     if (typeof inst.ready === "function") {
       try {

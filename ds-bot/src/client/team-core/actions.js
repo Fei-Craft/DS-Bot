@@ -1172,6 +1172,25 @@ export function createBrowserController({
   }
   const ownerOf = resolveOwner ?? defaultResolveOwner
 
+  // A segment rollover keeps the same chat. Switching chats cancels only the panel
+  // intent, while a disabled browser or a lost owner invalidates the whole open.
+  function browserOpenGuards(inst, target, resolveTarget) {
+    const mode = () => surface?.getSnapshot?.()?.mode
+    const chat = () => {
+      const id = shown?.getSnapshot?.()
+      return chatOfSession(roster.getSnapshot(), id)?.id ?? id ?? null
+    }
+    const initialMode = mode()
+    const initialChat = chat()
+    const targetHolds = () => {
+      if (currentBrowsers !== inst || roster.getSnapshot().browser === false) return false
+      const now = resolveTarget()
+      return Boolean(now && now.ownerId === target.ownerId && now.isClassic === target.isClassic)
+    }
+    const panelIntentHolds = () => targetHolds() && mode() === initialMode && chat() === initialChat
+    return { targetHolds, panelIntentHolds }
+  }
+
   const actions = {}
   if (hasBrowser) {
     // Wait until the browser controller has a readable active tab before committing
@@ -1184,20 +1203,8 @@ export function createBrowserController({
       clearPendingOpen()
       const seq = pendingOpenSeq
       const uiAtRequest = ui.getSnapshot()
-      const surfaceAtRequest = surface?.getSnapshot?.()?.mode
-      const shownChat = (snap, sid) => chatOfSession(snap, sid)?.id ?? sid ?? null
-      const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null
-
-      const stillValid = () => {
-        if (pendingOpenSeq !== seq || currentBrowsers !== inst) return false
-        const snap = roster.getSnapshot()
-        if (snap.browser === false) return false
-        if (surface && surface.getSnapshot?.()?.mode !== surfaceAtRequest) return false
-        if (shown && shownChat(snap, shown.getSnapshot?.()) !== shownAtRequest) return false
-        const currentTarget = ownerOf(id)
-        if (!currentTarget || currentTarget.ownerId !== target.ownerId || currentTarget.isClassic !== target.isClassic) return false
-        return true
-      }
+      const { panelIntentHolds } = browserOpenGuards(inst, target, () => ownerOf(id))
+      const stillValid = () => pendingOpenSeq === seq && panelIntentHolds()
 
       const commit = (browsers) => {
         if (!stillValid()) return null
@@ -1259,14 +1266,10 @@ export function createBrowserController({
               }
             }),
           ]
-          if (typeof surface?.subscribe === 'function') {
-            offs.push(surface.subscribe(() => {
-              if (surface.getSnapshot?.()?.mode !== surfaceAtRequest) clearPendingOpen()
-            }))
-          }
-          if (typeof shown?.subscribe === 'function') {
-            offs.push(shown.subscribe(() => {
-              if (shownChat(roster.getSnapshot(), shown.getSnapshot?.()) !== shownAtRequest) clearPendingOpen()
+          for (const source of [surface, shown]) {
+            if (typeof source?.subscribe !== 'function') continue
+            offs.push(source.subscribe(() => {
+              if (pendingOpenSeq === seq && !panelIntentHolds()) clearPendingOpen()
             }))
           }
           cleanup = () => { for (const off of offs) off() }
@@ -1389,22 +1392,7 @@ export function createBrowserController({
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id)
     const target = resolveTarget()
     if (!target) return noPanel
-    const surfaceAtRequest = surface?.getSnapshot?.()?.mode
-    // The chat the user looks at, not its Session id: an automatic segment switch of the
-    // same Bot keeps the request current.
-    const shownChat = (snap, id) => chatOfSession(snap, id)?.id ?? id ?? null
-    const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null
-    // Loading the browser chunk or the page takes time: the Bot may be deleted and the
-    // controller stopped meanwhile, which must neither open a tab nor pull the panel back.
-    const targetHolds = () => {
-      if (currentBrowsers !== inst || roster.getSnapshot().browser === false) return false
-      const now = resolveTarget()
-      return Boolean(now && now.ownerId === target.ownerId && now.isClassic === target.isClassic)
-    }
-    // The right panel only follows while the user still looks where the request came from.
-    const panelIntentHolds = () => targetHolds()
-      && (!surface || surface.getSnapshot?.()?.mode === surfaceAtRequest)
-      && (!shown || shownChat(roster.getSnapshot(), shown.getSnapshot?.()) === shownAtRequest)
+    const { targetHolds, panelIntentHolds } = browserOpenGuards(inst, target, resolveTarget)
     let browsers = inst
     if (typeof inst.ready === 'function') {
       try {
