@@ -46,10 +46,11 @@
 //     (remote roster fields are data, never markup or instructions). Identifiers (bot id,
 //     room id, server id, session id) are validated strictly instead of being silently
 //     rewritten, so the producer never emits an entry its own consumer would reject.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { isLoopbackHost } from './api/auth.js'
+import { replaceFileSync, writeFileFlushedSync } from './files.js'
 
 const BRIDGE_PATH = '/dsbot-bridge'
 const BRIDGE_ORIGIN = 'http://bridge.invalid'
@@ -246,11 +247,21 @@ function readIncarnationFile(rt) {
 }
 
 function writeIncarnationFile(rt, incarnation) {
-  if (typeof rt.home !== 'string' || rt.home === '') return
+  if (typeof rt.home !== 'string' || rt.home === '') return false
+  const target = join(rt.home, INCARNATION_FILE)
+  const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
   try {
     mkdirSync(rt.home, { recursive: true })
-    writeFileSync(join(rt.home, INCARNATION_FILE), JSON.stringify({ version: 1, incarnation }))
-  } catch { /* state.remoteBridge + rt.save remains the secondary persistence path */ }
+    writeFileFlushedSync(temp, JSON.stringify({ version: 1, incarnation }), { encoding: 'utf8' })
+    // Atomic publish: a crash mid-write leaves the previous generation file intact
+    // (writeFileSync in place could truncate it and reset the generation).
+    replaceFileSync(temp, target)
+    return true
+  } catch {
+    try { unlinkSync(temp) } catch { /* never created or already renamed */ }
+    /* state.remoteBridge + rt.save remains the secondary persistence path */
+    return false
+  }
 }
 
 function bumpIncarnation(rt) {
@@ -260,8 +271,13 @@ function bumpIncarnation(rt) {
   const record = state?.remoteBridge !== null && typeof state?.remoteBridge === 'object' ? state.remoteBridge : undefined
   const storedState = Number.isInteger(record?.incarnation) && record.incarnation >= 0 ? record.incarnation : 0
   const next = Math.max(storedState, readIncarnationFile(rt)) + 1
-  if (state !== undefined) state.remoteBridge = { ...(record ?? {}), incarnation: next }
-  writeIncarnationFile(rt, next)
+  // A read-only host (another writer holds the team lock, or the state file was
+  // written by a newer DS Bot) must not modify the team state or its side file.
+  // The incarnation is still computed in memory so roster ordering stays meaningful.
+  if (rt.readOnly?.() === undefined) {
+    if (state !== undefined) state.remoteBridge = { ...(record ?? {}), incarnation: next }
+    writeIncarnationFile(rt, next)
+  }
   incarnationByRt.set(rt, next)
   return next
 }
@@ -271,16 +287,40 @@ async function persistIncarnation(rt, { allowLoad = true } = {}) {
     && typeof rt.hasLoaded === 'function' && !rt.hasLoaded() && typeof rt.load === 'function') {
     try { await rt.load() } catch { /* fall through to the current in-memory state */ }
   }
+  // The load may have discovered another host's lock or a file written by a newer
+  // DS Bot (making this host read-only): re-check AFTER loading before any write.
+  if (rt.readOnly?.() !== undefined) return incarnationByRt.get(rt)
   const incarnation = bumpIncarnation(rt)
-  if (!incarnationPersisted.has(rt)) {
+  if (incarnationPersisted.has(rt)) return incarnation
+  if (typeof rt.save !== 'function') {
     incarnationPersisted.add(rt)
-    if (typeof rt.save === 'function') {
-      try { await rt.save() } catch {
-        incarnationPersisted.delete(rt)
-      }
-    }
+    return incarnation
   }
+  try {
+    const result = await rt.save()
+    // A skipped save (read-only/stuck store, or an adopted state superseding the
+    // write) did not persist state.remoteBridge. Leave the bookmark unset so a
+    // later persist retries instead of trusting a write that never happened.
+    if (result?.skipped === undefined) incarnationPersisted.add(rt)
+  } catch { /* a failed save stays unmarked and is retried by the next persist */ }
   return incarnation
+}
+
+// Adopting another host's state (or its lock being taken over) replaces
+// state.remoteBridge from what is on disk and changes who may write, so the
+// cached incarnation bookkeeping is stale. Recompute a fresh generation from the
+// adopted state/file and save it again. Both hooks may fire in the same turn, so
+// coalesce them into one microtask.
+const repersistQueued = new WeakSet()
+function scheduleIncarnationRepersist(rt) {
+  if (repersistQueued.has(rt)) return
+  repersistQueued.add(rt)
+  queueMicrotask(() => {
+    repersistQueued.delete(rt)
+    incarnationByRt.delete(rt)
+    incarnationPersisted.delete(rt)
+    void persistIncarnation(rt, { allowLoad: false }).catch(() => {})
+  })
 }
 
 // The answer. `prune` keeps this honest: adding a field here is a reviewed decision, not a
@@ -495,16 +535,43 @@ export function createTeamIdentity() {
     return true
   }
 
+  // Ordering for a barrier (incarnation, liveRevision) pair. A pair carrying an
+  // incarnation outranks one without; otherwise present components outrank
+  // missing ones and values compare numerically. Pairs are compared as a whole:
+  // taking a per-dimension max would combine one incarnation's counter with
+  // another generation's live epoch (e.g. inc 2 with the pre-restart
+  // liveRevision), trapping every snapshot of the new incarnation behind an
+  // unreachable floor.
+  const compareBarrierPair = (aInc, aLive, bInc, bLive) => {
+    const aHasInc = Number.isInteger(aInc)
+    const bHasInc = Number.isInteger(bInc)
+    if (aHasInc !== bHasInc) return aHasInc ? 1 : -1
+    if (aHasInc && aInc !== bInc) return aInc > bInc ? 1 : -1
+    const aHasLive = Number.isInteger(aLive)
+    const bHasLive = Number.isInteger(bLive)
+    if (aHasLive !== bHasLive) return aHasLive ? 1 : -1
+    if (aHasLive && aLive !== bLive) return aLive > bLive ? 1 : -1
+    return 0
+  }
+
   const markStale = (team, reason, { kind = 'conflict', floorLiveRevision, floorIncarnation } = {}) => {
     team.stale = true
     team.staleReason = reason
     team.staleKind = kind
-    // Keep the strongest barrier per dimension: a later snapshot must exceed
-    // BOTH the incarnation floor (when present) and the liveRevision floor.
-    const incs = [team.staleFloorIncarnation, team.incarnation, floorIncarnation].filter(Number.isInteger)
-    team.staleFloorIncarnation = incs.length > 0 ? Math.max(...incs) : undefined
-    const lives = [team.staleFloorLiveRevision, team.liveRevision, floorLiveRevision].filter(Number.isInteger)
-    team.staleFloorLiveRevision = lives.length > 0 ? Math.max(...lives) : undefined
+    // The barrier is ONE lexicographic (incarnation, liveRevision) pair kept as
+    // the maximum over the existing barrier, the followed generation and the
+    // snapshot that triggered this call. Both fields always move together.
+    let inc = normalizedIncarnation(team.staleFloorIncarnation)
+    let live = Number.isInteger(team.staleFloorLiveRevision) ? team.staleFloorLiveRevision : undefined
+    for (const [cInc, cLive] of [[team.incarnation, team.liveRevision], [floorIncarnation, floorLiveRevision]]) {
+      if (!Number.isInteger(cInc) && !Number.isInteger(cLive)) continue
+      if (compareBarrierPair(cInc, cLive, inc, live) > 0) {
+        inc = Number.isInteger(cInc) ? cInc : undefined
+        live = Number.isInteger(cLive) ? cLive : undefined
+      }
+    }
+    team.staleFloorIncarnation = Number.isInteger(inc) ? inc : undefined
+    team.staleFloorLiveRevision = Number.isInteger(live) ? live : undefined
   }
 
   // Whether a snapshot is strictly beyond the stale barrier. A higher incarnation
@@ -687,9 +754,15 @@ export function createTeamIdentity() {
         // below the stale barrier (incarnation/live floor), or is a delayed pre-reset
         // poll that moved live backwards within the same generation.
         if (team.stale && !allowRewind) {
-          if (team.staleKind === 'rewind' && team.incarnation !== undefined
-            && (rosterInc === undefined || rosterInc <= team.incarnation)) {
-            throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+          if (team.staleKind === 'rewind') {
+            // Same rule as the same-revision branch: a rewind barrier is recovered
+            // only by a strictly newer incarnation (or forget/allowRewind). Even
+            // when the followed snapshot was legacy (no incarnation), the barrier's
+            // incarnation floor still blocks same-generation snapshots.
+            const rewindInc = team.incarnation ?? team.staleFloorIncarnation
+            if (rewindInc !== undefined && (rosterInc === undefined || rosterInc <= rewindInc)) {
+              throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+            }
           }
           if (!beyondStaleFloor(team, rosterInc, rosterLive)) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
         }
@@ -1061,6 +1134,15 @@ export function install(rt) {
   // restart cannot reuse the previous generation even if no request arrives yet.
   if (typeof rt.onLoad === 'function') {
     rt.onLoad(() => persistIncarnation(rt, { allowLoad: false }))
+  }
+  // Adopting another host's state replaces state.remoteBridge and a lock
+  // takeover changes which host may persist it: re-assert a fresh incarnation
+  // afterwards so the side file and the saved state cannot drift apart.
+  if (typeof rt.onAdopted === 'function') {
+    rt.onAdopted(() => scheduleIncarnationRepersist(rt))
+  }
+  if (typeof rt.onLockTakeover === 'function') {
+    rt.onLockTakeover(() => scheduleIncarnationRepersist(rt))
   }
 
   const attachWebServer = (sub) => {

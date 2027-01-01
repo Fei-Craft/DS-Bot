@@ -4,7 +4,7 @@
 // the closed-by-default screened HTTP surface (opt-in + Bearer, query secrets, relay
 // markers, failure rate limit), representation-level fingerprints and install gating.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -41,10 +41,13 @@ const SAMPLE_STATE = () => ({
 const BRIDGE_CONFIG = { remoteBridge: true, remoteBridgeToken: 'bridge-secret' }
 const AUTH_HEADERS = { authorization: 'Bearer bridge-secret' }
 
-function fakeRt(state, { config = BRIDGE_CONFIG, failRoster = false, home } = {}) {
+function fakeRt(state, { config = BRIDGE_CONFIG, failRoster = false, home, readOnly, loaded = true, saveResult } = {}) {
   const registered = { webServer: [], zenRemote: [] }
   const warned = []
   const effects = []
+  const hooks = { load: [], adopted: [], lockTakeover: [] }
+  const saves = []
+  let isLoaded = loaded
   const ctx = {
     inject(names, fn) {
       if (names[0] === 'webServer') fn({ webServer: { register: rec => registered.webServer.push(rec) }, effect: execute => execute() })
@@ -63,8 +66,21 @@ function fakeRt(state, { config = BRIDGE_CONFIG, failRoster = false, home } = {}
     sessionOfRoom: room => `room-part-${room.id}`,
     activityView: () => { if (failRoster) throw new Error('host state hiccup'); return state.activity ?? {} },
     isMain: botId => (state.mainBotIds ?? []).includes(botId),
+    readOnly: () => (typeof readOnly === 'function' ? readOnly() : readOnly),
+    hasLoaded: () => isLoaded,
+    load: async () => {
+      isLoaded = true
+      for (const fn of hooks.load) await fn()
+    },
+    save: async () => {
+      saves.push(state.revision)
+      return typeof saveResult === 'function' ? saveResult() : saveResult
+    },
+    onLoad: fn => { hooks.load.push(fn); return () => {} },
+    onAdopted: fn => { hooks.adopted.push(fn); return () => {} },
+    onLockTakeover: fn => { hooks.lockTakeover.push(fn); return () => {} },
   }
-  return { rt, registered, warned, effects }
+  return { rt, registered, warned, effects, hooks, saves, setLoaded: value => { isLoaded = value } }
 }
 
 // True when `error` is a RemoteIdentityError carrying `code` (and optionally matching message).
@@ -1137,4 +1153,159 @@ test('the stale floor records the incarnation: a delayed same-incarnation snapsh
     { changed: ['dev'], revision: 8 },
   )
   assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p-new')
+})
+
+// ---- 2027-01-01 review round: barrier pair, read-only persistence, adopt/lock takeover ----
+
+test('a stale barrier compares (incarnation, liveRevision) as one lexicographic pair', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 9, incarnation: 1, liveRevision: 5_000_000, bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] })
+  // A restarted host with a rolled-back clock rewinds the revision: the barrier
+  // must record the new generation pair (inc 2, live 1_000_000), never inc 2
+  // combined with the old generation's live epoch (5_000_000).
+  assert.throws(
+    () => identity.follow('38', { revision: 2, incarnation: 2, liveRevision: 1_000_000, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  // A later snapshot of the SAME new incarnation that exceeds its own live floor is accepted.
+  assert.deepEqual(
+    identity.follow('38', { revision: 10, incarnation: 2, liveRevision: 1_000_005, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
+    { changed: ['dev'], revision: 10 },
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p2')
+  // A delayed pre-restart generation (even at a higher revision) is ignored instead of overwriting the cache.
+  assert.deepEqual(
+    identity.follow('38', { revision: 11, incarnation: 1, liveRevision: 5_000_001, bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] }),
+    { changed: [], revision: 10 },
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p2')
+})
+
+test('a rewind barrier raised from a legacy snapshot still blocks same-incarnation snapshots at a higher revision', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 7, liveRevision: 100, bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] })
+  // Legacy followed snapshot (no incarnation), then a generation-carrying rewind.
+  assert.throws(
+    () => identity.follow('38', { revision: 2, incarnation: 5, liveRevision: 50, bots: [{ id: 'dev', sessionId: 'p-reset', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  // Higher revision, same incarnation as the barrier: must NOT clear the barrier.
+  assert.throws(
+    () => identity.follow('38', { revision: 8, incarnation: 5, liveRevision: 60, bots: [{ id: 'dev', sessionId: 'p-old-8', name: 'D' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\)/),
+  )
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+  // Only a strictly newer incarnation (or forget/allowRewind) recovers it.
+  assert.deepEqual(
+    identity.follow('38', { revision: 9, incarnation: 6, liveRevision: 10, bots: [{ id: 'dev', sessionId: 'p-new', name: 'D' }], rooms: [] }),
+    { changed: ['dev'], revision: 9 },
+  )
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p-new')
+})
+
+test('a read-only host keeps incarnation ordering in memory without touching state or the bridge state file', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-bridge-ro-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const state = SAMPLE_STATE()
+  const host = fakeRt(state, { home, loaded: false, readOnly: 'another dsh holds the team lock' })
+  installRemoteBridge(host.rt)
+  assert.equal(host.hooks.load.length, 1, 'install registers an onLoad persist hook')
+  await host.rt.load()
+  assert.equal(state.remoteBridge, undefined, 'read-only host must not modify state.remoteBridge')
+  assert.equal(existsSync(join(home, 'remote-bridge-state.json')), false, 'read-only host must not write the state file')
+  assert.equal(host.saves.length, 0, 'read-only host must not call save()')
+  // rosterView still returns an in-memory incarnation for ordering.
+  const roster = rosterView(host.rt)
+  assert.ok(Number.isInteger(roster.incarnation) && roster.incarnation >= 1)
+  assert.equal(roster.incarnation, 1, 'computed from the readable on-disk/state generation without writing')
+})
+
+test('persistIncarnation re-checks read-only after load and writes nothing when the store turns read-only', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-bridge-ro-after-load-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const state = SAMPLE_STATE()
+  let isLoaded = false
+  const host = fakeRt(state, { home, loaded: false, readOnly: () => undefined })
+  host.rt.hasLoaded = () => isLoaded
+  host.rt.load = async () => {
+    isLoaded = true
+    // The load discovers a newer DS Bot wrote the state file → host is read-only now.
+    host.rt.readOnly = () => 'state file was written by a newer DS Bot'
+    for (const fn of host.hooks.load) await fn()
+  }
+  installRemoteBridge(host.rt)
+  await host.rt.load()
+  assert.equal(state.remoteBridge, undefined, 'read-only after load must not mutate state')
+  assert.equal(existsSync(join(home, 'remote-bridge-state.json')), false, 'read-only after load must not write the file')
+  assert.equal(host.saves.length, 0, 'read-only after load must not save')
+})
+
+test('onLoad persists the incarnation and a skipped save stays unpersisted until a later persist retries', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-bridge-skipped-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const state = SAMPLE_STATE()
+  let mode = 'skip'
+  const host = fakeRt(state, { home, loaded: false, saveResult: () => (mode === 'skip' ? { skipped: 'another dsh holds the team lock', epoch: 1, durable: false } : { epoch: 1, durable: false }) })
+  installRemoteBridge(host.rt)
+  await host.rt.load()
+  assert.equal(state.remoteBridge.incarnation, 1)
+  assert.equal(host.saves.length, 1, 'onLoad persisted (or attempted) once')
+  assert.equal(mode, 'skip')
+  const fileAfterSkip = JSON.parse(readFileSync(join(home, 'remote-bridge-state.json'), 'utf8'))
+  assert.equal(fileAfterSkip.incarnation, 1, 'the side file is written atomically before save')
+
+  // Same incarnation is reused; because the save was skipped, a later persist retries.
+  mode = 'ok'
+  await host.rt.load()
+  assert.equal(host.saves.length, 2, 'skipped save must not mark the incarnation as persisted')
+  assert.equal(state.remoteBridge.incarnation, 1, 'the incarnation is not bumped again on retry')
+
+  // After a successful save the bookmark holds and further persists do not save.
+  await host.rt.load()
+  assert.equal(host.saves.length, 2, 'a persisted incarnation is not saved again')
+})
+
+test('adopt and lock takeover re-persist a fresh incarnation after state.remoteBridge is replaced', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-bridge-adopt-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const state = SAMPLE_STATE()
+  const host = fakeRt(state, { home, loaded: false })
+  installRemoteBridge(host.rt)
+  assert.equal(host.hooks.adopted.length, 1, 'install subscribes to onAdopted')
+  assert.equal(host.hooks.lockTakeover.length, 1, 'install subscribes to onLockTakeover')
+  await host.rt.load()
+  assert.equal(state.remoteBridge.incarnation, 1)
+  const savesAfterLoad = host.saves.length
+
+  // Another host's state is adopted and overwrites state.remoteBridge (here: drops it).
+  delete state.remoteBridge
+  for (const fn of host.hooks.adopted) fn({ migrated: false })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(Number.isInteger(state.remoteBridge?.incarnation) && state.remoteBridge.incarnation >= 2, 'adopt re-persisted a fresh incarnation into state')
+  assert.ok(host.saves.length > savesAfterLoad, 'adopt scheduled a save')
+  assert.equal(JSON.parse(readFileSync(join(home, 'remote-bridge-state.json'), 'utf8')).incarnation, state.remoteBridge.incarnation)
+
+  // A lock takeover also re-persists (state replaced by the adopted file again).
+  delete state.remoteBridge
+  const savesBeforeTakeover = host.saves.length
+  for (const fn of host.hooks.lockTakeover) fn({ locked: true, ready: true })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(Number.isInteger(state.remoteBridge?.incarnation) && state.remoteBridge.incarnation >= 3, 'lock takeover re-persisted a fresh incarnation')
+  assert.ok(host.saves.length > savesBeforeTakeover, 'lock takeover scheduled a save')
+})
+
+test('adopt/lock takeover events in the same turn coalesce into one re-persist', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-bridge-adopt-coalesce-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const state = SAMPLE_STATE()
+  const host = fakeRt(state, { home, loaded: false })
+  installRemoteBridge(host.rt)
+  await host.rt.load()
+  const savesBefore = host.saves.length
+  delete state.remoteBridge
+  for (const fn of host.hooks.adopted) fn({ migrated: false })
+  for (const fn of host.hooks.lockTakeover) fn({ locked: true, ready: true })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(state.remoteBridge.incarnation, 2, 'one microtask bumps once')
+  assert.equal(host.saves.length, savesBefore + 1, 'one coalesced save')
 })
