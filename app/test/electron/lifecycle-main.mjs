@@ -5,11 +5,10 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import net from 'node:net'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { createShell } from '../../src/shell.mjs'
 
-const here = dirname(fileURLToPath(import.meta.url))
+const here = import.meta.dirname
 const assets = join(here, '..', '..', 'assets')
 // The data of this run is the folder the check script names, so that the check never writes
 // into the data of the user. The path is set before the app is ready.

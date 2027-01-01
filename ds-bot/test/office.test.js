@@ -4,7 +4,6 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { describe, test } from 'node:test'
 import assert from 'node:assert'
 import { readZip, writeZip } from '../src/office/zip.js'
@@ -16,7 +15,7 @@ import { xlsxInventory, xlsxRead } from '../src/office/xlsx.js'
 import { decodePng, encodePng, contactSheet } from '../src/office/png.js'
 import { parseXml, elementsOf, childrenOf, textOf } from '../src/office/xml.js'
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
+const ROOT = dirname(import.meta.dirname)
 const FIXTURES = join(ROOT, 'test', 'fixtures', 'office')
 const CLI = join(ROOT, 'office.js')
 const NODE = process.execPath

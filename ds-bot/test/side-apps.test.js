@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { dirname } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 
 // The pure modules, bundled the way the client is and run with only what they need.
 async function load(entry) {

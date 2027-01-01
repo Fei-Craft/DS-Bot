@@ -5,10 +5,10 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { extractImportSpecifiers } from '../scripts/test-changed.mjs'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = import.meta.dirname
 const PLUGIN_ROOT = join(__dirname, '..')
 const REPO_ROOT = join(PLUGIN_ROOT, '..')
 const WORKFLOWS_DIR = join(REPO_ROOT, '.github', 'workflows')
@@ -1278,10 +1278,19 @@ describe('CI workflow separation and path classification', () => {
       'app/package.json',
       'scripts/scan.mjs',
       'scripts/run-node-tests.mjs',
+      'mobile/scripts/gen-island-avatar-shapes.mjs',
+      'browser-plugins/bench/run.mjs',
       ...[...testedRootScripts].sort(),
     ])) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
+    }
+    for (const file of [
+      'mobile/scripts/ios-archive.sh',
+      'browser-plugins/bench/upstream_browser_use.py',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.ds_bot, 'false', `${file} must not unnecessarily trigger ds_bot tests in test.yml`)
     }
 
     const runnerOnly = runClassifier('test.yml', ['scripts/run-node-tests.mjs'])
@@ -1317,6 +1326,18 @@ describe('CI workflow separation and path classification', () => {
       listedTests.has('test/composer-slot-guard.test.js'),
       'app cross-package guard must run test/composer-slot-guard.test.js directly',
     )
+    assert.ok(
+      listedTests.has('test/repo-invariants.test.js'),
+      'app cross-package guard must run test/repo-invariants.test.js so app/-only PRs cannot bypass the import.meta.dirname AST guard',
+    )
+    for (const file of [
+      'app/src/main.mjs',
+      'app/scripts/icon.mjs',
+      'app/test/desktop-selectors.test.mjs',
+    ]) {
+      const fast = runClassifier('test.yml', [file])
+      assert.equal(fast.app_unit, 'true', `${file} must trigger app_unit=true so repo-invariants.test.js runs in the app cross-package guard step`)
+    }
     // ci-workflows.test.js reads app/package.json, so app/package.json edits must trigger ds_bot=true.
     assert.equal(
       runClassifier('test.yml', ['app/package.json']).ds_bot,

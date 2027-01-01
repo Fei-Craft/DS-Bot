@@ -2,14 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 // Settings → Models, rendered with a small stateful React: each component instance keeps
 // its hooks by its place in the tree, effects run after a render, and a state change
 // renders again, so the page can be driven the way a user drives it.
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const { outputFiles } = await build({
   stdin: {
     contents: [

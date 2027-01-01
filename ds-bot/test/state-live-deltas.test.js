@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
@@ -14,7 +13,7 @@ import { install as installLiveVersions, LIVE_DOMAINS, LIVE_DOMAIN_DEPENDENTS, R
 import { install as installPhone } from '../src/host/phone.js'
 import { createTeamPull, createTeamStore, indexRoster, LIVE_ROSTER_FIELDS, mergeLiveRosterDelta } from '../src/client/team-core/index.js'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const { outputFiles: sidebarBundle } = await build({
   stdin: { contents: "export { TeamSidebar } from './src/client/sidebar.js'", resolveDir: PLUGIN },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',

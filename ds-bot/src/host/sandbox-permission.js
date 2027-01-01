@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const SELF_PATH = fileURLToPath(import.meta.url)
+const SELF_PATH = import.meta.filename
 const DS_BOT_ROOT = resolve(import.meta.dirname, '..', '..')
 export const QUICKJS_PACKAGES = [
   'quickjs-emscripten-core',

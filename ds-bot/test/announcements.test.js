@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -26,7 +26,7 @@ import { createTeamPull, createTeamStore, diffLiveRosterFields } from '../src/cl
 import { isSessionNavigationBlocked } from '../src/client/session-history.js'
 import { fakeContext } from './fake-ctx.js'
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
 
 const SAMPLE_FEED = {
   schemaVersion: 1,

@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import {
   buildNodeArgs,
   buildReverseDependencyGraph,
@@ -18,7 +17,7 @@ import {
   stripComments,
 } from '../scripts/test-changed.mjs'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = import.meta.dirname
 const PLUGIN_ROOT = resolve(__dirname, '..')
 const SCRIPT = join(PLUGIN_ROOT, 'scripts', 'test-changed.mjs')
 const GIT_ENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }

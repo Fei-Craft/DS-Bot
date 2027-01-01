@@ -12,11 +12,10 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, 'dev', 'harness'), 'package.json'))('jsdom')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
@@ -34,7 +33,7 @@ async function loadCells() {
   const bundled = await build({
     stdin: {
       contents: "export { TriggerCell, ToolCell, openingTurn } from './src/client/cells.js'",
-      resolveDir: dirname(dirname(fileURLToPath(import.meta.url))),
+      resolveDir: dirname(import.meta.dirname),
     },
     bundle: true,
     format: 'cjs',
@@ -408,7 +407,7 @@ test('groupRowsOnce scopes in-flight dedup by quiet revision and active subscrib
     const bundled = await build({
       stdin: {
         contents: "export { ToolCell } from './src/client/cells.js'",
-        resolveDir: dirname(dirname(fileURLToPath(import.meta.url))),
+        resolveDir: dirname(import.meta.dirname),
       },
       bundle: true,
       format: 'cjs',

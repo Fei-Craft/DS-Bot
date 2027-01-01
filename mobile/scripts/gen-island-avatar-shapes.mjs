@@ -4,11 +4,10 @@
 //
 // Run: node scripts/gen-island-avatar-shapes.mjs
 import { writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { CHARACTERS } from '../../ds-bot/src/shared/characters.js'
 
-const out = join(dirname(fileURLToPath(import.meta.url)), '../plugins/ios-native/DsBotAvatarShapes.swift')
+const out = join(import.meta.dirname, '../plugins/ios-native/DsBotAvatarShapes.swift')
 
 let source = `// Generated from ds-bot/src/shared/characters.js (CHARACTERS) by
 // mobile/scripts/gen-island-avatar-shapes.mjs — do not edit by hand.

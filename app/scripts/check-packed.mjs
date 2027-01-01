@@ -10,7 +10,6 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { crc32 } from 'node:zlib'
 import { hostExecutable } from '../src/host-process.mjs'
 import { APP_ID, mockKeychainArgs } from '../src/legacy.mjs'
@@ -45,7 +44,7 @@ function verifyMacMachOUuids(executablePath) {
   return verified
 }
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const root = join(import.meta.dirname, '..')
 const [given, shotFile] = process.argv.slice(2)
 const executable = given || packedExecutable()
 

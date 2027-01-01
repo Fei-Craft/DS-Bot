@@ -2,14 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { dirname } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 // The sidebar imports the browser's React; bundle it with a minimal stand-in, as the
 // sidebar tests do: components run as plain functions, and each mounted one keeps its
 // refs and runs an effect after a render when the effect's dependencies changed.
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const { outputFiles } = await build({
   stdin: {
     contents: "export { BotReturn, TeamSidebar, landingPlan } from './src/client/sidebar.js'\nexport { clientErrors } from './src/client/diagnostics.js'",

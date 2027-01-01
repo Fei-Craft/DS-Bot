@@ -10,14 +10,15 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isLoopbackHost } from '../src/host/api/auth.js'
 import { OFFLINE_REPAIR_DOCS_URL, buildOfflineRepairCommand } from '../src/shared/session-corruption.js'
 
-const HERE = dirname(fileURLToPath(import.meta.url))
-const DOCTOR_BIN = join(HERE, 'ds-bot-doctor.mjs')
+const DOCTOR_BIN = import.meta.dirname
+  ? join(import.meta.dirname, 'ds-bot-doctor.mjs')
+  : fileURLToPath(new URL('./ds-bot-doctor.mjs', import.meta.url))
 const MAX_ATTACH_BYTES = 32 * 1024 * 1024
 const MAX_ATTACH_COUNT = 20
 const MULTI_FLAGS = new Set(['attach'])
@@ -616,7 +617,7 @@ export async function main(argv) {
 function invokedDirectly() {
   if (process.argv[1] === undefined) return false
   try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+    return realpathSync(import.meta.filename) === realpathSync(process.argv[1])
   } catch {
     return import.meta.url === pathToFileURL(process.argv[1]).href
   }

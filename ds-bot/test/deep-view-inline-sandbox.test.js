@@ -1,8 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import {
   CANVAS_HTML_EVENT,
   canvasResizeReportOf,
@@ -19,7 +18,7 @@ import {
   createStreamingHtmlDocument,
 } from '../src/deep-view/react/canvas/stream-bootstrap.js'
 
-const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PLUGIN = join(import.meta.dirname, '..')
 const { JSDOM, VirtualConsole } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, 'dev', 'harness'), 'package.json'))('jsdom')
 
 const NONCE = 'inline-sandbox-nonce'

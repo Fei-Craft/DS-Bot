@@ -1201,7 +1201,14 @@ test('shutdown drains enforce bounded safety timeout and tolerate rejecting drai
   rt.registerShutdownDrain(() => { throw new Error('sync drain boom') })
 
   const startedAt = Date.now()
-  await Promise.all(disposers.splice(0).reverse().map(fn => fn()))
+  // settleShutdownPhase unrefs its safety timeout timer so a real host can exit cleanly;
+  // keep a ref'd guard timer alive while awaiting the 60ms timeout against a fake hung drain.
+  const keepAlive = setTimeout(() => {}, 5_000)
+  try {
+    await Promise.all(disposers.splice(0).reverse().map(fn => fn()))
+  } finally {
+    clearTimeout(keepAlive)
+  }
   const elapsedMs = Date.now() - startedAt
 
   assert.ok(elapsedMs < 2_000, `hung drain must time out quickly, took ${elapsedMs}ms`)

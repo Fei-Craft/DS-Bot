@@ -12,7 +12,10 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
-export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// Fallback keeps module evaluation working on Node < 20.11 so checkNodeVersion() can print the upgrade message.
+export const REPO_ROOT = import.meta.dirname
+  ? resolve(import.meta.dirname, '..')
+  : resolve(fileURLToPath(new URL('..', import.meta.url)))
 
 const MIN_NODE = [22, 19, 0]
 const STAMP = 'node_modules/.source-launcher.json'

@@ -34,9 +34,8 @@
 import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const SELF = fileURLToPath(import.meta.url)
+const SELF = import.meta.filename
 const role = process.env.STUBBORN_OAUTH_ROLE ?? 'leader'
 const marker = process.env.STUBBORN_OAUTH_MARKER
 

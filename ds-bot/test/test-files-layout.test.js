@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
 
 // npm test runs with --test-force-exit, which ends a test file's process once the tests
 // declared so far are done. A top-level await after the first test is declared lets that
 // happen before the tests below it are declared, and they never run, without a failure.
-const TESTS = dirname(fileURLToPath(import.meta.url))
+const TESTS = import.meta.dirname
 // acorn comes with the DSH packages (dsh-ptc-runtime-node), from the harness that
 // test/harness-resolve.mjs found, as jsdom does for the client tests.
 const { parse } = createRequire(join(process.env.DSH_HARNESS ?? join(dirname(TESTS), '..', 'deepseek-harness'), 'package.json'))('acorn')

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { applyShortInputSpellcheck, installShortInputSpellcheck } from '../ui/src/desktop-native.js'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const ROOT = join(import.meta.dirname, '..')
 const appCss = readFileSync(join(ROOT, 'ui', 'src', 'app.css'), 'utf8')
 const mainJs = readFileSync(join(ROOT, 'ui', 'src', 'main.js'), 'utf8')
 

@@ -7,10 +7,9 @@
 // dependencies of its own, as client.js does. The build needs `npm ci` in ../link.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
-const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN = dirname(import.meta.dirname)
 const OUTPUT = join(PLUGIN, 'link.js')
 
 export async function bundleLink() {
@@ -34,7 +33,7 @@ export async function bundleLink() {
   return `// Generated from ../link/src by \`npm run build\` (scripts/build-link.mjs). Do not edit by hand.\n${result.outputFiles[0].text}`
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   const next = await bundleLink()
   if (process.argv.includes('--check')) {
     let current = null

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { test, beforeEach } from 'node:test'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import {
@@ -45,7 +44,7 @@ const roster = {
 // Built before any test is declared: under --test-force-exit the runner ends the
 // process once the tests declared so far are done, so tests declared after a
 // top-level await would never run.
-const PLUGIN_DIR = dirname(dirname(fileURLToPath(import.meta.url)))
+const PLUGIN_DIR = dirname(import.meta.dirname)
 const keeperBundle = await build({
   stdin: {
     contents: "export { DraftKeeper } from './src/client/composer.js'; export { keepDraft, takeDraft, forgetKeptFiles } from './src/client/draft-keep.js'",
@@ -259,7 +258,7 @@ test('paste cards wait for their files again, in the part the draft went to', ()
 // The files go back through the shell's own draft intake; a DSH that renames it must
 // fail here, not silently in a Bot chat.
 test('the pinned DSH conversation service has the draft intake the keeper uses', async () => {
-  const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+  const PLUGIN = dirname(import.meta.dirname)
   const harness = process.env.DSH_HARNESS ?? join(PLUGIN, 'dev', 'harness')
   const require = createRequire(join(harness, 'package.json'))
   const types = require.resolve('@deepseek-ai/dsh-client-ui-conversation/package.json')
@@ -1594,7 +1593,7 @@ test('PR #3128 R53 P2-3: debounced clear writes to storage when timer fires', as
 test('PR #3128 R54 P1-1, P1-3 & P2-2: post-last-read setItem race, quote-id & rev collision, debounced retry vs B draft, and debounced clear retry', async () => {
   const loadDraftKeep = async () => {
     const out = await build({
-      entryPoints: [join(dirname(fileURLToPath(import.meta.url)), '../src/client/draft-keep.js')],
+      entryPoints: [join(import.meta.dirname, '../src/client/draft-keep.js')],
       bundle: true,
       format: 'cjs',
       platform: 'browser',

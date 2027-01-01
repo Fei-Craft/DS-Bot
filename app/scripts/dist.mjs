@@ -6,7 +6,6 @@
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
 
 const RETRY_DELAYS_MS = [30_000, 90_000, 180_000]
 const TAIL_CHARS = 64 * 1024
@@ -101,7 +100,7 @@ export function publishChannelArgs(version, cliArgs = []) {
   return preChannel === 'alpha' || preChannel === 'beta' ? [`-c.publish.channel=${preChannel}`] : []
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   const cliArgs = process.argv.slice(2)
   const pkgVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
   const { code, signal } = await dist(['--publish', 'never', ...publishChannelArgs(pkgVersion, cliArgs), ...cliArgs])

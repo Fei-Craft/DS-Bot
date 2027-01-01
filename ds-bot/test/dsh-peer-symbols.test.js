@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { compareSemver, parseSemver } from '../src/shared/semver.js'
 
 // Each entry is a package whose symbols this plugin imports, the first release that ships them, and
@@ -23,7 +22,7 @@ const NEEDED_SYMBOLS = [
   },
 ]
 
-const here = dirname(fileURLToPath(import.meta.url))
+const here = import.meta.dirname
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 const peers = () => readJson(join(here, '..', 'package.json')).peerDependencies
 const harnessDshVersion = () => readJson(join(here, '..', 'dev', 'harness', 'package.json')).dependencies['@deepseek-ai/dsh']

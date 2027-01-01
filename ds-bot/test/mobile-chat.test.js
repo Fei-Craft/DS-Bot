@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { dirname } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 // styles.js reaches React through motion.js; the CSS itself needs none of it, so the
 // bundle is loaded with an empty React and only the CSS strings are read back.
-const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
+const plugin = dirname(import.meta.dirname)
 const { outputFiles } = await build({
   stdin: {
     contents: "export { CONVERSATION_CSS, SHELL_CSS } from './src/client/styles.js'\nexport { UI_CSS } from './src/client/ui/index.js'\nexport { DSH_CONVERSATION_CSS } from './src/client/styles-dsh.js'",

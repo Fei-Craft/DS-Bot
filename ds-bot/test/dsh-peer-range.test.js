@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { compareSemver, parseSemver } from '../src/shared/semver.js'
 
 // `@deepseek-ai/dsh-typert-protocol` 0.1.2-alpha.2 is the first release that exports `RemoteError`
@@ -10,7 +9,7 @@ import { compareSemver, parseSemver } from '../src/shared/semver.js'
 // class resolves a copy without it and fails to activate (#3246).
 const FIRST_WITH_REMOTE_ERROR = '0.1.2-alpha.2'
 
-const here = dirname(fileURLToPath(import.meta.url))
+const here = import.meta.dirname
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 const peerRange = () => readJson(join(here, '..', 'package.json')).peerDependencies['@deepseek-ai/dsh-typert-protocol']
 const harnessDshVersion = () => readJson(join(here, '..', 'dev', 'harness', 'package.json')).dependencies['@deepseek-ai/dsh']

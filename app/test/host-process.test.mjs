@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import * as host from '../src/host-process.mjs'
 
@@ -24,7 +24,7 @@ test('the Linux Host loads sharp only in its plain Node child', { skip: process.
   const node = join(work, 'primary-runtime', 'dependencies', 'node', 'bin', 'node')
   mkdirSync(dirname(node), { recursive: true })
   symlinkSync(process.execPath, node)
-  const app = dirname(dirname(fileURLToPath(import.meta.url)))
+  const app = dirname(import.meta.dirname)
   const failures = []
   const child = new host.HostProcess({
     entry: join(app, 'test', 'fixtures', 'image-host.mjs'),
@@ -871,7 +871,7 @@ test('HostProcess stop() leaves no leaked timers or open handles keeping the Nod
   const work = mkdtempSync(join(tmpdir(), 'ds-bot-host-no-leak-'))
   t.after(() => { rmSync(work, { recursive: true, force: true }) })
   const entry = writePathHost(work)
-  const hostModuleUrl = pathToFileURL(join(dirname(dirname(fileURLToPath(import.meta.url))), 'src', 'host-process.mjs')).href
+  const hostModuleUrl = pathToFileURL(join(dirname(import.meta.dirname), 'src', 'host-process.mjs')).href
   const runner = join(work, 'verify-no-leak.mjs')
   writeFileSync(runner, `
 import { HostProcess } from ${JSON.stringify(hostModuleUrl)}

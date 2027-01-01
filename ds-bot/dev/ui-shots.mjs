@@ -18,7 +18,6 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { capture, connectApp, playwright, waitTeam } from './desktop-linux/lib.mjs'
 
 const [mode, repo, outDir, target, webPort] = process.argv.slice(2)
@@ -44,7 +43,7 @@ if (mode === 'desktop') {
   const { chromium } = playwright(repo)
   browser = await chromium.launch({ executablePath: findChrome(), headless: true })
   page = await browser.newPage({ viewport: { width: 1400, height: 860 } })
-  const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+  const root = dirname(dirname(import.meta.dirname))
   const log = readFileSync(join(root, `.dsh-test-${target}`, 'web.log'), 'utf8')
   const login = log.match(new RegExp(`http://127\\.0\\.0\\.1:${webPort}/\\?token=[^\\s]+`))?.[0]
   if (!login) throw new Error(`no login URL in .dsh-test-${target}/web.log`)

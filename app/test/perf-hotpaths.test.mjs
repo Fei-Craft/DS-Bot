@@ -4,12 +4,11 @@ import net from 'node:net'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
-import { fileURLToPath } from 'node:url'
 import { dirname } from 'node:path'
 import { clearDetectedAppsCache, detectInstalledAppsCached } from '../src/open-in-app.mjs'
 import { createProxyBridge } from '../src/proxy-bridge.mjs'
 
-const appDir = dirname(dirname(fileURLToPath(import.meta.url)))
+const appDir = dirname(import.meta.dirname)
 const req = createRequire(`${appDir}/package.json`)
 const { build } = req('esbuild')
 
