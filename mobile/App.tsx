@@ -106,7 +106,10 @@ function useLang(): string | undefined {
         if (!hydrated || next !== lastPrefsLang) {
           pendingPrefsSync = true
         }
-        if (!hydrated) {
+        // Keep langKey undefined while an in-flight selectLang() (e.g. from an
+        // Android headless wakeup) is still loading its locale pack, so cold
+        // boot does not briefly flash English before onLangChange fires.
+        if (!hydrated && !isSelectLangInFlight()) {
           hydrated = true
           syncDisplay(false)
         }

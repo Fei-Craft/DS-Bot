@@ -42,7 +42,6 @@ const DEFAULT_GENERATED_SPECS = {
   ],
   'ds-bot/src/shared/locales/zh-tw-runtime.js': [
     /^ds-bot\/src\/shared\/locales\/zh-tw-runtime\.js$/,
-    /^ds-bot\/src\/shared\/locales\/zh\.js$/,
     /^ds-bot\/package\.json$/,
     /^ds-bot\/package-lock\.json$/,
     /^ds-bot\/scripts\/build-client\.mjs$/,
