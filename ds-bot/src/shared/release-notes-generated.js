@@ -2,22 +2,19 @@
 export const RELEASE_NOTES = [
   {
     "version": "0.5.0",
-    "date": "2026-12-30",
+    "date": "2026-12-31",
     "notes": {
       "zh": {
         "items": [
-          "新增路由模式与独立工作会话，复杂任务在后台并行执行，主对话随时可聊",
-          "设置页顶部支持直接输入想改的内容，默认完整展示，也可切为简洁输入条",
-          "代码模式默认开启，复杂多步任务更快更省额度",
-          "插件与连接器整合为统一扩展中心，连接引导更顺滑并新增多家内置连接器",
-          "新增实时语音对话，外观新增主题强调色，安卓端体验同步升级",
-          "新增 DSH 远程中转连接，在「关于」中支持版本回滚与 Alpha 抢先版通道",
-          "Bot 可开启主动发现后续任务，需要你拍板时会第一时间提示",
-          "MCP 工具改为按需加载，大幅降低日常对话上下文开销",
-          "桌面端冷启动、长会话滚动与内存占用全面优化",
-          "修复多处任务卡住、图片加载、权限边界与跨平台界面细节问题"
+          "工作会话　多个任务后台并行，随时继续对话。",
+          "全新设置　用自然语言直接修改设置。",
+          "扩展中心　统一管理插件与连接器，新增更多内置连接器。",
+          "代码模式　默认开启，执行更快，消耗更少。",
+          "主动工作　Bot 主动发现并跟进任务，需要决策时及时提醒你。",
+          "实时语音　直接开口，与 Bot 实时交谈。",
+          "性能优化　启动更快，长对话更流畅，内存与上下文占用更低。"
         ],
-        "intro": "全新设置与工作会话、扩展中心升级、代码模式默认开启，更轻更快。",
+        "intro": "更简洁、更高效、更具生产力。",
         "cards": [
           {
             "id": "settings-layout",
@@ -87,22 +84,20 @@ export const RELEASE_NOTES = [
               ]
             }
           }
-        ]
+        ],
+        "outro": "还有主题强调色、远程中转、版本回滚、Alpha 抢先体验，以及大量细节优化与问题修复。"
       },
       "en": {
         "items": [
-          "Router mode and Worker Sessions run independent tasks in parallel while your main chat stays responsive",
-          "Type what you want to change at the top of Settings, or switch to the compact Settings bar anytime",
-          "Code Mode is now on by default for faster, lower-cost multi-step work",
-          "Plugins and Connectors share one searchable Extensions hub with guided setup and new built-in connectors",
-          "Added live voice conversations, customizable accent colors in Appearance, and a smoother Android experience",
-          "Added DSH Remote relay support, one-click version rollback, and the Alpha preview channel in About",
-          "Optional Bot initiative lets Bots spot follow-up work and check in when they need your call",
-          "MCP tools now load on demand to keep everyday conversations lighter",
-          "Faster desktop startup, smoother long-chat scrolling, and lower memory usage",
-          "Fixed stalled foreground tasks, workspace image previews, permission edge cases, and cross-platform polish"
+          "Worker Sessions — Run multiple tasks in the background while keeping your main chat open.",
+          "Redesigned Settings — Change settings directly in natural language.",
+          "Extensions Hub — Manage plugins and connectors in one place, with more built-in connectors.",
+          "Code Mode — On by default for faster execution and lower usage.",
+          "Proactive Work — Bots spot and follow up on tasks, checking in whenever they need your call.",
+          "Live Voice — Speak directly to have real-time voice conversations with your Bot.",
+          "Performance — Faster startup, smoother long chats, and lower memory and context usage."
         ],
-        "intro": "Redesigned Settings, Worker Sessions, unified Extensions, default-on Code Mode, and faster performance.",
+        "intro": "Simpler, faster, and more productive.",
         "cards": [
           {
             "id": "settings-layout",
@@ -172,7 +167,8 @@ export const RELEASE_NOTES = [
               ]
             }
           }
-        ]
+        ],
+        "outro": "Plus theme accent colors, remote relay, version rollback, Alpha preview, and many polish fixes."
       }
     }
   },

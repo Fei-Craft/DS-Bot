@@ -8,6 +8,9 @@ import { probeHttpModel, probeStreamModel, statusFromError } from '../src/host/p
 
 const model = { id: 'manual' }
 const cases = [
+  ['bare SDK denial', 403, { error: { message: "403 Model 'manual' does not exist" } }, false],
+  ['wrapped model name', 404, { error: { type: 'not_found_error', message: '404 model: manual' } }, true],
+  ['wrapped invalid model', 400, { error: { message: '400 Invalid model: manual' } }, true],
   ['explicit model code in detail', 404, { detail: { code: 'model_not_found', message: 'unavailable' } }, true],
   ['nested error detail', 400, { error: { detail: { type: 'not_found_error', message: 'model: manual' } } }, true],
   ['wrapped HTTP code', 404, { error: { code: 'HTTP_403', message: 'model_not_found' } }, false],
@@ -186,7 +189,7 @@ for (const [message, expected] of [
 }
 
 test('leading durations and counts are not HTTP statuses', () => {
-  for (const message of ['401 ms elapsed before abort', '404 items returned', '500 tokens exceeded']) {
+  for (const message of ['401 ms elapsed before abort', '404 items returned', '500 models returned', '500 tokens exceeded']) {
     assert.equal(statusFromError({ message }), undefined, message)
   }
   assert.equal(statusFromError({ message: '404 Not Found' }), 404)
@@ -197,6 +200,10 @@ for (const payload of [
   { type: 'error', detail: { status: 403, message: 'model_not_found' } },
   { type: 'error', detail: { type: 'rate_limit_error', message: 'model_not_found' } },
   { error: { detail: { code: 'permission_denied', message: 'model_not_found' } } },
+  { error: { message: "403 Model 'manual' does not exist" } },
+  { error: { message: "429 The model 'manual' was not found" } },
+  { error: { message: "500 Model 'manual' not found" } },
+  { error: { message: '404 403 model_not_found' } },
   { error: { message: 'HTTP 403: model_not_found' } },
   { error: { message: 'Upstream returned 500: model not found' } },
 ]) {
@@ -210,6 +217,30 @@ for (const payload of [
       })
       assert.equal(result.ok, false)
       assert.equal(result.modelMissing, undefined)
+    }
+  })
+}
+
+for (const [failure, status, missing] of [
+  [{ message: 'model_not_found' }, undefined, false],
+  [{ code: 'UNKNOWN_MODEL', message: 'unavailable' }, undefined, true],
+  [{ message: "403 Model 'manual' does not exist" }, 403, false],
+  [{ code: 'PI_AI_ERROR', message: "429 The model 'manual' was not found" }, 429, false],
+  [{ code: 'SERVER', message: "404 The model 'manual' does not exist" }, 404, true],
+  [{ message: '400 Invalid model: manual' }, 400, true],
+  [{ message: '404 No such model: manual' }, 404, true],
+  [{ type: 'not_found_error', message: '404 model: manual' }, 404, true],
+  [{ status: 404, message: '404 Missing endpoint' }, 404, false],
+]) {
+  test(`stream throws and finishes preserve SDK diagnostics: ${failure.message}`, async () => {
+    for (const throws of [true, false]) {
+      const result = await probeStreamModel({ llm: { async *stream() {
+        if (throws) throw Object.assign(new Error(failure.message), failure)
+        yield { type: 'finish', reason: { kind: 'error', failure } }
+      } }, provider: 'test', model })
+      assert.equal(result.status, status)
+      assert.equal(result.modelMissing, missing ? true : undefined)
+      assert.equal(result.error, failure.message)
     }
   })
 }

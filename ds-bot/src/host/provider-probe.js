@@ -65,7 +65,7 @@ const PROVIDER_ERROR_HEAD = /^\s*[^{}\r\n]{0,128}?\bapi\s+error\s*\(\s*([45]\d\d
 const STATUS_HEAD = /^\s*(?:provider\s+)?(?:answered|returned|status(?:\s+code)?|error\s+code|HTTP(?:\/[\d.]+)?)[:_ =]+([45]\d\d)(?:\s*:\s*|\s+|$)/i
 // SDKs may prefix a JSON body or a status phrase with a bare (sometimes repeated)
 // status. Don't interpret elapsed times, item counts or token limits as HTTP.
-const BARE_STATUS = /^\s*([45]\d\d)(?:\s*:\s*|\s*$|\s+(?=(?:[45]\d\d\s+)?(?:[{\[]|(?:bad request|unauthorized|forbidden|not found|too many requests|internal server error|unknown model|model_not_found)\b)))/i
+const BARE_STATUS = /^\s*([45]\d\d)(?:\s*:\s*|\s*$|\s+(?=(?:[45]\d\d\s+)?(?:[{[]|(?:bad request|unauthorized|forbidden|not found|too many requests|internal server error|unknown model|model_not_found|invalid model|no such model|(?:the (?:requested )?)?model|models(?=\/))\b)))/i
 
 function statusHead(text) {
   return STATUS_HEAD.exec(text) ?? BARE_STATUS.exec(text)
@@ -168,7 +168,14 @@ function modelMissingFromBody(status, text, rawCode, rawType) {
   const error = parsed?.error
   const fields = [error?.detail, parsed?.detail, error, parsed]
     .filter(value => value && typeof value === 'object' && !Array.isArray(value))
-  const detail = extractApiError(text) ?? (parsed === undefined ? text : undefined)
+  let detail = extractApiError(text) ?? (parsed === undefined ? text : undefined)
+  // Gateways can wrap SDK-prefixed errors in a successful JSON or SSE response.
+  for (let i = 0; i < 2; i++) {
+    const prefix = statusHead(detail)
+    if (!prefix) break
+    if (prefix[1] !== '400' && prefix[1] !== '404') return false
+    detail = detail.slice(prefix[0].length)
+  }
   const embedded = statusFromError({ message: detail })
   if (embedded !== undefined && embedded !== 400 && embedded !== 404) return false
   for (const field of [...fields, { code: rawCode, type: rawType }]) {
@@ -186,7 +193,8 @@ function modelMissingFromBody(status, text, rawCode, rawType) {
 function modelMissingFromStream(status, failure) {
   const code = String(failure?.code ?? '')
   if (/^(?:AUTH|RATE_LIMIT|QUOTA|TIMEOUT|TRANSPORT|ABORTED)$/i.test(code)) return false
-  if (status === undefined && /^SERVER$/i.test(code)) return false
+  // Without either signal, the caller reports a transport or generic server failure.
+  if (status === undefined && (!code || /^SERVER$/i.test(code))) return false
   let message = String(failure?.message ?? (typeof failure === 'string' ? failure : ''))
   const envelope = PROVIDER_ERROR_HEAD.exec(message)
   if (envelope) {
