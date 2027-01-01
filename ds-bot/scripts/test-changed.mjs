@@ -540,7 +540,13 @@ export function selectAffectedTests(changedFiles, { pluginRoot = PLUGIN_ROOT, gr
         for (const testFile of literalReferenceTests(pluginRoot, pluginRel)) selected.add(testFile)
         matched = true
       }
-      if (pluginRel === 'client.js' || pluginRel === 'office.js' || pluginRel === 'assets/deep-view-rich.js' || pluginRel === 'src/shared/release-notes-generated.js') {
+      if (
+        pluginRel === 'client.js'
+        || pluginRel === 'office.js'
+        || pluginRel === 'assets/deep-view-rich.js'
+        || /^assets\/locales\/[^/]+\.js$/u.test(pluginRel)
+        || pluginRel === 'src/shared/release-notes-generated.js'
+      ) {
         addTestIfExists(pluginRoot, selected, 'test/client-bundle.test.js')
         matched = true
       }

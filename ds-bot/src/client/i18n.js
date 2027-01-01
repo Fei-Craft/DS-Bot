@@ -39,6 +39,18 @@ const DEFAULT_LOCALE_RETRY_DELAY_MS = 150
 const lastFailedChunkUrls = new Map()
 const localeAttempts = new Map()
 let localeTestHooks = null
+let customChunkLoader = null
+let chunkLoaderGen = 0
+const pendingRetryCancels = new Set()
+
+export function setLocaleChunkLoader(loader) {
+  const next = typeof loader === 'function' ? loader : null
+  if (next === customChunkLoader) return
+  customChunkLoader = next
+  chunkLoaderGen += 1
+  pendingLoads.clear()
+  for (const cancel of Array.from(pendingRetryCancels)) cancel()
+}
 
 function bustLocaleUrl(url, attempt) {
   if (typeof url !== 'string' || !url) return url
@@ -79,12 +91,20 @@ function importLocaleChunk(chunkKey, defaultImport, attempt) {
   const bustedUrl = knownUrl ? bustLocaleUrl(knownUrl, attempt) : null
   const invoke = localeTestHooks?.importChunk
     ? () => localeTestHooks.importChunk(chunkKey, defaultImport, attempt, bustedUrl)
-    : () => (bustedUrl ? import(/* @vite-ignore */ bustedUrl) : defaultImport())
+    : customChunkLoader
+      ? () => customChunkLoader(chunkKey, attempt)
+      : () => (bustedUrl ? import(/* @vite-ignore */ bustedUrl) : defaultImport())
   return Promise.resolve().then(invoke).catch((err) => {
     const discovered = findLocaleChunkUrl(err, chunkKey)
     if (discovered) lastFailedChunkUrls.set(chunkKey, discovered)
     throw err
   })
+}
+
+const dshLocaleLoader = (key, load) => async (attempt = 0) => {
+  const k = key.toUpperCase()
+  const mod = await importLocaleChunk(key, load, attempt)
+  return { dict: mod[k], hostErrors: mod[`HOST_ERRORS_${k}`], dsh: mod[`DSH_${k}`] }
 }
 
 const LOCALE_LOADERS = {
@@ -105,32 +125,31 @@ const LOCALE_LOADERS = {
       toTraditional,
     }
   },
-  ja: async (attempt = 0) => {
-    const { DSH_JA, HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('./locales/ja.js'), attempt)
-    return { dict: JA, hostErrors: HOST_ERRORS_JA, dsh: DSH_JA }
-  },
-  ko: async (attempt = 0) => {
-    const { DSH_KO, HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('./locales/ko.js'), attempt)
-    return { dict: KO, hostErrors: HOST_ERRORS_KO, dsh: DSH_KO }
-  },
-  es: async (attempt = 0) => {
-    const { DSH_ES, HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('./locales/es.js'), attempt)
-    return { dict: ES, hostErrors: HOST_ERRORS_ES, dsh: DSH_ES }
-  },
-  fr: async (attempt = 0) => {
-    const { DSH_FR, HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('./locales/fr.js'), attempt)
-    return { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR }
-  },
-  de: async (attempt = 0) => {
-    const { DSH_DE, HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
-    return { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE }
-  },
+  ja: dshLocaleLoader('ja', () => import('./locales/ja.js')),
+  ko: dshLocaleLoader('ko', () => import('./locales/ko.js')),
+  es: dshLocaleLoader('es', () => import('./locales/es.js')),
+  fr: dshLocaleLoader('fr', () => import('./locales/fr.js')),
+  de: dshLocaleLoader('de', () => import('./locales/de.js')),
 }
 
 const loadedPacks = new Map()
 const pendingLoads = new Map()
 const activeSyncHooks = new Set()
+let localeChangeListeners = null
 let zhTwTools = null
+
+function notifyLocaleChange() {
+  if (!localeChangeListeners) return
+  for (const listener of Array.from(localeChangeListeners)) {
+    try { listener() } catch { /* ignore listener errors */ }
+  }
+}
+
+export function onLocaleChange(listener) {
+  if (typeof listener !== 'function') return () => {}
+  ;(localeChangeListeners ??= new Set()).add(listener)
+  return () => { localeChangeListeners?.delete(listener) }
+}
 
 /** Test seam: override locale chunk import / retry timing in unit tests. */
 export function setLocaleTestHooks(hooks) {
@@ -171,6 +190,7 @@ export function registerLocalePack(langId, pack) {
     zhTwTools = { convertDict: pack.convertDict, toTraditional: pack.toTraditional }
   }
   for (const hook of Array.from(activeSyncHooks)) hook(langId)
+  notifyLocaleChange()
 }
 
 export function ensureLocale(tag, options = {}) {
@@ -183,25 +203,38 @@ export function ensureLocale(tag, options = {}) {
   if (!loader) return Promise.resolve(null)
   const retries = options.retries ?? localeTestHooks?.retries ?? DEFAULT_LOCALE_RETRIES
   const retryDelayMs = options.retryDelayMs ?? localeTestHooks?.retryDelayMs ?? DEFAULT_LOCALE_RETRY_DELAY_MS
+  const startGen = chunkLoaderGen
   const promise = (async () => {
     let lastErr
     for (let tries = 0; tries <= retries; tries += 1) {
+      if (chunkLoaderGen !== startGen) return null
       const attempt = localeAttempts.get(lang) ?? 0
       try {
         const pack = await loader(attempt)
+        if (chunkLoaderGen !== startGen) return null
         registerLocalePack(lang, pack)
         return loadedPacks.get(lang) ?? pack
       } catch (err) {
+        if (chunkLoaderGen !== startGen) return null
         lastErr = err
         localeAttempts.set(lang, attempt + 1)
         if (tries < retries && retryDelayMs > 0) {
-          await new Promise(resolve => setTimeout(resolve, retryDelayMs * (tries + 1)))
+          await new Promise((resolve) => {
+            const finish = () => {
+              clearTimeout(timer)
+              pendingRetryCancels.delete(finish)
+              resolve()
+            }
+            const timer = setTimeout(finish, retryDelayMs * (tries + 1))
+            pendingRetryCancels.add(finish)
+          })
+          if (chunkLoaderGen !== startGen) return null
         }
       }
     }
     throw lastErr
   })().finally(() => {
-    pendingLoads.delete(lang)
+    if (pendingLoads.get(lang) === promise) pendingLoads.delete(lang)
   })
   pendingLoads.set(lang, promise)
   return promise
@@ -303,6 +336,7 @@ export function installLocale(locale, options = {}) {
     const lang = resolveLangKey(active)
     if (lang !== 'en' && !loadedPacks.has(lang)) {
       void ensureLocale(lang).catch((err) => {
+        if (disposed) return
         console.error(`ds-bot: failed to load locale "${lang}"`, err)
         onLoadError?.(lang, err)
       })
@@ -318,6 +352,7 @@ export function installLocale(locale, options = {}) {
     pushOff(locale.subscribe(() => {
       syncDshNamespaces()
       ensureActive()
+      notifyLocaleChange()
     }))
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

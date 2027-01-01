@@ -2085,10 +2085,17 @@ describe('CI workflow separation and path classification', () => {
       'README.zh.md',
       'CHANGELOG.md',
       'ds-bot/client.js',
+      'ds-bot/assets/locales/zh.js',
+      'ds-bot/assets/locales/zh-tw.js',
+      'ds-bot/assets/locales/ja.js',
+      'ds-bot/assets/locales/ko.js',
+      'ds-bot/assets/locales/es.js',
+      'ds-bot/assets/locales/fr.js',
+      'ds-bot/assets/locales/de.js',
       'ds-bot/src/shared/release-notes-generated.js',
     ]
     const uploadedPaths = String(prepareUpload?.with?.path || '').trim().split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)
-    assert.deepEqual(uploadedPaths, expectedAllowlist, 'prepare-release must upload only the nine allowlisted release files')
+    assert.deepEqual(uploadedPaths, expectedAllowlist, 'prepare-release must upload only the allowlisted release files')
 
     assert.equal(publishReleaseJob.needs, 'prepare-release')
     assert.deepEqual(publishReleaseJob.permissions, {
@@ -2107,6 +2114,11 @@ describe('CI workflow separation and path classification', () => {
     for (const rel of expectedAllowlist) {
       assert.ok(publishReleaseRuns.includes(rel), `publish-release must explicitly allowlist ${rel}`)
     }
+    assert.match(
+      publishReleaseRuns,
+      /if \[ -f ds-bot\/src\/shared\/locale-assets\.js \]; then\s+allowlisted_files\+=\("\$\{locale_allowlisted_files\[@\]\}"\)/u,
+      'publish-release must require split locale artifacts only on trees that define ds-bot/src/shared/locale-assets.js',
+    )
 
     const prepareMergeRun = (prepareJob.steps || []).map((s) => String(s.run || '')).join('\n')
     assert.match(prepareMergeRun, /git merge --no-edit "\$BASE_SHA" -m "Merge \$BASE_REF into \$TARGET_BRANCH"/u)

@@ -369,6 +369,85 @@ describe('checkPureBaseSync', () => {
     }
   })
 
+  it('accepts clean merge + rebuild of split locale assets when both sides touch src/client/locales/', () => {
+    const repo = makeRepo()
+    try {
+      repo.write('ds-bot/src/client/locales/zh.js', 'export const ZH = { a: "甲" }\n')
+      repo.write('ds-bot/assets/locales/zh.js', '// locale zh v0\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'seed locale asset'])
+
+      repo.git(['checkout', '-b', 'feat/pr'])
+      repo.write('ds-bot/src/client/locales/zh.js', 'export const ZH = { a: "甲", b: "乙" }\n')
+      repo.write('ds-bot/assets/locales/zh.js', '// locale zh pr\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'pr locale update'])
+      const beforeSha = repo.git(['rev-parse', 'HEAD'])
+
+      repo.git(['checkout', 'dev'])
+      repo.write('ds-bot/src/client/locales/ja.js', 'export const JA = { a: "あ" }\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'dev locale update'])
+
+      repo.git(['checkout', 'feat/pr'])
+      repo.git(['merge', '--no-edit', 'dev'])
+      repo.write('ds-bot/assets/locales/zh.js', '// locale zh rebuilt\n')
+      repo.git(['add', 'ds-bot/assets/locales/zh.js'])
+      repo.git(['commit', '-m', 'Rebuild client.js after merging dev'])
+      const afterSha = repo.git(['rev-parse', 'HEAD'])
+
+      const result = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha,
+        baseRef: 'refs/heads/dev',
+      })
+      assert.equal(result.pure, true)
+      assert.equal(result.reason, 'base-merge-with-generated-rebuild')
+      assert.deepEqual(result.changedFiles, ['ds-bot/assets/locales/zh.js'])
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('rejects unprompted ds-bot/assets/locales/zh.js tampering when base only touched unrelated files', () => {
+    const repo = makeRepo()
+    try {
+      repo.write('ds-bot/assets/locales/zh.js', '// locale zh v0\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'seed locale asset'])
+
+      repo.git(['checkout', '-b', 'feat/pr'])
+      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'pr host work'])
+      const beforeSha = repo.git(['rev-parse', 'HEAD'])
+
+      repo.git(['checkout', 'dev'])
+      repo.write('ds-bot/src/host/dev.js', 'export const dev = true\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'dev host work'])
+
+      repo.git(['checkout', 'feat/pr'])
+      repo.git(['merge', '--no-edit', 'dev'])
+      repo.write('ds-bot/assets/locales/zh.js', '// tampered\n')
+      repo.git(['add', 'ds-bot/assets/locales/zh.js'])
+      repo.git(['commit', '-m', 'Rebuild client.js after merging dev'])
+      const afterSha = repo.git(['rev-parse', 'HEAD'])
+
+      const result = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha,
+        baseRef: 'refs/heads/dev',
+      })
+      assert.equal(result.pure, false)
+      assert.equal(result.reason, 'non-merge-commit')
+    } finally {
+      repo.cleanup()
+    }
+  })
+
   it('rejects unprompted ds-bot/client.js tampering when base only touched unrelated files', () => {
     const repo = makeRepo()
     try {
