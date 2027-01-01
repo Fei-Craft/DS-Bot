@@ -1390,16 +1390,10 @@ export const Transcript = memo(function Transcript({
   const [fileRefMenu, setFileRefMenu] = useState(null)
   const closeFileRefMenu = useCallback(() => setFileRefMenu(null), [])
   useEffect(closeFileRefMenu, [closeFileRefMenu, sessionId, activeSessionId, viewedSessionId, dmDisplaySessionId, isRoom])
-  const onFlowContextMenu = useCallback((event) => {
-    const sel = typeof window !== 'undefined' ? window.getSelection?.() : null
-    if (event.defaultPrevented || !canRevealFileRefLocally() || sel?.isCollapsed === false) return closeFileRefMenu()
-    const flow = event.currentTarget
-    const start = event.target?.nodeType === 1 ? event.target : event.target?.parentElement
-    const chip = flow && start && flow.contains(start)
-      ? findInFlow(start, flow, el => (
-        (el.tagName || '').toLowerCase() === 'button' && el.classList?.contains('dsb-file-ref') && el.hasAttribute?.('data-file-ref') ? el : null
-      ))
-      : null
+  const onFlowContextMenu = (event) => {
+    const { currentTarget: flow, target } = event
+    if (event.defaultPrevented || !canRevealFileRefLocally() || window.getSelection?.()?.isCollapsed === false || !flow.contains(target)) return closeFileRefMenu()
+    const chip = findInFlow(target, flow, el => el.tagName === 'BUTTON' && el.classList.contains('dsb-file-ref') && el)
     const path = chip && !chip.hasAttribute('data-file-dir') ? chip.getAttribute('data-file-ref') : null
     if (!isRevealableFileRefPath(path)) return closeFileRefMenu()
     const attrInFlow = name => findInFlow(chip, flow, el => el.getAttribute?.(name)?.trim() || null)
@@ -1411,7 +1405,7 @@ export const Transcript = memo(function Transcript({
     event.preventDefault()
     event.stopPropagation()
     setFileRefMenu({ x: event.clientX, y: event.clientY, path, sessionId: resolvedSessionId, botId: resolvedBotId, trigger: chip })
-  }, [closeFileRefMenu, displayedSessionId, isRoom, isClassic, bot?.id])
+  }
   const dmWritingHidden = !isRoom
     && dmChat.log.writing !== null
     && !hasUserInputTurn(dmChat.log, dmChat.log.writing.turn)
