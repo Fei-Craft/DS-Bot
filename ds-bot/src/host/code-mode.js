@@ -12,9 +12,11 @@ import { ScriptSessionStore } from './code-mode/session-store.js'
 import {
   buildAllToolsList,
   buildToolCatalog,
+  buildToolDocsMap,
   buildToolSearchTexts,
   classifyToolNamespace,
   describeToolCatalog,
+  fingerprintToolCatalog,
   searchToolCatalog,
 } from './code-mode/discovery.js'
 import {
@@ -54,6 +56,7 @@ import { codeModeRegistries } from './code-mode/registry-view.js'
 export const name = 'ds-bot-code-mode'
 export const inject = ['tools', 'systemPrompt']
 export const VALID_CODE_MODES = new Set(['on', 'off'])
+const TOOL_CATALOG_CACHE_MAX_ENTRIES = 16
 
 // Tracks the chain of active `run_code` execution hooks along the current async call
 // stack (including nested subagent runs spawned inside a `run_code` call) so approval
@@ -266,6 +269,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
     }
     this.ownsSessionStore = options.sessionStore === undefined
     this.catalogLock = new SessionCatalogLock()
+    this._toolCatalogCache = new Map()
     this._lockedPolicyFingerprint = null
     this._lockedToolNames = null
     this.policyFingerprintOf = typeof options.policyFingerprint === 'function' ? options.policyFingerprint : null
@@ -620,16 +624,42 @@ export class CodeModeRegistry extends NativeToolRegistry {
   #buildToolDocsMap(catalog) {
     // Emit each tool's compact TS doc ONCE keyed by canonical tool name; sandbox-worker resolves
     // dotPath, namespace, and "mcp" selectors lazily from ALL_TOOLS + toolDocs.
-    const docs = Object.create(null)
-    for (const entry of catalog) {
-      docs[entry.name] = describeToolCatalog(catalog, entry.name, {
-        includeFingerprint: false,
-        compact: true,
-        maxDescChars: 360,
-        maxParamDescChars: 160,
-      })
+    return buildToolDocsMap(catalog, {
+      includeFingerprint: false,
+      compact: true,
+      maxDescChars: 360,
+      maxParamDescChars: 160,
+    })
+  }
+
+  #getToolCatalogEntry(admittedSchemas) {
+    const key = fingerprintToolCatalog(admittedSchemas)
+    if (key !== null) {
+      const cached = this._toolCatalogCache.get(key)
+      if (cached !== undefined) {
+        this._toolCatalogCache.delete(key)
+        this._toolCatalogCache.set(key, cached)
+        return cached
+      }
     }
-    return docs
+    const bindings = buildBindings(admittedSchemas)
+    const catalog = buildToolCatalog(admittedSchemas, { bindings })
+    const entry = {
+      bindings,
+      workerBindings: bindings.map(({ path, toolName }) => ({ path, toolName })),
+      catalog,
+      allTools: null,
+      toolDocs: null,
+      searchTexts: null,
+    }
+    if (key !== null) {
+      if (this._toolCatalogCache.size >= TOOL_CATALOG_CACHE_MAX_ENTRIES) {
+        const oldestKey = this._toolCatalogCache.keys().next().value
+        this._toolCatalogCache.delete(oldestKey)
+      }
+      this._toolCatalogCache.set(key, entry)
+    }
+    return entry
   }
 
   #visibleDirectToolNames(agent, toolStep) {
@@ -731,13 +761,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
         const sessionId = exec.agent?.session?.id ?? exec.agent?.id
         self.#noteSessionAgent(sessionId, exec.agent)
         const admittedDefs = [...self.bindings(exec.agent, exec.toolStep).values()]
-        const admittedSchemas = admittedDefs.map(def => ({
-          name: def.name,
-          description: def.description,
-          parameters: def.parameters,
-          ...(def.output?.schema ? { outputSchema: def.output.schema } : {}),
-        }))
-        const catalog = buildToolCatalog(admittedSchemas)
+        const { catalog } = self.#getToolCatalogEntry(admittedDefs)
         const limit = Math.max(1, Math.min(25, Number.isInteger(args?.limit) ? args.limit : 10))
         const query = typeof args?.query === 'string' ? args.query.trim() : ''
         const namespace = typeof args?.namespace === 'string' && args.namespace.trim() ? args.namespace.trim() : undefined
@@ -853,7 +877,8 @@ export class CodeModeRegistry extends NativeToolRegistry {
         const admittedMap = self.bindings(exec.agent, exec.toolStep)
         const admittedSchemas = [...admittedMap.values()]
         const schemaByName = new Map(admittedSchemas.map(s => [s.name, s]))
-        const bindings = buildBindings(admittedSchemas)
+        const catalogEntry = self.#getToolCatalogEntry(admittedSchemas)
+        const { bindings, workerBindings, catalog } = catalogEntry
         const unloadedPacks = self.getUnloadedPacks(sessionId)
 
         // 3. Single-pass TypeScript erasure + zero-side-effect static preflight + taint-tracking dry-run oracle.
@@ -878,10 +903,9 @@ export class CodeModeRegistry extends NativeToolRegistry {
         if (!check.ok) {
           throw new Error(check.message)
         }
-        const catalog = buildToolCatalog(admittedSchemas, { bindings })
-        const allTools = buildAllToolsList(catalog)
-        const toolDocs = self.#buildToolDocsMap(catalog)
-        const searchTexts = buildToolSearchTexts(catalog)
+        const allTools = catalogEntry.allTools ?? (catalogEntry.allTools = buildAllToolsList(catalog))
+        const toolDocs = catalogEntry.toolDocs ?? (catalogEntry.toolDocs = self.#buildToolDocsMap(catalog))
+        const searchTexts = catalogEntry.searchTexts ?? (catalogEntry.searchTexts = buildToolSearchTexts(catalog))
         const directTools = self.#visibleDirectToolNames(exec.agent, exec.toolStep)
         const directToolNamespaces = self.#directToolNamespaces(directTools)
         const sessionStore = self.#storeFor(sessionId)
@@ -1184,7 +1208,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
               const run = self.workerPool.run({
                 code: execCode,
                 inputs: parsed.inputs,
-                bindings: bindings.map(({ path, toolName }) => ({ path, toolName })),
+                bindings: workerBindings,
                 catalog: allTools,
                 toolDocs,
                 searchTexts,
@@ -1603,6 +1627,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
     this._sessionAgents.clear()
     this._lockedPolicyFingerprint = null
     this._lockedToolNames = null
+    this._toolCatalogCache.clear()
     this.catalogLock.clear()
   }
 }

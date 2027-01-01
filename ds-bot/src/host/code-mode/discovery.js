@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
   buildBindings,
   classifyToolNamespace,
@@ -300,6 +301,133 @@ export function searchToolCatalog(catalog, query, { limit = DEFAULT_SEARCH_LIMIT
   }
 }
 
+function renderCatalogEntries(entries, options = {}) {
+  const tools = entries.map(entry => {
+    const meta = CATALOG_TOOL_META.get(entry)
+    return {
+      name: entry.name,
+      description: meta ? meta.description : entry.summary,
+      parameters: entry.schema ?? meta?.parameters ?? undefined,
+      ...(meta?.outputSchema ? { outputSchema: meta.outputSchema } : {}),
+    }
+  })
+
+  // Render via sdk-gen using the exact pre-computed catalog paths
+  // so collision-renamed bindings (e.g. mcp.a_b.x_2) never collapse back to mcp.a_b.x.
+  const explicitBindings = entries.map(entry => {
+    const meta = CATALOG_TOOL_META.get(entry)
+    return {
+      path: Array.isArray(meta?.path) ? meta.path : entry.dotPath.split('.'),
+      toolName: entry.name,
+      dotPath: entry.dotPath,
+    }
+  })
+  return renderDeltaBindings(tools, explicitBindings, {
+    includeFingerprint: options.includeFingerprint !== false,
+    compact: Boolean(options.compact),
+    maxDescChars: options.maxDescChars,
+    maxParamDescChars: options.maxParamDescChars,
+  })
+}
+
+export function fingerprintToolCatalog(tools, mode = 'script') {
+  if (!Array.isArray(tools)) return null
+  try {
+    const hash = createHash('sha256')
+    hash.update(JSON.stringify(String(mode ?? '')))
+    hash.update('\n')
+    const sorted = tools
+      .map(tool => ({ name: toolNameOf(tool), tool }))
+      .sort((a, b) => cmpCodeUnit(a.name, b.name))
+    for (const { name, tool } of sorted) {
+      hash.update(JSON.stringify(name))
+      hash.update(':')
+      if (tool && typeof tool === 'object') {
+        hash.update(typeof tool.description === 'string' ? JSON.stringify(tool.description) : '""')
+        hash.update(':')
+        hash.update(tool.parameters && typeof tool.parameters === 'object' ? JSON.stringify(tool.parameters) : 'null')
+        hash.update(':')
+        hash.update(tool.inputSchema && typeof tool.inputSchema === 'object' ? JSON.stringify(tool.inputSchema) : 'null')
+        hash.update(':')
+        const outSchema = tool.outputSchema ?? tool.output?.schema
+        hash.update(outSchema && typeof outSchema === 'object' ? JSON.stringify(outSchema) : 'null')
+        hash.update(':')
+        hash.update(tool.connector ? '1' : '0')
+        hash.update(tool.plugin ? '1' : '0')
+        hash.update(typeof tool.source === 'string' ? JSON.stringify(tool.source) : '""')
+      } else {
+        hash.update('"":null:null:null:00""')
+      }
+      hash.update('\n')
+    }
+    return hash.digest('hex')
+  } catch {
+    return null
+  }
+}
+
+export function buildToolDocsMap(catalog, options = {}) {
+  const list = Array.isArray(catalog) ? catalog : []
+  const docs = Object.create(null)
+  if (list.length === 0) return docs
+
+  // Single-pass index to preserve exact describeToolCatalog(catalog, entry.name, options)
+  // parity across duplicate names, case-only variants, name-vs-dotPath overlaps, and
+  // bare-vs-`mcp.`-prefixed dotPath matches.
+  const byLowerSelector = new Map()
+  const addKey = (key, entry) => {
+    if (!key) return
+    const existing = byLowerSelector.get(key)
+    if (existing === undefined) {
+      byLowerSelector.set(key, entry)
+    } else if (Array.isArray(existing)) {
+      if (existing[existing.length - 1] !== entry) existing.push(entry)
+    } else if (existing !== entry) {
+      byLowerSelector.set(key, [existing, entry])
+    }
+  }
+  for (const entry of list) {
+    if (!entry || typeof entry.name !== 'string') continue
+    const nameLower = entry.name.toLowerCase()
+    addKey(nameLower, entry)
+    if (typeof entry.dotPath === 'string') {
+      const dotPathLower = entry.dotPath.toLowerCase()
+      if (dotPathLower !== nameLower) {
+        addKey(dotPathLower, entry)
+      }
+      if (dotPathLower.startsWith('mcp.') && dotPathLower.length > 4) {
+        const stripped = dotPathLower.slice(4)
+        if (!stripped.startsWith('mcp.')) {
+          addKey(stripped, entry)
+        }
+      }
+    }
+  }
+
+  for (const entry of list) {
+    if (!entry || typeof entry.name !== 'string') continue
+    const selector = entry.name.trim()
+    if (!selector) {
+      docs[entry.name] = ''
+      continue
+    }
+    if (selector !== entry.name) {
+      docs[entry.name] = describeToolCatalog(list, entry.name, options)
+      continue
+    }
+    const found = byLowerSelector.get(selector.toLowerCase())
+    if (Array.isArray(found)) {
+      const matched = new Map()
+      for (const item of found) matched.set(item.dotPath, item)
+      const entries = [...matched.values()].sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
+      docs[entry.name] = renderCatalogEntries(entries, options)
+    } else {
+      docs[entry.name] = renderCatalogEntries([found ?? entry], options)
+    }
+  }
+  return docs
+}
+
 export function describeToolCatalog(catalog, namesOrPaths, options = {}) {
   const list = Array.isArray(catalog) ? catalog : []
   const selectors = (Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths])
@@ -354,32 +482,7 @@ export function describeToolCatalog(catalog, namesOrPaths, options = {}) {
   }
 
   const entries = [...matched.values()].sort((a, b) => cmpCodeUnit(a.dotPath, b.dotPath))
-  const tools = entries.map(entry => {
-    const meta = CATALOG_TOOL_META.get(entry)
-    return {
-      name: entry.name,
-      description: meta ? meta.description : entry.summary,
-      parameters: entry.schema ?? meta?.parameters ?? undefined,
-      ...(meta?.outputSchema ? { outputSchema: meta.outputSchema } : {}),
-    }
-  })
-
-  // Render via sdk-gen using the exact pre-computed catalog paths
-  // so collision-renamed bindings (e.g. mcp.a_b.x_2) never collapse back to mcp.a_b.x.
-  const explicitBindings = entries.map(entry => {
-    const meta = CATALOG_TOOL_META.get(entry)
-    return {
-      path: Array.isArray(meta?.path) ? meta.path : entry.dotPath.split('.'),
-      toolName: entry.name,
-      dotPath: entry.dotPath,
-    }
-  })
-  const rendered = renderDeltaBindings(tools, explicitBindings, {
-    includeFingerprint: options.includeFingerprint !== false,
-    compact: Boolean(options.compact),
-    maxDescChars: options.maxDescChars,
-    maxParamDescChars: options.maxParamDescChars,
-  })
+  const rendered = renderCatalogEntries(entries, options)
   if (missing.length === 0) return rendered
   return `${rendered}\nNot found: ${missing.join(', ')}`
 }
