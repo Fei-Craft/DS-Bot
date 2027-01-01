@@ -469,6 +469,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const [menuText, setMenuText] = useState<string | null>(null)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   useEffect(() => { setModelPickerOpen(false) }, [chatKey])
+  useEffect(() => { if (team?.readOnly) setModelPickerOpen(false) }, [team?.readOnly])
   const [readerText, setReaderText] = useState<string | null>(null)
   const [readerTitle, setReaderTitle] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
@@ -1059,12 +1060,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     if (row.kind === 'tail') {
       return (
         <ErrorBoundary inline>
-          <PendingTailCard spec={row.card} p={p} indent={inRoom && !flat} call={call}
+          <PendingTailCard spec={row.card} p={p} indent={inRoom && !flat} readOnly={Boolean(team?.readOnly)} call={call}
             onOpenConnector={connectorId => { if (connectorCanConnectOnMobile(connectorId)) navigation.navigate('Settings', { screen: 'Connectors', params: { focusId: connectorId }, initial: false }) }}
             onViewSettled={handleViewSettled}
             onJumpToRow={jumpToRowKey}
             onOpenProviders={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })}
-            onOpenBotDetails={() => { if (bot !== undefined) setModelPickerOpen(true) }}
+            onOpenBotDetails={() => { if (bot !== undefined && !team?.readOnly) setModelPickerOpen(true) }}
             onTopUp={() => void Linking.openURL('https://platform.deepseek.com/top_up')} />
         </ErrorBoundary>
       )
@@ -1082,7 +1083,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           onLongPress={setMenuText} onOpenFile={openFile} onReadLongMessage={readLongMessage} onSaveFile={saveFile} onRetry={retry} open={openSteps[skey]} onToggle={toggleOf(skey)} />
       </ErrorBoundary>
     )
-  }, [inRoom, flat, p, rowP, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
+  }, [inRoom, flat, p, rowP, team?.readOnly, call, handleViewSettled, jumpToRowKey, navigation, bot, botsById, admin, botMax, userMax, sessionId, inlineByKey, streamStore, openFile, readLongMessage, saveFile, retry, openSteps])
 
   const empty = emptyOf(page !== null, messageRows.length, tailSpecs.length, streamActive)
   return (
@@ -1232,7 +1233,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           </View>
         ) : null}
       </Modal>
-      <ModelSheet visible={modelPickerOpen && bot !== undefined} bot={bot} fallback={team?.defaultModel} onClose={() => setModelPickerOpen(false)}
+      <ModelSheet visible={modelPickerOpen && bot !== undefined && !team?.readOnly} bot={bot} fallback={team?.defaultModel} onClose={() => setModelPickerOpen(false)}
         onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
       <PhotoViewer open={photos} onClose={() => setPhotos(null)} />
     </KeyboardAvoidingView>
