@@ -123,15 +123,28 @@ function useLang(): string | undefined {
       // unrelated pref writes (e.g. theme/enterToSend) must not revert an
       // unpersisted manual language selection or clear its persist error banner.
       if (hydrated && next === lastPrefsLang) {
+        // Reconcile native channels if a deferred flushPendingPrefsSync() -> read()
+        // cycle skipped syncNativeChannels() after an A -> B -> A switch where
+        // lastPrefsLang never observed the intermediate write.
+        if (next === getLang()) syncNativeChannels()
         return
       }
       const target = resolveTargetLocale(next)
+      const wasHydrated = hydrated
       lastPrefsLang = next
       hydrated = true
       if (isLangLoaded(target)) {
         notifiedDuringSet = false
         setLang(next)
         if (!notifiedDuringSet) syncDisplay()
+        return
+      }
+      // If a concurrent background/headless wakeup just failed to load this
+      // exact persisted locale on cold boot, keep the fallback display and
+      // defer retry to AppState active or explicit user action instead of
+      // immediately firing a duplicate selectLang().
+      if (!wasHydrated && getLangLoadError()?.pref === next) {
+        if (lastDisplayedKey === null) syncDisplay(false)
         return
       }
       // selectLang() notifies onLangChange on both commit and failure; rely on

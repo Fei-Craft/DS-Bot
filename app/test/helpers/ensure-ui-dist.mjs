@@ -17,7 +17,8 @@ const RECLAIM_LOCK_PATH = `${LOCK_PATH}.reclaim`
 const LOCK_POLL_MS = 50
 const LOCK_TIMEOUT_MS = 120_000
 const LOCK_MAX_AGE_MS = 5 * 60_000
-const RECLAIM_STALE_MS = 5_000
+const EMPTY_LOCK_GRACE_MS = 5_000
+const RECLAIM_STALE_MS = 30_000
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
 
 function sleepSync(ms) {
@@ -74,9 +75,9 @@ function isLockStale(st, raw) {
   if (Date.now() - st.mtimeMs > LOCK_MAX_AGE_MS) return true
   const pid = parseLockPid(raw)
   if (pid !== null) return !isPidAlive(pid)
-  // Empty or unparseable lock file: wait past RECLAIM_STALE_MS so a worker
+  // Empty or unparseable lock file: wait past EMPTY_LOCK_GRACE_MS so a worker
   // still flushing its initial writeSync() is never mistaken for a corrupt lock.
-  return Date.now() - st.mtimeMs > RECLAIM_STALE_MS
+  return Date.now() - st.mtimeMs > EMPTY_LOCK_GRACE_MS
 }
 
 function tryClearStaleLock() {
@@ -109,7 +110,11 @@ function tryClearStaleLock() {
     reclaimFd = null
     const st = statSync(LOCK_PATH)
     const raw = readFileSync(LOCK_PATH, 'utf8')
-    if (isLockStale(st, raw) && readFileSync(LOCK_PATH, 'utf8') === raw) {
+    if (
+      isLockStale(st, raw)
+      && readFileSync(RECLAIM_LOCK_PATH, 'utf8') === reclaimContent
+      && readFileSync(LOCK_PATH, 'utf8') === raw
+    ) {
       unlinkSync(LOCK_PATH)
     }
   } catch {
