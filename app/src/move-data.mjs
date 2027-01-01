@@ -49,7 +49,8 @@ const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
  */
 export async function copyData(from, to, signal) {
   const parent = dirname(resolve(to))
-  await mkdir(parent, { recursive: true })
+  // Windows refuses to make a drive's root, even one that is there.
+  if (!existsSync(parent)) await mkdir(parent, { recursive: true })
   // A run that was killed can leave its staging folder behind.
   const staging = new RegExp(`^\\.${escaped(basename(to))}\\.moving-\\d+$`, 'u')
   for (const name of readdirSync(parent).filter(entry => staging.test(entry) && existsSync(join(parent, entry, MARK)))) {
