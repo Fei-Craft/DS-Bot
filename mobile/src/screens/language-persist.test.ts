@@ -529,3 +529,162 @@ test('selectAndPersistLang marks persist in-flight before onLangChange fires (pr
   assert.equal(i18n.getLang(), 'ja')
   assert.deepEqual(persist.readPersistError(), { id: 'ja', message: 'keychain locked' })
 })
+
+test('A -> B -> A switch reconciles native channels when deferred read() returns unchanged lastPrefsLang', async ctx => {
+  const token = `lang-aba-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  let storedLang = 'en'
+  const prefListeners = new Set<() => void>()
+  const readResolvers: Array<() => void> = []
+  let resolveZhWrite!: () => void
+  let resolveEnWrite!: () => void
+  let writeCount = 0
+
+  ;(globalThis as Record<string, unknown>)[`__${token}`] = {
+    writePrefs: (patch: Record<string, string>) => {
+      writeCount++
+      if (writeCount === 1) {
+        return new Promise<void>(resolve => {
+          resolveZhWrite = () => {
+            storedLang = patch.lang ?? storedLang
+            for (const fn of prefListeners) fn()
+            resolve()
+          }
+        })
+      }
+      return new Promise<void>(resolve => {
+        resolveEnWrite = () => {
+          storedLang = patch.lang ?? storedLang
+          for (const fn of prefListeners) fn()
+          resolve()
+        }
+      })
+    },
+    readPrefs: () => {
+      const snapshot = storedLang
+      return new Promise<Record<string, string>>(resolve => {
+        readResolvers.push(() => resolve({ lang: snapshot }))
+      })
+    },
+    onPrefsChange: (fn: () => void) => {
+      prefListeners.add(fn)
+      return () => { prefListeners.delete(fn) }
+    },
+  }
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '../store.ts' && context.parentURL?.includes(token)) {
+        return { url: `mock:store/${token}`, shortCircuit: true }
+      }
+      if (specifier === '../ui/i18n.ts' && context.parentURL?.includes(token)) {
+        return { url: new URL(`../ui/i18n.ts?${token}`, import.meta.url).href, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === `mock:store/${token}`) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            const s = globalThis[${JSON.stringify(`__${token}`)}]
+            export function writePrefs(patch) { return s.writePrefs(patch) }
+            export function readPrefs() { return s.readPrefs() }
+            export function onPrefsChange(fn) { return s.onPrefsChange(fn) }
+          `,
+        }
+      }
+      return nextLoad(url, context)
+    },
+  })
+  ctx.after(() => {
+    hooks.deregister()
+    delete (globalThis as Record<string, unknown>)[`__${token}`]
+  })
+
+  const i18n = await import(`../ui/i18n.ts?${token}`) as typeof import('../ui/i18n.ts')
+  const persist = await import(`./language-persist.ts?${token}`) as typeof import('./language-persist.ts')
+
+  // Mirror App.tsx useLang() state machine for the en -> zh -> en native sync race.
+  const nativeSynced: string[] = []
+  let lastPrefsLang: LangPref = 'en'
+  let lastNativeKey: string | null = 'en:en'
+  let pendingPrefsSync = false
+
+  const syncNativeChannels = () => {
+    if (
+      i18n.isSelectLangInFlight() ||
+      persist.isLanguagePersistInFlight() ||
+      i18n.getLangLoadError() !== null ||
+      persist.readPersistError() !== null
+    ) {
+      return
+    }
+    const nextKey = `${i18n.getLang()}:${i18n.resolvedLang()}`
+    if (lastNativeKey === nextKey) return
+    lastNativeKey = nextKey
+    nativeSynced.push(nextKey)
+  }
+  const read = () => void (globalThis as Record<string, any>)[`__${token}`].readPrefs().then(apply)
+  const flushPendingPrefsSync = () => {
+    if (i18n.isSelectLangInFlight() || persist.isLanguagePersistInFlight()) return
+    if (pendingPrefsSync) {
+      pendingPrefsSync = false
+      read()
+      return
+    }
+    syncNativeChannels()
+  }
+  const apply = (prefs: Record<string, string>) => {
+    const next = (prefs.lang ?? 'system') as LangPref
+    if (i18n.isSelectLangInFlight() || persist.isLanguagePersistInFlight()) {
+      if (next !== lastPrefsLang) pendingPrefsSync = true
+      return
+    }
+    if (persist.readPersistError() !== null && next !== i18n.getLang()) return
+    if (next === lastPrefsLang) {
+      if (next === i18n.getLang()) syncNativeChannels()
+      return
+    }
+    lastPrefsLang = next
+    i18n.setLang(next)
+  }
+
+  const offPrefs = (globalThis as Record<string, any>)[`__${token}`].onPrefsChange(read)
+  const offLang = i18n.onLangChange(() => { syncNativeChannels(); flushPendingPrefsSync() })
+  const offSettled = persist.onLanguagePersistSettled(flushPendingPrefsSync)
+  ctx.after(() => { offPrefs(); offLang(); offSettled() })
+
+  i18n.setLang('en')
+  nativeSynced.length = 0
+
+  // 1) Switch en -> zh; zh write resolves before its async readPrefs() completes.
+  assert.equal(await persist.selectAndPersistLang('zh'), true)
+  resolveZhWrite()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(nativeSynced, ['zh:zh'])
+  assert.equal(lastPrefsLang, 'en')
+  assert.equal(readResolvers.length, 1)
+
+  // 2) Switch back zh -> en before step 1's readPrefs() resolves.
+  assert.equal(await persist.selectAndPersistLang('en'), true)
+  assert.equal(persist.isLanguagePersistInFlight(), true)
+  assert.equal(lastNativeKey, 'zh:zh')
+
+  // 3) Step 1's readPrefs({ lang: 'zh' }) resolves during en's in-flight write -> sets pendingPrefsSync.
+  readResolvers.shift()!()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(pendingPrefsSync, true)
+
+  // 4) Step 2's writePrefs({ lang: 'en' }) finishes; flushPendingPrefsSync() defers to read().
+  resolveEnWrite()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(pendingPrefsSync, false)
+
+  // 5) Drain pending readPrefs({ lang: 'en' }) calls; apply() sees next === lastPrefsLang ('en')
+  //    and must still reconcile Android native channels back to 'en:en'.
+  while (readResolvers.length > 0) readResolvers.shift()!()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(lastNativeKey, 'en:en')
+  assert.deepEqual(nativeSynced, ['zh:zh', 'en:en'])
+})
