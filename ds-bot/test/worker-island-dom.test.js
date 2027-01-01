@@ -41,7 +41,7 @@ const press = node => act(async () => node.dispatchEvent(new dom.window.MouseEve
 
 test('the pill with Workers under way is one button that opens the panel', async (t) => {
   const calls = []
-  const actions = new Proxy({}, { get: (_, name) => (...args) => { if (!/Visit$/.test(name)) calls.push([name, ...args]) } })
+  const actions = new Proxy({}, { get: (_, name) => (...args) => { if (!String(name).endsWith('Visit')) calls.push([name, ...args]) } })
   const header = (...titles) => {
     const bot = { id: 'a', name: 'Chief', sessionId: 'a', workers: titles.map(id => ({ id, botId: 'a', title: id, status: 'running', revision: 1, updatedAt: 1, pending: 0 })) }
     return h(HeaderPill, {

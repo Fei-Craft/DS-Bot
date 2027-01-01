@@ -52,7 +52,7 @@ const isMain = (team: TeamState | null, id: string) => mainsOf(team).has(id)
 // The last segment of a host path, Windows or POSIX; a root keeps its own spelling.
 const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
-function useWrite(navigation: any) {
+function useWrite(_navigation: any) {
   const { call } = useTeam()
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -727,7 +727,6 @@ export function Memory({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
   const id = String(route.params?.id ?? '')
-  const name = String(route.params?.name ?? '')
   const isGroup = route.params?.group === true
   const [view, setView] = useState<{ summary?: { text?: string; at?: number } | string | null; entries?: { scope: string; topic: string | null; text: string; added?: string | null; by?: string | null; source?: string | null }[]; error?: string | null } | null>(null)
   const [asking, setAsking] = useState(false)
@@ -1020,7 +1019,6 @@ export function Folder({ route, navigation }: any) {
 // ------------------------------------------------------------ Usage
 
 export function Usage({ route, navigation }: any) {
-  const { p } = useTheme()
   const { call } = useTeam()
   const botId = String(route.params?.botId ?? '')
   type Totals = { input: number; cacheRead?: number; cacheWrite?: number; output: number }
@@ -1170,7 +1168,7 @@ const styles = StyleSheet.create({
 interface BrowserFrame { mime: string; data: string; url?: string; title?: string }
 
 export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack: () => void } }) {
-  const { p, dark } = useTheme()
+  const { p } = useTheme()
   const { team, call } = useTeam()
   const active = useForegroundActive()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)

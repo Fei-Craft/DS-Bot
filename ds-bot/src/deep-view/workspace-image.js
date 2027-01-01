@@ -1,4 +1,4 @@
-const WORKSPACE_IMAGE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
+const WORKSPACE_IMAGE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
 const IMAGE_TYPES = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -15,11 +15,11 @@ let currentRead;
 const listeners = /* @__PURE__ */ new Set();
 const live = /* @__PURE__ */ new Set();
 function disposeWorkspaceImageResolvers() {
-  for (const resolver of [...live]) resolver.dispose();
+  for (const resolver of Array.from(live)) resolver.dispose();
 }
 function setWorkspaceImageReader(read) {
   currentRead = read;
-  for (const listener of [...listeners]) listener();
+  for (const listener of Array.from(listeners)) listener();
 }
 function getWorkspaceImageReader() {
   return currentRead;

@@ -207,7 +207,7 @@ test('android-native plugin wires all Live Activity Kotlin files, permissions, a
 
 test('ios-live-activity plugin patches Info.plist and Xcode project idempotently with full Widget Extension wiring', () => {
   const iosDir = join(__dirname, 'ios-native')
-  for (const file of [...new Set([...APP_NATIVE_FILES, ...WIDGET_SWIFT_FILES, 'WidgetInfo.plist'])]) {
+  for (const file of Array.from(new Set([...APP_NATIVE_FILES, ...WIDGET_SWIFT_FILES, 'WidgetInfo.plist']))) {
     assert.equal(existsSync(join(iosDir, file)), true, `missing iOS file: ${file}`)
   }
 

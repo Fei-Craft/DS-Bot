@@ -164,9 +164,16 @@ test('trailing feature-pack delta is appended once after existing messages and p
     config: { timeRefreshIntervalMs: 600_000 },
     load: async () => {},
     isBotSession: id => id === 'bot-1',
-    eventsBackwards: async function* () {
-      if (abortDuringHistory) activeAbort?.abort()
-    },
+    eventsBackwards: () => ({
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            if (abortDuringHistory) activeAbort?.abort()
+            return { done: true, value: undefined }
+          },
+        }
+      },
+    }),
     consumeFeaturePackDelta: (id, session) => {
       consumeCalls += 1
       seenSession = session

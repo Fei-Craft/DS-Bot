@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url'
 
 const ledger = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ledger.json'), 'utf8'))
 const chain = [17, 42, 8, 63, 25, 91, 14, 56, 33, 70, 12, 48, 29, 85, 6, 51, 38, 77, 19, 64]
-const chainSum = chain.reduce((sum, amount) => sum + amount, 0)
 const page = (title, body) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body>${body}</body>`
 
 function folio(id) {

@@ -253,7 +253,7 @@ export function streamingStoreFor(sessionId: string): StreamingStore {
 
 export function feedStreamingStores(event: string, data?: StreamingFrame): void {
   if (event === 'hello') {
-    for (const store of [...stores.values()]) store.feed('hello')
+    for (const store of Array.from(stores.values())) store.feed('hello')
     return
   }
   if (event !== 'stream') return

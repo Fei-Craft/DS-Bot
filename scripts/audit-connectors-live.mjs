@@ -34,7 +34,7 @@ const onlySet = onlyIdx >= 0 && args[onlyIdx + 1]
 async function safeFetch(url, init = {}) {
   return fetch(url, {
     ...init,
-    headers: { 'User-Agent': USER_AGENT, ...(init.headers ?? {}) },
+    headers: { 'User-Agent': USER_AGENT, ...init.headers },
     signal: init.signal ?? AbortSignal.timeout(TIMEOUT_MS),
   })
 }
@@ -62,7 +62,7 @@ async function probeNone(entry) {
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
-    ...(entry.headers ?? {}),
+    ...entry.headers,
   }
   try {
     const res = await safeFetch(url, {

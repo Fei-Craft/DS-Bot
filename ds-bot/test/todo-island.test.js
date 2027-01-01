@@ -84,7 +84,7 @@ function createRenderer() {
       const prevCursor = cursor
       currentPath = `${path}:${node.type.name || 'fn'}:${node.props?.key ?? ''}`
       cursor = 0
-      const out = node.type({ ...(node.props ?? {}), children: node.children })
+      const out = node.type({ ...node.props, children: node.children })
       currentPath = prevPath
       cursor = prevCursor
       return expand(out, `${path}>`)

@@ -48,7 +48,7 @@ const REVERT_OR_REAPPLY_PREFIX_RE = /^(?:Revert|Reapply)\s+"/u
 const REVERT_COMMIT_LINE_RE = /^\s*(?:This\s+)?reverts?\s+commit\s+([0-9a-f]{7,40})\b/gimu
 const REVERT_MERGE_PR_RE = /^Revert\s+"Merge pull request #(\d+)\b/u
 const REVERT_PR_LINE_RE = /^\s*Reverts?\s+(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)\b/gimu
-const SAFE_GIT_REF_RE = /^(?!-)[A-Za-z0-9._/~^@{}:\-]+$/u
+const SAFE_GIT_REF_RE = /^(?!-)[A-Za-z0-9._/~^@{}:-]+$/u
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/iu
 const GRAPHQL_PR_BATCH_SIZE = 15
 const MAX_HISTORY_PAGES = 10
@@ -72,7 +72,7 @@ export function stripGeneratedFixesBlocks(text = '') {
   const blocks = [...locateGeneratedBlocks(body, 'auto'), ...locateGeneratedBlocks(body, 'milestone')]
   if (blocks.length === 0) return body
   const lines = body.split('\n')
-  const drop = new Array(lines.length).fill(false)
+  const drop = Array.from({ length: lines.length }, () => false)
   for (const block of blocks) {
     for (let k = block.start; k <= block.end; k += 1) drop[k] = true
   }
@@ -823,7 +823,7 @@ async function fetchMergedPrBatchViaGraphql({ apiBase, owner, name, prNumbers, t
 }
 
 async function runPool(items, concurrency, fn) {
-  const results = new Array(items.length)
+  const results = Array.from({ length: items.length })
   let nextIdx = 0
   const workerCount = Math.max(1, Math.min(concurrency, items.length))
   await Promise.all(

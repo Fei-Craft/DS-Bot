@@ -1551,7 +1551,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
     try {
       return await executeToolBatch(input, batchPipeline)
     } finally {
-      for (const id of [...open]) close(id)
+      for (const id of Array.from(open)) close(id)
     }
   }
 

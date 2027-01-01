@@ -18,7 +18,7 @@ export function rememberSession(key, session) {
 // same file open in another conversation keeps what it read and what was reviewed.
 export function dropSession(tabKey, sessionId) {
   const own = key => key.endsWith(`${KEY_SEP}${tabKey}`) && (sessionId === undefined || key.startsWith(`${sessionId}${KEY_SEP}`))
-  for (const key of [...sessions.keys()]) {
+  for (const key of Array.from(sessions.keys())) {
     if (own(key)) { sessions.get(key)?.stop(); sessions.delete(key) }
   }
 }

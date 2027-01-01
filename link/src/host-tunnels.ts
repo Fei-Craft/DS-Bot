@@ -85,7 +85,7 @@ export function transitionHostStatus(
 ): void {
   if (next === current) return
   apply(next)
-  for (const waiter of [...statusWaiters]) waiter()
+  for (const waiter of Array.from(statusWaiters)) waiter()
   statusWaiters.clear()
   onStatus?.(next)
 }

@@ -105,7 +105,7 @@ export function createTeamStore({
     inbox: false,
     chatCovered: false,
     messageJump: null,
-    ...(extraUi ?? {}),
+    ...extraUi,
   })
   // What the right panel held when it closed, per Bot, group or session. Every way of
   // closing and opening it goes through `ui.set`, so none of them can lose the tabs:

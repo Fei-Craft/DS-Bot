@@ -155,7 +155,7 @@ function mountMarkdownImage(options?: {
     render: (href: string, extra?: Record<string, unknown>) => {
       activeStoreKeys = new Set<string>()
       const tree = renderNode(createElement(screen.MarkdownImage, props(href, extra)))
-      for (const [key, store] of [...stores]) {
+      for (const [key, store] of Array.from(stores)) {
         if (!activeStoreKeys.has(key)) {
           for (const effect of store.effects) effect?.cleanup?.()
           stores.delete(key)
@@ -594,7 +594,7 @@ test('MarkdownImage lightbox passes cached knownRev when reopened for conditiona
       return previewEntry
     },
   })
-  const first = chat.render('charts/reopen.png', { sessionId: 's-reopen' })
+  chat.render('charts/reopen.png', { sessionId: 's-reopen' })
   await new Promise(resolve => setImmediate(resolve))
   const loadedTree = chat.render('charts/reopen.png', { sessionId: 's-reopen' })
   chat.open(loadedTree)

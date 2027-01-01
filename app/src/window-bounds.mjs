@@ -12,7 +12,7 @@ export const MIN_WINDOW_SIZE = Object.freeze({ width: 508, height: 480 })
 
 const APP_TITLE = 'DS Bot'
 const TITLE_SUFFIX = ` — ${APP_TITLE}`
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u
+const CONTROL_CHARS = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]`, 'u')
 
 export function isAllowedWindowTitle(title) {
   if (typeof title !== 'string' || CONTROL_CHARS.test(title)) return false

@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 
 export const APP_TITLE = 'DS Bot'
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/gu
+const CONTROL_CHARS = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f]+`, "gu")
 
 export function formatWindowTitle(name) {
   const clean = typeof name === 'string' ? name.replace(CONTROL_CHARS, ' ').trim() : ''

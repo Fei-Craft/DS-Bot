@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { call, callKeepalive } from '../../../ds-bot/src/client/api.js'
 import { fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, DiffIcon, FileIcon, FolderIcon, SearchIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, FolderIcon, SearchIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { CanvasIcon, ReaderIcon } from '../../../ds-bot/src/client/side-app-icons.js'
 import { fileAppForPath } from '../../../ds-bot/src/client/side-apps.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
@@ -418,7 +418,7 @@ const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:(?:\/|$)/
 const isAbsoluteFsPath = (value) => {
   if (typeof value !== 'string') return false
   const norm = value.trim().replace(/\\/g, '/')
-  return norm.startsWith('/') || WINDOWS_DRIVE_ABS_RE.test(norm) || /^~\//.test(norm)
+  return norm.startsWith('/') || WINDOWS_DRIVE_ABS_RE.test(norm) || norm.startsWith('~/')
 }
 const REVEAL_HIGHLIGHT_MS = 1800
 
@@ -2250,7 +2250,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   // Load newly opened or changed preview tabs, and prune closed preview tab state.
   useEffect(() => {
     const activeIds = new Set(previewEntries.map(entry => entry.id))
-    for (const id of [...loadedKeysRef.current.keys()]) {
+    for (const id of Array.from(loadedKeysRef.current.keys())) {
       if (!activeIds.has(id)) {
         loadedKeysRef.current.delete(id)
         fileReqsRef.current.delete(id)

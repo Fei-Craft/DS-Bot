@@ -8503,7 +8503,7 @@ export function createEventRouter(rt, eventLedger, {
           ...(srcMatch && Object.keys(srcMatch).length > 0 ? { match: srcMatch } : {}),
           fastPath: { maxPerHour: 100, coalesceMs: 0 },
           mandate: {
-            ...(srcMandate || {}),
+            ...srcMandate,
             scope: typeof srcMandate?.scope === 'string' ? srcMandate.scope : '',
             createdBy: srcMandate?.createdBy ?? createdBy,
           },

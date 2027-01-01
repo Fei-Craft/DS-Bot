@@ -846,7 +846,9 @@ test('extractSocketErrorDetails rejects credential-shaped error codes, bounds Ag
   // 3. Bounded AggregateError.errors traversal on huge duplicate/empty arrays.
   const sharedErr = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8787'), { code: 'ECONNREFUSED' })
   let emptyReads = 0
-  const emptyErrors = new Proxy(new Array(200_000), {
+  const emptyErrorsTarget: unknown[] = []
+  emptyErrorsTarget.length = 200_000
+  const emptyErrors = new Proxy(emptyErrorsTarget, {
     get(target, prop, receiver) {
       if (typeof prop === 'string' && /^\d+$/.test(prop)) {
         emptyReads += 1
@@ -855,7 +857,7 @@ test('extractSocketErrorDetails rejects credential-shaped error codes, bounds Ag
       return Reflect.get(target, prop, receiver)
     },
   })
-  const dupErrors = new Array(200_000).fill(sharedErr)
+  const dupErrors = Array.from({ length: 200_000 }, () => sharedErr)
   const aggStart = performance.now()
   const emptyAgg = extractSocketErrorDetails({ error: { errors: emptyErrors } })
   const dupAgg = extractSocketErrorDetails({ error: { errors: dupErrors } })

@@ -546,7 +546,7 @@ function isCurrencyOpeningDollar(text, open, closer) {
   if (/\s$/.test(inner)) return true
   // Currency amount followed by CJK/non-ASCII text or English prose words without TeX/math operators.
   if (afterNum !== '' && !/[\\^_{}=<>|]/.test(afterNum)) {
-    if (/[^\x00-\x7F]/.test(afterNum)) return true
+    if (/[\u0080-\uffff]/.test(afterNum)) return true
     if (/^(?:,\s|\s+[A-Za-z]{2,})/.test(afterNum)) return true
   }
   return false
@@ -642,7 +642,7 @@ export function escapeCurrencyDollars(text) {
 function looksLikeCurrencyProse(value) {
   if (typeof value !== 'string') return true
   if (value === '' || /^\s/.test(value) || /\s$/.test(value)) return true
-  if (/^\d[\d,.]*(?:[-–—/~·]$|\s+[A-Za-z]+|[^\x00-\x7F])/.test(value) && !/[\\^_{}=<>|]/.test(value)) return true
+  if (/^\d[\d,.]*(?:[-–—/~·]$|\s+[A-Za-z]+|[\u0080-\uffff])/.test(value) && !/[\\^_{}=<>|]/.test(value)) return true
   if (/\s/.test(value) && !/[\\^_{}=<>+\-*/|()[\]]/.test(value) && /^[A-Za-z0-9.,;:!?\s'-]+$/.test(value)) return true
   return false
 }

@@ -138,11 +138,13 @@ try {
 }
 `
 
+const INVALID_APP_NAME_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}\x7f/\\\\]`)
+
 export function normalizeAppName(raw) {
   if (typeof raw !== 'string') return null
   const name = raw.trim()
   if (name === '' || name.length > 120) return null
-  if (/[\u0000-\u001f\u007f/\\]/.test(name) || name.includes('..')) return null
+  if (INVALID_APP_NAME_RE.test(name) || name.includes('..')) return null
   return name
 }
 

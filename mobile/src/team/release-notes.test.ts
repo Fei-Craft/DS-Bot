@@ -584,7 +584,7 @@ test('ReleaseNotesModal stateful hooks handle optimistic channel switch, { ok: f
   const reactRuntime = {
     createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
       type,
-      props: { ...(props ?? {}), ...(children.length === 1 ? { children: children[0] } : children.length > 1 ? { children } : {}) },
+      props: { ...props, ...(children.length === 1 ? { children: children[0] } : children.length > 1 ? { children } : {}) },
     }),
     Fragment: ({ children }: { children?: unknown }) => children ?? null,
     useState<T>(init: T | (() => T)) {

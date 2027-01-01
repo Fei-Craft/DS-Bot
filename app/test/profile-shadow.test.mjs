@@ -194,7 +194,7 @@ test('real dsh-app-boot contract: removing shadowed dsh-tool-subagent@0.2.1-rc.4
   loadAppProfile()
   const manifestPath = join(profileDir, 'package.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  manifest.dependencies = { ...(manifest.dependencies ?? {}), '@deepseek-ai/dsh-tool-subagent': '0.2.1-rc.4' }
+  manifest.dependencies = { ...manifest.dependencies, '@deepseek-ai/dsh-tool-subagent': '0.2.1-rc.4' }
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
   plantWithManifest(profileDir, '@deepseek-ai/dsh-tool-subagent', {
     version: '0.2.1-rc.4',

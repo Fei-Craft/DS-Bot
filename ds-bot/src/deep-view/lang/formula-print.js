@@ -34,7 +34,7 @@ function print(node, root) {
     }
     case "Ternary": {
       const cond = print(node.cond, false);
-      const yes = print(node.then, false);
+      const yes = print(node.consequent, false);
       const no = print(node.else, false);
       if (cond === void 0 || yes === void 0 || no === void 0) return void 0;
       return wrap(`${cond} ? ${yes} : ${no}`, root);

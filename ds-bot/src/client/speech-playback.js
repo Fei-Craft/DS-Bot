@@ -520,7 +520,7 @@ export const createSpeechPlayer = (synthesize, { prefetch = 0, limit = 800 } = {
     const chunks = splitSpeech(text, limit)
     if (chunks.length === 0) return 'done'
     const lookahead = Math.max(0, Math.min(2, Math.floor(prefetch)))
-    const jobs = new Array(chunks.length)
+    const jobs = Array.from({ length: chunks.length })
     const ensureJob = (index) => {
       if (index >= chunks.length || jobs[index] !== undefined || own !== generation) return
       jobs[index] = startSynth(chunks[index], voice)

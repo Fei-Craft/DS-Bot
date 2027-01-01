@@ -452,7 +452,7 @@ test('BrowserView detects inline [role="menu"] added/removed inside [data-chat-f
     openOverlays.push(menuEl)
     observerCb([{ type: 'childList', target: chatFlowTarget, addedNodes: [menuEl], removedNodes: [] }])
     assert.equal(rafQueue.size, 1, 'inline [role="menu"] inside [data-chat-flow] must schedule rAF')
-    for (const fn of [...rafQueue.values()]) fn()
+    for (const fn of Array.from(rafQueue.values())) fn()
     rafQueue.clear()
     renderView()
     assert.deepEqual(shownCalls.at(-1), ['t1', null], 'overlapping inline menu must hide native guest view')
@@ -461,7 +461,7 @@ test('BrowserView detects inline [role="menu"] added/removed inside [data-chat-f
     openOverlays.length = 0
     observerCb([{ type: 'childList', target: chatFlowTarget, addedNodes: [], removedNodes: [menuEl] }])
     assert.equal(rafQueue.size, 1, 'removing inline [role="menu"] inside [data-chat-flow] must schedule rAF')
-    for (const fn of [...rafQueue.values()]) fn()
+    for (const fn of Array.from(rafQueue.values())) fn()
     rafQueue.clear()
     renderView()
     assert.deepEqual(shownCalls.at(-1), ['t1', { left: 400, top: 0, width: 500, height: 700 }], 'closing inline menu restores guest view')
@@ -536,7 +536,7 @@ test('AppearancePage preset and default accent swatches cancel pending debounced
       btn.props.onClick()
       assert.equal(timers.size, timersBefore, 'clicking swatch must clear pending debounce timer')
 
-      for (const fn of [...timers.values()]) fn()
+      for (const fn of Array.from(timers.values())) fn()
       timers.clear()
       harness.unmount()
       return saved
@@ -707,7 +707,7 @@ test('useEscape priority stack lets DetailsDrawer rename and ImportMenu consume 
 
   const fireWindowEscape = (extra = {}) => {
     const event = { key: 'Escape', isComposing: false, keyCode: 27, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {}, ...extra }
-    for (const fn of [...listeners]) fn(event)
+    for (const fn of Array.from(listeners)) fn(event)
     return event
   }
 

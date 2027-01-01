@@ -143,7 +143,7 @@ class NodeMini extends EventTargetMini {
 
   appendChild(child) {
     if (child.nodeType === 11) {
-      for (const item of [...child.childNodes]) this.appendChild(item)
+      for (const item of Array.from(child.childNodes)) this.appendChild(item)
       return child
     }
     if (child.parentNode) child.parentNode.removeChild(child)
@@ -155,7 +155,7 @@ class NodeMini extends EventTargetMini {
   insertBefore(child, ref) {
     if (ref == null) return this.appendChild(child)
     if (child.nodeType === 11) {
-      for (const item of [...child.childNodes]) this.insertBefore(item, ref)
+      for (const item of Array.from(child.childNodes)) this.insertBefore(item, ref)
       return child
     }
     if (child.parentNode) child.parentNode.removeChild(child)

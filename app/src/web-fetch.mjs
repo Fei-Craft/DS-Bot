@@ -634,7 +634,7 @@ export function createWebFetchBridge({
     close() {
       closed = true
       queue.length = 0
-      for (const task of [...active.values()]) {
+      for (const task of Array.from(active.values())) {
         task.aborted = true
         task.cancel?.('WEB_ABORTED', 'web fetch bridge closed')
       }

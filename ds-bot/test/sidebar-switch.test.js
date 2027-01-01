@@ -2379,7 +2379,7 @@ test('wide TeamSidebar pins Main Bot outside .bt-list, avoids duplicates, and fa
     ['missing mainBotId + missing byId entry', { mainBotId: null, mainBotIds: ['chief'], bots: [chief, helper], rooms: [], agents: [], sections: [], byId: { helper }, roomsById: {}, ready: true }],
   ]) {
     assert.equal(primaryMainBotId(roster), 'chief', `${label}: primaryMainBotId resolves chief`)
-    assert.deepEqual([...orderedTeamEntries(roster, () => 0).map(e => e.item.id)], ['helper'], `${label}: orderedTeamEntries excludes primary Main Bot`)
+    assert.deepEqual(Array.from(orderedTeamEntries(roster, () => 0), e => e.item.id), ['helper'], `${label}: orderedTeamEntries excludes primary Main Bot`)
     const landed = landingPlan({ mainView: '', roster, last: null })
     assert.equal(landed.kind, 'home', `${label}: landingPlan lands on home`)
     assert.equal(landed.id, 'chief', `${label}: landingPlan resolves chief via primaryMainBotId`)

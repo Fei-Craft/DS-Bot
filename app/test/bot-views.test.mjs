@@ -107,7 +107,7 @@ test('Bot endpoints accept only up to four absolute download roots', async t => 
   const { manager } = fixture()
   t.after(() => manager.dispose())
   await assert.rejects(() => manager.endpoint('a', { downloadRoots: ['relative'] }), /Invalid browser download roots/u)
-  await assert.rejects(() => manager.endpoint('a', { downloadRoots: new Array(1) }), /Invalid browser download roots/u)
+  await assert.rejects(() => manager.endpoint('a', { downloadRoots: Object.assign([], { length: 1 }) }), /Invalid browser download roots/u)
   await assert.rejects(() => manager.endpoint('a', { downloadRoots: ['/a', '/b', '/c', '/d', '/e'] }), /Invalid browser download roots/u)
   assert.match(await manager.endpoint('a', { downloadRoots: ['/a', '/b', '/c', '/d'] }), /^ws:\/\//u)
 })

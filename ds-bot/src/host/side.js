@@ -158,7 +158,7 @@ export function install(rt) {
     // Taking over a team the other host closed makes this one the writer:
     // re-read the loaded Bots so a leftover 'answering' is recorded now.
     if (!tookOver) return
-    for (const botId of [...chats.keys()]) {
+    for (const botId of Array.from(chats.keys())) {
       chats.delete(botId)
       await readBot(botId)
     }

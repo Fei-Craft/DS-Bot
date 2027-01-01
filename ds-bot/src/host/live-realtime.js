@@ -1453,7 +1453,7 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch, signal: host
         const statePrefs = (state.prefs ??= {})
         const prevVoice = own(statePrefs, 'voice')
         const prevDs = own(statePrefs, 'deepseekServices')
-        const next = { ...(prevVoice ?? {}) }
+        const next = { ...prevVoice }
 
         if (Object.hasOwn(body, 'ttsEngine')) {
           if (body.ttsEngine === null) delete next.ttsEngine
@@ -1540,7 +1540,7 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch, signal: host
         const syncDsTts = Object.hasOwn(body, 'ttsEngine') || (effectiveEngine === 'deepseek' && Object.hasOwn(body, 'ttsVoice'))
         const syncDsAsr = Object.hasOwn(body, 'asrEngine') && cleaned.asrEngine === 'deepseek' && prevDs?.asr === false
         if (syncDsTts || syncDsAsr) {
-          const nextDs = { ...(prevDs ?? {}) }
+          const nextDs = { ...prevDs }
           if (syncDsTts) {
             if (effectiveEngine === 'deepseek') {
               nextDs.tts = 'deepseek'

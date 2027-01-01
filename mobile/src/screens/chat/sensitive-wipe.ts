@@ -22,7 +22,7 @@ export function createSensitiveWipeRegistry(): SensitiveWipeRegistry {
       return () => { wipes.delete(wipe) }
     },
     wipeAll() {
-      for (const wipe of [...wipes]) {
+      for (const wipe of Array.from(wipes)) {
         try { wipe() } catch { /* one broken card never blocks the others' wipe */ }
       }
     },

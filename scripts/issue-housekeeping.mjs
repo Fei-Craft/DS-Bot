@@ -64,7 +64,7 @@ const CLAUSE_SPLIT_RE = /[.,;。，；]+/gu
 // (`Duplicate of #99, #100` / `…, and #100`) extends the same claim.
 const DUPLICATE_TARGET_CONTINUATION_RE = /^(?:(?:and|or|plus|also|&|和|及|以及|或|或者|、)\s*)?(?:of\s+)?(?:[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+)?#\d/iu
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u
-const BRANCH_ISSUE_RE = /^(?:fix|feat|feature|bug|bugfix|hotfix|docs|chore|refactor|perf|test|ci|issue|issues|wt|t3)\/(?:(?:hot|fix|feat|issue|gh|review|s\d+)[-_])?(\d{1,6})(?=[-_\/]|$)/iu
+const BRANCH_ISSUE_RE = /^(?:fix|feat|feature|bug|bugfix|hotfix|docs|chore|refactor|perf|test|ci|issue|issues|wt|t3)\/(?:(?:hot|fix|feat|issue|gh|review|s\d+)[-_])?(\d{1,6})(?=[-_/]|$)/iu
 const DAY_MS = 24 * 60 * 60 * 1000
 
 function lowerLabels(issue) {
@@ -1168,7 +1168,7 @@ export async function runIssueHousekeeping({
         return false
       }
       remainingBudget -= 1
-      actions.push({ ...entry, dryRun, ...(extra || {}) })
+      actions.push({ ...entry, dryRun, ...extra })
       return true
     }
     remainingBudget -= 1

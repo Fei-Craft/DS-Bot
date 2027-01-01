@@ -66,7 +66,7 @@ function keyDocument(t) {
   t.after(() => { globalThis.document = before })
   return () => {
     const event = { key: 'Escape', defaultPrevented: false, preventDefault() { event.defaultPrevented = true }, stopPropagation() {} }
-    for (const listener of [...listeners]) listener(event)
+    for (const listener of Array.from(listeners)) listener(event)
     return event.defaultPrevented
   }
 }

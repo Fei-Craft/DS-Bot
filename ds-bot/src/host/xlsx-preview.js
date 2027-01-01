@@ -840,7 +840,7 @@ async function parseWorksheetStream(buf, entry, budget, textBudget, {
   const rows = []
   for (let r = 0; r < visibleRows; r += 1) {
     const rowCells = rowsMap.get(r)
-    const rowArr = new Array(visibleCols)
+    const rowArr = Array.from({ length: visibleCols })
     for (let c = 0; c < visibleCols; c += 1) {
       rowArr[c] = rowCells?.get(c) ?? null
     }

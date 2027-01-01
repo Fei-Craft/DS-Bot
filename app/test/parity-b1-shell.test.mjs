@@ -167,7 +167,7 @@ test('team.js handles selectPanel(account/web-search), reuses blank Classic sess
       addEventListener(type, fn) { (docListeners.get(type) ?? docListeners.set(type, new Set()).get(type)).add(fn) },
       removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
     },
-    __call: async (endpoint, body) => {
+    __call: async (endpoint) => {
       if (endpoint === 'state') {
         if (shouldFailState) {
           const err = new Error('Not found')

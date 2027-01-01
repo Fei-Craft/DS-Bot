@@ -17,7 +17,7 @@ interface SideEntry { id: string; question?: string; answer?: string; status?: s
 interface SideChat { chatId?: string; id?: string; entries?: SideEntry[] }
 
 export function Side({ bot, sessionId, initialChatId, navigation }: { bot: Bot; sessionId: string; initialChatId?: string; navigation: any }) {
-  const { p, dark } = useTheme()
+  const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const { team, call } = useTeam()
   const [openId, setOpenId] = useState<string | null>(initialChatId ?? null)

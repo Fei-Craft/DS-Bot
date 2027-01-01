@@ -46,7 +46,7 @@ export class HostProcess {
   constructor(options) { this.#options = options; lastOptions = options; lastHost = this }
 
   emitMessage(message) {
-    for (const listener of [...this.#messageListeners]) listener(message)
+    for (const listener of Array.from(this.#messageListeners)) listener(message)
   }
 
   async start() {
@@ -66,7 +66,7 @@ export class HostProcess {
     if (typeof state.onSend === 'function') {
       state.onSend(message, (reply) => {
         setImmediate(() => {
-          for (const listener of [...this.#messageListeners]) listener(reply)
+          for (const listener of Array.from(this.#messageListeners)) listener(reply)
         })
       })
     }

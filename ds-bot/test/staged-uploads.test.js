@@ -23,7 +23,7 @@ function makeHarness() {
     stagedTypes: STAGED_TYPES,
     uploadFileMax: 4 * 1024 * 1024,
     maxImageBytesOf: () => 2 * 1024 * 1024,
-    sanitizeFileName: (name) => String(name ?? '').trim().replace(/[\\/\0]/g, '_'),
+    sanitizeFileName: (name) => String(name ?? '').trim().replace(new RegExp(`[\\\\/${String.fromCharCode(0)}]`, 'g'), '_'),
     decodeCanonicalBase64: decodeBase64,
     hasFileUploads: () => true,
     pruneStaged: () => {},

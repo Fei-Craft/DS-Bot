@@ -222,7 +222,7 @@ export function parseScriptCall(rawCode, explicitInputs) {
   const bodyLines = rawLines.slice(lineOffset)
 
   // Phase 2: scan program body for interleaved @input blocks while preserving exact JS line numbers.
-  const outputLines = new Array(lineOffset).fill('')
+  const outputLines = Array.from({ length: lineOffset }, () => '')
   let bodyIdx = 0
   while (bodyIdx < bodyLines.length) {
     const lineText = bodyLines[bodyIdx]

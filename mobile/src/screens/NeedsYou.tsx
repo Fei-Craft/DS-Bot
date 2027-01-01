@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { INBOX_SECTIONS, inboxTag } from '../../../ds-bot/src/shared/inbox-text.js'
 import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
-import type { Bot, Room, TeamState } from '../connection.ts'
+import type { Bot, TeamState } from '../connection.ts'
 import {
   chatTargetOf,
   filterInboxItems,

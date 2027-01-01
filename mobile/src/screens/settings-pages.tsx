@@ -603,7 +603,7 @@ export function Updates({ navigation }: any) {
 }
 
 export function About({ navigation }: any) {
-  const { p } = useTheme()
+  useTheme()
   const { call, computer } = useTeam()
   const appUpdate = useAppUpdate()
   const anState = useMobileAnnouncements()

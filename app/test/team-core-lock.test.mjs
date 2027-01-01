@@ -12,8 +12,6 @@ import { build } from 'esbuild'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '../..')
-const CLIENT_DIR = path.join(REPO_ROOT, 'ds-bot/src/client')
-const APP_UI_DIR = path.join(REPO_ROOT, 'app/ui/src')
 
 const require = createRequire(import.meta.url)
 const realReact = require('react')
@@ -296,7 +294,7 @@ async function bootPlugin({ callHandler, storageData = {}, dshUpdates = null, ow
     return {
       getSnapshot: () => val,
       subscribe: (fn) => { subs.add(fn); return () => subs.delete(fn) },
-      set: (next) => { val = typeof next === 'function' ? next(val) : next; for (const fn of [...subs]) fn() },
+      set: (next) => { val = typeof next === 'function' ? next(val) : next; for (const fn of Array.from(subs)) fn() },
     }
   }
   const sessionsList = makeObservable({

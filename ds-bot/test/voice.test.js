@@ -15,7 +15,7 @@ const bundle = await build({
 const module = { exports: {} }
 let activeHooks = null
 const defaultHooks = {
-  createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children: children.length <= 1 ? children[0] : children } }),
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.length <= 1 ? children[0] : children } }),
   Fragment: 'fragment',
   useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
   useEffect: () => {},
@@ -178,7 +178,7 @@ function mountPod(props) {
   const hooks = {
     createElement: (type, p, ...children) => ({
       type,
-      props: { ...(p ?? {}), children: children.length === 0 ? undefined : children.length === 1 ? children[0] : children },
+      props: { ...p, children: children.length === 0 ? undefined : children.length === 1 ? children[0] : children },
     }),
     Fragment: 'fragment',
     useState(initial) {

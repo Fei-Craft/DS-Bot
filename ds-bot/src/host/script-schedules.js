@@ -1862,7 +1862,7 @@ export function createScriptSchedules(rt) {
     ctx.effect(() => () => {
       disposed = true
       clearTimer()
-      for (const controller of [...inflightControllers]) {
+      for (const controller of Array.from(inflightControllers)) {
         controller.abort(new Error('Host shutting down'))
       }
       inflightControllers.clear()

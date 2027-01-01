@@ -49,7 +49,7 @@ export function install(rt) {
     if (!OPEN_STATUSES.includes(task.status)) return { error: 'That task is already finished.' }
     if (task.botId !== botId) return { error: `Task ${task.id} belongs to another member.` }
     if (status !== undefined && !OPEN_STATUSES.includes(status)) {
-      return { error: `A running task\'s status is ${OPEN_STATUSES.join(', ')}; finish it with complete or cancel.` }
+      return { error: `A running task's status is ${OPEN_STATUSES.join(', ')}; finish it with complete or cancel.` }
     }
     // The Bot is back on the work, whether or not it saw the block.
     if (task.blocked !== undefined) {

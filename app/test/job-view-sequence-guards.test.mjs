@@ -92,7 +92,7 @@ function createFeed() {
       return () => { listeners.delete(fn) }
     },
     emit(event, data) {
-      for (const fn of [...listeners]) fn(event, data)
+      for (const fn of Array.from(listeners)) fn(event, data)
     },
   }
 }
@@ -101,7 +101,7 @@ function createHarness(callHandler) {
   let active = null
   const createElement = (type, props, ...children) => ({
     type,
-    props: { ...(props ?? {}), children: children.flat(Infinity) },
+    props: { ...props, children: children.flat(Infinity) },
   })
   let idSeq = 0
   const depsChanged = (prev, deps) => (

@@ -17,7 +17,6 @@ import {
   readProxyPrefs,
   redactProxyUrl,
   toChromiumProxyConfig,
-  validateProxyPrefs,
   writeProxyPrefs,
 } from '../src/proxy-prefs.mjs'
 

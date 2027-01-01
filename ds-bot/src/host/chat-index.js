@@ -1463,7 +1463,7 @@ export function install(rt) {
           subTerms.push(piece)
         }
       }
-      if (subTerms.length > 0 && subTerms.some(piece => !terms.includes(piece))) {
+      if (subTerms.some(piece => !terms.includes(piece))) {
         every = false
         highlightTerms = subTerms
         rows = anyOf(subTerms)
@@ -1534,7 +1534,7 @@ export function install(rt) {
           subTerms.push(piece)
         }
       }
-      if (subTerms.length > 0 && subTerms.some(piece => !terms.includes(piece))) {
+      if (subTerms.some(piece => !terms.includes(piece))) {
         every = false
         highlightTerms = subTerms
         rows = anyOf(subTerms)
@@ -1625,7 +1625,7 @@ export function install(rt) {
             subTerms.push(piece)
           }
         }
-        if (subTerms.length > 0 && subTerms.some(piece => !terms.includes(piece))) {
+        if (subTerms.some(piece => !terms.includes(piece))) {
           every = false
           highlightTerms = subTerms
           rows = rankPartial(subTerms)

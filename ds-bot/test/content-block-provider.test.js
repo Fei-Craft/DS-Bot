@@ -322,6 +322,6 @@ test('parseEmbeddedJsonObject handles pathological malformed braces in linear ti
   assert.ok(elapsedMs < 1000, `malformed brace payloads must scan linearly, took ${elapsedMs.toFixed(1)}ms`)
 
   // A truncated outer JSON error must not slide into an inner quoted `{"code":"content_filter"}` fragment.
-  const truncated = '400 {"error":{"code":"invalid_request_error","message":"echoed {\\"code\\":\\"content_filter\\"} and {\"code\":\"content_filter\"} ...[truncated'
+  const truncated = '400 {"error":{"code":"invalid_request_error","message":"echoed {\\"code\\":\\"content_filter\\"} and {"code":"content_filter"} ...[truncated'
   assert.equal(codeOf(truncated), 'INVALID_REQUEST')
 })

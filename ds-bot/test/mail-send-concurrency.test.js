@@ -1397,7 +1397,7 @@ test('P2-1: onAdopted reloading state.mailRequests mid-send reconciles the adopt
     // store.adopt() replaces state.mailRequests with fresh JSON objects and fires onAdopted ->
     // reconcileStrandedMailSends(), which skips originalRequest.id because it is in flight.
     const onDisk = readDiskState(home)
-    onDisk.prefs = { ...(onDisk.prefs ?? {}), externalTouch: `mid-send-${mode}` }
+    onDisk.prefs = { ...onDisk.prefs, externalTouch: `mid-send-${mode}` }
     writeFileSync(join(home, 'state.json'), JSON.stringify(onDisk))
     rmSync(join(home, 'state.lock'), { force: true })
     await rt.refresh()

@@ -232,9 +232,9 @@ async function main(argv) {
       console.error(`release-notes: manifest version ${loaded.version} does not match ${version}`)
       process.exit(1)
     }
-    baseSizes = { ...(loaded.sizes ?? {}) }
-    baseHashes = { ...(loaded.hashes ?? {}) }
-    baseExternal = { ...(loaded.externalPackages ?? {}) }
+    baseSizes = { ...loaded.sizes }
+    baseHashes = { ...loaded.hashes }
+    baseExternal = { ...loaded.externalPackages }
   }
 
   const externalPackages = { ...baseExternal, ...opts.externalPackages }

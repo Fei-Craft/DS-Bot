@@ -299,7 +299,7 @@ test('P2-21: after 3 chunk failures with rightPluginEntries keeping needsRightPa
   assert.deepEqual(calls, [0, 1, 2, 3], 'opening right panel must trigger a cache-busted retry at attempt=3')
   const workspace = app.workspaceOf(tree)
   assert.deepEqual(
-    [...workspace.menuItems.map(item => ({ id: item.id, label: item.label }))],
+    workspace.menuItems.map(item => ({ id: item.id, label: item.label })),
     [{ id: 'plugin:notes', label: 'Notes' }],
     'resolved chunk populates right-panel plugin menu',
   )

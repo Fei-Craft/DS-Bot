@@ -172,7 +172,7 @@ test('replaceSync drops @import and normalizes escapes into CSSOM', async () => 
     assert.equal(behavior.importRules, 1, 'the @import rule itself never parses')
     // Whatever the escape spelled, CSSOM hands the sanitizer the decoded form, which the
     // lexical scan flags. This asserts the normalization premise the design relies on.
-    assert.ok(/^url\(/.test(behavior.backgroundValue), `escape normalized to url(): ${behavior.backgroundValue}`)
+    assert.ok(behavior.backgroundValue.startsWith('url('), `escape normalized to url(): ${behavior.backgroundValue}`)
   } finally {
     await browser.close()
     server.close()

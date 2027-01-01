@@ -39,7 +39,7 @@ export function searchSelectorPatch(profile) {
   const fixSearch = searchStale && original.config?.searchProvider !== 'auto'
   const fixFetch = fetchStale && original.config?.fetchProvider !== 'auto'
   if (!fixSearch && !fixFetch) return undefined
-  const nextConfig = { ...(web?.config ?? {}) }
+  const nextConfig = { ...web?.config }
   if (fixSearch) {
     if (original.config?.searchProvider !== undefined) nextConfig.searchProvider = original.config.searchProvider
     else delete nextConfig.searchProvider

@@ -8535,7 +8535,7 @@ export function install(rt) {
   }
 
   ctx.effect?.(() => () => {
-    for (const id of [...restNotes.keys()]) cancelRestNote(id)
+    for (const id of Array.from(restNotes.keys())) cancelRestNote(id)
   }, 'ds-bot: notes written ahead')
 
   // At the end of a turn past the check line, the steward decides once. Either way
@@ -10332,7 +10332,7 @@ export function install(rt) {
     scheduleTailPermsTighten()
   })
   const flushPendingTailsSync = () => {
-    for (const [botId, entry] of [...pendingTailSnapshots.entries()]) {
+    for (const [botId, entry] of Array.from(pendingTailSnapshots.entries())) {
       pendingTailSnapshots.delete(botId)
       if (entry.expectRevision !== undefined) continue
       try {

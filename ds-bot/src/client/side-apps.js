@@ -67,7 +67,7 @@ const normWidth = (w) => {
 const listeners = new Set()
 let version = 0
 
-const notify = () => { version += 1; sync(); for (const fn of [...listeners]) fn() }
+const notify = () => { version += 1; sync(); for (const fn of Array.from(listeners)) fn() }
 
 export const subscribeSideApps = (fn) => {
   if (typeof fn !== 'function') return () => {}

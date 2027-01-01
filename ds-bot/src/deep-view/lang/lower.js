@@ -169,7 +169,7 @@ function mapAst(node, fn) {
     case "UnaryOp":
       return { ...mapped, operand: mapAst(mapped.operand, fn) };
     case "Ternary":
-      return { ...mapped, cond: mapAst(mapped.cond, fn), then: mapAst(mapped.then, fn), else: mapAst(mapped.else, fn) };
+      return { ...mapped, cond: mapAst(mapped.cond, fn), consequent: mapAst(mapped.consequent, fn), else: mapAst(mapped.else, fn) };
     case "Comp":
     case "Call":
       return { ...mapped, args: mapped.args.map((arg) => mapAst(arg, fn)) };

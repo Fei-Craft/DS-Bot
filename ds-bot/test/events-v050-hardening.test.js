@@ -9689,7 +9689,7 @@ test('PR4697-R23-1: deleted circuit-broken Watch recovery honors authentic watch
   // --- P1 Case A: Bot-created mail Watch deleted after leader hit rate_limit DLQ, and
   // creator bot 'b2' is in connectors.mail.offFor -> folded mail event MUST be denied
   // (denied_source_scope) and NEVER laundered into dead-letters.json with createdBy:'user'!
-  h.rt.state.connectors = { ...(h.rt.state.connectors ?? {}), mail: { offFor: ['b2'] } }
+  h.rt.state.connectors = { ...h.rt.state.connectors, mail: { offFor: ['b2'] } }
   const mailEv1 = await h.rt.events.ledger.recordEvent({
     source: { kind: 'mail', id: 'mail-1', name: 'Mail' },
     eventType: 'mail.message',

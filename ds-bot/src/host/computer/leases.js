@@ -61,14 +61,14 @@ export function createLeases({ idleMs = IDLE_MS, now = Date.now, onChange = () =
     })),
     /** The holder's turn ended: leases taken by that session go free. */
     endSession: (sessionId) => {
-      for (const [key, lease] of [...leases]) if (lease.sessionId === sessionId) drop(key)
+      for (const [key, lease] of Array.from(leases)) if (lease.sessionId === sessionId) drop(key)
     },
     /** Stop or takeover: everything this Bot holds goes free. */
     releaseBot: (botId) => {
-      for (const [key, lease] of [...leases]) if (lease.botId === botId) drop(key)
+      for (const [key, lease] of Array.from(leases)) if (lease.botId === botId) drop(key)
     },
     releaseAll: () => {
-      for (const key of [...leases.keys()]) drop(key)
+      for (const key of Array.from(leases.keys())) drop(key)
     },
     dispose: () => {
       for (const lease of leases.values()) clearTimeout(lease.timer)

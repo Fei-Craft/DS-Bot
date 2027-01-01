@@ -24,7 +24,7 @@ function makeListenerHub() {
       map.get(`${type}:${Boolean(opts)}`)?.delete(fn)
     },
     emit: (type, event, capture) => {
-      for (const fn of [...(map.get(`${type}:${Boolean(capture)}`) ?? [])]) fn(event)
+      for (const fn of Array.from((map.get(`${type}:${Boolean(capture)}`) ?? []))) fn(event)
     },
   }
 }

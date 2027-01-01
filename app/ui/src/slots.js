@@ -252,7 +252,7 @@ export function createSlotRegistry() {
     declare(name, spec) {
       if (specs.has(name)) throw new Error(`Slot "${name}" is already declared`)
       specs.set(name, spec)
-      const update = () => { for (const sync of [...(injections.get(name) ?? [])]) sync() }
+      const update = () => { for (const sync of Array.from((injections.get(name) ?? []))) sync() }
       let active = true
       const undeclare = () => {
         if (!active) return

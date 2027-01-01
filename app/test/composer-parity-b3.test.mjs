@@ -159,7 +159,7 @@ const removeMapListener = (map, type, fn) => {
   map.get(type)?.delete(fn)
 }
 const dispatchMap = (map, type, event) => {
-  for (const fn of [...(map.get(type) ?? [])]) fn(event)
+  for (const fn of Array.from((map.get(type) ?? []))) fn(event)
 }
 
 const fakeWindow = {

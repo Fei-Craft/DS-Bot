@@ -66,7 +66,7 @@ export function stripPrettyWhitespace(doc) {
       if (node.data.trim() === '' && !preserved(node.parentNode) && !TEXT_TAGS.has(node.parentNode?.tagName)) drop.push(node)
       return
     }
-    for (const child of [...node.childNodes]) walk(child)
+    for (const child of Array.from(node.childNodes)) walk(child)
   }
   walk(doc.documentElement)
   for (const node of drop) node.parentNode.removeChild(node)
@@ -106,7 +106,7 @@ export function textOf(node, { skipDeleted = true } = {}) {
     if (el.nodeType === 3 || el.nodeType === 4) { if (!deleted) out += el.data; return }
     if (el.nodeType !== 1) return
     const gone = deleted || (skipDeleted && (el.tagName === 'w:del' || el.tagName === 'w:moveFrom'))
-    for (const child of [...el.childNodes]) walk(child, gone)
+    for (const child of Array.from(el.childNodes)) walk(child, gone)
   }
   walk(node, false)
   return out

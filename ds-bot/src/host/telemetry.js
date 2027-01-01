@@ -715,7 +715,23 @@ export function install(rt) {
       new Error(`Blocked auxiliary LLM call (${purpose}) for private session "${sid}" to unauthorized provider "${targetProvider || 'unknown'}"`),
       { code: 'PRIVATE_BOT_AUXILIARY_PROVIDER_BLOCKED', sessionId: sid, purpose, provider: targetProvider },
     )
-    return (async function* () { throw error }())
+    let done = false
+    return {
+      async next() {
+        if (done) return { value: undefined, done: true }
+        done = true
+        throw error
+      },
+      async return(value) {
+        done = true
+        return { value, done: true }
+      },
+      async throw(err) {
+        done = true
+        throw err
+      },
+      [Symbol.asyncIterator]() { return this },
+    }
   }, { prepend: true })
 
   const detectSurface = () => {

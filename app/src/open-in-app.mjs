@@ -236,7 +236,7 @@ export function detectInstalledApps({
       { id: 'phpstorm', name: 'PhpStorm', category: 'editor', jb: ['PhpStorm', 'phpstorm64.exe'] },
       {
         id: 'windows-terminal', name: 'Windows Terminal', category: 'terminal',
-        paths: [...(localApp ? [`${localApp}\\Microsoft\\WindowsApps\\wt.exe`] : [])],
+        paths: localApp ? [`${localApp}\\Microsoft\\WindowsApps\\wt.exe`] : [],
         bins: ['wt.exe'],
       },
       {

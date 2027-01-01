@@ -380,7 +380,7 @@ export function install(rt, host) {
         try { server.closeAllConnections?.() } catch {}
       }
     }
-    await Promise.allSettled([...closingServers.values()])
+    await Promise.allSettled(Array.from(closingServers.values()))
   }
 
   const abortSetup = ({ force = false } = {}) => {
@@ -1264,7 +1264,7 @@ export function install(rt, host) {
 
   function syncTools() {
     const desired = new Set(activeToolNames())
-    for (const name of [...mountedTools]) {
+    for (const name of Array.from(mountedTools)) {
       if (!desired.has(name)) {
         mountedTools.delete(name)
         rt.removeTeamTool?.(name)
@@ -2210,7 +2210,7 @@ export function install(rt, host) {
     probeEpoch += 1
     abortSetup({ force: true })
     disposeController.abort(new Error('X connector is closed'))
-    for (const name of [...mountedTools]) {
+    for (const name of Array.from(mountedTools)) {
       mountedTools.delete(name)
       rt.removeTeamTool?.(name)
     }

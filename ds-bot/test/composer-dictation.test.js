@@ -58,7 +58,7 @@ const win = {
     listeners.get(key)?.delete(fn)
   },
   dispatch(type, event = {}, capture = false) {
-    for (const fn of [...(listeners.get(`${type}:${Boolean(capture)}`) ?? [])]) fn(event)
+    for (const fn of Array.from((listeners.get(`${type}:${Boolean(capture)}`) ?? []))) fn(event)
   },
 }
 

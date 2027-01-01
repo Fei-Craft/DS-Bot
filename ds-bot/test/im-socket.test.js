@@ -82,7 +82,7 @@ const fakeSocket = () => {
       if (this.readyState !== 3) this.readyState = 2
     },
     terminate() { this.terminateCalls += 1; this.readyState = 3 },
-    emitClose() { for (const fn of [...listeners.close]) fn({ code: 1000 }) },
+    emitClose() { for (const fn of Array.from(listeners.close)) fn({ code: 1000 }) },
   }
 }
 
@@ -786,7 +786,7 @@ test('startSocketPing detects silent peers, resets on pong/ping/message, and no-
       pings: 0,
       on(ev, fn) { (map.get(ev) ?? map.set(ev, new Set()).get(ev)).add(fn) },
       off(ev, fn) { map.get(ev)?.delete(fn) },
-      emit(ev, ...args) { for (const fn of [...(map.get(ev) ?? [])]) fn(...args) },
+      emit(ev, ...args) { for (const fn of Array.from(map.get(ev) ?? [])) fn(...args) },
       listenerCount(ev) { return map.get(ev)?.size ?? 0 },
       ping() { this.pings += 1 },
     }

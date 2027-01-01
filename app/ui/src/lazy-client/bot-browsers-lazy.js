@@ -85,7 +85,7 @@ export function createBotBrowsers(options) {
   let offPreViews = null
 
   const notifyReady = () => {
-    for (const listener of [...readyListeners]) {
+    for (const listener of Array.from(readyListeners)) {
       try { listener() } catch { /* listener failure */ }
     }
   }

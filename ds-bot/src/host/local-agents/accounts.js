@@ -758,7 +758,7 @@ export class AccountManager {
             { code: 'bot/unsupported' },
           )
         }
-        const envForLookup = cleanEnv({ ...(adapter.loginFlow.extraEnv ?? {}), ...(spec.env ?? {}) })
+        const envForLookup = cleanEnv({ ...adapter.loginFlow.extraEnv, ...spec.env })
         ptyPython = (this.deps.findExecutable ?? findExecutable)('python3', { env: envForLookup })
         if (typeof ptyPython !== 'string' || ptyPython === '') {
           throw Object.assign(
@@ -806,7 +806,7 @@ export class AccountManager {
   }
 
   spawnLogin(run, executable, args) {
-    const env = cleanEnv({ ...(run.adapter.loginFlow.extraEnv ?? {}), ...(run.spec.env ?? {}) })
+    const env = cleanEnv({ ...run.adapter.loginFlow.extraEnv, ...run.spec.env })
     const processGroup = process.platform !== 'win32'
     let cmd = executable
     let cmdArgs = args

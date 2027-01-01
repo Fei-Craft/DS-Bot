@@ -188,8 +188,6 @@ const makeSession = (partition = 'default') => {
   return Object.assign(new EventEmitter(), {
     cookies: cookieJar,
     webRequest,
-    setPermissionRequestHandler() {},
-    setPermissionCheckHandler() {},
     setDevicePermissionHandler() {},
     setDisplayMediaRequestHandler() {},
     clearStorageData: async () => {},
