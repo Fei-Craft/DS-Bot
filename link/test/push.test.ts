@@ -47,7 +47,12 @@ test('sealPushEnvelope and openPushEnvelope authenticate host sender and reject 
 
   const opened = openPushEnvelope(phone.privateKey, phone.publicKey, host.publicKey, envelope)
   assert.equal(opened.hostDeviceId, hostId)
+  assert.equal(opened.payload.chatDone, undefined)
   assert.deepEqual(opened.payload, payload)
+
+  const withChatDone = sealPushEnvelope(host.privateKey, host.publicKey, phone.publicKey, { ...payload, chatDone: true })
+  const openedChatDone = openPushEnvelope(phone.privateKey, phone.publicKey, host.publicKey, withChatDone)
+  assert.equal(openedChatDone.payload.chatDone, true)
 
   // Attacker with phone public key and hostDeviceId but NOT host private key cannot forge an envelope.
   const attackerEnvelope = sealPushEnvelope(forgedHost.privateKey, forgedHost.publicKey, phone.publicKey, payload)

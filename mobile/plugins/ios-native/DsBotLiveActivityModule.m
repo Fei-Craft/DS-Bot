@@ -28,6 +28,7 @@ RCT_EXTERN_METHOD(notifyLocal:(NSString *)identifier
                   publicBody:(NSString *)publicBody
                   deepLink:(NSString *)deepLink
                   urgent:(BOOL)urgent
+                  silent:(BOOL)silent
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 

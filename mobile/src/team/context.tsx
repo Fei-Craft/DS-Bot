@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { Platform } from 'react-native'
 import type { PhoneIdentity, SavedComputer } from '../store.ts'
-import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
+import { listComputers, onPrefsChange, readPrefs, setComputerSupportsChatDone } from '../store.ts'
 import * as SecureStore from '../storage'
 import type { TeamState } from '../connection.ts'
 import { offline, useTeamLink, type TeamLinkHooks } from './link.ts'
@@ -65,6 +65,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setForegroundLinkOnline(computer.hostDeviceId, true)
       void syncBackgroundConnectionSubtitle(true, computer.name)
       void syncPushEndpointWithHost(computer.hostDeviceId, rawCall, hello.capabilities)
+      void setComputerSupportsChatDone(computer.hostDeviceId, hello.capabilities.includes('chat-done')).catch(() => {})
     },
     onDisconnected: () => {
       setForegroundLinkOnline(computer.hostDeviceId, false)
@@ -85,11 +86,40 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     return onUnifiedPushEvent(event => {
       if (!link.online || !link.hello?.capabilities?.includes('push-register')) return
       if (event.type === 'endpoint' && event.endpoint) {
-        void registerHostPushEndpoint(computer.hostDeviceId, link.call, event.endpoint)
+        const hostSupportsChatDone = link.hello.capabilities.includes('chat-done')
+        void registerHostPushEndpoint(
+          computer.hostDeviceId,
+          link.call,
+          event.endpoint,
+          hostSupportsChatDone ? undefined : { chatDone: false },
+        )
       } else if (event.type === 'unregistered') {
         void unregisterHostPushEndpoint(computer.hostDeviceId, link.call)
       }
     })
+  }, [link.online, link.hello, link.call, computer.hostDeviceId])
+  const lastPushChatDoneRef = useRef<boolean | undefined>(undefined)
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !link.online) {
+      lastPushChatDoneRef.current = undefined
+      return
+    }
+    const caps = link.hello?.capabilities
+    if (!caps?.includes('push-register') || !caps.includes('chat-done')) return
+    let active = true
+    const syncIfChanged = async (syncRemote: boolean) => {
+      const prefs = readNotifyPrefsFromRecord(await readPrefs())
+      if (!active) return
+      const wantChatDone = prefs.enabled && prefs.replies && prefs.finalResultOnly
+      const prev = lastPushChatDoneRef.current
+      lastPushChatDoneRef.current = wantChatDone
+      if (syncRemote && prev !== undefined && prev !== wantChatDone) {
+        void syncPushEndpointWithHost(computer.hostDeviceId, link.call, caps)
+      }
+    }
+    void syncIfChanged(false)
+    const off = onPrefsChange(() => { void syncIfChanged(true) })
+    return () => { active = false; off() }
   }, [link.online, link.hello, link.call, computer.hostDeviceId])
   const value = useMemo<TeamCtx>(() => ({
     team: link.team,

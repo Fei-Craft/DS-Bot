@@ -930,6 +930,7 @@ export function install(rt, {
     const envelope = sealPushEnvelope(hostIdentity.privateKey, hostIdentity.publicKey, device.identityKey, {
       hostName: trimUtf8(hostname(), PUSH_HOST_MAX_BYTES),
       ...(typeof boot === 'string' ? { boot } : {}),
+      ...(registration?.chatDone === true ? { chatDone: true } : {}),
       notice: compactNotice,
     })
     if (registration?.kind === 'unifiedpush') {
@@ -1029,10 +1030,15 @@ export function install(rt, {
     const preferDsh = effectiveMode() === 'official'
     // A phone paired in both official DSH Remote and custom-relay/direct modes can register
     // the same UnifiedPush endpoint on both device IDs. Skip any endpoint whose peer alias is
-    // currently connected, and deduplicate offline aliases sharing an endpoint (preferring the
-    // pairing matching the active transport mode).
+    // currently connected, deduplicate offline aliases sharing an endpoint first (preferring
+    // the pairing matching the active transport mode), and then apply per-alias capability
+    // filtering so one winning alias consistently governs both `message` and `chat-done`.
     const candidates = (registry?.list() ?? [])
-      .filter(device => device.kind === 'phone' && device.push !== undefined && !isPushBlockedByConnectedPeer(device, connectedNow, peerState))
+      .filter(device => (
+        device.kind === 'phone'
+        && device.push !== undefined
+        && !isPushBlockedByConnectedPeer(device, connectedNow, peerState)
+      ))
       .sort((a, b) => Number(isDshDeviceId(b.deviceId) === preferDsh) - Number(isDshDeviceId(a.deviceId) === preferDsh))
     const seenEndpoints = new Set()
     for (const device of candidates) {
@@ -1041,6 +1047,7 @@ export function install(rt, {
         if (seenEndpoints.has(endpoint)) continue
         seenEndpoints.add(endpoint)
       }
+      if (notice.kind === 'chat-done' && device.push.chatDone !== true) continue
       let queue = pushQueues.get(device.deviceId)
       if (queue === undefined) {
         queue = []
@@ -2051,7 +2058,13 @@ export function install(rt, {
       if (!isValidPushEndpoint(payload?.endpoint, { allowLoopbackHttp: rt.pushAllowLoopbackHttp === true })) {
         return { ok: false, error: { code: 'bot/invalid', message: 'Push endpoint must be a valid https:// URL', details: {} } }
       }
-      registry.setPush(device.deviceId, { kind: 'unifiedpush', endpoint: payload.endpoint, updatedAt: Date.now() })
+      const chatDone = payload.chatDone === true
+      registry.setPush(device.deviceId, {
+        kind: 'unifiedpush',
+        endpoint: payload.endpoint,
+        ...(chatDone ? { chatDone: true } : {}),
+        updatedAt: Date.now(),
+      })
       pushRegistrations.set(device.deviceId, { version: ++pushVersionCounter, endpoint: payload.endpoint })
       reconcileFeed()
       // Notices queued before this registration may have been waiting on a delivery that

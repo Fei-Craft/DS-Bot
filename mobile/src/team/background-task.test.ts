@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
 import { deviceIdFor, dshDeviceIdFor, generateKeyPair, sealPushEnvelope } from '../../../link/src/index.ts'
+import { effectiveNotifyPrefs, isSilentSystemNotification, readNotifyPrefsFromRecord } from './notifications.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let bgMod: typeof import('./background-task.ts')
@@ -17,6 +18,7 @@ interface BgMocks {
   prefs: Record<string, string>
   savedCursor: { boot: string; seq: number } | null
   savedCursors: { hostId: string; boot: string; seq: number }[]
+  savedChatDone: { hostId: string; supportsChatDone: boolean }[]
   delivered: { notice: any; options: any }[]
   statusTexts: string[]
   liveUpdates: any[]
@@ -37,6 +39,7 @@ const mocks: BgMocks = {
   prefs: { notifyEnabled: 'on', notifyBgMode: 'periodic' },
   savedCursor: null,
   savedCursors: [],
+  savedChatDone: [],
   delivered: [],
   statusTexts: [],
   liveUpdates: [],
@@ -104,6 +107,17 @@ before(async () => {
               activeId: globalThis.__bgActiveId ?? globalThis.__bgComputer.hostDeviceId,
               computers: globalThis.__bgComputers ?? [globalThis.__bgComputer],
             })
+            export const setComputerSupportsChatDone = async (hostId, supportsChatDone) => {
+              globalThis.__bgMocks.savedChatDone.push({ hostId, supportsChatDone })
+              if (globalThis.__bgComputer && globalThis.__bgComputer.hostDeviceId === hostId) {
+                globalThis.__bgComputer.supportsChatDone = supportsChatDone
+              }
+              if (Array.isArray(globalThis.__bgComputers)) {
+                for (const item of globalThis.__bgComputers) {
+                  if (item.hostDeviceId === hostId) item.supportsChatDone = supportsChatDone
+                }
+              }
+            }
           `,
         }
       }
@@ -222,6 +236,7 @@ function resetMocks() {
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'periodic' }
   mocks.savedCursor = null
   mocks.savedCursors = []
+  mocks.savedChatDone = []
   mocks.delivered = []
   mocks.statusTexts = []
   mocks.liveUpdates = []
@@ -918,6 +933,104 @@ test('background push wakeup and periodic sync support official DSH Remote HTTPS
     delete (globalThis as any).__bgComputers
     delete (globalThis as any).__bgActiveId
     delete mocks.resolveDshIdentityImpl
+    ;(globalThis as any).__bgComputer = prevComputer
+  }
+})
+
+test('UnifiedPush wakeup propagates host chat-done capability and fails closed for pre-chat-done, unknown, or rolled-back hosts', async () => {
+  const prevComputer = (globalThis as any).__bgComputer
+  const finalOnlyPrefs = readNotifyPrefsFromRecord({ notifyFinalResultOnly: 'on' })
+  const sealReply = (seq: number, kind: 'message' | 'chat-done', text: string, extra: { chatDone?: boolean } = {}) => sealPushEnvelope(
+    hostKeys.privateKey,
+    hostKeys.publicKey,
+    phoneKeys.publicKey,
+    {
+      boot: 'boot-cap',
+      hostName: 'Studio Mac',
+      ...extra,
+      notice: { seq, kind, botId: 'b1', name: 'Chief', text, time: Date.now() },
+    },
+  )
+
+  try {
+    // 1. Pre-chat-done host (persisted supportsChatDone = false, envelope omits chatDone):
+    //    passes supportsChatDone=false so effectiveNotifyPrefs falls back to audible 1:1 replies.
+    resetMocks()
+    ;(globalThis as any).__bgComputer = { ...prevComputer, supportsChatDone: false }
+    await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(sealReply(1, 'message', 'Legacy reply')) })
+    assert.equal(mocks.delivered.length, 1)
+    assert.equal(mocks.delivered[0].options.supportsChatDone, false)
+    assert.equal(mocks.delivered[0].options.advanceCursorOnFilter, false)
+    const legacyEffective = effectiveNotifyPrefs(finalOnlyPrefs, mocks.delivered[0].options.supportsChatDone)
+    assert.equal(legacyEffective.finalResultOnly, false)
+    assert.equal(isSilentSystemNotification(mocks.delivered[0].notice, legacyEffective), false)
+
+    // 2. Unknown capability host (supportsChatDone = undefined, envelope omits chatDone):
+    //    fails closed so 1:1 message is delivered audibly, NOT silently swallowed.
+    resetMocks()
+    ;(globalThis as any).__bgComputer = { ...prevComputer }
+    delete (globalThis as any).__bgComputer.supportsChatDone
+    await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(sealReply(2, 'message', 'Unknown host reply')) })
+    assert.equal(mocks.delivered.length, 1)
+    assert.equal(mocks.delivered[0].options.supportsChatDone, false)
+    const unknownEffective = effectiveNotifyPrefs(finalOnlyPrefs, mocks.delivered[0].options.supportsChatDone)
+    assert.equal(unknownEffective.finalResultOnly, false)
+    assert.equal(isSilentSystemNotification(mocks.delivered[0].notice, unknownEffective), false)
+
+    // 3. Rolled-back host or un-synced offline toggle (cached supportsChatDone = true, envelope omits chatDone):
+    //    envelope is authoritative, so wakeup fails closed to audible 1:1 message instead of waiting for a chat-done that never arrives.
+    resetMocks()
+    ;(globalThis as any).__bgComputer = { ...prevComputer, supportsChatDone: true }
+    await bgMod.runBackgroundTask({ kind: 'push', rawPayload: JSON.stringify(sealReply(3, 'message', 'Rolled back reply')) })
+    assert.equal(mocks.delivered.length, 1)
+    assert.equal(mocks.delivered[0].options.supportsChatDone, false)
+    const rolledBackEffective = effectiveNotifyPrefs(finalOnlyPrefs, mocks.delivered[0].options.supportsChatDone)
+    assert.equal(rolledBackEffective.finalResultOnly, false)
+    assert.equal(isSilentSystemNotification(mocks.delivered[0].notice, rolledBackEffective), false)
+
+    // 4. Opted-in chat-done host advertising chatDone: true in the push envelope:
+    //    progress message is silent, chat-done is audible, and stale cached false is upgraded to true.
+    resetMocks()
+    ;(globalThis as any).__bgComputer = { ...prevComputer, supportsChatDone: false }
+    await bgMod.runBackgroundTask({
+      kind: 'push',
+      rawPayload: JSON.stringify(sealReply(4, 'message', 'Working…', { chatDone: true })),
+    })
+    await bgMod.runBackgroundTask({
+      kind: 'push',
+      rawPayload: JSON.stringify(sealReply(5, 'chat-done', 'All done.', { chatDone: true })),
+    })
+    assert.equal(mocks.delivered.length, 2)
+    assert.equal(mocks.delivered[0].options.supportsChatDone, true)
+    assert.equal(mocks.delivered[1].options.supportsChatDone, true)
+    assert.deepEqual(mocks.savedChatDone, [{ hostId: hostDeviceId, supportsChatDone: true }])
+    const capableEffective = effectiveNotifyPrefs(finalOnlyPrefs, mocks.delivered[0].options.supportsChatDone)
+    assert.equal(capableEffective.finalResultOnly, true)
+    assert.equal(isSilentSystemNotification(mocks.delivered[0].notice, capableEffective), true)
+    assert.equal(isSilentSystemNotification(mocks.delivered[1].notice, capableEffective), false)
+
+    // 5. Periodic sync persists supportsChatDone from hello capabilities (both true and false).
+    resetMocks()
+    ;(globalThis as any).__bgComputer = { ...prevComputer }
+    delete (globalThis as any).__bgComputer.supportsChatDone
+    mocks.openImpl = async () => ({ onClose: () => () => {}, onEvent: () => () => {}, close: async () => {} })
+    mocks.callBotImpl = async (_client, endpoint) => (
+      endpoint === 'hello'
+        ? { api: 1, capabilities: ['push-register', 'chat-done'], boot: 'boot-sync', seq: 1 }
+        : { boot: 'boot-sync', seq: 1, notices: [] }
+    )
+    await bgMod.runBackgroundTask({ kind: 'sync' })
+    assert.deepEqual(mocks.savedChatDone, [{ hostId: hostDeviceId, supportsChatDone: true }])
+
+    resetMocks()
+    mocks.callBotImpl = async (_client, endpoint) => (
+      endpoint === 'hello'
+        ? { api: 1, capabilities: ['push-register'], boot: 'boot-sync', seq: 1 }
+        : { boot: 'boot-sync', seq: 1, notices: [] }
+    )
+    await bgMod.runBackgroundTask({ kind: 'sync' })
+    assert.deepEqual(mocks.savedChatDone, [{ hostId: hostDeviceId, supportsChatDone: false }])
+  } finally {
     ;(globalThis as any).__bgComputer = prevComputer
   }
 })

@@ -66,9 +66,10 @@ export const CAPABILITIES = [
   'file-download-chunks',
   'write-state',
   'push-register',
+  'chat-done',
 ]
 const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
-export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'approval', 'secret', 'connector', 'handoff', 'learning', 'mail', 'computer', 'goal', 'blocked', 'paused', 'alert']
+export const NOTICE_KINDS = ['message', 'group', 'done', 'chat-done', 'question', 'view', 'approval', 'secret', 'connector', 'handoff', 'learning', 'mail', 'computer', 'goal', 'blocked', 'paused', 'alert']
 // The notice each kind of inbox item sends (inbox.js). A source's own kinds send 'alert'.
 const INBOX_NOTICE_KIND = {
   question: 'question', view: 'view', approval: 'approval', secret: 'secret', connector: 'connector',
@@ -638,10 +639,22 @@ export function install(rt) {
     else if (line.kind === 'done') botNotice(line.botId, { kind: 'done', ...base, text: '' })
   }
 
+  const chatTurns = new Map()
+
   // Whatever waits on the user, wherever it was asked: a new inbox item (inbox.js) is
   // one notice. The kind names what waits; the text is the item's own summary, and the
   // phone decides how much of it a notification shows.
   const offInbox = rt.onInboxAdded?.((item) => {
+    if ((item.kind === 'question' || item.kind === 'view') && item.sessionId) {
+      const tracked = chatTurns.get(item.sessionId)
+      const suppressedTurn = rt.live?.get(item.sessionId)?.turn ?? tracked?.turn
+      chatTurns.set(item.sessionId, {
+        botId: tracked?.botId ?? item.botId,
+        turn: suppressedTurn,
+        lastText: '',
+        suppressed: true,
+      })
+    }
     const kind = INBOX_NOTICE_KIND[item.kind] ?? 'alert'
     const room = item.roomId === undefined ? undefined : rt.roomOf(item.roomId)
     const text = item.kind === 'approval' ? item.tool ?? '' : item.text ?? ''
@@ -663,10 +676,29 @@ export function install(rt) {
     const id = session?.id
     if (id === undefined) return
     if (event.type === 'turn/end') {
-      const held = heldNotices.get(id)
-      heldNotices.delete(id)
       const { turn, reason } = event.data ?? {}
-      if (held !== undefined && !['error', 'aborted'].includes(reason?.kind) && rt.live?.get(id)?.retrying !== true && !(state.exchangeTurns[id] ?? []).includes(turn)) botNotice(...held)
+      const reasonKind = reason?.kind
+      const retrying = rt.live?.get(id)?.retrying === true
+      const isExchange = t => t !== undefined && (state.exchangeTurns[id] ?? []).includes(t)
+      const tracked = chatTurns.get(id)
+      const turnMatches = tracked !== undefined && (turn === undefined || tracked.turn === undefined || turn === tracked.turn)
+      const turnSupersedes = tracked !== undefined && typeof turn === 'number' && typeof tracked.turn === 'number' && turn > tracked.turn
+      const staleOlderTurn = tracked !== undefined && !turnMatches && !turnSupersedes
+      if (!staleOlderTurn) {
+        const held = heldNotices.get(id)
+        heldNotices.delete(id)
+        if (tracked !== undefined) chatTurns.delete(id)
+        if (held !== undefined && !['error', 'aborted'].includes(reasonKind) && !retrying && !isExchange(turn)) botNotice(...held)
+        if (
+          turnMatches
+          && tracked.suppressed !== true
+          && !retrying
+          && !isExchange(turn ?? tracked.turn)
+          && reasonKind !== 'aborted' && reasonKind !== 'error' && reasonKind !== 'yielded'
+        ) {
+          botNotice(tracked.botId, { kind: 'chat-done', sessionId: id, text: tracked.lastText })
+        }
+      }
       return
     }
     const room = rt.roomOf(id)
@@ -683,9 +715,10 @@ export function install(rt) {
       ) roomChanged(room.id)
       return
     }
-    if (event.type !== 'assistant/message') return
     const botId = rt.chatOwners.get(id)
-    if (botId === undefined || rt.taskOwners?.has(id) || (state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
+    if (botId === undefined || rt.taskOwners?.has(id)) return
+    if (event.type !== 'assistant/message') return
+    if ((state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
     const liveEntry = rt.live?.get(id)
     const info = liveEntry?.info
     const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
@@ -693,7 +726,11 @@ export function install(rt) {
     const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
     const said = stripReasoning(textOf(content))
     // Nothing for the user after all, also not what it said on the way.
-    if (botTriggered && info.role === 'own-time' && (isPassSentinelText(said) || isTakenBack(said, info.role))) return void heldNotices.delete(id)
+    if (botTriggered && info.role === 'own-time' && (isPassSentinelText(said) || isTakenBack(said, info.role))) {
+      heldNotices.delete(id)
+      chatTurns.delete(id)
+      return
+    }
     const text = content
       .filter(block => block?.type === 'text' && typeof block.text === 'string')
       .map(block => block.text)
@@ -708,6 +745,11 @@ export function install(rt) {
       heldNotices.delete(id)
       botNotice(...notice)
     }
+    const prevTurn = chatTurns.get(id)
+    const msgTurn = event.data?.turn
+    const suppressed = prevTurn?.suppressed === true
+      && (prevTurn.turn === undefined || msgTurn === undefined || prevTurn.turn === msgTurn)
+    chatTurns.set(id, { botId, turn: msgTurn ?? (suppressed ? prevTurn?.turn : undefined), lastText: text, suppressed })
   })
 
   let liveTimer
@@ -726,6 +768,7 @@ export function install(rt) {
   ctx.effect(() => () => {
     for (const timer of roomTimers.values()) clearTimeout(timer)
     roomTimers.clear()
+    chatTurns.clear()
     clearTimeout(liveTimer)
     liveTimer = undefined
     offApproval?.()

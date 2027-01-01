@@ -3,10 +3,16 @@ import { listComputers, readPrefs } from '../store.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
 import { t } from '../ui/i18n.ts'
 import {
+  androidNotificationTag,
   buildOpenChatUrl,
   formatNoticeNotification,
   formatNoticePublicBody,
+  effectiveNotifyPrefs,
+  iosNotificationId,
+  isFinalResultOnlyDone,
+  isSilentSystemNotification,
   notificationTagFor,
+  progressNotificationTag,
   readNotifyPrefsFromRecord,
   shouldPostSystemNotification,
   type NoticeEntry,
@@ -95,13 +101,15 @@ export async function deliverSystemNotice(
     activeChat?: ChatTarget | null
     appActive?: boolean
     dedupe?: boolean
+    advanceCursorOnFilter?: boolean
+    supportsChatDone?: boolean
   },
 ): Promise<boolean> {
   const isAndroid = Platform.OS === 'android' && isAndroidNotificationsAvailable()
   const isIos = Platform.OS === 'ios' && isIosNotificationsAvailable()
   if (!isAndroid && !isIos) return false
   return enqueueHostDelivery(options.hostId, async () => {
-    const prefs = readNotifyPrefsFromRecord(await readPrefs())
+    const prefs = effectiveNotifyPrefs(readNotifyPrefsFromRecord(await readPrefs()), options.supportsChatDone)
     const appActive = options.appActive ?? (AppState.currentState === 'active')
     const classified = shouldPostSystemNotification(notice, prefs, {
       appActive,
@@ -109,9 +117,11 @@ export async function deliverSystemNotice(
       hostId: options.hostId,
     })
     if (classified === null) {
-      // Still advance persisted cursor for filtered background notices so periodic sync
-      // does not repeatedly re-fetch them.
-      if (!appActive && options.dedupe !== false) {
+      // Still advance persisted cursor for ordered background streams so periodic sync
+      // does not repeatedly re-fetch filtered notices. Unordered push wakeups pass
+      // `advanceCursorOnFilter: false` so an overtaking filtered `done` never drops its
+      // preceding `message` alert.
+      if (!appActive && options.dedupe !== false && options.advanceCursorOnFilter !== false) {
         await recordNoticeSeen(options.hostId, options.boot, notice.seq)
       }
       return false
@@ -127,7 +137,11 @@ export async function deliverSystemNotice(
       preview: prefs.preview,
       hostName: multiHost ? options.hostName : undefined,
     })
+    const silent = isSilentSystemNotification(notice, prefs)
     if (isIos) {
+      if (isFinalResultOnlyDone(classified, notice, prefs)) {
+        await cancelIosLocalNotifications(progressNotificationTag(classified.tag))
+      }
       const targetKind = classified.target.kind === 'room' ? 'room' : 'bot'
       const deepLink = buildOpenChatUrl({
         kind: targetKind,
@@ -135,7 +149,7 @@ export async function deliverSystemNotice(
         ...(options.hostId ? { hostId: options.hostId } : {}),
       })
       const publicBody = formatNoticePublicBody(notice)
-      const id = `${classified.tag}:${typeof notice.seq === 'number' ? notice.seq : Date.now()}`
+      const id = iosNotificationId(classified, notice, prefs)
       return postIosLocalNotification({
         id,
         title: copy.title,
@@ -143,16 +157,21 @@ export async function deliverSystemNotice(
         publicBody,
         deepLink,
         urgent: classified.channel === 'needs_you',
+        silent,
       })
     }
+    if (isFinalResultOnlyDone(classified, notice, prefs)) {
+      await cancelNotificationTag(progressNotificationTag(classified.tag))
+    }
     return postNativeNotification({
-      tag: classified.tag,
+      tag: androidNotificationTag(classified, notice, prefs),
       title: copy.title,
       body: copy.body,
       channel: classified.channel,
       targetKind: classified.target.kind === 'room' ? 'room' : 'bot',
       targetId: classified.target.id,
       hostId: options.hostId,
+      silent,
     })
   })
 }
@@ -162,6 +181,9 @@ export async function clearChatNotifications(hostId: string, target: ChatTarget 
   const tag = notificationTagFor(hostId, target)
   if (Platform.OS === 'android' && isAndroidNotificationsAvailable()) {
     await cancelNotificationTag(tag)
+    if (target.kind === 'bot') {
+      await cancelNotificationTag(progressNotificationTag(tag))
+    }
   } else if (Platform.OS === 'ios' && isIosNotificationsAvailable()) {
     await cancelIosLocalNotifications(tag)
   }
@@ -196,9 +218,19 @@ export async function registerHostPushEndpoint(
   hostId: string,
   call: (endpoint: string, payload?: unknown) => Promise<unknown>,
   endpoint: string,
+  options?: { chatDone?: boolean },
 ): Promise<void> {
   try {
-    await call('push-register', { kind: 'unifiedpush', endpoint })
+    let chatDone = options?.chatDone
+    if (chatDone === undefined) {
+      const prefs = readNotifyPrefsFromRecord(await readPrefs())
+      chatDone = prefs.enabled && prefs.replies && prefs.finalResultOnly
+    }
+    await call('push-register', {
+      kind: 'unifiedpush',
+      endpoint,
+      ...(chatDone ? { chatDone: true } : {}),
+    })
     setHostPushSyncState(hostId, 'synced')
   } catch {
     setHostPushSyncState(hostId, 'failed')
@@ -223,7 +255,9 @@ export async function syncPushEndpointWithHost(
   const status = await getBackgroundStatus()
   if (status === null) return
   if (status.unifiedPushEndpoint) {
-    await registerHostPushEndpoint(hostId, call, status.unifiedPushEndpoint)
+    const prefs = readNotifyPrefsFromRecord(await readPrefs())
+    const chatDone = capabilities.includes('chat-done') && prefs.enabled && prefs.replies && prefs.finalResultOnly
+    await registerHostPushEndpoint(hostId, call, status.unifiedPushEndpoint, { chatDone })
   } else if (status.unifiedPushDisabled) {
     // Clean up any stale registration on a computer that was offline when UnifiedPush was turned off.
     await unregisterHostPushEndpoint(hostId, call)

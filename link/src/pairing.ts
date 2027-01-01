@@ -13,6 +13,7 @@ export interface PushSubscription {
   kind: 'unifiedpush'
   endpoint: string
   updatedAt: number
+  chatDone?: boolean
 }
 
 export interface PairedDevice {

@@ -24,6 +24,7 @@ export interface NotifyPrefs {
   liveActivity: boolean
   needsYou: boolean
   replies: boolean
+  finalResultOnly: boolean
   groups: boolean
   preview: boolean
   banners: boolean
@@ -62,7 +63,7 @@ export const NEEDS_YOU_NOTICE_KINDS = new Set([
   'alert',
 ])
 
-export const REPLY_NOTICE_KINDS = new Set(['message', 'done'])
+export const REPLY_NOTICE_KINDS = new Set(['message', 'done', 'chat-done'])
 export const GROUP_NOTICE_KINDS = new Set(['group'])
 
 export const ALL_NOTICE_KINDS = new Set([
@@ -98,6 +99,7 @@ export function readNotifyPrefsFromRecord(prefs: Record<string, string>): Notify
     liveActivity: prefs.notifyLiveActivity !== 'off',
     needsYou: prefs.notifyNeedsYou !== 'off',
     replies: prefs.notifyReplies !== 'off',
+    finalResultOnly: prefs.notifyFinalResultOnly === 'on',
     groups: prefs.notifyGroups !== 'off',
     preview: prefs.notifyPreview !== 'off',
     banners: prefs.banners !== 'off',
@@ -145,10 +147,66 @@ export function shouldPostSystemNotification(
   if (info.category === 'needs_you' && !prefs.needsYou) return null
   if (info.category === 'replies' && !prefs.replies) return null
   if (info.category === 'groups' && !prefs.groups) return null
+  // 1:1 turn-end `chat-done` alerts only when final-result-only mode silenced intermediate
+  // messages; legacy `done` notices keep their original behavior across all chats.
+  if (notice.kind === 'chat-done' && !prefs.finalResultOnly) return null
   // While the app is active in foreground, in-app banners handle other chats and
   // the open chat already displays its own live stream and cards.
   if (ctx.appActive) return null
   return info
+}
+
+export function effectiveNotifyPrefs(prefs: NotifyPrefs, supportsChatDone?: boolean): NotifyPrefs {
+  if (!prefs.finalResultOnly) return prefs
+  // Fail closed whenever the host's `chat-done` capability is unknown or absent, or when
+  // the parent Notifications / Replies switches hide the Final result only toggle in Settings.
+  if (supportsChatDone !== true || !prefs.enabled || !prefs.replies) {
+    return { ...prefs, finalResultOnly: false }
+  }
+  return prefs
+}
+
+export function isSilentSystemNotification(notice: NoticeEntry, prefs: NotifyPrefs): boolean {
+  const isRoom = typeof notice.roomId === 'string' && notice.roomId !== ''
+  return prefs.finalResultOnly && notice.kind === 'message' && !isRoom
+}
+
+export function shouldShowInAppBanner(notice: NoticeEntry, prefs: NotifyPrefs, supportsChatDone?: boolean): boolean {
+  const effective = effectiveNotifyPrefs(prefs, supportsChatDone)
+  const isRoom = typeof notice.roomId === 'string' && notice.roomId !== ''
+  if (isRoom) return true
+  if (notice.kind === 'chat-done') return effective.finalResultOnly
+  if (notice.kind === 'message') return !effective.finalResultOnly
+  return true
+}
+
+export function progressNotificationTag(tag: string): string {
+  return `${tag}:progress`
+}
+
+export function isFinalResultOnlyProgress(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): boolean {
+  return prefs.finalResultOnly && classified.target.kind === 'bot' && notice.kind === 'message'
+}
+
+export function isFinalResultOnlyDone(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): boolean {
+  return prefs.finalResultOnly && classified.target.kind === 'bot' && notice.kind === 'chat-done'
+}
+
+export function androidNotificationTag(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): string {
+  // Keep silent intermediate progress on its own tag so a later turn's silent message
+  // never overwrites an unread final-result `done` notification in the shade.
+  return isFinalResultOnlyProgress(classified, notice, prefs)
+    ? progressNotificationTag(classified.tag)
+    : classified.tag
+}
+
+export function iosNotificationId(classified: ClassifiedNotice, notice: NoticeEntry, prefs: NotifyPrefs): string {
+  // Keep silent intermediate progress on a dedicated per-chat identifier so Turn 2's
+  // silent progress never removes Turn 1's unread audible `done` alert.
+  if (isFinalResultOnlyProgress(classified, notice, prefs)) {
+    return progressNotificationTag(classified.tag)
+  }
+  return `${classified.tag}:${typeof notice.seq === 'number' ? notice.seq : Date.now()}`
 }
 
 export function formatNoticeNotification(
@@ -201,7 +259,8 @@ export function formatNoticeNotification(
     case 'alert':
       return { title, body: show ? snippet : t('Waiting for you') }
     case 'done':
-      return { title, body: t('Finished') }
+    case 'chat-done':
+      return { title, body: show ? snippet : t('Finished') }
     case 'group':
       return { title, body: show ? snippet : t('New group message') }
     default:

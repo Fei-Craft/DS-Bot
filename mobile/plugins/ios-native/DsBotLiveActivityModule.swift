@@ -154,7 +154,7 @@ final class DsBotLiveActivityModule: NSObject {
     }
   }
 
-  @objc(notifyLocal:title:body:publicBody:deepLink:urgent:resolver:rejecter:)
+  @objc(notifyLocal:title:body:publicBody:deepLink:urgent:silent:resolver:rejecter:)
   func notifyLocal(
     _ identifier: String,
     title: String,
@@ -162,6 +162,7 @@ final class DsBotLiveActivityModule: NSObject {
     publicBody: String,
     deepLink: String,
     urgent: Bool,
+    silent: Bool,
     resolver resolve: @escaping (Any?) -> Void,
     rejecter reject: @escaping (String?, String?, Error?) -> Void
   ) {
@@ -179,15 +180,22 @@ final class DsBotLiveActivityModule: NSObject {
       let content = UNMutableNotificationContent()
       content.title = title.isEmpty ? "DS Bot" : title
       content.body = body.isEmpty ? publicBody : body
-      content.sound = .default
+      if !silent {
+        content.sound = .default
+      }
       content.categoryIdentifier = urgent ? Self.urgentCategoryId : Self.replyCategoryId
       if deepLink.hasPrefix("dsbot://") {
         content.userInfo = ["deepLink": deepLink]
       }
       if #available(iOS 15.0, *) {
-        let canBreakFocus = settings.timeSensitiveSetting == .enabled
-        content.interruptionLevel = (urgent && canBreakFocus) ? .timeSensitive : .active
-        content.relevanceScore = urgent ? 1.0 : 0.6
+        if silent {
+          content.interruptionLevel = .passive
+          content.relevanceScore = 0.2
+        } else {
+          let canBreakFocus = settings.timeSensitiveSetting == .enabled
+          content.interruptionLevel = (urgent && canBreakFocus) ? .timeSensitive : .active
+          content.relevanceScore = urgent ? 1.0 : 0.6
+        }
       }
 
       let safeId = identifier.isEmpty ? UUID().uuidString : identifier

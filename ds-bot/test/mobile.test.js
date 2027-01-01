@@ -435,6 +435,113 @@ test('a Bot\'s own chat message and its question card are notices; a hidden Bot-
   assert.equal(notices[3].text, 'Ship it?')
 })
 
+test('a 1:1 Bot turn emits a turn-end done notice carrying the final message text, skipping aborted, error, hidden, and empty turns', async (t) => {
+  const { call, ctx, emit, rt, stop } = start()
+  t.after(stop)
+  const { writer } = await team(call)
+  const { boot, seq } = (await call('hello', {})).value
+  const chat = rt.chatOf(writer.id)
+
+  // Multi-step turn: two progress messages then final reply + completed turn/end.
+  await emit(chat, { type: 'assistant/message', data: { turn: 10, message: { content: [{ type: 'text', text: 'Checking logs…' }] } } })
+  await emit(chat, { type: 'assistant/message', data: { turn: 10, message: { content: [{ type: 'text', text: 'All tests passed.' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 10, reason: { kind: 'completed' } } })
+
+  // Aborted turn does not emit done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 11, message: { content: [{ type: 'text', text: 'Halfway there' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 11, reason: { kind: 'aborted' } } })
+
+  // Error turn does not emit done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 12, message: { content: [{ type: 'text', text: 'Trying again' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 12, reason: { kind: 'error' } } })
+
+  // Hidden [PASS] turn emits neither message nor done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 13, message: { content: [{ type: 'text', text: '[PASS]' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 13, reason: { kind: 'completed' } } })
+
+  // Bot-to-bot exchange turn emits neither message nor done.
+  rt.state.exchangeTurns[chat] = [14]
+  await emit(chat, { type: 'assistant/message', data: { turn: 14, message: { content: [{ type: 'text', text: 'Internal handoff' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 14, reason: { kind: 'completed' } } })
+
+  // Mismatched turn/end after an unclosed turn does not leak stale text.
+  await emit(chat, { type: 'assistant/message', data: { turn: 15, message: { content: [{ type: 'text', text: 'Unclosed turn' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 16, reason: { kind: 'completed' } } })
+
+  // Yielded turn (e.g. ask_user / show_view pausing for user input) does not emit done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 17, message: { content: [{ type: 'text', text: 'Need your choice' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 17, reason: { kind: 'yielded' } } })
+
+  // A turn that opens a question card via ask_user and ends via fallback 'completed' does not emit a false done,
+  // even if the Bot sends a trailing text message in the same turn.
+  for (const def of rt.teamTools) ctx.tools.register(def)
+  await emit(chat, { type: 'assistant/message', data: { turn: 18, message: { content: [{ type: 'text', text: 'Opening card now' }] } } })
+  await ctx.registeredTools.get('ask_user').execute({ question: 'Pick A or B', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: chat }, callId: 'q18' })
+  await emit(chat, { type: 'assistant/message', data: { turn: 18, message: { content: [{ type: 'text', text: 'Waiting for your pick' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 18, reason: { kind: 'completed' } } })
+
+  // A later completed turn (e.g. scheduled wake) still emits done even if an older card is open,
+  // a late turn/end from an earlier turn does not erase the newer turn's tracking,
+  // and a non-aborted/non-error/non-yielded stop (e.g. token limit) still alerts with its text.
+  rt.state.questions[chat] = { id: 'q-1', question: 'Old question?' }
+  await emit(chat, { type: 'assistant/message', data: { turn: 19, message: { content: [{ type: 'text', text: 'Scheduled summary' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 18, reason: { kind: 'completed' } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 19, reason: { kind: 'completed' } } })
+  delete rt.state.questions[chat]
+
+  await emit(chat, { type: 'assistant/message', data: { turn: 20, message: { content: [{ type: 'text', text: 'Partial output at limit' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 20, reason: { kind: 'max_steps' } } })
+
+  // If a prior turn exited without turn/end (leaving stale tracked turn 21) and a new live turn 22
+  // opens a question card before emitting text, onInboxAdded must prefer live turn 22 so a trailing
+  // message in turn 22 stays suppressed and does not emit a false chat-done.
+  await emit(chat, { type: 'assistant/message', data: { turn: 21, message: { content: [{ type: 'text', text: 'Stale unclosed turn' }] } } })
+  rt.live.set(chat, { turn: 22 })
+  await ctx.registeredTools.get('ask_user').execute({ question: 'Live turn 22?', options: [{ label: 'Yes' }] }, { agent: { id: chat }, callId: 'q22' })
+  await emit(chat, { type: 'assistant/message', data: { turn: 22, message: { content: [{ type: 'text', text: 'Follow-up on turn 22' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 22, reason: { kind: 'completed' } } })
+  rt.live.delete(chat)
+
+  // Case A: ask_user fires without a known turn on rt.live or chatTurns; a trailing
+  // assistant/message and completed turn/end in that turn stay suppressed (no false chat-done).
+  await ctx.registeredTools.get('ask_user').execute({ question: 'No turn metadata?', options: [{ label: 'Ok' }] }, { agent: { id: chat }, callId: 'q23' })
+  await emit(chat, { type: 'assistant/message', data: { turn: 23, message: { content: [{ type: 'text', text: 'Trailing after turnless card' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 23, reason: { kind: 'completed' } } })
+
+  // Case B: ask_user records turn 24, then a trailing assistant/message omits event.data.turn;
+  // suppression must still survive until turn 24 completes.
+  rt.live.set(chat, { turn: 24 })
+  await ctx.registeredTools.get('ask_user').execute({ question: 'Trailing omits turn?', options: [{ label: 'Yes' }] }, { agent: { id: chat }, callId: 'q24' })
+  await emit(chat, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Trailing without turn field' }] } } })
+  await emit(chat, { type: 'turn/end', data: { turn: 24, reason: { kind: 'completed' } } })
+  rt.live.delete(chat)
+
+  const { notices } = (await call('notices', { boot, since: seq })).value
+  assert.deepEqual(notices.map(notice => [notice.kind, notice.botId, notice.sessionId, notice.text]), [
+    ['message', writer.id, chat, 'Checking logs…'],
+    ['message', writer.id, chat, 'All tests passed.'],
+    ['chat-done', writer.id, chat, 'All tests passed.'],
+    ['message', writer.id, chat, 'Halfway there'],
+    ['message', writer.id, chat, 'Trying again'],
+    ['message', writer.id, chat, 'Unclosed turn'],
+    ['message', writer.id, chat, 'Need your choice'],
+    ['message', writer.id, chat, 'Opening card now'],
+    ['question', writer.id, chat, 'Pick A or B'],
+    ['message', writer.id, chat, 'Waiting for your pick'],
+    ['message', writer.id, chat, 'Scheduled summary'],
+    ['chat-done', writer.id, chat, 'Scheduled summary'],
+    ['message', writer.id, chat, 'Partial output at limit'],
+    ['chat-done', writer.id, chat, 'Partial output at limit'],
+    ['message', writer.id, chat, 'Stale unclosed turn'],
+    ['question', writer.id, chat, 'Live turn 22?'],
+    ['message', writer.id, chat, 'Follow-up on turn 22'],
+    ['question', writer.id, chat, 'No turn metadata?'],
+    ['message', writer.id, chat, 'Trailing after turnless card'],
+    ['question', writer.id, chat, 'Trailing omits turn?'],
+    ['message', writer.id, chat, 'Trailing without turn field'],
+  ])
+})
+
 const photo = pixel => `data:image/png;base64,${PNG.sync.write({ width: 1, height: 1, data: Buffer.from(pixel) }).toString('base64')}`
 const legacySvg = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`
 

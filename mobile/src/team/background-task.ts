@@ -1,7 +1,7 @@
 import { AppState, Platform } from 'react-native'
 import { parsePushEnvelope } from '../../../link/src/index.ts'
 import { callBot, openLink, type TeamState } from '../connection.ts'
-import { listComputers, loadComputer, loadIdentity, readPrefs } from '../store.ts'
+import { listComputers, loadComputer, loadIdentity, readPrefs, setComputerSupportsChatDone } from '../store.ts'
 import { resolvedLang, setLang, t } from '../ui/i18n.ts'
 import {
   findComputersForPushEnvelope,
@@ -52,12 +52,20 @@ async function handlePushWakeup(rawPayload?: string): Promise<void> {
   const matched = await openPushFromCandidates(candidates, identity, envelope, resolveDshClientIdentity)
   if (matched === null) return
   const { computer, opened, hostId } = matched
+  // Treat the envelope's own `chatDone` flag as authoritative so a downgraded host or
+  // an un-synced offline toggle never fails open and silences the only `message` push.
+  const supportsChatDone = opened.payload.chatDone === true
+  if (supportsChatDone && computer.supportsChatDone !== true) {
+    await setComputerSupportsChatDone(hostId, true).catch(() => {})
+  }
   await deliverSystemNotice(opened.payload.notice, {
     hostId,
     hostName: opened.payload.hostName || computer.name,
     boot: opened.payload.boot,
     appActive: false,
     dedupe: true,
+    advanceCursorOnFilter: false,
+    supportsChatDone,
   })
 }
 
@@ -93,8 +101,10 @@ async function handlePeriodicSync(): Promise<void> {
     signal.addEventListener('abort', onAbort, { once: true })
     try {
       if (shouldYield()) return
-      const hello = await callBot<{ api: number | null; boot: string; seq: number }>(client, 'hello', {})
+      const hello = await callBot<{ api: number | null; capabilities?: string[]; boot: string; seq: number }>(client, 'hello', {})
       if (shouldYield() || hello.api === null) return
+      const supportsChatDone = Array.isArray(hello.capabilities) && hello.capabilities.includes('chat-done')
+      await setComputerSupportsChatDone(computer.hostDeviceId, supportsChatDone).catch(() => {})
       const saved = await loadNoticeCursor(computer.hostDeviceId)
       if (shouldYield()) return
       if (saved === null) {
@@ -112,6 +122,7 @@ async function handlePeriodicSync(): Promise<void> {
             boot: hello.boot,
             appActive: false,
             dedupe: true,
+            supportsChatDone,
           })
         }
         return
@@ -134,6 +145,7 @@ async function handlePeriodicSync(): Promise<void> {
           boot: nextBoot,
           appActive: false,
           dedupe: true,
+          supportsChatDone,
         })
       }
       if (shouldYield()) return
@@ -149,6 +161,7 @@ async function handlePeriodicSync(): Promise<void> {
           boot: nextBoot,
           appActive: false,
           dedupe: true,
+          supportsChatDone,
         })
       }
     } finally {
@@ -355,6 +368,7 @@ async function handleKeepalive(): Promise<void> {
           }, delayMs)
         }
 
+        let supportsChatDone: boolean | undefined
         const deliverLive = (entry: NoticeEntry) => {
           if (!cursor.acceptLive(activeBoot, entry)) return
           void deliverSystemNotice(entry, {
@@ -363,6 +377,7 @@ async function handleKeepalive(): Promise<void> {
             boot: activeBoot,
             appActive: false,
             dedupe: true,
+            supportsChatDone,
           })
         }
 
@@ -381,8 +396,10 @@ async function handleKeepalive(): Promise<void> {
           deliverLive(entry)
         })
 
-        const hello = await callBot<{ api: number | null; boot: string; seq: number }>(client, 'hello', {})
+        const hello = await callBot<{ api: number | null; capabilities?: string[]; boot: string; seq: number }>(client, 'hello', {})
         if (signal.aborted || hello.api === null) break
+        supportsChatDone = Array.isArray(hello.capabilities) && hello.capabilities.includes('chat-done')
+        await setComputerSupportsChatDone(computer.hostDeviceId, supportsChatDone).catch(() => {})
         if (!socketClosed) {
           activeBoot = hello.boot
           await updateBackgroundStatusText(computer.name ? t('Connected to {name}', { name: computer.name }) : t('Connected'))
@@ -402,6 +419,7 @@ async function handleKeepalive(): Promise<void> {
                 boot: activeBoot,
                 appActive: false,
                 dedupe: true,
+                supportsChatDone,
               })
             }
             catchingUp = false
@@ -424,6 +442,7 @@ async function handleKeepalive(): Promise<void> {
                   boot: nextBoot,
                   appActive: false,
                   dedupe: true,
+                  supportsChatDone,
                 })
               }
               if (completedBatch && !signal.aborted) {
@@ -439,6 +458,7 @@ async function handleKeepalive(): Promise<void> {
                     boot: activeBoot,
                     appActive: false,
                     dedupe: true,
+                    supportsChatDone,
                   })
                 }
                 catchingUp = false

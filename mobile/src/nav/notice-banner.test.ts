@@ -2,7 +2,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Bot, Room } from '../connection.ts'
 import { setLang } from '../ui/i18n.ts'
-import { bannerNotice, dismissNotice, noticeAccessibilityLabel, noticeSender, noticeTarget } from './notice-banner.ts'
+import {
+  applyNoticeHostHello,
+  bannerNotice,
+  createNoticeHostState,
+  dismissNotice,
+  noticeAccessibilityLabel,
+  noticeSender,
+  noticeTarget,
+  syncNoticeHostRender,
+} from './notice-banner.ts'
 
 setLang('en')
 
@@ -66,4 +75,38 @@ test('an older timer does not dismiss a newer notice', () => {
   assert.equal(dismissNotice(second, 1), second)
   assert.equal(dismissNotice(first, 1), null)
   assert.equal(dismissNotice(null, 1), null)
+})
+
+test('notice host state updates synchronously on hello feed, survives intermediate null renders, and resets on host switch', () => {
+  const state = createNoticeHostState('host-a')
+  syncNoticeHostRender(state, 'host-a', null)
+  assert.equal(state.boot, undefined)
+  assert.equal(state.supportsChatDone, undefined)
+
+  // Feed 'hello' arrives synchronously before React commits setHello(helloA).
+  const helloA = { boot: 'boot-a', capabilities: ['push-register', 'chat-done'] }
+  applyNoticeHostHello(state, helloA)
+  assert.equal(state.boot, 'boot-a')
+  assert.equal(state.supportsChatDone, true)
+
+  // An unrelated intermediate render while prop `hello` is still null must not clobber the synchronous hello.
+  syncNoticeHostRender(state, 'host-a', null)
+  assert.equal(state.boot, 'boot-a')
+  assert.equal(state.supportsChatDone, true)
+
+  // Committing helloA keeps the same values.
+  syncNoticeHostRender(state, 'host-a', helloA)
+  assert.equal(state.boot, 'boot-a')
+  assert.equal(state.supportsChatDone, true)
+
+  // Switching to host-b immediately clears boot and supportsChatDone even if stale helloA is still on the render.
+  syncNoticeHostRender(state, 'host-b', helloA)
+  assert.equal(state.hostId, 'host-b')
+  assert.equal(state.boot, undefined)
+  assert.equal(state.supportsChatDone, undefined)
+
+  // Older host-b hello arrives synchronously on feed without chat-done.
+  applyNoticeHostHello(state, { boot: 'boot-b', capabilities: ['push-register'] })
+  assert.equal(state.boot, 'boot-b')
+  assert.equal(state.supportsChatDone, false)
 })
