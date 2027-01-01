@@ -26,7 +26,7 @@ function hasNonTailRosterDiff(changed, prevTails) {
 // Live roster fields sent by `ds-bot/src/host/channel.js` that can change without
 // bumping `state.revision`. Each entry specifies its comparison mode and default.
 export const LIVE_ROSTER_FIELDS = [
-  ['readOnly', null, 'nullable'],
+  ['readOnly', null, 'nullable'], ['brand', null],
   'secretStore', ['secrets', []], ['connectors', []], 'capabilityStatuses',
   ['phone', null], ['cloudAuth', null], ['api', null], 'learning', 'learningSettled',
   'btwCards', 'sideChats', 'sideAppOpens', 'imStatus', 'imVia',

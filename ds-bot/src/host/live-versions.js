@@ -22,6 +22,7 @@ export const LIVE_DOMAINS = Object.freeze([
   'imVia',
   'apiVia',
   'readOnly',
+  'brand',
   'computerLive',
   'browserHolds',
   'inbox',

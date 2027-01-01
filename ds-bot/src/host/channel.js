@@ -863,6 +863,9 @@ export function install(rt) {
     imVia: () => rt.imViaView?.() ?? {},
     apiVia: () => rt.apiViaView?.() ?? {},
     readOnly: () => rt.readOnly() ?? null,
+    // The profile's own product name and icon (branding.js), or null for DS Bot's. It is fixed
+    // while the host runs, but a window that outlives a restart must pick up a changed one.
+    brand: () => rt.brandView?.() ?? null,
     computerLive: () => rt.computerLive?.() ?? {},
     browserHolds: () => rt.browserChannel?.holdSnapshot?.() ?? {},
     inbox: (shared) => {

@@ -177,6 +177,7 @@ function makeChannelHarness({ readOnly = undefined, speech = false, telemetryPro
     releaseNotesView: () => { bumpCount('releaseNotes'); return { current: '0.4.14', lastSeenVersion: '0.4.14', pending: [] } },
     sideAppOpensView: () => { bumpCount('sideAppOpens'); return { 'bot-a': { openId: 'o1' } } },
     corruptSessionsView: () => { bumpCount('corruptSessions'); return { 'bad-1': { status: 'repairable' } } },
+    brandView: () => ({ name: 'Acme Desk', icon: false }),
     slimAvatars: out => out,
     browserEnabled: true,
     memoryEnabled: true,
@@ -215,6 +216,15 @@ function makeChannelHarness({ readOnly = undefined, speech = false, telemetryPro
     dispose: () => { for (const d of disposers) d() },
   }
 }
+
+test('the profile brand is a live field: a window that has no version of it gets it', async (t) => {
+  const harness = makeChannelHarness()
+  t.after(harness.dispose)
+
+  const first = await harness.callState({ since: -1, models: '', liveVersions: {} })
+  assert.deepEqual(first.value.brand, { name: 'Acme Desk', icon: false })
+  assert.ok(first.value.liveVersions.brand)
+})
 
 test('unchanged state polls run zero subview rebuilds and zero JSON.stringify calls inside liveAnswer', async (t) => {
   const harness = makeChannelHarness()

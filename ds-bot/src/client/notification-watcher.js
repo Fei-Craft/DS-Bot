@@ -1,6 +1,7 @@
 // Headless notification watcher & prefs store split out of notifications.js so cold start
 // never imports bot-settings.js (and Settings/Appearance/Model modules) just for `Switch`.
 import { useEffect, useRef, useState } from 'react'
+import { brandNameOf } from './branding.js'
 import { localeKey } from './i18n.js'
 import { mainViewSessionOf } from './text.js'
 import { NOTIFY_KEY, badgeOf, noticeText, notificationRows, notifyKind, readNotifyPrefs, writeNotifyPrefs } from './notify.js'
@@ -108,7 +109,7 @@ export function NotificationWatcher({ useSessions, useSessionStatus, useRoster, 
         group,
       })
       if (kind === undefined) continue
-      void shellNotify({ sessionId: id, ...noticeText({ title: name, kind }) })
+      void shellNotify({ sessionId: id, ...noticeText({ title: name, kind, product: brandNameOf(roster.brand) }) })
     }
     if (roster.ready !== false) seeded.current = true
     previous.current = next
