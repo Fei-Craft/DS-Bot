@@ -6068,6 +6068,262 @@ test('Open absolute file preview re-evaluates outsideWorkspace badge, watch regi
   }
 })
 
+test('relative preview reload and auto-refresh reuse the root returned by workspace-read without leaking across file switches', async () => {
+  const prevTestCall = sandbox.__testCall
+  const readCalls = []
+  let feedHandler = null
+  const fakeTeam = {
+    chat: {
+      on: (fn) => {
+        feedHandler = fn
+        return () => { if (feedHandler === fn) feedHandler = null }
+      },
+    },
+    actions: {
+      closeWorkspaceTab: () => {},
+      notice: () => {},
+    },
+    useRoster: sel => sel({ bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', workDir: '/proj' }], byId: {}, rooms: [], roomsById: {} }),
+  }
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'workspace-read') {
+      readCalls.push({ ...body })
+      if (body.path === 'other.md') {
+        return { kind: 'markdown', name: 'other.md', path: 'other.md', root: '/proj-other', size: 8, mtimeMs: 1, text: '# Other' }
+      }
+      return { kind: 'markdown', name: 'report.md', path: 'report.md', root: '/proj', size: 10, mtimeMs: readCalls.length, text: `# v${readCalls.length}` }
+    }
+    if (endpoint === 'workspace-watch') return { watchId: 'w-rel', root: body.root || '/proj', recursive: true }
+    if (endpoint === 'workspace-unwatch') return { ok: true }
+    return prevTestCall ? prevTestCall(endpoint, body) : {}
+  }
+
+  const panel1 = {
+    tab: 'preview:rel-1',
+    tabs: ['preview:rel-1'],
+    previews: { 'preview:rel-1': { id: 'preview:rel-1', path: 'report.md', root: null, sessionId: 'b1' } },
+  }
+  const view = mount(RightPanel, { sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+  try {
+    view.render()
+    await tick()
+    let tree = view.render()
+    assert.equal(readCalls.length, 1)
+    assert.equal(readCalls[0].root, undefined)
+    assert.equal(readCalls[0].expectedRoot, undefined)
+
+    // 1. Manual Reload must carry the root returned by the initial workspace-read (`/proj`), with no expectedRoot on retry.
+    const reloadBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Reload')[0]
+    assert.ok(reloadBtn, 'persistent Reload button is rendered')
+    reloadBtn.props.onClick()
+    await tick()
+    tree = view.render()
+    assert.equal(readCalls.length, 2)
+    assert.equal(readCalls[1].root, '/proj', 'reload must reuse data.root for relative preview entry')
+    assert.equal(readCalls[1].expectedRoot, undefined, 'retry reload must omit expectedRoot')
+
+    // 2. Auto-refresh on workspace-changed must also carry `/proj`.
+    tree = openPreviewMore(view, tree)
+    const autoSwitch = all(tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Auto-refresh')[0]
+    assert.ok(autoSwitch, 'Auto-refresh switch is rendered inside More popover')
+    if (autoSwitch.props['aria-checked'] !== true && autoSwitch.props['aria-checked'] !== 'true') {
+      autoSwitch.props.onClick()
+      await tick()
+      tree = view.render()
+    }
+    assert.ok(feedHandler, 'preview watch registers feed listener')
+    feedHandler('workspace-changed', { watchId: 'w-rel', watchIds: ['w-rel'], root: '/proj', paths: ['report.md'], overflow: false })
+    await tick()
+    tree = view.render()
+    assert.equal(readCalls.length, 3)
+    assert.equal(readCalls[2].root, '/proj', 'auto-refresh must reuse data.root for relative preview entry')
+    assert.equal(readCalls[2].expectedRoot, undefined)
+
+    // 3. Switching the same tab ID to a different relative file must NOT leak `/proj`.
+    const panel2 = {
+      tab: 'preview:rel-1',
+      tabs: ['preview:rel-1'],
+      previews: { 'preview:rel-1': { id: 'preview:rel-1', path: 'other.md', root: null, sessionId: 'b1' } },
+    }
+    view.render({ sessionId: 'b1', panel: panel2, team: fakeTeam, visible: true })
+    await tick()
+    assert.equal(readCalls.length, 4)
+    assert.equal(readCalls[3].path, 'other.md')
+    assert.equal(readCalls[3].root, undefined, 'switching files in the same tab must not leak previous data.root')
+    assert.equal(readCalls[3].expectedRoot, undefined)
+  } finally {
+    view.unmount()
+    sandbox.__testCall = prevTestCall
+  }
+})
+
+test('absolute preview without explicit entry.root never sends stale prev.data.root on scope shrink or manual reload', async () => {
+  const prevTestCall = sandbox.__testCall
+  let extraDirs = ['/extra-proj']
+  const readCalls = []
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'workspace-read') {
+      readCalls.push({ ...body })
+      const rootAllowed = body.root !== '/extra-proj' || extraDirs.includes('/extra-proj')
+      if (body.root && !rootAllowed) {
+        throw Object.assign(new Error('Workspace folder is not allowed for this session'), { code: 'bot/refused' })
+      }
+      const inside = extraDirs.includes('/extra-proj')
+      return inside
+        ? { kind: 'markdown', name: 'guide.md', path: 'guide.md', root: '/extra-proj', outsideWorkspace: false, size: 12, mtimeMs: readCalls.length, text: '# Inside\n' }
+        : { kind: 'markdown', name: 'guide.md', path: '/extra-proj/guide.md', root: null, outsideWorkspace: true, size: 12, mtimeMs: readCalls.length, text: '# Outside\n' }
+    }
+    if (endpoint === 'workspace-watch') return { watchId: 'w-abs-1', root: body.root || '/extra-proj', recursive: true }
+    if (endpoint === 'workspace-unwatch') return { ok: true, removed: true }
+    return prevTestCall ? prevTestCall(endpoint, body) : {}
+  }
+
+  const fakeTeam = {
+    chat: { on: () => () => {} },
+    actions: { closeWorkspaceTab: () => {}, notice: () => {} },
+    useRoster: sel => sel({
+      bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', workDir: '/proj', extraDirs: [...extraDirs] }],
+      byId: {},
+      rooms: [],
+      roomsById: {},
+    }),
+  }
+  const panel1 = {
+    tab: 'preview:abs-1',
+    tabs: ['preview:abs-1'],
+    previews: { 'preview:abs-1': { id: 'preview:abs-1', path: '/extra-proj/guide.md', root: null, sessionId: 'b1' } },
+  }
+  const view = mount(RightPanel, { sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+  try {
+    view.render()
+    await tick()
+    await tick()
+    assert.equal(readCalls.length, 1)
+    assert.equal(readCalls[0].root, undefined, 'initial absolute unrooted preview must not pass a root')
+    assert.equal(readCalls[0].expectedRoot, undefined)
+
+    // Remove /extra-proj from extraDirs: folderScopeKey changes and effect silently re-reads.
+    // The absolute entry has no explicit entry.root, so it must NOT reuse prev.data.root ('/extra-proj').
+    extraDirs = []
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    await tick()
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    await tick()
+    const afterShrinkReads = readCalls.slice(1)
+    assert.equal(afterShrinkReads.length >= 1, true, 'scope shrink must trigger a re-read of the absolute preview')
+    for (const callBody of afterShrinkReads) {
+      assert.equal(callBody.root, undefined, 'scope-shrink re-read of unrooted absolute path must omit stale data.root')
+      assert.equal(callBody.expectedRoot, undefined)
+    }
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    assert.doesNotMatch(textOf(view.render()), /Workspace folder is not allowed for this session/)
+
+    // Re-enter scope, then narrow again and trigger manual Reload explicitly.
+    extraDirs = ['/extra-proj']
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    await tick()
+    extraDirs = []
+    view.render({ sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+    await tick()
+    const beforeManual = readCalls.length
+    const reloadBtn = all(view.render(), n => n.type === 'button' && n.props?.['aria-label'] === 'Reload')[0]
+    assert.ok(reloadBtn, 'manual Reload is available after scope shrink')
+    reloadBtn.props.onClick()
+    await tick()
+    assert.ok(readCalls.length > beforeManual, 'manual Reload must issue a new read')
+    for (const callBody of readCalls.slice(beforeManual)) {
+      assert.equal(callBody.root, undefined, 'manual reload of unrooted absolute path must omit stale data.root')
+      assert.equal(callBody.expectedRoot, undefined)
+    }
+  } finally {
+    view.unmount()
+    sandbox.__testCall = prevTestCall
+  }
+})
+
+for (const path of ['report.md', '/a/report.md']) {
+  test(`unrooted preview of ${path} respects folder changes and reconnects`, async () => {
+    const previous = sandbox.__testCall
+    const saved = sandbox.localStorage.getItem('dsb.preview.autoRefresh')
+    sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+    const reads = []
+    let feed
+    let workDir = '/a'
+    const team = {
+      chat: {
+        on(fn) {
+          feed = fn
+          return () => { if (feed === fn) feed = null }
+        },
+      },
+      actions: { closeWorkspaceTab() {}, notice() {} },
+      useRoster: select => select({ bots: [{ id: 'b1', workDir }], byId: {}, rooms: [] }),
+    }
+    sandbox.__testCall = async (endpoint, body) => {
+      if (endpoint === 'workspace-read') {
+        reads.push(body)
+        if (body.root && body.root !== workDir) throw Object.assign(new Error('Revoked'), { code: 'bot/refused' })
+        return { kind: 'markdown', path: 'report.md', name: 'report.md', root: workDir, text: workDir, size: 2 }
+      }
+      if (endpoint === 'workspace-watch') return { watchId: 'scope', root: workDir, recursive: true }
+      return {}
+    }
+    const id = 'preview:scope'
+    const panel = { tab: id, tabs: [id], previews: { [id]: { id, path, sessionId: 'b1', root: null } } }
+    const props = { sessionId: 'b1', panel, team, visible: true }
+    const view = mount(RightPanel, props)
+    try {
+      view.render()
+      await tick()
+      view.render()
+      assert.equal(reads.length, 1)
+      feed('hello', { resumed: false })
+      await tick()
+      view.render()
+      assert.equal(reads.length, 2)
+      assert.equal(reads[1].root, path.startsWith('/') ? undefined : '/a')
+      if (path.startsWith('/')) return
+
+      workDir = '/b'
+      view.render(props)
+      await tick()
+      const tree = view.render()
+      assert.equal(reads.length, 3, 'scope change re-reads a relative preview')
+      assert.equal(reads[2].root, undefined)
+      assert.equal(reads[2].expectedRoot, undefined)
+      const reload = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Reload')[0]
+      assert.ok(reload)
+      reload.props.onClick()
+      await tick()
+      view.render()
+      assert.equal(reads.length, 4)
+      assert.equal(reads[3].root, '/b')
+      assert.equal(reads[3].expectedRoot, undefined)
+
+      // Mod+R dispatches a new refreshNonce to the active panel.
+      view.render({ ...props, refreshNonce: 1 })
+      await tick()
+      assert.equal(reads.length, 5)
+      assert.equal(reads[4].root, '/b')
+      const menu = openPreviewMore(view, view.render())
+      const toggle = all(menu, n => n.type === 'button' && n.props?.['aria-label'] === 'Auto-refresh')[0]
+      assert.ok(toggle)
+      toggle.props.onClick()
+      view.render()
+      feed('workspace-changed', { watchId: 'scope', watchIds: ['scope'], root: '/b', paths: ['report.md'] })
+      await tick()
+      assert.equal(reads.length, 6)
+      assert.equal(reads[5].root, '/b')
+      assert.equal(reads[5].expectedRoot, undefined)
+    } finally {
+      view.unmount()
+      sandbox.__testCall = previous
+      if (saved == null) sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+      else sandbox.localStorage.setItem('dsb.preview.autoRefresh', saved)
+    }
+  })
+}
+
 test('R4 P1: string-form openFile stamps active Bot sessionId/botId and WorkspacePaneBody never forges data-bt-session on unowned preview entries', async () => {
   const prevCall = sandbox.__testCall
   const rosterSnap = {
@@ -6215,6 +6471,103 @@ test('R4 P1: string-form openFile stamps active Bot sessionId/botId and Workspac
     sandbox.__testCall = prevCall
   }
 })
+
+test('#3578: relative symlink previews reload and reconnect with the resolved root and path together', async () => {
+  const previous = sandbox.__testCall
+  const saved = sandbox.localStorage.getItem('dsb.preview.autoRefresh')
+  sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+  const reads = []
+  let feed
+  const team = {
+    chat: { on(fn) { feed = fn; return () => { feed = null } } },
+    actions: {},
+    useRoster: select => select({ bots: [{ id: 'b1', workDir: '/proj' }] }),
+  }
+  sandbox.__testCall = async (name, body) => {
+    if (name === 'workspace-watch') return { watchId: 'linked', root: '/proj' }
+    if (name !== 'workspace-read') return {}
+    reads.push([body.root, body.path])
+    return { kind: 'markdown', name: 'guide.md', path: 'docs/guide.md', root: '/proj', text: '# Guide' }
+  }
+  const id = 'preview:linked'
+  const panel = { tab: id, tabs: [id], previews: { [id]: { path: 'README.md' } } }
+  const props = { sessionId: 'b1', panel, team, visible: true }
+  const view = mount(RightPanel, props)
+  try {
+    view.render()
+    await tick()
+    const tree = view.render()
+    feed('hello', { resumed: false })
+    await tick()
+    all(tree, n => n.type === 'button' && n.props['aria-label'] === 'Reload')[0].props.onClick()
+    await tick()
+    view.render({ ...props, refreshNonce: 1 })
+    await tick()
+    const menu = openPreviewMore(view, view.render())
+    all(menu, n => n.type === 'button' && n.props['aria-label'] === 'Auto-refresh')[0].props.onClick()
+    view.render()
+    feed('workspace-changed', { root: '/proj', paths: ['docs/guide.md'], watchIds: ['linked'] })
+    await tick()
+    assert.deepEqual(reads, [[undefined, 'README.md'], ...Array(4).fill(['/proj', 'docs/guide.md'])])
+  } finally {
+    view.unmount()
+    sandbox.__testCall = previous
+    if (saved == null) sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+    else sandbox.localStorage.setItem('dsb.preview.autoRefresh', saved)
+  }
+})
+
+for (const check of ['watch', 'actions']) {
+  test(`#3578: scope shrink suspends preview ${check} while the absolute path is rechecked`, async () => {
+    const previous = sandbox.__testCall
+    const calls = []
+    let extraDirs = ['/extra']
+    let finish
+    const team = {
+      chat: {}, actions: {},
+      useRoster: select => select({ bots: [{ id: 'b1', workDir: '/proj', extraDirs }] }),
+    }
+    const path = '/extra/sub/big.txt'
+    const file = { kind: 'text', root: '/extra', path: 'sub/big.txt', name: 'big.txt', text: 'start', hasMore: true, nextOffset: 5 }
+    sandbox.__testCall = async (name, body) => {
+      calls.push({ name, body })
+      if (name === 'workspace-watch') return { watchId: 'extra', root: body.root }
+      if (name !== 'workspace-read') return {}
+      if (extraDirs.length) return file
+      return new Promise(resolve => { finish = resolve })
+    }
+    const id = 'preview:extra'
+    const panel = { tab: id, tabs: [id], previews: { [id]: { path } } }
+    const view = mount(RightPanel, { sessionId: 'b1', panel, team, visible: true })
+    const buttons = tree => all(tree, n => n.type === 'button' && (n.props['aria-label'] === 'Show in folder' || textOf(n).includes('Load more')))
+    try {
+      view.render()
+      await tick()
+      const before = view.render()
+      await tick()
+      assert.equal(buttons(before).length, 2)
+      assert.ok(calls.some(c => c.name === 'workspace-watch' && c.body.root === '/extra'))
+      calls.length = 0
+      extraDirs = []
+      const pending = view.render()
+      await tick()
+      assert.equal(typeof finish, 'function')
+      if (check === 'watch') {
+        assert.equal(calls.some(c => c.name === 'workspace-watch'), false)
+      } else {
+        for (const button of buttons(pending)) button.props.onClick()
+        assert.deepEqual(calls.filter(c => c.name !== 'workspace-unwatch' && c.name !== 'workspace-watch')
+          .map(c => [c.name, c.body.path, c.body.root, c.body.expectedRoot]), [['workspace-read', path, undefined, undefined]])
+      }
+      finish({ ...file, path, root: null, outsideWorkspace: true })
+      await tick()
+      assert.equal(buttons(view.render()).length, 2)
+    } finally {
+      view.unmount()
+      sandbox.__testCall = previous
+    }
+  })
+}
 
 test('peek collapse clears across session switches and persists restored from.tab before closing', async () => {
   const prevCall = sandbox.__testCall

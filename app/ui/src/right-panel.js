@@ -746,6 +746,15 @@ function writeSavedAutoRefresh(value) {
   try { globalThis.localStorage?.setItem(AUTO_REFRESH_STORAGE_KEY, value ? '1' : '0') } catch { /* ignore storage errors */ }
 }
 
+function previewRequestTarget(entry, state, scopeKey) {
+  // A symlink can resolve into another root. Reuse its relative path and root as a pair.
+  if (!entry.root && !isAbsoluteFsPath(entry.path) && state?.path === entry.path
+    && state.scopeKey === scopeKey && state.data?.root) {
+    return { root: state.data.root, path: state.data.path || entry.path }
+  }
+  return { root: entry.root || undefined, path: entry.path }
+}
+
 function parentRelDir(relPath) {
   if (typeof relPath !== 'string' || relPath === '') return ''
   const norm = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
@@ -2155,18 +2164,20 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         [entry.id]: {
           key: entryKey,
           path: entry.path,
-          data: current[entry.id]?.path === entry.path ? current[entry.id].data : null,
+          scopeKey: folderScopeKey,
+          data: current[entry.id]?.key === entryKey && current[entry.id].scopeKey === folderScopeKey ? current[entry.id].data : null,
           loading: true,
           error: '',
           updated: false,
         },
       }))
     }
-    const expectedRoot = !retry && entry.root ? entry.root : undefined
-    const requestedRoot = entry.root || undefined
+    const prev = fileStatesRef.current[entry.id]
+    const { root: requestedRoot, path } = previewRequestTarget(entry, prev?.key === entryKey ? prev : null, folderScopeKey)
+    const expectedRoot = !retry && requestedRoot ? requestedRoot : undefined
     return call('workspace-read', {
       sessionId: effectiveSessionId,
-      path: entry.path,
+      path,
       ...(entry.botId ? { botId: entry.botId } : {}),
       ...(requestedRoot ? { root: requestedRoot } : {}),
       ...(expectedRoot ? { expectedRoot } : {}),
@@ -2208,6 +2219,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
             [entry.id]: {
               key: entryKey,
               path: entry.path,
+              scopeKey: folderScopeKey,
               data: isUnchangedMedia ? prev.data : res,
               loading: false,
               error: '',
@@ -2235,7 +2247,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
           [entry.id]: {
             key: entryKey,
             path: entry.path,
-            data: (silent && failure?.code !== 'bot/refused') ? (current[entry.id]?.data ?? null) : null,
+            scopeKey: folderScopeKey,
+            data: silent && failure?.code !== 'bot/refused' && current[entry.id]?.scopeKey === folderScopeKey
+              ? current[entry.id].data : null,
             loading: false,
             error: hostText(failure?.message ?? String(failure)),
             outsideWorkspace: refusedFence,
@@ -2243,7 +2257,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
           },
         }))
       })
-  }, [sessionId, actions])
+  }, [sessionId, actions, folderScopeKey])
   const loadPreviewEntryRef = useRef(loadPreviewEntry)
   loadPreviewEntryRef.current = loadPreviewEntry
 
@@ -2274,9 +2288,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     }
   }, [previewEntries, sessionId, loadPreviewEntry])
 
-  // Re-check errored, outside-workspace, and absolute/rooted preview tabs when the
-  // active Bot or group updates its working folder or extra folders so files entering
-  // or leaving the workspace immediately update their outsideWorkspace status and watch state.
+  // A relative preview without an explicit root must resolve again in the new scope.
+  // Clear its old content while loading, even if the old read is still in flight.
   const prevPreviewScopeRef = useRef({ sessionId, folderScopeKey })
   useEffect(() => {
     const prev = prevPreviewScopeRef.current
@@ -2285,11 +2298,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     for (const entry of previewEntriesRef.current) {
       if (entry.virtual) continue
       const cur = fileStatesRef.current[entry.id]
-      if (cur?.error) {
-        loadPreviewEntryRef.current(entry, { silent: false, retry: true })
-      } else if (cur?.data?.outsideWorkspace === true || isAbsoluteFsPath(entry.path) || Boolean(entry.root)) {
-        loadPreviewEntryRef.current(entry, { silent: true, retry: true })
-      }
+      const relative = !entry.root && !isAbsoluteFsPath(entry.path)
+      loadPreviewEntryRef.current(entry, { silent: !cur?.error && !relative, retry: true })
     }
   }, [sessionId, folderScopeKey])
 
@@ -2301,9 +2311,10 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   const activePreviewState = activePreviewId ? fileStates[activePreviewId] : null
   const activePreviewSessionId = activePreview?.sessionId ?? sessionId
   const activePreviewBotId = activePreview?.botId ?? ''
-  const activePreviewRoot = activePreviewState?.data?.root || activePreview?.root || ''
+  const activePreviewRoot = (activePreviewState?.scopeKey === folderScopeKey && activePreviewState.data?.root) || activePreview?.root || ''
   const activePreviewOutside = activePreviewState?.data?.outsideWorkspace === true || activePreviewState?.outsideWorkspace === true
-  const activePreviewAwaitingUnrootedAbs = !activePreviewState?.data && !activePreviewRoot && isAbsoluteFsPath(activePreviewPath)
+  const activePreviewAwaitingUnrootedAbs = !activePreviewRoot && isAbsoluteFsPath(activePreviewPath)
+    && (!activePreviewState?.data || activePreviewState.scopeKey !== folderScopeKey)
   const activePreviewRelPath = activePreview
     ? resolvePreviewRelPath(activePreview, activePreviewState, activePreviewRoot)
     : ''
@@ -2358,10 +2369,10 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const prevState = fileStatesRef.current[entry.id]
       if (!prevState?.data || prevState.updated) return
       const effectiveSessionId = entry.sessionId ?? sessionId
-      const entryRoot = prevState.data?.root || entry.root || ''
+      const { root: entryRoot, path } = previewRequestTarget(entry, prevState, folderScopeKey)
       void call('workspace-read', {
         sessionId: effectiveSessionId,
-        path: entry.path,
+        path,
         ...(entry.botId ? { botId: entry.botId } : {}),
         ...(entryRoot ? { root: entryRoot } : {}),
       })
@@ -2421,7 +2432,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       off()
       if (watchId) void call('workspace-unwatch', { watchId }).catch(() => {})
     }
-  }, [visible, activePreviewId, activePreviewPath, activePreviewVirtual, activePreviewOutside, activePreviewAwaitingUnrootedAbs, activePreviewWatchParent, activePreviewSessionId, activePreviewBotId, activePreviewRoot, sessionId, feed])
+  }, [visible, activePreviewId, activePreviewPath, activePreviewVirtual, activePreviewOutside, activePreviewAwaitingUnrootedAbs, activePreviewWatchParent, activePreviewSessionId, activePreviewBotId, activePreviewRoot, sessionId, folderScopeKey, feed])
 
   // Lazily mount plugin tabs only once opened/activated, keep them mounted while open,
   // and unmount them as soon as their tab is closed or unregistered.
@@ -2535,7 +2546,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const previewRoot = state.data?.root || entry.root || ''
       const isOutsideFile = state.data?.outsideWorkspace === true
       const isFenceError = state.outsideWorkspace === true
-      const matchedSideApp = entryCanSideApp && !entry.virtual && !isFenceError && !isOutsideFile ? fileAppForPath(previewPath) : undefined
+      // Silent revalidation keeps the old content visible, but its paths and offsets are stale.
+      const canUseTarget = !entry.virtual && !isFenceError && (!state.data || state.scopeKey === folderScopeKey)
+      const matchedSideApp = entryCanSideApp && canUseTarget && !isOutsideFile ? fileAppForPath(previewPath) : undefined
       const sideAppSpec = matchedSideApp
         ? { id: matchedSideApp.id, title: matchedSideApp.title ?? matchedSideApp.id, icon: sideAppIconOf(matchedSideApp) }
         : null
@@ -2560,20 +2573,20 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         error: state.error,
         updated: state.updated === true,
         onReload: entry.virtual ? null : () => loadPreviewEntry(entry, { silent: true, retry: true }),
-        onLoadMore: entry.virtual ? null : () => loadMorePreviewEntry(entry),
+        onLoadMore: canUseTarget ? () => loadMorePreviewEntry(entry) : null,
         autoRefresh,
         onToggleAutoRefresh: entry.virtual || isOutsideFile ? null : toggleAutoRefresh,
         onRetry: entry.virtual || isFenceError ? null : () => loadPreviewEntry(entry, { silent: false, retry: true }),
         onOpenFile: openWorkspaceFile,
         onRevealFolder: revealWorkspaceFolder,
-        onReadArchiveEntry: entry.virtual || isFenceError ? null : (archiveEntryPath => readArchiveEntry(entry, state, archiveEntryPath)),
+        onReadArchiveEntry: canUseTarget ? archiveEntryPath => readArchiveEntry(entry, state, archiveEntryPath) : null,
         sideApp: sideAppSpec,
         onOpenInSideApp: sideAppSpec ? () => openFileInSideApp(sideAppSpec.id, previewPath, previewRoot, entrySessionId) : null,
-        onOpenInDefaultApp: entry.virtual || isFenceError || isOutsideFile ? null : () => runPreviewOpenAction(entry, state, 'open'),
-        onRevealInFolder: entry.virtual || isFenceError ? null : () => runPreviewOpenAction(entry, state, 'reveal'),
-        openApps: !entry.virtual && !isOutsideFile && entry.id === activePreviewId ? previewOpenApps : [],
-        defaultAppId: !entry.virtual && !isOutsideFile && entry.id === activePreviewId ? previewDefaultAppId : null,
-        onOpenInApp: entry.virtual || isFenceError || isOutsideFile ? null : (appId => openPreviewInApp(appId, entry, state)),
+        onOpenInDefaultApp: !canUseTarget || isOutsideFile ? null : () => runPreviewOpenAction(entry, state, 'open'),
+        onRevealInFolder: canUseTarget ? () => runPreviewOpenAction(entry, state, 'reveal') : null,
+        openApps: canUseTarget && !isOutsideFile && entry.id === activePreviewId ? previewOpenApps : [],
+        defaultAppId: canUseTarget && !isOutsideFile && entry.id === activePreviewId ? previewDefaultAppId : null,
+        onOpenInApp: !canUseTarget || isOutsideFile ? null : (appId => openPreviewInApp(appId, entry, state)),
       }))
     }),
     hasChanges
