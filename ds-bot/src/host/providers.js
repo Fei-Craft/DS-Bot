@@ -1079,6 +1079,10 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const key = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
     const ref = keyRefFor(provider)
     const info = await credentials.describe(ref)
+    // A Bot-supplied endpoint must never inherit a pre-existing credential.
+    if (body.requireFreshKey && (info.configured || [...keyRefs().values()].includes(ref))) {
+      throw invalid('Choose a provider id with an unused credential')
+    }
     if (key !== undefined && info.writable === false) throw invalid(`The API key for ${provider} is set outside DS Bot and cannot be changed here`)
     // A blank key keeps a key that is already there, else the provider's own sign-in.
     const keyed = key !== undefined || info.configured === true

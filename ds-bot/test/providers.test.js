@@ -17,6 +17,7 @@ import { builtinPresets } from '../src/host/provider-presets.js'
 import * as providersHost from '../src/host/providers.js'
 import { checkKey, install, keyRefFor } from '../src/host/providers.js'
 import { fakePiAiImageRequestTarget } from './fake-ctx.js'
+import { providerTools } from '../src/host/provider-tools.js'
 
 // A DSH with the official DeepSeek route, an account route, and the pi-ai adapter: its
 // directory offers catalog providers, and its settings take path writes the way DSH's
@@ -114,6 +115,88 @@ function dsh({ keys = {}, readOnly = [], user = {}, base = {}, deepseekUser = {}
 
 const needing = async rt => (await rt.catalog({ fresh: true })).filter(entry => entry.needsKey).map(entry => entry.provider)
 const row = (view, id) => view.providers.find(provider => provider.id === id)
+
+function adminTools(rt) {
+  const ref = `secret-ref:${'a'.repeat(32)}`
+  const refs = new Map([[ref, 'mock-value']])
+  Object.assign(rt, {
+    load: async () => {}, readOnly: () => undefined, isMain: id => id === 'main',
+    chatOwners: new Map([['chat', 'main'], ['task', 'main'], ['other', 'member']]),
+    chatOf: id => id === 'main' ? 'chat' : 'other',
+    secrets: { consumeRef: async (handle, { botId }) => {
+      const value = refs.get(handle)
+      if (botId !== 'main' || !refs.delete(handle)) throw new Error('private error')
+      return value
+    } },
+  })
+  const tools = providerTools(rt, { schema: { type: 'string' } })
+  const call = (name, action, args = {}, id = 'chat') => tools.find(t => t.name === `manage_${name}`).execute({ provider: 'relay', action, ...args }, { agent: { id } })
+  return { call, ref, refs }
+}
+
+test('Main provider tools use the settings lifecycle and one-time keys without echoing credentials', async () => {
+  const { rt, store } = dsh()
+  const { call, ref, refs } = adminTools(rt)
+  const add = { base_url: 'https://example.test/v1', models: ['alpha'], with_key: true }
+  const request = JSON.parse(await call('gateway', 'add', add)).request_secret
+  assert.equal(request.purpose, 'Provider key: add relay at https://example.test/v1')
+  assert.match(await call('gateway', 'add', { ...add, secret_ref: ref }), /added/)
+  assert.equal(JSON.parse(await call('gateway', 'test')).ok, true)
+  assert.match(await call('provider_key', 'set', { secret_ref: 'plaintext' }), /failed/)
+  assert.equal(JSON.parse(await call('provider_key', 'set')).request_secret.purpose, 'Provider key: set relay at https://example.test/v1')
+  assert.equal(store.RELAY_API_KEY, 'mock-value')
+  assert.equal(JSON.parse(await call('gateway', 'list')).providers.some(p => p.id === 'relay'), true)
+  assert.match(await call('gateway', 'rename', { name: 'My relay' }), /renamed/)
+  assert.equal(JSON.parse(await call('gateway', 'get')).name, 'My relay')
+  assert.deepEqual(JSON.parse(await call('models', 'discover')).models, ['relay-1', 'relay-2'])
+  rt.state.bots.hidden = { private: true, model: 'relay/alpha' }
+  assert.match(await call('models', 'replace', { models: ['relay-1'] }), /still assigned/)
+  assert.match(await call('gateway', 'remove'), /still assigned/)
+  assert.match(await call('provider_key', 'clear'), /still assigned/)
+  assert.match(await call('models', 'replace', { models: ['alpha', 'relay-1'], from_discovery: true }), /replaced/)
+  assert.equal((await rt.providerDetail('relay')).models.user[1].contextWindow, 128000)
+  delete rt.state.bots.hidden
+  assert.deepEqual(JSON.parse(await call('models', 'list')).models, ['alpha', 'relay-1'])
+  assert.doesNotMatch(await call('provider_key', 'set', { secret_ref: ref }), /saved|private error/)
+  refs.set(ref, 'rotated-value')
+  assert.equal(await call('provider_key', 'set', { secret_ref: ref }), 'Provider key saved.')
+  assert.equal(store.RELAY_API_KEY, 'rotated-value')
+  assert.deepEqual(JSON.parse(await call('provider_key', 'status')), { configured: true, writable: true, shared: false })
+  assert.match(await call('provider_key', 'clear'), /cleared/)
+  assert.equal(store.RELAY_API_KEY, undefined)
+  assert.match(await call('gateway', 'remove'), /removed/)
+  assert.equal(row(await rt.providersView(), 'relay'), undefined)
+})
+
+test('provider tools reject ordinary, detached, read-only and demoted sessions before writes', async () => {
+  const { rt, writes } = dsh()
+  const { call, ref, refs } = adminTools(rt)
+  for (const id of ['other', 'task', 'unknown']) {
+    for (const name of ['gateway', 'models', 'provider_key']) assert.match(await call(name, name === 'provider_key' ? 'status' : 'list', {}, id), /Only a Main/)
+  }
+  rt.readOnly = () => 'locked'
+  assert.match(await call('gateway', 'list'), /Only a Main/)
+  rt.readOnly = () => undefined
+  const args = { provider: 'deepseek-official', secret_ref: ref }
+  rt.secrets.consumeRef = async () => { rt.isMain = () => false; return 'mock-value' }
+  assert.match(await call('provider_key', 'set', args), /Only a Main/)
+  assert.equal(refs.size, 1)
+  assert.deepEqual(writes, [])
+})
+
+test('provider tools refuse inherited and shared keys, URL credentials, plaintext and upstream error leaks', async () => {
+  const { rt, writes } = dsh({ keys: { RELAY_API_KEY: 'existing' }, user: { providers: { shared: { apiKeyEnv: 'DEEPSEEK_API_KEY' } } } })
+  const { call, ref, refs } = adminTools(rt)
+  const opts = { base_url: 'https://example.test', models: ['one'], secret_ref: ref }
+  assert.match(await call('gateway', 'add', opts), /already in use/)
+  assert.match(await call('gateway', 'add', { ...opts, base_url: 'https://example.test/?token=test' }), /credential-free/)
+  assert.match(await call('provider_key', 'clear', { provider: 'shared' }), /shared/)
+  assert.match(await call('provider_key', 'set', { provider: 'deepseek-official', secret_ref: 'plaintext' }), /shared/)
+  rt.testProvider = async () => { throw new Error('private upstream error') }
+  assert.match(await call('gateway', 'test', { provider: 'shared' }), /^Provider operation failed\. Check settings/)
+  assert.equal(refs.size, 1)
+  assert.deepEqual(writes, [])
+})
 
 test('models of a provider whose API key is set nowhere need the key', async () => {
   const user = { providers: { moonshotai: { apiKeyEnv: 'MOONSHOTAI_API_KEY' }, bedrock: {} } }

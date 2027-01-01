@@ -1919,6 +1919,9 @@ export function install(rt) {
             sessionId: request.sessionId ?? botId,
             requestId: request.id,
             field: request.name,
+            // Bind the handle to the exact destination shown on the secure card.
+            ...(request.name === 'DS_BOT_PROVIDER_KEY' && request.purpose?.startsWith('Provider key: ')
+              ? { providerTarget: request.purpose } : {}),
             value,
           })
           settle(botId, request, 'saved')

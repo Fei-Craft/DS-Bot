@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { LAZY_MCP_TOOLS, SOURCE_KIND, TASK_HIDDEN_GLOBAL_TOOLS, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
+import { LAZY_MCP_TOOLS, PROVIDER_ADMIN_TOOLS, SOURCE_KIND, TASK_HIDDEN_GLOBAL_TOOLS, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
 import { isContextOnlySource } from './context-messages.js'
 import { sameImOrigin } from './im/origin.js'
 import { splitRef } from './text.js'
@@ -15,6 +15,7 @@ import { workerRoute } from './worker-routing.js'
 const workerOnly = new Set(['worker_report', 'worker_ask_router'])
 const commands = new Set(WORKER_TOOLS.filter(name => !workerOnly.has(name)))
 const routerTools = new Set([
+  ...PROVIDER_ADMIN_TOOLS,
   ...commands, 'ask_user', 'show_view', 'request_secret', 'list_secrets', 'request_connector',
   'read_own_chat', 'read_group_chat', 'bot_recall', 'bot_remember', 'bot_forget',
   'list_bots', 'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'note_bot', 'stop_bot',

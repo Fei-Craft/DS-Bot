@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { PROVIDER_ADMIN_TOOLS } from '../constants.js'
 import { resolveRef } from './schema-helpers.js'
 import {
   CONTROL_PLANE_TOOLS,
@@ -175,6 +176,7 @@ export function bindingAccessForToolName(toolName) {
 }
 
 const NAMESPACE_TEAM_TOOLS = new Set([
+  ...PROVIDER_ADMIN_TOOLS,
   'delegate_work',
   'ask_back',
   'answer_work',

@@ -115,6 +115,7 @@ test('contract: every CONTROL_PLANE_TOOLS and HOT_DATA_PLANE_TOOLS entry exists 
   // A team tool leaves the prompt only by decision: these follow an explicit request from the user.
   const allowedLongTailTeamTools = new Set([
     'read_browser', 'read_document',
+    'manage_gateway', 'manage_models', 'manage_provider_key',
     'update_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group', 'delete_section',
     'list_capabilities', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
     'list_connectors', 'retry_connector', 'list_secrets',

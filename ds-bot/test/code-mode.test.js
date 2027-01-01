@@ -825,7 +825,9 @@ test('capResultText clamps tiny budgets, cleans nested descriptions, and filters
   const scope = createScope(ctx, agent)
   agent.ctx = scope.ctx
   t.after(() => scope.dispose())
-  const hidden = new Set(['grep', 'create_bot'])
+  const providerTools = ['manage_gateway', 'manage_models', 'manage_provider_key']
+  for (const name of providerTools) register(name, async () => 'admin-only')
+  const hidden = new Set(['grep', 'create_bot', ...providerTools])
   await scope.ctx.plugin({
     inject: codeMode.inject,
     apply(child) {
@@ -837,12 +839,15 @@ test('capResultText clamps tiny budgets, cleans nested descriptions, and filters
   assert.ok(section.text.includes('read('))
   assert.ok(!section.text.includes('grep('))
   assert.ok(!section.text.includes('create_bot('))
-  const denied = await ctx.tools.execute({
-    calls: [program('return await tools.grep({})')],
-    agent,
-    signal: new AbortController().signal,
-  })
-  assert.match(content(denied), /Unknown tool binding/)
+  for (const name of ['grep', ...providerTools]) {
+    assert.ok(!section.text.includes(name), name)
+    const denied = await ctx.tools.execute({
+      calls: [program(`return await tools.${name}({})`)],
+      agent,
+      signal: new AbortController().signal,
+    })
+    assert.match(content(denied), /Unknown tool binding/)
+  }
 })
 
 test('a tool that is hidden from a Bot cannot be called directly either', async t => {

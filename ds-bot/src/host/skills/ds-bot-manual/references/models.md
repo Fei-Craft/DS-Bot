@@ -14,7 +14,11 @@ In the standalone desktop app, the user can choose **Add a provider → ChatGPT 
 
 Call `list_bot_models` for exact provider/model refs and supported thinking levels for models in use. Call `list_bots` to see the current assignment. Use `update_bot` with model or effort only for the user's requested choice. An empty effort returns to the model's default. Every Bot can change itself; a Main Bot can change another Bot.
 
-For `create_bot`, if the user has not named a model, leave model out. The host chooses a usable team default or the creator's model. Do not silently select a more expensive model. Only the user moves a Bot between DS Bot models and a local CLI. Provider credentials, account sign-in and global provider setup are user-controlled UI work; there is no general Bot provider-settings tool described here.
+For `create_bot`, if the user has not named a model, leave model out. The host chooses a usable team default or the creator's model. Do not silently select a more expensive model. Only the user moves a Bot between DS Bot models and a local CLI. Account sign-in stays in Settings.
+
+In a Main Bot's own private chat, use `manage_gateway` on user request to list providers, inspect one, add a catalog or custom gateway, rename, test or remove it. For a new endpoint use a new provider ID. Removing a gateway can delete its unshared managed key. Use `manage_models` to list saved IDs, discover live IDs and replace a refreshable gateway's complete model list. Keep IDs still in use.
+
+Use `manage_provider_key` for key status, set or clear. For add with a key, set with_key to true. For rotation, use set. First omit secret_ref, call `request_secret` with the exact returned name, purpose and delivery, then repeat the operation with the one-time handle in secret_ref. The secure card binds the key to the displayed destination. Keep plaintext out of chat. Shared credentials and endpoint edits belong in Settings.
 
 ## Problems
 

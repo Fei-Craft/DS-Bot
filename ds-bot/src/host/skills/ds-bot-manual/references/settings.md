@@ -9,7 +9,7 @@ The pages group domains in the left rail; multi-part domains scroll as one page 
 | Overview | Attention banners, team summary, 7-day usage and quick cards for every area | User reads; missing keys can be fixed in place |
 | General | Language, input, new-Bot defaults, locations, memory limits and background command timeout | User |
 | Appearance | Theme, accent, live preview, message layout, interface motion and Bot animation | User |
-| Models → Providers | Provider and model setup | User |
+| Models → Providers | Provider and model setup | User or Main Bot in its own private chat for supported operations (see models.md) |
 | Models → Local agents | Installed agent CLI setup | User |
 | Models → Bot models | Team model assignments and batch switching | User; supported individual assignments also via Bot tools |
 | Models → DeepSeek services | Independent DeepSeek OCR, TTS and dictation | User |
