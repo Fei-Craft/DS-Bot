@@ -3,15 +3,14 @@
 // `api_idempotency_key`), without maintaining a duplicate `api-runs.json` state machine,
 // duplicate session/room/task index maps, or polling timers.
 //   queued -> running -> waiting_human -> running -> completed | stopped | failed
-import { threadCurrentOfPart } from '../threads.js'
-import { pendingCardEntries, pendingCards } from '../pending-cards.js'
+import { pendingCardEntries, pendingCards, submittingCards } from '../pending-cards.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { HANDOFF_ACK, REPLY_KIND } from '../constants.js'
 import { textOf } from '../text.js'
-import { resolveLogicalSession } from '../threads.js'
-import { turnFailure } from '../turns.js'
+import { resolveLogicalSession, threadCurrentOfPart } from '../threads.js'
+import { isComposerAnswer, turnFailure } from '../turns.js'
 import { usageChunk } from '../usage.js'
 import { sanitizeRunError } from './routes.js'
 
@@ -19,8 +18,8 @@ const EXECUTING_WORK_STATUSES = new Set(['running', 'stopping'])
 
 const EVENT_BUFFER_MAX = 400
 const IDEMPOTENCY_MAX_LEN = 200
+export const MAX_MEM_RUNS = 500
 const TERMINAL_STATUSES = new Set(['completed', 'stopped', 'failed'])
-const COMPOSER_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 const isTerminal = status => TERMINAL_STATUSES.has(status)
 const newRunId = () => `run_${randomBytes(6).toString('hex')}`
@@ -53,7 +52,7 @@ function outcomeOfRunStatus(status) {
   return 'stopped'
 }
 
-export function createRunCoordinator(rt, auth) {
+export function createRunCoordinator(rt, auth, { maxMemRuns = MAX_MEM_RUNS } = {}) {
   const { ctx, state } = rt
 
   // Live in-memory handles for active/tailing SSE runs, request matching, file refs, and UI badges.
@@ -65,8 +64,114 @@ export function createRunCoordinator(rt, auth) {
   const files = new Map() // fileRef -> { kind, sessionId, botId, roomId, seq, index, attachmentId, name, mime, size }
 
   // Fallback in-memory stores used ONLY when `rt.coordDb` is unavailable (e.g. isolated unit tests).
+  // Bounded to `memRunCap` (default `MAX_MEM_RUNS = 500`), evicting oldest terminal runs first.
+  const memRunCap = Number.isInteger(maxMemRuns) && maxMemRuns > 0 ? maxMemRuns : MAX_MEM_RUNS
   const memRuns = new Map()
   const memIdem = new Map()
+  const memIdemByRun = new Map()
+
+  function deleteMemRun(runId) {
+    memRuns.delete(runId)
+    const keys = memIdemByRun.get(runId)
+    if (keys !== undefined) {
+      for (const k of keys) {
+        if (memIdem.get(k)?.runId === runId) memIdem.delete(k)
+      }
+      memIdemByRun.delete(runId)
+    }
+    const tracker = active.get(runId)
+    if (tracker !== undefined && isTerminal(tracker.run.status)
+      && tracker.listeners.size === 0 && tracker.waiters.length === 0
+      && !tracker.withdrawPendingGroupPrompt) {
+      active.delete(runId)
+    }
+  }
+
+  function evictMemRunsIfNeeded() {
+    if (memRuns.size <= memRunCap) return
+    // Pass 1: evict oldest terminal runs not currently retained in `active`.
+    for (const [id, rec] of memRuns) {
+      if (memRuns.size <= memRunCap) return
+      if (isTerminal(rec.status) && !active.has(id)) {
+        deleteMemRun(id)
+      }
+    }
+    // Pass 2: evict oldest terminal runs even during the post-finish tail window.
+    for (const [id, rec] of memRuns) {
+      if (memRuns.size <= memRunCap) return
+      if (isTerminal(rec.status)) {
+        deleteMemRun(id)
+      }
+    }
+    // Pass 3: if still over cap (all remaining entries are non-terminal), evict oldest
+    // non-active entries without dropping live tracked runs.
+    for (const [id] of memRuns) {
+      if (memRuns.size <= memRunCap) return
+      if (!active.has(id)) {
+        deleteMemRun(id)
+      }
+    }
+  }
+
+  function deleteMemIdemKey(key, runId = memIdem.get(key)?.runId) {
+    memIdem.delete(key)
+    if (runId !== undefined) {
+      const set = memIdemByRun.get(runId)
+      if (set !== undefined) {
+        set.delete(key)
+        if (set.size === 0) memIdemByRun.delete(runId)
+      }
+    }
+  }
+
+  function isLiveMemRun(runId) {
+    const tracker = active.get(runId)
+    if (tracker !== undefined && !isTerminal(tracker.run.status)) return true
+    const rec = memRuns.get(runId)
+    return rec !== undefined && !isTerminal(rec.status)
+  }
+
+  function evictMemIdemIfNeeded() {
+    if (memIdem.size <= memRunCap) return
+    // Pass 1: evict orphaned entries or keys for terminal runs not retained in `active`.
+    for (const [k, entry] of memIdem) {
+      if (memIdem.size <= memRunCap) return
+      if (isLiveMemRun(entry.runId)) continue
+      const rec = memRuns.get(entry.runId)
+      if (!active.has(entry.runId) && (rec === undefined || isTerminal(rec.status))) {
+        deleteMemIdemKey(k, entry.runId)
+      }
+    }
+    // Pass 2: evict keys for terminal runs even during the post-finish tail window,
+    // without ever dropping keys belonging to live runs.
+    for (const [k, entry] of memIdem) {
+      if (memIdem.size <= memRunCap) return
+      if (isLiveMemRun(entry.runId)) continue
+      const rec = memRuns.get(entry.runId)
+      if (rec === undefined || isTerminal(rec.status)) {
+        deleteMemIdemKey(k, entry.runId)
+      }
+    }
+  }
+
+  function storeMemRun(record) {
+    if (memRuns.has(record.runId)) memRuns.delete(record.runId)
+    memRuns.set(record.runId, record)
+    evictMemRunsIfNeeded()
+    evictMemIdemIfNeeded()
+  }
+
+  function storeMemIdem(key, entry) {
+    if (memIdem.has(key)) deleteMemIdemKey(key)
+    memIdem.set(key, entry)
+    let keys = memIdemByRun.get(entry.runId)
+    if (keys === undefined) {
+      keys = new Set()
+      memIdemByRun.set(entry.runId, keys)
+    }
+    keys.add(key)
+    evictMemIdemIfNeeded()
+  }
 
   // API-originated user messages, keyed by sessionId -> { [seq]: tokenName }, for chat UI badges.
   const apiVia = new Map()
@@ -142,8 +247,8 @@ export function createRunCoordinator(rt, auth) {
     if (idempotencyFingerprint !== undefined) record.idempotencyFingerprint = idempotencyFingerprint
     const db = writableDb()
     if (!db) {
-      memRuns.set(record.runId, record)
-      if (idempotencyKey) memIdem.set(idempotencyKey, { fingerprint: idempotencyFingerprint, runId: record.runId, createdAt: record.createdAtMs })
+      storeMemRun(record)
+      if (idempotencyKey) storeMemIdem(idempotencyKey, { fingerprint: idempotencyFingerprint, runId: record.runId, createdAt: record.createdAtMs })
       return
     }
     const wid = workIdOf(record.runId)
@@ -188,7 +293,7 @@ export function createRunCoordinator(rt, auth) {
   function syncWorkMeta(record) {
     const db = writableDb()
     if (!db) {
-      memRuns.set(record.runId, record)
+      storeMemRun(record)
       return
     }
     const wid = workIdOf(record.runId)
@@ -202,7 +307,7 @@ export function createRunCoordinator(rt, auth) {
   function settlePersistedWork(record) {
     const db = writableDb()
     if (!db) {
-      memRuns.set(record.runId, record)
+      storeMemRun(record)
       return
     }
     const wid = workIdOf(record.runId)
@@ -251,7 +356,12 @@ export function createRunCoordinator(rt, auth) {
         if (work !== undefined) return recordFromWork(work)
       } catch { /* fall through */ }
     }
-    return memRuns.get(id)
+    const mem = memRuns.get(id)
+    if (mem !== undefined) {
+      memRuns.delete(id)
+      memRuns.set(id, mem)
+    }
+    return mem
   }
 
   function listAllRunRecords() {
@@ -260,7 +370,9 @@ export function createRunCoordinator(rt, auth) {
     const db = readableDb()
     if (db) {
       try {
-        const works = db.listWorks({ limit: 1_000 })
+        const works = typeof db.listApiRunWorks === 'function'
+          ? db.listApiRunWorks({ limit: 1_000 })
+          : db.listWorks({ limit: 1_000 })
         for (const work of works) {
           if (work.apiRunId === null) continue
           const rec = recordFromWork(work)
@@ -339,6 +451,9 @@ export function createRunCoordinator(rt, auth) {
 
   function findLinkedTaskWork(db, rec) {
     if (rec.mode !== 'task') return undefined
+    if (typeof db.findWorkByTaskId === 'function') {
+      return db.findWorkByTaskId(rec.taskId, { linkedApiRunId: rec.runId })
+    }
     const works = db.listWorks({ limit: 1_000 })
     return works.find(w => w.apiRunId === null && (
       w.meta?.apiRunId === rec.runId
@@ -425,7 +540,10 @@ export function createRunCoordinator(rt, auth) {
     reconciled = true
     migrateLegacyApiRuns()
     try {
-      const stale = db.listWorks({ activeOnly: true, limit: 1_000 }).filter(w => w.apiRunId !== null && !active.has(w.apiRunId))
+      const apiWorks = typeof db.listApiRunWorks === 'function'
+        ? db.listApiRunWorks({ activeOnly: true, limit: 1_000 })
+        : db.listWorks({ activeOnly: true, limit: 1_000 }).filter(w => w.apiRunId !== null)
+      const stale = apiWorks.filter(w => !active.has(w.apiRunId))
       if (stale.length === 0) return
       const now = Date.now()
       const err = { code: 'api/host-restarted', message: 'Host restarted before the run completed' }
@@ -469,7 +587,10 @@ export function createRunCoordinator(rt, auth) {
     if (!db) return
     if (!reconciled) reconcileInterruptedApiRuns()
     asyncReconciled = true
-    const stale = db.listWorks({ activeOnly: true, limit: 1_000 }).filter(w => w.apiRunId !== null && !active.has(w.apiRunId))
+    const apiWorks = typeof db.listApiRunWorks === 'function'
+      ? db.listApiRunWorks({ activeOnly: true, limit: 1_000 })
+      : db.listWorks({ activeOnly: true, limit: 1_000 }).filter(w => w.apiRunId !== null)
+    const stale = apiWorks.filter(w => !active.has(w.apiRunId))
     const now = Date.now()
     const restartErr = { code: 'api/host-restarted', message: 'Host restarted before the run completed' }
     for (const work of stale) {
@@ -1099,6 +1220,11 @@ export function createRunCoordinator(rt, auth) {
         if (!retained?.has(card.id)) tracker.priorCardIds.add(card.id)
       }
     }
+    // A card temporarily claimed by another send can return on failure,
+    // including across a part switch. It predates our prompt either way.
+    for (const card of submittingCards(state)) {
+      if (!retained?.has(card.id)) tracker.priorCardIds.add(card.id)
+    }
     tracker.dispatched = true
   }
 
@@ -1483,6 +1609,7 @@ export function createRunCoordinator(rt, auth) {
   // idle/disabled gateway adds zero per-event overhead to normal chats.
   let offSessionEvent = null
   let offStreamEvent = null
+  let offPtcDispatch = null
   let sessionTurns = new WeakMap()
   let liveSessionTurns = new Map()
 
@@ -1496,6 +1623,7 @@ export function createRunCoordinator(rt, auth) {
       ? runCardIds(tracker, sid, card => tracker.sessions.has(card.callSessionId))
       : tracker.waitingReply?.cardIds
     markDispatched(tracker, retained)
+    tracker.retainedCardIds = retained
     tracker.chatTurn = turn
     tracker.composerAnswer = undefined
     tracker.resumeSession = undefined
@@ -1513,11 +1641,44 @@ export function createRunCoordinator(rt, auth) {
     }
   }
 
-  function isComposerAnswer(source, ownerComposer) {
-    // Direct DSH composer submissions use UUIDs; linked submissions are marked at the host channel.
-    return source?.kind === 'user' && source.handoff !== true && source.principal === undefined
-      && source.imOrigin === undefined && typeof source.rpcId === 'string'
-      && (ownerComposer === true || COMPOSER_REQUEST_ID.test(source.rpcId))
+  function hasOtherCall(sessionId, actionId, callId) {
+    const other = card => card.id !== actionId && (card.callId ?? card.id) === callId
+    for (const kind of ['question', 'view']) {
+      if (pendingCards(state, kind, sessionId).some(other)) return true
+    }
+    for (const card of submittingCards(state, sessionId)) {
+      if (other(card)) return true
+    }
+    return false
+  }
+
+  function matchesCardReply(tracker, sid, source, content) {
+    const reply = tracker.waitingReply
+    if (source.kind !== REPLY_KIND || reply?.callId === undefined || reply.callId !== source.callId) return false
+    if (reply.actionId === undefined) return reply.sessionId === sid // browser handoff
+    const { actionId, kind } = reply
+    // A tool call ID may repeat across turns and across tools. Check the
+    // card envelope even when the original prompt has already left staging.
+    const target = source.coordWaitTarget
+    const exact = target === `${kind}:${actionId}` || target === actionId
+    if (!exact && typeof target === 'string' && /^(question|view):/.test(target)) return false
+    let body
+    try { body = JSON.parse(textOf(content)) } catch {}
+    if (body?.kind !== undefined && body.kind !== `answer_to_pending_${kind}`) return false
+    if (body?.callId !== undefined && body.callId !== reply.callId) return false
+    if (kind === 'question' ? body?.views !== undefined : body?.questions !== undefined) return false
+    const cards = kind === 'question' ? body?.questions : body?.views
+    for (const items of [cards, body?.answers]) {
+      if (items !== undefined && (!Array.isArray(items) || items.length !== 1 || items[0]?.id !== actionId)) return false
+    }
+    if (!exact && cards === undefined && body?.answers === undefined) {
+      // Only legacy, unambiguous replies on the original part can use the
+      // weaker call ID. Recheck for cards created while we were waiting.
+      return target === undefined && body?.kind === undefined && reply.sessionId === sid
+        && !reply.ambiguous && !hasOtherCall(sid, actionId, reply.callId)
+    }
+    // A Web answer can consume a moved card before onSaved observes it.
+    return reply.sessionId === sid || threadCurrentOfPart(rt.botOf(tracker.run.target.id), reply.sessionId) === sid
   }
 
   function stopForClosedCard(tracker) {
@@ -1586,6 +1747,7 @@ export function createRunCoordinator(rt, auth) {
         if (tracker !== undefined && !isTerminal(tracker.run.status)) {
           if (Number.isInteger(event.seq)) {
             apiVia.set(sid, { ...apiVia.get(sid), [event.seq]: tracker.run.tokenName || 'API' })
+            rt.bumpLive?.('apiVia')
           }
           if (tracker.run.target.kind === 'group') {
             tracker.run.sessionId = sid
@@ -1638,8 +1800,7 @@ export function createRunCoordinator(rt, auth) {
           const { run } = tracker
           if (run.target.kind !== 'bot' || run.mode !== 'chat' || isTerminal(run.status)) continue
           const reply = tracker.waitingReply
-          const cardReply = reply?.sessionId === sid && source.kind === REPLY_KIND
-            && reply.callId !== undefined && reply.callId === source.callId
+          const cardReply = matchesCardReply(tracker, sid, source, event.data?.content)
           if (cardReply && fromIm) {
             stopForClosedCard(tracker)
             continue
@@ -1761,6 +1922,8 @@ export function createRunCoordinator(rt, auth) {
       }
     }
 
+    const isReplacementResult = event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
+
     // Track member group sessions for usage and tool events during a group run.
     const groupOwner = rt.groupOwners.get(sid)
     if (groupOwner !== undefined) {
@@ -1773,9 +1936,26 @@ export function createRunCoordinator(rt, auth) {
         } else if (event.type === 'tool/call') {
           tracker.roomHeardActivity = true
           emitRunEvent(tracker, 'tool.call', { botId: groupOwner.botId, callId: event.data?.callId, name: event.data?.name })
+        } else if (event.type === 'tool/ptc-dispatch-start') {
+          tracker.roomHeardActivity = true
+          emitRunEvent(tracker, 'tool.call', {
+            botId: groupOwner.botId,
+            callId: event.data?.subCallId ?? event.data?.callId ?? null,
+            name: event.data?.name ?? '',
+            ...(event.data?.parentCallId !== undefined ? { parentCallId: event.data.parentCallId } : {}),
+          })
         } else if (event.type === 'tool/result') {
+          if (isReplacementResult) continue
           tracker.roomHeardActivity = true
           emitRunEvent(tracker, 'tool.result', { botId: groupOwner.botId, callId: event.data?.message?.toolCallId })
+          scheduleGroupSettleCheck(tracker)
+        } else if (event.type === 'tool/ptc-dispatch') {
+          tracker.roomHeardActivity = true
+          emitRunEvent(tracker, 'tool.result', {
+            botId: groupOwner.botId,
+            callId: event.data?.subCallId ?? event.data?.callId ?? null,
+            ...(event.data?.parentCallId !== undefined ? { parentCallId: event.data.parentCallId } : {}),
+          })
           scheduleGroupSettleCheck(tracker)
         } else if (event.type === 'turn/end') {
           tracker.roomHeardActivity = true
@@ -1810,10 +1990,24 @@ export function createRunCoordinator(rt, auth) {
           callId: event.data?.callId ?? null,
           name: event.data?.name ?? '',
         })
+      } else if (event.type === 'tool/ptc-dispatch-start') {
+        emitRunEvent(tracker, 'tool.call', {
+          sessionId: sid,
+          callId: event.data?.subCallId ?? event.data?.callId ?? null,
+          name: event.data?.name ?? '',
+          ...(event.data?.parentCallId !== undefined ? { parentCallId: event.data.parentCallId } : {}),
+        })
       } else if (event.type === 'tool/result') {
+        if (isReplacementResult) continue
         emitRunEvent(tracker, 'tool.result', {
           sessionId: sid,
           callId: event.data?.message?.toolCallId ?? null,
+        })
+      } else if (event.type === 'tool/ptc-dispatch') {
+        emitRunEvent(tracker, 'tool.result', {
+          sessionId: sid,
+          callId: event.data?.subCallId ?? event.data?.callId ?? null,
+          ...(event.data?.parentCallId !== undefined ? { parentCallId: event.data.parentCallId } : {}),
         })
       } else if (event.type === 'deliverables/presented') {
         const presented = Array.isArray(event.data?.files) ? event.data.files : []
@@ -1881,6 +2075,9 @@ export function createRunCoordinator(rt, auth) {
           const card = actionCard(pending)
           tracker.waitingReply = {
             cardIds: runCardIds(tracker, sid),
+            actionId: card?.id,
+            kind: pending.kind,
+            ambiguous: card !== undefined && hasOtherCall(pending.sessionId, card.id, card.callId ?? card.id),
             sessionId: pending.sessionId,
             callId: card !== undefined || pending.kind === 'browser_hold' ? card?.callId ?? pending.actionId : undefined,
             secretKey: pending.kind === 'secret' ? `secret:${pending.actionId}` : undefined,
@@ -1923,10 +2120,25 @@ export function createRunCoordinator(rt, auth) {
     }
   }
 
+  function handleInProcessPtcDispatch(payload) {
+    const sid = payload?.sessionId
+    if (typeof sid !== 'string' || sid === '') return
+    if (payload.type !== 'tool/ptc-dispatch-start' && payload.type !== 'tool/ptc-dispatch') return
+    if (!payload.data || typeof payload.data !== 'object') return
+    const session = ctx.get?.('agents')?.get?.(sid)?.session
+      ?? ctx.get?.('sessions')?.get?.(sid)
+      ?? { id: sid }
+    const data = payload.originTurn === undefined
+      ? payload.data
+      : { ...payload.data, turn: payload.originTurn }
+    handleSessionEvent(session, { type: payload.type, time: payload.time, data })
+  }
+
   function attachListeners() {
     if (!reconciled) reconcileInterruptedApiRuns()
     if (offSessionEvent === null) offSessionEvent = ctx.on('session/event', handleSessionEvent)
     if (offStreamEvent === null) offStreamEvent = ctx.on('agent/assistant-stream', handleAssistantStream)
+    if (offPtcDispatch === null) offPtcDispatch = ctx.on('ds-bot/ptc-dispatch', handleInProcessPtcDispatch)
   }
 
   function detachListeners() {
@@ -1934,6 +2146,8 @@ export function createRunCoordinator(rt, auth) {
     offSessionEvent = null
     offStreamEvent?.()
     offStreamEvent = null
+    offPtcDispatch?.()
+    offPtcDispatch = null
     sessionTurns = new WeakMap()
     liveSessionTurns = new Map()
   }
@@ -1985,7 +2199,9 @@ export function createRunCoordinator(rt, auth) {
     const db = writableDb()
     if (!db) return
     try {
-      const linked = db.listWorks({ limit: 1_000 }).find(w => w.apiRunId === null && (w.meta?.taskId === payload.taskId || w.workId === `task:${payload.taskId}`))
+      const linked = typeof db.findWorkByTaskId === 'function'
+        ? db.findWorkByTaskId(payload.taskId)
+        : db.listWorks({ limit: 1_000 }).find(w => w.apiRunId === null && (w.meta?.taskId === payload.taskId || w.workId === `task:${payload.taskId}`))
       const linkedApiRunId = linked?.meta?.apiRunId
       if (typeof linkedApiRunId !== 'string' || linkedApiRunId === '' || active.has(linkedApiRunId)) return
       const apiWork = db.getWork(workIdOf(linkedApiRunId))
@@ -2158,8 +2374,18 @@ export function createRunCoordinator(rt, auth) {
     const db = writableDb()
     if (db) {
       try { db.clearApiIdempotencyKey?.(workIdOf(record.runId)) } catch { /* best-effort */ }
-    } else if (memIdem.get(idemKey)?.runId === record.runId) {
-      memIdem.delete(idemKey)
+    }
+    // Unconditionally purge any fallback in-memory idempotency mapping for this run too,
+    // even if `coordDb` recovered between `persistCreateWork` and `api/client-closed`.
+    if (memIdem.get(idemKey)?.runId === record.runId) {
+      deleteMemIdemKey(idemKey, record.runId)
+    }
+    const keys = memIdemByRun.get(record.runId)
+    if (keys !== undefined) {
+      for (const k of keys) {
+        if (memIdem.get(k)?.runId === record.runId) memIdem.delete(k)
+      }
+      memIdemByRun.delete(record.runId)
     }
   }
 
@@ -2497,7 +2723,7 @@ export function createRunCoordinator(rt, auth) {
         if (existing.fingerprint !== fingerprint) {
           throw Object.assign(new Error('Idempotency-Key was already used with a different request payload'), { status: 409, code: 'api/idempotency-conflict' })
         }
-        const prev = memRuns.get(existing.runId)
+        const prev = active.get(existing.runId)?.run ?? memRuns.get(existing.runId)
         if (prev !== undefined) return { replay: toPublicView(prev) }
       }
     }
@@ -2536,11 +2762,12 @@ export function createRunCoordinator(rt, auth) {
 
   function assertRunAuthorized(record, principal) {
     if (!principal) return
-    const tokenErr = principal.currentError?.()
-    if (tokenErr) {
-      throw Object.assign(new Error(tokenErr.message), { status: tokenErr.status, code: tokenErr.code })
-    }
-    if (principal.isCurrent?.() === false) {
+    if (typeof principal.currentError === 'function') {
+      const tokenErr = principal.currentError({ force: true })
+      if (tokenErr) {
+        throw Object.assign(new Error(tokenErr.message), { status: tokenErr.status, code: tokenErr.code })
+      }
+    } else if (principal.isCurrent?.({ force: true }) === false) {
       throw Object.assign(new Error('Token authorization changed'), { status: 403, code: 'api/token-changed' })
     }
     if (record.target.kind === 'bot') {
@@ -2793,6 +3020,20 @@ export function createRunCoordinator(rt, auth) {
       return { ok: true, run: toPublicView(record) }
     }
 
+    async function submitCard(send) {
+      try {
+        await send()
+      } catch (error) {
+        if (error?.code === 'bot/invalid') return { ok: false, status: 400, code: 'api/invalid', message: error.message }
+        if (error?.code === 'bot/stale') return { ok: false, status: 409, code: 'run/stale-action', message: error.message }
+        if (error?.code === 'bot/unavailable') return { ok: false, status: 503, code: 'bot/unavailable', message: 'Cannot confirm card ownership. Please retry.' }
+        throw error
+      }
+      // A synchronous continuation may already be waiting on a different card.
+      if (tracker?.run.pendingAction === action) clearWaitingHuman(tracker)
+      return { ok: true, run: toPublicView(record) }
+    }
+
     if (action.kind === 'question') {
       if (!principal.hasScope('message')) {
         return { ok: false, status: 403, code: 'api/scope-required', message: 'The "message" scope is required to answer questions' }
@@ -2815,9 +3056,7 @@ export function createRunCoordinator(rt, auth) {
         || (!(normalized.selected?.length) && !(normalized.custom?.trim()))) {
         return { ok: false, status: 400, code: 'api/invalid', message: 'answer must contain valid question choices or permitted custom text' }
       }
-      await rt.answerQuestion(action.sessionId, action.actionId, normalized, `api:${principal.keyId}:${record.runId}:q`)
-      if (tracker !== undefined) clearWaitingHuman(tracker)
-      return { ok: true, run: toPublicView(record) }
+      return submitCard(() => rt.answerQuestion(action.sessionId, action.actionId, normalized, `api:${principal.keyId}:${record.runId}:q`))
     }
 
     if (action.kind === 'view') {
@@ -2830,15 +3069,7 @@ export function createRunCoordinator(rt, auth) {
       }
       // Publishing an issue draft requires explicit confirmation in the chat.
       if (pending.issueDraft !== undefined) return { ok: false, status: 403, code: 'run/local-only', message: 'Confirm the draft in DS Bot' }
-      try {
-        await rt.answerView(action.sessionId, action.actionId, body.action, body.values, `api:${principal.keyId}:${record.runId}:v`)
-      } catch (error) {
-        if (error?.code === 'bot/invalid') return { ok: false, status: 400, code: 'api/invalid', message: error.message }
-        if (error?.code === 'bot/stale') return { ok: false, status: 409, code: 'run/stale-action', message: error.message }
-        throw error
-      }
-      if (tracker !== undefined) clearWaitingHuman(tracker)
-      return { ok: true, run: toPublicView(record) }
+      return submitCard(() => rt.answerView(action.sessionId, action.actionId, body.action, body.values, `api:${principal.keyId}:${record.runId}:v`))
     }
 
     return { ok: false, status: 400, code: 'api/invalid', message: 'Unsupported action kind' }
@@ -2882,9 +3113,13 @@ export function createRunCoordinator(rt, auth) {
     onApiCardClosed(sessionId, card, input)
   })
   rt.reconcileApiRuns = reconcileInterruptedApiRunsAsync
-  const apiHasPendingCard = cardId => {
+  const apiHasPendingCard = (cardId, { includeSiblings = false } = {}) => {
     for (const tracker of active.values()) {
-      if (!isTerminal(tracker.run.status) && tracker.run.pendingAction?.actionId === cardId) return true
+      if (isTerminal(tracker.run.status)) continue
+      if (tracker.run.pendingAction?.actionId === cardId) return true
+      // Revision guards protect the whole batch. The composer can answer
+      // only the single currently advertised action.
+      if (includeSiblings && (tracker.waitingReply?.cardIds ?? tracker.retainedCardIds)?.has(cardId)) return true
     }
     return false
   }

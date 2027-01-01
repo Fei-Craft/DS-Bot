@@ -11,8 +11,10 @@ import { Collapse } from './ui/collapse.js'
 import { Choice, Segmented, SelectMenu, SettingRow as SetRow, SettingSection as SetSection, Switch } from './ui/controls.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
+import { WorkerRoutingSection } from './worker-settings.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
+import { restHourChoices, restHoursOf } from '../shared/rest-hours.js'
 import { noteClientError } from './diagnostics.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
@@ -20,11 +22,11 @@ import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js
 import {
   AboutPage, ApiPage, AppearancePage, BotModelsPage, BotSettingsForm, BrowserPage, CapabilitiesPage, CloudAccountPage, ComputerPage, ConnectorsPage,
   CreateBot, DeepSeekServicesPage, FeedbackPage, GroupSettingsForm, ImPage, KeptPrivateSection, LocalAgentsPage, NewGroupForm, PhonePage, PluginsPage,
-  PrivacyPage, ProviderPage, ProvidersPage, SchedulesPage, SecretsPage, ShortcutsPage, UsagePage,
+  PrivacyPage, ProviderPage, ProvidersPage, SchedulesPage, SecretsPage, ShortcutsPage, UsagePage, VoiceSettingsPage,
 } from './settings-pages.js'
 
 // Every page with a place of its own, beside the engine's sections (`dsh`).
-const PAGES = new Set(['overview', 'account', 'general', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback'])
+const PAGES = new Set(['overview', 'account', 'general', 'voice', 'shortcuts', 'appearance', 'models', 'local-agents', 'bot-models', 'deepseek-services', 'bots', 'groups', 'schedules', 'connectors', 'plugins', 'im', 'phone', 'api', 'computer', 'browser', 'web-search', 'capabilities', 'secrets', 'usage', 'about', 'privacy', 'feedback'])
 // A domain's name opens its first page. `guide` was the landing page before Overview.
 const ALIASES = { team: 'bots', extensions: 'plugins', connect: 'im', tools: 'computer', guide: 'overview' }
 // DSH sections DS Bot's own pages already hold.
@@ -45,6 +47,7 @@ export function settingsPageAvailable({ actions, dsh }) {
   const ownWindow = dsh?.ownWindow ?? (dsh === undefined)
   return key => (key !== 'models' || actions.providers !== undefined)
     && (key !== 'deepseek-services' || actions.deepseekServices !== undefined)
+    && (key !== 'voice' || actions.voiceStatus !== undefined)
     && (key !== 'account' || hasSection(dsh, 'account') || typeof actions.cloudAuthStatus === 'function')
     && (key !== 'web-search' || hasSection(dsh, 'web-search'))
     && (key !== 'shortcuts' || ownWindow)
@@ -95,10 +98,9 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(openAdvanced))
   useEffect(() => { if (openAdvanced) setAdvancedOpen(true) }, [openAdvanced])
-  const advancedSummary = [t('Memory'), t('Background work')].join(' · ')
   return [
     // In Agent mode, keep the way back to Bot mode visible at the top.
-    inAgentMode ? h(SetSection, { key: 'mode', title: t('Mode'), settingId: 'surface-mode' },
+    inAgentMode ? h(SetSection, { key: 'mode', settingId: 'surface-mode' },
       h(SetRow, { label: t('Bot mode') }, h('button', { type: 'button', className: 'bt-send bt-soft-sm', onClick: () => actions.setSurface('bot') }, t('Switch')))) : null,
     h(SetSection, { key: 'new-bots', title: t('New Bots') },
       h(SetRow, { label: t('Default model'), className: 'bt-set-model', tour: 'default-model', settingId: 'default-model' },
@@ -117,7 +119,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         }),
         prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
       ...newBotDsh.map(id => dshItem(dsh, id))),
-    h(SetSection, { key: 'basics', title: t('Basics') },
+    h(WorkerRoutingSection, { key: 'worker-routing', roster, actions, run, readOnly }),
+    h(SetSection, { key: 'basics', tour: 'general-basics' },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
       h(SetRow, { label: t('Enter sends message'), settingId: 'enter-send' },
         h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend })) })),
@@ -132,8 +135,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           }))
         : dshItem(dsh, 'composer-enter'),
       h(SetRow, { label: t('Always open full settings'), settingId: 'settings-expanded' },
-        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
-    h(SetSection, { key: 'approvals', title: t('Approvals') },
+        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded !== false, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
+    h(SetSection, { key: 'approvals' },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
           bot: { id: 'approval-model', name: t('Approval model'), model: prefs.approvalModel || prefs.defaultBotModel || roster.defaultModel },
@@ -143,20 +146,18 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null)),
     h(LocationsSection, { key: 'places', actions, run, readOnly }),
     h(NetworkSection, { key: `network:${deviceSaves}` }),
-    actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', title: t('Mode'), settingId: 'surface-mode' },
+    actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', settingId: 'surface-mode' },
       h(SetRow, { label: t('Classic Agent mode') },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.setSurface('agent') }, t('Switch')))) : null,
-    h(SetSection, { key: 'more', className: 'bt-dsh-items' },
+    h(SetSection, { key: 'more', className: 'bt-dsh-items', tour: 'advanced' },
       h('button', {
         type: 'button',
         className: 'bt-set-row bt-set-collapse',
         'aria-expanded': advancedOpen,
-        'data-tour': 'advanced',
         onClick: () => setAdvancedOpen(open => !open),
       },
       h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-set-collapse-title' }, t('Advanced')),
-        !advancedOpen ? h('span', { className: 'bt-set-hint' }, advancedSummary) : null),
+        h('span', { className: 'bt-set-collapse-title' }, t('Advanced'))),
       h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': advancedOpen || undefined }, h(ChevronDownIcon))),
       h(Collapse, { open: advancedOpen }, advancedOpen ? [
         h(SetRow, { key: 'recall', label: t('Bring up related memory'), settingId: 'memory-recall' },
@@ -188,6 +189,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           h(Switch, { label: t('Automatic skill & AGENTS.md suggestions'), on: roster.learningEnabled === true, disabled: readOnly, onChange: learning => run(actions.setPrefs({ learning })) })) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => h(SetRow, { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
           h(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: value => run(actions.setPrefs({ memoryLimits: { [scope]: value } })) }))),
+        h(SetRow, { key: 'rest', label: t('New part after a break (hours)'), settingId: 'rest-hours' },
+          h(Choice, { label: t('New part after a break (hours)'), value: restHoursOf(prefs), options: restHourChoices(restHoursOf(prefs)).map(hours => [hours, hours === 0 ? t('Off') : String(hours)]), translate: false, disabled: readOnly, pick: restHours => run(actions.setPrefs({ restHours })) })),
         h(SetRow, { key: 'bg', label: t('Background commands after (seconds)'), settingId: 'background-after' },
           h(SecondsField, { label: t('Background commands after (seconds)'), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: backgroundAfterSec => run(actions.setPrefs({ backgroundAfterSec })) })),
         ...more.map(id => dshItem(dsh, id)),
@@ -224,7 +227,7 @@ function LocationsSection({ actions, run, readOnly = false }) {
       setMoving(false)
     }))
   }
-  return h(SetSection, { title: t('Locations'), className: 'bt-set-places', tour: 'locations', settingId: 'locations' },
+  return h(SetSection, { className: 'bt-set-places', tour: 'locations', settingId: 'locations' },
     h(SetRow, { label: t('Team workspace'), settingId: 'team-workspace' },
       team === null ? null : h(FolderMenu, { value: team, team: true, actions, run, onPick: pickTeam, disabled: moving || readOnly })),
     data === null ? null : h(SetRow, { label: t('Data location'), hint: data.path, settingId: 'data-location' },
@@ -411,7 +414,7 @@ function BotsPage({ roster, actions, run }) {
   const newBotBtn = h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-bot', disabled: readOnly, onClick: () => actions.openSettings('bots', 'new') }, h(PlusIcon), t('New Bot'))
   return [
     h(MainBotsSection, { key: 'main', roster, actions, run }),
-    h(SetSection, { key: 'bots', title: t('All Bots · {count}', { count: roster.bots.length }), action: newBotBtn, tour: 'bot-list' },
+    h(SetSection, { key: 'bots', action: newBotBtn, tour: 'bot-list' },
       roster.bots.map(bot => h('button', { key: bot.id, type: 'button', className: 'bt-set-row', onClick: () => actions.openSettings('bots', bot.id) },
         h('span', { className: 'bt-set-bot' },
           h(BotAvatar, { bot, size: 28, badge: false, live: false }),
@@ -428,16 +431,19 @@ function BotsPage({ roster, actions, run }) {
   ]
 }
 
-function GroupsPage({ roster, actions, run }) {
+function GroupsPage({ roster, actions, run, onDismissTour, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const [creating, setCreating] = useState(false)
-  const newGroupBtn = creating ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-group', disabled: readOnly || roster.bots.length < 2, title: roster.bots.length < 2 ? t('A group chat needs at least two Bots') : undefined, onClick: () => setCreating(true) }, h(PlusIcon), t('Create group chat'))
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('groups', creating)
+    return () => onLocalSubview('groups', false)
+  }, [onLocalSubview, creating])
+  const newGroupBtn = creating ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-group', disabled: readOnly || roster.bots.length < 2, title: roster.bots.length < 2 ? t('A group chat needs at least two Bots') : undefined, onClick: () => { onDismissTour?.(); setCreating(true) } }, h(PlusIcon), t('Create group chat'))
   return [
     creating ? h(NewGroupForm, { key: 'create', roster, actions, run, onCancel: () => setCreating(false), onCreated: room => actions.openSettings('groups', room.id) }) : null,
     h(SetSection, { key: 'groups', title: t('Group chats · {count}', { count: roster.rooms.length }), action: newGroupBtn, tour: 'group-list' },
-      roster.rooms.length === 0
-        ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No group chats yet.')))
-        : roster.rooms.map((room) => {
+      roster.rooms.map((room) => {
             const admin = roster.byId[room.admin]
             return h('button', { key: room.id, type: 'button', className: 'bt-set-row', onClick: () => actions.openSettings('groups', room.id) },
               h('span', { className: 'bt-set-bot' },
@@ -493,8 +499,8 @@ export function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const room = shown === 'groups' && id ? roster.roomsById[id] : undefined
   // One model provider's page, or the page that adds one, one level into Models.
   const provider = shown === 'models' && /^(?:add|custom|(?:provider|new):.+)$/.test(text) ? text : null
-  // One connector's detail page, the connected list, or the custom MCP server form, one level into Connectors.
-  const rawConnector = shown === 'connectors' && (text === 'connected' || text === 'custom' || /^app:./.test(text)) ? text : null
+  // One connector's detail page or the custom MCP server form, one level into Connectors.
+  const rawConnector = shown === 'connectors' && (text === 'custom' || /^app:./.test(text)) ? text : null
   const connectorAppId = rawConnector?.startsWith('app:') ? rawConnector.slice(4) : null
   const connectorEntry = connectorAppId && connectorAppId !== 'mail'
     ? (roster?.connectors?.connectors ?? []).find(entry => entry.id === connectorAppId)
@@ -523,13 +529,14 @@ export function settingsPage(page, id, env) {
   switch (page) {
     case 'account': return [
       typeof actions.cloudAuthStatus === 'function' ? h(CloudAccountPage, { key: 'cloud', roster, actions, ...parts }) : null,
-      hasSection(dsh, 'account') ? h('div', { key: 'engine', className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, openModels: () => actions.openSettings('models') }, { only: 'account' })) : null,
+      hasSection(dsh, 'account') ? h('div', { key: 'engine', className: 'bt-dsh-section', 'data-tour': 'account-dsh' }, dsh.renderSlot('settings.section', { close, openModels: () => actions.openSettings('models') }, { only: 'account' })) : null,
     ]
     case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: env.openAdvanced, deviceSaves })
+    case 'voice': return h(VoiceSettingsPage, { key: roster.modelsKey ?? '', roster, actions, run, ...parts, Segmented, SelectMenu, readOnly })
     case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', ...parts, resetFilterToken: env.resetShortcuts })
     case 'appearance': return h(AppearancePage, { roster, actions, run, ...parts, Choice, Switch, ownWindow: dsh?.ownWindow ?? (dsh === undefined), dshRows: lookRows(dsh), openMoreColors: env.openMoreColors })
     case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
-    case 'local-agents': return h(LocalAgentsPage, { run, ...parts, readOnly })
+    case 'local-agents': return h(LocalAgentsPage, { run, ...parts, readOnly, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange })
     // A preset opens the page afresh each time search offers it.
     case 'bot-models': return h(BotModelsPage, { key: env.requestKey ?? id ?? 'bot-models', roster, actions, run, Section: SetSection, preset: id })
     // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.
@@ -539,29 +546,35 @@ export function settingsPage(page, id, env) {
       openEnginePlugins: enginePlugins,
     })
     case 'bots': return h(BotsPage, { roster, actions, run })
-    case 'groups': return h(GroupsPage, { roster, actions, run })
-    case 'schedules': return h(SchedulesPage, { key: env.requestKey ?? id ?? 'schedules', roster, actions, start: id ?? undefined })
-    case 'connectors': return h(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef })
+    case 'groups': return h(GroupsPage, { roster, actions, run, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange })
+    case 'schedules': return h(SchedulesPage, { key: env.requestKey ?? id ?? 'schedules', roster, actions, start: id ?? undefined, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange })
+    case 'connectors': return h(ConnectorsPage, { roster, actions, only: env.only, routeStateRef: env.connectorStateRef, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange })
     case 'plugins': return h(PluginsPage, {
       roster, actions, viewCache: env.pluginsView, only: env.only, ...parts,
       initialFilter: id === 'browser' ? 'browser' : null,
       ownWindow: dsh?.ownWindow,
       openEnginePlugins: enginePlugins,
+      onDismissTour: env.dismissTour,
+      onLocalSubview: env.onLocalSubviewChange,
       windowPlugins: dsh?.ownWindow === true && hasSection(dsh, 'plugins') ? dsh.renderSlot('settings.section', { close, onlyWindowPlugins: true }, { only: 'plugins' }) : null,
       engineDiagnostics: hasSection(dsh, 'engine-diagnostics') ? dsh.renderSlot('settings.section', { close, subTarget: env.diagnostics ?? null, openToken: env.diagnosticsToken ?? 0 }, { only: 'engine-diagnostics' }) : null,
     })
-    case 'im': return h(ImPage, { roster, actions, only: env.only })
+    case 'im': return h(ImPage, { roster, actions, only: env.only, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange })
     case 'phone': return h(PhonePage, { roster, actions, ...parts })
     case 'api': return h(ApiPage, { roster, actions, ...parts })
     case 'computer': return h(ComputerPage, { roster, actions, run, ...parts, Switch })
-    case 'browser': return h(BrowserPage, { roster, actions, run, ...parts })
-    case 'web-search': return hasSection(dsh, 'web-search') ? dsh.renderSlot('settings.section', { close }, { only: 'web-search' }) : null
-    case 'capabilities': return h(CapabilitiesPage, { roster, actions, run })
-    case 'secrets': return h(SecretsPage, { roster, actions, run, Section: SetSection })
+    case 'browser': return h(BrowserPage, { roster, actions, run, ...parts, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange })
+    case 'web-search': {
+      if (!hasSection(dsh, 'web-search')) return null
+      const pane = dsh.renderSlot('settings.section', { close }, { only: 'web-search' })
+      return pane ? h('div', { className: 'bt-dsh-section', 'data-tour': 'web-search-pane' }, pane) : null
+    }
+    case 'capabilities': return h(CapabilitiesPage, { roster, actions, run, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange })
+    case 'secrets': return h(SecretsPage, { roster, actions, run, Section: SetSection, onDismissTour: env.dismissTour, onLocalSubview: env.onLocalSubviewChange })
     case 'usage': return h(UsagePage, { roster, actions, focusId: id })
     case 'privacy': return h(PrivacyPage, { key: deviceSaves, actions, run, ...parts, readOnly })
     case 'feedback': return h(FeedbackPage, { actions, run, ...parts })
-    case 'about': return h(AboutPage, { useUpdate, actions, run, ...parts, Switch, onStartTour: env.startTour, inlineFeedback: false })
+    case 'about': return h(AboutPage, { useUpdate, roster, actions, run, ...parts, Switch, onStartTour: env.startTour, inlineFeedback: Boolean(env.inlineFeedback) })
     default: return null
   }
 }
@@ -577,5 +590,9 @@ export function settingsRoutePage(route, env) {
   if (route.connector) return h(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster })
   if (bot) return h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run }))
   if (room) return h('div', { className: 'bt-settings-form' }, h(GroupSettingsForm, { key: room.id, room, roster, actions, run }))
-  return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, { ...env, diagnostics: route.diagnostics })
+  return settingsPage(route.shown, route.shown === 'groups' || route.shown === 'bots' ? null : route.id, {
+    ...env,
+    diagnostics: route.diagnostics,
+    ...(route.diagnostics !== null ? { diagnosticsToken: env.diagnosticsToken || env.jump || 1 } : {}),
+  })
 }

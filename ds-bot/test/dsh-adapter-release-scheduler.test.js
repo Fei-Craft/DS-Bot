@@ -11,6 +11,12 @@ import { install as installSessionLifecycle } from '../src/host/session-lifecycl
 import { install as installSessionPool } from '../src/host/session-pool.js'
 import { fakeContext } from './fake-ctx.js'
 
+// Waits in 5 ms steps. When a slow disk blocks the event loop, one long timer is already due and
+// fires before the work it waits for; each step lets that work run another turn.
+async function settle(ms) {
+  for (let left = ms; left > 0; left -= 5) await new Promise(resolve => setTimeout(resolve, 5))
+}
+
 const tempDirs = []
 const disposers = []
 
@@ -421,7 +427,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
 
     // Permanent release must cancel the retry timer and drop heldAdoptions / adoptionRecoveryClaims.
     assert.equal(rt.releaseSession('sess-retry', { reason: 'task-archived', force: true }), true)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(resolveAttempts, attemptsBeforeRelease, 'permanent release must cancel heldAdoptionRetryTimers so no delayed retry fires')
     assert.notEqual(rt.recoverStrandedRunningWork(work.workId).reason, 'in_flight', 'permanent release must clear held adoption recovery')
   })
@@ -463,7 +469,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     // Permanently release BEFORE the microtask drains.
     assert.equal(rt.releaseSession('sess-qrace', { reason: 'archived', force: true }), true)
 
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(resolveCallsBySession.get('sess-qrace') ?? 0, 0, 'queued retryHeldAdoptions microtask must not call adoptActiveDelivery after permanent release')
     assert.equal(rt.hasActiveSessionClaim('sess-qrace'), false)
     assert.equal(rt.hasActiveWorkClaim(wHeld.workId), false)
@@ -497,10 +503,10 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-qrace-busy', turn: 1, reasonKind: 'completed' })
     assert.equal(rt.releaseSession('sess-qrace-busy', { reason: 'archived', force: true }), true)
 
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     busyGetWork = false
     rt.coordDb.getWork = origGetWork
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(resolveCallsBySession.get('sess-qrace-busy') ?? 0, 0, 'no retry timer may be armed by a released microtask')
     assert.equal(rt.hasActiveSessionClaim('sess-qrace-busy'), false)
@@ -555,7 +561,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
 
     // Free session so retryHeldAdoptions spawns adoptActiveDelivery and parks on resolveAgent.
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-inflight-act', turn: 1, reasonKind: 'completed' })
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await settle(10)
     assert.equal(resolveCallsBySession.get('sess-inflight-act'), 1, 'retryHeldAdoptions should have started adoptActiveDelivery')
     assert.equal(typeof rejectDeferred, 'function')
 
@@ -564,7 +570,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     rejectDeferred(Object.assign(new Error('activation timed out'), { code: 'session/activation-timeout' }))
     void resolveDeferred
 
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(resolveCallsBySession.get('sess-inflight-act'), 1, 'activation-timeout rejection after permanent release must not re-arm heldAdoptionRetryTimers')
     assert.equal(rt.hasActiveSessionClaim('sess-inflight-act'), false)
     assert.equal(rt.hasActiveWorkClaim(wHeldA.workId), false)
@@ -598,7 +604,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     }
 
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-inflight-catch', turn: 1, reasonKind: 'completed' })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     rt.coordDb.transaction = origTx
 
     assert.equal(injectedRelease, true, 'fallback transaction hook should have run')
@@ -636,7 +642,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     const permPromise = rt.adoptActiveDelivery(workPerm, 'sess-d2-perm', { status: 'queued', consumed: false })
     const permDeadline = Date.now() + 2000
     while (!pendingStatus.has('sess-d2-perm') && Date.now() < permDeadline) {
-      await new Promise(resolve => setTimeout(resolve, 5))
+      await settle(5)
     }
     assert.equal(pendingStatus.has('sess-d2-perm'), true, 'deliveryStatus query should be in flight for sess-d2-perm')
 
@@ -671,7 +677,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     const idlePromise = rt.adoptActiveDelivery(workIdle, 'sess-d2-idle', { status: 'queued', consumed: false })
     const idleDeadline = Date.now() + 2000
     while (!pendingStatus.has('sess-d2-idle') && Date.now() < idleDeadline) {
-      await new Promise(resolve => setTimeout(resolve, 5))
+      await settle(5)
     }
     assert.equal(pendingStatus.has('sess-d2-idle'), true, 'deliveryStatus query should be in flight for sess-d2-idle')
 
@@ -939,7 +945,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     assert.equal(rt.hasActiveSessionClaim('sess-task-live'), false, 'activeClaims must be completely cleared after abort')
     assert.equal(rt.hasActiveWorkClaim(wLive.workId), false, 'activeWorkClaims must be completely cleared after abort')
     // Wait for deferred-release eviction reconciliation microtask to settle wHeld out of `running`.
-    await new Promise(resolve => setTimeout(resolve, 25))
+    await settle(25)
     const settledHeld = rt.coordDb.getWork(wHeld.workId)
     assert.equal(settledHeld.status, 'needs_verification', 'evicted held work must fail closed out of running once deferred release finalizes')
     assert.equal(settledHeld.pauseReason, 'session_released_while_held')
@@ -1360,7 +1366,7 @@ describe('dsh-adapter rt.onSessionReleased cleanup', () => {
     assert.equal(rt.wasFallbackYielded('sess-p12-yield', 5), false, 'fallbackYieldedSessions must clear synchronously on finalization')
 
     // Wait for wHeld's async eviction sweep to complete and finalize the deferred release.
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred('sess-p12-yield'), false)
     assert.equal(rt.wasFallbackYielded('sess-p12-yield', 4), false, 'finalization must clear recentFallbackYieldTurns with zero leaks')
 
@@ -1914,7 +1920,7 @@ describe('dsh-adapter reconcileScheduler and recovery loop error isolation', () 
     }
 
     rt.markWorkDeliveredPairs(work.workId, 10, 'sess-p')
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
 
     assert.deepEqual(delivered, ['pe-3'], 'third pair exchange must still be marked delivered')
     assert.ok(warnings.some(msg => msg.includes('sync pair failure')), `missing sync warning: ${JSON.stringify(warnings)}`)
@@ -2327,12 +2333,12 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Archive evicts heldAdoptions, then unarchive happens while A1 is still running.
     ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-unarch-early' })
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-p13-unarch-early' })
-    await new Promise(resolve => setTimeout(resolve, 25))
+    await settle(25)
 
     // Now A1 finishes -> agent flips idle -> retryHeldAdoptions must wake B1 cleanly!
     agentA.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p13-unarch-early', turn: 1, reasonKind: 'completed', text: 'A1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.coordDb.getWork(wA1.workId).status, 'done')
     assert.equal(agentA.followups.length, 1, 'unarchiving before A1 ended must restore held adoption so B1 wakes on A1 turn/ended')
@@ -2368,7 +2374,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-unarch-late' })
     agentB.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p13-unarch-late', turn: 1, reasonKind: 'completed', text: 'A2 done' })
-    await new Promise(resolve => setTimeout(resolve, 35))
+    await settle(35)
 
     assert.equal(rt.coordDb.getWork(wA2.workId).status, 'done')
     assert.equal(rt.coordDb.getWork(wB2.workId).status, 'needs_verification', 'held work B2 must not stay stranded in running after deferred release finalizes')
@@ -2376,7 +2382,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     // Later unarchive -> removes stale parked copy from inbox, resumes B2, and dispatches exactly once!
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-p13-unarch-late' })
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await settle(50)
 
     assert.equal(agentB.followups.length, 1, 'late unarchive must resume and dispatch B2 cleanly')
     assert.equal(agentB.inbox.nextTurn.length, 1, 'stale parked copy must be removed before re-dispatch so inbox has zero duplicates')
@@ -2429,7 +2435,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       rt.onDispatchedSessionEnded('sess-disp-err', { workId: doneWork.workId, kick: true })
       rt.onDispatchedSessionEnded('sess-disp-err', { workId: waitWork.workId, childSessionId: 'child-1', outcome: 'receipt', receiptText: 'ok', kick: true })
 
-      await new Promise(resolve => setTimeout(resolve, 40))
+      await settle(40)
       assert.equal(unhandled.length, 0, `expected zero unhandled promise rejections, got: ${unhandled.map(e => e?.message)}`)
       assert.ok(
         warnings.some(msg => msg.includes('corrupted scheduler claim query')),
@@ -2473,7 +2479,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rt.hasActiveSessionClaim('sess-p22-new-commit'), true)
     assert.equal(rt.hasActiveSessionClaim('sess-p22-old-commit'), false)
 
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(rt.wasFallbackYielded('sess-p22-old-commit', 8), false, 'committed movePartDeliveryClaim must finalize archived source auxiliary maps')
     const commitLive = { turn: -1 }
     rt.live = new Map([['sess-p22-old-commit', commitLive]])
@@ -2488,7 +2494,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     const restoreRoll = rt.movePartDeliveryClaim(msgRoll, 'sess-p22-new-roll')
     restoreRoll()
 
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(rt.hasActiveSessionClaim('sess-p22-old-roll'), true, 'rolled-back move must restore claim on archived source')
     assert.equal(rt.hasActiveWorkClaim(wRoll.workId), true)
     assert.equal(rt.wasFallbackYielded('sess-p22-old-roll', 8), true, 'rolled-back move must preserve archived source auxiliary maps')
@@ -2610,7 +2616,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     const waitUntil = async (predicate, timeoutMs = 1000) => {
       const deadline = Date.now() + timeoutMs
       while (!predicate() && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 10))
+        await settle(10)
       }
     }
 
@@ -3139,7 +3145,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       hadUserMessage: true,
       text: 'unrelated user answer',
     })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.hasActiveSessionClaim('sess-unrel-user'), false)
     assert.equal(rt.hasActiveWorkClaim(wPre.workId), false)
     assert.equal(rt.coordDb.getWork(wHeld.workId).status, 'needs_verification', 'evicted held adoption wHeld must be reconciled instead of stranded in deferredEvictedHeldAdoptions')
@@ -3211,7 +3217,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Ending wDirect's turn 2 must now finalize deferredReleaseSessions AND reconcile evicted wHeld2!
     agentDirectAndPrewake.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-unrel-direct', turn: 2, reasonKind: 'completed' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.coordDb.getWork(wHeld2.workId).status, 'needs_verification', 'evicted held adoption must reconcile cleanly once live turn ends')
     assert.equal(rt.coordDb.getWork(wHeld2.workId).pauseReason, 'session_released_while_held')
@@ -3405,7 +3411,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     const settledEvents = []
     rt.onWorkSettled?.(ev => settledEvents.push(ev))
     releaseStage()
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.coordDb.getWork(childCreated.workId).status, 'done', 'finalizeDone must settle completed answer after archive')
     assert.equal(committedResultText, longAnswer)
@@ -3547,7 +3553,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-rolled-N' })
     const deadline = Date.now() + 1000
     while (agentRolledN.followups.length < 1 && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 10))
+      await settle(10)
     }
 
     assert.equal(agentRolledN.followups.length, 1, 'unarchiving rolled session N must recover work paused via pauseDetail.sessionId')
@@ -3769,7 +3775,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     logicalMap.set('chat:bot-mig-pause', 'sess-mig-new')
     gateMidPause.resolve({ status: 'queued', consumed: false })
 
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(d2Calls.some(c => c.idempotencyKey === 'dk-mig-pre'), false, 'already-rebound work W1 must be skipped before D2 query')
 
@@ -3856,7 +3862,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       ctx.emit('workspace/session-archived', { sessionId: sid })
       await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
       // Drain recoverSessionAfterUnarchive microtask (skips work because isWorkDispatching(workId) is true).
-      await new Promise(resolve => setTimeout(resolve, 10))
+      await settle(10)
       assert.equal(resolveCounts.get(sid) ?? 0, 0)
 
       // Capture the retry microtask queued by handlePreWakeSessionRelease before it executes.
@@ -3881,7 +3887,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       }
 
       for (const fn of captured) fn()
-      await new Promise(resolve => setTimeout(resolve, 25))
+      await settle(25)
       return { work, agent }
     }
 
@@ -3952,7 +3958,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-unarch-flush-false' })
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-unarch-flush-true' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(flushCalls.includes('sess-unarch-flush-false'), true)
     assert.equal(rt.coordDb.getWork(wFalse.workId).status, 'needs_verification', 'flush() === false must keep work paused in needs_verification to prevent duplicate delivery')
@@ -4182,7 +4188,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-held-clean' })
     agentOk.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-clean', turn: 1, reasonKind: 'completed', text: 'W1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(agentOk.inbox.nextTurn.length, 0, 'parked W2 must be removed from liveAgent.inbox before pausing')
     assert.deepEqual(orderEvents, [
@@ -4198,7 +4204,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     const { w2: wRmFail2 } = await setupPair('sess-held-rm-fail', 'rm-fail')
     ctx.emit('workspace/session-archived', { sessionId: 'sess-held-rm-fail' })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-rm-fail', turn: 1, reasonKind: 'completed', text: 'W1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     const rowRmFail = rt.coordDb.getWork(wRmFail2.workId)
     assert.equal(rowRmFail.status, 'running', 'remove() === false must NOT pause W2 into a zombie turn')
@@ -4225,7 +4231,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-held-fl-fail' })
     agentFlushFail.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-fl-fail', turn: 1, reasonKind: 'completed', text: 'W1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     const rowFlFail = rt.coordDb.getWork(wFlFail2.workId)
     assert.equal(rowFlFail.status, 'needs_verification', 'flush() === false after in-memory remove must pause W2 instead of retaining a phantom running claim')
@@ -4242,7 +4248,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Simulate ReactLoop keeping agent.status === 'running' and popping W2 synchronously when Turn 1 ends (before Turn 2 user/message).
     agentPoppedPreCommit.inbox.nextTurn.length = 0
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-popped', turn: 1, reasonKind: 'completed', text: 'W1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.coordDb.getWork(wPopped2.workId).status, 'running', 'already-popped W2 on running liveAgent must NOT be paused as a zombie')
     assert.equal(rt.coordDb.getWork(wPopped2.workId).claimToken, wPopped2.claimToken)
@@ -4262,7 +4268,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-held-d2-run' })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-d2-run', turn: 1, reasonKind: 'completed', text: 'W1 done' })
     rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-held-d2-run', turn: 2 })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.coordDb.getWork(wD2Run.workId).status, 'running', 'D2 running delivery must NOT be paused')
     assert.equal(rt.hasActiveSessionClaim('sess-held-d2-run'), true)
@@ -4276,7 +4282,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     const claimedMsg = agentClaimedEvent.inbox.nextTurn.shift()
     ctx.emit('agent/inbox/claimed', { agent: agentClaimedEvent, message: claimedMsg, turn: 2 })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-claimed', turn: 1, reasonKind: 'completed', text: 'W1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.coordDb.getWork(wClaimed2.workId).status, 'running', 'agent/inbox/claimed delivery must NOT be paused')
     assert.equal(rt.hasActiveSessionClaim('sess-held-claimed'), true)
@@ -4293,7 +4299,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-held-unrel-spec' })
     agentUnrelSpec.inbox.nextTurn.length = 0
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-unrel-spec', turn: 1, reasonKind: 'completed', text: 'W1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(wUnrelSpec.workId).status, 'running')
     assert.equal(rt.hasActiveSessionClaim('sess-held-unrel-spec'), true)
 
@@ -4302,7 +4308,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-held-unrel-spec', turn: 2, source: { kind: 'user' } })
     agentUnrelSpec.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-held-unrel-spec', turn: 2, reasonKind: 'completed', isUserTurn: true, hadUserMessage: true, text: 'user answer' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.hasActiveSessionClaim('sess-held-unrel-spec'), false, 'unrelated user turn end must release speculative deferred claim')
     assert.equal(rt.coordDb.getWork(wUnrelSpec.workId).status, 'needs_verification', 'W2 must reconcile out of running once unrelated turn finishes')
@@ -4669,7 +4675,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Resolve pre-wake await BEFORE setState replaces archivedList (archivedList STILL contains sid!).
     gate1.resolve()
     await p1
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
 
     assert.equal(resolveCounts.get('sess-dsh-unarch-timing'), 1, 'unarchive retry microtask must NOT be falsely suppressed while archivedSessionIds still holds pre-setState snapshot')
     assert.equal(agent1.followups.length, 1, 'unarchived work must wake cleanly without waiting for setState')
@@ -4702,7 +4708,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // BEFORE workspace/session-archived fires.
     archivedList = ['sess-dsh-rearch-array']
     for (const fn of captured) fn()
-    await new Promise(resolve => setTimeout(resolve, 25))
+    await settle(25)
 
     assert.equal(resolveCounts.get('sess-dsh-rearch-array') ?? 0, 0, 'fresh re-archive archivedSessionIds array must suppress stale pre-wake retry microtask')
     assert.equal(agent2.followups.length, 0)
@@ -4821,7 +4827,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-p1-fl-rec' })
     agFlRec.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p1-fl-rec', turn: 1, reasonKind: 'completed', text: 'w1a done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(agFlRec.inbox.nextTurn.length, 0, 'inbox.remove succeeded in memory')
     const after1bImmediate = rt.coordDb.getWork(w1b.workId)
@@ -4834,7 +4840,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     // Subsequent reconcileScheduler tick must keep the archived work paused and never re-dispatch it.
     rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: true })
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await settle(50)
 
     const after1b = rt.coordDb.getWork(w1b.workId)
     assert.equal(after1b.status, 'needs_verification', 'reconcileScheduler must keep paused work on archived session instead of requeuing')
@@ -4878,14 +4884,14 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Unarchive while flush() STILL fails -> MUST stay paused in needs_verification!
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-p1-direct-fl' })
     archivedList = ['sess-p1-fl-rec']
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(wDirectFl.workId).status, 'needs_verification', 'unarchive must not resume before unflushed cancel flushes')
     assert.equal(agDirectFl.followups.length, 0)
 
     // Now flush() succeeds -> unarchive flushes session and resumes cleanly once!
     flushAllow.set('sess-p1-direct-fl', true)
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-p1-direct-fl' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(wDirectFl.workId).status, 'running')
     assert.equal(agDirectFl.followups.length, 1, 'unarchive must resume once flush succeeds')
 
@@ -4915,7 +4921,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-p1-evict-dead' })
     agEvictDead.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p1-evict-dead', turn: 1, reasonKind: 'completed', text: 'wEv1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     const afterEv2 = rt.coordDb.getWork(wEv2.workId)
     assert.equal(afterEv2.status, 'needs_verification', 'reconcileEvictedWithD2 must pause dead/unconsumed work on archived session instead of requeuing')
@@ -4972,7 +4978,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Unarchiving clears archived state and recoverSessionAfterUnarchive kicks scheduler to dispatch cleanly!
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-p1-guard-q' })
     archivedList = ['sess-p1-fl-rec', 'sess-p1-evict-dead', 'sess-p1-guard-race']
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(wGuardQ.workId).status, 'running', 'unarchive must kick queued work cleanly')
     assert.equal(agGuardQ.followups.length, 1)
   })
@@ -5020,7 +5026,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       // speculative retain attaches active.reconcileOnUnrelatedTurnEnd.
       ag.inbox.nextTurn.length = 0
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 1, reasonKind: 'completed', text: 'w1 done' })
-      await new Promise(resolve => setTimeout(resolve, 40))
+      await settle(40)
 
       assert.equal(rt.coordDb.getWork(w2.workId).status, 'running')
       assert.equal(rt.hasActiveSessionClaim(sid), true)
@@ -5032,7 +5038,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: 'sess-p12-precommit-abort', turn: 2 })
     agAbort.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/aborted', sessionId: 'sess-p12-precommit-abort', turn: 2, hadUserMessage: false })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.hasActiveSessionClaim('sess-p12-precommit-abort'), false)
     assert.equal(rt.coordDb.getWork(wAbort.workId).status, 'needs_verification', 'pre-commit turn/aborted must reconcile W instead of stranding it in running')
@@ -5049,7 +5055,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       hadUserMessage: false,
       failure: { code: 'turn/error', message: 'pre-commit fail' },
     })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.hasActiveSessionClaim('sess-p12-precommit-fail'), false)
     assert.equal(rt.coordDb.getWork(wFail.workId).status, 'needs_verification', 'pre-commit turn/failed must reconcile W instead of stranding it in running')
@@ -5203,7 +5209,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       message: { id: 'm-ge-2', source: { idempotencyKey: 'dk-p13-ge-2' } },
     })
     ctx.emit('workspace/session-archived', { sessionId: 'sess-p13-gone-evict' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.hasActiveSessionClaim('sess-p13-gone-evict'), false, 'evicted reconciliation must not retain when liveAgent is undefined')
     assert.equal(rt.coordDb.getWork(wEvictTarget.workId).status, 'needs_verification')
@@ -5361,7 +5367,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-p22-settle' })
     agent.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p22-settle', turn: 1, reasonKind: 'completed', text: 'blocker done' })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(rt.coordDb.getWork(childWork.workId).status, 'done')
     assert.equal(settledEvents.some(e => e.work?.workId === childWork.workId && e.outcome === 'done'), true)
@@ -5420,7 +5426,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.releaseSession('sess-p23-requeue', { reason: 'released', force: true })
     agent.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-p23-requeue', turn: 1, reasonKind: 'completed', text: 'w1 done' })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(agent.followups.length, 1, 'reconcileEvictedWithD2 must kick scheduler immediately after requeue on a non-archived session')
     const afterW2 = rt.coordDb.getWork(w2.workId)
@@ -5481,7 +5487,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Emit workspace/session-unarchiving ONCE and clear archive snapshot (real DSH flow).
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: 'sess-r2-flush-retry' })
     ctx.workspaceRegistry.archivedSessionIds = new Set()
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await settle(10)
 
     assert.equal(agent.inbox.nextTurn.length, 0, 'first attempt removes parked entry in memory')
     assert.equal(flushAttempts >= 1, true)
@@ -5489,7 +5495,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(agent.followups.length, 0)
 
     // Without re-emitting unarchive, bounded retry flushes the dirty session and resumes the work once flush succeeds.
-    await new Promise(resolve => setTimeout(resolve, 140))
+    await settle(140)
 
     assert.equal(flushAttempts >= 3, true, 'bounded retry must re-flush dirty session even after parked entry is gone from memory')
     assert.equal(agent.followups.length, 1, 'work must auto-recover and dispatch once after durable flush succeeds')
@@ -5539,7 +5545,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     // Call reconcileScheduler (periodic sweep / post-restart recovery).
     rt.reconcileScheduler({ kick: true })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(agentRecovered.followups.length, 1, 'unarchived held work must recover via reconcileScheduler after restart')
     assert.equal(rt.coordDb.getWork(wOk.workId).status, 'running')
@@ -5554,7 +5560,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     const res = rt.recoverUnarchivedHeldWorks({ coordDb: rt.coordDb, force: true })
     assert.equal(res.launched, 2, 'both previously-archived works on sess-r2-restart-arch must launch once unarchived')
     await res.promise
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.notEqual(rt.coordDb.getWork(wArch.workId).status, 'needs_verification')
     assert.notEqual(rt.coordDb.getWork(wStartup.workId).status, 'needs_verification')
   })
@@ -5673,7 +5679,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctxB.emit('workspace/session-archived', { sessionId: 'sess-r2-evict-busy' })
     agentEv.status = 'idle'
     rtB.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r2-evict-busy', turn: 1, reasonKind: 'completed', text: 'done' })
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await settle(100)
 
     assert.equal(injectedBusy, true)
     assert.equal(rtB.coordDb.getWork(wEv1.workId).status, 'needs_verification', 'first evicted entry must pause')
@@ -5741,7 +5747,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.releaseSession('sess-r2-dc-ac', { reason: 'part-switched', force: true })
     resolveCap()
     await pumpPromise
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
 
     const afterDc = rt.coordDb.getWork(work.workId)
     assert.equal(afterDc.status, 'idle', 'alreadyClaimed (reusedInMemory: false) continuation aborted before send must yield SQLite claim instead of stranding in running')
@@ -5799,7 +5805,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rtErr.releaseSession('sess-r2-dc-err', { reason: 'archived', force: true })
     rejectCapErr(new Error('capability check aborted after release'))
     await errPumpPromise
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     const afterDcErr = rtErr.coordDb.getWork(wErr.workId)
     assert.equal(afterDcErr.status, 'idle', '!sendAttempted catch after release must also release alreadyClaimed SQLite claim')
     assert.equal(afterDcErr.claimToken, null)
@@ -5828,7 +5834,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     })
 
     await rtB.kickScheduler({ workId: wArchErr.workId })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     const afterArchErr = rtB.coordDb.getWork(wArchErr.workId)
     assert.equal(afterArchErr.status, 'queued', 'error.archived === true must requeue work instead of failing it permanently')
@@ -5867,7 +5873,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       wake: true,
     })
     await rt.kickScheduler({ workId: wPast.workId })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(agentPast.followups.length, 1, 'rt.pastOwners membership must NOT cause isSessionKnownArchived to block dispatch')
     assert.equal(rt.coordDb.getWork(wPast.workId).status, 'running')
@@ -5893,7 +5899,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       wake: true,
     })
     await rt.kickScheduler({ workId: wClassicArch.workId })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
 
     assert.equal(agentClassic.followups.length, 0, 're-archived Classic session must be recognized as archived after stale unarchivingSessions entry is pruned')
     assert.equal(rt.coordDb.getWork(wClassicArch.workId).status, 'queued')
@@ -5952,7 +5958,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r2-sib-1', turn: 1, reasonKind: 'completed', text: 'w1 finished' })
     assert.equal(rt.isSessionReleaseDeferred('sess-r2-sib-1'), false)
     assert.equal(rt.coordDb.getWork(w1.workId).status, 'done')
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.deepEqual(siblingReleaseCalls, [{ sid: 'sess-r2-sib-1', reason: 'archived' }], 'sibling listeners must flush once retained turn completes')
 
     // 6B: Live turn running on sess-r2-sib-2 -> archive defers siblings -> unarchive cancels deferred sibling release before turn ends!
@@ -5967,7 +5973,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agent2.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r2-sib-2', turn: 1, reasonKind: 'completed', text: 'w2 finished' })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(siblingReleaseCalls.filter(c => c.sid === 'sess-r2-sib-2').length, 0, 'unarchiving before turn end must cancel deferred sibling release')
 
     // 6C: Live turn running on sess-r2-sib-3 -> archive defers siblings -> stray idle-unload must NOT downgrade or clear deferred permanent release -> agent/disposed flushes with reason 'archived'.
@@ -5979,7 +5985,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(siblingReleaseCalls.filter(c => c.sid === 'sess-r2-sib-3').length, 0)
 
     ctx.emit('agent/disposed', { agent: agent3 })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.deepEqual(
       siblingReleaseCalls.filter(c => c.sid === 'sess-r2-sib-3'),
       [{ sid: 'sess-r2-sib-3', reason: 'archived' }],
@@ -6044,7 +6050,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ctx.emit('workspace/session-archived', { sessionId: 'sess-r3-rm-evict' })
     agentEvict.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r3-rm-evict', turn: 1, reasonKind: 'completed', text: 'ev1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     const afterEvHeld = rt.coordDb.getWork(wEvHeld.workId)
     assert.equal(afterEvHeld.status, 'needs_verification', 'idle archived Agent remove_failed in evicted sweep must pause instead of deadlocking in running')
@@ -6145,7 +6151,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r3-abort-idle'), [], 'sibling mounts must NOT be torn down mid-cancel')
 
     agentByIdle.finishUnwind()
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.isSessionReleaseDeferred('sess-r3-abort-idle'), false, 'deferred release must finalize once whenIdle settles')
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r3-abort-idle'), [{ sid: 'sess-r3-abort-idle', reason: 'archived' }])
     assert.deepEqual(redriven, [], 'abortWorkExecution must NEVER redrive an archived/deferred session')
@@ -6158,12 +6164,12 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agentByTurnEnd.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/aborted', sessionId: 'sess-r3-abort-turnend', turn: 1, reasonKind: 'aborted' })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.isSessionReleaseDeferred('sess-r3-abort-turnend'), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r3-abort-turnend'), [{ sid: 'sess-r3-abort-turnend', reason: 'archived' }])
 
     agentByTurnEnd.finishUnwind()
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r3-abort-turnend'), [{ sid: 'sess-r3-abort-turnend', reason: 'archived' }], 'sibling cleanup must not double-fire when whenIdle resolves after turn/aborted')
     assert.deepEqual(redriven, [])
   })
@@ -6196,7 +6202,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.existingCoordDb = () => ({ ...realDb, readonly: true, isClosed: () => false })
     agentRo.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r3-ro-end', turn: 1, reasonKind: 'completed', text: 'done under readonly' })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
 
     assert.equal(rt.hasActiveSessionClaim('sess-r3-ro-end'), false, 'readonly coordDb must not leak activeClaims on turn/ended')
     assert.equal(rt.hasActiveWorkClaim(wRo.workId), false)
@@ -6213,7 +6219,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.throws(() => {
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r3-throw-end', turn: 1, reasonKind: 'completed', text: 'done under busy' })
     }, /database is locked/)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
 
     assert.equal(rt.hasActiveSessionClaim('sess-r3-throw-end'), false, 'throwing existingCoordDb must not leak activeClaims')
     assert.equal(rt.hasActiveWorkClaim(wThrow.workId), false)
@@ -6244,7 +6250,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // releaseSession must NOT dispatch sibling listeners a second time!
     agent.status = 'idle'
     rt.releaseSession('sess-r3-p21-once', { reason: 'archived', force: true })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
 
     assert.equal(rt.isSessionReleaseDeferred('sess-r3-p21-once'), false)
     assert.equal(siblingCalls.length, 1, `sibling listener must fire exactly once, got: ${JSON.stringify(siblingCalls)}`)
@@ -6333,7 +6339,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Once the retained turn finishes, deferred sibling onSessionReleased MUST clean up computer session state.
     agentW1.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'w1', turn: 1, reasonKind: 'completed', text: 'computer turn done' })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.isSessionReleaseDeferred('w1'), false)
 
     // Now pid:77 is no longer in `sessionApps` -> gate must refuse it (deny) instead of allowing!
@@ -6399,7 +6405,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(reloadedAgent.followups.length, 0)
 
     // Bounded retry fires automatically and succeeds on attempt 2 -> work resumes and dispatches!
-    await new Promise(resolve => setTimeout(resolve, 90))
+    await settle(90)
     assert.equal(flushCalls >= 2, true, 'retry must invoke direct flush again')
     assert.equal(reloadedAgent.followups.length, 1, 'work must resume once direct flush fallback succeeds')
     assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
@@ -6466,7 +6472,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       return res
     })
 
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(siblingStarted, true, 'agent/disposed inside handle.dispose() must trigger async sibling cleanup')
     assert.equal(siblingCleanupFinished, false)
     assert.equal(rt.isSessionDisposing(sessionId), true, 'disposing guard must remain active while async sibling cleanup triggered by agent/disposed runs')
@@ -6511,12 +6517,12 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(typeof restoreRoll, 'function')
     assert.equal(typeof restoreRoll.commit, 'function')
 
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(rt.isSessionReleaseDeferred('sess-r3-mp-old-roll'), true, 'explicitCommit must NOT finalize source session on a microtask before commit()')
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r3-mp-old-roll'), [])
 
     restoreRoll()
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(rt.hasActiveSessionClaim('sess-r3-mp-old-roll'), true, 'async rollback must restore claim onto intact deferred-release source')
     assert.equal(rt.hasActiveWorkClaim(wRoll.workId), true)
     assert.equal(rt.isSessionReleaseDeferred('sess-r3-mp-old-roll'), true)
@@ -6525,11 +6531,11 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // 2. Explicit commit() after an await finalizes `from` and flushes sibling mounts once.
     const { work: wCommit, msg: msgCommit } = await setupArchivedClaim('b-r3-mp-commit', 'sess-r3-mp-old-commit')
     const restoreCommit = rt.movePartDeliveryClaim(msgCommit, 'sess-r3-mp-new-commit', undefined, { explicitCommit: true })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(rt.isSessionReleaseDeferred('sess-r3-mp-old-commit'), true)
 
     restoreCommit.commit()
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(rt.isSessionReleaseDeferred('sess-r3-mp-old-commit'), false, 'explicit commit() must finalize deferred source')
     assert.equal(rt.hasActiveSessionClaim('sess-r3-mp-new-commit'), true)
     assert.equal(rt.hasActiveWorkClaim(wCommit.workId), true)
@@ -6591,7 +6597,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     d2Gates.set('sess-r4-p11-retain', gateRet)
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r4-p11-retain', turn: 1, reasonKind: 'completed', text: 'w1 done' })
     await gateRet.entered
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
 
     assert.equal(rt.isSessionReleaseDeferred('sess-r4-p11-retain'), true, 'deferred release must remain active while eviction sweep is in flight')
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r4-p11-retain'), [], 'sibling mounts must NOT tear down before eviction sweep finishes')
@@ -6599,7 +6605,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // liveAgent pops W2 in the pre-commit window while staying running; sweep resumes and retains W2!
     agentRetain.inbox.nextTurn.length = 0
     gateRet.resolve()
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.hasActiveWorkClaim(wRet2.workId), true, 'popped W2 must be retained on liveAgent')
     assert.equal(rt.isSessionReleaseDeferred('sess-r4-p11-retain'), true, 'deferred release must stay active while retained W2 runs')
@@ -6610,7 +6616,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: 'sess-r4-p11-retain', turn: 2, source: { idempotencyKey: 'dk-r4-11-ret2' } })
     agentRetain.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r4-p11-retain', turn: 2, reasonKind: 'completed', text: 'w2 done' })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
 
     assert.equal(rt.coordDb.getWork(wRet2.workId).status, 'done')
     assert.equal(rt.isSessionReleaseDeferred('sess-r4-p11-retain'), false)
@@ -6623,13 +6629,13 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     agentPause.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r4-p11-pause', turn: 1, reasonKind: 'completed', text: 'w1 done' })
     await gatePause.entered
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
 
     assert.equal(rt.isSessionReleaseDeferred('sess-r4-p11-pause'), true)
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r4-p11-pause'), [])
 
     gatePause.resolve()
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.coordDb.getWork(wPause2.workId).status, 'needs_verification')
     assert.equal(rt.isSessionReleaseDeferred('sess-r4-p11-pause'), false, 'deferred release must finalize once sweep confirms no work retained')
@@ -6669,7 +6675,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rt.hasActiveSessionClaim('sess-r4-p12-ro'), false)
     assert.equal(rt.isSessionReleaseDeferred('sess-r4-p12-ro'), false)
 
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(rt.wasFallbackYielded('sess-r4-p12-ro', 3), false, 'post-turn microtask cleans up recentFallbackYieldTurns')
     assert.deepEqual(siblingCalls, [{ sid: 'sess-r4-p12-ro', reason: 'archived' }])
     rt.existingCoordDb = () => realDb
@@ -6770,7 +6776,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agentReason.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r4-p13-reason', turn: 1, reasonKind: 'completed', text: 'r1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     const afterR2 = rt.coordDb.getWork(wR2.workId)
     assert.equal(afterR2.status, 'needs_verification')
@@ -6805,7 +6811,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(agent.cancelled.length, 1)
     agent.status = 'idle'
     resolveIdle()
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
 
     assert.equal(rt.hasActiveSessionClaim('sess-r4-p14'), true, 'retained parked W2 claim must NOT be dropped by workId-less abortWorkExecution')
     assert.equal(rt.hasActiveWorkClaim(w2.workId), true)
@@ -6847,7 +6853,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agentUnwind.status = 'idle'
     resolveIdleA()
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.isSessionReleaseDeferred('sess-r4-p15-unwind'), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r4-p15-unwind'), [{ sid: 'sess-r4-p15-unwind', reason: 'archived' }])
 
@@ -6870,7 +6876,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agentDirect.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r4-p15-direct', turn: 1, reasonKind: 'completed', text: 'user direct done' })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.isSessionReleaseDeferred('sess-r4-p15-direct'), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r4-p15-direct'), [{ sid: 'sess-r4-p15-direct', reason: 'archived' }])
   })
@@ -7020,7 +7026,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'w1-seg-1', turn: 1, reasonKind: 'completed', text: 'seg1 done' })
     ag2.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'w1-seg-2', turn: 1, reasonKind: 'completed', text: 'seg2 done' })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
 
     // Also verify idle-unload does NOT wipe agentsCursors on w1-seg-1.
     rt.releaseSession('w1-seg-1', { reason: 'idle-unload', force: true })
@@ -7070,7 +7076,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Turn 1 ends while agA stays running for turn 2: eviction sweep MUST observe claimedInboxEvidence,
     // promote W2 into activeClaims, and keep deferred release + sibling mounts alive!
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidA, turn: 1, reasonKind: 'completed', text: 'w1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(w1.workId).status, 'done')
     assert.equal(rt.hasActiveWorkClaim(w2.workId), true, 'eviction sweep must promote claimed W2 into activeClaims')
     assert.equal(rt.isSessionReleaseDeferred(sidA), true, 'claimedInboxEvidence for turn 2 must hold deferred release')
@@ -7082,7 +7088,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sidA, turn: 2, source: { idempotencyKey: 'dk-r5-1a-w2' } })
     agA.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidA, turn: 2, reasonKind: 'completed', text: 'w2 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(w2.workId).status, 'done', 'W2 must settle done after turn 2 completes')
     assert.equal(rt.isSessionReleaseDeferred(sidA), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === sidA), [{ sid: sidA, reason: 'part-switched' }])
@@ -7103,7 +7109,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       message: { id: 'm-dir-2', source: { idempotencyKey: 'dk-r5-1b-direct-2', kind: SOURCE_KIND } },
     })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidB, turn: 1, reasonKind: 'completed', text: 'wb1 done' })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.coordDb.getWork(wb1.workId).status, 'done')
     assert.equal(rt.isSessionReleaseDeferred(sidB), true, 'canFinalizeDeferredSessionRelease must hold deferred release for open claimedInboxEvidence')
     assert.equal(siblingCalls.filter(c => c.sid === sidB).length, 0)
@@ -7111,7 +7117,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Finishing turn 2 clears claimedInboxEvidence and flushes sibling cleanup once.
     agB.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidB, turn: 2, reasonKind: 'completed', text: 'direct2 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred(sidB), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === sidB), [{ sid: sidB, reason: 'part-switched' }])
   })
@@ -7163,7 +7169,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // D2 reports queued on the idle archived agent; must NOT keep claim alive or wedge deferred release.
     resolveD2({ status: 'queued', consumed: false })
     await adoptPromise
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
 
     assert.equal(ag.inbox.nextTurn.length, 0, 'parked inbox item on idle archived agent must be removed')
     assert.ok(flushCount >= 1, 'removed parked inbox entry must be flushed')
@@ -7263,7 +7269,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // while `includeActiveOwnerOnArchive: true` listeners (learning/capabilities/computer) DO complete deferred archive cleanup!
     agActive.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'w1-active', turn: 1, reasonKind: 'completed', text: 'active done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred('w1-active'), false)
     assert.equal(releasedSiblings.filter(e => e.sid === 'w1-active').length, 0, 'non-forced deferred archive must not tear down general active-owner sibling mounts on turn end')
 
@@ -7315,7 +7321,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       reasonKind: 'completed',
       text: 'unrelated user reply',
     })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
 
     assert.equal(rt.hasActiveSessionClaim(sid), false, 'retained activeClaim must not be stranded after unrelated user turn ends')
     assert.equal(rt.isSessionReleaseDeferred(sid), false, 'deferred release must finalize and flush siblings')
@@ -7394,12 +7400,12 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(flushSuccesses, 0)
 
     // Keep flush failing across one retry: work must STAY paused until flush succeeds.
-    await new Promise(resolve => setTimeout(resolve, 45))
+    await settle(45)
     assert.equal(rt.coordDb.getWork(work.workId).status, 'needs_verification', 'must not resume before flush succeeds')
 
     // Now allow flush to succeed: retry flushes first and resumes work cleanly!
     failFlush = false
-    await new Promise(resolve => setTimeout(resolve, 120))
+    await settle(120)
     assert.ok(flushSuccesses >= 1, 'recovery must durably flush before resuming')
     const afterRecovery = rt.coordDb.getWork(work.workId)
     assert.notEqual(afterRecovery.status, 'needs_verification', 'work must resume once flush succeeds')
@@ -7489,7 +7495,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agKeep.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r6-owner-keep', turn: 1, reasonKind: 'completed', text: 'keep done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(wKeep.workId).status, 'done')
     assert.equal(rt.isSessionReleaseDeferred('sess-r6-owner-keep'), false)
     assert.equal(siblingCalls.filter(c => c.sid === 'sess-r6-owner-keep').length, 0, 'still-active owner must NOT lose sibling mounts on non-forced deferred archive')
@@ -7518,7 +7524,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agUpg.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r6-owner-upgrade', turn: 1, reasonKind: 'completed', text: 'upg done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(wUpg.workId).status, 'done')
     assert.equal(rt.isSessionReleaseDeferred('sess-r6-owner-upgrade'), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === 'sess-r6-owner-upgrade'), [{ sid: 'sess-r6-owner-upgrade', reason: 'archived' }])
@@ -7661,7 +7667,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidHeldDone })
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidHeldFail })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     const afterHeldDone = rt.coordDb.getWork(wHeldDone.workId)
     assert.equal(afterHeldDone.status, 'done', 'recoverUnarchivedHeldWork must settle completed D2 instead of skipping')
@@ -7707,7 +7713,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // 3. Once cancelled agent reaches idle, deferred release finalizes cleanly once.
     ag.status = 'idle'
     resolveIdle()
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred(sid), false, 'deferred release must finalize once whenIdle settles')
     assert.deepEqual(siblingCalls.filter(c => c.sid === sid), [{ sid, reason: 'archived' }])
   })
@@ -7746,7 +7752,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agA.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r7-arch-only', turn: 1, reasonKind: 'completed', text: 'a done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred('sess-r7-arch-only'), false)
     assert.equal(generalCalls.filter(c => c.sid === 'sess-r7-arch-only').length, 0, 'general sibling mounts must remain intact for still-active owner')
     assert.deepEqual(
@@ -7777,7 +7783,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agB.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r7-idle-promote', turn: 1, reasonKind: 'completed', text: 'b done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred('sess-r7-idle-promote'), false)
     assert.equal(generalCalls.filter(c => c.sid === 'sess-r7-idle-promote').length, 0, 'aborted forced idle-unload must NOT escalate active owner deferred release to force: true')
     assert.deepEqual(archiveScopedCalls.filter(c => c.sid === 'sess-r7-idle-promote'), [{ sid: 'sess-r7-idle-promote', reason: 'archived' }])
@@ -7799,7 +7805,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rt.releaseSession('sess-r7-perm-promote', { reason: 'bot-deleted', force: true }), true)
     agBP.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: 'sess-r7-perm-promote', turn: 1, reasonKind: 'completed', text: 'bp done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.deepEqual(generalCalls.filter(c => c.sid === 'sess-r7-perm-promote'), [{ sid: 'sess-r7-perm-promote', reason: 'bot-deleted' }])
     assert.deepEqual(archiveScopedCalls.filter(c => c.sid === 'sess-r7-perm-promote'), [{ sid: 'sess-r7-perm-promote', reason: 'bot-deleted' }])
 
@@ -7858,7 +7864,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rt.wasFallbackYielded(sid, 1), true, 'recentFallbackYieldTurns must survive synchronous return via deferPostTurnCleanup')
 
     await rt.awaitPendingTurnVerification(work.workId)
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.coordDb.getWork(work.workId).status, 'failed')
     assert.deepEqual(siblingCalls.filter(c => c.sid === sid), [{ sid, reason: 'archived' }])
   })
@@ -7904,7 +7910,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidNoAgent })
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidNoSession })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(flushCalls, 0, 'sessions.flush must not be called when agent or agent.session is missing')
     assert.equal(warnings.filter(w => String(w).includes('TypeError')).length, 0, 'must not throw TypeError on missing agent/session')
@@ -7940,7 +7946,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     })
 
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidA, turn: 1, reasonKind: 'completed', text: 'w1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(w1.workId).status, 'done')
     assert.equal(rt.hasActiveWorkClaim(w2.workId), true, 'unnumbered claimed K2 must survive clearTurnDeliveryEvidence for turn 1')
     assert.equal(rt.coordDb.getWork(w2.workId).status, 'running')
@@ -7971,7 +7977,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     })
 
     await rt.abortWorkExecution(wb1.workId, { reason: 'stop wb1' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(wb1.workId).status, 'stopped')
     assert.equal(rt.hasActiveWorkClaim(wb2.workId), true, 'deleting ignoreDeliveryKey K1 must NOT wipe sibling K2 in bucket -1')
     assert.equal(rt.coordDb.getWork(wb2.workId).status, 'running')
@@ -8030,7 +8036,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Second release stops deferring; preListener invokes flushDeferredSessionRelease({ deferMicrotask: true }).
     deferFlag = false
     assert.equal(rtB.releaseSession(sidB, { reason: 'room-deleted', force: true }), true)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.deepEqual(microCalls, [{ id: sidB, reason: 'room-deleted' }], 'outer synchronous release must supersede queued microtask without dropping cleanup')
     await ctxB.dispose()
   })
@@ -8084,7 +8090,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     // 3. Unblock run1: chained follow-up recovery must run with a fresh valid guard and resume work!
     releaseFirstResolve()
-    await new Promise(resolve => setTimeout(resolve, 80))
+    await settle(80)
 
     assert.notEqual(rt.coordDb.getWork(work.workId).status, 'needs_verification', 'chained recovery after rapid archive/unarchive toggle must resume work instead of dropping')
     assert.ok(resolveCalls >= 1)
@@ -8117,11 +8123,11 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       detail: { sessionId: sidRun, deliveryKey: 'dk-r8-p21', releaseReason: 'archived', deliveryStatus: 'queued', removeFailed: true },
     })
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidRun })
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.coordDb.getWork(wRun.workId).status, 'needs_verification')
 
     d2Phase = 'completed'
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await settle(100)
     assert.equal(rt.coordDb.getWork(wRun.workId).status, 'done', 'retryable D2=running must stay scheduled and settle once turn completes')
 
     // P2-2: partial remove_failed (1st matching entry removed, 2nd fails) attempts best-effort flush.
@@ -8220,7 +8226,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Unrelated turn aborts: DSH exits loop without draining inbox; W2 must be evicted, flushed, paused, and siblings torn down.
     agA.status = 'idle'
     rt.notifyTurnLifecycle({ type: 'turn/aborted', sessionId: sidA, turn: 1 })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(agA.inbox.nextTurn.length, 0, 'parked inbox item must be removed after unrelated turn/aborted')
     assert.ok((flushBySession.get(sidA) ?? 0) >= 1, 'removed inbox item must be flushed durably')
@@ -8247,7 +8253,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     archivedSet.add(sidB)
     ctx.emit('workspace/session-archived', { sessionId: sidB })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(agB.inbox.nextTurn.length, 0, 'parked inbox item on idle Agent must be removed on permanent release')
     assert.ok((flushBySession.get(sidB) ?? 0) >= 1, 'removed inbox item on idle Agent must be flushed')
@@ -8299,7 +8305,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     agA.status = 'idle'
     resolveIdleA()
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
     assert.equal(rt.isSessionReleaseDeferred(sidA), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === sidA), [{ sid: sidA, reason: 'archived' }])
 
@@ -8345,7 +8351,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     // Trigger unarchive recovery and let both works exhaust all 6 scheduled timers (leaving timer-less retry records).
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
-    await new Promise(resolve => setTimeout(resolve, 260))
+    await settle(260)
     assert.ok(d2Calls >= 14, `expected both works to exhaust >6 retries, got ${d2Calls}`)
 
     // Manually resume w1 (and park as manual 'paused' so scheduler does not auto-dispatch it),
@@ -8356,7 +8362,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     // Reconcile once so recoverUnarchivedHeldWorks prunes stale unarchivedHeldRetryState entries.
     await rt.reconcileScheduler()
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await settle(30)
 
     // Prove w1's stale retry entry was pruned: re-pause w1 without workspaceRegistry.
     // Because hasRegistry is false, recoverUnarchivedHeldWorks ONLY polls
@@ -8369,7 +8375,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     const callsBefore = d2Calls
     await rt.reconcileScheduler()
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(d2Calls, callsBefore, 'pruned unarchivedHeldRetryState entries must NOT keep polling')
   })
 
@@ -8424,7 +8430,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     releaseEnsure()
     await adoptPromise
     rt.ensureCapabilities = origEnsure
-    await new Promise(resolve => setTimeout(resolve, 80))
+    await settle(80)
     rt.coordDb.pauseWork = origPauseWork
 
     assert.ok(pauseAttempts >= 2, `expected pauseWork retry after SQLITE_BUSY, got ${pauseAttempts}`)
@@ -8478,7 +8484,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     const probeBetween = firstResolveGate.then(() => rt.reconcileScheduler())
     releaseFirstResolve()
     await probeBetween
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     rt.resolveAgent = origResolveAgent
     assert.equal(recoveryResolveCalls, 2, 'must not launch a duplicate recovery between run1 settling and followUp starting')
     assert.equal(d2CallsGap, 1, 'only the single chained followUp recovery must query D2')
@@ -8567,14 +8573,14 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     archivedSet.add(sid)
     ctx.emit('workspace/session-archived', { sessionId: sid })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(disposeCalls, 0, 'SessionPool must NOT dispose idle archived handle while rt.isSessionReleaseDeferred is true')
     assert.equal(liveAgents.has(sid), true)
 
     // Eviction sweep / verifyingSend finishes -> deferred release flushes -> SessionPool disposes handle!
     deferRelease = false
     assert.equal(rt.flushDeferredSessionRelease(sid, { reason: 'archived' }), true)
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(disposeCalls, 1, 'SessionPool must dispose idle archived handle once deferred release flushes via onSessionReleased')
     assert.equal(liveAgents.has(sid), false)
     await ctx.dispose()
@@ -8609,7 +8615,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rt.isSessionReleaseDeferred(sidA), true)
 
     rt.notifyTurnLifecycle({ type: 'turn/failed', sessionId: sidA, turn: 1, hadUserMessage: false, failure: { code: 'provider_error', message: 'boom' } })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.hasActiveWorkClaim(wA.workId), false, 'pre-commit turn/failed must clear -1 claimedInboxEvidence and release activeClaims')
     assert.equal(rt.isSessionReleaseDeferred(sidA), false, 'pre-commit turn/failed must finalize deferred release instead of wedging on -1 bucket')
     assert.deepEqual(siblingCalls.filter(c => c.sid === sidA), [{ sid: sidA, reason: 'archived' }])
@@ -8635,7 +8641,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rt.isSessionReleaseDeferred(sidB), true)
 
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidB, turn: 3, reasonKind: 'completed', text: 'wB done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.coordDb.getWork(wB.workId).status, 'done')
     assert.equal(rt.isSessionReleaseDeferred(sidB), false, 'migrated -1 claim from turn 2 must NOT poison turn 3 deferred release finalization')
     assert.deepEqual(siblingCalls.filter(c => c.sid === sidB), [{ sid: sidB, reason: 'archived' }])
@@ -8685,7 +8691,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     releaseEnsure()
     await adoptPromise
     rt.ensureCapabilities = origEnsure
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await settle(50)
 
     assert.equal(ag.inbox.nextTurn.length, 0)
     const after = rt.coordDb.getWork(work.workId)
@@ -8755,7 +8761,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     devReleaseEnsure()
     await pDev
     rt.ensureCapabilities = origEnsure
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     rt.coordDb.pauseWork = origPauseWork
 
     const wDevMid = rt.coordDb.getWork(wDev.workId)
@@ -8765,7 +8771,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(wDevMid.pauseDetail?.flushFailed, true)
     failDevFlush = false
     ctx.sessionController.deliveryStatus = async () => ({ status: 'not_found', consumed: false })
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await settle(100)
     assert.notEqual(rt.coordDb.getWork(wDev.workId).status, 'needs_verification', 'unarchived held retry must flush and resume once flush recovers')
 
     // 2. P2-1: cleanupTerminalTurnMemoryWithoutDb synthesizes eviction sweep when SQLITE_BUSY hits pruneStaleActiveClaim on turn/aborted.
@@ -8797,7 +8803,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     agP21.status = 'idle'
     assert.throws(() => rt.notifyTurnLifecycle({ type: 'turn/aborted', sessionId: sidP21, turn: 1 }), /database is locked/)
     rt.coordDb.getWork = origGetWork
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(agP21.inbox.nextTurn.length, 0, 'cleanupTerminalTurnMemoryWithoutDb must still schedule eviction sweep on SQLITE_BUSY')
     assert.equal(rt.coordDb.getWork(wP21.workId).status, 'needs_verification')
@@ -8869,7 +8875,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(rtP23.flushDeferredSessionRelease(sidP23, { deferMicrotask: true, reason: 'part-switched' }), true)
     // Before queued microtask fires, intervening forced idle-unload arrives!
     assert.equal(rtP23.releaseSession(sidP23, { reason: 'idle-unload', force: true }), true)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.deepEqual(p23Calls, [{ id: sidP23, reason: 'part-switched' }], 'intervening forced idle-unload must preserve permanent part-switched reason without double dispatch')
     await ctxP23.dispose()
 
@@ -8903,7 +8909,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(wP25Mid.pauseDetail?.flushFailed, true)
     failP25Flush = false
     ctx.sessionController.deliveryStatus = async () => ({ status: 'not_found', consumed: false })
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await settle(100)
     assert.notEqual(rt.coordDb.getWork(wP25.workId).status, 'needs_verification', 'scheduled unarchived held retry must flush and resume work')
   })
 
@@ -8933,7 +8939,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       message: { id: 'm-note', source: { kind: SOURCE_KIND, role: 'note', silent: true, coordNoteSeq: 1, idempotencyKey: 'dk-r11-note' } },
     })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidNote, turn: 1, reasonKind: 'completed', text: 'done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred(sidNote), false, 'silent note claim must NOT block deferred release finalization')
     assert.deepEqual(siblingCalls.filter(c => c.sid === sidNote), [{ sid: sidNote, reason: 'archived' }])
 
@@ -8982,14 +8988,14 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       message: { id: 'm-r11-k2', source: { idempotencyKey: 'dk-r11-1b-k2' } },
     })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidIdle, turn: 1, reasonKind: 'completed', text: 'k1 done' })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred(sidIdle), true, '-1 bucket stays open while agent.status is still running')
     assert.equal(disposeCalls, 0)
 
     // DSH now transitions agent to idle and emits agent/status -> -1 clears, deferred release finalizes, pool disposes!
     agIdle.status = 'idle'
     ctx.emit('agent/status', { agent: agIdle })
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await settle(50)
     assert.equal(rt.isSessionReleaseDeferred(sidIdle), false, 'agent/status idle must clear orphaned -1 bucket and finalize deferred release')
     const idleSiblingCalls = siblingCalls.filter(c => c.sid === sidIdle)
     assert.ok(idleSiblingCalls.length >= 1 && idleSiblingCalls.every(c => c.reason === 'archived'))
@@ -9131,7 +9137,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.notifyTurnLifecycle({ type: 'turn/started', sessionId: sid, turn: 4 })
     rt.notifyTurnLifecycle({ type: 'turn/user-message', sessionId: sid, turn: 4, source: { idempotencyKey: 'unrelated-user-turn-4' } })
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 4, hadUserMessage: true, reasonKind: 'completed', text: 'user reply' })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(rt.hasActiveWorkClaim(work.workId, work.claimToken), false, 'old phantom reconcileOnUnrelatedTurnEnd claim must be released after unarchive')
     const after = rt.coordDb.getWork(work.workId)
@@ -9202,7 +9208,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     const { sessionId: sidFail } = await rt.createManagedSession({ cwd: home })
     archivedSet.add(sidFail)
     ctx.emit('workspace/session-archived', { sessionId: sidFail })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(disposeCalls, 1, 'failing handle.dispose() must be invoked once and NOT loop on microtasks')
     assert.equal(liveAgents.has(sidFail), true)
 
@@ -9214,7 +9220,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     deferChecksRemaining = 3
     archivedSet.add(sidFlip)
     ctx.emit('workspace/session-archived', { sessionId: sidFlip })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(disposeCalls, 1, 'transient ineligibility flipping to eligible must still dispose cleanly')
     assert.equal(liveAgents.has(sidFlip), false)
     await ctx.dispose()
@@ -9247,7 +9253,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     }
 
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidA })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     rt.coordDb.reconcileDeliveryStatus = origReconcile
 
     assert.equal(statusInsideReconcile, 'queued', 'validateInTransaction must resume work before calling reconcileDeliveryStatus')
@@ -9278,7 +9284,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     })
 
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidB })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(agB.inbox.nextTurn.some(m => m.id === 'm-r11-p22-retry'), false, 'passing claim to removeAndFlushParkedInboxDelivery must match and remove retry delivery entry')
     assert.equal(agB.followups.length, 1, 'work must resume and dispatch fresh turn once retry delivery entry is removed and flushed')
     assert.notEqual(rt.coordDb.getWork(wB.workId).status, 'needs_verification', 'work must resume once retry delivery entry is removed and flushed')
@@ -9337,7 +9343,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     deliveredPairIds.length = 0
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
     assert.deepEqual(deliveredPairIds, ['pe-seq2'], 'must mark ONLY exactSeq=2 pair exchange (never falling back to prior batch watermark seq 1)')
   })
@@ -9379,7 +9385,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Once agent transitions to idle, -1 evidence is cleared and deferred release finalizes cleanly.
     ag.status = 'idle'
     ctx.emit('agent/status', { agent: ag })
-    await new Promise(resolve => setTimeout(resolve, 40))
+    await settle(40)
     assert.equal(rt.isSessionReleaseDeferred(sid), false)
     assert.deepEqual(siblingCalls.filter(c => c.sid === sid), [{ sid, reason: 'archived' }])
   })
@@ -9418,13 +9424,13 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // Suppose an unrelated turn ended while agent.status was still 'running' (leaving parked claim retained),
     // and then DSH exits its driver loop and emits agent/status 'idle' without running the parked item.
     rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 1, hadUserMessage: true, reasonKind: 'completed', text: 'unrelated done' })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await settle(20)
     assert.equal(rt.isSessionReleaseDeferred(sid), true)
     assert.equal(rt.hasActiveWorkClaim(w.workId), true)
 
     ag.status = 'idle'
     ctx.emit('agent/status', { agent: ag })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(ag.inbox.nextTurn.length, 0, 'offAgentStatus idle must hand retained parked claim to eviction sweep and remove from inbox')
     assert.ok(flushCount >= 1, 'eviction sweep must flush removed inbox item')
@@ -9479,7 +9485,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     agents.delete(sidRequeue)
     assert.equal(rt.releaseSession(sidDead, { reason: 'task-archived' }), true)
     assert.equal(rt.releaseSession(sidRequeue, { reason: 'task-archived' }), true)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     const afterDead = rt.coordDb.getWork(wHeldDead.workId)
     assert.equal(afterDead.status, 'needs_verification', 'dead D2 on task-archived release must pause instead of requeuing')
@@ -9595,7 +9601,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     failNotFound = false
     await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid3 })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(resolveCalls, callsAfterNf3 + 1, 'session-unarchiving must clear terminal marker and retry resolveAgent')
     assert.notEqual(rt.coordDb.getWork(w3.workId).status, 'needs_verification')
   })
@@ -9648,7 +9654,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(asyncRec.reason, 'release_reconcile_in_flight')
 
     releaseFlush()
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     const after = rt.coordDb.getWork(w.workId)
     assert.equal(after.status, 'needs_verification')
@@ -9700,7 +9706,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
       releaseResolve()
       await adoptPromise
-      await new Promise(resolve => setTimeout(resolve, 40))
+      await settle(40)
 
       assert.equal(rt.isSessionReleaseDeferred(sidCold), false, 'deferred release must finalize once cold pre-wake completes')
       assert.deepEqual(siblingCalls.filter(c => c.sid === sidCold), [{ sid: sidCold, reason: 'archived' }])
@@ -9753,7 +9759,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       // Initial archive release runs while agent is running without deferredSiblingReleases;
       // regular sibling listener fires once and session-pool skips disposal because agent is running.
       rt.releaseSession(sessionId, { reason: 'archived' })
-      await new Promise(resolve => setTimeout(resolve, 20))
+      await settle(20)
       assert.equal(regularCalls.filter(c => c.sid === sessionId).length, 1)
       assert.equal(retroactiveCalls.filter(c => c.sid === sessionId).length, 1)
       assert.equal(disposedIds.includes(sessionId), false)
@@ -9764,7 +9770,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       assert.equal(rt.flushDeferredSessionRelease(sessionId, { reason: 'archived' }), true)
       assert.equal(regularCalls.filter(c => c.sid === sessionId).length, 1, 'retroactive flush must NOT double-fire regular sibling listeners')
       assert.equal(retroactiveCalls.filter(c => c.sid === sessionId).length, 2, 'retroactive flush must notify notifyOnRetroactiveFlush listeners')
-      await new Promise(resolve => setTimeout(resolve, 40))
+      await settle(40)
 
       assert.equal(disposedIds.includes(sessionId), true, 'retroactive flush must notify session-pool to dispose idle archived handle')
 
@@ -9811,7 +9817,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
         tc.ag.status = 'idle'
         assert.equal(rt.releaseSession(tc.sid, { reason: tc.reason }), true)
       }
-      await new Promise(resolve => setTimeout(resolve, 90))
+      await settle(90)
 
       for (const tc of works) {
         const row = rt.coordDb.getWork(tc.work.workId)
@@ -9838,7 +9844,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       for (const tc of works) {
         await ctx.emitAsync('workspace/session-unarchiving', { sessionId: tc.sid })
       }
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await settle(50)
       assert.equal(resolveCalls, 0, 'permanently retired releaseReasons must never call resolveAgent')
       for (const tc of works) {
         assert.equal(rt.coordDb.getWork(tc.work.workId).status, 'needs_verification', `${tc.reason} work must never be resumed by unarchive recovery`)
@@ -9868,7 +9874,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       failFlush = true
       agArch.status = 'idle'
       assert.equal(rt.releaseSession(sidArch, { reason: 'task-archived' }), true)
-      await new Promise(resolve => setTimeout(resolve, 90))
+      await settle(90)
 
       const afterArch = rt.coordDb.getWork(wArch.workId)
       assert.equal(afterArch.status, 'needs_verification')
@@ -9972,7 +9978,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     // Once the sweep completes and deferred release finalizes, non-archived idle eviction disposes cleanly.
     releaseFlush()
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(rt.isSessionReleaseDeferred(sessionId), false)
 
     await rt.evictIdleSessions({ forceIds: [sessionId], allowFollowed: true })
@@ -10028,7 +10034,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     releaseFlush()
     await kickPromise
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(ag.inbox.nextTurn.length, 0, 'eviction sweep running after endWorkDispatch must remove parked delivery from inbox')
     assert.deepEqual(deliveredPairIds, [], 'evicted idle delivery during sessions.flush must NOT mark pair exchanges delivered')
@@ -10086,7 +10092,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     assert.equal(resolveCountBySid.get(sidTrunc), 1)
 
     // 2. Wait for sidCap to exhaust >6 fast retries and enter slow-poll (NO fast timer, NOT terminal: true).
-    await new Promise(resolve => setTimeout(resolve, 260))
+    await settle(260)
     assert.ok(capD2Calls >= 7, `expected sidCap to hit >6 retry attempts, got ${capD2Calls}`)
 
     // Evict live agents to simulate cold sessions; immediate non-forced tick must skip both without re-hydrating or calling D2.
@@ -10185,7 +10191,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     ag.status = 'idle'
     archivedSet.add(sid)
     ctx.emit('workspace/session-archived', { sessionId: sid })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(rt.isSessionReleaseDeferred(sid), true, 'preserved latestObservedTurn during eviction sweep must retain live turn on remove_failed')
     assert.equal(rt.hasActiveWorkClaim(work.workId), true)
@@ -10269,7 +10275,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     // Once the eviction sweep finishes flushing and deferred release flushes, session-pool disposes cleanly.
     releaseFlush()
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
     assert.equal(rt.isSessionReleaseDeferred(sessionId), false)
     assert.equal(disposeCalls, 1, 'session-pool must dispose restored owned handle once deferred release flushes')
     assert.equal(agents.has(sessionId), false)
@@ -10342,7 +10348,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
       flushStage = 'adopt'
       releaseSweepFlush()
-      await new Promise(resolve => setTimeout(resolve, 80))
+      await settle(80)
 
       assert.ok(adoptFlushCalls >= 1, 'adoptActiveDelivery on recheckedDead must flush unflushedRemovedInboxKeys before requeuing')
       assert.equal(ag.followups.length, 1, 'work must requeue and dispatch fresh turn after pending removal is flushed')
@@ -10402,7 +10408,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       archivedSet.delete(sid)
       await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
       releaseSweepFlush()
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const after = rt.coordDb.getWork(work.workId)
       assert.equal(after.status, 'needs_verification', 'failed flush of unflushedRemovedInboxKeys on recheckedDead must pause instead of requeuing')
@@ -10465,7 +10471,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
     releaseFlush()
     await kickPromise
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(rt.isSessionReleaseDeferred(sid), false, 'restored session must NOT recreate deferredReleaseSessions')
     assert.equal(rt.hasActiveWorkClaim(work.workId), true, 'restored dispatch must retain active claim')
@@ -10531,7 +10537,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
       releaseFlush()
       const adoptRes = await adoptPromise
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       assert.equal(adoptRes.adopted, false)
       assert.equal(adoptRes.woken, false)
@@ -10590,7 +10596,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
       releaseFlush()
       const sendRes = await sendPromise
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       assert.equal(sendRes.sent, false)
       assert.equal(sendRes.held, false)
@@ -10649,7 +10655,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       assert.equal(resReq.reconciled?.action, 'requeue')
       const resChild = await rt.adoptActiveDelivery(wChildRunning, sidChild, { status: 'queued' })
       assert.equal(resChild.reconciled?.action, 'settled')
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       assert.equal(agReq.followups.length, 1, 'adoptActiveDelivery D2 requeue must kick scheduler to dispatch fresh turn')
       assert.equal(agParent.followups.length, 1, 'adoptActiveDelivery D2 settled must kick scheduler to dispatch woken parent')
@@ -10694,7 +10700,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
       ag.status = 'idle'
       releaseWhenIdle()
-      await new Promise(resolve => setTimeout(resolve, 40))
+      await settle(40)
       assert.equal(rt.isSessionReleaseDeferred(sid), false, 'deferred release must finalize once whenIdle() completes')
     }
   })
@@ -10728,7 +10734,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       })
 
       await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const after = rt.coordDb.getWork(work.workId)
       assert.equal(after.status, 'waiting')
@@ -10787,7 +10793,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       })
 
       await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sidChild })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const afterChild = rt.coordDb.getWork(wChild.workId)
       assert.equal(afterChild.status, 'done', 'settling direct continuation with no OTHER pending continuation must settle done')
@@ -10877,7 +10883,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       assert.equal(rt.isSessionReleaseDeferred(sid), true, 'preWakeRelease must stay registered across recheckedDead flush')
 
       releaseDeadFlush()
-      await new Promise(resolve => setTimeout(resolve, 80))
+      await settle(80)
 
       const after = rt.coordDb.getWork(work.workId)
       if (deadFlushOk) {
@@ -10970,7 +10976,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
 
       releaseDeadFlush()
-      await new Promise(resolve => setTimeout(resolve, 90))
+      await settle(90)
 
       assert.notEqual(rt.coordDb.getWork(work.workId).status, 'needs_verification', 'archive->unarchive during recheckedDead flush must retry instead of fabricating an archived pause')
       assert.ok(ag.followups.length >= 1)
@@ -11048,7 +11054,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       ctx.emit('workspace/session-archived', { sessionId: sid })
       releaseResolve()
       await adoptPromise
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const after = rt.coordDb.getWork(work.workId)
       assert.equal(d2Calls, 2, 'must exercise d2Recheck branch after flushedPending: true')
@@ -11070,7 +11076,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       rt.resolveAgent = async (id) => {
         inFlight += 1
         if (inFlight > maxInFlight) maxInFlight = inFlight
-        await new Promise(resolve => setTimeout(resolve, 25))
+        await settle(25)
         inFlight -= 1
         const ag = makeFakeAgent(id, { status: 'idle', queueInInbox: true })
         agents.set(id, ag)
@@ -11186,7 +11192,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
       releaseD2()
       await rt.awaitPendingTurnVerification(work.workId)
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const after = rt.coordDb.getWork(work.workId)
       assert.equal(after.status, 'needs_verification', `${mode}: unresolved pre-commit turn/failed must enqueue deferred eviction instead of stranding running`)
@@ -11222,7 +11228,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
         reasonKind: 'aborted',
         hadUserMessage: false,
       })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const after = rt.coordDb.getWork(work.workId)
       assert.equal(after.status, 'needs_verification', 'pre-commit turn/aborted on deferred session must pause via eviction instead of stranding running')
@@ -11275,7 +11281,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
           text: 'done',
         })
       }, err => err?.code === 'SQLITE_BUSY')
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const after = rt.coordDb.getWork(work.workId)
       assert.equal(after.status, 'needs_verification', 'cleanupTerminalTurnMemoryWithoutDb on deferred session must enqueue eviction instead of stranding running')
@@ -11296,7 +11302,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     rt.resolveAgent = async (id) => {
       inFlight += 1
       if (inFlight > maxInFlight) maxInFlight = inFlight
-      await new Promise(resolve => setTimeout(resolve, 35))
+      await settle(35)
       inFlight -= 1
       const ag = makeFakeAgent(id, { status: 'idle', queueInInbox: true })
       agents.set(id, ag)
@@ -11363,7 +11369,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
     // via offAgentStatus, reconcile it out of running, and finalize deferred release.
     ag.status = 'idle'
     ctx.emit('agent/status', { agent: ag })
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settle(60)
 
     assert.equal(rt.hasActiveWorkClaim(work.workId), false, 'offAgentStatus must release pendingDispatchedTurnBind claim on idle')
     assert.equal(rt.isSessionReleaseDeferred(sid), false, 'deferred release must finalize once pendingDispatchedTurnBind claim is released')
@@ -11406,7 +11412,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
       ag.status = 'idle'
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 1, reasonKind: 'completed', text: 'owner done' })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const paused = rt.coordDb.getWork(wHeld.workId)
       assert.equal(paused.status, 'needs_verification')
@@ -11417,7 +11423,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       d2Mode = 'completed'
       archivedSet.delete(sid)
       await ctx.emitAsync('workspace/session-unarchiving', { sessionId: sid })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
       assert.equal(rt.coordDb.getWork(wHeld.workId).status, 'done', `${d2Initial}: persisted 'archived' reason must allow unarchive recovery`)
     }
 
@@ -11441,7 +11447,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       archivedSet.add(sid)
       ag.status = 'idle'
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sid, turn: 1, reasonKind: 'completed', text: 'owner done' })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       const paused = rt.coordDb.getWork(wHeld.workId)
       assert.equal(paused.status, 'needs_verification')
@@ -11479,7 +11485,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
       agPart.status = 'idle'
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidPart, turn: 1, reasonKind: 'completed', text: 'owner done' })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       assert.equal(rt.isSessionReleaseDeferred(sidPart), false)
       assert.deepEqual(siblingCalls.filter(c => c.sid === sidPart), [{ sid: sidPart, reason: 'part-switched' }], 'follow-up archive must NOT downgrade part-switched or double-fire siblings')
@@ -11497,7 +11503,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       ctx.emit('workspace/session-archived', { sessionId: sidDel })
       agDel.status = 'idle'
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidDel, turn: 1, reasonKind: 'completed', text: 'del done' })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
       assert.deepEqual(siblingCalls.filter(c => c.sid === sidDel), [{ sid: sidDel, reason: 'bot-deleted' }])
     }
 
@@ -11532,7 +11538,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
 
       agPerm.status = 'idle'
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidPerm, turn: 1, reasonKind: 'completed', text: 'perm done' })
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await settle(60)
 
       assert.equal(rt.isSessionReleaseDeferred(sidPerm), false)
       assert.deepEqual(siblingCalls.filter(c => c.sid === sidPerm), [{ sid: sidPerm, reason: 'part-switched' }], 'deferredSiblingReleases must survive unarchiving for permanent part-switched retirement')
@@ -11556,7 +11562,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       assert.equal(rt.isSessionReleaseDeferred(sidArch), false, 'reversible archived deferred release must cancel on unarchive')
       agArch.status = 'idle'
       rt.notifyTurnLifecycle({ type: 'turn/ended', sessionId: sidArch, turn: 1, reasonKind: 'completed', text: 'arch done' })
-      await new Promise(resolve => setTimeout(resolve, 40))
+      await settle(40)
       assert.deepEqual(siblingCalls.filter(c => c.sid === sidArch), [], 'cancelled archived deferredSiblingReleases must not fire')
     }
   })
@@ -11613,7 +11619,7 @@ describe('dsh-adapter PR #4660 review P1/P2 regressions', () => {
       } else {
         await rt.kickScheduler({ workId: work.workId })
         assert.equal(threwInRestore, true, 'must actually throw inside restoreTransientRetries')
-        await new Promise(resolve => setTimeout(resolve, 60))
+        await settle(60)
         assert.equal(ag.followups.length, 1, 'scheduled retry after SQLITE_BUSY in restoreTransientRetries must dispatch ready work')
       }
     }

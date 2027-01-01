@@ -4,9 +4,9 @@ import { CheckIcon } from './icons.js'
 import { CellEmpty } from './cell-empty.js'
 import { sendsOnEnter } from './enter-key.js'
 import { t } from './i18n.js'
-import { useDockHold } from './card-hold.js'
+import { pendingCardAtCall, useDockHold } from './card-hold.js'
 import { blockingQuestionId } from './question-draft.js'
-import { SPRING_SLIDE, findScrollParent, noteScrollTop, reducedEffects, reducedMotion, restoreClampedScrollTop, useMorph } from './motion.js'
+import { SPRING_SLIDE, findScrollParent, noteScrollTop, reducedEffects, reducedMotion, restoreClampedScrollTop, scrollTopBefore, useMorph } from './motion.js'
 import { heldCardKey } from './sources.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewOptions, keyLetter, useCardAction, useOptionKeys } from './ui/deep-view-blocks.js'
@@ -137,14 +137,74 @@ function pruneJustAnswered(now) {
   }
 }
 
-export function noteJustAnswered(kind, id, height, onClaimed = null) {
+// What the card shows as it is answered: a copy of it, and where its title and options stand.
+const LABELS = '.bt-q-label, .dv-q-label'
+const placeOf = (label, box) => {
+  const rect = label.getBoundingClientRect()
+  return { x: rect.left - box.left, y: rect.top - box.top }
+}
+export function cardScene(card) {
+  if (typeof card?.cloneNode !== 'function' || typeof card.querySelectorAll !== 'function') return null
+  const box = card.getBoundingClientRect()
+  const labels = [...card.querySelectorAll(LABELS)].map(label => ({ text: label.textContent, ...placeOf(label, box) }))
+  const title = card.querySelector('.bt-q-title')
+  const look = title ? getComputedStyle(title) : null
+  return { copy: card.cloneNode(true), labels, title: title ? { ...placeOf(title, box), size: parseFloat(look.fontSize), color: look.color } : null }
+}
+
+// The title and the picked options glide from where they were to their place in the folded
+// card while the rest of the card fades out over it.
+function playScene(node, height, { copy, labels, title }) {
+  // Every place is read before anything is drawn: a write in between lays the page out again
+  // and may scroll it under the reads that follow.
+  if (!node.parentElement?.matches('.bt-q-inline')) return
+  const box = node.getBoundingClientRect()
+  const frame = node.parentElement.getBoundingClientRect()
+  const rows = [...node.querySelectorAll('.bt-q-summary .bt-q-label')].map(label => ({ label, row: label.closest('.bt-q-opt'), to: placeOf(label, box) })).filter(item => item.row)
+  const glide = { duration: SPRING_SLIDE.duration, easing: SPRING_SLIDE.easing }
+  const heading = node.querySelector('.bt-q-title')
+  if (title && heading) {
+    const to = placeOf(heading, box)
+    const look = getComputedStyle(heading)
+    heading.animate([
+      { transformOrigin: '0 0', transform: `translate(${title.x - to.x}px, ${title.y - to.y}px) scale(${title.size / parseFloat(look.fontSize)})`, color: title.color },
+      { transformOrigin: '0 0', transform: 'none', color: look.color },
+    ], glide)
+    copy.querySelector('.bt-q-title').style.visibility = 'hidden'
+  }
+  const picked = new Set()
+  for (const { label, row, to } of rows) {
+    const from = labels.find(item => item.text === label.textContent && !picked.has(item))
+    if (!from) { row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' }); continue }
+    picked.add(from)
+    row.animate([{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)` }, { transform: 'none' }], glide)
+  }
+  ;[...copy.querySelectorAll(LABELS)].forEach((label, index) => {
+    if (picked.has(labels[index])) label.closest('.bt-q-opt, .dv-q-opt')?.style.setProperty('visibility', 'hidden')
+  })
+  for (const item of [copy, ...copy.querySelectorAll('[id]')]) item.removeAttribute('id')
+  copy.setAttribute('aria-hidden', 'true')
+  copy.inert = true
+  copy.classList.add('bt-q-ghost')
+  // Beside the card, not in it, where it would take on the look of an answered one; its
+  // height follows the card's, so nothing shows below the fold.
+  Object.assign(copy.style, { left: `${box.left - frame.left}px`, top: `${box.top - frame.top}px`, width: `${box.width}px`, height: `${box.height}px` })
+  node.after(copy)
+  copy.animate([{ height: `${height}px` }, { height: `${box.height}px` }], glide)
+  const fade = copy.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 90, easing: 'ease-out', fill: 'forwards' })
+  const drop = () => copy.remove()
+  fade.onfinish = drop
+  fade.oncancel = drop
+}
+
+export function noteJustAnswered(kind, id, height, onClaimed = null, scene = null) {
   if (!id || typeof height !== 'number' || height <= 0) return
   const now = Date.now()
   pruneJustAnswered(now)
   const key = answerKey(kind, id)
   const existing = justAnswered.get(key)
   if (existing?.timer && typeof clearTimeout === 'function') clearTimeout(existing.timer)
-  const entry = { height, at: now, onClaimed: typeof onClaimed === 'function' ? onClaimed : null, timer: null }
+  const entry = { height, at: now, onClaimed: typeof onClaimed === 'function' ? onClaimed : null, scene, timer: null }
   if (typeof setTimeout === 'function') {
     entry.timer = setTimeout(() => {
       if (justAnswered.get(key) === entry && Date.now() - entry.at >= JUST_ANSWERED_TTL) {
@@ -195,14 +255,16 @@ export function useAnswerMorph(cardRef, kind, id) {
     if (!id || !justAnswered.has(answerKey(kind, id))) return undefined
     const node = cardRef.current
     const scroller = node ? findScrollParent(node) : null
-    // Read scrollTop before `onClaimed` hides the pending copy so the scroller isn't clamped yet.
-    const savedTop = scroller ? (scroller.scrollTop ?? 0) : null
+    // The pending copy may have left in this very commit, which has clamped the scroller already.
+    const savedTop = scroller ? scrollTopBefore(scroller) : null
+    const { scene } = justAnswered.get(answerKey(kind, id))
     const from = takeJustAnswered(kind, id, node)
     if (from === undefined || !node || reducedEffects() || typeof node.animate !== 'function') return undefined
     const to = node.offsetHeight
     const shrunkMax = to < from && scroller
       ? Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0))
       : null
+    if (scene) playScene(node, from, scene)
     if (Math.abs(from - to) < 1) return undefined
     node.dataset.morph = ''
     const animation = node.animate([{ height: `${from}px` }, { height: `${to}px` }], {
@@ -232,7 +294,7 @@ export function useFoldCard(cardRef, bodyRef, hasDetail) {
   useEffect(() => {
     if (open || !leaving) return undefined
     if (reducedMotion() || typeof setTimeout !== 'function') { setLeaving(false); return undefined }
-    const timer = setTimeout(() => setLeaving(false), 220)
+    const timer = setTimeout(() => setLeaving(false), SPRING_SLIDE.duration)
     return () => clearTimeout(timer)
   }, [open, leaving])
   const toggle = () => {
@@ -420,7 +482,7 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
         if (current.dataset) current.dataset.claimed = ''
         setAnswered(question.id)
         return true
-      })
+      }, reducedEffects() ? null : cardScene(boxRef.current?.firstElementChild))
     }
     void runAction({
       make: () => actions.answerQuestion(sessionId, question.id, { selected: answer.selected ?? [], custom: answer.custom ?? '' }),
@@ -458,20 +520,13 @@ export function pendingCardById(head, id) {
   return head && String(head.id) === String(id) ? head : head?.queued?.find(card => String(card.id) === String(id))
 }
 
-export function pendingCardAtCall(head, sessionId, callId) {
-  const matches = card => card && (card.callSessionId ?? sessionId) === sessionId && card.callId === callId
-  if (!head?.queued?.length) return matches(head) ? head : undefined
-  const matching = [head, ...head.queued].filter(matches)
-  return matching.length === 1 ? matching[0] : undefined
-}
-
 // Inline ask_user call in the transcript: keeps a single wrapper across pending and
 // message/dismissed states so settling folds smoothly on SPRING_SLIDE.
-export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCards }) {
-  const question = pendingCardAtCall(roster.questions?.[sessionId], sessionId, callId)
+export function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
+  const question = pendingCardAtCall(roster.questions?.[sessionId], sessionId, { callId, modelCallId, callSeq, callTime })
   const isPending = Boolean(question)
   const held = isPending && heldCards?.[heldCardKey('question', question.id)] > 0
-  const closed = !isPending && callId !== undefined ? roster.closedCards?.[sessionId]?.[callId] : undefined
+  const closed = isPending ? undefined : closedAs
   const cellRef = useRef(null)
   const phase = held ? 'held' : isPending ? `pending:${question.id}` : closed !== undefined ? `closed:${closed}` : 'gone'
   useMorph(cellRef, phase)
@@ -488,16 +543,11 @@ export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions,
 
 export function usePendingTailItems(head, Item, props) {
   const lastId = useRef(null)
-  const cards = head ? [head, ...(head.queued ?? [])] : []
-  const counts = new Map()
-  for (const card of cards) {
-    if ((card.callSessionId ?? props.ctx.sessionId) === props.ctx.sessionId) counts.set(card.callId, (counts.get(card.callId) ?? 0) + 1)
-  }
+  // Keep the last keyed row for its exit animation, never switch child shapes.
   if (head) lastId.current = head.id
-  const row = card => h(Item, {
-    ...props, key: card?.id ?? lastId.current, card, duplicateCall: counts.get(card?.callId) > 1,
-  })
-  return cards.length > 1 ? cards.map(row) : row(head)
+  return [head, ...(head?.queued ?? [])].map(card => h(Item, {
+    ...props, key: card?.id ?? lastId.current, card,
+  }))
 }
 
 // Tail renderer for questions whose tool call is not drawn inline in the transcript.
@@ -506,13 +556,13 @@ export function QuestionTail({ ctx, inlineCards = true }) {
   return usePendingTailItems(head, QuestionTailItem, { ctx, inlineCards })
 }
 
-function QuestionTailItem({ card: question, duplicateCall, ctx, inlineCards }) {
+function QuestionTailItem({ card: question, ctx, inlineCards }) {
   const { sessionId, actions, use } = ctx
   const enterToSend = use.roster(value => sendsOnEnter(value.prefs))
-  const drawn = ctx.useDrawn(question?.callId)
+  const drawn = ctx.useDrawn(question?.id)
   const held = ctx.useHeld('question', question?.id)
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
-  const handedOff = inlineCards && !duplicateCall && inPart && Boolean(question?.callId) && drawn && !held
+  const handedOff = inlineCards && inPart && Boolean(question?.callId) && drawn && !held
   const visible = question !== undefined && !handedOff
   const [exiting, setExiting] = useState(null)
   const prevRef = useRef({ sessionId, question: undefined, handedOff: false })

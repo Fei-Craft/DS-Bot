@@ -136,6 +136,11 @@ test('isWorkTool excludes meta/memory tools and isSilentTurnText matches silent 
   assert.equal(isWorkTool('list_bots'), false)
   assert.equal(isWorkTool('delegate_work'), false)
   assert.equal(isWorkTool('note_bot'), false)
+  assert.equal(isWorkTool('list_watches'), false)
+  assert.equal(isWorkTool('read_event'), false)
+  assert.equal(isWorkTool('tool_search'), false)
+  assert.equal(isWorkTool('watch'), true)
+  assert.equal(isWorkTool('unwatch'), true)
 
   assert.equal(isSilentTurnText(''), true)
   assert.equal(isSilentTurnText('[PASS]'), true)
@@ -990,6 +995,7 @@ test('P1 #2, P1 #3, P1 #5: hard-signal stagnation pause/resume, client HEADER/RE
   assert.equal(BROWSER_ALLOWED.has('resume-work'), true)
   assert.equal(BROWSER_ALLOWED.has('cancel-work'), true)
   assert.equal(BROWSER_ALLOWED.has('resume-room-pause'), true)
+  assert.equal(BROWSER_ALLOWED.has('come-back-cancel'), true)
 
   const silentItems = rt.displayItems('b', [
     { type: 'user/message', seq: 1, time: 1, data: { content: textBlock('[Note from Chief · FYI only, no reply needed]\nhi'), source: { kind: SOURCE_KIND, role: 'note', silent: true, senderSessionId: 'a', senderName: 'Chief' } } },
@@ -1468,7 +1474,7 @@ test('user message releases held foreground work safely without replaying unveri
   try {
     // Exercise the API composer cleanup path. Ordinary chat keeps cards open.
     rt.apiHasPendingCard = id => id === 'q-cleanup'
-    emit('a', 'user/message', { content: textBlock('Yes'), source: { kind: 'user' } })
+    emit('a', 'user/message', { content: textBlock('Yes'), source: { kind: 'user', rpcId: '4a9cf294-2da8-4068-a317-f651bfeab7a3' } })
     assert.equal(threwOnce, true, 'resetBotLoops should have invoked existingCoordDb and caught its error')
     assert.equal(rt.state.questions.a, undefined, 'pending question card must still close when coordDb throws in resetBotLoops')
   } finally {

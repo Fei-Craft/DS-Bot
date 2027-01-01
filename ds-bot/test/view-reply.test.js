@@ -457,7 +457,7 @@ test('show_view permits display, choice and typed views in IM-origin groups', as
   assert.ok(body.length > 0)
 })
 
-test('view-reply claims the card, refuses a stale or invalid answer, and restores the card when queueing fails', async (t) => {
+test('view-reply claims the card, refuses a stale or invalid answer, and confirms rather than re-enqueues after a flush error (#2186)', async (t) => {
   const { show, call, team, sent, failFlush, stop } = await start()
   t.after(stop)
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
@@ -482,12 +482,15 @@ test('view-reply claims the card, refuses a stale or invalid answer, and restore
   assert.equal(sent.length, 0)
 
   failFlush(new Error('flush failed'))
-  const failed = await call('view-reply', { sessionId: 'writer', viewId: pending.id, action: 'pick', values: { selected: ['B', 'A'] } })
+  const failed = await call('view-reply', { sessionId: 'writer', viewId: pending.id, action: 'pick', values: { selected: ['B', 'nope'] } })
   assert.equal(failed.ok, false)
   assert.match(failed.error.message, /flush failed/)
   assert.equal(sent.length, 1)
   assert.equal((await team()).views['writer-now'].id, pending.id)
-  sent.length = 0
+  assert.ok(sent[0].message.source.rpcId)
+  const conflict = await call('view-reply', { sessionId: 'writer-now', viewId: pending.id, action: 'pick', values: { selected: ['A'] } })
+  assert.equal(conflict.error.code, 'bot/stale')
+  assert.equal(sent.length, 1)
 
   failFlush(undefined)
   // A Bot id, and an earlier part, both mean the current part.
@@ -805,8 +808,15 @@ test('displayItems emits a pending show_view inline for visible turns, and omits
   assert.equal(reused[1].pending, true)
   assert.equal(reused[1].seq, 14)
 
-  // Legacy persisted pending view without callSeq: never hijacks historical rows (falls back to Dock).
+  // A time-only record can still identify the second call without hijacking the first.
+  const callTime = liveView.callTime
+  assert.equal(callTime, 5001)
   delete liveView.callSeq
+  const timed = (await call('chat', { botId: 'writer' })).value.items.filter(item => item.kind === 'view')
+  assert.deepEqual(timed, reused)
+
+  // Legacy records with neither a sequence nor a time stay in the Dock.
+  delete liveView.callTime
   const legacy = (await call('chat', { botId: 'writer' })).value.items.filter(item => item.kind === 'view')
   assert.equal(legacy.length, 1)
   assert.equal(legacy[0].title, 'Metric')
@@ -815,6 +825,7 @@ test('displayItems emits a pending show_view inline for visible turns, and omits
   // Dismissing a sequenced call_0 records closedCardSeqs under call_0@14 so a subsequent
   // reused call_0 at seq 16 (even a legacy pending record without callSeq) is never rendered as closed.
   liveView.callSeq = 14
+  liveView.callTime = callTime
   await call('dismiss-view', { sessionId: 'writer-now', viewId: liveView.id })
   assert.equal(host.state.closedCardSeqs['writer-now']?.['call_0@14'], 'dismissed')
   eventsByPart['writer-now'].push(

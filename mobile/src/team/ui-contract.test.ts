@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledFormFieldValue, settledQuestionPicks, settledViewReplies, settledViewValues, stripLongNote } from '../screens/chat/settled.ts'
+import { closedCardStatus, cleanPreview, handoffTitleOf, relayReplyText, roundEventText, settledAnswerText, settledFormFieldValue, settledQuestionPicks, settledViewReplies, settledViewValues, stripLongNote } from '../screens/chat/settled.ts'
 import { setLang, weekdayShort } from '../ui/i18n.ts'
 import { roomTitle, workPhrase } from '../ui/phrases.ts'
 
@@ -67,6 +67,37 @@ test('settled forms and options replay complete values only on the answered node
   assert.equal(settledViewValues(formReply.answer, form.id)?.fields?.note, note)
   assert.deepEqual(settledViewValues(optionsReply.answer, options.id)?.selected, selected)
   assert.equal(settledViewValues(optionsReply.answer, form.id), undefined)
+})
+
+test('the message menu copies a submitted answer whole', () => {
+  const note = 'Please confirm the release notes. '.repeat(10).trim()
+  const view = { type: 'stack', children: [{ type: 'form', id: 'release', fields: [{ id: 'note', label: 'Note' }, { id: 'owner' }] }] }
+  assert.equal(settledAnswerText({
+    views: [{ id: 'form', title: 'Release', view }],
+    answers: [{ id: 'form', action: 'release', values: { fields: { note, owner: 'Release manager' } } }],
+  }), `Note: ${note}\nowner: Release manager`)
+  const options = { type: 'stack', children: [
+    { type: 'options', id: 'lanes', options: [{ label: 'Approve' }], multi: true, allowCustom: true },
+    { type: 'choice', id: 'other', options: [{ label: 'Other', value: 'Approve' }] },
+  ] }
+  assert.equal(settledAnswerText({
+    views: [{ id: 'pick', title: 'Pick a lane', view: options }],
+    answers: [{ id: 'pick', action: 'lanes', values: { selected: ['Approve', note] } }],
+  }), `Approve\n${note}`)
+  assert.equal(settledAnswerText({
+    views: [{ id: 'pick', title: 'Pick a lane', view: options }],
+    answers: [{ id: 'pick', action: 'lanes', custom: 'Neither', values: { selected: [] } }],
+  }), 'Neither')
+  assert.equal(settledAnswerText({ answers: [{ id: 'q', selected: ['A', 'B'], custom: 'C' }, { id: 'r', selected: ['D'] }] }), 'A, B, C\nD')
+})
+
+test('a malformed view still leaves an answer to copy', () => {
+  for (const view of [null, { type: 'stack', children: 'text' }, { type: 'stack', children: [null, 'text', { type: 'form', id: 'f', fields: 'none' }] }]) {
+    assert.equal(settledAnswerText({
+      views: [{ id: 'v', title: 'Release', view: view as never }],
+      answers: [{ id: 'v', action: 'f', values: { fields: { note: 'Ship it' } } }],
+    }), 'note: Ship it', JSON.stringify(view))
+  }
 })
 
 test('a settled form leaves an unsubmitted field blank even when the blueprint has a default', () => {
@@ -236,4 +267,17 @@ test('every secret card shows the name chip and fail-closed allow, in English an
   assert.match(cards, /t\('Let \{bot\} use \{name\}\?'/)
   const i18n = fs.readFileSync(new URL('../ui/i18n.ts', import.meta.url), 'utf8')
   assert.match(i18n, /'Allow a secret': '允许使用密钥'/)
+})
+
+test('chat cards distinguish revisions and withdrawals and preserve the original reason', () => {
+  try {
+    setLang('zh')
+    assert.deepEqual(closedCardStatus({ kind: 'withdrawn', reason: '接口已停用' }), { badge: '无需再选', reason: '接口已停用' })
+    assert.deepEqual(closedCardStatus({ kind: 'revised', reason: '仅剩两项' }), { badge: '已更新', reason: '仅剩两项' })
+    setLang('en')
+    assert.deepEqual(closedCardStatus('replied'), { badge: 'Answered by message' })
+    assert.deepEqual(closedCardStatus('dismissed'), { badge: 'Dismissed' })
+  } finally {
+    setLang('system')
+  }
 })

@@ -58,7 +58,7 @@ async function start(existingHome) {
   const questions = async () => (await call('state', {})).value.questions
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await rt.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: { id: 'chief' } })
-  return { home, close: () => ctx.dispose(), emit, ask, call, questions, followups, stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } }
+  return { home, ctx, close: () => ctx.dispose(), emit, ask, call, questions, followups, stop: async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) } }
 }
 
 const text = value => [{ type: 'text', text: value }]
@@ -374,4 +374,88 @@ test('an orphaned decision cannot redirect an answer to the foreground or ask fo
   const result = await call('answer-question', { sessionId: 'writer', questionId: 'orphan', answer: { selected: ['Yes'] } })
   assert.equal(result.error?.code, 'bot/stale')
   assert.deepEqual(followups, [])
+})
+
+test('confirming a failed flush never resends an admitted question (#2186)', async t => {
+  const { ctx, ask, call, questions, followups, stop } = await start()
+  t.after(stop)
+  await ask('writer', 'a')
+  await ask('writer', 'b')
+  const first = (await questions()).writer
+  const second = first.queued[0]
+  let durable = false
+  ctx.sessions.flush = async () => durable
+  const submit = () => call('answer-question', { sessionId: 'writer', questionId: second.id, answer: { selected: ['Scout'] } })
+  assert.equal((await submit()).ok, false)
+  assert.equal(followups.length, 1)
+  assert.equal((await questions()).writer.id, first.id)
+  assert.equal((await submit()).ok, false)
+  durable = true
+  assert.equal((await submit()).ok, true)
+  assert.equal(followups.length, 1)
+  assert.equal((await questions()).writer.queued, undefined)
+})
+
+test('a failed claim follows its siblings across chat parts (#2186)', async t => {
+  const { moveCards } = await import('../src/host/pending-cards.js')
+  const { ask, questions, call, stop } = await start()
+  t.after(stop)
+  await ask('writer', 'a')
+  await ask('writer', 'b')
+  const first = (await questions()).writer
+  const second = first.queued[0]
+  const original = rt.ensureCapabilities
+  rt.ensureCapabilities = async () => {
+    moveCards(rt.state, 'question', 'writer', 'next-part')
+    moveCards(rt.state, 'question', 'next-part', 'latest-part')
+    throw new Error('injected preparation failure')
+  }
+  const attempt = await call('answer-question', { sessionId: 'writer', questionId: second.id, answer: { selected: ['Scout'] } })
+  rt.ensureCapabilities = original
+  assert.equal(attempt.ok, false)
+  assert.equal(rt.state.questions.writer, undefined)
+  assert.equal(rt.state.questions['latest-part'].id, first.id)
+  const restored = rt.state.questionBacklog['latest-part'][0]
+  assert.equal(restored.id, second.id)
+  assert.equal(restored.callSessionId, 'writer')
+})
+
+test('a revision cannot collapse distinct choices to one trimmed label (#2186)', async t => {
+  const { ask, questions, stop } = await start()
+  t.after(stop)
+  await ask('writer', 'q')
+  const first = (await questions()).writer
+  const tool = rt.teamTools.find(d => d.name === 'ask_user')
+  await tool.execute({ question: 'Which?', revises: first.id, detail: 'Findings', options: [
+    { label: ' A ', description: 'First' }, { label: 'A', description: 'Second' },
+  ] }, { agent: { id: 'writer' }, callId: 'revise', concludeTurn() {} })
+  assert.equal((await questions()).writer.id, first.id)
+  assert.equal(rt.coordDb.findUserQuestionWaitsByCard({ cardKind: 'question', cardId: first.id }).length, 1)
+})
+
+test('after reload an unconfirmed answer needs its original receipt, not another followup (#2186)', async t => {
+  const first = await start()
+  await first.ask('writer', 'choice')
+  const { id } = (await first.questions()).writer
+  first.ctx.sessions.flush = async () => false
+  const payload = { sessionId: 'writer', questionId: id, answer: { selected: ['Scout'] } }
+  assert.equal((await first.call('answer-question', payload)).ok, false)
+  const rpcId = first.followups[0].source.rpcId
+  assert.ok(rpcId)
+  assert.equal((await first.questions()).writer.pendingDelivery, undefined)
+  await first.close()
+  const second = await start(first.home)
+  t.after(second.stop)
+  let durable = false
+  rt.findAdmittedForSend = async ({ sessionId, requestId, targetOnly }) => {
+    assert.equal(sessionId, 'writer')
+    assert.equal(requestId, rpcId)
+    assert.equal(targetOnly, true)
+    return { admitted: durable, durable, sessionId }
+  }
+  assert.equal((await second.call('answer-question', payload)).error.code, 'bot/unavailable')
+  durable = true
+  assert.equal((await second.call('answer-question', payload)).ok, true)
+  assert.equal(second.followups.length, 0)
+  assert.equal((await second.questions()).writer, undefined)
 })

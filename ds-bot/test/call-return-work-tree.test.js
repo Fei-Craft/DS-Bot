@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -7,7 +7,7 @@ import { setTimeout as realDelay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createRuntime } from '../index.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { fakeContext } from './fake-ctx.js'
@@ -246,7 +246,7 @@ async function createRealAgentRig(t, { bots, rooms, prefs = {}, streamHandler, p
   let nextFork = 0
 
   const registerSession = async (sid) => {
-    const agent = await root.agentLoop.create(SessionId(sid), {
+    const agent = await createTestAgent(root, SessionId(sid), {
       provider: 'test',
       model: 'mock',
       cwd: workDir,
@@ -832,6 +832,14 @@ test('foreground and delegated questions on the same real agent resume the right
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   })
+  // The agent testkit has no session/flush subscriber: without a sink
+  // flush correctly reports false. Exercise actual writes for both answers.
+  const sink = mkdtempSync(join(tmpdir(), 'ds-card-flush-'))
+  t.after(() => rmSync(sink, { recursive: true, force: true }))
+  const snapshot = join(sink, 'writer.json')
+  rig.root.on('session/flush', session => {
+    if (session.id === 'dm-b') writeFileSync(snapshot, JSON.stringify(session.snapshotEvents()), { flush: true })
+  })
   const writer = rig.agents.get('dm-b')
   writer.followup(createUserMessage({ content: textBlock('request-A'), source: { kind: 'user' } }))
   await settle(() => rig.rt.state.questions['dm-b']?.question === 'choice-A', 5000, 'foreground asks A')
@@ -852,6 +860,10 @@ test('foreground and delegated questions on the same real agent resume the right
   await settle(() => rig.agents.get('dm-a').session.snapshotEvents().some(event =>
     event.type === 'user/message' && event.data.source?.role === 'reply' && textOf(event.data.content).includes('B finished with pick-B')), 5000, 'Chief receives result of work B')
   const answers = writer.session.snapshotEvents().filter(ev => ev.type === 'user/message' && ev.data.source?.kind === 'user-question-reply')
+  const saved = readFileSync(snapshot, 'utf8')
+  assert.ok(saved.includes(`card:question:${a}`))
+  // Delegated B goes through the coordination outbox, not another Web followup.
+  assert.equal(answers[1].data.source.coordWaitTarget, b.targetId)
   assert.deepEqual(answers.map(ev => [ev.data.source.coordWorkId, JSON.parse(textOf(ev.data.content)).answers[0].selected]), [
     ['fg:b', ['pick-A']], [b.workId, ['pick-B']],
   ])

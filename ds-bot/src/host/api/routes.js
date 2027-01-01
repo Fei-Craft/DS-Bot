@@ -21,14 +21,40 @@ export const UPLOAD_BODY_LIMIT = 32 * 1024 * 1024 // 32 MiB
 // Base64 expands raw bytes by 4/3; allow enough JSON headroom for 32 MiB of
 // decoded attachments plus message metadata while still bounding raw requests.
 export const MULTIMODAL_JSON_BODY_LIMIT = Math.ceil((UPLOAD_BODY_LIMIT * 4) / 3) + JSON_BODY_LIMIT
-// Aggregate in-flight request body memory cap across all concurrent connections
-// so many parallel multimodal requests cannot amplify heap usage unboundedly.
+// Aggregate in-flight request body memory cap enforced per runtime instance by
+// default so concurrent runtimes and parallel tests cannot exhaust each other's
+// 128 MiB quota. Note: hosting N runtimes in a single process scales the
+// aggregate in-flight body ceiling to N * INFLIGHT_BODY_BYTES_LIMIT unless
+// callers pass a shared `createBodyBudget()` instance via `createApiRoutes(rt, { bodyBudget })`
+// or `api.install(rt, { bodyBudget })`.
 export const INFLIGHT_BODY_BYTES_LIMIT = 128 * 1024 * 1024 // 128 MiB
-let inFlightBodyBytes = 0
+// Tracks budgets that currently hold >0 in-flight bytes; entries are removed as
+// soon as they settle back to 0 so disposed/idle runtimes retain no references.
+const activeNonZeroBudgets = new Set()
+
+export function createBodyBudget() {
+  return { bytes: 0 }
+}
+
+function adjustBodyBudget(budget, delta) {
+  const next = Math.max(0, budget.bytes + delta)
+  budget.bytes = next
+  if (next > 0) activeNonZeroBudgets.add(budget)
+  else activeNonZeroBudgets.delete(budget)
+}
+
+const defaultBodyBudget = createBodyBudget()
+
 // Introspection for budget accounting verification: the aggregate bytes of
-// request bodies and inline attachments currently in flight. It must return
-// to its baseline after every request settles — success or failure alike.
-export const inFlightBodyBytesNow = () => inFlightBodyBytes
+// request bodies and inline attachments currently in flight (for a specific
+// runtime budget if passed, or across all active budgets otherwise). It must
+// return to its baseline after every request settles — success or failure alike.
+export const inFlightBodyBytesNow = (budget) => {
+  if (budget !== undefined) return budget.bytes
+  let total = 0
+  for (const active of activeNonZeroBudgets) total += active.bytes
+  return total
+}
 const UPLOAD_TTL_MS = 30 * 60_000
 const UPLOADS_PER_TOKEN = 20
 const UPLOAD_BYTES_PER_TOKEN = 128 * 1024 * 1024
@@ -231,9 +257,12 @@ async function avatarMutation(change) {
 
 export function assertPrincipalCurrent(principal) {
   if (!principal) return
-  const tokenErr = principal.currentError?.()
-  if (tokenErr) throw httpError(tokenErr.status, tokenErr.code, tokenErr.message)
-  if (principal.isCurrent?.() === false) {
+  if (typeof principal.currentError === 'function') {
+    const tokenErr = principal.currentError({ force: true })
+    if (tokenErr) throw httpError(tokenErr.status, tokenErr.code, tokenErr.message)
+    return
+  }
+  if (principal.isCurrent?.({ force: true }) === false) {
     throw httpError(403, 'api/token-changed', 'Token authorization changed')
   }
 }
@@ -243,8 +272,8 @@ export function createRequestAbortSignal(req, res) {
   const abort = () => {
     if (!controller.signal.aborted) controller.abort()
   }
-  const socket = res?.socket ?? res?.connection ?? req?.socket ?? req?.connection ?? null
-  if (res?.destroyed || socket?.destroyed === true || req?.aborted === true
+  const socket = res?.socket ?? req?.socket ?? null
+  if (res?.destroyed || socket?.destroyed === true
     || (req?.destroyed === true && req?.readableEnded !== true && req?.complete !== true)) {
     abort()
     return { signal: controller.signal, cleanup: () => {} }
@@ -253,7 +282,6 @@ export function createRequestAbortSignal(req, res) {
     if (!res?.writableEnded) abort()
   }
   res?.on?.('close', onResClose)
-  req?.on?.('aborted', abort)
   // The shared connection socket is the one disconnect signal that exists for
   // every response shape — including pipelined responses that never emit their
   // own close on some Node versions — so dispatch aborts on real disconnects
@@ -263,7 +291,6 @@ export function createRequestAbortSignal(req, res) {
     signal: controller.signal,
     cleanup: () => {
       res?.removeListener?.('close', onResClose)
-      req?.removeListener?.('aborted', abort)
       socket?.removeListener?.('close', abort)
     },
   }
@@ -308,17 +335,17 @@ export function sendError(res, error, extraHeaders = {}) {
   sendJson(res, status, { error: { code, message, details } }, headers)
 }
 
-export async function readBodyBuffer(req, maxBytes, { budgetLimit = INFLIGHT_BODY_BYTES_LIMIT } = {}) {
+export async function readBodyBuffer(req, maxBytes, { budgetLimit = INFLIGHT_BODY_BYTES_LIMIT, budget = defaultBodyBudget } = {}) {
   const declared = Number(req.headers['content-length'])
   if (Number.isFinite(declared) && declared > maxBytes) {
     throw httpError(413, 'api/payload-too-large', `Request body exceeds limit of ${maxBytes} bytes`)
   }
   const reserve = Number.isFinite(declared) && declared > 0 ? Math.floor(declared) : 0
-  if (reserve > 0 && inFlightBodyBytes + reserve > budgetLimit) {
+  if (reserve > 0 && budget.bytes + reserve > budgetLimit) {
     throw httpError(429, 'api/payload-budget-exceeded', 'Too many large request bodies in flight; retry shortly', { retryAfterMs: 1_000 })
   }
   let accounted = reserve
-  inFlightBodyBytes += reserve
+  adjustBodyBudget(budget, reserve)
   const chunks = []
   let total = 0
   try {
@@ -329,22 +356,22 @@ export async function readBodyBuffer(req, maxBytes, { budgetLimit = INFLIGHT_BOD
       }
       const extra = Math.max(0, total - accounted)
       if (extra > 0) {
-        if (inFlightBodyBytes + extra > budgetLimit) {
+        if (budget.bytes + extra > budgetLimit) {
           throw httpError(429, 'api/payload-budget-exceeded', 'Too many large request bodies in flight; retry shortly', { retryAfterMs: 1_000 })
         }
-        inFlightBodyBytes += extra
+        adjustBodyBudget(budget, extra)
         accounted += extra
       }
       chunks.push(chunk)
     }
     return Buffer.concat(chunks)
   } finally {
-    inFlightBodyBytes = Math.max(0, inFlightBodyBytes - accounted)
+    adjustBodyBudget(budget, -accounted)
   }
 }
 
-export async function readJsonBody(req, maxBytes = JSON_BODY_LIMIT) {
-  const buf = await readBodyBuffer(req, maxBytes)
+export async function readJsonBody(req, maxBytes = JSON_BODY_LIMIT, opts = {}) {
+  const buf = await readBodyBuffer(req, maxBytes, opts)
   if (buf.length === 0) return {}
   try {
     const parsed = JSON.parse(buf.toString('utf8'))
@@ -377,8 +404,11 @@ function normalizeMemoryEntries(view, wantedScope) {
     }))
 }
 
-export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) {
+export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases, bodyBudget } = {}) {
   sseLeases ??= createSseLeaseManager()
+  const budget = bodyBudget ?? createBodyBudget()
+  const readBody = (req, maxBytes, opts) => readBodyBuffer(req, maxBytes, { ...opts, budget })
+  const readJson = (req, maxBytes = JSON_BODY_LIMIT, opts) => readJsonBody(req, maxBytes, { ...opts, budget })
   const { state } = rt
   const uploadsDir = join(rt.home, 'api-uploads')
   const uploads = new Map() // uploadId -> { id, path, name, mime, size, tokenId, createdAt }
@@ -683,17 +713,17 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
           if (total > UPLOAD_BODY_LIMIT) {
             throw httpError(413, 'api/payload-too-large', 'Message attachments exceed the 32 MiB total limit')
           }
-          if (inFlightBodyBytes + bytes.length > INFLIGHT_BODY_BYTES_LIMIT) {
+          if (budget.bytes + bytes.length > INFLIGHT_BODY_BYTES_LIMIT) {
             throw httpError(429, 'api/payload-budget-exceeded', 'Too many large request bodies in flight; retry shortly', { retryAfterMs: 1_000 })
           }
           const byteLen = bytes.length
-          inFlightBodyBytes += byteLen
+          adjustBodyBudget(budget, byteLen)
           let released = false
           const release = () => {
             if (released) return
             released = true
             bytes = null
-            inFlightBodyBytes = Math.max(0, inFlightBodyBytes - byteLen)
+            adjustBodyBudget(budget, -byteLen)
           }
           const name = cleanAttachmentName(item.name, DEFAULT_EXT_FOR_MIME.get(detectedMime) ?? 'attachment.bin')
           const fingerprint = attachmentFingerprint(name, bytes)
@@ -1604,7 +1634,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
     // handshake immediately: without an explicit flush the headers would only
     // ride out with the first event or the 20 s keepalive.
     res.flushHeaders?.()
-    const authorized = () => principal?.isCurrent?.() !== false && (isAuthorized ? isAuthorized() : true)
+    const authorized = (opts) => principal?.isCurrent?.(opts) !== false && (isAuthorized ? isAuthorized() : true)
     let stream
     const keepalive = setInterval(() => {
       if (!authorized()) { stream.client.close(); return }
@@ -1713,14 +1743,14 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
     let bytes
 
     if (contentType.includes('application/json')) {
-      const body = await readJsonBody(req, MULTIMODAL_JSON_BODY_LIMIT)
+      const body = await readJson(req, MULTIMODAL_JSON_BODY_LIMIT)
       if (typeof body.data !== 'string' || body.data.trim() === '') {
         throw httpError(400, 'api/invalid', 'Base64 data is required')
       }
       name = cleanAttachmentName(body.name, 'upload.bin')
       bytes = decodeBase64Payload(body.data, { maxBytes: UPLOAD_BODY_LIMIT })
     } else {
-      bytes = await readBodyBuffer(req, UPLOAD_BODY_LIMIT)
+      bytes = await readBody(req, UPLOAD_BODY_LIMIT)
       if (bytes.length === 0) throw httpError(400, 'api/invalid', 'Empty upload body')
       let headerName = String(req.headers['x-filename'] ?? 'upload.bin')
       if (typeof req.headers['x-filename-utf8'] === 'string' && req.headers['x-filename-utf8'].trim() !== '') {
@@ -1938,7 +1968,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         return true
       }
       if (method === 'POST' && segments.length === 2) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         const bot = await service.createBot(principal, body)
         audit.targetKind = 'bot'
         audit.targetId = bot.id
@@ -1955,7 +1985,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         return true
       }
       if (method === 'PATCH' && segments.length === 3) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         const bot = await service.updateBot(principal, id, body)
         audit.targetKind = 'bot'
         audit.targetId = bot.id
@@ -1977,7 +2007,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         }
         if (method === 'POST') {
           requireScope(principal, 'message')
-          const body = await readJsonBody(req, MULTIMODAL_JSON_BODY_LIMIT)
+          const body = await readJson(req, MULTIMODAL_JSON_BODY_LIMIT)
           const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']) : undefined
           const wantsStream = body.stream === true || String(req.headers.accept ?? '').includes('text/event-stream')
           const abort = createRequestAbortSignal(req, res)
@@ -2039,7 +2069,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
           return true
         }
         if (method === 'POST' && segments.length === 4) {
-          const body = await readJsonBody(req)
+          const body = await readJson(req)
           const data = await service.addMemory(principal, { kind: 'bot', targetId: id, text: body.text, topic: body.topic, scope: body.scope })
           audit.targetKind = 'bot'
           audit.targetId = id
@@ -2047,7 +2077,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
           return true
         }
         if (method === 'PATCH' && segments.length === 5) {
-          const body = await readJsonBody(req)
+          const body = await readJson(req)
           const data = await service.editMemory(principal, { kind: 'bot', targetId: id, entryId: subId, text: body.text, scope: body.scope })
           audit.targetKind = 'bot'
           audit.targetId = id
@@ -2071,7 +2101,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         return true
       }
       if (method === 'POST' && segments.length === 2) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         const group = await service.createGroup(principal, body)
         audit.targetKind = 'group'
         audit.targetId = group.id
@@ -2088,7 +2118,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         return true
       }
       if (method === 'PATCH' && segments.length === 3) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         const group = await service.updateGroup(principal, id, body)
         audit.targetKind = 'group'
         audit.targetId = group.id
@@ -2107,7 +2137,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         }
         if (method === 'POST') {
           requireScope(principal, 'message')
-          const body = await readJsonBody(req, MULTIMODAL_JSON_BODY_LIMIT)
+          const body = await readJson(req, MULTIMODAL_JSON_BODY_LIMIT)
           const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']) : undefined
           const wantsStream = body.stream === true || String(req.headers.accept ?? '').includes('text/event-stream')
           const abort = createRequestAbortSignal(req, res)
@@ -2151,7 +2181,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         }
       }
       if (sub === 'goal' && method === 'POST' && segments.length === 4) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         const group = await service.controlGroupGoal(principal, id, body)
         audit.targetKind = 'group'
         audit.targetId = group.id
@@ -2167,7 +2197,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
           return true
         }
         if (method === 'POST' && segments.length === 4) {
-          const body = await readJsonBody(req)
+          const body = await readJson(req)
           const data = await service.addMemory(principal, { kind: 'group', targetId: id, text: body.text, topic: body.topic, scope: body.scope })
           audit.targetKind = 'group'
           audit.targetId = id
@@ -2175,7 +2205,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
           return true
         }
         if (method === 'PATCH' && segments.length === 5) {
-          const body = await readJsonBody(req)
+          const body = await readJson(req)
           const data = await service.editMemory(principal, { kind: 'group', targetId: id, entryId: subId, text: body.text, scope: body.scope })
           audit.targetKind = 'group'
           audit.targetId = id
@@ -2199,12 +2229,12 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         return true
       }
       if (method === 'POST' && segments.length === 3) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         sendJson(res, 201, await service.addMemory(principal, { kind: 'team', text: body.text, topic: body.topic, scope: 'team' }))
         return true
       }
       if (method === 'PATCH' && segments.length === 4) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         sendJson(res, 200, await service.editMemory(principal, { kind: 'team', entryId: sub, text: body.text, scope: 'team' }))
         return true
       }
@@ -2243,7 +2273,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         return true
       }
       if (method === 'POST' && sub === 'respond' && segments.length === 4) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         const run = await service.respondRun(principal, id, body)
         audit.runId = run.runId
         sendJson(res, 200, run)
@@ -2268,7 +2298,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         return true
       }
       if (method === 'POST' && segments.length === 2) {
-        const body = await readJsonBody(req)
+        const body = await readJson(req)
         const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']) : undefined
         const result = await service.ingestEvent(principal, body, { idempotencyKey })
         sendJson(res, result.status === 'duplicate' ? 200 : 202, result)
@@ -2305,5 +2335,11 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
     return [...uploads.values()].map(entry => ({ id: entry.id, inFlight: entry.inFlight ?? 0 }))
   }
 
-  return { service, handleV1, dispose, uploadsSnapshot }
+  Object.defineProperty(service, 'bodyBudget', {
+    value: budget,
+    enumerable: false,
+    configurable: true,
+  })
+
+  return { service, handleV1, dispose, uploadsSnapshot, bodyBudget: budget, inFlightBodyBytesNow: () => budget.bytes }
 }
