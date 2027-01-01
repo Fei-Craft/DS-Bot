@@ -5,7 +5,7 @@
 // recovery instead of being lost.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
@@ -1408,6 +1408,48 @@ test('an unreadable memory directory is not reported as empty', { skip: process.
   await assert.rejects(rt2.botMemoryEmpty('b1'))
   chmodSync(botsDir, 0o755)
   assert.equal(await rt2.botMemoryEmpty('b1'), false, 'the memory counts again once the folder is readable')
+})
+
+test('an intent file another host resolved no longer blocks this process', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_CROSS_HOST Keep me')
+  const journalPath = join(first.home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  mkdirSync(join(memoryDir, 'archive'), { recursive: true })
+  renameSync(join(memoryDir, 'bots', 'b1'), join(memoryDir, 'archive', 'b1-rolled'))
+  const future = new Date(Date.now() + 60_000).toISOString()
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const intentPath = join(intentDir, 'arc-cross.json')
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-cross', dir: 'bots/b1', archive: 'archive/b1-rolled', time: future }))
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  writeFileSync(pendingPath, JSON.stringify([{ id: 'arc-cross', op: 'archive', scope: 'bot:b1', time: future }]))
+  const botsDir = join(memoryDir, 'bots')
+  chmodSync(botsDir, 0o000)
+  t.after(() => { try { chmodSync(botsDir, 0o755) } catch {} })
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  // Host A holds the intent registered but unresolved: the live parent is unreadable.
+  const blocked = await rt2.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_CROSS_HOST_BLOCKED' })
+  assert.equal(blocked.ok, false, 'the unresolved rollback intent blocks writes')
+  // Another host completes the rollback: memory moves back, the intent file and
+  // its pending row are resolved away.
+  chmodSync(botsDir, 0o755)
+  renameSync(join(memoryDir, 'archive', 'b1-rolled'), join(botsDir, 'b1'))
+  unlinkSync(intentPath)
+  writeFileSync(pendingPath, JSON.stringify([]))
+  const history = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  const write = await rt2.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_CROSS_HOST_AFTER' })
+  assert.equal(write.ok, true, JSON.stringify(write), 'the resolved-away intent no longer blocks writes')
+  assert.equal(existsSync(pendingPath), false, 'the pending row is journaled once the intent is gone')
+  assert.match(readFileSync(join(botsDir, 'b1', 'MEMORY.md'), 'utf8'), /CANARY_CROSS_HOST_AFTER/)
 })
 
 test('an unreadable rollback intent blocks memory writes and stays recoverable', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {

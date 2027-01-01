@@ -389,14 +389,29 @@ export function install(rt) {
     }
     return undefined
   }
+  // An intent file another host resolved and removed must not keep blocking this
+  // process: drop registrations whose file left the directory. Files still on
+  // disk (parsed or not) keep their registrations.
+  const dropStaleIntentRegistrations = (seen) => {
+    for (const id of [...unresolvedRollbackIntents.keys()]) {
+      if (!seen.has(`${safeId(id)}.json`)) {
+        unresolvedRollbackIntents.delete(id)
+        unresolvedRollbackDirs.delete(id)
+      }
+    }
+  }
   const recoverArchiveRollbacks = async (lease) => {
     rollbackIntentsBlocked = false
     rollbackTargetsUnknown = false
+    const seenIntentFiles = new Set()
     let names
     try {
       names = await readdir(archiveRollbacksDir)
     } catch (error) {
-      if (error?.code === 'ENOENT') return
+      if (error?.code === 'ENOENT') {
+        dropStaleIntentRegistrations(seenIntentFiles)
+        return
+      }
       rollbackIntentsBlocked = true
       rollbackTargetsUnknown = true
       rt.warn('ds-bot: archive rollback intents could not be read: %s', error)
@@ -414,6 +429,7 @@ export function install(rt) {
     }
     for (const name of names) {
       if (!name.endsWith('.json') || name.startsWith('.')) continue
+      seenIntentFiles.add(name)
       const file = join(archiveRollbacksDir, name)
       let text
       try {
@@ -505,6 +521,7 @@ export function install(rt) {
         rt.warn('ds-bot: memory archive rollback of %s did not finish: %s', intent.id, error)
       }
     }
+    dropStaleIntentRegistrations(seenIntentFiles)
   }
   const parsePendingArchiveRows = (text) => {
     let parsed
