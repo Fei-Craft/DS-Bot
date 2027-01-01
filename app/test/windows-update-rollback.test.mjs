@@ -11,6 +11,13 @@ function macro(name) {
   return body
 }
 
+test('the installer supplies a Browse suffix and removes only the empty default folder', () => {
+  assert.match(macro('customPageAfterChangeDir'), /^\s*InstallDir "\$LOCALAPPDATA\\Programs\\\$\{APP_FILENAME\}"\s*$/m)
+  const body = macro('preInit')
+  assert.doesNotMatch(body, /^\s*RMDir\s+\/r\b/im)
+  assert.match(body, /!ifndef BUILD_UNINSTALLER\s+!ifdef allowToChangeInstallationDirectory\s+SetOutPath "\$TEMP"\s+RMDir "\$LOCALAPPDATA\\Programs\\\$\{APP_FILENAME\}"\s+ClearErrors\s+!endif\s+!endif\s*$/)
+})
+
 test('a silent Windows update prepares a complete backup before the old uninstaller runs', () => {
   // electron-builder calls customInit from .onInit, before the install section runs.
   const body = macro('customInit')
