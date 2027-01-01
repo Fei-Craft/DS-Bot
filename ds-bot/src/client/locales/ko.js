@@ -1,6 +1,7 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  Preferences: '환경설정',
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes}바이트, 빈 줄 제외 {lines}줄, 중복 제외 {distinct}줄.",
   "Profile id": "프로필 ID",
   "When should Router pick this profile?": '사용할 때',

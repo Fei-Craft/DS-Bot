@@ -1,6 +1,7 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  Preferences: '環境設定',
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
   "Profile id": "プロファイル ID",
   "When should Router pick this profile?": '使う場面',

@@ -1,6 +1,7 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  Preferences: '偏好设置',
   '{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.': '{file}：{bytes} 字节，{lines} 个非空行，去重后 {distinct} 行。',
   'Profile id': '预设 ID',
   'When should Router pick this profile?': '什么时候用它',

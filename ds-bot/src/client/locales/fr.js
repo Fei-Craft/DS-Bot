@@ -1,6 +1,7 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  Preferences: 'Préférences',
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file} : {bytes} octets, {lines} lignes non vides dont {distinct} distinctes.",
   "Profile id": "ID du profil",
   "When should Router pick this profile?": 'Quand l’utiliser',

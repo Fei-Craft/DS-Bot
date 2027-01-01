@@ -1,6 +1,7 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  Preferences: 'Preferencias',
   "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} bytes, {lines} líneas no vacías, {distinct} distintas.",
   "Profile id": "ID del perfil",
   "When should Router pick this profile?": 'Cuándo usarlo',

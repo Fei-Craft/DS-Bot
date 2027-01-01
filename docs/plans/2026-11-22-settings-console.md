@@ -10,23 +10,25 @@
 
 ## 已定的行为
 
-### 1. 分组导航与页内滚动锚点
+### 1. 分组导航与离散标签页
 
-左侧导航栏（宽 212px）收敛为 9 个顶层域，多子页域在一页内纵向排列并配顶部锚点快捷跳转，原有 `openSettings(page, id)` 路由全部兼容并自动滚动到对应区块：
+左侧导航栏（宽 212px）按顶层域分组，多子页域在顶部使用离散 ARIA 标签页（`role="tablist"` / `role="tab"` / `role="tabpanel"`，支持方向键、`Home`、`End` 切换与按域保留子页状态），原有 `openSettings(page, id)` 路由全部兼容并直达对应标签页：
 
 | 导航域 | 包含子区块 |
 |---|---|
 | **Overview**（默认落脚页） | 待处理横幅（缺 Key 可原地填写）、团队卡片（最多 6 格 + 新建）、近 7 天用量与各功能区状态卡 |
-| **General** | 语言、输入习惯、新 Bot 默认模型、位置（总工作区 / 数据位置）、高级项（记忆额度、后台命令超时、经典模式切换） |
+| **Account** | 账号与云登录（宿主提供时作为独立顶层项） |
+| **General** | General（基础项、`Preferences` 日常偏好区：通知/对话显示/链接打开/性能与用量、以及折叠的 `Advanced` 高级项：记忆额度/后台命令超时/开发者工具等）· Shortcuts |
 | **Appearance** | 实时预览卡片、主题与强调色、气泡/平铺布局与宽度滑块、思考过程开关、界面动效与头像动画三档 |
 | **Models** | Providers · Local agents · Bot models · DeepSeek services |
 | **Team** | Bots · Group chats · Scheduled tasks |
-| **Connect** | Connectors · IM · Phone · MCP access |
-| **Tools** | Computer use · Browser · Capabilities · Secrets |
+| **Extensions** | Plugins · Connectors |
+| **Connect** | IM · Phone · API |
+| **Tools** | Computer use · Browser · Web search · Capabilities · Secrets |
 | **Usage** | 全团队、按 Bot 与按模型的 Token 统计 |
-| **About DS Bot** | 版本与更新信息 · Feedback（问题报告与诊断导出） |
+| **About DS Bot** | About · Privacy · Feedback（问题报告与诊断导出） |
 
-DSH 或其他插件提供的独立设置页（去除已被 DS Bot 合并的 `general` 与 `models`）作为「引擎 / 扩展」入口挂在导航下方。
+DSH 或其他插件提供的独立设置页（去除已被 DS Bot 合并的页面）挂在导航下方：仅存在 1 项时直接以该页标题与 `settings.section.icon` 图标作为单入口；存在多项时收敛为单一 **Engine** 入口，并在顶部以离散标签页切换（保留各插件注册的 `settings.section.icon` 图标）。
 
 ### 2. 命令式全局搜索（`⌘K` / `Ctrl+K`）
 
@@ -51,3 +53,4 @@ DSH 或其他插件提供的独立设置页（去除已被 DS Bot 合并的 `gen
 ## 变更
 
 - 2026-11-22：整理 #2006（设置分组底座）、#2028（Overview 总控台、⌘K 搜索、一页滚动锚点与外观实时预览）与 #2027（浮层崩溃隔离）的现行设计。
+- 2026-12-20：统一多子页设置域为离散 ARIA 标签页（移除纵向滚动锚点）；将 `notifications`、`transcript-view`、`link-opening`、`performance-usage` 从 `Advanced` 提升至 `General › Preferences` 可见区块；未合并的 DSH 独立设置页在单项时保留原名称与图标，在多项时收拢为单一 `Engine` 入口配顶部离散标签页（保留 `settings.section.icon` 插槽）。

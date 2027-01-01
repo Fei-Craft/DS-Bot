@@ -45,7 +45,7 @@ export const SEARCH_ENTRIES = [
   { id: 'memory-limit-team', label: 'Team memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-team', expandAdvanced: true, keywords: 'team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量' },
   { id: 'rest-hours', label: 'New part after a break (hours)', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'rest-hours', expandAdvanced: true, keywords: 'new part fresh conversation idle quiet break hours context token cost 换段 新的一段 久未对话 空闲 隔很久 小时 上下文 省token' },
   { id: 'background', label: 'Background commands after (seconds)', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'background-after', expandAdvanced: true, keywords: 'background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒' },
-  { id: 'notifications', label: 'Notifications', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'notifications', expandAdvanced: true, requiresDshItem: 'notifications', keywords: 'notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音' },
+  { id: 'notifications', label: 'Notifications', group: 'General', section: 'Preferences', page: 'general', icon: 'general', settingId: 'notifications', requiresDshItem: 'notifications', keywords: 'notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音' },
 
   // Voice
   { id: 'voice', label: 'Voice', group: 'General', page: 'voice', icon: 'deepseek-services', isPage: true, keywords: 'voice microphone mic dictation speech tts asr read aloud live realtime push to talk 语音 麦克风 语音输入 语音通话 实时语音 朗读 语速 按住说话' },
@@ -175,7 +175,10 @@ const DSH_KEYWORDS = {
   'archived-sessions': 'archived sessions history chats archive restore 归档 会话 历史 聊天 恢复',
 }
 
-// DSH general items dynamically placed under General → Advanced (when registered by host/plugins).
+// Everyday DSH general items promoted into General → Preferences (shared with settings-part.js;
+// 'notifications' is indexed statically in SEARCH_ENTRIES while the rest are added dynamically below).
+export const PREFERENCE_GENERAL_ITEMS = ['notifications', 'transcript-view', 'link-opening', 'performance-usage']
+const PREFERENCE_GENERAL_ITEM_SET = new Set(PREFERENCE_GENERAL_ITEMS)
 const DSH_GENERAL_ITEM_META = {
   'transcript-view': { label: 'Transcript view', localeNs: 'chat', localeKey: 'settings.transcript.title', keywords: 'transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示' },
   'link-opening': { label: 'Link opening', localeNs: 'chat', localeKey: 'settings.links.title', keywords: 'link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页' },
@@ -355,21 +358,23 @@ function dynamicDshItemEntries(dsh) {
     }
     const label = known?.label || hostLabel || id
     const title = hostLabel || prefTitle || t(label)
-    const meta = `${t('General')} › ${t('Advanced')}`
+    const promoted = PREFERENCE_GENERAL_ITEM_SET.has(id)
+    const section = promoted ? 'Preferences' : 'Advanced'
+    const meta = `${t('General')} › ${t(section)}`
     const keywords = known?.keywords ?? id
     entries.push({
       id: `dsh-item:${id}`,
       kind: 'setting',
       label,
       group: 'General',
-      section: 'Advanced',
+      section,
       page: 'general',
       icon: 'general',
       settingId: id,
-      expandAdvanced: true,
+      ...(promoted ? {} : { expandAdvanced: true }),
       title,
       meta,
-      ...buildHaystack({ label, group: 'General', section: 'Advanced', keywords }, title, meta),
+      ...buildHaystack({ label, group: 'General', section, keywords }, title, meta),
     })
   }
   return entries
