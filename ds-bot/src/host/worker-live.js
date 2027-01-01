@@ -45,7 +45,10 @@ export function workerLive({ describe, changed }) {
     local(w, doing, keepWaiting = false, step) {
       if (step) addCliStep(entryOf(w).steps ??= [], step)
       const before = live.get(w.id)?.localDoing
-      if (doing === undefined && (before === undefined || (keepWaiting && before.waiting === true))) return
+      if (doing === undefined && (before === undefined || (keepWaiting && before.waiting === true))) {
+        if (step) changed()
+        return
+      }
       entryOf(w).localDoing = doing
       changed()
     },

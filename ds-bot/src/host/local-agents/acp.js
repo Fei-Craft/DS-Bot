@@ -11,7 +11,7 @@ import { redactSecretsForLog } from '../../shared/secret-mask.js'
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutable, launchOf, probeEnv, runProbeCommand, spawnAgent, terminateChild } from './discover.js'
 import { EFFORT_ORDER, LOCAL_TEAM_TOOL, acpMode, ensureSecureSocketDir, isMetaToolCall, sortEfforts } from './engines.js'
-import { stdioBridgePath, wslStdioMcpServerSpec } from './mcp-bridge.js'
+import { stdioBridgePath, windowsStdioBaseEnv, wslStdioMcpServerSpec } from './mcp-bridge.js'
 import { toGuestPath } from './wsl-paths.js'
 import { runWslProbe, spawnWslAgent, WSL_WAIT_TEARDOWN_HOOK } from './wsl-process.js'
 
@@ -3552,7 +3552,7 @@ export function modelsFromProbe(probe, { modelScopedThoughtLevels, modelThoughtO
   })
 }
 
-function serversFor(mcp, mode = 'http', serverName = MCP_SERVER) {
+export function serversFor(mcp, mode = 'http', serverName = MCP_SERVER, options = undefined) {
   if (mcp === undefined || mode === 'none') return []
   if (mode === 'stdio') {
     return [{
@@ -3560,6 +3560,7 @@ function serversFor(mcp, mode = 'http', serverName = MCP_SERVER) {
       command: process.execPath,
       args: [stdioBridgePath()],
       env: [
+        ...windowsStdioBaseEnv(options),
         { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
         { name: 'DSBOT_MCP_URL', value: mcp.url },
         { name: 'DSBOT_MCP_TOKEN', value: mcp.token },
