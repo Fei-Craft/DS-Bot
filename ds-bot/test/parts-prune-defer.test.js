@@ -166,12 +166,12 @@ async function bootRealBot(t, { contextWindow = 50_000, defaultMaxTokens = 4_000
 }
 
 test('deferred idle-prune fires inside next open turn in the 80%-94% dead-zone when checkTokens is unset', async (t) => {
-  // usable = 50,000 - 4,000 = 46,000 -> check = 36,800 (80%), hard = 43,700 (95%).
-  // Turn 1 tool output (~116k chars / ~29k tokens) + ~9k system/tools lands at ~38k–39k tokens
-  // (~84% usable: strictly inside the 80%-94% dead-zone between lines.check and lines.hard).
-  const hugeToolOutput = 'TRACE_LINE_0123456789_ABCDEF '.repeat(4_000)
+  // usable = 100,000 - 4,000 = 96,000 -> check = 76,800 (80%), hard = 91,200 (95%).
+  // Turn 1 tool output (~280k chars / ~70k tokens) + ~9k–15k system/tools (with or without
+  // browser tools) lands at ~79k–85k tokens (~82%–89% usable: strictly inside the 80%–94% dead-zone).
+  const hugeToolOutput = 'TRACE_LINE_0123456789_ABCDEF '.repeat(9_650)
   const { root, rt, agent, calls, runTurn } = await bootRealBot(t, {
-    contextWindow: 50_000,
+    contextWindow: 100_000,
     defaultMaxTokens: 4_000,
     checkRatio: 0.8,
     toolExecute: async () => hugeToolOutput,
@@ -183,14 +183,14 @@ test('deferred idle-prune fires inside next open turn in the 80%-94% dead-zone w
         }
       }
       if (step === 2) {
-        return { text: 'TURN1_ANALYZED', usage: { inputTokens: 32_000, outputTokens: 80 } }
+        return { text: 'TURN1_ANALYZED', usage: { inputTokens: 70_000, outputTokens: 80 } }
       }
       return { text: 'TURN2_SHORT_REPLY', usage: { inputTokens: 3_000, outputTokens: 50 } }
     },
   })
   const logs = captureInfo(root)
 
-  // Turn 1 ends at ~38.5k tokens (83.7% usable, below hard=43.7k).
+  // Turn 1 ends at ~79k–85k tokens (82%–89% usable, below hard=91.2k).
   await runTurn('Inspect trace.log')
   assert.equal(await waitFor(() => logs.some(line => line.includes('deferring tool-result pruning'))), true, 'idle checkContext must defer pruning')
   assert.equal(agent.session.snapshotEvents().some(ev => ev.type === 'compaction/prune'), false, 'no prune while turn is closed')
