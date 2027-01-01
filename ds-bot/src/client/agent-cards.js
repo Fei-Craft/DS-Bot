@@ -273,9 +273,9 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
   })
 }
 
-export const RunModeSwitch = ({ mode, setMode }) => h(Segmented, { label: t('Engine'), value: mode },
-  h('button', { type: 'button', 'aria-pressed': mode === 'model', onClick: () => setMode('model') }, t('Model API')),
-  h('button', { type: 'button', 'aria-pressed': mode === 'local', onClick: () => setMode('local') }, t('Local agent')))
+export const RunModeSwitch = ({ mode, setMode, disabled = false }) => h(Segmented, { label: t('Engine'), value: mode },
+  h('button', { type: 'button', disabled, 'aria-pressed': mode === 'model', onClick: () => setMode('model') }, t('Model API')),
+  h('button', { type: 'button', disabled, 'aria-pressed': mode === 'local', onClick: () => setMode('local') }, t('Local agent')))
 
 export const ReadingModels = () => h('span', { className: 'bt-loading' },
   h('i', { className: 'bt-loading-spin', 'aria-hidden': true }), t('Reading models…'))
@@ -291,29 +291,30 @@ function describeTarget(target, roster, agent) {
 
 // Inline confirmation shown whenever a model pick moves the Bot across engines
 // (built-in model <-> local CLI, or CLI A <-> CLI B).
-export function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, compact = false, onConfirm, onCancel }) {
+export function EngineSwitchConfirm({ bot, roster, target, agent, busy = false, compact = false, firstRun = false, onConfirm, onCancel }) {
   if (!target) return null
   const local = isLocalRoute(target)
   const info = describeTarget(target, roster, agent)
+  const title = firstRun ? t('Connect {name} to {agent}?', { name: bot.name, agent: info.provider }) : t('Change what {name} runs on?', { name: bot.name })
   const summary = [info.provider, info.name].filter(Boolean).join(' · ')
   return h('div', {
     className: 'bt-runmode-confirm', role: 'group',
-    'aria-label': t('Change what {name} runs on?', { name: bot.name }),
+    'aria-label': title,
   },
   compact
     ? h('div', { className: 'bt-runmode-head' },
-        h('div', { className: 'bt-runmode-title' }, t('Change what {name} runs on?', { name: bot.name })),
+        h('div', { className: 'bt-runmode-title' }, title),
         summary ? h('div', { className: 'bt-runmode-target' },
           local ? h(AgentLogo, { route: routeOf(target), name: info.provider, size: 16, className: 'bt-runmode-logo' }) : null,
           h('span', { className: 'bt-runmode-target-text' }, summary)) : null)
     : h('div', { className: 'bt-runmode-head' },
         local ? h(AgentLogo, { route: routeOf(target), name: info.provider, size: 22, className: 'bt-runmode-logo' }) : null,
         h('div', { className: 'bt-runmode-heading' },
-          h('div', { className: 'bt-runmode-title' }, t('Change what {name} runs on?', { name: bot.name })),
+          h('div', { className: 'bt-runmode-title' }, title),
           summary ? h('div', { className: 'bt-runmode-target' }, summary) : null)),
-  h('ul', { className: 'bt-runmode-notes' }, runModeNotes({ bot, roster, target, agent }).map(note => h('li', { key: note }, note))),
+  h('ul', { className: 'bt-runmode-notes' }, runModeNotes({ bot, roster, target, agent, firstRun }).map(note => h('li', { key: note }, note))),
   h('div', { className: 'bt-runmode-actions' },
-    h('button', { type: 'button', className: 'bt-send bt-runmode-go', disabled: busy, onClick: onConfirm }, busy ? t('Switching…') : t('Change and start a new part')),
+    h('button', { type: 'button', className: 'bt-send bt-runmode-go', disabled: busy, onClick: onConfirm }, busy ? t('Switching…') : firstRun ? t('Connect') : t('Change and start a new part')),
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onCancel }, t('Cancel'))))
 }
 

@@ -66,12 +66,17 @@ export const engineSwitchPatch = (bot, target) => ({
 })
 
 // What the change does to this Bot, in the words the confirmation shows.
-export function runModeNotes({ bot, roster, target, agent }) {
-  const groups = (roster.rooms ?? []).filter(room => room.members?.includes(bot.id)).length
-  const notes = [groups === 0
-    ? t('Its own chat starts a new part with a handoff before the next turn.')
-    : t('Its own chat and {count} group chats each start a new part with a handoff before the next turn.', { count: groups })]
-  notes.push(t('Earlier messages stay readable. Its memory and instructions stay the same.'))
+export function runModeNotes({ bot, roster, target, agent, firstRun = false }) {
+  const notes = []
+  if (firstRun) {
+    notes.push(t('This Bot will use the agent’s sign-in, default model and tools.'))
+  } else {
+    const groups = (roster.rooms ?? []).filter(room => room.members?.includes(bot.id)).length
+    notes.push(groups === 0
+      ? t('Its own chat starts a new part with a handoff before the next turn.')
+      : t('Its own chat and {count} group chats each start a new part with a handoff before the next turn.', { count: groups }))
+    notes.push(t('Earlier messages stay readable. Its memory and instructions stay the same.'))
+  }
   if (!isLocalRoute(target)) return notes
   if ((bot.capabilities ?? []).length > 0) notes.push(t('Its shared MCP servers and skills do not reach a local agent.'))
   if (agent?.signedIn === false) notes.push(t('{agent} is not signed in. Sign in first, or its turns fail.', { agent: agent.name }))

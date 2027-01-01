@@ -77,9 +77,9 @@ const sandbox = {
   },
   document: { activeElement: null, body: {} },
   navigator: { clipboard: { writeText: async () => {} } },
-  fetch: async (url) => {
-    const key = String(url).split('/').pop()
-    const payload = fetchResponses[key] ?? { detected: [], profiles: [], custom: [] }
+  fetch: async (_url, { body }) => {
+    const { endpoint } = JSON.parse(body)
+    const payload = { ok: true, value: fetchResponses[endpoint] ?? { detected: [], profiles: [], custom: [] } }
     return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload }
   },
   setTimeout, clearTimeout, btoa, TextEncoder, encodeURIComponent,
@@ -107,7 +107,7 @@ const {
   botEngineOf, engineOfRef, isEngineSwitch,
   localAgentModelsFor, mergeLocalAgents, filterLocalAgents,
   LocalAgentMenuList, EngineSwitchConfirm, AGENT_CARDS_CSS,
-  ModelMenu, MODEL_CSS, engineSwitchPatch,
+  ModelMenu, MODEL_CSS, engineSwitchPatch, ModelChoiceTail, ModelKeyCard, RunModeSwitch, CliList,
 } = mod.exports
 
 const renderTree = (tree) => {
@@ -189,6 +189,67 @@ test('localAgentModelsFor, mergeLocalAgents and filterLocalAgents support fallba
     ['local-claude-code/claude-opus-4-6'],
   ])
   assert.deepEqual(plain(filterLocalAgents(agents, rosterModels, 'nonexistent')), [])
+})
+
+test('the first Main Bot can return to API setup or confirm a discovered CLI once, even after a failed save', async (t) => {
+  const bot = { id: 'chief', name: 'Chief', waiting: true }
+  const agent = { route: 'local-codex-cli', name: 'Codex', signedIn: null, signIn: 'codex login' }
+  fetchResponses = { 'local-agents': { detected: [agent], profiles: [], custom: [] } }
+  t.after(() => { fetchResponses = {} })
+  const roster = {
+    ready: true, mainBotId: bot.id, byId: { chief: bot },
+    models: [
+      { ref: 'ds/chat', provider: 'ds', name: 'DeepSeek Chat', needsKey: true },
+      { ref: 'local-codex-cli/default', id: 'default', provider: agent.route, providerName: agent.name },
+    ],
+  }
+  const updates = []
+  const actions = {
+    setProviderKey: () => assert.fail('switching tabs must not save a key'),
+    updateBot: async (id, patch) => {
+      updates.push([id, patch])
+      if (updates.length === 1) throw new Error('Could not connect')
+    },
+  }
+  const tail = mount(ModelChoiceTail, { ctx: { sessionId: bot.id, use: { roster: select => select(roster) }, actions } })
+  const [setup] = tail.tree.children
+  const view = mount(setup.type, { ...setup.props, children: setup.children })
+  t.after(() => { view.unmount(); tail.unmount() })
+  const list = () => renderTree(nodes(view.tree, n => n.type === CliList)[0])
+  const pick = () => nodes(list(), n => n.props.className === 'bt-cli-pick')[0].props.onClick()
+  const confirm = () => nodes(view.tree, n => n.type === EngineSwitchConfirm)[0]
+  await settle()
+  assert.equal(nodes(list(), n => n.props.className === 'bt-cli-meta')[0].children.at(-1), 'Sign-in unknown')
+  pick()
+  assert.equal(confirm().props.target, 'local-codex-cli/default')
+  assert.equal(renderTree(confirm()).props['aria-label'], 'Connect Chief to Codex?')
+  for (const changed of [{ bot: { ...bot, latestTurn: 1 } }, { roster: { ...roster, rooms: [{ members: [bot.id] }] } }]) {
+    view.rerender({ ...setup.props, ...changed, children: setup.children })
+    assert.equal(renderTree(confirm()).props['aria-label'], 'Change what Chief runs on?')
+  }
+  view.rerender({ ...setup.props, children: setup.children })
+  confirm().props.onCancel()
+  assert.equal(confirm(), undefined)
+
+  pick()
+  nodes(view.tree, n => n.type === RunModeSwitch)[0].props.setMode('model')
+  assert.equal(view.tree.type, ModelKeyCard)
+  view.tree.props.modeSwitch(false).props.setMode('local')
+  await settle()
+  assert.equal(confirm(), undefined, 'changing tabs discards the staged pick')
+  pick()
+  assert.deepEqual(updates, [])
+  confirm().props.onConfirm()
+  await settle()
+  assert.equal(view.tree.props.error, 'Could not connect')
+  assert.equal(confirm().props.busy, false)
+  const retry = confirm().props.onConfirm
+  retry()
+  retry()
+  await settle()
+  assert.equal(view.tree.props.error, '')
+  assert.equal(confirm().props.busy, true, 'stay locked until the roster reflects the new engine')
+  assert.deepEqual(plain(updates), Array(2).fill(['chief', { model: 'local-codex-cli/default', effort: null, changeEngine: true }]))
 })
 
 test('InlineModelMenu with allowEngineSwitch handles same-engine direct save and cross-engine inline confirmation', async () => {
