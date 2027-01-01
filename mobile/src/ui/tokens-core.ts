@@ -1,4 +1,4 @@
-import { accentIn, accentInk, bubbleTint, DANGER_DARK, derivePaletteTokens, resolveInkColor, resolveThemes, rgba } from '../../../ds-bot/src/shared/theme-palette.js'
+import { accentIn, bubbleTint, derivePaletteTokens, resolveInkColor, resolveThemes, rgba } from '../../../ds-bot/src/shared/theme-palette.js'
 import { springOf, SPRINGS } from '../../../ds-bot/src/shared/motion-springs.js'
 
 // The phone palette derives from the same eight theme colors as the desktop team
@@ -32,7 +32,7 @@ export interface Palette {
 }
 
 // The working and done green (light, dark), the desktop's --bt-green.
-export const GREEN = ['#158d57', '#57cb8d'] as const
+export const GREEN = ['#007a45', '#00c972'] as const
 
 export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
   const themes = resolveThemes(prefs) as Record<string, ThemeEntry>
@@ -40,7 +40,6 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
   const mode = dark ? theme.dark : theme.light
   const use = accentIn(theme, dark ? 'dark' : 'light', prefs?.accent)
   const tokens = derivePaletteTokens(mode, dark, use)
-  const danger = dark ? DANGER_DARK : '#e02135'
   return {
     ink: tokens.ink, ink2: tokens.ink2, ink3: tokens.ink3,
     bubble: tokens.bubble, sidebar: tokens.sidebar, main: tokens.main, card: tokens.card,
@@ -51,9 +50,7 @@ export function palette(dark: boolean, prefs?: ThemePrefs): Palette {
     tagBg: tokens.tagBg, tagInk: tokens.tagInk,
     warn: tokens.warn,
     knob: '#ffffff',
-    danger, dangerInk: accentInk(danger),
-    green: GREEN[dark ? 1 : 0],
-    star: dark ? '#f1b047' : '#f29d1f',
+    danger: tokens.danger, dangerInk: tokens.dangerInk, green: tokens.green, star: tokens.star,
   }
 }
 

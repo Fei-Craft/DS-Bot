@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { START_ACTS } from '../src/start-window.mjs'
 import { langOf, TEXT, t } from '../src/start/text.mjs'
+import { contrast } from '../../ds-bot/src/shared/appearance.js'
 
 const dir = new URL('../src/start/', import.meta.url)
 const read = name => readFileSync(new URL(name, dir), 'utf8')
@@ -436,4 +437,57 @@ test('the generated blocks of the start page are current', () => {
   const script = fileURLToPath(new URL('../scripts/start-assets.mjs', import.meta.url))
   const result = spawnSync(process.execPath, [script, '--check'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr || result.stdout)
+})
+
+test('desktop start.css emits light and dark status and danger-ink tokens that pass WCAG 2.2 AA contrast', () => {
+  const TEXT_MIN = 4.5
+  const parseColor = (color) => {
+    const value = color.trim()
+    if (/^#[0-9a-f]{6}$/iu.test(value)) return { hex: value.toLowerCase(), alpha: 1 }
+    const match = value.match(/^rgba?\(([^)]+)\)$/iu)
+    if (!match) throw new Error(`Unsupported color format: ${color}`)
+    const parts = match[1].split(',').map(Number)
+    const hex = `#${parts.slice(0, 3).map(n => Math.round(n).toString(16).padStart(2, '0')).join('')}`
+    return { hex, alpha: parts[3] ?? 1 }
+  }
+  const compositeOver = (top, under) => {
+    const { hex, alpha } = parseColor(top)
+    if (alpha >= 1) return hex
+    const bg = parseColor(under).hex
+    const ch = (c, i) => parseInt(c.slice(i, i + 2), 16)
+    return `#${[1, 3, 5].map(i => Math.round(ch(hex, i) * alpha + ch(bg, i) * (1 - alpha)).toString(16).padStart(2, '0')).join('')}`
+  }
+  const pairContrast = (fg, bg) => contrast(compositeOver(fg, bg), parseColor(bg).hex)
+  const parseDeclarations = (body) => Object.fromEntries(
+    body.split(';').filter(Boolean).map(entry => {
+      const colon = entry.indexOf(':')
+      return [entry.slice(0, colon).trim(), entry.slice(colon + 1).trim()]
+    }),
+  )
+
+  const css = read('start.css')
+  const lightMatch = css.match(/^:root\{([^}]*)\}$/mu)
+  const darkMatch = css.match(/^@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}$/mu)
+  assert.ok(lightMatch, 'start.css light :root token block found')
+  assert.ok(darkMatch, 'start.css dark @media token block found')
+
+  const light = parseDeclarations(lightMatch[1])
+  const dark = { ...light, ...parseDeclarations(darkMatch[1]) }
+
+  // Dark mode must explicitly override --bt-danger, --bt-danger-ink, and --bt-green so dark status reads cleanly.
+  const darkOwn = parseDeclarations(darkMatch[1])
+  assert.ok(darkOwn['--bt-danger'], 'start.css dark block defines --bt-danger')
+  assert.ok(darkOwn['--bt-danger-ink'], 'start.css dark block defines --bt-danger-ink')
+  assert.ok(darkOwn['--bt-green'], 'start.css dark block defines --bt-green')
+
+  for (const [modeName, vars] of [['light', light], ['dark', dark]]) {
+    for (const [surfaceName, surface] of [['main', vars['--bt-main']], ['card', vars['--bt-card']]]) {
+      for (const textVar of ['--bt-ink', '--bt-danger', '--bt-green']) {
+        const ratio = pairContrast(vars[textVar], surface)
+        assert.ok(ratio >= TEXT_MIN, `start.css ${modeName} ${textVar} on ${surfaceName}: ${ratio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
+      }
+    }
+    const dangerInkRatio = pairContrast(vars['--bt-danger-ink'], vars['--bt-danger'])
+    assert.ok(dangerInkRatio >= TEXT_MIN, `start.css ${modeName} --bt-danger-ink on --bt-danger: ${dangerInkRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
+  }
 })

@@ -13,15 +13,11 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { CHARACTERS, holes, maskBox, shapeOf } from '../../ds-bot/src/shared/characters.js'
 import { INKS, inkFill } from '../../ds-bot/src/shared/inks.js'
 import * as curves from '../../ds-bot/src/client/springs.js'
-import { DANGER_DARK } from '../../ds-bot/src/shared/theme-palette.js'
 import { allThemes, themeCss } from '../../ds-bot/src/client/themes.js'
 
-const client = new URL('../../ds-bot/src/client/', import.meta.url)
 const page = new URL('../src/start/', import.meta.url)
 
-const THEME_TOKENS = ['--bt-main', '--bt-card', '--bt-ink', '--bt-ink-2', '--bt-line', '--bt-line-2', '--bt-hover', '--bt-accent', '--bt-accent-ink']
-// The status colors, from the plugin's base sheet in both modes.
-const BASE_TOKENS = ['--bt-green', '--bt-danger']
+const THEME_TOKENS = ['--bt-main', '--bt-card', '--bt-ink', '--bt-ink-2', '--bt-line', '--bt-line-2', '--bt-hover', '--bt-accent', '--bt-accent-ink', '--bt-green', '--bt-danger', '--bt-danger-ink']
 const SPRINGS = ['shape', 'tap', 'pop', 'stretch', 'list']
 // The layer of the team window's card (preload.cjs).
 const CARD_SCOPE = '.dsb-card-layer'
@@ -103,15 +99,11 @@ function pick(vars, names, from) {
 
 function tokens(scope = ':root') {
   const [light, dark] = rules(themeCss(allThemes().deepseek))
-  const sheet = readFileSync(new URL('styles.js', client), 'utf8').replaceAll('${DANGER_DARK}', DANGER_DARK)
-  const base = sheet.match(/^body\{(--bt-[^}]*)\}$/mu)
-  const baseDark = sheet.match(/^body\[data-ds-dark-theme\]\{(--bt-[^}]*)\}$/mu)
-  if (!base || !baseDark) throw new Error('styles.js: the base body rule was not found')
   const [ink, inkDark] = INKS.deepseek
   return [
-    '/* Generated from the DeepSeek theme in ds-bot/src/client/themes.js, inks.js and styles.js by scripts/start-assets.mjs; do not edit. */',
-    `${scope}{color-scheme:light dark;${pick(light, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${ink};${pick(rules(`{${base[1]}}`)[0], BASE_TOKENS, 'styles.js')}}`,
-    `@media (prefers-color-scheme:dark){${scope}{${pick(dark, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${inkDark};${pick(rules(`{${baseDark[1]}}`)[0], BASE_TOKENS, 'styles.js')}}}`,
+    '/* Generated from the DeepSeek theme in ds-bot/src/client/themes.js and inks.js by scripts/start-assets.mjs; do not edit. */',
+    `${scope}{color-scheme:light dark;${pick(light, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${ink}}`,
+    `@media (prefers-color-scheme:dark){${scope}{${pick(dark, THEME_TOKENS, 'themeCss')};--bt-ink-deepseek:${inkDark}}}`,
   ]
 }
 

@@ -10,7 +10,7 @@ const deepseekTheme = { light: { accent: '#4d6bfe' }, dark: { accent: '#4d6bfe' 
 test('accentInk keeps 4.2 white contrast or falls back to dark ink, like the desktop', () => {
   // Claude orange: white on it does not reach 4.2 and the orange is bright, so the ink flips dark.
   assert.equal(accentInk('#d97757'), DARK_INK)
-  // DeepSeek blue: white carries the contrast and stays.
+  // DeepSeek blue: white carries 4.33:1 contrast and stays.
   assert.equal(accentInk('#4d6bfe'), '#ffffff')
 })
 
@@ -82,7 +82,7 @@ test('the mobile springs are the shared table exactly, no drift', () => {
 test('status colors match the desktop base tokens in both modes', () => {
   assert.deepEqual(
     [false, true].map(dark => { const p = palette(dark); return [p.green, p.star, p.danger] }),
-    [['#158d57', '#f29d1f', '#e02135'], ['#57cb8d', '#f1b047', '#ff6b72']],
+    [['#007a45', '#a65c00', '#c01427'], ['#00c972', '#ff9800', '#ff787e']],
   )
 })
 
@@ -97,6 +97,14 @@ test('the palette carries every token the carrier and cards read', () => {
     assert.notEqual(p.ink, p.main)
     assert.notEqual(p.card, p.main)
   }
+  // Mode-aware semantic status tokens adapt between light and dark palettes.
+  const light = palette(false)
+  const dark = palette(true)
+  assert.notEqual(light.danger, dark.danger)
+  assert.equal(light.dangerInk, '#ffffff')
+  assert.equal(dark.dangerInk, DARK_INK)
+  assert.notEqual(light.green, dark.green)
+  assert.notEqual(light.star, dark.star)
 })
 
 test('the phone no longer reads the desktop client theme module', async () => {

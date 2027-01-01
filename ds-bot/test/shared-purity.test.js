@@ -7,13 +7,14 @@ import { acceptValue } from '../src/shared/settings-intent.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
 import { contrast } from '../src/shared/appearance.js'
-import { moveAccent, moveBasics, themeCss, themesOf, themeVars } from '../src/client/themes.js'
+import { themeCss, themesOf, themeVars } from '../src/client/themes.js'
+import { moveAccent, moveBasics } from '../src/shared/theme-derive.js'
 import { remoteState } from '../src/host/phone.js'
 
 // The shared/ modules the phone imports must stay platform-pure: Metro and React
 // Native have no Node builtins, and Node tests have no DOM. A leak either way breaks
 // one side's bundle or test run.
-const SHARED = ['theme-palette.js', 'motion-springs.js', 'browser-endpoints.js', 'learning-card-model.js', 'learning-answer.js', 'inks.js', 'appearance.js', 'presented-files.js', 'live-voice-header.js']
+const SHARED = ['theme-palette.js', 'theme-derive.js', 'motion-springs.js', 'browser-endpoints.js', 'learning-card-model.js', 'learning-answer.js', 'inks.js', 'appearance.js', 'presented-files.js', 'live-voice-header.js']
 for (const name of SHARED) {
   test(`shared/${name} stays free of Node, React and DOM`, () => {
     // Comments may name what a module avoids; the code itself may not use it.
@@ -60,6 +61,10 @@ test('derivePaletteTokens and the desktop themeVars carry the same colors for ev
       assert.equal(vars['--bt-user-ink'], tokens.userInk)
       assert.equal(vars['--bt-tag-bg'], tokens.tagBg)
       assert.equal(vars['--bt-tag-ink'], tokens.tagInk)
+      assert.equal(vars['--bt-green'], tokens.green, `${id}.${modeName} green`)
+      assert.equal(vars['--bt-star'], tokens.star, `${id}.${modeName} star`)
+      assert.equal(vars['--bt-danger'], tokens.danger, `${id}.${modeName} danger`)
+      assert.equal(vars['--bt-danger-ink'], tokens.dangerInk, `${id}.${modeName} dangerInk`)
       assert.equal(vars['--bt-warn'], tokens.warn, `${id}.${modeName} warn`)
       // The desktop wraps its surfaces in skin fallbacks; the colors inside them are the tokens'.
       assert.ok(vars['--bt-sidebar'].includes(tokens.sidebar))

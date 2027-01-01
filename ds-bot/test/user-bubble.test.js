@@ -143,13 +143,15 @@ test('a preset accent takes its palette in each mode; a custom accent stays the 
 // UI standard §14 #1: the danger red was written out as #e02135 and #c21d2e in 22
 // places. Every danger color reads --bt-danger, which the base sheet sets once.
 test('every danger color reads --bt-danger, which the base sheet sets once', () => {
-  assert.equal([...bundle.matchAll(/--bt-danger:#e02135/g)].length, 1)
+  assert.equal([...bundle.matchAll(/--bt-danger:#c01427/g)].length, 1)
   const allowed = before => before.endsWith('--bt-danger:') // the one value
     || before.endsWith('var(--bt-danger,') // feedback.js: its toast shows without the base sheet too
     || before.endsWith('.bt-voice-end:hover{background:') // recording reds: not decided yet
     || /FF3E51['"],\s*['"]$/i.test(before) // the red Bot color, not a danger color
-  const loose = [...bundle.matchAll(/#e02135|#c21d2e/gi)]
-    .map(match => bundle.slice(Math.max(0, match.index - 40), match.index))
+    || /\bDANGER_DARK\s*=\s*['"]$/.test(before) // theme-palette.js dark danger token definition
+    || /\bdanger\s*=\s*dark\s*\?\s*DANGER_DARK\s*:\s*['"]$/.test(before) // theme-palette.js light danger token definition
+  const loose = [...bundle.matchAll(/#e02135|#c21d2e|#c01427|#ff787e/gi)]
+    .map(match => bundle.slice(Math.max(0, match.index - 45), match.index))
     .filter(before => !allowed(before))
   assert.deepEqual(loose, [])
 })
