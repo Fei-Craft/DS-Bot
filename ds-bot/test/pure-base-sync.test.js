@@ -685,4 +685,151 @@ describe('checkPureBaseSync', () => {
       rmSync(bare, { recursive: true, force: true })
     }
   })
+
+  it('accepts pure base merges rebuilding zh-tw locale bundles when both sides touch locale inputs', () => {
+    const repo = makeRepo()
+    try {
+      repo.write('ds-bot/src/shared/locales/zh.js', 'export const ZH = { a: "甲" }\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// v0\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// v0\n')
+      repo.write('mobile/src/ui/i18n.ts', 'export const MOBILE_ZH = { a: "甲" }\n')
+      repo.write('mobile/src/ui/locales/zh-tw.ts', '// v0\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'seed zh-tw files'])
+
+      repo.git(['checkout', '-b', 'feat/pr'])
+      repo.write('ds-bot/src/shared/locales/zh.js', 'export const ZH = { a: "甲", b: "乙" }\n')
+      repo.write('mobile/src/ui/i18n.ts', 'export const MOBILE_ZH = { a: "甲", b: "乙" }\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// pr\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// pr\n')
+      repo.write('mobile/src/ui/locales/zh-tw.ts', '// pr\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'pr locale edits'])
+      const beforeSha = repo.git(['rev-parse', 'HEAD'])
+
+      repo.git(['checkout', 'dev'])
+      repo.write('ds-bot/scripts/build-zh-tw.mjs', '// dev build-zh-tw update\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'dev build-zh-tw update'])
+
+      repo.git(['checkout', 'feat/pr'])
+      repo.git(['merge', '--no-edit', 'dev'])
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// rebuilt\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// rebuilt\n')
+      repo.write('mobile/src/ui/locales/zh-tw.ts', '// rebuilt\n')
+      repo.git(['add', 'ds-bot/src/shared/locales/zh-tw-runtime.js', 'ds-bot/src/shared/locales/zh-tw.js', 'mobile/src/ui/locales/zh-tw.ts'])
+      repo.git(['commit', '-m', 'Rebuild zh-tw bundles after merging dev'])
+      const afterSha = repo.git(['rev-parse', 'HEAD'])
+
+      const result = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha,
+        baseRef: 'refs/heads/dev',
+      })
+      assert.equal(result.pure, true)
+      assert.equal(result.reason, 'base-merge-with-generated-rebuild')
+      assert.deepEqual(
+        [...result.changedFiles].sort(),
+        ['ds-bot/src/shared/locales/zh-tw-runtime.js', 'ds-bot/src/shared/locales/zh-tw.js', 'mobile/src/ui/locales/zh-tw.ts'],
+      )
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('rejects zh-tw locale edits when only release-notes.json changed on one side', () => {
+    const repo = makeRepo()
+    try {
+      repo.write('ds-bot/src/shared/release-notes.json', '[]\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// v0\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// v0\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'seed'])
+
+      repo.git(['checkout', '-b', 'feat/pr'])
+      repo.write('ds-bot/scripts/build-zh-tw.mjs', '// pr tweak\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'pr build script tweak'])
+      const beforeSha = repo.git(['rev-parse', 'HEAD'])
+
+      repo.git(['checkout', 'dev'])
+      repo.write('ds-bot/src/shared/release-notes.json', '[{"version":"0.5.0"}]\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'dev release notes'])
+
+      repo.git(['checkout', 'feat/pr'])
+      repo.git(['merge', '--no-edit', 'dev'])
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// tampered\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// tampered\n')
+      repo.git(['add', 'ds-bot/src/shared/locales/zh-tw-runtime.js', 'ds-bot/src/shared/locales/zh-tw.js'])
+      repo.git(['commit', '-m', 'Unexpected zh-tw edit after release-notes merge'])
+      const afterSha = repo.git(['rev-parse', 'HEAD'])
+
+      const result = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha,
+        baseRef: 'refs/heads/dev',
+      })
+      assert.equal(result.pure, false)
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('rejects zh-tw-runtime.js edits when base only changes zh.js', () => {
+    const repo = makeRepo()
+    try {
+      repo.write('ds-bot/src/shared/locales/zh.js', 'export const ZH = { a: "甲" }\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// v0\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// v0\n')
+      repo.write('ds-bot/scripts/build-zh-tw.mjs', '// v0\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'seed'])
+
+      repo.git(['checkout', '-b', 'feat/pr'])
+      repo.write('ds-bot/scripts/build-zh-tw.mjs', '// pr tweak\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// pr\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// pr\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'pr build-zh-tw edit'])
+      const beforeSha = repo.git(['rev-parse', 'HEAD'])
+
+      repo.git(['checkout', 'dev'])
+      repo.write('ds-bot/src/shared/locales/zh.js', 'export const ZH = { a: "甲", c: "丙" }\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'dev zh edit'])
+
+      repo.git(['checkout', 'feat/pr'])
+      repo.git(['merge', '--no-edit', 'dev'])
+      repo.write('ds-bot/src/shared/locales/zh-tw.js', '// rebuilt\n')
+      repo.git(['add', 'ds-bot/src/shared/locales/zh-tw.js'])
+      repo.git(['commit', '-m', 'Rebuild zh-tw.js after zh.js merge'])
+      const validSha = repo.git(['rev-parse', 'HEAD'])
+
+      const validResult = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha: validSha,
+        baseRef: 'refs/heads/dev',
+      })
+      assert.equal(validResult.pure, true)
+
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// unexpected edit\n')
+      repo.git(['add', 'ds-bot/src/shared/locales/zh-tw-runtime.js'])
+      repo.git(['commit', '--amend', '--no-edit'])
+      const invalidSha = repo.git(['rev-parse', 'HEAD'])
+
+      const invalidResult = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha: invalidSha,
+        baseRef: 'refs/heads/dev',
+      })
+      assert.equal(invalidResult.pure, false)
+    } finally {
+      repo.cleanup()
+    }
+  })
 })

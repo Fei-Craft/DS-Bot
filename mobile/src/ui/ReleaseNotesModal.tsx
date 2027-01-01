@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { matchSupportedLocale } from '../../../ds-bot/src/shared/locales.js'
+import { toTraditional } from '../../../ds-bot/src/shared/locales/zh-tw-runtime.js'
 import {
   cleanSemver,
   filterReleaseCards,
@@ -19,10 +21,19 @@ import {
   type MobileReleaseSponsorNote,
 } from '../team/release-notes.ts'
 import { ReleaseFoil } from './ReleaseFoil.tsx'
-import { getLang, t } from './i18n.ts'
+import { onLangChange, resolvedLang, t } from './i18n.ts'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
 const RELEASES_URL = 'https://github.com/Fei-Craft/DS-Bot/releases'
+
+type LocalizedReleaseBlock = {
+  locale: string
+  intro?: string
+  cards?: MobileReleaseFeatureCard[]
+  items: string[]
+  outro?: string
+  sponsor?: MobileReleaseSponsorNote
+}
 
 function isUpdateChannelAction(action: unknown): action is MobileReleaseFeatureChoiceAction {
   return (
@@ -35,14 +46,57 @@ function isUpdateChannelAction(action: unknown): action is MobileReleaseFeatureC
   )
 }
 
-function activeLocale(): string {
-  const pref = getLang()
-  if (pref === 'zh' || pref === 'en') return pref
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().locale || 'en'
-  } catch {
-    return 'en'
+function localizeSponsor(sponsor: MobileReleaseSponsorNote): MobileReleaseSponsorNote {
+  return {
+    ...sponsor,
+    title: toTraditional(sponsor.title),
+    body: toTraditional(sponsor.body),
+    ...(sponsor.ctaLabel ? { ctaLabel: toTraditional(sponsor.ctaLabel) } : {}),
+    ...(sponsor.setupLabel ? { setupLabel: toTraditional(sponsor.setupLabel) } : {}),
   }
+}
+
+function localizeCardAction(action: MobileReleaseFeatureChoiceAction): MobileReleaseFeatureChoiceAction {
+  if (action.type === 'choice' && Array.isArray(action.options)) {
+    return {
+      ...action,
+      options: action.options.map(opt => ({
+        ...opt,
+        label: toTraditional(opt.label),
+        ...(opt.statusLabel ? { statusLabel: toTraditional(opt.statusLabel) } : {}),
+      })),
+    }
+  }
+  return action
+}
+
+function localizeCards(cards: MobileReleaseFeatureCard[]): MobileReleaseFeatureCard[] {
+  return cards.map(card => ({
+    ...card,
+    title: toTraditional(card.title),
+    ...(card.summary ? { summary: toTraditional(card.summary) } : {}),
+    ...(card.action ? { action: localizeCardAction(card.action) } : {}),
+  }))
+}
+
+export function localizeMobileReleaseBlock(
+  entry: MobileReleaseNotesEntry,
+  locale: string,
+): LocalizedReleaseBlock | null {
+  const picked = selectReleaseNotes(entry, locale) as LocalizedReleaseBlock | null
+  if (picked === null) return null
+  const wantsTraditional = matchSupportedLocale(locale) === 'zh-TW'
+  if (wantsTraditional && picked.locale.toLowerCase() === 'zh') {
+    return {
+      ...picked,
+      ...(picked.intro ? { intro: toTraditional(picked.intro) } : {}),
+      ...(picked.cards ? { cards: localizeCards(picked.cards) } : {}),
+      items: picked.items.map(toTraditional),
+      ...(picked.outro ? { outro: toTraditional(picked.outro) } : {}),
+      ...(picked.sponsor ? { sponsor: localizeSponsor(picked.sponsor) } : {}),
+    }
+  }
+  return picked
 }
 
 export function ReleaseNotesModal({
@@ -55,7 +109,8 @@ export function ReleaseNotesModal({
   const { p } = useTheme()
   const modal = useMobileReleaseNotes()
   const appUpdate = useAppUpdate()
-  const locale = activeLocale()
+  const [locale, setLocale] = useState<string>(() => resolvedLang())
+  useEffect(() => onLangChange(() => setLocale(resolvedLang())), [])
   const current = cleanSemver(modal.current ?? currentAppVersion())
   const ownsModal = host === 'all' || modal.mode === host
 
@@ -137,15 +192,7 @@ export function ReleaseNotesModal({
     [current, releases],
   )
   const block = useMemo(
-    () => (entry
-      ? (selectReleaseNotes(entry, locale) as {
-          intro?: string
-          cards?: MobileReleaseFeatureCard[]
-          items: string[]
-          outro?: string
-          sponsor?: MobileReleaseSponsorNote
-        } | null)
-      : null),
+    () => (entry ? localizeMobileReleaseBlock(entry, locale) : null),
     [entry, locale],
   )
   const cards = useMemo(

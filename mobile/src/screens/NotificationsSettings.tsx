@@ -75,7 +75,7 @@ export function NotificationsSettings({ navigation }: any) {
         setLiveStatus(nextLive)
         const nowAllowed = nextGranted === true && nextBg?.notificationsEnabled !== false
         if (syncIfGranted && prevAllowedRef.current === false && nowAllowed) {
-          void applyBackgroundDeliveryPrefs(computer?.name)
+          void applyBackgroundDeliveryPrefs(computer?.name, computer?.hostDeviceId)
         }
         if (nextGranted !== undefined) prevAllowedRef.current = nowAllowed
       })
@@ -87,7 +87,7 @@ export function NotificationsSettings({ navigation }: any) {
         setLiveStatus(nextLive)
       })
     }
-  }, [androidSdk, computer?.name, isAndroid, isIos])
+  }, [androidSdk, computer?.hostDeviceId, computer?.name, isAndroid, isIos])
 
   useEffect(() => {
     void readPrefs().then(setRawPrefs)
@@ -109,7 +109,7 @@ export function NotificationsSettings({ navigation }: any) {
       await clearLiveActivitySession()
     }
     if (syncBg && isAndroid) {
-      await applyBackgroundDeliveryPrefs(computer?.name)
+      await applyBackgroundDeliveryPrefs(computer?.name, computer?.hostDeviceId)
       refreshStatus(false, true)
     }
   }
@@ -120,7 +120,7 @@ export function NotificationsSettings({ navigation }: any) {
         const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => null)
         if (result === PermissionsAndroid.RESULTS.GRANTED) {
           setGranted(true)
-          await applyBackgroundDeliveryPrefs(computer?.name)
+          await applyBackgroundDeliveryPrefs(computer?.name, computer?.hostDeviceId)
           refreshStatus(false, true)
           return
         }

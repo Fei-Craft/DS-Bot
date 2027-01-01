@@ -46,6 +46,10 @@
     "index.js",
     "src/host/",
     "src/shared/",
+    "!src/shared/locales/*.js",
+    "src/shared/locales/zh.js",
+    "src/shared/locales/zh-tw-runtime.js",
+    "src/shared/locales/zh-tw.js",
     "src/deep-view/",
     "src/office/",
     "client.js",
@@ -110,6 +114,7 @@
     "koffi": "3.1.1",
     "mafs": "0.21.0",
     "maplibre-gl": "6.18.0",
+    "opencc-js": "1.4.2",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",
     "react-dom": "19.3.1"

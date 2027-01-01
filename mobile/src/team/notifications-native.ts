@@ -89,7 +89,7 @@ export async function ensureNotificationChannels(): Promise<void> {
   if (m !== null) await m.ensureChannels().catch(() => {})
 }
 
-export async function refreshNotificationChannels(locale: 'zh' | 'en'): Promise<void> {
+export async function refreshNotificationChannels(locale: string): Promise<void> {
   const m = mod()
   if (m !== null && typeof m.refreshNotificationChannels === 'function') {
     await m.refreshNotificationChannels(locale).catch(() => {})

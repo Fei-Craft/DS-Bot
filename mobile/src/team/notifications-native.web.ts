@@ -40,7 +40,7 @@ export type IosNotificationPermission = 'granted' | 'denied' | 'undetermined'
 export const isAndroidNotificationsAvailable = () => false
 export const isIosNotificationsAvailable = () => false
 export const ensureNotificationChannels = async () => {}
-export const refreshNotificationChannels = async (_locale: 'zh' | 'en') => {}
+export const refreshNotificationChannels = async (_locale: string) => {}
 export const areSystemNotificationsEnabled = async () => false
 export const setNativeUiState = async (_mounted: boolean, _foreground: boolean) => {}
 export const postNativeNotification = async (_payload: NativeNoticePayload) => false

@@ -1137,12 +1137,16 @@
       "location": "Create Bot / Bot Settings -> Agent preset",
       "anchors": [
         {
-          "file": "app/ui/src/locale.js",
+          "file": "app/ui/src/preset-locales.js",
           "pattern": "export function registerBuiltinPresetLocales"
         },
         {
+          "file": "app/ui/src/preset-locales-loader.js",
+          "pattern": "mod.registerBuiltinPresetLocales(locale)"
+        },
+        {
           "file": "app/ui/src/main.js",
-          "pattern": "registerBuiltinPresetLocales(appLocale)"
+          "pattern": "ensureBuiltinPresetLocales(appLocale)"
         }
       ]
     }

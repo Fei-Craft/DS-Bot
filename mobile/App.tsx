@@ -6,7 +6,7 @@ import { takePairingFragment } from './src/team/pair-fragment.ts'
 import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackParams } from './src/team/cloud-auth.ts'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
-import { setLang } from './src/ui/i18n.ts'
+import { getLang, getLangLoadError, isLangLoaded, isSelectLangInFlight, normalizeMobileLangPref, onLangChange, refreshSystemLang, resolvedLang, resolveTargetLocale, selectLang, setForegroundLanguageActive, setLang, type LangPref } from './src/ui/i18n.ts'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
@@ -20,7 +20,7 @@ import { ReleaseNotesModal } from './src/ui/ReleaseNotesModal.tsx'
 import { stopBackgroundSync, stopHeadlessKeepalive } from './src/team/background-task.ts'
 import { errorText } from './src/team/link.ts'
 import { refreshNativeLocaleChannels } from './src/team/live-activity-bridge.ts'
-import { applyBackgroundDeliveryPrefs } from './src/team/notification-bridge.ts'
+import { applyBackgroundDeliveryPrefs, refreshBackgroundSubtitle } from './src/team/notification-bridge.ts'
 import { parseOpenChatUrl, type OpenChatLink } from './src/team/notifications.ts'
 import { clearIosBadge, setNativeUiState } from './src/team/notifications-native'
 import { loadSeen } from './src/team/seen.ts'
@@ -28,6 +28,7 @@ import { DEMO, DemoProvider, TeamProvider, useTeam } from './src/team/context.ts
 import { ErrorBoundary } from './src/ui/error-boundary.tsx'
 import { avatarClock, noteInput } from './src/ui/avatar/host.ts'
 import { palette, ThemeContext, useTheme } from './src/ui/tokens.ts'
+import { isLanguagePersistInFlight, onLanguagePersistSettled, readPersistError } from './src/screens/language-persist.ts'
 import { Pair } from './src/screens/Pair.tsx'
 import ShellB from './src/nav/ShellB.tsx'
 import { BrowserSession } from './src/team/BrowserSession'
@@ -45,21 +46,151 @@ function useDark(): boolean {
   return override === 'dark' || (override !== 'light' && system)
 }
 
-// The phone's language pref; undefined until read, so the first frame is not in the wrong language.
+// The phone's language pref; undefined until read (and its pack loaded), so the first frame is not in the wrong language.
 function useLang(): string | undefined {
-  const [lang, setLangState] = useState<string | undefined>(undefined)
+  const [langKey, setLangKey] = useState<string | undefined>(undefined)
   useEffect(() => {
-    const apply = (prefs: Record<string, string>) => {
-      const next = prefs.lang === 'zh' || prefs.lang === 'en' ? prefs.lang : 'system'
-      setLang(next)
-      setLangState(next)
+    let alive = true
+    let hydrated = false
+    let lastPrefsLang: LangPref | null = null
+    let lastDisplayedKey: string | null = null
+    let lastNativeKey: string | null = null
+    let notifiedDuringSet = false
+    let pendingPrefsSync = false
+    setForegroundLanguageActive(true)
+    const syncNativeChannels = () => {
+      if (
+        !alive ||
+        isSelectLangInFlight() ||
+        isLanguagePersistInFlight() ||
+        getLangLoadError() !== null ||
+        readPersistError() !== null
+      ) {
+        return
+      }
+      const nextKey = `${getLang()}:${resolvedLang()}`
+      if (lastNativeKey === nextKey) return
+      lastNativeKey = nextKey
       void refreshNativeLocaleChannels()
     }
+    const syncDisplay = (syncNative = true) => {
+      if (!alive) return
+      const nextKey = `${getLang()}:${resolvedLang()}`
+      lastDisplayedKey = nextKey
+      setLangKey(nextKey)
+      if (syncNative) syncNativeChannels()
+    }
     const read = () => void readPrefs().then(apply).catch(() => apply({}))
+    const flushPendingPrefsSync = () => {
+      if (!alive || isSelectLangInFlight() || isLanguagePersistInFlight()) return
+      if (pendingPrefsSync) {
+        pendingPrefsSync = false
+        read()
+        return
+      }
+      if (hydrated) syncNativeChannels()
+    }
+    const onLang = () => {
+      notifiedDuringSet = true
+      syncDisplay()
+      flushPendingPrefsSync()
+    }
+    const apply = (prefs: Record<string, string>) => {
+      if (!alive) return
+      const next = normalizeMobileLangPref(prefs.lang) as LangPref
+      // Never cancel a user-initiated async selectLang() in LanguageSettings,
+      // never let a superseded writePrefs({ lang }) echo revert a newer manual
+      // selection or hide its persist error, and do not overwrite Android
+      // KEY_LOCALE before the in-flight selection settles.
+      if (isSelectLangInFlight() || isLanguagePersistInFlight()) {
+        if (!hydrated || next !== lastPrefsLang) {
+          pendingPrefsSync = true
+        }
+        // Keep langKey undefined while an in-flight selectLang() (e.g. from an
+        // Android headless wakeup) is still loading its locale pack, so cold
+        // boot does not briefly flash English before onLangChange fires.
+        if (!hydrated && !isSelectLangInFlight()) {
+          hydrated = true
+          syncDisplay(false)
+        }
+        return
+      }
+      const persistErr = readPersistError()
+      if (hydrated && persistErr !== null && next !== getLang()) {
+        return
+      }
+      // Once hydrated, only react when prefs.lang itself changes in storage;
+      // unrelated pref writes (e.g. theme/enterToSend) must not revert an
+      // unpersisted manual language selection or clear its persist error banner.
+      if (hydrated && next === lastPrefsLang) {
+        // Reconcile native channels if a deferred flushPendingPrefsSync() -> read()
+        // cycle skipped syncNativeChannels() after an A -> B -> A switch where
+        // lastPrefsLang never observed the intermediate write.
+        if (next === getLang()) syncNativeChannels()
+        return
+      }
+      const target = resolveTargetLocale(next)
+      const wasHydrated = hydrated
+      lastPrefsLang = next
+      hydrated = true
+      if (isLangLoaded(target)) {
+        notifiedDuringSet = false
+        setLang(next)
+        if (!notifiedDuringSet) syncDisplay()
+        return
+      }
+      // If a concurrent background/headless wakeup just failed to load this
+      // exact persisted locale on cold boot, keep the fallback display and
+      // defer retry to AppState active or explicit user action instead of
+      // immediately firing a duplicate selectLang().
+      if (!wasHydrated && getLangLoadError()?.pref === next) {
+        if (lastDisplayedKey === null) syncDisplay(false)
+        return
+      }
+      // selectLang() notifies onLangChange on both commit and failure; rely on
+      // the subscription below so syncDisplay() is never invoked twice.
+      void selectLang(next).catch(() => {})
+    }
+    const offLang = onLangChange(onLang)
+    const offPersistSettled = onLanguagePersistSettled(flushPendingPrefsSync)
     read()
-    return onPrefsChange(read)
+    const offPrefs = onPrefsChange(read)
+    const syncSystemLocale = () => {
+      if (!hydrated || getLang() !== 'system') return
+      const nextKey = `system:${resolveTargetLocale('system')}`
+      const pending = refreshSystemLang()
+      if (pending !== null) {
+        void pending.catch(() => {})
+      } else if (lastDisplayedKey !== nextKey) {
+        syncDisplay()
+      }
+    }
+    const appSub = AppState.addEventListener('change', state => {
+      if (state !== 'active' || isSelectLangInFlight()) return
+      const err = getLangLoadError()
+      if (err !== null) {
+        // Retry only when the failed target matches the persisted preference;
+        // otherwise keep unpersisted manual selection errors for LanguageSettings
+        // unless the OS locale itself changed while following system.
+        void readPrefs().then(prefs => {
+          if (!alive || isSelectLangInFlight()) return
+          const persisted = normalizeMobileLangPref(prefs.lang) as LangPref
+          if (persisted === err.pref) {
+            void selectLang(persisted).catch(() => {})
+            return
+          }
+          syncSystemLocale()
+        }).catch(() => {
+          if (!alive || isSelectLangInFlight()) return
+          syncSystemLocale()
+        })
+        return
+      }
+      syncSystemLocale()
+    })
+    return () => { alive = false; setForegroundLanguageActive(false); offPrefs(); offLang(); offPersistSettled(); appSub.remove() }
   }, [])
-  return lang
+  return langKey
 }
 
 function ThemeProvider({ children }: { children: React.ReactNode }) {
@@ -159,6 +290,7 @@ function Boot({ lang }: { lang?: string }) {
   const [releaseNotesSettled, setReleaseNotesSettled] = useState(false)
   const releaseNotesCheckedRef = useRef(false)
   const uiReadyRef = useRef<Promise<unknown>>(Promise.resolve())
+  const bgPrefsScopeRef = useRef<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -310,10 +442,15 @@ function Boot({ lang }: { lang?: string }) {
 
   useEffect(() => {
     if (Platform.OS !== 'android') return
-    if (DEMO || computer !== undefined) {
-      void uiReadyRef.current.then(() => applyBackgroundDeliveryPrefs(computer?.name))
+    if (lang === undefined || (!DEMO && computer === undefined)) return
+    const scopeKey = DEMO ? 'demo' : (computer ? `${computer.hostDeviceId}:${computer.name}` : 'none')
+    if (bgPrefsScopeRef.current === scopeKey) {
+      void uiReadyRef.current.then(() => refreshBackgroundSubtitle(computer?.name, computer?.hostDeviceId))
+      return
     }
-  }, [computer])
+    bgPrefsScopeRef.current = scopeKey
+    void uiReadyRef.current.then(() => applyBackgroundDeliveryPrefs(computer?.name, computer?.hostDeviceId))
+  }, [computer, lang])
 
   const actions = useMemo<ComputerActions>(() => ({
     add: () => setAdding(true),

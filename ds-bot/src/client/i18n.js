@@ -3,16 +3,13 @@
 // Single-file consumers (such as the DSH plugin bundle) import `./locales/all.js` to
 // pre-register every pack synchronously.
 
+import { LOCALE_CATALOG, matchSupportedLocale, resolveLocale } from '../shared/locales.js'
+
 export const NAMESPACE = 'ds-bot'
 
-export const LANGUAGES = [
-  { id: 'zh-TW', label: '繁體中文', fallback: 'zh' },
-  { id: 'ja', label: '日本語', fallback: 'en' },
-  { id: 'ko', label: '한국어', fallback: 'en' },
-  { id: 'es', label: 'Español', fallback: 'en' },
-  { id: 'fr', label: 'Français', fallback: 'en' },
-  { id: 'de', label: 'Deutsch', fallback: 'en' },
-]
+export const LANGUAGES = /* @__PURE__ */ (() => LOCALE_CATALOG
+  .filter(entry => entry.id !== 'en' && entry.id !== 'zh')
+  .map(({ id, label, fallback }) => ({ id, label, fallback })))()
 
 export const DICTIONARY = {}
 
@@ -20,25 +17,15 @@ const HOST_ERROR_TABLE = {}
 const LOCAL_AGENT_HOST_ERROR_TABLE = {}
 const DSH_LOCALE_PACKS = {}
 
-const SUPPORTED_LOCALES = new Set(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'])
-
-const DATE_LOCALES = {
-  zh: 'zh-CN',
-  'zh-TW': 'zh-TW',
-  ja: 'ja-JP',
-  ko: 'ko-KR',
-  es: 'es-ES',
-  fr: 'fr-FR',
-  de: 'de-DE',
-  en: 'en-US',
-}
-
 const DEFAULT_LOCALE_RETRIES = 2
 const DEFAULT_LOCALE_RETRY_DELAY_MS = 150
 
 const lastFailedChunkUrls = new Map()
+const rejectedChunkUrls = new Map()
 const localeAttempts = new Map()
 let localeTestHooks = null
+
+const chunkUrlPath = (url) => (typeof url === 'string' ? url.split(/[?#]/, 1)[0] : '')
 
 function bustLocaleUrl(url, attempt) {
   if (typeof url !== 'string' || !url) return url
@@ -47,84 +34,125 @@ function bustLocaleUrl(url, attempt) {
     parsed.searchParams.set('retry', String(attempt))
     return parsed.href
   } catch {
-    const sep = url.includes('?') ? '&' : '?'
-    return `${url}${sep}retry=${attempt}`
+    return `${url}${url.includes('?') ? '&' : '?'}retry=${attempt}`
   }
 }
 
+const LOCALE_CHUNK_EXCLUSIONS = {
+  zh: ['zh-tw', 'zh-tw-runtime'],
+  'zh-tw': ['zh-tw-runtime'],
+}
+
+function matchesLocaleChunkUrl(candidate, chunkKey) {
+  const pathOnly = chunkUrlPath(candidate)
+  const slashIdx = pathOnly.lastIndexOf('/')
+  if (slashIdx < 0) return false
+  const fileName = pathOnly.slice(slashIdx + 1).toLowerCase()
+  if (!fileName.endsWith('.js')) return false
+  const stem = fileName.slice(0, -3)
+  const key = chunkKey.toLowerCase()
+  if (stem === key) return true
+  if (!stem.startsWith(`${key}-`) || stem.length <= key.length + 1) return false
+  return !(LOCALE_CHUNK_EXCLUSIONS[key] ?? []).some(s => stem === s || stem.startsWith(`${s}-`))
+}
+
 function findLocaleChunkUrl(error, chunkKey) {
-  const escaped = chunkKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, 'i')
-  const msg = String(error?.message ?? error ?? '')
-  const matches = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []
-  for (const candidate of matches) {
-    if (pattern.test(candidate)) return candidate
+  const rejected = rejectedChunkUrls.get(chunkKey)
+  const ok = (url) => !rejected?.has(chunkUrlPath(url)) && matchesLocaleChunkUrl(url, chunkKey)
+  for (const candidate of String(error?.message ?? error ?? '').match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? []) {
+    if (ok(candidate)) return candidate
   }
   try {
     const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const name = String(entries[i]?.name ?? '')
-      if (pattern.test(name)) return name
+      if (ok(name)) return name
     }
-  } catch {
-    // Ignore restricted performance API environments.
-  }
+  } catch { /* ignore */ }
   return null
 }
 
-function importLocaleChunk(chunkKey, defaultImport, attempt) {
-  const knownUrl = attempt > 0
-    ? (lastFailedChunkUrls.get(chunkKey) || findLocaleChunkUrl(null, chunkKey))
-    : null
+function importLocaleChunk(chunkKey, defaultImport, attempt, isValid) {
+  const knownUrl = attempt > 0 ? (lastFailedChunkUrls.get(chunkKey) || findLocaleChunkUrl(null, chunkKey)) : null
   const bustedUrl = knownUrl ? bustLocaleUrl(knownUrl, attempt) : null
   const invoke = localeTestHooks?.importChunk
-    ? () => localeTestHooks.importChunk(chunkKey, defaultImport, attempt, bustedUrl)
-    : () => (bustedUrl ? import(/* @vite-ignore */ bustedUrl) : defaultImport())
-  return Promise.resolve().then(invoke).catch((err) => {
+    ? (url) => localeTestHooks.importChunk(chunkKey, defaultImport, attempt, url)
+    : (url) => (url ? import(/* @vite-ignore */ url) : defaultImport())
+  return Promise.resolve().then(() => invoke(bustedUrl)).then((mod) => {
+    if (bustedUrl && typeof isValid === 'function' && !isValid(mod)) {
+      const knownPath = chunkUrlPath(knownUrl)
+      if (knownPath) {
+        let rejected = rejectedChunkUrls.get(chunkKey)
+        if (!rejected) rejectedChunkUrls.set(chunkKey, rejected = new Set())
+        rejected.add(knownPath)
+        if (chunkUrlPath(lastFailedChunkUrls.get(chunkKey)) === knownPath) lastFailedChunkUrls.delete(chunkKey)
+      }
+      return invoke(null)
+    }
+    return mod
+  }).catch((err) => {
     const discovered = findLocaleChunkUrl(err, chunkKey)
     if (discovered) lastFailedChunkUrls.set(chunkKey, discovered)
     throw err
   })
 }
 
+const loadStdLocale = (key, loader) => async (attempt = 0) => {
+  const tag = key.toUpperCase()
+  const mod = await importLocaleChunk(key, loader, attempt, m => Boolean(m?.[tag]))
+  return {
+    dict: mod[tag],
+    hostErrors: mod[`HOST_ERRORS_${tag}`],
+    localAgentHostErrors: mod[`LOCAL_AGENT_HOST_ERRORS_${tag}`],
+    dsh: mod[`DSH_${tag}`],
+  }
+}
+
+const clearChunkRetryState = (langId) => {
+  const key = langId.toLowerCase()
+  lastFailedChunkUrls.delete(key)
+  rejectedChunkUrls.delete(key)
+  if (langId === 'zh-TW') {
+    for (const sub of ['zh', 'zh-tw-runtime']) {
+      lastFailedChunkUrls.delete(sub)
+      rejectedChunkUrls.delete(sub)
+    }
+  }
+}
+
 const LOCALE_LOADERS = {
   zh: async (attempt = 0) => {
-    const { ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS } = await importLocaleChunk('zh', () => import('./locales/zh.js'), attempt)
-    return { dict: ZH, hostErrors: HOST_ERRORS, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS }
+    const mod = await importLocaleChunk('zh', () => import('../shared/locales/zh.js'), attempt, m => Boolean(m?.ZH))
+    return { dict: mod.ZH, hostErrors: mod.HOST_ERRORS, localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS }
   },
-  'zh-TW': async (attempt = 0) => {
-    const [{ ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS }, { convertDict, convertHostErrors, toTraditional }] = await Promise.all([
-      importLocaleChunk('zh', () => import('./locales/zh.js'), attempt),
-      importLocaleChunk('zh-tw', () => import('./locales/zh-tw.js'), attempt),
-    ])
-    return {
-      dict: convertDict(ZH),
-      hostErrors: convertHostErrors(HOST_ERRORS),
-      localAgentHostErrors: convertHostErrors(LOCAL_AGENT_HOST_ERRORS),
-      convertDict,
-      toTraditional,
+  'zh-TW': async (attempt = 0, { isFinalAttempt = false } = {}) => {
+    const pack = (dict, hostErrors, localAgentHostErrors, rt) => ({
+      dict, hostErrors, localAgentHostErrors, convertDict: rt.convertDict, toTraditional: rt.toTraditional,
+    })
+    try {
+      const m = await importLocaleChunk('zh-tw', () => import('../shared/locales/zh-tw.js'), attempt, x => Boolean(x?.ZH_TW))
+      return pack(m.ZH_TW, m.HOST_ERRORS_TW, m.LOCAL_AGENT_HOST_ERRORS_TW, m)
+    } catch (err) {
+      for (const sub of ['zh', 'zh-tw-runtime']) {
+        const failed = findLocaleChunkUrl(err, sub)
+        if (failed) lastFailedChunkUrls.set(sub, failed)
+      }
+      if (!isFinalAttempt || attempt === 0) throw err
+      // If a static sub-chunk (`zh` or `zh-tw-runtime`) was negatively cached, busting
+      // `zh-tw` alone cannot refresh it; cache-bust both dependency-free leaf chunks instead.
+      const zh = loadedPacks.get('zh')
+      const [zp, rt] = await Promise.all([
+        zh?.dict && zh.hostErrors && zh.localAgentHostErrors ? zh : LOCALE_LOADERS.zh(attempt),
+        importLocaleChunk('zh-tw-runtime', () => import('../shared/locales/zh-tw-runtime.js'), attempt, m => Boolean(m?.convertDict && m?.convertHostErrors && m?.toTraditional)),
+      ])
+      return pack(rt.convertDict(zp.dict), rt.convertHostErrors(zp.hostErrors), rt.convertHostErrors(zp.localAgentHostErrors), rt)
     }
   },
-  ja: async (attempt = 0) => {
-    const { DSH_JA, HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('./locales/ja.js'), attempt)
-    return { dict: JA, hostErrors: HOST_ERRORS_JA, dsh: DSH_JA }
-  },
-  ko: async (attempt = 0) => {
-    const { DSH_KO, HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('./locales/ko.js'), attempt)
-    return { dict: KO, hostErrors: HOST_ERRORS_KO, dsh: DSH_KO }
-  },
-  es: async (attempt = 0) => {
-    const { DSH_ES, HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('./locales/es.js'), attempt)
-    return { dict: ES, hostErrors: HOST_ERRORS_ES, dsh: DSH_ES }
-  },
-  fr: async (attempt = 0) => {
-    const { DSH_FR, HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('./locales/fr.js'), attempt)
-    return { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR }
-  },
-  de: async (attempt = 0) => {
-    const { DSH_DE, HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
-    return { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE }
-  },
+  ja: loadStdLocale('ja', () => import('../shared/locales/ja.js')),
+  ko: loadStdLocale('ko', () => import('../shared/locales/ko.js')),
+  es: loadStdLocale('es', () => import('../shared/locales/es.js')),
+  fr: loadStdLocale('fr', () => import('../shared/locales/fr.js')),
+  de: loadStdLocale('de', () => import('../shared/locales/de.js')),
 }
 
 const loadedPacks = new Map()
@@ -136,33 +164,22 @@ let zhTwTools = null
 export function setLocaleTestHooks(hooks) {
   localeTestHooks = hooks ?? null
   for (const lang of hooks?.resetLangs ?? []) {
-    loadedPacks.delete(lang)
-    pendingLoads.delete(lang)
-    localeAttempts.delete(lang)
-    lastFailedChunkUrls.delete(lang.toLowerCase())
-    delete DICTIONARY[lang]
-    delete HOST_ERROR_TABLE[lang]
-    delete LOCAL_AGENT_HOST_ERROR_TABLE[lang]
-    delete DSH_LOCALE_PACKS[lang]
+    for (const m of [loadedPacks, pendingLoads, localeAttempts]) m.delete(lang)
+    clearChunkRetryState(lang)
+    for (const tbl of [DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS]) delete tbl[lang]
   }
 }
 
-function resolveLangKey(tag) {
-  const lower = String(tag ?? '').toLowerCase()
-  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower.startsWith('zh-hant')) return 'zh-TW'
-  if (lower.startsWith('zh')) return 'zh'
-  const primary = lower.split('-')[0]
-  return SUPPORTED_LOCALES.has(primary) ? primary : 'en'
-}
-
 export function isLocaleLoaded(tag) {
-  const lang = resolveLangKey(tag)
+  const lang = resolveLocale(tag)
   return lang === 'en' || loadedPacks.has(lang)
 }
 
 export function registerLocalePack(langId, pack) {
-  if (!SUPPORTED_LOCALES.has(langId) || !pack?.dict) return
+  if (!Object.hasOwn(LOCALE_LOADERS, langId) || !pack?.dict) return
   loadedPacks.set(langId, pack)
+  localeAttempts.delete(langId)
+  clearChunkRetryState(langId)
   DICTIONARY[langId] = pack.dict
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors
   if (pack.localAgentHostErrors) LOCAL_AGENT_HOST_ERROR_TABLE[langId] = pack.localAgentHostErrors
@@ -174,7 +191,7 @@ export function registerLocalePack(langId, pack) {
 }
 
 export function ensureLocale(tag, options = {}) {
-  const lang = resolveLangKey(tag)
+  const lang = resolveLocale(tag)
   if (lang === 'en') return Promise.resolve(null)
   if (loadedPacks.has(lang)) return Promise.resolve(loadedPacks.get(lang))
   const inflight = pendingLoads.get(lang)
@@ -188,9 +205,13 @@ export function ensureLocale(tag, options = {}) {
     for (let tries = 0; tries <= retries; tries += 1) {
       const attempt = localeAttempts.get(lang) ?? 0
       try {
-        const pack = await loader(attempt)
+        const pack = await loader(attempt, { isFinalAttempt: tries === retries })
         registerLocalePack(lang, pack)
-        return loadedPacks.get(lang) ?? pack
+        if (!loadedPacks.has(lang)) {
+          lastFailedChunkUrls.delete(lang.toLowerCase())
+          throw new Error(`Locale pack "${lang}" did not export a valid dictionary`)
+        }
+        return loadedPacks.get(lang)
       } catch (err) {
         lastErr = err
         localeAttempts.set(lang, attempt + 1)
@@ -266,8 +287,7 @@ export function installLocale(locale, options = {}) {
     syncing = true
     try {
       for (const [key, entry] of supplements) {
-        const map = locale.dicts.get(entry.ns)
-        if (![...(map?.values() ?? [])].includes(entry.source)) dropSupplement(key)
+        if (![...(locale.dicts.get(entry.ns)?.values() ?? [])].includes(entry.source)) dropSupplement(key)
       }
       for (const [langId, namespaces] of Object.entries(DSH_LOCALE_PACKS)) {
         for (const [ns, dict] of Object.entries(namespaces ?? {})) {
@@ -289,18 +309,17 @@ export function installLocale(locale, options = {}) {
 
   const syncPack = (langId) => {
     if (disposed) return
+    syncDshNamespaces()
     const pack = loadedPacks.get(langId)
     if (pack?.dict && !registeredLangs.has(langId)) {
       registeredLangs.add(langId)
       pushOff(locale.register(NAMESPACE, langId, pack.dict))
     }
-    syncDshNamespaces()
   }
 
   const ensureActive = () => {
     if (disposed) return
-    const active = locale.getLocale?.()?.active
-    const lang = resolveLangKey(active)
+    const lang = resolveLocale(locale.getLocale?.()?.active)
     if (lang !== 'en' && !loadedPacks.has(lang)) {
       void ensureLocale(lang).catch((err) => {
         console.error(`ds-bot: failed to load locale "${lang}"`, err)
@@ -329,11 +348,22 @@ export function installLocale(locale, options = {}) {
     for (const key of supplements.keys()) dropSupplement(key)
   })
 
+  const hasExplicitZhTw = (text) => Object.entries(text).some(
+    ([k, v]) => matchSupportedLocale(k) === 'zh-TW' && typeof v === 'string' && v.trim() !== '',
+  )
   const origResolveText = typeof locale.resolveText === 'function' ? locale.resolveText.bind(locale) : null
   if (origResolveText) {
     locale.resolveText = (text) => {
       const resolved = origResolveText(text)
-      if (resolveLangKey(language()) === 'zh-TW' && typeof text === 'object' && text !== null && !('zh-tw' in text) && zhTwTools?.toTraditional) {
+      if (
+        resolveLocale(language()) === 'zh-TW'
+        && typeof text === 'object'
+        && text !== null
+        && !hasExplicitZhTw(text)
+        && typeof resolved === 'string'
+        && /[\u4e00-\u9fff]/.test(resolved)
+        && zhTwTools?.toTraditional
+      ) {
         return zhTwTools.toTraditional(resolved)
       }
       return resolved
@@ -365,23 +395,25 @@ export function hostText(message) {
   const normalized = message === 'session observation was aborted'
     ? 'Reading session history timed out. Try again.'
     : message
-  const lang = resolveLangKey(language())
-  if (lang === 'en') return normalized
-  const pack = loadedPacks.get(lang)
-  if (pack?.dict && Object.hasOwn(pack.dict, normalized)) return t(normalized)
+  const lang = resolveLocale(language())
+  if (typeof normalized !== 'string' || normalized === '' || lang === 'en') return normalized
+  const dict = loadedPacks.get(lang)?.dict
+  if (dict && Object.hasOwn(dict, normalized)) return t(normalized)
+  const trimmed = normalized.trim()
+  if (dict && trimmed !== normalized && Object.hasOwn(dict, trimmed)) return t(trimmed)
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
-    if (pattern.test(normalized)) return normalized.replace(pattern, template)
+    if (pattern.test(trimmed)) return trimmed.replace(pattern, template)
   }
   return normalized
 }
 
-// Normalizes only the seam where a localized template appends guidance ("。请" / "。請")
-// right after a captured detail that already ends in "." or "。", leaving punctuation
-// inside verbatim stderr or provider text untouched.
+// Normalizes only the seam where a localized template appends a sentence period
+// (`.` before whitespace/end, or `。`) right after a captured detail that already
+// ends in `.` or `。`, leaving punctuation inside verbatim stderr/provider text untouched.
 function applyLocalAgentTemplate(message, pattern, template) {
   return message.replace(pattern, (...args) => {
     const captures = args.slice(1, -2)
-    return template.replace(/\$(\d+)(。(?=[请請]))?/g, (_match, idx, seam) => {
+    return template.replace(/\$(\d+)(\.(?=\s|$)|。)?/g, (_match, idx, seam) => {
       const value = captures[Number(idx) - 1] ?? ''
       if (!seam) return value
       return `${value.replace(/[.。]+$/, '')}${seam}`
@@ -393,7 +425,7 @@ function applyLocalAgentTemplate(message, pattern, template) {
 // labels or generic form-validation HOST_ERRORS (e.g. "… is required"); unmatched text stays raw.
 export function localAgentHostText(message) {
   if (typeof message !== 'string' || message === '') return message
-  const lang = resolveLangKey(language())
+  const lang = resolveLocale(language())
   if (lang === 'en') return message
   const trimmed = message.trim()
   for (const [pattern, template] of LOCAL_AGENT_HOST_ERROR_TABLE[lang] ?? []) {
@@ -417,9 +449,9 @@ export function localeKey() {
 }
 
 // Simplified wording that has no dictionary entry, in the script the reader chose.
-export const inReaderScript = (text, active = language()) => (resolveLangKey(active) === 'zh-TW' && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text)
+export const inReaderScript = (text, active = language()) => (resolveLocale(active) === 'zh-TW' && zhTwTools?.toTraditional ? zhTwTools.toTraditional(text) : text)
 
-export const dateLocale = () => DATE_LOCALES[resolveLangKey(language())] ?? 'en-US'
+export const dateLocale = () => LOCALE_CATALOG.find(entry => entry.id === resolveLocale(language()))?.dateLocale ?? 'en-US'
 
 // MarkdownText re-parses when `labels` changes identity, and a streaming message starts
 // over, so one object serves until the language changes the text.

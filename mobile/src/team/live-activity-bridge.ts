@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react'
 import { AppState, Platform } from 'react-native'
 import type { TeamState } from '../connection.ts'
+import { isLanguagePersistInFlight, readPersistError } from '../screens/language-persist.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
 import { onPrefsChange, readPrefs } from '../store.ts'
-import { resolvedLang } from '../ui/i18n.ts'
+import { getLang, getLangLoadError, isSelectLangInFlight, onLangChange, resolvedLang } from '../ui/i18n.ts'
 import { useTeam } from './context.tsx'
 import {
   buildLiveActivityPreviewPayload,
@@ -58,7 +59,19 @@ function clearTimers(): void {
 
 export async function refreshNativeLocaleChannels(): Promise<void> {
   if (Platform.OS !== 'android') return
-  await refreshNotificationChannels(resolvedLang())
+  // Never overwrite Android's persisted KEY_LOCALE with a pre-commit, fallback,
+  // or unpersisted locale while a language pack load or SecureStore persist is
+  // in flight or failed.
+  if (
+    isSelectLangInFlight() ||
+    getLangLoadError() !== null ||
+    isLanguagePersistInFlight() ||
+    readPersistError() !== null
+  ) {
+    return
+  }
+  const pref = getLang()
+  await refreshNotificationChannels(pref === 'system' ? 'auto' : pref)
 }
 
 export async function syncLiveActivityFromTeam(
@@ -210,6 +223,15 @@ export function useLiveActivitySync(activeChat: ChatTarget | null): void {
         force: true,
       })
     })
+    const offLang = onLangChange(() => {
+      if (isSelectLangInFlight() || getLangLoadError() !== null) return
+      void syncLiveActivityFromTeam(teamRef.current, {
+        hostId: hostRef.current,
+        activeChat: activeChatRef.current,
+        isForeground: AppState.currentState === 'active',
+        force: true,
+      })
+    })
     const appSub = AppState.addEventListener('change', next => {
       const foreground = next === 'active'
       if (foreground) {
@@ -235,6 +257,7 @@ export function useLiveActivitySync(activeChat: ChatTarget | null): void {
     })
     return () => {
       offPrefs()
+      offLang()
       appSub.remove()
     }
   }, [])

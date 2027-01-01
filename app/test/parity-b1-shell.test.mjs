@@ -7,10 +7,12 @@ import { build } from 'esbuild'
 import { scaleCss } from '../../ds-bot/src/client/css-scale.js'
 import { ensureLocale, installLocale } from '../../ds-bot/src/client/i18n.js'
 import { presetRows, presetState } from '../../ds-bot/src/client/agent-preset.js'
-import { createLocale, registerBuiltinPresetLocales } from '../ui/src/locale.js'
+import { createLocale } from '../ui/src/locale.js'
+import { registerBuiltinPresetLocales } from '../ui/src/preset-locales.js'
+import { createBuiltinPresetLocalesLoader, PRESET_LOCALES_CHUNK_PATTERN } from '../ui/src/preset-locales-loader.js'
 import { openFeed } from '../ui/src/api.js'
+import { APP_DIR, ensureFreshUiDist } from './helpers/ensure-ui-dist.mjs'
 
-const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const PRELOAD_SOURCE = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
 
 test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @media, and custom properties, and built CSS contains scaled rules', () => {
@@ -53,7 +55,9 @@ test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @
   assert.match(materialCss, /\.dsb-main\[data-classic\] \.dsb-classic-bar:not\(\[data-blank\]\)/)
 
   // Verify the built Vite CSS output actually ran the scaleAppCss plugin.
-  const builtCssFiles = readdirSync(new URL('../ui/dist/assets', import.meta.url)).filter(f => /^index-.*\.css$/.test(f))
+  ensureFreshUiDist()
+  const distAssetsDir = new URL('../ui/dist/assets', import.meta.url)
+  const builtCssFiles = readdirSync(distAssetsDir).filter(f => /^index-.*\.css$/.test(f))
   assert.ok(builtCssFiles.length >= 1, 'built index CSS asset exists')
   const builtCss = builtCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets/${f}`, import.meta.url), 'utf8')).join('\n')
   assert.match(builtCss, /var\(--bt-r,1\)/)
@@ -61,14 +65,16 @@ test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @
   assert.match(builtCss, /var\(--bt-content-fs,14px\)/)
 })
 
-test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes built-in presets in en, zh, zh-TW, and ja', async () => {
-  await Promise.all([ensureLocale('zh'), ensureLocale('zh-TW'), ensureLocale('ja')])
+test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes built-in presets across all 8 locales regardless of registration order', async () => {
+  await Promise.all(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'].map(lang => ensureLocale(lang)))
+  const bare = ['standard', 'ptc', 'minimal', 'cordis'].map(id => ({ id }))
+
+  // Order 1: registerBuiltinPresetLocales before installLocale
   const locale = createLocale('en-US', { storage: null, target: null })
   assert.ok(locale.dicts instanceof Map, 'locale exposes dicts Map')
   registerBuiltinPresetLocales(locale)
   const off = installLocale(locale)
   try {
-    const bare = ['standard', 'ptc', 'minimal', 'cordis'].map(id => ({ id }))
     assert.deepEqual(presetRows(null, bare).slice(1).map(r => r.name), ['Standard mode', 'PTC mode', 'Minimal mode', 'Creator mode'])
 
     locale.setLocale('zh')
@@ -82,8 +88,119 @@ test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes bui
     locale.setLocale('zh-TW')
     assert.equal(presetState('standard', bare).name, '標準模式')
     assert.equal(presetState('minimal', bare).name, '極簡模式')
+
+    for (const lang of ['ko', 'es', 'fr', 'de']) {
+      locale.setLocale(lang)
+      assert.notEqual(presetState('standard', bare).name, 'Standard mode', `${lang} standard preset name must not fall back to English`)
+      assert.notEqual(presetState('standard', bare).description, 'Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.', `${lang} standard preset description must not fall back to English`)
+    }
   } finally {
     off()
+    locale.dispose()
+  }
+
+  // Order 2: installLocale before async registerBuiltinPresetLocales (matches app/ui/src/main.js)
+  const asyncLocale = createLocale('ja-JP', { storage: null, target: null })
+  const offAsync = installLocale(asyncLocale)
+  try {
+    registerBuiltinPresetLocales(asyncLocale)
+    assert.equal(presetState('standard', bare).name, '標準モード')
+    assert.equal(presetState('cordis', bare).name, 'クリエイターモード')
+  } finally {
+    offAsync()
+    asyncLocale.dispose()
+  }
+})
+
+test('createBuiltinPresetLocalesLoader retries transient failures, stays retryable after exhaustion, and caches once registered', async () => {
+  const attempts = []
+  let failUntil = 3
+  const loader = createBuiltinPresetLocalesLoader({
+    retries: 1,
+    retryDelayMs: 0,
+    loadChunk: async (attempt) => {
+      attempts.push(attempt)
+      if (attempts.length <= failUntil) throw new Error(`transient-${attempt}`)
+      return { registerBuiltinPresetLocales }
+    },
+  })
+
+  const locale = createLocale('ja-JP', { storage: null, target: null })
+  const off = installLocale(locale)
+  try {
+    // First invocation exhausts its 2 attempts (0, 1) and rejects while staying retryable.
+    await assert.rejects(() => loader.ensure(locale), /transient-1/)
+    assert.deepEqual(attempts, [0, 1])
+    assert.equal(loader.isRegistered(), false)
+
+    // Subsequent retry (e.g. on locale change or online event) fails attempt 2, recovers on attempt 3.
+    // isRegistered() stays false during synchronous register() notifications so retry listeners
+    // cannot detach prematurely if a later register() call throws.
+    const registeredDuringNotify = []
+    const offSub = locale.subscribe(() => {
+      registeredDuringNotify.push(loader.isRegistered())
+    })
+    const ok = await loader.ensure(locale)
+    offSub()
+    assert.equal(ok, true)
+    assert.deepEqual(attempts, [0, 1, 2, 3])
+    assert.equal(loader.isRegistered(), true)
+    assert.ok(registeredDuringNotify.length > 0 && registeredDuringNotify.every(v => v === false))
+
+    // Once registered, further calls resolve immediately without re-importing.
+    assert.equal(await loader.ensure(locale), true)
+    assert.deepEqual(attempts, [0, 1, 2, 3])
+    assert.equal(presetState('standard', [{ id: 'standard' }]).name, '標準モード')
+  } finally {
+    off()
+    locale.dispose()
+  }
+})
+
+test('PRESET_LOCALES_CHUNK_PATTERN excludes preset-locales-loader.js and loader preserves retry listeners on mid-registration throw', async () => {
+  for (const url of [
+    'http://localhost:5173/src/preset-locales.js',
+    'http://localhost:5173/src/preset-locales.js?t=123',
+    'http://localhost:5173/assets/preset-locales-C9a1b2.js',
+    'dsh-app://ui/assets/preset-locales-AbC_123.js?retry=1',
+  ]) {
+    assert.equal(PRESET_LOCALES_CHUNK_PATTERN.test(url), true, `expected match for ${url}`)
+  }
+  for (const url of [
+    'http://localhost:5173/src/preset-locales-loader.js',
+    'http://localhost:5173/src/preset-locales-loader.js?retry=1',
+    'http://localhost:5173/assets/preset-locales-loader-C9a1b2.js',
+  ]) {
+    assert.equal(PRESET_LOCALES_CHUNK_PATTERN.test(url), false, `expected no match for ${url}`)
+  }
+
+  let shouldThrowOnSecondRegister = true
+  let retryDetached = false
+  const loader = createBuiltinPresetLocalesLoader({
+    retries: 0,
+    retryDelayMs: 0,
+    loadChunk: async () => ({
+      registerBuiltinPresetLocales(target) {
+        target.register('settings.agentPreset', 'en', { presetStandardName: 'Standard mode' })
+        if (shouldThrowOnSecondRegister) throw new Error('second-register-boom')
+        target.register('settings.agentPreset', 'zh', { presetStandardName: '标准模式' })
+      },
+    }),
+  })
+  const locale = createLocale('en-US', { storage: null, target: null })
+  const offSub = locale.subscribe(() => {
+    if (loader.isRegistered()) retryDetached = true
+  })
+  try {
+    await assert.rejects(() => loader.ensure(locale), /second-register-boom/)
+    assert.equal(loader.isRegistered(), false)
+    assert.equal(retryDetached, false, 'retry listener must not detach before registration completes')
+
+    shouldThrowOnSecondRegister = false
+    assert.equal(await loader.ensure(locale), true)
+    assert.equal(loader.isRegistered(), true)
+  } finally {
+    offSub()
     locale.dispose()
   }
 })

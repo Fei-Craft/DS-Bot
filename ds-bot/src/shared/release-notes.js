@@ -397,11 +397,11 @@ export function selectReleaseNotes(entry, locale = 'en') {
   }
   if (byLower.size === 0) return null
 
-  const raw = String(locale ?? 'en').trim().toLowerCase().replace(/_/gu, '-')
+  const raw = String(locale ?? 'en').trim().split(/[.@]/u, 1)[0].toLowerCase().replace(/_/gu, '-')
   const candidates = []
-  if (raw === 'zh-tw' || raw === 'zh-hk' || raw === 'zh-mo' || raw === 'zh-hant' || raw.startsWith('zh-hant-')) {
+  if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/u.test(raw)) {
     candidates.push('zh-tw', 'zh', 'en')
-  } else if (raw === 'zh' || raw === 'zh-cn' || raw === 'zh-sg' || raw === 'zh-hans' || raw.startsWith('zh-hans-')) {
+  } else if (/^zh(?:-(?:cn|sg|hans)(?:-|$)|$)/u.test(raw)) {
     candidates.push('zh', 'en')
   } else {
     if (raw) candidates.push(raw)

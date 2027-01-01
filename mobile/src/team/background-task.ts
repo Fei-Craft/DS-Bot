@@ -2,7 +2,7 @@ import { AppState, Platform } from 'react-native'
 import { parsePushEnvelope } from '../../../link/src/index.ts'
 import { callBot, openLink, type TeamState } from '../connection.ts'
 import { listComputers, loadComputer, loadIdentity, readPrefs } from '../store.ts'
-import { resolvedLang, setLang, t } from '../ui/i18n.ts'
+import { getLangLoadError, isForegroundLanguageActive, normalizeMobileLangPref, resolvedLang, selectLang, t, type LangPref } from '../ui/i18n.ts'
 import {
   findComputersForPushEnvelope,
   isBackgroundAuthStopError,
@@ -23,7 +23,7 @@ import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { deliverSystemNotice, isForegroundLinkOnline } from './notification-bridge.ts'
 import { readNotifyPrefsFromRecord, type NoticeEntry } from './notifications.ts'
-import { onStopKeepalive, updateBackgroundStatusText } from './notifications-native'
+import { onStopKeepalive, refreshNotificationChannels, updateBackgroundStatusText } from './notifications-native'
 
 const DEMO = process.env.EXPO_PUBLIC_DSB_DEMO === '1'
 export const BG_LIVE_DEBOUNCE_MS = 800
@@ -34,9 +34,17 @@ export interface BackgroundTaskParams {
 }
 
 async function applyStoredLanguage(): Promise<void> {
+  // When the foreground UI ReactContext is alive (e.g. a push wakeup reusing the
+  // active JS runtime), App.tsx owns global language state and native channel sync;
+  // do not overwrite an in-flight LanguageSettings selection or clobber KEY_LOCALE.
+  if (isForegroundLanguageActive()) return
   const prefs = await readPrefs().catch(() => ({} as Record<string, string>))
-  const lang = prefs.lang === 'zh' || prefs.lang === 'en' ? prefs.lang : 'system'
-  setLang(lang)
+  if (isForegroundLanguageActive()) return
+  const lang = normalizeMobileLangPref(prefs.lang) as LangPref
+  const applied = await selectLang(lang).catch(() => false)
+  if (Platform.OS === 'android' && applied && getLangLoadError() === null && !isForegroundLanguageActive()) {
+    await refreshNotificationChannels(lang === 'system' ? 'auto' : lang).catch(() => {})
+  }
 }
 
 async function handlePushWakeup(rawPayload?: string): Promise<void> {

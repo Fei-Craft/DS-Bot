@@ -114,14 +114,21 @@ export async function readPrefs(): Promise<Record<string, string>> {
   return prefsCache
 }
 let prefsCache: Record<string, string> | null = null
+let prefsWriteChain: Promise<void> = Promise.resolve()
 export function peekPrefs(): Record<string, string> | null { return prefsCache }
 const prefListeners = new Set<() => void>()
 export function onPrefsChange(listener: () => void): () => void {
   prefListeners.add(listener)
   return () => prefListeners.delete(listener)
 }
-export async function writePrefs(patch: Record<string, string>): Promise<void> {
-  prefsCache = { ...(await readPrefs()), ...patch }
-  await SecureStore.setItemAsync(PREFS, JSON.stringify(prefsCache), LOCAL)
-  prefListeners.forEach(listener => listener())
+export function writePrefs(patch: Record<string, string>): Promise<void> {
+  const run = async () => {
+    const next = { ...(await readPrefs()), ...patch }
+    await SecureStore.setItemAsync(PREFS, JSON.stringify(next), LOCAL)
+    prefsCache = next
+    prefListeners.forEach(listener => listener())
+  }
+  const op = prefsWriteChain.then(run, run)
+  prefsWriteChain = op.catch(() => {})
+  return op
 }

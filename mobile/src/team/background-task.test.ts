@@ -14,11 +14,16 @@ const hostDeviceId = deviceIdFor(hostKeys.publicKey)
 interface BgMocks {
   appState: string
   foregroundOnline: boolean
+  foregroundLangActive: boolean
+  activeLang: string
+  langLoadError: { pref: string; locale: string; message: string } | null
   prefs: Record<string, string>
   savedCursor: { boot: string; seq: number } | null
   savedCursors: { hostId: string; boot: string; seq: number }[]
   delivered: { notice: any; options: any }[]
   statusTexts: string[]
+  refreshedChannelLocales: string[]
+  setLangCalls: string[]
   liveUpdates: any[]
   liveClears: number
   cloudSession: { issuer: string; refreshToken: string } | null
@@ -28,17 +33,23 @@ interface BgMocks {
   statusTextImpl?: (text: string) => Promise<void>
   readPrefsImpl?: () => Promise<Record<string, string>>
   liveUpdateImpl?: (payload: any) => Promise<boolean>
+  selectLangImpl?: (lang: string) => Promise<boolean>
   resolveDshIdentityImpl?: (serverUrl: string, base: any) => Promise<any>
 }
 
 const mocks: BgMocks = {
   appState: 'background',
   foregroundOnline: false,
+  foregroundLangActive: false,
+  activeLang: 'system',
+  langLoadError: null,
   prefs: { notifyEnabled: 'on', notifyBgMode: 'periodic' },
   savedCursor: null,
   savedCursors: [],
   delivered: [],
   statusTexts: [],
+  refreshedChannelLocales: [],
+  setLangCalls: [],
   liveUpdates: [],
   liveClears: 0,
   cloudSession: null,
@@ -130,7 +141,27 @@ before(async () => {
         }
       }
       if (url === 'mock:bg:../ui/i18n.ts') {
-        return { format: 'module', shortCircuit: true, source: `export const setLang = () => {}; export const getLang = () => 'en'; export const resolvedLang = () => 'en'; export const t = (s) => s` }
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const isForegroundLanguageActive = () => globalThis.__bgMocks.foregroundLangActive
+            export const setLang = (v) => { globalThis.__bgMocks.setLangCalls.push(v); globalThis.__bgMocks.activeLang = v }
+            export const selectLang = async (v) => {
+              globalThis.__bgMocks.setLangCalls.push(v)
+              if (globalThis.__bgMocks.selectLangImpl) return globalThis.__bgMocks.selectLangImpl(v)
+              globalThis.__bgMocks.activeLang = v
+              return true
+            }
+            export const ensureLang = async () => 'en'
+            export const normalizeMobileLangPref = (v) => v || 'system'
+            export const getLang = () => globalThis.__bgMocks.activeLang ?? 'system'
+            export const getLangLoadError = () => globalThis.__bgMocks.langLoadError ?? null
+            export const resolvedLang = () => 'en'
+            export const withResolvedLocale = (_locale, fn) => fn()
+            export const t = (s) => s
+          `,
+        }
       }
       if (url === 'mock:bg:./notice-cursor-store.ts') {
         return {
@@ -165,6 +196,9 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const onStopKeepalive = () => () => {}
+            export const refreshNotificationChannels = async (locale) => {
+              globalThis.__bgMocks.refreshedChannelLocales.push(locale)
+            }
             export const updateBackgroundStatusText = async (text) => {
               globalThis.__bgMocks.statusTexts.push(text)
               if (globalThis.__bgMocks.statusTextImpl) await globalThis.__bgMocks.statusTextImpl(text)
@@ -219,11 +253,17 @@ function resetMocks() {
   bgMod.stopHeadlessKeepalive()
   mocks.appState = 'background'
   mocks.foregroundOnline = false
+  mocks.foregroundLangActive = false
+  mocks.activeLang = 'system'
+  mocks.langLoadError = null
+  mocks.selectLangImpl = undefined
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'periodic' }
   mocks.savedCursor = null
   mocks.savedCursors = []
   mocks.delivered = []
   mocks.statusTexts = []
+  mocks.refreshedChannelLocales = []
+  mocks.setLangCalls = []
   mocks.liveUpdates = []
   mocks.liveClears = 0
   mocks.deliverImpl = undefined
@@ -920,4 +960,48 @@ test('background push wakeup and periodic sync support official DSH Remote HTTPS
     delete mocks.resolveDshIdentityImpl
     ;(globalThis as any).__bgComputer = prevComputer
   }
+})
+
+test('background task refreshes Android notification channels with auto in follow-system mode and explicit locale otherwise', async () => {
+  resetMocks()
+  mocks.refreshedChannelLocales = []
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off' }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.refreshedChannelLocales, ['auto'])
+
+  mocks.refreshedChannelLocales = []
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'ja' }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.refreshedChannelLocales, ['ja'])
+})
+
+test('background task does not overwrite foreground language state when UI owns the ReactContext', async () => {
+  resetMocks()
+  mocks.foregroundLangActive = true
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'ja' }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.setLangCalls, [])
+  assert.deepEqual(mocks.refreshedChannelLocales, [])
+})
+
+test('background task skips Android notification channel sync when pack load fails to preserve KEY_LOCALE', async () => {
+  resetMocks()
+  mocks.activeLang = 'system'
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'ja' }
+  mocks.selectLangImpl = async () => {
+    mocks.langLoadError = { pref: 'ja', locale: 'ja', message: 'chunk load failed' }
+    throw new Error('chunk load failed')
+  }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.refreshedChannelLocales, [])
+
+  resetMocks()
+  mocks.activeLang = 'system'
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'fr' }
+  mocks.selectLangImpl = async () => {
+    mocks.langLoadError = { pref: 'fr', locale: 'fr', message: 'offline' }
+    return true
+  }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.refreshedChannelLocales, [])
 })
