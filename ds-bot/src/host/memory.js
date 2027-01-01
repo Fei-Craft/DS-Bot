@@ -1768,20 +1768,22 @@ export function install(rt) {
     // An intent or archive folder that could not be read leaves the queue untouched
     // this round so no cutoff is committed against a memory still waiting to roll back.
     if (!rollbackIntentsBlocked && archiveRows.length > 0) {
-      const left = []
+      const journaledKeys = new Set()
       for (const row of archiveRows) {
         try {
           await journalRow(row, lease)
+          journaledKeys.add(archiveRowKey(row))
         } catch {
-          left.push(row)
+          // Not landed: stays queued for the next recovery.
         }
       }
-      if (left.length !== archiveRows.length) {
-        const leftKeys = new Set(left.map(archiveRowKey))
-        const keep = row => leftKeys.has(archiveRowKey(row))
-        if (pendingArchiveRows !== undefined) pendingArchiveRows = pendingArchiveRows.filter(keep)
+      // Rows suppressed by an unresolved rollback intent stay queued until their
+      // intent resolves, or a lost intent file would lose the cutoff row with it.
+      if (journaledKeys.size > 0) {
+        const done = row => journaledKeys.has(archiveRowKey(row))
+        if (pendingArchiveRows !== undefined) pendingArchiveRows = pendingArchiveRows.filter(row => !done(row))
         for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
-          if (!keep(heldArchiveRows[index])) heldArchiveRows.splice(index, 1)
+          if (done(heldArchiveRows[index])) heldArchiveRows.splice(index, 1)
         }
         await persistPendingArchiveRows(lease)
       }
@@ -5038,8 +5040,12 @@ export function install(rt) {
     // A memory rolled back by recovery (or one whose rollback intent cannot be read
     // yet) is still the Bot's memory on disk: it is not empty.
     if (rollbackPendingFor(dirOf(ownScope(botId)))) return false
-    if (await existsAsync(dirOf(ownScope(botId)))) return false
-    return (await botMemoryEntryCount(botId).catch(() => 0)) === 0
+    // An unreadable memory is not an empty one: let the error reach the caller's
+    // fail-closed check instead of reporting the memory cleared.
+    if (await existsStrictAsync(dirOf(ownScope(botId)))) return false
+    const day = today()
+    const entries = await searchEntriesAsync(ownScope(botId))
+    return entries.filter(entry => !isExpired(entry, day)).length === 0
   })
 
   const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, auxiliaryShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, usableWindowFor, groupMemoryMask, readdGuarded: readdGuardedAsync, teamCoreLinesAsync })

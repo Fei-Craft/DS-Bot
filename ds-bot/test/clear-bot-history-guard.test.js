@@ -1348,6 +1348,68 @@ test('an unreadable live memory parent keeps the rollback intent instead of jour
   assert.equal(existsSync(pendingPath), false)
 })
 
+test('a journaled sibling cutoff does not drop the row held by an unresolved rollback intent', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_SIBLING_HOLD Keep me')
+  const journalPath = join(first.home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const intentPath = join(intentDir, 'arc-sib-hold.json')
+  const future = new Date(Date.now() + 60_000).toISOString()
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-sib-hold', dir: 'bots/b1', archive: 'archive/b1-rolled', time: future }))
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  // b1's cutoff is held by the unresolved intent; b2's journals this round.
+  writeFileSync(pendingPath, JSON.stringify([
+    { id: 'arc-sib-hold', op: 'archive', scope: 'bot:b1', time: future },
+    { id: 'arc-sibling-ok', op: 'archive', scope: 'bot:b2', time: future },
+  ]))
+  const botsDir = join(memoryDir, 'bots')
+  chmodSync(botsDir, 0o000)
+  t.after(() => { try { chmodSync(botsDir, 0o755) } catch {} })
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  const history = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  const journalRows = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.ok(journalRows.some(row => row.id === 'arc-sibling-ok'), 'the sibling cutoff is journaled')
+  assert.equal(journalRows.some(row => row.id === 'arc-sib-hold'), false, 'the held cutoff is not journaled while its rollback intent is unresolved')
+  assert.equal(existsSync(intentPath), true, 'the intent is kept')
+  assert.equal(existsSync(pendingPath), true, 'the pending queue survives the recovery round')
+  const kept = existsSync(pendingPath) ? JSON.parse(readFileSync(pendingPath, 'utf8')) : []
+  assert.ok(kept.some(row => row.id === 'arc-sib-hold'), 'the held cutoff stays queued after a sibling row journals')
+  chmodSync(botsDir, 0o755)
+  const after = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(after.ok, true, JSON.stringify(after).slice(0, 300))
+  assert.ok(after.value.rows.some(row => row.id === addRow.id), 'the restored memory keeps its history')
+  assert.equal(existsSync(intentPath), false)
+  assert.equal(existsSync(pendingPath), false)
+})
+
+test('an unreadable memory directory is not reported as empty', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_UNREADABLE_EMPTY Keep me')
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  const botsDir = join(memoryDir, 'bots')
+  chmodSync(botsDir, 0o000)
+  t.after(() => { try { chmodSync(botsDir, 0o755) } catch {} })
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  // An unreadable memory is not an empty one: the error must reach the caller.
+  await assert.rejects(rt2.botMemoryEmpty('b1'))
+  chmodSync(botsDir, 0o755)
+  assert.equal(await rt2.botMemoryEmpty('b1'), false, 'the memory counts again once the folder is readable')
+})
+
 test('an unreadable rollback intent blocks memory writes and stays recoverable', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
   const first = openMemoryHost(t, { keep: true })
   await first.rt.load()
