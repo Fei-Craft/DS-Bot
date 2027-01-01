@@ -27,7 +27,7 @@ import {
   validateMcpConfig,
   validateRegistryUrl,
 } from './catalog.js'
-import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
+import { CONTENT_HASH_LIMITS, createContentHashCache, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -853,6 +853,7 @@ export function install(rt) {
   const isReadOnly = () => rt.readOnly?.() !== undefined
   const markReadOnlyAbort = () => {
     readOnlyAbortEpoch += 1
+    lastReconciledCatalogInputsSig = null
     lastSyncSignature = null
   }
   const checkStoppedOrReadOnly = () => {
@@ -1249,6 +1250,8 @@ export function install(rt) {
     return changed
   }
 
+  const hasBundleSnapshot = () => bundlesListedOk || typeof pluginManager()?.listBundles !== 'function'
+
   async function refreshBundles() {
     const pm = pluginManager()
     if (!pm || typeof pm.listBundles !== 'function') {
@@ -1485,7 +1488,9 @@ export function install(rt) {
       : CONTENT_HASH_LIMITS.maxBytes,
   }
 
-  async function contentHashForPackage(packageName, spec, { allowOversized = false, requireInstalledDir = false, requireDir = false } = {}) {
+  const contentHashCache = createContentHashCache()
+
+  async function contentHashForPackage(packageName, spec, { allowOversized = false, requireInstalledDir = false, requireDir = false, bypassCache = false } = {}) {
     const installedDir = await installedBundleDirOf(packageName)
     const dir = requireInstalledDir ? installedDir : (installedDir ?? localPluginDirOf(spec))
     if (!dir) {
@@ -1501,7 +1506,7 @@ export function install(rt) {
     }
     try {
       const limits = allowOversized ? { maxFiles: Infinity, maxBytes: Infinity } : contentHashLimits
-      const { hash, files, bytes } = await hashPluginTreeWithRetry(dir, limits)
+      const { hash, files, bytes } = await hashPluginTreeWithRetry(dir, limits, { cache: contentHashCache, bypassCache })
       const oversized = files > contentHashLimits.maxFiles || bytes > contentHashLimits.maxBytes
       return { contentHash: hash, hashError: null, oversized, dir }
     } catch (error) {
@@ -1965,7 +1970,7 @@ export function install(rt) {
   // in-process), `dsh` (package-only bundle), or `mcp` (MCP wrapper). Secret values are
   // never inputs — the stored manifest text with `$DSH_SECRET_*` references verbatim is
   // both stable across restarts and free of secret material.
-  async function targetSecurityInputs(targetId, { activationKind, descriptor, entry, bundle, slot } = {}, { allowOversized = false, requireInstalledDir = false, requireDir = false } = {}) {
+  async function targetSecurityInputs(targetId, { activationKind, descriptor, entry, bundle, slot } = {}, { allowOversized = false, requireInstalledDir = false, requireDir = false, bypassCache = false } = {}) {
     if (activationKind === 'builtin') return { kind: 'builtin' }
     const assignedSlot = slot ?? slotOfTarget(targetId)
     if (activationKind === 'provider' && descriptor) {
@@ -1984,7 +1989,7 @@ export function install(rt) {
         ? (resolveDshBundleForEntry({ kind: 'dsh', install: { packageName: descriptor.packageName } }) ?? cachedBundles.get(descriptor.packageName) ?? bundle ?? null)
         : null
       const spec = backing?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized, dir } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized, requireInstalledDir, requireDir: Boolean(requireDir && descriptor.packageName) })
+      const { contentHash, hashError, oversized, dir } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized, requireInstalledDir, requireDir: Boolean(requireDir && descriptor.packageName), bypassCache })
       return {
         kind: 'provider',
         execution: tier.execution,
@@ -2016,7 +2021,7 @@ export function install(rt) {
       // activation boundary (never per view render) and stays inside its caps unless
       // the user has explicitly opted into hashing an oversized tree via approval.
       const spec = bundle?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized, dir } = await contentHashForPackage(packageName, spec, { allowOversized, requireInstalledDir, requireDir })
+      const { contentHash, hashError, oversized, dir } = await contentHashForPackage(packageName, spec, { allowOversized, requireInstalledDir, requireDir, bypassCache })
       return {
         kind: 'dsh',
         execution: tier.execution,
@@ -2213,7 +2218,7 @@ export function install(rt) {
   // DSH) bundle without running consent fingerprinting or routine disk tree hashing.
   // When a hash-based kill rule targets the bundle, hashes the installed tree without
   // default size caps and fails closed as `unverifiable` if unreadable/unresolvable.
-  async function evaluateHostTrustedKill(targetId, spec, bundle) {
+  async function evaluateHostTrustedKill(targetId, spec, bundle, { bypassCache = false } = {}) {
     if (spec?.activationKind === 'dsh' && spec.entry) {
       const tier = normalizeExecutionWithImplied(spec.entry, ['entry', 'process', 'worker'])
       if (!tier) {
@@ -2235,7 +2240,7 @@ export function install(rt) {
     let hashError = null
     let hashedDir = null
     if (needsHash) {
-      const hashed = await contentHashForPackage(pkg, bundle?.source ?? null, { allowOversized: true, requireInstalledDir: true })
+      const hashed = await contentHashForPackage(pkg, bundle?.source ?? null, { allowOversized: true, requireInstalledDir: true, bypassCache })
       contentHash = hashed.contentHash
       hashError = hashed.hashError
       hashedDir = hashed.dir ?? null
@@ -2243,7 +2248,7 @@ export function install(rt) {
     // Re-check in case a concurrent catalog refresh introduced a hash-based kill rule mid-await.
     if (!needsHash && hasHashKillRuleForTarget([targetId, nativeId], pkg)) {
       needsHash = true
-      const hashed = await contentHashForPackage(pkg, bundle?.source ?? null, { allowOversized: true, requireInstalledDir: true })
+      const hashed = await contentHashForPackage(pkg, bundle?.source ?? null, { allowOversized: true, requireInstalledDir: true, bypassCache })
       contentHash = hashed.contentHash
       hashError = hashed.hashError
       hashedDir = hashed.dir ?? null
@@ -2332,19 +2337,21 @@ export function install(rt) {
 
   // Compute security inputs while guarding against a concurrent catalog refresh landing
   // a new hash-based kill-list rule during the async directory resolution/hash step.
-  async function resolveSecurityInputsWithKillGuard(targetId, spec, { allowOversized = false, packageName = null, nativeId = null } = {}) {
+  async function resolveSecurityInputsWithKillGuard(targetId, spec, { allowOversized = false, packageName = null, nativeId = null, bypassCache = false } = {}) {
     await killListStore.load()
     const isHashableKind = spec?.activationKind === 'dsh' || spec?.activationKind === 'provider'
     let needsHashKill = Boolean(isHashableKind && packageName && hasHashKillRuleForTarget([targetId, nativeId], packageName))
     let inputs = await targetSecurityInputs(targetId, spec, {
       allowOversized: allowOversized || needsHashKill,
       requireDir: needsHashKill,
+      bypassCache,
     })
     if (isHashableKind && packageName && !needsHashKill && hasHashKillRuleForTarget([targetId, nativeId], packageName)) {
       needsHashKill = true
       inputs = await targetSecurityInputs(targetId, spec, {
         allowOversized: true,
         requireDir: true,
+        bypassCache,
       })
     }
     return { inputs, needsHashKill }
@@ -2352,16 +2359,16 @@ export function install(rt) {
 
   // Prepare hashed inputs if a hash-based kill rule targets the package, then verify
   // synchronously in the same microtask turn right before calling `setBundleEnabled(true)`.
-  async function ensureHashInputsBeforeEnable(targetId, spec, checkedInputs, { packageName = null, nativeId = null } = {}) {
+  async function ensureHashInputsBeforeEnable(targetId, spec, checkedInputs, { packageName = null, nativeId = null, bypassCache = false } = {}) {
     let currentInputs = checkedInputs
     const isHashableKind = spec?.activationKind === 'dsh' || spec?.activationKind === 'provider'
     if (isHashableKind && packageName && !currentInputs?.contentHash && hasHashKillRuleForTarget([targetId, nativeId], packageName)) {
       const backingBundle = backingBundleOfSpec(targetId, spec)
       if (isHostTrustedBundle(backingBundle)) {
-        const rechecked = await evaluateHostTrustedKill(targetId, spec, backingBundle)
+        const rechecked = await evaluateHostTrustedKill(targetId, spec, backingBundle, { bypassCache })
         currentInputs = rechecked.inputs
       } else {
-        const rechecked = await resolveSecurityInputsWithKillGuard(targetId, spec, { allowOversized: true, packageName, nativeId })
+        const rechecked = await resolveSecurityInputsWithKillGuard(targetId, spec, { allowOversized: true, packageName, nativeId, bypassCache })
         currentInputs = rechecked.inputs
       }
     }
@@ -2997,10 +3004,10 @@ function oversizedConsentMessage(hashError) {
   // then the kill list (absolute refusal, circuit breaker), then the consent fingerprint
   // (updated external plugins and oversized unhashed trees never run without explicit approval).
   // Returns null for builtin activations, otherwise `{ blocked?, inputs, fingerprint?, consentState? }`.
-  async function activationSecurityCheck(targetId, spec) {
+  async function activationSecurityCheck(targetId, spec, { bypassCache = false } = {}) {
     const backingBundle = backingBundleOfSpec(targetId, spec)
     if (isHostTrustedBundle(backingBundle)) {
-      const check = await evaluateHostTrustedKill(targetId, spec, backingBundle)
+      const check = await evaluateHostTrustedKill(targetId, spec, backingBundle, { bypassCache })
       return check.blocked
         ? { blocked: check.blocked, inputs: check.inputs, ...(check.kill ? { kill: check.kill } : {}) }
         : { inputs: check.inputs, fingerprint: null, consentState: null }
@@ -3017,6 +3024,7 @@ function oversizedConsentMessage(hashError) {
       allowOversized: hasOversizedApproval,
       packageName: specPkg,
       nativeId: spec?.descriptor?.id ?? null,
+      bypassCache,
     })
     if (!inputs || inputs.kind === 'builtin') return null
     if (inputs.kind === 'invalid') {
@@ -4158,7 +4166,7 @@ function oversizedConsentMessage(hashError) {
   // When `onlyPackage` is set (targeted post-recovery remount from enforceBundleGateAlignment),
   // touch only non-slot native descriptors backed by that package so unrelated blocked
   // plugins keep their recorded security status (e.g. `consent-required`).
-  async function reconcileGeneralPluginsInner({ onlyPackage = null } = {}) {
+  async function reconcileGeneralPluginsInner({ onlyIds = null, onlyPackages = null, onlyPackage = null } = {}) {
     const abortGeneralIfStoppedOrReadOnly = async () => {
       if (stopped) return true
       if (!isReadOnly()) return false
@@ -4179,6 +4187,7 @@ function oversizedConsentMessage(hashError) {
       return true
     }
     if (await abortGeneralIfStoppedOrReadOnly()) return
+    const scoped = onlyIds !== null || onlyPackages !== null
     const store = pluginStore()
     const catalogEntries = peekCatalog().entries
     const desiredActive = new Set()
@@ -4202,6 +4211,7 @@ function oversizedConsentMessage(hashError) {
     if (!onlyPackage) for (const [id, enabled] of Object.entries(store.enabled)) {
       if (enabled !== true) continue
       const entry = findKnownEntry(id, catalogEntries)
+      if (scoped && !onlyIds?.has(id) && !(onlyPackages?.has(entry?.install?.packageName ?? entry?.packageName ?? ''))) continue
       if (entry && !entry.slot && entry.kind === 'mcp') {
         desiredActive.add(id)
         const mountKey = `plugin:${id}`
@@ -4267,6 +4277,7 @@ function oversizedConsentMessage(hashError) {
       if (desc.slot) continue
       if (onlyPackage && desc.packageName !== onlyPackage) continue
       const stateKey = nativeStateKey(desc)
+      if (scoped && !onlyIds?.has(stateKey) && !onlyIds?.has(desc.id) && !(desc.packageName && onlyPackages?.has(desc.packageName))) continue
       const backing = nativeBackingBundleState(desc)
       if (backing) {
         await unmountGeneralKey(`plugin:${stateKey}`)
@@ -4360,19 +4371,19 @@ function oversizedConsentMessage(hashError) {
     for (const mountKey of activeMounts.keys()) {
       if (!mountKey.startsWith('plugin:')) continue
       const id = mountKey.slice('plugin:'.length)
-      if (onlyPackage) {
+      if (desiredActive.has(id)) continue
+      if (onlyPackage || scoped) {
         const mount = activeMounts.get(mountKey)
         const mountPkg = mount?.descriptor?.packageName
           ?? mount?.packageName
           ?? resolveIsolatedNativeDescriptor(id)?.packageName
           ?? nativePlugins.get(id)?.packageName
           ?? null
-        if (mountPkg !== onlyPackage) continue
+        if (onlyPackage && mountPkg !== onlyPackage) continue
+        if (scoped && !onlyIds?.has(id) && !onlyPackages?.has(mountPkg)) continue
       }
-      if (!desiredActive.has(id)) {
-        await unmountGeneralKey(mountKey)
-        if (runtimeStatus.delete(mountKey)) changed = true
-      }
+      await unmountGeneralKey(mountKey)
+      if (runtimeStatus.delete(mountKey)) changed = true
     }
     syncPluginToolMasks({ force: changed })
   }
@@ -4778,7 +4789,7 @@ function oversizedConsentMessage(hashError) {
   // activation-time DSH loading has already happened once at startup for bundles that
   // were enabled then; enforcement guarantees no FURTHER activation and no execution
   // after the next restart when the disable succeeds.
-  async function enforceBundleGateAlignment() {
+  async function enforceBundleGateAlignment({ onlyPackages = null } = {}) {
     if (checkStoppedOrReadOnly()) return
     const pm = pluginManager()
     if (!pm || typeof pm.setBundleEnabled !== 'function') return
@@ -4815,6 +4826,7 @@ function oversizedConsentMessage(hashError) {
     for (const bundle of cachedBundles.values()) {
       if (checkStoppedOrReadOnly()) return
       if (!bundle?.name || isSystemBundle(bundle, catalogEntries)) continue
+      if (onlyPackages && !onlyPackages.has(bundle.name)) continue
       if (!isManagedBundle(bundle, catalogEntries)) continue
       const resolvedSpecs = resolvedSpecsForBundle(bundle.name, bundle, catalogEntries)
       const matchedKeys = resolvedSpecs.map(r => r.key)
@@ -5674,6 +5686,73 @@ function oversizedConsentMessage(hashError) {
     }, { detached })
   }
 
+  function reconcileApprovedTarget({ targetIds = [], packageNames = [], slot = null } = {}) {
+    const onlyIds = new Set(targetIds.filter(Boolean))
+    const onlyPackages = new Set(packageNames.filter(Boolean))
+    return enqueueReconcile(async () => {
+      if (stopped) return
+      const abortEpochAtStart = readOnlyAbortEpoch
+      const handleReadOnly = async () => {
+        markReadOnlyAbort()
+        await unmountAll()
+        if (!stopped && isReadOnly()) lastSyncSignature = 'readonly'
+      }
+      const abortPassIfReadOnly = async () => {
+        if (stopped) return true
+        if (isReadOnly()) {
+          await handleReadOnly()
+          return true
+        }
+        if (readOnlyAbortEpoch !== abortEpochAtStart) {
+          lastSyncSignature = null
+          return true
+        }
+        return false
+      }
+      if (isReadOnly()) {
+        await handleReadOnly()
+        return
+      }
+      if (suspendingSlots || rt.hasLoaded?.() === false) {
+        lastSyncSignature = null
+        return
+      }
+      // A single bundle can back both a slot and general native providers.
+      let completed = false
+      try {
+        const slots = new Set()
+        if (!slotsSuspended()) {
+          if (slot) slots.add(slot)
+          for (const name of new Set([...slotDefaults.keys(), ...Object.keys(pluginStore().slots)])) {
+            if (onlyPackages.has(packageForTarget(desiredSlotTarget(name)))
+              || onlyPackages.has(activeMounts.get(`slot:${name}`)?.packageName)) slots.add(name)
+          }
+        }
+        for (const name of slots) {
+          await reconcileSlotInner(name)
+          if (await abortPassIfReadOnly()) return
+        }
+        if (onlyIds.size || onlyPackages.size) {
+          await reconcileGeneralPluginsInner({ onlyIds, onlyPackages })
+          if (await abortPassIfReadOnly()) return
+        }
+        if (onlyPackages.size) {
+          await enforceBundleGateAlignment({ onlyPackages })
+          if (await abortPassIfReadOnly()) return
+        }
+        for (const name of slots) {
+          if (slotsSuspended()) break
+          await disableInactiveSlotBundles(name)
+          if (await abortPassIfReadOnly()) return
+        }
+        completed = true
+      } finally {
+        // Consent was persisted before queueing. Let an unchanged store sync retry a failed pass.
+        if (!completed && !stopped && !isReadOnly()) lastSyncSignature = null
+      }
+    })
+  }
+
   function reconcileAll({ detached = false } = {}) {
     return enqueueReconcile(async () => {
       if (stopped) return
@@ -5709,13 +5788,20 @@ function oversizedConsentMessage(hashError) {
       activeReconcileAllSig = null
       activeReconcileAllDesiredSig = null
       try {
-        const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load()])
+        const [, snapshot] = await Promise.all([
+          // The view may have waited for the catalog or the queue since its first listing.
+          refreshBundles(),
+          hydrateCatalog(),
+          killListStore.load(),
+        ])
         if (await abortPassIfReadOnly()) return
         // Kill state lands before any activation gate evaluates, inside the same pass —
         // record both the kill-list generation and the installed catalog-inputs signature
         // so later view reads know whether newer kills or catalog changes need reconcile.
         await applyCatalogKillLists(snapshot)
         if (await abortPassIfReadOnly()) return
+        // A failed listing leaves the old map in place. Retry pending revocations on the next view.
+        const listed = hasBundleSnapshot()
         const reconciledKillGen = killListGeneration
         const liveCatalogEntries = peekCatalog().entries
         const catalogInputsSig = installedCatalogInputsSignature(liveCatalogEntries)
@@ -5747,8 +5833,10 @@ function oversizedConsentMessage(hashError) {
           verifiedCleanBundlesInLastPass = verifiedClean
           enforcementPassGeneration += 1
         }
-        lastReconciledCatalogInputsSig = catalogInputsSig
-        lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
+        if (listed) {
+          lastReconciledCatalogInputsSig = catalogInputsSig
+          lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
+        }
         lastSyncSignature = activeReconcileAllSig
         completed = true
       } finally {
@@ -6260,12 +6348,20 @@ function oversizedConsentMessage(hashError) {
     }
   }
 
-  // Build the unified list of all plugins (built-ins + catalog + custom + installed DSH bundles + standalone native providers).
-  async function buildPluginsView({ refreshCatalog = false, signal } = {}) {
+  const activeMountBundleDrifted = () => [...activeMounts.values()].some(mount => (
+    (mount.kind === 'provider' && nativeBackingBundleState(mount.descriptor) !== null)
+    || (mount.kind === 'dsh' && mount.packageName
+      && (!isBundleResolvable(cachedBundles.get(mount.packageName)) || !cachedBundles.get(mount.packageName)?.enabled))
+  ))
+
+  // Approval already refreshed bundles. Read the current registry snapshot so a
+  // forced refresh during hashing or activation is visible in the returned view.
+  async function buildPluginsView({ refreshCatalog = false, signal, afterApproval = false } = {}) {
     const store = pluginStore()
+    const reuse = afterApproval && !refreshCatalog
     const [, catalogSnapshot] = await Promise.all([
-      refreshBundles(),
-      catalogManager.load({ sources: store.sources, force: refreshCatalog, signal }),
+      reuse ? cachedBundles : refreshBundles(),
+      reuse ? peekCatalog() : catalogManager.load({ sources: store.sources, force: refreshCatalog, signal }),
     ])
     // A catalog fetch may carry newer kills OR changed launch args / capabilities /
     // secret references for installed targets. Re-reconcile once before building the
@@ -6281,15 +6377,12 @@ function oversizedConsentMessage(hashError) {
         || [...cachedBundles.values()].some(bundle => !isSystemBundle(bundle, catalogSnapshot.entries)
           && isManagedBundle(bundle, catalogSnapshot.entries)
           && isDsBotManagedBundle(bundle, catalogSnapshot.entries)))
-    const activeMountBundleDrifted = [...activeMounts.values()].some(mount => (
-      (mount.kind === 'provider' && nativeBackingBundleState(mount.descriptor) !== null)
-      || (mount.kind === 'dsh' && mount.packageName
-        && (!isBundleResolvable(cachedBundles.get(mount.packageName)) || !cachedBundles.get(mount.packageName)?.enabled))
-    ))
-    if ((killChanged || killListGeneration > lastReconciledKillGen || catalogInputsChanged || needsInitialConsentCheck || activeMountBundleDrifted) && !stopped && !isReadOnly()) {
-      await reconcileAll()
-    } else if (lastReconciledCatalogInputsSig === null) {
-      lastReconciledCatalogInputsSig = nextCatalogInputsSig
+    if (!stopped && !isReadOnly()) {
+      if (killChanged || killListGeneration > lastReconciledKillGen || catalogInputsChanged || needsInitialConsentCheck || activeMountBundleDrifted()) {
+        await reconcileAll()
+      } else if (lastReconciledCatalogInputsSig === null && hasBundleSnapshot()) {
+        lastReconciledCatalogInputsSig = nextCatalogInputsSig
+      }
     }
     const bundles = cachedBundles
     const items = []
@@ -6946,7 +7039,7 @@ function oversizedConsentMessage(hashError) {
             packageName: nextDshPkg,
             version: bundle.version ?? null,
           })
-          const gate = await activationSecurityCheck(id, slotSpec)
+          const gate = await activationSecurityCheck(id, slotSpec, { bypassCache: true })
           const slotPlacementUpgradeAllowed = Boolean(
             gate?.blocked?.status === 'consent-required'
             && pendingSlotConsentUpgrade
@@ -6973,6 +7066,7 @@ function oversizedConsentMessage(hashError) {
           const finalSlotInputs = await ensureHashInputsBeforeEnable(id, slotSpec, slotPreInputs, {
             packageName: bundle.name,
             nativeId: slotPreInputs.nativeId ?? null,
+            bypassCache: true,
           })
           const lateSlotBlock = syncKillBlockBeforeEnable(id, slotSpec, finalSlotInputs, {
             packageName: bundle.name,
@@ -7790,7 +7884,7 @@ function oversizedConsentMessage(hashError) {
           const gateSpec = matchesActualPkg
             ? rawGateSpec
             : { activationKind: 'dsh', entry: null, bundle: bundleNow, ...(desiredSlot ? { slot: desiredSlot } : {}) }
-          const gate = await activationSecurityCheck(gateTargetId, gateSpec)
+          const gate = await activationSecurityCheck(gateTargetId, gateSpec, { bypassCache: true })
           if (gate?.blocked) {
             runtimeStatus.set(`plugin:${gateTargetId}`, { status: gate.blocked.status, error: gate.blocked.error })
           } else {
@@ -7804,6 +7898,7 @@ function oversizedConsentMessage(hashError) {
             const finalInstallInputs = await ensureHashInputsBeforeEnable(gateTargetId, gateSpec, installPreInputs, {
               packageName: actualPkg,
               nativeId: installPreInputs.nativeId ?? null,
+              bypassCache: true,
             })
             const lateInstallBlock = finalInstallInputs?.packageName && finalInstallInputs.packageName !== actualPkg
               ? { status: 'unverifiable', error: unverifiableMessage(new Error(`Verified inputs package "${finalInstallInputs.packageName}" did not match installed package "${actualPkg}".`), { shippedWithApp: finalInstallInputs?.shippedWithApp === true || bundleNow?.availability === 'installation' }) }
@@ -7973,7 +8068,7 @@ function oversizedConsentMessage(hashError) {
         }
         assertBundlePlatformSupported(bundle)
         const spec = securitySpecForTarget(targetId) ?? { activationKind: 'dsh', entry, bundle }
-        const gate = await activationSecurityCheck(targetId, spec)
+        const gate = await activationSecurityCheck(targetId, spec, { bypassCache: true })
         if (gate?.blocked) {
           runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
           throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
@@ -7989,6 +8084,7 @@ function oversizedConsentMessage(hashError) {
         const finalToggleInputs = await ensureHashInputsBeforeEnable(targetId, spec, togglePreInputs, {
           packageName: pkgName,
           nativeId: togglePreInputs.nativeId ?? null,
+          bypassCache: true,
         })
         const lateToggleBlock = syncKillBlockBeforeEnable(targetId, spec, finalToggleInputs, {
           packageName: pkgName,
@@ -8400,7 +8496,7 @@ function oversizedConsentMessage(hashError) {
             }
           }
           if (isHostTrustedBundle(restoredBundle)) {
-            const check = await evaluateHostTrustedKill(targetId, restoredSpec, restoredBundle)
+            const check = await evaluateHostTrustedKill(targetId, restoredSpec, restoredBundle, { bypassCache: true })
             const lateRestoreBlock = check.blocked ?? syncKillBlockBeforeEnable(targetId, restoredSpec, check.inputs, {
               packageName: bundle.name,
               nativeId: check.inputs?.nativeId ?? null,
@@ -8411,6 +8507,7 @@ function oversizedConsentMessage(hashError) {
             const { inputs } = await resolveSecurityInputsWithKillGuard(targetId, restoredSpec, {
               allowOversized: hasOversizedApproval,
               packageName: bundle.name,
+              bypassCache: true,
             })
             const oversizedUnapproved = Boolean(!hasOversizedApproval && inputs?.oversized === true)
             const killed = inputs && inputs.kind === 'dsh' && !inputs.hashError ? killHitForInputs(targetId, inputs) : null
@@ -8516,7 +8613,7 @@ function oversizedConsentMessage(hashError) {
           }
         }
         if (isHostTrustedBundle(updatedBundle)) {
-          const check = await evaluateHostTrustedKill(targetId, updatedSpec, updatedBundle)
+          const check = await evaluateHostTrustedKill(targetId, updatedSpec, updatedBundle, { bypassCache: true })
           const lateUpdateHostBlock = check.blocked ?? syncKillBlockBeforeEnable(targetId, updatedSpec, check.inputs, {
             packageName: bundle.name,
             nativeId: check.inputs?.nativeId ?? null,
@@ -8528,6 +8625,7 @@ function oversizedConsentMessage(hashError) {
           const { inputs } = await resolveSecurityInputsWithKillGuard(targetId, updatedSpec, {
             allowOversized: false,
             packageName: bundle.name,
+            bypassCache: true,
           })
           const oversizedUnapproved = Boolean(inputs && inputs.kind === 'dsh'
             && (isOversizedHashError(inputs.hashError) || (!inputs.hashError && inputs.oversized === true)))
@@ -8543,7 +8641,7 @@ function oversizedConsentMessage(hashError) {
               markManagedBundle(bundle.name, updatedBundle)
               syncSignatureAfterStoreWrite(store)
               await rt.save()
-              const finalInputs = await ensureHashInputsBeforeEnable(targetId, updatedSpec, inputs, { packageName: bundle.name })
+              const finalInputs = await ensureHashInputsBeforeEnable(targetId, updatedSpec, inputs, { packageName: bundle.name, bypassCache: true })
               const lateBlock = syncKillBlockBeforeEnable(targetId, updatedSpec, finalInputs, { packageName: bundle.name })
               if (!lateBlock && typeof pm.setBundleEnabled === 'function') {
                 await enableUpdatedBundle()
@@ -8729,8 +8827,13 @@ function oversizedConsentMessage(hashError) {
       await Promise.all([refreshBundles(), killListStore.load()])
       // Apply any newly fetched catalog kill lists BEFORE evaluating or enabling the bundle
       // so approval can never start a freshly revoked plugin.
-      await loadCatalogFresh()
-      if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
+      const catalogSnapshot = await loadCatalogFresh()
+      const liveCatalogEntries = catalogSnapshot?.entries ?? peekCatalog().entries
+      const needsFullReconcile = () => lastReconciledCatalogInputsSig === null
+        || killListGeneration > lastReconciledKillGen
+        || installedCatalogInputsSignature() !== lastReconciledCatalogInputsSig
+        || activeMountBundleDrifted()
+      if (reconcileIsolatedBundleKeys(liveCatalogEntries)) {
         syncSignatureAfterStoreWrite(pluginStore())
         await rt.save()
       }
@@ -8744,7 +8847,11 @@ function oversizedConsentMessage(hashError) {
       }
       if (spec.activationKind === 'builtin') {
         // Built-in plugins are trusted by default; consent is a no-op rather than an error.
-        return { granted: true, fingerprint: null, view: await buildPluginsView() }
+        return {
+          granted: true,
+          fingerprint: null,
+          view: await buildPluginsView({ afterApproval: true }),
+        }
       }
       const backingBundle = backingBundleOfSpec(targetId, spec)
       const specPkg = backingBundle?.name
@@ -8759,7 +8866,7 @@ function oversizedConsentMessage(hashError) {
         : (backingBundle ?? (specPkg ? cachedBundles.get(specPkg) : null))
       assertBundlePlatformSupported(consentBundle)
       if (isHostTrustedBundle(backingBundle)) {
-        const check = await evaluateHostTrustedKill(targetId, spec, backingBundle)
+        const check = await evaluateHostTrustedKill(targetId, spec, backingBundle, { bypassCache: true })
         if (check.blocked) {
           if (check.kill && killListGeneration > lastReconciledKillGen && !stopped && !isReadOnly()) {
             await reconcileAll()
@@ -8778,7 +8885,7 @@ function oversizedConsentMessage(hashError) {
           || desired === targetId
           || desired === canonicalTarget
           || (desired && canonicalSlotTarget(desired) === canonicalTarget)
-        const resolvedKeys = resolvedSpecsForBundle(pkg, backingBundle, peekCatalog().entries).map(r => r.key)
+        const resolvedKeys = resolvedSpecsForBundle(pkg, backingBundle, liveCatalogEntries).map(r => r.key)
         const clearedKeys = [...new Set([targetId, ...resolvedKeys])]
         clearBlockedStatusForKeys(clearedKeys)
         const store = pluginStore()
@@ -8797,11 +8904,12 @@ function oversizedConsentMessage(hashError) {
           enforcementDisabled.delete(pkg)
         }
         const pm = pluginManager()
+        let hostBundleMutated = false
         if (shouldEnableBundle && enforcementDisabled.has(pkg)
           && pm && isBundleResolvable(backingBundle) && backingBundle.enabled === false
           && typeof pm.setBundleEnabled === 'function'
           && own(store.enabled, targetId) !== false) {
-          const lateCheck = await evaluateHostTrustedKill(targetId, spec, backingBundle)
+          const lateCheck = await evaluateHostTrustedKill(targetId, spec, backingBundle, { bypassCache: true })
           const lateSyncBlock = lateCheck.blocked ?? syncKillBlockBeforeEnable(targetId, spec, lateCheck.inputs, {
             packageName: pkg,
             nativeId: lateCheck.inputs?.nativeId ?? null,
@@ -8816,6 +8924,7 @@ function oversizedConsentMessage(hashError) {
             if (res?.application === 'restart-required') {
               enforcementDisabled.delete(pkg)
               setPendingEnableRestart(pkg, res.restartReason)
+              hostBundleMutated = true
             } else if (res?.application === 'applied') {
               const current = (await refreshBundles()).get(pkg)
               if (current?.enabled === true) {
@@ -8832,8 +8941,21 @@ function oversizedConsentMessage(hashError) {
             rt.warn?.('ds-bot: re-enabling host-trusted plugin %s failed: %s', pkg, error?.message ?? error)
           }
         }
-        await reconcileAll()
-        return { granted: true, fingerprint: null, view: await buildPluginsView() }
+        if (hostBundleMutated) await refreshBundles()
+        if (needsFullReconcile()) {
+          await reconcileAll()
+        } else {
+          await reconcileApprovedTarget({
+            targetIds: clearedKeys,
+            packageNames: [pkg],
+            slot: effectiveSlot,
+          })
+        }
+        return {
+          granted: true,
+          fingerprint: null,
+          view: await buildPluginsView({ afterApproval: true }),
+        }
       }
       // Explicit approval opts into a full unbounded content hash so oversized trees
       // are completely walked (catching any escaping symlink or unreadable file past
@@ -8848,6 +8970,7 @@ function oversizedConsentMessage(hashError) {
         allowOversized: true,
         packageName: consentSpecPkg,
         nativeId: spec.descriptor?.id ?? null,
+        bypassCache: true,
       })
       if (!inputs || inputs.kind === 'builtin') {
         throw Object.assign(new Error(`Plugin "${targetId}" is not installed or loaded.`), { code: 'bot/not-found' })
@@ -8895,7 +9018,7 @@ function oversizedConsentMessage(hashError) {
       const clearedKeys = [
         targetId,
         ...(directNativeId && directNativeId !== targetId ? [directNativeId] : []),
-        ...(inputs.packageName ? consentKeysForBundle(inputs.packageName, peekCatalog().entries) : []),
+        ...(inputs.packageName ? consentKeysForBundle(inputs.packageName, liveCatalogEntries) : []),
       ]
       if (inputs.packageName && !directNativeId && !isIsolatedNativeTarget) {
         // `buildPluginsView` folds only `findNativeForPackage(pkgName)` under the
@@ -8908,7 +9031,7 @@ function oversizedConsentMessage(hashError) {
           const nativeInputs = await targetSecurityInputs(
             nativeKey,
             { activationKind: 'provider', descriptor: nativeBacking },
-            { allowOversized: true, requireDir: hasHashKillRuleForTarget([nativeKey, nativeBacking.id], inputs.packageName) },
+            { allowOversized: true, requireDir: hasHashKillRuleForTarget([nativeKey, nativeBacking.id], inputs.packageName), bypassCache: true },
           )
           if (nativeInputs && nativeInputs.kind === 'provider' && !nativeInputs.hashError && !killHitForInputs(nativeKey, nativeInputs)) {
             store.consent[nativeKey] = {
@@ -8938,6 +9061,7 @@ function oversizedConsentMessage(hashError) {
       if (inputs.packageName && !shouldEnableBundle) {
         enforcementDisabled.delete(inputs.packageName)
       }
+      let bundleMutated = false
       if (inputs.packageName && shouldEnableBundle) {
         const pm = pluginManager()
         const bundle = cachedBundles.get(inputs.packageName)
@@ -8946,6 +9070,7 @@ function oversizedConsentMessage(hashError) {
           const finalInputs = await ensureHashInputsBeforeEnable(targetId, spec, inputs, {
             packageName: inputs.packageName,
             nativeId: spec.descriptor?.id ?? null,
+            bypassCache: true,
           })
           const lateBlock = syncKillBlockBeforeEnable(targetId, spec, finalInputs, {
             packageName: inputs.packageName,
@@ -8961,6 +9086,7 @@ function oversizedConsentMessage(hashError) {
             if (res?.application === 'restart-required') {
               enforcementDisabled.delete(bundle.name)
               setPendingEnableRestart(bundle.name, res.restartReason)
+              bundleMutated = true
             } else if (res?.application === 'applied') {
               const current = (await refreshBundles()).get(bundle.name)
               if (current?.enabled === true) {
@@ -8978,8 +9104,28 @@ function oversizedConsentMessage(hashError) {
           }
         }
       }
-      await reconcileAll()
-      return { granted: true, fingerprint: fp, view: await buildPluginsView() }
+      if (bundleMutated) await refreshBundles()
+      const scopedPackages = new Set([inputs.packageName, backingBundle?.name, consentSpecPkg].filter(Boolean))
+      for (const alias of [
+        ...(spec.entry?.install?.aliases ?? []),
+        ...(knownEntry?.install?.aliases ?? []),
+      ]) {
+        if (alias && cachedBundles.has(alias)) scopedPackages.add(alias)
+      }
+      if (needsFullReconcile()) {
+        await reconcileAll()
+      } else {
+        await reconcileApprovedTarget({
+          targetIds: clearedKeys,
+          packageNames: [...scopedPackages],
+          slot: effectiveSlot,
+        })
+      }
+      return {
+        granted: true,
+        fingerprint: fp,
+        view: await buildPluginsView({ afterApproval: true }),
+      }
     })
   }
 
@@ -9348,6 +9494,7 @@ function oversizedConsentMessage(hashError) {
       }
     }
     await unmountAll()
+    contentHashCache.clear()
   }, 'ds-bot: plugins')
 
   if (typeof ctx.on === 'function') {
@@ -9454,7 +9601,7 @@ function oversizedConsentMessage(hashError) {
   // evaluates ALL consent/catalog/alias/native keys belonging to `pkgName` so drift stored
   // under a slug/alias/native key (or explicit `allowOversized` under one of those keys)
   // is honored accurately instead of only checking `dsh:<pkgName>` and laundering drift.
-  async function evaluateMultiKeyBundleGate(pkgName, bundle, catalogEntries, { consentGoverned, reservedEngineCua }) {
+  async function evaluateMultiKeyBundleGate(pkgName, bundle, catalogEntries, { consentGoverned, reservedEngineCua, bypassCache = false }) {
     const store = pluginStore()
     const resolvedSpecs = resolvedSpecsForBundle(pkgName, bundle, catalogEntries)
     const matchedKeys = resolvedSpecs.map(r => r.key)
@@ -9465,7 +9612,7 @@ function oversizedConsentMessage(hashError) {
     let invalidManifestError = null
     for (const { key, spec } of resolvedSpecs) {
       try {
-        const inputs = await targetSecurityInputs(key, spec, { allowOversized, requireDir: needsHashKill })
+        const inputs = await targetSecurityInputs(key, spec, { allowOversized, requireDir: needsHashKill, bypassCache })
         if (!inputs || inputs.kind === 'builtin') continue
         if (inputs.kind === 'invalid') {
           if (!invalidManifestError) {
@@ -9632,7 +9779,7 @@ function oversizedConsentMessage(hashError) {
         let preInputs = null
 
         if (hostTrusted) {
-          const check = await evaluateHostTrustedKill(targetId, spec, bundle)
+          const check = await evaluateHostTrustedKill(targetId, spec, bundle, { bypassCache: true })
           if (check.blocked) {
             runtimeStatus.set(`plugin:${targetId}`, { status: check.blocked.status, error: check.blocked.error })
             throw Object.assign(new Error(check.blocked.error), { code: 'bot/refused' })
@@ -9649,6 +9796,7 @@ function oversizedConsentMessage(hashError) {
           multiGate = await evaluateMultiKeyBundleGate(cleanPkg, bundle, catalogEntries, {
             consentGoverned,
             reservedEngineCua,
+            bypassCache: true,
           })
           if (multiGate.blocked) {
             for (const key of multiGate.matchedKeys.length > 0 ? multiGate.matchedKeys : [targetId]) {
@@ -9672,6 +9820,7 @@ function oversizedConsentMessage(hashError) {
         const finalInputs = await ensureHashInputsBeforeEnable(gateCheckKey, spec, preInputs, {
           packageName: cleanPkg,
           nativeId: preInputs?.nativeId ?? nativeId,
+          bypassCache: true,
         })
         const lateBlock = syncKillBlockBeforeEnable(gateCheckKey, spec, finalInputs, {
           packageName: cleanPkg,
@@ -9880,6 +10029,7 @@ function oversizedConsentMessage(hashError) {
           const multiGate = await evaluateMultiKeyBundleGate(pkgName, backingBundle, catalogEntries, {
             consentGoverned,
             reservedEngineCua,
+            bypassCache: true,
           })
           if (multiGate.blocked) {
             for (const key of multiGate.matchedKeys.length > 0 ? multiGate.matchedKeys : [targetId]) {
@@ -9938,6 +10088,7 @@ function oversizedConsentMessage(hashError) {
           const hashed = await contentHashForPackage(targetPkg, sourceHint, {
             allowOversized: true,
             requireInstalledDir: true,
+            bypassCache: true,
           })
           hashedByPkg.set(targetPkg, {
             contentHash: hashed.contentHash,

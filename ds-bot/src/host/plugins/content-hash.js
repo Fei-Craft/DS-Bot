@@ -19,14 +19,19 @@
 // version pin and the package's own files are what executes first, and the kill
 // list covers supply-chain incidents by id, range, or hash.
 import { createHash } from 'node:crypto'
-import { lstat, readdir, readFile, readlink, realpath } from 'node:fs/promises'
-import { createReadStream } from 'node:fs'
+import { lstat, open, readdir, readFile, readlink, realpath } from 'node:fs/promises'
+import { constants, createReadStream } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const CONTENT_HASH_LIMITS = Object.freeze({
   maxFiles: 5000,
   maxBytes: 256 * 1024 * 1024,
 })
+
+// Git-style racy-clean window: entries whose mtime or ctime is within this window
+// of the scan start timestamp are never trusted from cache on subsequent lookups.
+export const CONTENT_HASH_RACY_WINDOW_MS = 2000
+export const CONTENT_HASH_CACHE_MAX_ENTRIES = 64
 
 export function formatByteLimit(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return `${bytes} byte`
@@ -102,11 +107,11 @@ function updateField(hash, value) {
   hash.update(buf)
 }
 
-async function hashFileDigestStream(filePath, remaining, createReadStreamOf = createReadStream) {
+async function hashFileDigestStream(filePath, remaining, createReadStreamOf, handle) {
   const fileHash = createHash('sha256')
   let bytes = 0
   await new Promise((resolvePromise, reject) => {
-    const stream = createReadStreamOf(filePath)
+    const stream = createReadStreamOf(filePath, handle ? { fd: handle } : undefined)
     stream.on('error', reject)
     stream.on('data', (chunk) => {
       remaining.bytes -= chunk.byteLength
@@ -172,6 +177,172 @@ export async function resolvePluginRoot(dir, { realpath: realpathOf = realpath, 
   return rootReal
 }
 
+const SKIP_DIR_CONTENTS = new Set(['node_modules', '.git'])
+
+function updateStatMeta(hash, stat) {
+  updateField(hash, `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`)
+}
+
+function recordNewestTs(current, stat) {
+  if (!Number.isFinite(stat.mtimeMs) || !Number.isFinite(stat.ctimeMs)) return Infinity
+  return Math.max(current, stat.mtimeMs, stat.ctimeMs)
+}
+
+async function collectTreeMeta(rootReal, { maxFiles = CONTENT_HASH_LIMITS.maxFiles } = {}) {
+  const rootStat = await lstat(rootReal)
+  const metaHash = createHash('sha256')
+  updateField(metaHash, 'root')
+  updateField(metaHash, rootReal)
+  updateStatMeta(metaHash, rootStat)
+  let newestTs = recordNewestTs(-Infinity, rootStat)
+  let files = 0
+  const entries = []
+
+  const walk = async (current) => {
+    const dirEntries = await readdir(current, { withFileTypes: true })
+    // Sort on NFC-normalized names in codepoint order so macOS (NFD filenames) and
+    // Linux/Windows (usually NFC) hash one tree identically.
+    dirEntries.sort((a, b) => {
+      const an = a.name.normalize('NFC')
+      const bn = b.name.normalize('NFC')
+      return an < bn ? -1 : an > bn ? 1 : 0
+    })
+    for (const entry of dirEntries) {
+      const full = join(current, entry.name)
+      const rel = relative(rootReal, full).split(sep).join('/').normalize('NFC')
+      const stat = await lstat(full)
+      newestTs = recordNewestTs(newestTs, stat)
+      if (stat.isSymbolicLink()) {
+        const target = await readlink(full)
+        // Never follow symlinks. A symlink that would leave the plugin tree means the
+        // tree's content is not self-contained: refuse to fingerprint it at all rather
+        // than binding consent to bytes outside the hashed boundary.
+        const resolvedTarget = resolve(current, target)
+        // Canonicalize existing targets via `realpath` so an intra-tree absolute
+        // symlink spelled through a symlinked ancestor (e.g. `/var/...` vs
+        // `/private/var/...` on macOS) is not misread as an escape, while also
+        // catching multi-hop chains that ultimately resolve outside `rootReal`.
+        // Dangling targets fall back to lexical resolution so escapes fail closed.
+        const canonicalTarget = await realpath(resolvedTarget).catch(() => resolvedTarget)
+        const inner = relative(rootReal, canonicalTarget)
+        const inside = inner === '' || (!isAbsolute(inner) && inner !== '..' && !inner.startsWith(`..${sep}`))
+        if (!inside) {
+          throw new ContentHashError('symlink-escape', `Symlink "${rel}" escapes the plugin directory.`)
+        }
+        const targetNfc = target.normalize('NFC')
+        updateField(metaHash, 'link')
+        updateField(metaHash, rel)
+        updateField(metaHash, targetNfc)
+        updateStatMeta(metaHash, stat)
+        entries.push({ kind: 'link', rel, targetNfc })
+        files += 1
+      } else if (stat.isDirectory()) {
+        updateField(metaHash, 'dir')
+        updateField(metaHash, rel)
+        updateStatMeta(metaHash, stat)
+        entries.push({ kind: 'dir', rel })
+        files += 1
+        if (files > maxFiles) {
+          throw new ContentHashError('too-many-files', `Plugin directory exceeds the ${maxFiles} file content hash limit.`)
+        }
+        if (!SKIP_DIR_CONTENTS.has(entry.name)) {
+          await walk(full)
+        }
+        continue
+      } else if (stat.isFile()) {
+        files += 1
+        if (files > maxFiles) {
+          throw new ContentHashError('too-many-files', `Plugin directory exceeds the ${maxFiles} file content hash limit.`)
+        }
+        updateField(metaHash, 'file')
+        updateField(metaHash, rel)
+        updateStatMeta(metaHash, stat)
+        entries.push({ kind: 'file', rel, full, size: stat.size, dev: stat.dev, ino: stat.ino })
+      } else {
+        // Sockets, fifos and device nodes have no portable content; record kind + path only.
+        updateField(metaHash, 'other')
+        updateField(metaHash, rel)
+        updateStatMeta(metaHash, stat)
+        entries.push({ kind: 'other', rel })
+        files += 1
+      }
+      if (files > maxFiles) {
+        throw new ContentHashError('too-many-files', `Plugin directory exceeds the ${maxFiles} file content hash limit.`)
+      }
+    }
+  }
+
+  await walk(rootReal)
+  return { metaSig: metaHash.digest('hex'), newestTs, files, entries }
+}
+
+// A later entry can change while earlier files are being hashed. Never read a
+// different inode, and avoid waiting for a writer if a file became a FIFO.
+const noFollow = process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0)
+const readFlags = process.platform === 'win32' ? constants.O_RDONLY
+  : constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0)
+
+async function hashCollectedFile(item, remaining, packedAsar, readFileOf, createReadStreamOf) {
+  const changed = () => new ContentHashError('symlink-escape', `Plugin file "${item.rel}" changed during hashing.`)
+  // Electron provides virtual archive entries, not disk inodes. Keep direct
+  // archive reads to avoid extracting the entry to a temporary file (#4064).
+  const virtual = packedAsar && process.versions.electron && !process.noAsar && isPackedAsarPath(item.full)
+  if (virtual || !noFollow) {
+    const current = await lstat(item.full)
+    if (!current.isFile()) throw changed()
+  }
+  let handle
+  try {
+    if (!virtual) {
+      handle = await open(item.full, readFlags)
+      const current = await handle.stat()
+      if (!current.isFile() || current.dev !== item.dev || current.ino !== item.ino) throw changed()
+    }
+    if (packedAsar && (!Number.isFinite(item.size) || item.size <= ASAR_DIRECT_READ_MAX_BYTES)) {
+      return await hashFileDigestDirect(handle ?? item.full, item.size, remaining, readFileOf)
+    }
+    return await hashFileDigestStream(item.full, remaining, createReadStreamOf, handle)
+  } catch (err) {
+    if (err.code === 'ELOOP' || err.code === 'EISDIR') throw changed()
+    throw err
+  } finally {
+    await handle?.close()
+  }
+}
+
+async function hashCollectedEntries(entries, maxBytes, {
+  packedAsar = false,
+  readFile: readFileOf = readFile,
+  createReadStream: createReadStreamOf = createReadStream,
+} = {}) {
+  const hash = createHash('sha256')
+  const remaining = { bytes: maxBytes, limit: maxBytes }
+  let totalBytes = 0
+  for (const item of entries) {
+    // Length-prefixed binary framing ensures arbitrary bytes (including NULs) inside
+    // filenames, symlink targets, or file contents can never collide across entries.
+    if (item.kind === 'link') {
+      updateField(hash, 'link')
+      updateField(hash, item.rel)
+      updateField(hash, item.targetNfc)
+    } else if (item.kind === 'dir') {
+      updateField(hash, 'dir')
+      updateField(hash, item.rel)
+    } else if (item.kind === 'file') {
+      const { digest, bytes } = await hashCollectedFile(item, remaining, packedAsar, readFileOf, createReadStreamOf)
+      totalBytes += bytes
+      updateField(hash, 'file')
+      updateField(hash, item.rel)
+      updateField(hash, String(bytes))
+      updateField(hash, digest)
+    } else {
+      updateField(hash, 'other')
+      updateField(hash, item.rel)
+    }
+  }
+  return { hash: hash.digest('hex'), bytes: totalBytes }
+}
+
 /**
  * Compute a deterministic SHA-256 over the directory tree rooted at `dir`.
  *
@@ -196,93 +367,121 @@ export async function hashPluginTree(dir, {
   // Symlink escapes are still caught strictly INSIDE the resolved tree below.
   const rootReal = await resolvePluginRoot(root)
   const packedAsar = isPackedAsarPath(rootReal) || isPackedAsarPath(root)
+  const meta = await collectTreeMeta(rootReal, { maxFiles })
+  const { hash, bytes } = await hashCollectedEntries(meta.entries, maxBytes, {
+    packedAsar,
+    readFile: readFileOf,
+    createReadStream: createReadStreamOf,
+  })
+  return { hash, files: meta.files, bytes }
+}
 
-  const hash = createHash('sha256')
-  const remaining = { bytes: maxBytes, limit: maxBytes }
-  let files = 0
-  let totalBytes = 0
+// This assumes a local filesystem with POSIX change times. A platform check
+// cannot establish those semantics on exFAT, network or shared mounts.
+const RELIABLE_CTIME_PLATFORMS = new Set(['darwin', 'linux', 'freebsd', 'openbsd', 'netbsd', 'sunos', 'aix'])
 
-  // Directory names whose contents are excluded from the hash (see module header).
-  const SKIP_DIR_CONTENTS = new Set(['node_modules', '.git'])
+/**
+ * POSIX `ctimeMs` is an unresettable metadata-change time (user-space `utimes` cannot
+ * backdate it). On Win32, `stat.ctime` is typically creation time and content rewrites
+ * followed by restoring `mtime` do not move a trusted change-time; unknown platforms
+ * are unproven. Fail closed by disabling metadata-only cache hits outside this whitelist.
+ */
+export function isReliableCtimePlatform(platform = process.platform) {
+  return typeof platform === 'string' && RELIABLE_CTIME_PLATFORMS.has(platform)
+}
 
-  // The hash covers structure + content: for each entry, its kind, its root-relative
-  // path (posix-separated and NFC-normalized so hashes are platform-stable), and either
-  // the file bytes or the symlink target text. Directory names matter because file paths do.
-  const walk = async (current) => {
-    const entries = await readdir(current, { withFileTypes: true })
-    // Sort on NFC-normalized names in codepoint order so macOS (NFD filenames) and
-    // Linux/Windows (usually NFC) hash one tree identically.
-    entries.sort((a, b) => {
-      const an = a.name.normalize('NFC')
-      const bn = b.name.normalize('NFC')
-      return an < bn ? -1 : an > bn ? 1 : 0
-    })
-    for (const entry of entries) {
-      const full = join(current, entry.name)
-      const rel = relative(rootReal, full).split(sep).join('/').normalize('NFC')
-      const stat = await lstat(full)
-      if (stat.isSymbolicLink()) {
-        const target = await readlink(full)
-        // Never follow symlinks. A symlink that would leave the plugin tree means the
-        // tree's content is not self-contained: refuse to fingerprint it at all rather
-        // than binding consent to bytes outside the hashed boundary.
-        const resolvedTarget = resolve(current, target)
-        // Canonicalize existing targets via `realpath` so an intra-tree absolute
-        // symlink spelled through a symlinked ancestor (e.g. `/var/...` vs
-        // `/private/var/...` on macOS) is not misread as an escape, while also
-        // catching multi-hop chains that ultimately resolve outside `rootReal`.
-        // Dangling targets fall back to lexical resolution so escapes fail closed.
-        const canonicalTarget = await realpath(resolvedTarget).catch(() => resolvedTarget)
-        const inner = relative(rootReal, canonicalTarget)
-        const inside = inner === '' || (!isAbsolute(inner) && inner !== '..' && !inner.startsWith(`..${sep}`))
-        if (!inside) {
-          throw new ContentHashError('symlink-escape', `Symlink "${rel}" escapes the plugin directory.`)
-        }
-        // Length-prefixed binary framing ensures arbitrary bytes (including NULs) inside
-        // filenames, symlink targets, or file contents can never collide across entries.
-        updateField(hash, 'link')
-        updateField(hash, rel)
-        updateField(hash, target.normalize('NFC'))
-        files += 1
-      } else if (stat.isDirectory()) {
-        updateField(hash, 'dir')
-        updateField(hash, rel)
-        files += 1
-        if (files > maxFiles) {
-          throw new ContentHashError('too-many-files', `Plugin directory exceeds the ${maxFiles} file content hash limit.`)
-        }
-        if (!SKIP_DIR_CONTENTS.has(entry.name)) {
-          await walk(full)
-        }
-        continue
-      } else if (stat.isFile()) {
-        files += 1
-        if (files > maxFiles) {
-          throw new ContentHashError('too-many-files', `Plugin directory exceeds the ${maxFiles} file content hash limit.`)
-        }
-        const useDirectRead = packedAsar && (!Number.isFinite(stat.size) || stat.size <= ASAR_DIRECT_READ_MAX_BYTES)
-        const { digest, bytes } = useDirectRead
-          ? await hashFileDigestDirect(full, stat.size, remaining, readFileOf)
-          : await hashFileDigestStream(full, remaining, createReadStreamOf)
-        totalBytes += bytes
-        updateField(hash, 'file')
-        updateField(hash, rel)
-        updateField(hash, String(bytes))
-        updateField(hash, digest)
-      } else {
-        // Sockets, fifos and device nodes have no portable content; record kind + path only.
-        updateField(hash, 'other')
-        updateField(hash, rel)
-        files += 1
-      }
-      if (files > maxFiles) {
-        throw new ContentHashError('too-many-files', `Plugin directory exceeds the ${maxFiles} file content hash limit.`)
-      }
+/**
+ * Create a bounded LRU cache for plugin directory SHA-256 digests.
+ *
+ * Every call still resolves `rootReal`, walks the entire tree via `lstat`, checks
+ * symlink boundaries, and enforces `maxFiles`. On reliable POSIX `ctime` platforms,
+ * cached digests are reused only when `metaSig` matches and every entry is strictly older
+ * than `cachedAt - racyWindowMs` (Git's racy-clean rule) and `bypassCache` is false.
+ * On other platforms (`win32`, unknown), `getOrHash` always re-reads live bytes and
+ * does not store metadata-only cache records.
+ */
+export function createContentHashCache({
+  maxEntries = CONTENT_HASH_CACHE_MAX_ENTRIES,
+  racyWindowMs = CONTENT_HASH_RACY_WINDOW_MS,
+  now = Date.now,
+  platform = process.platform,
+} = {}) {
+  const reliableCtime = isReliableCtimePlatform(platform)
+  const entries = new Map()
+  const invalidateRoot = (rootReal) => {
+    const prefix = `${rootReal}\0`
+    for (const key of entries.keys()) {
+      if (key.startsWith(prefix)) entries.delete(key)
     }
   }
-
-  await walk(rootReal)
-  return { hash: hash.digest('hex'), files, bytes: totalBytes }
+  return {
+    async getOrHash(dir, {
+      maxFiles = CONTENT_HASH_LIMITS.maxFiles,
+      maxBytes = CONTENT_HASH_LIMITS.maxBytes,
+      readFile: readFileOf = readFile,
+      createReadStream: createReadStreamOf = createReadStream,
+    } = {}, { bypassCache = false } = {}) {
+      if (!dir || typeof dir !== 'string') throw new TypeError('hashPluginTree requires a directory path.')
+      const scanStartedAt = now()
+      const root = resolve(dir)
+      const rootReal = await resolvePluginRoot(root)
+      const packedAsar = isPackedAsarPath(rootReal) || isPackedAsarPath(root)
+      if (bypassCache) invalidateRoot(rootReal)
+      const meta = await collectTreeMeta(rootReal, { maxFiles })
+      const key = `${rootReal}\0${maxFiles}:${maxBytes}`
+      if (reliableCtime && !bypassCache) {
+        // An approval scans without caps. Reuse it only if it fits this request.
+        const candidate = entries.has(key) ? key : `${rootReal}\0Infinity:Infinity`
+        const cached = entries.get(candidate)
+        if (
+          cached
+          && cached.files <= maxFiles && cached.bytes <= maxBytes
+          && cached.metaSig === meta.metaSig
+          && Number.isFinite(meta.newestTs)
+          && Number.isFinite(cached.newestTs)
+          && meta.newestTs < cached.cachedAt - racyWindowMs
+        ) {
+          entries.delete(candidate)
+          entries.set(candidate, cached)
+          return { hash: cached.hash, files: cached.files, bytes: cached.bytes }
+        }
+      }
+      const { hash, bytes } = await hashCollectedEntries(meta.entries, maxBytes, {
+        packedAsar,
+        readFile: readFileOf,
+        createReadStream: createReadStreamOf,
+      })
+      const record = {
+        hash,
+        files: meta.files,
+        bytes,
+        metaSig: meta.metaSig,
+        cachedAt: scanStartedAt,
+        newestTs: meta.newestTs,
+      }
+      if (reliableCtime && maxEntries > 0) {
+        entries.delete(key)
+        while (entries.size >= maxEntries) {
+          entries.delete(entries.keys().next().value)
+        }
+        entries.set(key, record)
+      }
+      return { hash, files: meta.files, bytes }
+    },
+    async invalidate(dir) {
+      if (!dir || typeof dir !== 'string') return
+      const resolved = resolve(dir)
+      invalidateRoot(resolved)
+      const real = await realpath(resolved).catch(() => null)
+      if (real && real !== resolved) invalidateRoot(real)
+    },
+    clear() {
+      entries.clear()
+    },
+    size() {
+      return entries.size
+    },
+  }
 }
 
 /**
@@ -291,13 +490,14 @@ export async function hashPluginTree(dir, {
  * attempt, and the second failure is rethrown unchanged so the caller still fails
  * closed with the real error.
  */
-export async function hashPluginTreeWithRetry(dir, limits, { hash = hashPluginTree, delayMs = 50 } = {}) {
+export async function hashPluginTreeWithRetry(dir, limits, { hash = null, delayMs = 50, cache = null, bypassCache = false } = {}) {
+  const run = hash ?? (cache ? (d, l) => cache.getOrHash(d, l, { bypassCache }) : hashPluginTree)
   try {
-    return await hash(dir, limits)
+    return await run(dir, limits)
   } catch (error) {
     if (!isAsarPath(dir) || !isTransientHashReadError(error)) throw error
     await new Promise((resolvePromise) => { setTimeout(resolvePromise, delayMs) })
-    return hash(dir, limits)
+    return run(dir, limits)
   }
 }
 
