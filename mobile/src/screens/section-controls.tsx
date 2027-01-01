@@ -160,6 +160,7 @@ export function SectionPicker({ id, onClose, disabled = false }: { id: string | 
 export function SectionSetting({ id, sectionId, disabled }: { id: string; sectionId?: string; disabled: boolean }) {
   const { team } = useTeam()
   const [open, setOpen] = useState(false)
+  if (!sectionCandidates(team).some(({ item }) => item.id === id)) return null
   const current = team?.sections?.find(section => section.id === sectionId)
   const locked = disabled || !canEditSections(team) || !team?.sections?.length
   return (

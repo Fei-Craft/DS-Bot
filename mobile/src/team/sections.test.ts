@@ -106,6 +106,15 @@ test('a deputy Main Bot appears in its saved section and can change membership',
   })
 })
 
+test('section controls have no eligible target for a hidden Bot or room', () => {
+  const withHiddenRoom = { ...team, rooms: [...team.rooms!, { id: 'hidden-room', name: 'Hidden room', hidden: true }] }
+  const candidates = ids(sectionCandidates(withHiddenRoom))
+  assert.ok(candidates.includes('group'))
+  assert.ok(!candidates.includes('hidden'))
+  assert.ok(!candidates.includes('hidden-room'))
+  assert.deepEqual(sectionCandidates(null), [])
+})
+
 test('read-only rejects all section writes, but local folding can reveal a section', () => {
   const locked = { ...team, readOnly: 'Opened in another window' }
   const actions: SectionAction[] = [
