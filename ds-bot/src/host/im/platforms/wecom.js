@@ -939,17 +939,25 @@ export default {
     // Recent typing bubbles closed by a new-message turn boundary keep their
     // owner and prefix so the old turn's residual chunks cannot open a second
     // bubble on the new callback's req_id while the new turn is running.
-    const detachedTyping = new Map() // `${chatKey}\0${turnKey}` → { prefix }
-    const detachedKeyOf = (chatKey, turnKey) => turnKey === undefined ? undefined : `${chatKey}\0${turnKey}`
-    const rememberDetached = (chatKey, turnKey, prefix) => {
-      const key = detachedKeyOf(chatKey, turnKey)
+    // Keyed by the per-attempt id when the core provides one: a new turn on the
+    // same session/turnKey is a NEW attempt, so a reply that starts with the old
+    // prefix must still stream (keying by sessionId suppressed the whole next
+    // turn whenever it opened with the same words). Callers without an attempt
+    // id (direct adapter calls) fall back to the turnKey.
+    const detachedTyping = new Map() // `${chatKey}\0a:${attemptId}` or `${chatKey}\0t:${turnKey}` → prefix
+    const detachedKeyOf = (chatKey, identity) => identity === undefined ? undefined : `${chatKey}\0${identity}`
+    const rememberDetached = (chatKey, identity, prefix) => {
+      const key = detachedKeyOf(chatKey, identity)
       if (key === undefined || prefix === '') return
       detachedTyping.delete(key)
       detachedTyping.set(key, prefix)
       while (detachedTyping.size > STREAM_TYPING_DETACHED_MAX) detachedTyping.delete(detachedTyping.keys().next().value)
     }
-    const detachedPrefixOf = (chatKey, turnKey) => {
-      const key = detachedKeyOf(chatKey, turnKey)
+    const detachedPrefixOf = (chatKey, turnKey, attemptId) => {
+      const identity = attemptId !== undefined
+        ? `a:${attemptId}`
+        : (turnKey === undefined ? undefined : `t:${turnKey}`)
+      const key = detachedKeyOf(chatKey, identity)
       return key === undefined ? undefined : detachedTyping.get(key)
     }
     // Whether the req_id a typing bubble was opened on is still usable. A
@@ -1031,7 +1039,9 @@ export default {
       // complete message via the chunk loop. Remember the detached owner's
       // prefix so its residual chunks cannot open a new bubble on the next
       // message's req_id.
-      rememberDetached(chatKey, held.owner, held.text)
+      rememberDetached(chatKey, held.attemptId !== undefined
+        ? `a:${held.attemptId}`
+        : (held.owner === undefined ? undefined : `t:${held.owner}`), held.text)
       stopTyping(chatKey)
     }
     const closePlaceholder = (chatKey, held) => {
@@ -1146,7 +1156,10 @@ export default {
           // Only tear down this stream: a newer stream may have replaced the entry.
           if (typing.get(chatKey) === held) {
             if (error?.permanent === true) retireReqId(reqId)
-            if (!stopped && !stopping.signal.aborted) typingThrottled.add(chatKey)
+            // A placeholder superseded by send() (held closed by the reply at the
+            // same moment) or by a moved req_id window did not fail on its own
+            // account: it must not silence the chat's next turn.
+            if (!stopped && !stopping.signal.aborted && error?.superseded !== true && error?.staleWindow !== true) typingThrottled.add(chatKey)
             // Nothing was opened, so drop the entry WITHOUT closePlaceholder:
             // sending a finish:true "Done." frame after a refused/failed
             // placeholder would be a phantom reply the user never asked for.
@@ -1177,7 +1190,7 @@ export default {
         return false
       }
     }
-    const onReplyStream = (chatKey, text, phase, turnKey) => {
+    const onReplyStream = (chatKey, text, phase, turnKey, attemptId) => {
       const nextText = String(text ?? '')
       let held = typing.get(chatKey)
       // A held stream whose real req_id window has expired (long turn,
@@ -1191,8 +1204,9 @@ export default {
         held = undefined
       }
       // Residual chunks of a turn closed by a new-message boundary must not
-      // open a second bubble on the new callback's req_id.
-      const detachedPrefix = detachedPrefixOf(chatKey, turnKey)
+      // open a second bubble on the new callback's req_id. A new attempt on the
+      // same session/turnKey carries a different attemptId and is NOT detached.
+      const detachedPrefix = detachedPrefixOf(chatKey, turnKey, attemptId)
       if (detachedPrefix !== undefined && nextText.startsWith(detachedPrefix)
         && (held === undefined || !held.text.startsWith(detachedPrefix))) return
       const reason = (!typingConfig.enabled ? 'disabled' : stopped || stopping.signal.aborted ? 'stopped' : typingThrottled.has(chatKey) ? 'throttled' : (typing.get(chatKey)?.reqId ?? passiveReqId(chatKey)) === undefined ? 'no-reqid' : undefined)
@@ -1207,8 +1221,10 @@ export default {
       }
       if (held === undefined) {
         if (phase === 'end') return
-        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), reqSource: 'passive', owner: turnKey, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
+        held = { id: `dsbot_s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, reqId: passiveReqId(chatKey), reqSource: 'passive', owner: turnKey, attemptId, state: 'TYPING', text: '', lastAt: 0, lastLen: 0, timer: undefined, closed: false, inFlight: false }
         typing.set(chatKey, held)
+      } else if (attemptId !== undefined) {
+        held.attemptId = attemptId
       }
       // A new attempt after a tool call restarts the accumulator from zero:
       // reset the throttle bookkeeping with it, or the new attempt stays
@@ -1639,12 +1655,18 @@ export default {
               // duplicated); the ledger above keeps an explicit retry a no-op.
               throw error
             }
-            // Non-ambiguous refusal (rate limit, retired req_id, socket gone):
-            // if a bubble was already opened, try one best-effort finish on
-            // the still-valid req_id so the partial bubble does not hang; if
-            // that fails too, fall through to the chunk loop (whose active
-            // fallback still delivers the whole answer).
-            finished = await finishTypingBestEffort(chat.key, typingHeld, fullText)
+            // Non-ambiguous refusal: if a bubble was already opened, try one
+            // best-effort finish on the still-valid req_id so the partial bubble
+            // does not hang; if that fails too, fall through to the chunk loop
+            // (whose active fallback still delivers the whole answer). A permanent
+            // refusal or a rate-limit receipt (45009/45011) must NOT be retried
+            // immediately without backoff — that only burns the passive reply
+            // quota. Skip the best-effort finish and fall straight back to the
+            // chunk loop / active message path.
+            const refusedPermanentlyOrThrottled = error?.permanent === true
+              || error?.errcode === 45009 || error?.errcode === 45011
+              || error?.code === 45009 || error?.code === 45011
+            finished = refusedPermanentlyOrThrottled ? false : await finishTypingBestEffort(chat.key, typingHeld, fullText)
           }
           typing.delete(chat.key)
           if (finished) {

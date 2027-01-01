@@ -12677,8 +12677,40 @@ test('a revoked origin does not finish a staged reply bubble with buffered typin
   await s.rt.save()
   gate.resolve({ data: 'Zm9v', mediaType: 'image/png' })
   await new Promise(done => setTimeout(done, 150))
-  assert.equal((s.fake.streamEnds ?? []).length, 0, 'the revoked origin did not receive buffered typing text')
+  assert.ok((s.fake.streamEnds ?? []).some(end => end.chatKey === 'dm-u1' && end.text === ''), 'the revoked origin closed its bubble blank instead of leaving it hanging')
+  assert.equal((s.fake.streamEnds ?? []).some(end => end.text.includes('buffered')), false, 'the revoked origin did not receive buffered typing text')
   assert.equal(s.fake.sent.length, sentBefore, 'nothing was sent to the revoked chat')
+})
+
+// 2027-01-01 review round: the same blank closure when the chat is REBOUND
+// while the staged reply prepares its media.
+test('a chat rebound during a staged reply closes the bubble blank without leaking text', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ media: true }) })
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  const gate = Promise.withResolvers()
+  let gateStarted = false
+  s.rt.mobileEndpoint = () => { gateStarted = true; return gate.promise }
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId)
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'buffered partial' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'typing started' })
+  const sentBefore = s.fake.sent.length
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'See ![pic](C:/tmp/pic.png)' }] } })
+  await waitFor(() => gateStarted, { label: 'the staged reply reached image resolution' })
+  // The chat is rebound to another Bot while async staging is still preparing.
+  await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: 'dm-u1', target: { botId: 'b' } })
+  gate.resolve({ data: 'Zm9v', mediaType: 'image/png' })
+  await new Promise(done => setTimeout(done, 150))
+  assert.ok((s.fake.streamEnds ?? []).some(end => end.chatKey === 'dm-u1' && end.text === ''), 'the rebound chat closed its bubble blank instead of leaving it hanging')
+  assert.equal((s.fake.streamEnds ?? []).some(end => end.text.includes('buffered')), false, 'the rebound chat did not receive buffered typing text')
+  assert.equal(s.fake.sent.length, sentBefore, 'nothing was sent to the rebound chat')
 })
 
 // P1-1: id-bearing actions expose (and cache) processAction's acceptance boolean.
@@ -12774,7 +12806,9 @@ test('a consumed question-card action still resolves accepted after the dedupe c
   for (let i = 0; i < 1001; i += 1) {
     await s.fake.handlers.onAction({ id: `evict-${i}`, chat: action.chat, sender: action.sender, data: 'x', messageId: i + 2 })
   }
-  assert.equal(await s.fake.handlers.onAction(action), true, 'the already-consumed action is accepted, not reported stale/false')
+  const replay = { id: 'evt-consumed', chat: { ...action.chat }, sender: { ...action.sender }, data: 'q:q1:0', messageId: 1 }
+  assert.equal(await s.fake.handlers.onAction(replay), true, 'the already-consumed action is accepted, not reported stale/false')
+  assert.equal(replay.sessionId, 'a', 'the consumed replay still names the answering session (receipt proof) even though the question left state')
   assert.equal(s.agents.get('a')?.followed, 1, 'the redelivery did not answer a second time')
 })
 

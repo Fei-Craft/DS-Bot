@@ -2555,7 +2555,7 @@ export function install(rt) {
     // already be cleared, and the closure needs the chat to finish the bubble.
     held.connId = origin.conn.id
     held.chatKey = origin.chatKey
-    try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk', sessionId) } catch { /* isolate adapter faults */ }
+    try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk', sessionId, held.attemptId) } catch { /* isolate adapter faults */ }
   }
   // The feed tap exists only while a running adapter can actually stream
   // replies and subscribes to stream events only: it must not make
@@ -3347,8 +3347,12 @@ export function install(rt) {
       }
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
       // Revoked (unpaired / rebound / stale lease): drop the pending typing text
-      // rather than finishing the bubble on a chat that no longer owns it.
-      if (before === undefined) return
+      // rather than finishing the bubble on a chat that no longer owns it, but do
+      // close the bubble the session already opened (blank: no buffered text leaks).
+      if (before === undefined) {
+        finishPendingTyping(pendingTyping, sessionId, { blank: true })
+        return
+      }
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
@@ -3373,7 +3377,10 @@ export function install(rt) {
         rt.warn('ds-bot: im outbound %s %s skipped: %s', failure.kind ?? 'image', failure.path, failure.reason)
       }
       const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (liveConn === undefined) return
+      if (liveConn === undefined) {
+        finishPendingTyping(pendingTyping, sessionId, { blank: true })
+        return
+      }
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
@@ -4891,12 +4898,24 @@ export function install(rt) {
         // the question can be gone because this very action answered it, and
         // an answer that was never durably confirmed must keep the cursor
         // back instead of being acked as consumed.
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
+        const proofRef = {}
+        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, proofRef, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
         // Same acceptance semantics as answerQuestionCard: a durably consumed
         // answer is accepted even if the question itself has already left state.
-        return consumed === 'answered'
+        if (consumed === 'answered') {
+          // As in the normal branch: name the owning session so the accepted
+          // action's answer can stream into the right chat. When the question is
+          // already gone, the confirmed receipt's proof still names the session.
+          const proven = proofRef.proof?.sessionId
+          const ownerSession = typeof found?.sessionId === 'string'
+            ? found.sessionId
+            : (typeof proven === 'string' && proven !== '' ? proven : undefined)
+          if (ownerSession !== undefined) action.sessionId = ownerSession
+          return true
+        }
+        return false
       }
       const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {

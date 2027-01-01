@@ -3601,7 +3601,7 @@ test('a transiently refused finish gets one best-effort closure and skips duplic
   const fake = await fakeWecom({ respondReply: packet => {
     if (packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true) {
       finishAttempts += 1
-      return finishAttempts === 1 ? { errcode: 45011, errmsg: 'rate limited' } : { errcode: 0, errmsg: 'ok' }
+      return finishAttempts === 1 ? { errcode: -1, errmsg: 'system busy' } : { errcode: 0, errmsg: 'ok' }
     }
     return { errcode: 0, errmsg: 'ok' }
   } })
@@ -3643,4 +3643,133 @@ test('streamThrottleMs is bounded: an oversized value falls back to the default 
   await new Promise(done => setTimeout(done, 250))
   const frames = fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)
   assert.equal(frames.length, 1, 'the oversized throttle fell back to the default window, not a 1ms overflow')
+})
+
+// ---- 2027-01-01 review round ----
+
+// A 45011 rate-limited finish must NOT be retried at once on the passive req_id
+// (it only burns the reply quota): skip the best-effort finish and let the normal
+// chunk loop deliver the whole answer.
+test('a rate-limited finish skips the best-effort retry and falls back to the chunk loop', async (t) => {
+  let finishAttempts = 0
+  const fake = await fakeWecom({ respondReply: packet => {
+    if (packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true) {
+      finishAttempts += 1
+      return { errcode: 45011, errmsg: 'rate limited' }
+    }
+    return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+  } })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-rate-finish' }, body: { msgid: 'm-rate-finish', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'partial answer', 'chunk', 'sess-a')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'partial answer'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The full final answer', replyOfSession: 'sess-a' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'markdown' && packet.body.markdown?.content === 'The full final answer')), 'the reply fell back to the chunk loop')
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(finishAttempts, 1, 'exactly one finish attempt (no immediate best-effort retry after 45011)')
+  assert.equal(fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true).length, 1, 'no second finish frame was sent')
+})
+
+// A permanently refused finish likewise skips the best-effort retry and falls
+// back to the active send path.
+test('a permanently refused finish skips the best-effort retry and falls back to the active send', async (t) => {
+  let finishAttempts = 0
+  const fake = await fakeWecom({ respondReply: packet => {
+    if (packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true) {
+      finishAttempts += 1
+      return { errcode: 40001, errmsg: 'invalid credential' }
+    }
+    if (packet.cmd === 'aibot_respond_msg' && packet.body?.msgtype === 'markdown') return { errcode: 40001, errmsg: 'invalid credential' }
+    return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+  } })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-perm-finish' }, body: { msgid: 'm-perm-finish', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'partial answer', 'chunk', 'sess-p')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'partial answer'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The full final answer', replyOfSession: 'sess-p' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown?.content === 'The full final answer')), 'the reply fell back to the active send after the permanent refusal')
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(finishAttempts, 1, 'no immediate best-effort retry after a permanent refusal')
+})
+
+// The detached marker is bound to the per-attempt id: a new turn on the SAME
+// session/turnKey whose reply starts with the old prefix still streams, while a
+// residual chunk from the detached attempt is still suppressed.
+test('detached typing is per attempt: the next turn with the same prefix still streams', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-a1' }, body: { msgid: 'm-a1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first' } } })
+  await until(() => messages.length === 1)
+  const prefix = 'OK '
+  handle.onReplyStream('u1', prefix, 'chunk', 'sess-shared', 'att-1')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-a1' && packet.body?.stream?.content === prefix))
+  // New inbound message: turn 1's bubble is detached (attribute it to attempt att-1).
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-a2' }, body: { msgid: 'm-a2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'second' } } })
+  await until(() => messages.length === 2)
+  await new Promise(done => setTimeout(done, 60))
+  // Residual chunk from the detached attempt is still suppressed...
+  handle.onReplyStream('u1', `${prefix}stale tail from the old attempt`, 'chunk', 'sess-shared', 'att-1')
+  await new Promise(done => setTimeout(done, 120))
+  assert.equal(fake.packets.some(packet => packet.headers?.req_id === 'req-a2' && packet.body?.stream?.content === `${prefix}stale tail from the old attempt`), false, 'the detached attempt residual did not open a bubble')
+  // ...but the new attempt on the same session whose reply starts with the SAME
+  // prefix streams normally.
+  const fresh = `${prefix}fresh new answer from the next turn`
+  handle.onReplyStream('u1', fresh, 'chunk', 'sess-shared', 'att-2')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-a2' && packet.body?.stream?.content === fresh)), 'the new attempt streamed even though it starts with the old prefix')
+})
+
+// A fast reply that supersedes the card-submission placeholder before the
+// placeholder frame lands must not throttle the chat: the next stream frame
+// for that turn still goes out.
+test('a placeholder superseded before its frame lands does not throttle the fast reply stream', async (t) => {
+  const fake = await fakeWecom({ respondReply: packet => {
+    // A permanent refusal on req-bad's passive markdown retires that req_id.
+    if (packet.cmd === 'aibot_respond_msg' && packet.headers?.req_id === 'req-bad' && packet.body?.msgtype === 'markdown') {
+      return { errcode: 40001, errmsg: 'invalid credential' }
+    }
+    return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+  } })
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: async msg => { messages.push(msg) }, onAction: async () => true, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // Chat callback on req-bad, then a send permanently refused on that req_id →
+  // req-bad is retired and the send falls back to aibot_send_msg.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-bad' }, body: { msgid: 'm-bad', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await until(() => messages.length === 1)
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'warmup' })
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown?.content === 'warmup'))
+  // A newer callback gives the chat a healthy passive req_id.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-good' }, body: { msgid: 'm-good', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'again' } } })
+  await until(() => messages.length === 2)
+  // Send the question card the submission event will select.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which?', buttons: [{ data: 'q:q1:0', label: 'Yes' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  // The submission arrives on the RETIRED req_id: accepted (grey-out lands),
+  // then the placeholder frame is refused as superseded before it is sent.
+  fake.push(ws, { cmd: 'aibot_event_callback', headers: { req_id: 'req-bad' }, body: { msgid: 'm-ev-fast', chattype: 'single', from: { userid: 'u1' }, event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id, selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } } })
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg' && packet.headers?.req_id === 'req-bad'))
+  await new Promise(done => setTimeout(done, 80))
+  // The fast reply streams on the chat's healthy req_id: a superseded placeholder
+  // must not have set typingThrottled for the chat.
+  const fast = 'The fast reply from the accepted action'
+  handle.onReplyStream('u1', fast, 'chunk', 'sess-fast', 'att-fast')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-good' && packet.body?.stream?.content === fast)), 'the fast reply streamed after the superseded placeholder')
 })

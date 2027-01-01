@@ -22,7 +22,7 @@ test('a command line is kept whole, never cut to its last two segments', () => {
 // obeys the same rule: a path with spaces is kept whole.
 test('a JSON body contributes its file_path under the same rules', () => {
   assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/data/prod/config.yaml","content":"…"}' } }), 'prod/config.yaml')
-  assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/home/u/my docs/notes.txt"}' } }), '/home/u/my docs/notes.txt')
+  assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/home/user/my docs/notes.txt"}' } }), '/home/user/my docs/notes.txt')
   assert.equal(approvalDetailPath({ detail: { code: '{"content":"no path here"}' } }), '')
 })
 
