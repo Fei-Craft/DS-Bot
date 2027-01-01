@@ -8,6 +8,8 @@ import { stdioBridgePath, windowsStdioBaseEnv } from './mcp-bridge.js'
 
 // The name the loopback MCP server is registered under in each thread's config.
 const MCP_SERVER = 'dsbot'
+// Unlike ordinary model calls, these IDs require a live driver callback.
+export const MCP_APPROVAL_PREFIX = 'perm-mcp-'
 const CANCEL_ACK_TIMEOUT_MS = 3_000
 const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
 const POST_KILL_CLOSE_MS = 250
@@ -79,6 +81,7 @@ export class CodexEngine {
         completedMessages: new Set(),
         anonymousTools: 0,
         cancelledTurns: new Set(),
+        pendingElicitations: new Set(),
         pendingInterrupt: undefined,
         interruptFailed: false,
         pendingStart: undefined,
@@ -121,6 +124,25 @@ export class CodexEngine {
       }
     }
     return !this.hasActiveTools(thread)
+  }
+
+  settlePendingElicitations(thread, { turnId, action = 'cancel' } = {}) {
+    if (thread === undefined) return
+    let settledAny = false
+    if (thread.pendingElicitations !== undefined && thread.pendingElicitations.size > 0) {
+      for (const pending of [...thread.pendingElicitations]) {
+        if (turnId === undefined || pending.turnId === turnId || pending.turnId === undefined || pending.turnId === null) {
+          pending.settle(action)
+          settledAny = true
+        }
+      }
+    }
+    if (settledAny && thread.drainQueue !== undefined) {
+      for (const event of thread.drainQueue()) {
+        if (event?.type === 'permission' && event.isSettled?.() === true) continue
+        thread.push(event)
+      }
+    }
   }
 
   noteToolStarted(thread, item, turnId) {
@@ -204,6 +226,7 @@ export class CodexEngine {
       for (const thread of this.threads.values()) {
         this.releaseCompaction(thread)
         this.clearActiveTools(thread)
+        this.settlePendingElicitations(thread, { action: 'cancel' })
         thread.turnId = undefined
         thread.pendingInterrupt?.settle?.('failed')
         thread.pendingInterrupt = undefined
@@ -310,6 +333,7 @@ export class CodexEngine {
         // make the next input start a turn instead of steering the live one (#1513).
         thread.completedTurnId = turnId
         this.clearActiveTools(thread, turnId)
+        this.settlePendingElicitations(thread, { turnId, action: 'cancel' })
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
         if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
           if (thread.pendingInterrupt?.turnId === turnId) {
@@ -329,7 +353,9 @@ export class CodexEngine {
       case 'turn/cancelled': {
         if (thread === undefined) break
         const turnId = params?.turn?.id ?? params?.turnId
+        thread.completedTurnId = turnId
         const becameIdle = this.clearActiveTools(thread, turnId)
+        this.settlePendingElicitations(thread, { turnId, action: 'cancel' })
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
         if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
           if (thread.pendingInterrupt?.turnId === turnId) {
@@ -342,7 +368,11 @@ export class CodexEngine {
         break
       }
       case 'thread/closed': {
-        if (thread !== undefined && this.clearActiveTools(thread)) thread.push({ type: 'idle' })
+        if (thread !== undefined) {
+          thread.turnId = undefined
+          this.settlePendingElicitations(thread, { action: 'cancel' })
+          if (this.clearActiveTools(thread)) thread.push({ type: 'idle' })
+        }
         break
       }
       case 'error': {
@@ -477,10 +507,69 @@ export class CodexEngine {
     }
     // Codex asks before every MCP tool call under `on-request`. A refusal reads as
     // "user rejected MCP tool call", so DS Bot's own loopback server is approved
-    // here: toolsFor() already narrowed what the Bot may call. Other servers and
-    // real form elicitations keep the refusal; they are not DS Bot's to approve.
-    if (method === 'mcpServer/elicitation/request' && params?.serverName === MCP_SERVER && params?._meta?.codex_approval_kind === 'mcp_tool_call') {
-      return Promise.resolve({ action: 'accept', content: null, _meta: null })
+    // here: toolsFor() already narrowed what the Bot may call. Other servers'
+    // tool-call approvals bridge to the approval card. Non-tool-call and URL-mode
+    // elicitations keep the refusal; they are not tool-call approvals.
+    if (method === 'mcpServer/elicitation/request' && params?._meta?.codex_approval_kind === 'mcp_tool_call' && params?.mode !== 'url') {
+      if (params?.serverName === MCP_SERVER) {
+        return Promise.resolve({ action: 'accept', content: null, _meta: null })
+      }
+      const thread = typeof params?.threadId === 'string' && params.threadId !== ''
+        ? [...this.threads.values()].find(entry => !entry.dead && entry.threadId === params.threadId)
+        : undefined
+      if (thread === undefined) return Promise.reject({ code: -32603, message: 'unknown thread' })
+      const hasTurnId = params?.turnId !== undefined && params?.turnId !== null
+      if (hasTurnId && (typeof params.turnId !== 'string' || params.turnId === '')) {
+        return Promise.resolve({ action: 'cancel', content: null, _meta: null })
+      }
+      if (
+        thread.forgotten
+        || this.hasPendingCancel(thread)
+        || thread.turnId === undefined
+        || (hasTurnId && (thread.cancelledTurns?.has(params.turnId) || params.turnId !== thread.turnId))
+      ) {
+        return Promise.resolve({ action: 'cancel', content: null, _meta: null })
+      }
+      const effectiveTurnId = hasTurnId ? params.turnId : thread.turnId
+      const controller = new AbortController()
+      const prefix = mcpTitle(params)
+      const rawMessage = typeof params?.message === 'string' ? cleanElicitationText(params.message) : ''
+      const shownMessage = clipText(rawMessage, 160)
+      const action = shownMessage === '' ? prefix : `${prefix}: ${shownMessage}`
+      const options = [
+        { optionId: 'accept', kind: 'allow_once', name: 'accept' },
+        { optionId: 'decline', kind: 'reject_once', name: 'decline' },
+      ]
+      return new Promise((resolve) => {
+        let settled = false
+        let pending
+        const settle = (actionResult) => {
+          if (settled) return
+          settled = true
+          thread.pendingElicitations?.delete(pending)
+          if (actionResult === 'cancel') controller.abort()
+          resolve({ action: actionResult, content: null, _meta: null })
+        }
+        pending = { turnId: effectiveTurnId, settle }
+        thread.pendingElicitations ??= new Set()
+        thread.pendingElicitations.add(pending)
+        const reply = (decision) => {
+          settle(decision === 'accept' ? 'accept' : decision === 'cancel' ? 'cancel' : 'decline')
+        }
+        thread.push({
+          type: 'permission',
+          id: `${MCP_APPROVAL_PREFIX}${Math.random().toString(36).slice(2)}`,
+          turnId: effectiveTurnId,
+          isSettled: () => settled,
+          mcpApproval: { signal: controller.signal, params },
+          reply,
+          action,
+          changes: true,
+          detail: elicitationDetailText(params),
+          cwd: thread.cwd,
+          options,
+        })
+      })
     }
     return Promise.reject({ code: -32601, message: `method not found: ${method}` })
   }
@@ -690,6 +779,22 @@ export class CodexEngine {
     // the wire so we still learn `turnId` and send `turn/interrupt` instead of
     // orphaning an active turn on Codex. All start/abort state is scoped to
     // `start` so a late reply can never clobber a newer turn.
+    // A permission request may follow the reply in the same stdout batch.
+    // Update the turn before JsonRpcPeer dispatches that next line.
+    const previousTurnId = thread.turnId
+    const acceptStart = reply => {
+      const id = reply?.turn?.id ?? reply?.id
+      if (id === undefined) return
+      if (id === thread.completedTurnId || thread.cancelledTurns?.has(id)) {
+        // Retire the displaced turn, but leave a newer turn/started notice intact.
+        if (thread.turnId !== undefined && (thread.turnId === previousTurnId || thread.turnId === id)) {
+          this.settlePendingElicitations(thread, { turnId: thread.turnId })
+          thread.turnId = undefined
+        }
+        return
+      }
+      this.activateTurn(thread, id)
+    }
     const req = peer.request('turn/start', {
       threadId: thread.threadId,
       input: codexInput(blocks),
@@ -698,6 +803,11 @@ export class CodexEngine {
     }, {
       timeout: 0,
       onBeforeSend,
+      onReply: (reply, error) => {
+        if (error || thread.pendingStart !== start || start.aborted || signal?.aborted) return
+        start.received = true
+        acceptStart(reply)
+      },
       onSent: onDispatch === undefined ? undefined : () => {
         if (start.aborted || signal?.aborted || thread.dead === true || thread.forgotten === true) return
         onDispatch()
@@ -718,8 +828,8 @@ export class CodexEngine {
         }
         return turnId
       }
-      // Notifications in the response's stdout batch run before this continuation.
-      thread.turnId = thread.completedTurnId === turnId || thread.cancelledTurns?.has(turnId) ? undefined : turnId
+      // Peers without onReply still return the turn through the promise.
+      if (!start.received) acceptStart(reply)
       return turnId
     }, (error) => {
       if (thread.pendingStart === start) thread.pendingStart = undefined
@@ -761,6 +871,7 @@ export class CodexEngine {
       return
     }
     if (thread.turnId !== turnId) {
+      this.settlePendingElicitations(thread, { turnId: thread.turnId })
       for (const [id, itemTurnId] of thread.activeTools) {
         if (itemTurnId !== turnId) thread.activeTools.delete(id)
       }
@@ -799,6 +910,7 @@ export class CodexEngine {
     try {
       signal?.throwIfAborted()
       beforeDispatch?.()
+      this.settlePendingElicitations(thread)
       if (needsWait) {
         thread.awaitingFirstPrompt = false
         thread.turnId = undefined
@@ -853,6 +965,7 @@ export class CodexEngine {
     thread.cancelledTurns ??= new Set()
     thread.cancelledTurns.add(turnId)
     if (thread.turnId === turnId) thread.turnId = undefined
+    this.settlePendingElicitations(thread, { turnId, action: 'cancel' })
     for (const event of thread.drainQueue?.() ?? []) {
       if (event?.turnId === turnId || event?.type === 'permission') {
         if (event?.type === 'permission') event.reply?.(null)
@@ -913,6 +1026,7 @@ export class CodexEngine {
     if (thread !== undefined) {
       this.releaseCompaction(thread)
       this.clearActiveTools(thread)
+      this.settlePendingElicitations(thread, { action: 'cancel' })
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
       thread.interruptFailed = false
@@ -982,6 +1096,7 @@ export class CodexEngine {
     for (const thread of this.threads.values()) {
       this.releaseCompaction(thread)
       this.clearActiveTools(thread)
+      this.settlePendingElicitations(thread, { action: 'cancel' })
       thread.turnId = undefined
       thread.pendingInterrupt?.settle?.('failed')
       thread.pendingInterrupt = undefined
@@ -1099,6 +1214,52 @@ const activityOf = item => {
   return String(kind).split('\n')[0].slice(0, 120)
 }
 const detailText = params => JSON.stringify(params ?? {})
+const BIDI_FORMAT_RE = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]+/g
+function cleanElicitationText(value) {
+  return String(value).replace(BIDI_FORMAT_RE, '').replace(CONTROL_CHARS_RE, ' ').trim()
+}
+function clipText(text, limit) {
+  if (text.length <= limit) return text
+  return text.slice(0, limit - 1).replace(/[\ud800-\udbff]$/, '') + '…'
+}
+function boundedLabel(text) {
+  const quoted = JSON.stringify(text)
+  return quoted.length <= 64 ? quoted : clipText(quoted, 63) + '"'
+}
+function formatExternalServerLabel(raw) {
+  if (typeof raw !== 'string') return '"external"'
+  const cleaned = raw.replace(BIDI_FORMAT_RE, '').replace(CONTROL_CHARS_RE, ' ')
+  return cleaned.trim() === '' ? '"external"' : boundedLabel(cleaned)
+}
+function mcpTitle(params, redact = text => text) {
+  const server = formatExternalServerLabel(typeof params.serverName === 'string' ? redact(params.serverName) : '')
+  const tool = typeof params._meta.tool_name === 'string' ? cleanElicitationText(redact(params._meta.tool_name)) : ''
+  return `[external MCP ${server}] ${tool ? 'tool ' + boundedLabel(tool) : 'tool call'}`
+}
+
+// The approval card has 500 UTF-16 units. Keep both ends of a long edit
+// visible, even when the server sends verbose metadata before tool_params.
+export function mcpApprovalReason(params, redact) {
+  const title = mcpTitle(params, redact) + '\n'
+  const args = params._meta.tool_params
+  const preview = args === undefined || args === null ? params.message ?? ''
+    : JSON.stringify(args, (_, value) => typeof value === 'string' ? redact(value) : value)
+  const text = cleanElicitationText(redact(preview))
+  const budget = 500 - title.length
+  if (text.length <= budget) return title + text
+  const half = Math.floor(budget / 2)
+  return title + clipText(text, half) + text.slice(half - budget).replace(/^[\udc00-\udfff]/, '')
+}
+function elicitationDetailText(params) {
+  if (params === null || typeof params !== 'object') return detailText(params)
+  const { serverName, _meta, ...rest } = params
+  return JSON.stringify({
+    ...(serverName === undefined ? {} : { serverName }),
+    ...(_meta === undefined ? {} : { _meta }),
+    ...rest,
+  })
+}
 
 function codexTotals(total) {
   if (total === null || typeof total !== 'object') return undefined
