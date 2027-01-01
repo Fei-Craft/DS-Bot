@@ -1446,7 +1446,7 @@ test('a damaged pending queue file is not quarantined after the write lease is l
   writeFileSync(pendingPath, damaged, 'utf8')
   rt.teamWriteLease = () => 'lease-1'
   let leaseLost = false
-  rt.assertTeamWriteLease = (lease) => {
+  rt.assertTeamWriteLease = () => {
     if (leaseLost) throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
   }
   const realReadFile = fsp.readFile
