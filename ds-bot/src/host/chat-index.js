@@ -582,6 +582,7 @@ export function install(rt) {
     return () => {
       clearInterval(timer)
       offLoaded?.()
+      offRefresh?.()
       disposed = true
       const pending = indexOpening
       indexOpening = undefined
@@ -2183,9 +2184,19 @@ export function install(rt) {
     return [...failed]
   }
 
+  const retryPendingPurges = () => {
+    if (rt.readOnly?.() !== undefined) return
+    void purgeChatIndexSessions([]).catch((error) => rt.warn('ds-bot: retrying pending chat index purges failed: %s', error))
+  }
   const offLoaded = rt.onStoreLoaded?.(({ readOnly } = {}) => {
     if (readOnly === true || rt.readOnly?.() !== undefined) return
-    void purgeChatIndexSessions([]).catch((error) => rt.warn('ds-bot: retrying pending chat index purges failed: %s', error))
+    retryPendingPurges()
+  })
+  // A read-only host skips the load retry; when it takes over as the writer, consume
+  // the pending purge file (written by a read-only clear or an earlier crash) then.
+  const offRefresh = rt.onRefresh?.(({ writable = true, tookOver = false } = {}) => {
+    if (!tookOver || !writable) return
+    retryPendingPurges()
   })
 
   const checkpointChatIndex = opts => (disposed || !chatIndex ? undefined : checkpointWal(chatIndex.db, { walPath: `${indexPath}-wal`, ...opts }))

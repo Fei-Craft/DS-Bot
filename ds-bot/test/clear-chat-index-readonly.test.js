@@ -4,7 +4,8 @@
 // and the purge rebuilds the pending set from the retired sessions at load.
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, unlinkSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { CANARY, baseTeam, dmEvents, openHost, readJson } from './clear-bot-history-helpers.js'
@@ -110,4 +111,57 @@ test('a pending file full of stale ids is consumed by the load retry without lea
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   assert.ok(!warnings.some(line => line.includes('not archived') || line.includes('rebuilding the chat index failed')), warnings.join('\n'))
+})
+
+async function waitFor(check, label) {
+  const deadline = Date.now() + 15_000
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error(label)
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+}
+
+test('a host that takes over as writer retries the retired-session chat index purge', async (t) => {
+  const events = { 'dm-1': dmEvents('dm1', 100), 'dm-2': dmEvents('dm2', 200), 'dm-b2': dmEvents('b2', 300) }
+  const a = openClearingHost(t, { keep: true, events })
+  await a.rt.load()
+  await a.rt.searchOwnChat('b1', CANARY)
+  assert.ok(indexRows(a.home, 'dm-1') > 0 && indexRows(a.home, 'dm-2') > 0, 'the old parts are indexed before the clear')
+  const origPurge = a.rt.purgeChatIndexSessions
+  a.rt.purgeChatIndexSessions = async () => []
+  await a.rt.clearBotHistory('b1')
+  a.rt.purgeChatIndexSessions = origPurge
+  assert.ok(indexRows(a.home, 'dm-1') > 0, 'the crash window left the index rows behind')
+  await a.dispose()
+
+  writeFileSync(join(a.home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-host' }))
+  const b = openClearingHost(t, { home: a.home, keep: true, events: {} })
+  await b.rt.load()
+  assert.notEqual(b.rt.readOnly(), undefined, 'the second host starts read-only while the lock is held')
+  unlinkSync(join(a.home, 'state.lock'))
+  await b.rt.refresh()
+  assert.equal(b.rt.readOnly(), undefined, 'the second host took over as writer')
+  await waitFor(() => indexRows(a.home, 'dm-1') === 0 && indexRows(a.home, 'dm-2') === 0, 'the takeover did not retry the retired-session purge')
+  await waitFor(() => !existsSync(join(a.home, 'chat-index-purge.json')), 'the pending purge file was not cleared after takeover')
+  const lines = await b.rt.searchOwnChat('b1', CANARY)
+  assert.deepEqual(lines.lines, [], 'the cleared lines stay out of the index after takeover')
+})
+
+test('a host that takes over as writer consumes a persisted pending chat index purge file', async (t) => {
+  const a = openClearingHost(t, { keep: true })
+  await a.rt.load()
+  await a.rt.searchOwnChat('b1', CANARY)
+  assert.ok(indexRows(a.home, 'dm-1') > 0 && indexRows(a.home, 'dm-2') > 0)
+  writeFileSync(join(a.home, 'chat-index-purge.json'), JSON.stringify(['dm-1', 'dm-2']))
+  await a.dispose()
+
+  writeFileSync(join(a.home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-host' }))
+  const b = openClearingHost(t, { home: a.home, keep: true, events: {} })
+  await b.rt.load()
+  assert.notEqual(b.rt.readOnly(), undefined, 'the second host starts read-only while the lock is held')
+  unlinkSync(join(a.home, 'state.lock'))
+  await b.rt.refresh()
+  assert.equal(b.rt.readOnly(), undefined, 'the second host took over as writer')
+  await waitFor(() => indexRows(a.home, 'dm-1') === 0 && indexRows(a.home, 'dm-2') === 0, 'the takeover did not consume the pending purge ids')
+  await waitFor(() => !existsSync(join(a.home, 'chat-index-purge.json')), 'the pending purge file was not cleared after takeover')
 })

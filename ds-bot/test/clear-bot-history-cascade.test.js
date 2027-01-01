@@ -839,3 +839,62 @@ test('a cleared record with late inbox input stays cleanup-only during heldBack'
   assert.deepEqual(rt.state.switching, {})
   assert.ok(archived.includes('old-1'))
 })
+
+test('a segment-note delete failure is reported as pending cleanup and retried by heldBack', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = openClearingHost(t, { beforeApply: seedArtifacts })
+  const { rt, home } = h
+  await rt.load()
+  const notesDir = join(home, 'segment-notes')
+  chmodSync(notesDir, 0o555)
+  t.after(() => { try { chmodSync(notesDir, 0o755) } catch {} })
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  chmodSync(notesDir, 0o755)
+  assert.equal(reply.ok, true, JSON.stringify(reply).slice(0, 300))
+  assert.equal(reply.value.cleanupPending, true, 'the failed note removal is reported')
+  assert.equal(existsSync(join(notesDir, 'dm-1.md')), true, 'the note file stayed on disk')
+  assert.ok(Object.keys(rt.state.switching).length > 0, 'the cleared record stays for the retry')
+  await rt.heldBack()
+  assert.deepEqual(rt.state.switching, {}, 'heldBack finishes the retried clear')
+  assert.equal(existsSync(join(notesDir, 'dm-1.md')), false, 'the old note is removed on retry')
+  assert.equal(existsSync(join(notesDir, 'dm-2.md')), false, 'the old note is removed on retry')
+  assert.equal(existsSync(join(notesDir, 'dm-b2.md')), true, 'another Bot keeps its note')
+})
+
+test('clearing chat history deletes the retired parts durable resolved views', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, home } = h
+  await rt.load()
+  await rt.setResolvedViews('dm-1', { '@7:view-1': { view: { title: 'CANARY_RESOLVED_VIEW' } } })
+  await rt.setResolvedViews('dm-2', { '@3:view-2': { view: { title: 'CANARY_RESOLVED_OLD' } } })
+  await rt.setResolvedViews('dm-b2', { '@1:view-b2': { view: { title: 'CANARY_RESOLVED_B2' } } })
+  const viewsDir = join(home, 'resolved-views')
+  assert.equal(existsSync(join(viewsDir, 'dm-1.json')), true)
+  const reply = await rt.clearBotHistory('b1')
+  assert.equal(reply.sessionId !== undefined, true, JSON.stringify(reply))
+  assert.equal(existsSync(join(viewsDir, 'dm-1.json')), false, 'the old part resolved views are deleted')
+  assert.equal(existsSync(join(viewsDir, 'dm-2.json')), false, 'the retired current part resolved views are deleted')
+  assert.equal(existsSync(join(viewsDir, 'dm-b2.json')), true, 'another Bot keeps its resolved views')
+  const query = await rt.channelCall('resolved-views', { sessionId: 'dm-1', keys: ['@7:view-1'] })
+  assert.equal(query.ok, true, JSON.stringify(query).slice(0, 300))
+  assert.equal(query.value?.entries?.['@7:view-1'], undefined, 'a retired session no longer returns the pre-clear view')
+})
+
+test('heldBack deletes the resolved views of a cleared part replayed after a crash', async (t) => {
+  const team = baseTeam({ switching: { 'old-1': { botId: 'b1', archiveOnly: true, cleared: true, since: 1 } } })
+  team.bots.b1.sessionId = 'fresh-2'
+  team.bots.b1.segments = []
+  team.bots.b1.retiredChatSessions = ['old-1']
+  const h = openHost(t, {
+    team,
+    events: { 'old-1': dmEvents('o1', 100), 'fresh-2': dmEvents('f2', 200), 'dm-b2': dmEvents('b2', 300) },
+    beforeApply: (home) => {
+      writeJson(join(home, 'resolved-views', 'old-1.json'), { '@7:view-1': { view: { title: 'CANARY_REPLAY_VIEW' } } })
+    },
+  })
+  const { rt, home } = h
+  await rt.load()
+  assert.equal(existsSync(join(home, 'resolved-views', 'old-1.json')), true)
+  await rt.heldBack()
+  assert.deepEqual(rt.state.switching, {})
+  assert.equal(existsSync(join(home, 'resolved-views', 'old-1.json')), false, 'the replayed clear deletes the old resolved views')
+})

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -1145,4 +1147,81 @@ test('a failed whole-Bot side-chat clear does not cache an empty list over the s
   const second = await rt.clearBotSideChats('b1', ['s-old'])
   assert.equal(second, true)
   assert.equal(existsSync(join(sideDir, 'b1.json')), false, 'the scoped retry finds the saved file on disk and removes it')
+})
+
+test('a scoped side-chat clear disk re-check keeps a concurrently created fresh chat', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'CANARY_OLD_SIDE', answer: 'a', status: 'done', createdAt: 3 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  const sideDir = join(home, 'side')
+  const sideFile = join(sideDir, 'b1.json')
+  // Leave the cache empty while the file still holds the old chat: a failed sideClose write.
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  await rt.sideClose({ chatId: 'old' })
+  chmodSync(sideDir, 0o755)
+  assert.deepEqual(chatsOf(rt, 'b1'), [], 'the failed close emptied the cache only')
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['old'], 'the old chat is still on disk')
+  const realReadFile = fsp.readFile
+  let armed = true
+  let releaseRead
+  let readCaptured
+  const captured = new Promise(resolve => { readCaptured = resolve })
+  const release = new Promise(resolve => { releaseRead = resolve })
+  fsp.readFile = async (path, ...rest) => {
+    if (armed && path === sideFile) {
+      armed = false
+      const bytes = await realReadFile(path, ...rest)
+      readCaptured()
+      await release
+      return bytes
+    }
+    return realReadFile(path, ...rest)
+  }
+  syncBuiltinESMExports()
+  try {
+    const clearing = rt.clearBotSideChats('b1', ['s-old'])
+    await captured
+    const created = await rt.sideNew({ sessionId: 's-now' })
+    releaseRead()
+    const cleared = await clearing
+    assert.equal(cleared, true)
+    assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), [created.chatId], 'the fresh chat stays in the live list')
+    assert.deepEqual(chatsFile(home).map(chat => chat.id), [created.chatId], 'the fresh chat survives on disk')
+    assert.equal(readFileSync(sideFile, 'utf8').includes('CANARY_OLD_SIDE'), false, 'the old chat is gone from disk')
+  } finally {
+    armed = false
+    releaseRead()
+    fsp.readFile = realReadFile
+    syncBuiltinESMExports()
+  }
+})
+
+test('a scoped side-chat clear removes a closed chat still on disk while another chat stays cached', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'CANARY_OLD_SIDE', answer: 'a', status: 'done', createdAt: 3 }] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 3, entries: [{ id: 'e-fresh', question: 'fresh q', answer: 'fresh a', status: 'done', createdAt: 5 }] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  await rt.sideClose({ chatId: 'old' })
+  chmodSync(sideDir, 0o755)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'], 'the cache dropped the closed chat')
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['old', 'fresh'], 'the failed close left the old chat on disk')
+  const cleared = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(cleared, true)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'], 'the cached fresh chat stays')
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['fresh'], 'the stale closed chat is removed from disk')
+  assert.equal(readFileSync(join(sideDir, 'b1.json'), 'utf8').includes('CANARY_OLD_SIDE'), false)
 })

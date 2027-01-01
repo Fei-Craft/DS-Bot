@@ -25,7 +25,7 @@
 // provider's prefix cache holds; a fresh part, or a checkpoint (which breaks the cache
 // anyway), freezes it anew.
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { appendFile, mkdir, open as openFile, readdir, readFile, rename, stat, truncate, unlink } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { setImmediate as yieldToLoop } from 'node:timers/promises'
@@ -166,6 +166,17 @@ export function install(rt) {
   // Set when an intent file or the archive folder could not be read transiently:
   // pending archive rows wait for a later recovery instead of being journaled.
   let rollbackIntentsBlocked = false
+  // Set when an intent file or the intent folder could not be read at all, so the
+  // Bot memory its rollback targets is unknown: every Bot memory write waits.
+  let rollbackTargetsUnknown = false
+  const rollbackPendingFor = (dir) => {
+    if (rollbackTargetsUnknown) return true
+    const target = resolve(dir)
+    for (const pending of unresolvedRollbackDirs.values()) {
+      if (resolve(pending) === target) return true
+    }
+    return false
+  }
   const mergeArchiveRows = (...lists) => {
     const rows = []
     const seen = new Set()
@@ -224,17 +235,29 @@ export function install(rt) {
     try {
       rows = await readPendingArchiveRowsFile()
     } catch (error) {
-      if (error?.code === 'ENOENT' || error?.damaged === true) return true
+      if (error?.code === 'ENOENT' || error?.damaged === true) {
+        checkLease()
+        return true
+      }
       try {
         const info = await stat(pendingArchiveRowsPath)
-        if (!info.isFile()) return true
+        if (!info.isFile()) {
+          checkLease()
+          return true
+        }
       } catch (statError) {
-        if (statError?.code === 'ENOENT') return true
+        if (statError?.code === 'ENOENT') {
+          checkLease()
+          return true
+        }
       }
       return false
     }
     const remaining = rows.filter(entry => archiveRowKey(entry) !== key)
-    if (remaining.length === rows.length) return true
+    if (remaining.length === rows.length) {
+      checkLease()
+      return true
+    }
     let temp
     try {
       checkLease()
@@ -368,12 +391,14 @@ export function install(rt) {
   }
   const recoverArchiveRollbacks = async (lease) => {
     rollbackIntentsBlocked = false
+    rollbackTargetsUnknown = false
     let names
     try {
       names = await readdir(archiveRollbacksDir)
     } catch (error) {
       if (error?.code === 'ENOENT') return
       rollbackIntentsBlocked = true
+      rollbackTargetsUnknown = true
       rt.warn('ds-bot: archive rollback intents could not be read: %s', error)
       return
     }
@@ -398,6 +423,7 @@ export function install(rt) {
         // A transient read error is not a missing or damaged intent: keep the file
         // and leave the pending rows for a later recovery.
         rollbackIntentsBlocked = true
+        rollbackTargetsUnknown = true
         rt.warn('ds-bot: archive rollback intent %s could not be read: %s', file, error)
         continue
       }
@@ -438,9 +464,9 @@ export function install(rt) {
       unresolvedRollbackDirs.set(intent.id, resolve(dir))
       try {
         assertWriteLease(lease, 'memory/recover')
-        if (!await existsAsync(dir)) {
+        if (!await existsStrictAsync(dir)) {
           const archive = await resolveRollbackArchivePath(intent)
-          if (archive === undefined || !await existsAsync(archive)) {
+          if (archive === undefined || !await existsStrictAsync(archive)) {
             // Neither the live directory nor its archive exists: the intent can never
             // restore anything, so drop it only after the file is really gone.
             if (await dropIntentFile(file)) {
@@ -460,12 +486,15 @@ export function install(rt) {
             await syncDir(dirname(archive))
           }
         }
-        if (!await existsAsync(dir)) continue
+        if (!await existsStrictAsync(dir)) continue
         // The memory directory is active again: allow writes and drop the pending row.
         unresolvedRollbackDirs.delete(intent.id)
         assertWriteLease(lease, 'memory/recover')
         const cleaned = await removePendingArchiveRowFromDisk({ id: intent.id, op: 'archive' }, lease)
         if (!cleaned) continue
+        // The pending queue read can await and lose the lease: do not unlink the
+        // intent without the fence, or the next writer's recovery misses it.
+        assertWriteLease(lease, 'memory/recover')
         forgetPendingArchiveRow({ id: intent.id })
         await unlink(file).catch(error => { if (error?.code !== 'ENOENT') throw error })
         await syncDir(archiveRollbacksDir).catch(() => {})
@@ -516,10 +545,13 @@ export function install(rt) {
   const readPendingArchiveRows = async () => mergeArchiveRows(await readDiskPendingArchiveRows(), heldArchiveRows)
   // A damaged queue file is kept beside the new one as evidence instead of being
   // overwritten. A directory or permission block in its place is left untouched.
-  const quarantinePendingArchiveRows = async () => {
+  const quarantinePendingArchiveRows = (checkLease) => {
     const backup = `${pendingArchiveRowsPath}.corrupt-${Date.now()}`
+    // Check and rename without yielding between them: a damaged queue file is not
+    // touched once the write lease is gone.
+    checkLease()
     try {
-      await rename(pendingArchiveRowsPath, backup)
+      renameSync(pendingArchiveRowsPath, backup)
     } catch (error) {
       rt.warn('ds-bot: damaged pending memory archive rows file could not be kept aside: %s', error)
       return false
@@ -543,14 +575,14 @@ export function install(rt) {
         try {
           parsePendingArchiveRows(await readFile(pendingArchiveRowsPath, 'utf8'))
         } catch (error) {
-          if (error?.damaged === true && !await quarantinePendingArchiveRows()) throw error
+          if (error?.damaged === true && !quarantinePendingArchiveRows(checkLease)) throw error
         }
       } else {
         try {
           diskRows = await readPendingArchiveRowsFile()
         } catch (error) {
           if (error?.code !== 'ENOENT') {
-            if (error?.damaged !== true || !await quarantinePendingArchiveRows()) throw error
+            if (error?.damaged !== true || !quarantinePendingArchiveRows(checkLease)) throw error
           }
           diskRows = []
         }
@@ -646,6 +678,17 @@ export function install(rt) {
       return true
     } catch {
       return false
+    }
+  }
+  // Like existsAsync, but only a missing path counts as absent: a transient stat
+  // error must not look like a missing directory or archive.
+  const existsStrictAsync = async (path) => {
+    try {
+      await stat(path)
+      return true
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false
+      throw error
     }
   }
   const statSizeAsync = async (path) => {
@@ -1823,13 +1866,8 @@ export function install(rt) {
     const gone = [scope.kind === 'bot' ? scope.botId : undefined, botActor].some(id => id !== undefined && rt.botOf(id) === undefined)
     if (gone) throw Object.assign(new Error('That Bot has been deleted'), { code: GONE })
     if (scope.kind === 'group' && rt.roomOf(scope.roomId) === undefined) throw Object.assign(new Error('That group chat has been deleted'), { code: GONE })
-    if (scope.kind === 'bot' && unresolvedRollbackDirs.size > 0) {
-      const target = resolve(dirOf(scope))
-      for (const pending of unresolvedRollbackDirs.values()) {
-        if (resolve(pending) === target) {
-          throw Object.assign(new Error('This Bot\'s memory is waiting for an interrupted rollback. Try again shortly.'), { code: REFUSED })
-        }
-      }
+    if (scope.kind === 'bot' && rollbackPendingFor(dirOf(scope))) {
+      throw Object.assign(new Error('This Bot\'s memory is waiting for an interrupted rollback. Try again shortly.'), { code: REFUSED })
     }
     const denied = botActor === undefined ? undefined : writeDenied(scope, botActor)
     if (denied !== undefined) throw Object.assign(new Error(denied), { code: DENIED })
@@ -2236,6 +2274,14 @@ export function install(rt) {
       // A change that was interrupted is finished first, so the archive holds it.
       await recoverPending()
       assertWriteLease(lease, 'memory/archive')
+      // An interrupted rollback whose intent could not finish (or could not even be
+      // read) owns this directory: moving it now would orphan the archived memory
+      // that recovery is about to restore, so report the clear as not completed.
+      if (rollbackPendingFor(dir)) {
+        rt.warn('ds-bot: memory of %s not archived while an interrupted rollback is pending', bot?.name ?? botId)
+        onCutoffLost?.(undefined, 'rollback')
+        return
+      }
       await unlink(join(root, 'summaries', `${safeId(botId)}.json`)).catch(() => {})
       if (!await existsAsync(dir)) {
         mainCache.delete(dir)
@@ -4989,6 +5035,9 @@ export function install(rt) {
   // writer's line so concurrent writes that already ran are taken into account.
   const botMemoryEmpty = (botId) => queued(async () => {
     if (rt.botOf(botId) === undefined) return true
+    // A memory rolled back by recovery (or one whose rollback intent cannot be read
+    // yet) is still the Bot's memory on disk: it is not empty.
+    if (rollbackPendingFor(dirOf(ownScope(botId)))) return false
     if (await existsAsync(dirOf(ownScope(botId)))) return false
     return (await botMemoryEntryCount(botId).catch(() => 0)) === 0
   })

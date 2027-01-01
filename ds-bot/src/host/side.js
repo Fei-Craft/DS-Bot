@@ -527,24 +527,38 @@ export function install(rt) {
       }
     }
     if (!Array.isArray(list)) return true
-    const removedEntries = []
-    for (const chat of list) {
-      if (typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId)) {
-        removedEntries.push({ chat, index: list.indexOf(chat) })
+    const isClearedChat = chat => typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId)
+    const scanList = candidate => {
+      const found = []
+      for (const chat of candidate) {
+        if (isClearedChat(chat)) found.push({ chat, index: candidate.indexOf(chat) })
+      }
+      return found
+    }
+    const removedEntries = scanList(list)
+    if (removedEntries.length === 0 && sideDir !== undefined && writes()) {
+      // The cached list can miss chats still on disk (a failed sideClose write or an
+      // earlier failed scoped clear): check the saved file when the cache has no chat
+      // to remove for these targets.
+      const diskList = await readBotFile(botId)
+      const diskRemoved = diskList.filter(isClearedChat)
+      if (diskRemoved.length > 0) {
+        if (writes()) recoverStaleAnswering(diskList)
+        // A concurrent sideNew/sideAsk may have added a fresh chat to the shared cached
+        // list while the file was read: keep that live list instead of replacing it
+        // with the stale disk copy. The write below persists the live chats without
+        // the disk-only cleared chats.
+        const live = chats.get(botId)
+        if (Array.isArray(live) && live !== list) {
+          list = live
+          removedEntries.push(...scanList(list))
+        }
+        if (removedEntries.length === 0) {
+          for (const chat of diskRemoved) removedEntries.push({ chat, index: -1 })
+        }
       }
     }
-    if (removedEntries.length === 0) {
-      if (list.length > 0 || sideDir === undefined || !writes()) return true
-      // The cached list is empty; check the file so a previous failed clear that left
-      // old chats on disk is still cleaned by this retry.
-      const diskList = await readBotFile(botId)
-      const diskRemoved = diskList.filter(chat => typeof chat?.sessionId !== 'string' || chat.sessionId === '' || targets.has(chat.sessionId))
-      if (diskRemoved.length === 0) return true
-      if (writes()) recoverStaleAnswering(diskList)
-      list = diskList
-      chats.set(botId, list)
-      for (const chat of diskRemoved) removedEntries.push({ chat, index: list.indexOf(chat) })
-    }
+    if (removedEntries.length === 0) return true
     const removed = removedEntries.map(entry => entry.chat)
     const removedIds = new Set()
     for (const chat of removed) for (const entry of chat.entries ?? []) if (entry?.id !== undefined) removedIds.add(entry.id)

@@ -5352,6 +5352,9 @@ export function install(rt) {
             rt.forgetSessionChanges?.(sessionId)
             rt.forgetHeldSteps?.(sessionId)
             try { await rt.deleteSegmentNotes?.([sessionId]) } catch (error) { rt.warn('ds-bot: segment notes of retired part %s not deleted: %s', sessionId, error) }
+            if (isClearRetiredSwitching(sessionId, owner)) {
+              try { await rt.deleteResolvedViews?.([sessionId]) } catch (error) { rt.warn('ds-bot: resolved views of retired cleared part %s not deleted: %s', sessionId, error) }
+            }
             // A clear interrupted after its commit also left the Bot-level artifacts and
             // the notes bound to the old Session behind; replay them idempotently here.
             const clearedRetired = isClearRetiredSwitching(sessionId, owner)
@@ -5391,6 +5394,7 @@ export function install(rt) {
                   try { if (!await clearOwnChatTail(clearBot.id, scopedSids)) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
                   try { if ((await rt.clearBotChatCards?.(clearBot.id, scopedSids)) === false) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
                   try { if ((await rt.clearBotSideChats?.(clearBot.id, scopedSids)) === false) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { if ((await rt.deleteSegmentNotes?.(scopedSids)) === false) { sweepOk = false; rt.warn('ds-bot: segment notes of cleared Bot %s not deleted', clearBot.name) } } catch (error) { sweepOk = false; rt.warn('ds-bot: segment notes of cleared Bot %s not deleted: %s', clearBot.name, error) }
                   if (!sweepOk) {
                     // Leave the record pending so the next pass retries the scoped sweep.
                     const { stalled } = recordSwitchingFailure(sessionId, owner, new Error('Bot-level cleanup incomplete'), { surfaceOnStall: false })
@@ -12627,7 +12631,7 @@ export function install(rt) {
         memoryCleared = cleared && registrationSaved
         if (clearMemory === true && !memoryCleared) {
           memoryClearFailure = !moved
-            ? 'in-place'
+            ? (cutoffLost && cutoffLostReason === 'rollback' ? 'rollback' : 'in-place')
             : !registrationSaved
               ? 'registration'
               : cutoffLost
@@ -12669,7 +12673,16 @@ export function install(rt) {
         const unpurged = await rt.purgeChatIndexSessions?.(oldSids)
         if (Array.isArray(unpurged) && unpurged.length > 0) rt.warn('ds-bot: cleared chat index rows of %s stay pending for retry: %s', bot.name, unpurged.join(', '))
       } catch (error) { cleanupFailed('chat index', error) }
-      try { await rt.deleteSegmentNotes?.(oldSids) } catch (error) { cleanupFailed('segment notes', error) }
+      try {
+        if ((await rt.deleteSegmentNotes?.(oldSids)) === false) {
+          botSweepOk = false
+          cleanupFailed('segment notes', new Error('segment note files were not deleted'))
+        }
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('segment notes', error)
+      }
+      try { await rt.deleteResolvedViews?.(oldSids) } catch (error) { cleanupFailed('resolved views', error) }
       try {
         if ((await rt.clearBotChatCards?.(bot.id, oldSids)) === false) botSweepOk = false
       } catch (error) {
@@ -12788,8 +12801,9 @@ export function install(rt) {
 
   // Cleared chats keep their retired sessions in the Bot state, so a chat index purge
   // that a crash or a read-only window interrupted before it ran is retried from the
-  // state itself on every store load: the pending file alone cannot know those ids.
-  rt.onStoreLoaded?.(() => {
+  // state itself on every store load, and again when this host takes over as the writer:
+  // the pending file alone cannot know those ids, and a read-only host skips load.
+  const retryRetiredChatPurges = () => {
     if (readOnly()) return
     const retired = new Set()
     for (const bot of Object.values(state.bots ?? {})) {
@@ -12801,6 +12815,11 @@ export function install(rt) {
     }
     if (retired.size === 0) return
     void rt.purgeChatIndexSessions?.([...retired])?.catch(error => rt.warn('ds-bot: retrying retired chat index purges failed: %s', error))
+  }
+  rt.onStoreLoaded?.(retryRetiredChatPurges)
+  rt.onRefresh?.(({ writable = true, tookOver = false } = {}) => {
+    if (!tookOver || !writable) return
+    retryRetiredChatPurges()
   })
   Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, noteTextAsync, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), isClearingSession: id => clearingSessions.has(id), isClearingBot: id => clearingBots.has(typeof id === 'string' ? id.trim() : id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery, clearBotHistory })
 }

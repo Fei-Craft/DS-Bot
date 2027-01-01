@@ -6,6 +6,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { baseTeam, dmEvents, openHost, seedArtifacts } from './clear-bot-history-helpers.js'
@@ -1267,4 +1269,235 @@ test('recovery queue rewrite respects the write lease fence', async (t) => {
   assert.equal(existsSync(pendingPath), false)
   assert.equal(existsSync(intentPath), false)
   assert.ok(after.value.rows.some(row => row.id === addRow.id))
+})
+
+test('an unreadable archive folder keeps the rollback intent and its cutoff pending', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_ARCHIVE_STAT Keep me')
+  const journalPath = join(first.home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  const archiveDir = join(memoryDir, 'archive')
+  mkdirSync(archiveDir, { recursive: true })
+  renameSync(join(memoryDir, 'bots', 'b1'), join(archiveDir, 'b1-rolled'))
+  const future = new Date(Date.now() + 60_000).toISOString()
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const intentPath = join(intentDir, 'arc-stat.json')
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-stat', dir: 'bots/b1', archive: 'archive/b1-rolled', time: future }))
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  writeFileSync(pendingPath, JSON.stringify([{ id: 'arc-stat', op: 'archive', scope: 'bot:b1', time: future }]))
+  chmodSync(archiveDir, 0o000)
+  t.after(() => { try { chmodSync(archiveDir, 0o755) } catch {} })
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  const history = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  const journalRows = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(journalRows.some(row => row.id === 'arc-stat'), false, 'the cutoff is not journaled while the archive cannot be stat-ed')
+  assert.equal(existsSync(intentPath), true, 'the intent is kept')
+  assert.ok(JSON.parse(readFileSync(pendingPath, 'utf8')).some(row => row.id === 'arc-stat'), 'the pending row is kept')
+  chmodSync(archiveDir, 0o755)
+  const after = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(after.ok, true, JSON.stringify(after).slice(0, 300))
+  assert.equal(existsSync(join(memoryDir, 'bots', 'b1', 'MEMORY.md')), true, 'the archived memory moved back once the archive was readable')
+  assert.ok(after.value.rows.some(row => row.id === addRow.id), 'the restored memory keeps its history')
+  assert.equal(existsSync(intentPath), false)
+  assert.equal(existsSync(pendingPath), false)
+})
+
+test('an unreadable live memory parent keeps the rollback intent instead of journaling over it', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_LIVE_STAT Keep me')
+  const journalPath = join(first.home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const intentPath = join(intentDir, 'arc-live-stat.json')
+  const future = new Date(Date.now() + 60_000).toISOString()
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-live-stat', dir: 'bots/b1', archive: 'archive/b1-rolled', time: future }))
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  writeFileSync(pendingPath, JSON.stringify([{ id: 'arc-live-stat', op: 'archive', scope: 'bot:b1', time: future }]))
+  const botsDir = join(memoryDir, 'bots')
+  chmodSync(botsDir, 0o000)
+  t.after(() => { try { chmodSync(botsDir, 0o755) } catch {} })
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  const history = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  const journalRows = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.equal(journalRows.some(row => row.id === 'arc-live-stat'), false, 'the cutoff is not journaled on a transient stat error of the live directory')
+  assert.equal(existsSync(intentPath), true, 'the intent is kept')
+  assert.ok(JSON.parse(readFileSync(pendingPath, 'utf8')).some(row => row.id === 'arc-live-stat'))
+  chmodSync(botsDir, 0o755)
+  const after = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(after.ok, true, JSON.stringify(after).slice(0, 300))
+  assert.ok(after.value.rows.some(row => row.id === addRow.id), 'the live memory history is visible again once stat works')
+  assert.equal(existsSync(intentPath), false)
+  assert.equal(existsSync(pendingPath), false)
+})
+
+test('an unreadable rollback intent blocks memory writes and stays recoverable', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_UNREADABLE_WRITE Keep me')
+  const journalPath = join(first.home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  mkdirSync(join(memoryDir, 'archive'), { recursive: true })
+  renameSync(join(memoryDir, 'bots', 'b1'), join(memoryDir, 'archive', 'b1-rolled'))
+  const future = new Date(Date.now() + 60_000).toISOString()
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const intentPath = join(intentDir, 'arc-unreadable.json')
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-unreadable', dir: 'bots/b1', archive: 'archive/b1-rolled', time: future }))
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  writeFileSync(pendingPath, JSON.stringify([{ id: 'arc-unreadable', op: 'archive', scope: 'bot:b1', time: future }]))
+  chmodSync(intentPath, 0o000)
+  t.after(() => { try { chmodSync(intentPath, 0o644) } catch {} })
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  const history = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  const write = await rt2.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_SHOULD_NOT_LAND' })
+  assert.equal(write.ok, false, 'writes are refused while the rollback target is unknown')
+  assert.equal(existsSync(join(memoryDir, 'bots', 'b1')), false, 'no fresh directory is created over the archived memory')
+  assert.equal(existsSync(join(memoryDir, 'archive', 'b1-rolled', 'MEMORY.md')), true, 'the archived memory stays for recovery')
+  chmodSync(intentPath, 0o644)
+  const after = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(after.ok, true, JSON.stringify(after).slice(0, 300))
+  assert.equal(existsSync(join(memoryDir, 'bots', 'b1', 'MEMORY.md')), true, 'the archived memory moved back once the intent was readable')
+  assert.match(readFileSync(join(memoryDir, 'bots', 'b1', 'MEMORY.md'), 'utf8'), /CANARY_UNREADABLE_WRITE/)
+  assert.equal(existsSync(join(memoryDir, 'bots', 'b1', 'MEMORY.md')) && readFileSync(join(memoryDir, 'bots', 'b1', 'MEMORY.md'), 'utf8').includes('CANARY_SHOULD_NOT_LAND'), false)
+  assert.ok(after.value.rows.some(row => row.id === addRow.id), 'the restored memory keeps its history')
+  assert.equal(existsSync(intentPath), false)
+  assert.equal(existsSync(pendingPath), false)
+})
+
+test('a clear with clearMemory while a rollback is pending reports it not cleared and the memory returns', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_PENDING_ROLLBACK_CLEAR Keep me')
+  const journalPath = join(first.home, 'memory', 'journal.jsonl')
+  const addRow = readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .find(row => row.op === 'add' && row.scope === 'bot:b1')
+  assert.ok(addRow)
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  const botsDir = join(memoryDir, 'bots')
+  mkdirSync(join(memoryDir, 'archive'), { recursive: true })
+  renameSync(join(botsDir, 'b1'), join(memoryDir, 'archive', 'b1-rolled'))
+  const future = new Date(Date.now() + 60_000).toISOString()
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const intentPath = join(intentDir, 'arc-clear.json')
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-clear', dir: 'bots/b1', archive: 'archive/b1-rolled', time: future }))
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  writeFileSync(pendingPath, JSON.stringify([{ id: 'arc-clear', op: 'archive', scope: 'bot:b1', time: future }]))
+  chmodSync(botsDir, 0o555)
+  t.after(() => { try { chmodSync(botsDir, 0o755) } catch {} })
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  const reply = await rt2.clearBotHistory('b1', { clearMemory: true })
+  assert.equal(reply.memoryCleared, false, 'a pending rollback is not reported as cleared')
+  assert.equal(reply.memoryArchived, false)
+  assert.equal(reply.memoryClearFailure, 'rollback')
+  assert.equal(existsSync(join(memoryDir, 'archive', 'b1-rolled', 'MEMORY.md')), true, 'the archived memory stays for recovery')
+  assert.equal(existsSync(intentPath), true)
+  assert.equal(existsSync(pendingPath), true)
+  chmodSync(botsDir, 0o755)
+  const after = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(after.ok, true, JSON.stringify(after).slice(0, 300))
+  assert.equal(existsSync(join(botsDir, 'b1', 'MEMORY.md')), true, 'the archived memory returned once the destination was writable')
+  assert.match(readFileSync(join(botsDir, 'b1', 'MEMORY.md'), 'utf8'), /CANARY_PENDING_ROLLBACK_CLEAR/)
+  assert.ok(after.value.rows.some(row => row.id === addRow.id), 'the restored memory keeps its history')
+  assert.equal(existsSync(intentPath), false)
+  assert.equal(existsSync(pendingPath), false)
+})
+
+test('a damaged pending queue file is not quarantined after the write lease is lost', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = openMemoryHost(t)
+  const { rt, home } = h
+  await rt.load()
+  await addOwnMemory(rt, 'CANARY_QUARANTINE_LEASE Keep me')
+  assert.equal((await rt.channelCall('memory-history', { botId: 'b1' })).ok, true)
+  const memoryDir = join(home, 'memory')
+  const journalPath = join(memoryDir, 'journal.jsonl')
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  chmodSync(journalPath, 0o444)
+  t.after(() => { try { chmodSync(journalPath, 0o644) } catch {} })
+  const damaged = '{not json'
+  writeFileSync(pendingPath, damaged, 'utf8')
+  rt.teamWriteLease = () => 'lease-1'
+  let leaseLost = false
+  rt.assertTeamWriteLease = (lease) => {
+    if (leaseLost) throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+  }
+  const realReadFile = fsp.readFile
+  fsp.readFile = async (path, ...rest) => {
+    const bytes = await realReadFile(path, ...rest)
+    if (path === pendingPath) leaseLost = true
+    return bytes
+  }
+  syncBuiltinESMExports()
+  let reply
+  try {
+    reply = await rt.channelCall('clear-bot-history', { botId: 'b1', clearMemory: true })
+  } finally {
+    fsp.readFile = realReadFile
+    syncBuiltinESMExports()
+    try { chmodSync(journalPath, 0o644) } catch {}
+  }
+  assert.equal(reply.ok, true, JSON.stringify(reply).slice(0, 300))
+  assert.equal(reply.value.memoryCleared, false)
+  assert.equal(existsSync(pendingPath), true, 'the damaged queue file stays in place when the lease is lost')
+  assert.equal(readFileSync(pendingPath, 'utf8'), damaged)
+  assert.deepEqual(readdirSync(memoryDir).filter(name => name.includes('.corrupt-')), [], 'no quarantine backup is made without the lease')
+})
+
+test('recovery keeps the intent when its pending queue read loses the write lease', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_RECOVER_UNLINK_FENCE Keep me')
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const intentPath = join(intentDir, 'arc-unlink-fence.json')
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-unlink-fence', dir: 'bots/b1', archive: 'archive/b1-rolled', time: new Date(Date.now() + 60_000).toISOString() }))
+  const pendingPath = join(memoryDir, 'archive-rows-pending.json')
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  rt2.teamWriteLease = () => 'lease-1'
+  rt2.assertTeamWriteLease = () => { throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' }) }
+  await rt2.load()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(existsSync(intentPath), true, 'load-time recovery is refused once')
+  rt2.assertTeamWriteLease = (lease, context) => {
+    if (context === 'memory/archive/pending') throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+  }
+  const history = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(history.ok, true, JSON.stringify(history).slice(0, 300))
+  assert.equal(existsSync(intentPath), true, 'the intent is kept when the lease is lost before its unlink')
+  assert.equal(existsSync(pendingPath), false)
+  rt2.assertTeamWriteLease = () => {}
+  const after = await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(after.ok, true, JSON.stringify(after).slice(0, 300))
+  assert.equal(existsSync(intentPath), false, 'the next recovery clears the intent')
 })
