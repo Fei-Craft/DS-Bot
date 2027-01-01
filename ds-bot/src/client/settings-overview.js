@@ -3,7 +3,7 @@ import { BotAvatar } from './mark.js'
 import { ChevronRightIcon, PlusIcon } from './icons.js'
 import { KeyIcon } from './secret-card.js'
 import { KeyEditor, UsedBy, translated, usersOf } from './providers-page.js'
-import { modelLine } from './bot-models-page.js'
+import { modelLine, modelLineNodes } from './bot-models-page.js'
 import { modelRefOf } from './bot-model-batch.js'
 import { nextText, useSchedules } from './schedules.js'
 import { platformOf } from './im-page.js'
@@ -125,7 +125,7 @@ function Team({ roster, actions, onNavigate }) {
           h(BotAvatar, { bot, size: 40, main: main.has(bot.id), live: false }),
           needsKey(bot, roster) ? h('span', { className: 'bt-ov-face-dot', role: 'img', 'aria-label': t('Needs an API key') }) : null),
         h('span', { className: 'bt-ov-bot-name' }, bot.name),
-        h('span', { className: 'bt-ov-bot-model' }, modelLine(bot, roster)))),
+        h('span', { className: 'bt-ov-bot-model', title: modelLine(bot, roster) }, modelLineNodes(bot, roster)))),
       room ? h('button', { type: 'button', className: 'bt-ov-bot bt-ov-more', onClick: () => navigate('bots') },
         h('span', { className: 'bt-ov-more-count' }, `+${bots.length - shown.length}`),
         h('span', { className: 'bt-ov-bot-name' }, t('All Bots'))) : null,

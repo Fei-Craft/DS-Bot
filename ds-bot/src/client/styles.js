@@ -681,7 +681,18 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-face{position:relative;display:inline-flex;margin-bottom:2px}
 .bt-ov-face-dot{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;background:var(--bt-warn);box-shadow:0 0 0 2px var(--bt-card)}
 .bt-ov-bot-name{max-width:100%;font-size:13px;line-height:18px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-ov-bot-model{max-width:100%;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model{display:flex;align-items:baseline;justify-content:center;width:100%;max-width:100%;container-type:inline-size;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden}
+.bt-ov-bot-model .bt-model-name{font:inherit;flex:0 1 auto;flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model .bt-model-sep{flex:0 0 auto;white-space:pre}
+.bt-ov-bot-model .bt-model-provider{font:inherit;flex:0 1 auto;min-width:0;max-width:70%;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model .bt-model-status{font:inherit;flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model:has(.bt-model-status) .bt-model-provider{max-width:35%}
+.bt-ov-bot-model:has(.bt-model-status) .bt-model-name{min-width:2.5em}
+/* A narrow card cannot hold name, provider and the marker: keep the name and the marker
+   (the title still names the provider) so the name never collapses to a dangling dot. */
+@container (max-width:170px){
+  .bt-ov-bot-model:has(.bt-model-status) .bt-model-provider,.bt-ov-bot-model:has(.bt-model-status) .bt-model-sep:has(+ .bt-model-provider){display:none}
+}
 .bt-ov-new,.bt-ov-more{justify-content:center;background:none;box-shadow:none;border-style:dashed;border-color:var(--bt-line-2);color:var(--bt-ink-2)}
 .bt-ov-new svg{width:20px;height:20px}
 .bt-ov-more-count{font-size:17px;line-height:24px;font-weight:600;color:var(--bt-ink)}
@@ -826,7 +837,14 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-proxy-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-top:.5px solid var(--bt-line)}
 .bt-set-hint.bt-danger,.bt-set-note.bt-danger{color:var(--bt-danger)}
 .bt-set-bot{flex:1;display:flex;align-items:center;gap:10px;min-width:0}
-.bt-set-bot-model{flex:0 1 auto;min-width:0;max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model{display:flex;align-items:baseline;flex:0 1 auto;min-width:0;max-width:40%;white-space:nowrap;overflow:hidden}
+.bt-set-bot-model .bt-model-name{font:inherit;flex:0 1 auto;flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model .bt-model-sep{flex:0 0 auto;white-space:pre}
+/* 28cqi is 70% of the 40% row cap, measured against the enclosing .bt-set-card instead of the shrink-wrapped host. */
+.bt-set-bot-model .bt-model-provider{font:inherit;color:inherit;flex:0 1 auto;min-width:0;max-width:28cqi;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model .bt-model-status{font:inherit;color:inherit;flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model:has(.bt-model-status) .bt-model-provider{max-width:14cqi}
+.bt-set-bot-model:has(.bt-model-status) .bt-model-name{min-width:2.5em}
 .bt-set-bot>.bt-row-title{flex:none;max-width:60%}
 .bt-set-bot .bt-tag{flex:0 1 auto;min-width:0}
 .bt-browser-note{margin:0;padding:12px 16px;color:var(--bt-ink-2);font-size:12px;line-height:18px}
@@ -1683,6 +1701,17 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-motion-seg,.bt-look-seg{min-width:0;width:100%}
   .bt-range{width:100%}
 }
+/* A narrow Bots-list card cannot fit a Name · Provider · Unavailable line in its 40% model
+   column: drop the provider between the name and the marker (the title still has it). Phone
+   width gives the host the full grid track, so only an unusually narrow card loses it there. */
+@media (min-width:769px){
+  @container (max-width:450px){
+    .bt-set-bot-model:has(.bt-model-status) .bt-model-provider,.bt-set-bot-model:has(.bt-model-status) .bt-model-sep:has(+ .bt-model-provider){display:none}
+  }
+}
+@container (max-width:300px){
+  .bt-set-bot-model:has(.bt-model-status) .bt-model-provider,.bt-set-bot-model:has(.bt-model-status) .bt-model-sep:has(+ .bt-model-provider){display:none}
+}
 @media (max-width:920px){
   .bt-ov-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
@@ -1716,6 +1745,8 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-set-row:has(>.bt-set-bot-model){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px}
   .bt-set-row>.bt-set-bot-model{grid-area:2/1;max-width:none;margin-left:38px}
   .bt-set-row:has(>.bt-set-bot-model)>.bt-chevron{grid-area:1/2/3/3;align-self:center}
+  .bt-set-bot-model .bt-model-provider{max-width:70%}
+  .bt-set-bot-model:has(.bt-model-status) .bt-model-provider{max-width:35%}
   .bt-set-row:has(>.bt-set-control>.bt-svc-actions>.bt-switch:only-child){flex-direction:row;align-items:center;justify-content:space-between}
   .bt-set-row:has(>.bt-set-control>.bt-svc-actions>.bt-switch:only-child)>.bt-set-copy{width:auto;flex:1 1 0%;min-width:0}
   .bt-settings-head h2{font-size:20px;line-height:28px}

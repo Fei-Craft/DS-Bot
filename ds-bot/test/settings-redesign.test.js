@@ -1974,6 +1974,11 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
     draw('overview')
     await new Promise(resolve => setTimeout(resolve, 0))
     const tree = draw('overview')
+    const overviewCards = findAll(tree, n => n.props?.className === 'bt-ov-bot-model')
+    assert.ok(overviewCards.length > 0, 'the Overview renders Bot cards with model lines')
+    for (const card of overviewCards) {
+      assert.equal(findAll(card, n => n.props?.className === 'bt-model-provider').length, 1, 'each Overview card keeps its provider in its own span')
+    }
 
     // Writer lacks a key and is blocked: the key row names it, so it gets no row of its own.
     const alerts = findAll(tree, n => n.props?.className === 'bt-ov-alert')
@@ -2019,7 +2024,15 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
     assert.equal(findAll(coder, n => n.props?.className === 'bt-agent-badge').length, 1)
     assert.deepEqual(tagsOf(coder), ['Private', 'Needs fix'])
     assert.equal(findAll(coder, n => n.props?.['data-tone'] === 'warn').length, 1)
-    assert.equal(textOf(findAll(coder, n => n.props?.className === 'bt-set-hint bt-set-bot-model')[0]), 'DeepSeek Chat')
+    assert.equal(textOf(findAll(coder, n => n.props?.className === 'bt-set-hint bt-set-bot-model')[0]), 'DeepSeek Chat · DeepSeek')
+    const modelSpan = findAll(coder, n => n.props?.className === 'bt-set-hint bt-set-bot-model')[0]
+    assert.equal(modelSpan.props.title, 'DeepSeek Chat · DeepSeek')
+    assert.equal(modelSpan.props.title, textOf(modelSpan), 'the title and the rendered line say the same thing')
+    assert.equal(findAll(modelSpan, n => n.props?.className === 'bt-model-provider').length, 1, 'the provider sits in its own span so the ellipsis cannot eat it')
+    const sep = findAll(modelSpan, n => n.props?.className === 'bt-model-sep')
+    assert.deepEqual(sep.map(textOf), [' · '], 'the separator is its own span, so flexbox cannot strip its spaces')
+    const modelChildren = findAll(modelSpan, n => ['bt-model-name', 'bt-model-sep', 'bt-model-provider'].includes(n.props?.className)).map(n => n.props.className)
+    assert.deepEqual(modelChildren, ['bt-model-name', 'bt-model-sep', 'bt-model-provider'], 'the separator sits between the name and the provider')
     const chief = rowOf('Chief')
     assert.equal(findAll(chief, n => n.props?.className === 'bt-agent-badge').length, 0)
     assert.deepEqual(tagsOf(chief), ['Main Bot'])
@@ -2027,6 +2040,98 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
     const stylesSrc = readFileSync(join(repoRoot, 'ds-bot/src/client/styles.js'), 'utf8')
     assert.ok(!/^[.]bt-set-model[{]/m.test(stylesSrc), 'General page model rows share .bt-set-model and must not get the Bots-list width cap')
     assert.ok(stylesSrc.includes('.bt-set-bot .bt-tag{flex:0 1 auto;min-width:0}'), 'Bots-list tags shrink in narrow rows')
+    harness.unmount()
+  })
+})
+
+test('the Overview card and the Bots list keep a long provider inside the line, and the unavailable marker outside the ellipsized name', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog } = mod.exports
+    const bots = [
+      { id: 'a', name: 'Alpha', model: 'gw-a/sonnet' },
+      { id: 'b', name: 'Beta', model: 'gw-b/sonnet' },
+      { id: 'away', name: 'Away', model: 'gone/ghost' },
+    ]
+    const roster = {
+      ...baseRoster,
+      bots,
+      byId: Object.fromEntries(bots.map(bot => [bot.id, bot])),
+      models: [
+        { ref: 'gw-a/sonnet', provider: 'gw-a', providerName: 'Gateway', name: 'Sonnet' },
+        { ref: 'gw-b/sonnet', provider: 'gw-b', providerName: 'Gateway', name: 'Sonnet' },
+      ],
+    }
+    const actions = {
+      openSettings() {}, closeSettings() {}, setPrefs: () => Promise.resolve(),
+      providers: () => Promise.resolve({ available: true, revision: 1, addable: [], providers: [] }),
+      schedules: () => Promise.resolve({ available: true, tasks: [] }),
+    }
+    const draw = page => harness.render(harness.React.createElement(SettingsDialog, { frameRef: { current: null }, page, id: null, roster, actions, useUpdate: sel => sel({}) }))
+
+    // Overview cards: the title is the joined line, and the unavailable marker is its own trailing span.
+    draw('overview')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    draw('overview')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const cards = findAll(draw('overview'), n => n.props?.className === 'bt-ov-bot-model')
+    const awayCard = cards.find(card => findAll(card, n => n.props?.className === 'bt-model-status').length === 1)
+    assert.ok(awayCard, 'the unavailable Bot card shows an unavailable marker')
+    assert.equal(awayCard.props.title, 'ghost · gone · Unavailable')
+    assert.equal(textOf(awayCard), awayCard.props.title, 'the Overview title matches what the card renders')
+    const awayClasses = findAll(awayCard, n => ['bt-model-name', 'bt-model-sep', 'bt-model-provider', 'bt-model-status'].includes(n.props?.className)).map(n => n.props.className)
+    assert.deepEqual(awayClasses, ['bt-model-name', 'bt-model-sep', 'bt-model-provider', 'bt-model-sep', 'bt-model-status'], 'the marker follows the provider, outside the ellipsized name')
+    assert.deepEqual(findAll(awayCard, n => n.props?.className === 'bt-model-status').map(textOf), ['Unavailable'])
+    const gatewayCards = cards.filter(card => findAll(card, n => n.props?.className === 'bt-model-provider').length === 1 && !findAll(card, n => n.props?.className === 'bt-model-status').length && textOf(card).includes('Gateway'))
+    assert.deepEqual(gatewayCards.map(card => card.props.title).sort(), ['Sonnet · Gateway (gw-a)', 'Sonnet · Gateway (gw-b)'], 'same-named providers stay apart in the card title')
+
+    // Bots list rows: separator spans keep their spaces, long providers are shrinkable, and the marker is not inside the name.
+    harness.unmount()
+    const list = draw('bots')
+    const rows = findAll(list, n => n.type === 'button' && n.props?.className === 'bt-set-row')
+    const rowOf = name => rows.find(row => textOf(findAll(row, n => n.props?.className === 'bt-row-title')[0]) === name)
+    const spanIn = name => findAll(rowOf(name), n => n.props?.className === 'bt-set-hint bt-set-bot-model')[0]
+    assert.equal(spanIn('Alpha').props.title, 'Sonnet · Gateway (gw-a)')
+    assert.equal(spanIn('Beta').props.title, 'Sonnet · Gateway (gw-b)')
+    assert.equal(spanIn('Away').props.title, 'ghost · gone · Unavailable')
+    assert.equal(textOf(spanIn('Away')), 'ghost · gone · Unavailable')
+    assert.equal(spanIn('Away').props.title, textOf(spanIn('Away')), 'the Bots row title matches what the row renders')
+    const awaySpans = findAll(spanIn('Away'), n => ['bt-model-name', 'bt-model-sep', 'bt-model-provider', 'bt-model-status'].includes(n.props?.className))
+    assert.deepEqual(awaySpans.map(n => n.props.className), ['bt-model-name', 'bt-model-sep', 'bt-model-provider', 'bt-model-sep', 'bt-model-status'])
+    assert.deepEqual(awaySpans.map(textOf), ['ghost', ' · ', 'gone', ' · ', 'Unavailable'], 'the unavailable marker is in the trailing span, never inside the ellipsized model name')
+
+    // CSS: both hosts clip, the model name gives way first, the provider and the marker keep room, and the separator keeps its spaces.
+    const stylesSrc = readFileSync(join(repoRoot, 'ds-bot/src/client/styles.js'), 'utf8')
+    for (const host of ['.bt-ov-bot-model{', '.bt-set-bot-model{']) {
+      const rule = stylesSrc.split('\n').find(line => line.startsWith(host))
+      assert.ok(rule.includes('overflow:hidden'), `${host} clips a too-wide line`)
+    }
+    // The Overview host spans the card (short lines stay centered), so 70% resolves against the card, not the text.
+    assert.ok(stylesSrc.split('\n').find(line => line.startsWith('.bt-ov-bot-model{')).includes('width:100%'), 'the Overview host resolves the provider cap against the card width')
+    assert.ok(stylesSrc.includes('.bt-ov-bot-model .bt-model-name{font:inherit;flex:0 1 auto;flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis}'))
+    assert.ok(stylesSrc.includes('.bt-set-bot-model .bt-model-name{font:inherit;flex:0 1 auto;flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis}'))
+    for (const host of ['.bt-ov-bot-model', '.bt-set-bot-model']) {
+      const providerRule = stylesSrc.split('\n').find(line => line.startsWith(`${host} .bt-model-provider{`))
+      assert.ok(providerRule.includes('flex:0 1 auto') && providerRule.includes('min-width:0') && providerRule.includes('overflow:hidden') && providerRule.includes('text-overflow:ellipsis') && !providerRule.includes('flex:none'), `${host} provider shrinks and ellipsizes instead of overflowing`)
+      const sepRule = stylesSrc.split('\n').find(line => line.startsWith(`${host} .bt-model-sep{`))
+      assert.ok(sepRule.includes('white-space:pre') && sepRule.includes('flex:0 0 auto'), `${host} separator keeps its spaces and never clips mid-glyph`)
+      const statusRule = stylesSrc.split('\n').find(line => line.startsWith(`${host} .bt-model-status{`))
+      assert.ok(statusRule.includes('flex:0 1 auto') && statusRule.includes('min-width:0') && statusRule.includes('overflow:hidden') && statusRule.includes('text-overflow:ellipsis'), `${host} unavailable marker keeps its own ellipsis and only gives way after the name`)
+    }
+    // The Bots-list host is shrink-to-fit, so its provider cap reads the enclosing .bt-set-card (28cqi = 70% of the 40% row cap);
+    // phone width stretches the host across the grid track and goes back to a percentage.
+    assert.ok(stylesSrc.includes('.bt-set-bot-model .bt-model-provider{font:inherit;color:inherit;flex:0 1 auto;min-width:0;max-width:28cqi;overflow:hidden;text-overflow:ellipsis}'))
+    const mobile = stylesSrc.slice(stylesSrc.indexOf('@media (max-width:768px){'))
+    assert.ok(/\.bt-set-bot-model \.bt-model-provider\{max-width:70%\}/.test(mobile.slice(0, mobile.indexOf('\n}\n'))), 'phone width restores the percentage provider cap')
+    // Unavailable lines keep the name and the marker: the provider is capped harder and dropped in narrow hosts.
+    assert.ok(stylesSrc.includes('.bt-ov-bot-model:has(.bt-model-status) .bt-model-provider{max-width:35%}'))
+    assert.ok(stylesSrc.includes('.bt-ov-bot-model:has(.bt-model-status) .bt-model-provider,.bt-ov-bot-model:has(.bt-model-status) .bt-model-sep:has(+ .bt-model-provider){display:none}'))
+    assert.ok(stylesSrc.includes('.bt-set-bot-model:has(.bt-model-status) .bt-model-provider{max-width:14cqi}'))
     harness.unmount()
   })
 })
