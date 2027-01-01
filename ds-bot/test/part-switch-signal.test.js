@@ -179,6 +179,21 @@ async function runCutOffSwitch(host, sessionId, moved) {
   await until(moved)
 }
 
+test('queued messages are said to be on the move from the start of a switch to its end', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  const told = []
+  const notify = host.rt.notifyLive
+  host.rt.notifyLive = (...domains) => {
+    if (domains.includes('sessionQueues')) told.push(host.rt.isSwitchingPart('b'))
+    return notify?.(...domains)
+  }
+  await runFolderSwitch(host)
+  await until(() => host.archived.includes('b') && !host.rt.isSwitchingPart('b'))
+  assert.equal(told.includes(true), true, 'told as it starts')
+  assert.equal(told.at(-1), false, 'and once it is over')
+})
+
 test('a completed part switch emits one bot.part-switched event naming both parts', async (t) => {
   const host = await start({ services })
   t.after(host.stop)

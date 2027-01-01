@@ -808,7 +808,7 @@ test('memory review and tidy redact boundary-straddling secrets before clipping 
   )
   assert.deepEqual(localPrompts, ['STRIPPED_NO_AGENTS'])
 
-  // 7. LocalAgentAdapter.ask forwards promptForRoute across BOTH quota failover AND cliFlagUnsupported retry!
+  // 7. LocalAgentAdapter.ask forwards promptForRoute across in-place identity change AND cliFlagUnsupported retry!
   const dispatchedPrompts = []
   let attemptCount = 0
   const fakeEngine = {
@@ -835,7 +835,6 @@ test('memory review and tidy redact boundary-straddling secrets before clipping 
     rt: { warn: () => {}, tagUsage: () => {}, ctx: { get: () => undefined } },
     home: probeRoot,
     probeCwd: () => probeRoot,
-    resolveQuotaRoute: () => ({ route: 'local-claude-code:acctB' }),
     spawnEngine: () => fakeEngine,
   })
   adapter.specOf = route => ({ kind: 'claude', route })
@@ -845,6 +844,8 @@ test('memory review and tidy redact boundary-straddling secrets before clipping 
     return { text: first.text, usage: {} }
   }
   adapter.meter = (_meta, res) => res
+  const releaseGate = adapter.gateRoute('local-claude-code:acctA')
+  queueMicrotask(releaseGate)
   await adapter.ask('b2', {
     route: 'local-claude-code:acctA',
     model: 'sonnet',
@@ -852,7 +853,7 @@ test('memory review and tidy redact boundary-straddling secrets before clipping 
     prompt: 'FULL_WITH_AGENTS',
     promptForRoute: actualRoute => (actualRoute === 'local-claude-code:acctA' ? 'FULL_WITH_AGENTS' : 'STRIPPED_FOR_B'),
   })
-  assert.deepEqual(dispatchedPrompts, ['STRIPPED_FOR_B', 'STRIPPED_FOR_B'], 'both failover attempt and cliFlagUnsupported retry must use route-scoped stripped prompt')
+  assert.deepEqual(dispatchedPrompts, ['STRIPPED_FOR_B', 'STRIPPED_FOR_B'], 'both initial gated attempt and cliFlagUnsupported retry must use stripped prompt after identity change')
 })
 
 test('non-destructive AGENTS.md preview caps strictly within DSH 64 KiB budget and isolates live session project chain', async (t) => {
@@ -1454,32 +1455,18 @@ test('deep review hardening: orthogonal profileAttemptDay preserves drift/same-d
   assert.equal(afterPass2.profileAuditSkip, undefined, 'completed audit clears profileAuditSkip')
   assert.ok(typeof afterPass2.profileHash === 'string' && afterPass2.profileHash.length > 0)
 
-  // 5. LocalAgentAdapter.ask tracks requestedRoute origin epoch across failover-back AND in-flight cliFlagUnsupported retry!
+  // 5. LocalAgentAdapter.ask tracks requestedRoute origin epoch across an identity gate AND in-flight cliFlagUnsupported retry!
   const probeRoot2 = mkdtempSync(join(tmpdir(), 'ds-bot-origin-epoch-'))
   t.after(() => rmSync(probeRoot2, { recursive: true, force: true, maxRetries: 5 }))
-  // Path A: requestedRoute gated -> resolveQuotaRoute picks @work -> requestedRoute finishes switch -> @work hits quota -> failover back to requestedRoute!
+  // Path A: requestedRoute is gated during an in-place account change -> ask() waits behind the gate and strips promptForRoute!
   const promptsPathA = []
-  let releaseOrigGate
   const adapterA = new LocalAgentAdapter({
     rt: { warn: () => {}, tagUsage: () => {}, ctx: { get: () => undefined } },
     home: probeRoot2,
     probeCwd: () => probeRoot2,
-    resolveQuotaRoute: (req, { exclude }) => {
-      if (!exclude?.has('local-codex@work') && adapterA.hasRouteGate(req)) return { route: 'local-codex@work' }
-      if (!exclude?.has(req)) return { route: req }
-      return { route: undefined, allExhausted: true }
-    },
     spawnEngine: (_kind, route) => ({
       open: async () => ({
-        next: async () => {
-          if (route === 'local-codex@work') {
-            releaseOrigGate?.()
-            const err = new Error('quota exceeded')
-            err.code = 'LOCAL_AGENT_QUOTA'
-            throw err
-          }
-          return { type: 'done', text: 'ok' }
-        },
+        next: async () => ({ type: 'done', text: 'ok' }),
       }),
       prompt: async (_sess, blocks) => { promptsPathA.push({ route, text: blocks[0].text }) },
       closeSession: async () => {},
@@ -1490,7 +1477,8 @@ test('deep review hardening: orthogonal profileAttemptDay preserves drift/same-d
   adapterA.specOf = route => ({ kind: 'codex', route })
   adapterA.collect = async (_side, pull) => ({ text: (await pull().event).text, usage: {} })
   adapterA.meter = (_meta, res) => res
-  releaseOrigGate = adapterA.gateRoute('local-codex')
+  const releaseOrigGate = adapterA.gateRoute('local-codex')
+  queueMicrotask(releaseOrigGate)
   await adapterA.ask('b2', {
     route: 'local-codex',
     model: 'gpt-5',
@@ -1499,9 +1487,8 @@ test('deep review hardening: orthogonal profileAttemptDay preserves drift/same-d
     promptForRoute: actualRoute => (actualRoute === 'local-codex' ? 'FULL_CTX' : 'STRIPPED_CTX'),
   })
   assert.deepEqual(promptsPathA, [
-    { route: 'local-codex@work', text: 'STRIPPED_CTX' },
     { route: 'local-codex', text: 'STRIPPED_CTX' },
-  ], 'failover back to originally-gated requestedRoute must strip promptForRoute')
+  ], 'waiting behind a route identity gate must strip promptForRoute')
 
   // Path B: cliFlagUnsupported retry after an in-flight same-route account switch during closeSession!
   const promptsPathB = []
