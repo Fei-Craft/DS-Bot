@@ -76,6 +76,12 @@ const SYSTEM_BUNDLES = new Set([
   '@deepseek-ai/dsh-headless',
   '@deepseek-ai/dsh-sdk-app',
   '@deepseek-ai/dsh-sdk-minimal',
+])
+
+// Optional host-shipped bundles that remain protected as app-owned layers in the
+// standalone desktop app (`app/src/profile.mjs`), while staying toggleable extensions
+// in a shared DSH host (matching Engine Settings and upstream OPTIONAL_BUNDLES).
+const OWN_APP_SYSTEM_BUNDLES = new Set([
   '@deepseek-ai/dsh-experimental-voice-input-bundle',
 ])
 
@@ -252,9 +258,10 @@ function isBundleResolvable(bundle) {
     || (bundle?.availability === 'profile' && Boolean(bundle.installed || bundle.enabled))
 }
 
-function isSystemBundle(bundle, catalogEntries) {
+function isSystemBundle(bundle, catalogEntries, { ownApp = false } = {}) {
   if (!bundle?.name) return true
   if (SYSTEM_BUNDLES.has(bundle.name)) return true
+  if (ownApp && OWN_APP_SYSTEM_BUNDLES.has(bundle.name)) return true
   if (catalogEntries.some(entry => bundleMatchesCatalog(bundle.name, entry))) return false
   return bundle.readOnlyReason === 'management-required' && !bundle.removable && !bundle.optional
 }
@@ -930,6 +937,12 @@ export function install(rt) {
     const profileName = typeof ctx.get === 'function' ? ctx.get('profileContext')?.name : null
     return !profileName || profileName === 'ds-bot'
   }
+  const isSystemBundleName = pkg => Boolean(
+    pkg && (SYSTEM_BUNDLES.has(pkg) || (isOwnAppProfile() && OWN_APP_SYSTEM_BUNDLES.has(pkg))),
+  )
+  const isSystemBundleForProfile = (bundle, catalogEntries) => (
+    isSystemBundle(bundle, catalogEntries, { ownApp: isOwnAppProfile() })
+  )
 
   function hasVerifiedOfficialProvenance(bundle) {
     if (!isOfficialDshBundle(bundle) || !hasExplicitOfficialRegistrySource(bundle)) return false
@@ -2600,13 +2613,13 @@ export function install(rt) {
 
   function isSystemPackageName(pkgOrBundle, catalogEntries = peekCatalog().entries) {
     if (!pkgOrBundle) return false
-    if (typeof pkgOrBundle === 'object') return isSystemBundle(pkgOrBundle, catalogEntries)
+    if (typeof pkgOrBundle === 'object') return isSystemBundleForProfile(pkgOrBundle, catalogEntries)
     const pkg = String(pkgOrBundle).trim()
     if (!pkg) return false
     const lower = pkg.toLowerCase()
-    if (SYSTEM_BUNDLES.has(pkg) || SYSTEM_BUNDLES.has(lower)) return true
+    if (isSystemBundleName(pkg) || isSystemBundleName(lower)) return true
     const cached = cachedBundles.get(pkg)
-    return cached ? isSystemBundle(cached, catalogEntries) : false
+    return cached ? isSystemBundleForProfile(cached, catalogEntries) : false
   }
 
   function isBlockedEnginePackageName(pkg) {
@@ -2834,7 +2847,7 @@ export function install(rt) {
         const prevMeta = prevBundles?.get(targetPkg) ?? null
         const installedPkgName = await installedManifestNameFor(targetPkg, installedBundle, spec)
         const resolvedSystemPkg = isSystemPackageName(targetPkg, catalogEntries)
-          || Boolean(installedBundle && isSystemBundle(installedBundle, catalogEntries))
+          || Boolean(installedBundle && isSystemBundleForProfile(installedBundle, catalogEntries))
           || isSystemPackageName(installedPkgName, catalogEntries)
         const resolvedBlockedPkg = isBlockedEnginePackageName(targetPkg)
           || isBlockedEnginePackageName(installedPkgName)
@@ -4445,7 +4458,7 @@ function oversizedConsentMessage(hashError) {
 
   function isDsBotManagedBundle(bundle, catalogEntries = peekCatalog().entries) {
     if (!bundle?.name) return false
-    if (isSystemBundle(bundle, catalogEntries)) return false
+    if (isSystemBundleForProfile(bundle, catalogEntries)) return false
     if (isHostTrustedBundle(bundle)) return false
     if (isOwnAppProfile()) return true
     const pkg = bundle.name
@@ -4474,8 +4487,8 @@ function oversizedConsentMessage(hashError) {
   function markManagedBundle(pkgName, bundle = null) {
     if (!pkgName) return
     const resolved = bundle ?? cachedBundles.get(pkgName) ?? null
-    if (resolved && (isSystemBundle(resolved, peekCatalog().entries) || isHostTrustedBundle(resolved))) return
-    if (SYSTEM_BUNDLES.has(pkgName)) return
+    if (resolved && (isSystemBundleForProfile(resolved, peekCatalog().entries) || isHostTrustedBundle(resolved))) return
+    if (isSystemBundleName(pkgName)) return
     pluginStore().managedBundles[pkgName] = true
   }
 
@@ -4510,7 +4523,7 @@ function oversizedConsentMessage(hashError) {
     // mirroring `enforceBundleGateAlignment`) so catalog capability/tier/metadata drift
     // on package-only bundles triggers reconciliation on refresh without hashing files.
     for (const bundle of cachedBundles.values()) {
-      if (isSystemBundle(bundle, catalogEntries) || !isManagedBundle(bundle, catalogEntries)) continue
+      if (isSystemBundleForProfile(bundle, catalogEntries) || !isManagedBundle(bundle, catalogEntries)) continue
       ids.add(`dsh:${bundle.name}`)
       for (const key of consentKeysForBundle(bundle.name, catalogEntries)) ids.add(key)
     }
@@ -4814,7 +4827,7 @@ function oversizedConsentMessage(hashError) {
     }
     for (const bundle of cachedBundles.values()) {
       if (checkStoppedOrReadOnly()) return
-      if (!bundle?.name || isSystemBundle(bundle, catalogEntries)) continue
+      if (!bundle?.name || isSystemBundleForProfile(bundle, catalogEntries)) continue
       if (!isManagedBundle(bundle, catalogEntries)) continue
       const resolvedSpecs = resolvedSpecsForBundle(bundle.name, bundle, catalogEntries)
       const matchedKeys = resolvedSpecs.map(r => r.key)
@@ -5350,7 +5363,7 @@ function oversizedConsentMessage(hashError) {
     // `pm.listPlugins()` but absent from `pm.listBundles()`) once a fresh host restart
     // loads them enabled and kill-list checks confirm them clean.
     const standaloneMaskedPkgs = [...new Set([...Object.keys(store.knownPrefixes), ...Object.keys(store.knownTools)])]
-      .filter(pkg => !cachedBundles.has(pkg) && !pendingRestartPackages.has(pkg) && !SYSTEM_BUNDLES.has(pkg))
+      .filter(pkg => !cachedBundles.has(pkg) && !pendingRestartPackages.has(pkg) && !isSystemBundleName(pkg))
     if (standaloneMaskedPkgs.length > 0 && typeof pm.listPlugins === 'function' && !checkStoppedOrReadOnly()) {
       const livePlugins = await Promise.resolve(pm.listPlugins()).catch(() => [])
       if (checkStoppedOrReadOnly()) return
@@ -5464,7 +5477,7 @@ function oversizedConsentMessage(hashError) {
     const catalogEntries = peekCatalog().entries
     const bundle = cachedBundles.get(pkgName)
     if (!bundle || !bundle.enabled) return false
-    if (isSystemBundle(bundle, catalogEntries) || bundle.name === RESERVED_CUA_BUNDLE) return false
+    if (isSystemBundleForProfile(bundle, catalogEntries) || bundle.name === RESERVED_CUA_BUNDLE) return false
     const hostTrusted = isHostTrustedBundle(bundle)
     if (hostTrusted) {
       if (!allowHostTrustedRemovable || isInstallationShippedBundle(bundle) || bundle.removable === false) return false
@@ -6278,7 +6291,7 @@ function oversizedConsentMessage(hashError) {
       && nextCatalogInputsSig !== lastReconciledCatalogInputsSig
     const needsInitialConsentCheck = lastReconciledCatalogInputsSig === null
       && (Object.keys(store.consent).length > 0 || killListStore.listEntries().length > 0
-        || [...cachedBundles.values()].some(bundle => !isSystemBundle(bundle, catalogSnapshot.entries)
+        || [...cachedBundles.values()].some(bundle => !isSystemBundleForProfile(bundle, catalogSnapshot.entries)
           && isManagedBundle(bundle, catalogSnapshot.entries)
           && isDsBotManagedBundle(bundle, catalogSnapshot.entries)))
     const activeMountBundleDrifted = [...activeMounts.values()].some(mount => (
@@ -6628,7 +6641,7 @@ function oversizedConsentMessage(hashError) {
 
     // D. Any remaining user-installed DSH bundles not already listed in catalog/custom/native
     for (const bundle of bundles.values()) {
-      if (matchedBundles.has(bundle.name) || isSystemBundle(bundle, catalogSnapshot.entries) || bundle.name === RESERVED_CUA_BUNDLE) continue
+      if (matchedBundles.has(bundle.name) || isSystemBundleForProfile(bundle, catalogSnapshot.entries) || bundle.name === RESERVED_CUA_BUNDLE) continue
       const bareId = `dsh:${bundle.name}`
       const fallbackId = fallbackBundleKeyFor(bundle.name, catalogSnapshot.entries)
       const id = seenIds.has(bareId) ? `dsh-pkg:${bundle.name}` : fallbackId
@@ -6735,7 +6748,7 @@ function oversizedConsentMessage(hashError) {
     const store = pluginStore()
     let installedCount = builtinPlugins.size + nativePlugins.size
     for (const bundle of cachedBundles.values()) {
-      if (!isSystemBundle(bundle, peekCatalog().entries) && bundle.name !== RESERVED_CUA_BUNDLE && isBundleAvailable(bundle)) {
+      if (!isSystemBundleForProfile(bundle, peekCatalog().entries) && bundle.name !== RESERVED_CUA_BUNDLE && isBundleAvailable(bundle)) {
         installedCount += 1
       }
     }
@@ -7218,7 +7231,7 @@ function oversizedConsentMessage(hashError) {
     const store = pluginStore()
     const pkgs = new Set()
     for (const bundle of cachedBundles.values()) {
-      if (bundle?.name && !isSystemBundle(bundle, catalogEntries)) pkgs.add(bundle.name)
+      if (bundle?.name && !isSystemBundleForProfile(bundle, catalogEntries)) pkgs.add(bundle.name)
     }
     for (const map of [store.consent, store.enabled, store.offFor]) {
       for (const k of Object.keys(map)) {
@@ -7498,8 +7511,12 @@ function oversizedConsentMessage(hashError) {
     })
     if (result?.application === 'failed' || result?.application === 'cancelled') {
       const detail = formatBundleError(result.error) || result.packageResult?.output?.trim() || 'Installation failed.'
+      const upstreamCode = typeof result.error?.code === 'string' && result.error.code.trim()
+        ? result.error.code.trim()
+        : null
       const err = Object.assign(new Error(detail), {
         code: 'bot/refused',
+        ...(upstreamCode ? { upstreamCode } : {}),
         ...(Array.isArray(result.pendingBuilds) && result.pendingBuilds.length > 0 ? { details: { pendingBuilds: result.pendingBuilds } } : {}),
       })
       throw err
@@ -7565,7 +7582,7 @@ function oversizedConsentMessage(hashError) {
     // bundle whose disable is waiting for host restart must stay masked until a
     // confirmed live enable (`clearLiveEnableMaskState`) runs below.
     if (result?.application === 'restart-required') {
-      const isSysInstalled = SYSTEM_BUNDLES.has(actualPkg) || Boolean(installedBundle && isSystemBundle(installedBundle, catalogEntries))
+      const isSysInstalled = isSystemBundleName(actualPkg) || Boolean(installedBundle && isSystemBundleForProfile(installedBundle, catalogEntries))
       if (!isSysInstalled) {
         staleCodeRestartSetFor().add(actualPkg)
         if (preEnabledBundleNames.has(actualPkg)) {
@@ -7950,7 +7967,7 @@ function oversizedConsentMessage(hashError) {
         const installedPkgName = await installedManifestNameFor(pkgName, bundle)
         if (
           isSystemPackageName(pkgName, catalogEntries)
-          || Boolean(bundle && isSystemBundle(bundle, catalogEntries))
+          || Boolean(bundle && isSystemBundleForProfile(bundle, catalogEntries))
           || isSystemPackageName(installedPkgName, catalogEntries)
         ) {
           throw Object.assign(
@@ -8137,7 +8154,7 @@ function oversizedConsentMessage(hashError) {
             }
           } else if (
             bundle?.enabled
-            && !isSystemBundle(bundle, peekCatalog().entries)
+            && !isSystemBundleForProfile(bundle, peekCatalog().entries)
             && !(isInstallationShippedBundle(bundle) && (Boolean(custom) || bundle.official === true))
             && pm
             && typeof pm.setBundleEnabled === 'function'
@@ -9418,6 +9435,12 @@ function oversizedConsentMessage(hashError) {
     slotDefaultFor: slot => (slot ? (slotDefaults.get(slot) ?? null) : null),
     pendingRestartFor: pkgName => (pkgName ? (pendingRestartPackages.get(pkgName) ?? null) : null),
     isSystemPackage: pkgOrBundle => isSystemPackageName(pkgOrBundle),
+    hasOwnAppBundle: name => {
+      if (!OWN_APP_SYSTEM_BUNDLES.has(name) || !isOwnAppProfile()) return false
+      const bundle = cachedBundles.get(name)
+      // A stale profile pin can remain listed even when the bundle is inactive.
+      return isBundleAvailable(bundle) || bundle?.availability === 'profile'
+    },
     isBlockedEnginePackage: pkg => isBlockedEnginePackageName(pkg),
     isReservedCuaPackage: (pkgOrBundle) => {
       if (!pkgOrBundle) return false
@@ -9599,7 +9622,7 @@ function oversizedConsentMessage(hashError) {
         const installedPkgName = await installedManifestNameFor(cleanPkg, bundle)
         if (
           isSystemPackageName(cleanPkg, catalogEntries)
-          || Boolean(bundle && isSystemBundle(bundle, catalogEntries))
+          || Boolean(bundle && isSystemBundleForProfile(bundle, catalogEntries))
           || isSystemPackageName(installedPkgName, catalogEntries)
         ) {
           throw Object.assign(
@@ -9698,7 +9721,7 @@ function oversizedConsentMessage(hashError) {
           const store = pluginStore()
           let storeMutated = false
           let shouldReapply = false
-          const isSysPkg = SYSTEM_BUNDLES.has(cleanPkg) || Boolean(bundle && isSystemBundle(bundle, catalogEntries))
+          const isSysPkg = isSystemBundleName(cleanPkg) || Boolean(bundle && isSystemBundleForProfile(bundle, catalogEntries))
           if (res.application === 'restart-required') {
             if (!isSysPkg) {
               enforcementDisabled.delete(cleanPkg)
@@ -9845,7 +9868,7 @@ function oversizedConsentMessage(hashError) {
           && !BANNED_ENGINE_BUNDLES.has(backingBundle.name)
           && !BANNED_ENGINE_BUNDLES.has(backingBundle.name.toLowerCase())
         if (!isHostInstallationSystemEntry) {
-          const hitSystem = (backingBundle && isSystemBundle(backingBundle, catalogEntries))
+          const hitSystem = (backingBundle && isSystemBundleForProfile(backingBundle, catalogEntries))
             || entryCandidates.some(candidate => isSystemPackageName(candidate, catalogEntries))
           if (hitSystem) {
             const label = installedPkgName || pkgName || modulePkg || moduleName || cleanEntryId
@@ -10011,7 +10034,7 @@ function oversizedConsentMessage(hashError) {
         const app = res?.application ?? res?.outcome
         if (app === 'applied' || app === 'overridden' || app === 'restart-required') {
           clearBlockedStatusForKeys([targetId, ...(pkgName ? consentKeysForBundle(pkgName, peekCatalog().entries) : [])])
-          const isSysPkg = Boolean(pkgName && (SYSTEM_BUNDLES.has(pkgName) || (backingBundle && isSystemBundle(backingBundle, catalogEntries))))
+          const isSysPkg = Boolean(pkgName && (isSystemBundleName(pkgName) || (backingBundle && isSystemBundleForProfile(backingBundle, catalogEntries))))
           if (pkgName && !isSysPkg) {
             if (app === 'restart-required') {
               if (!deferUnmask) {
@@ -10208,7 +10231,7 @@ function oversizedConsentMessage(hashError) {
       if (!cleanPkg) return { masked: false }
       await rt.load()
       const liveBundle = cachedBundles.get(cleanPkg) ?? null
-      if (SYSTEM_BUNDLES.has(cleanPkg) || (liveBundle && isSystemBundle(liveBundle, peekCatalog().entries))) {
+      if (isSystemBundleName(cleanPkg) || (liveBundle && isSystemBundleForProfile(liveBundle, peekCatalog().entries))) {
         return { masked: false }
       }
       const app = res?.application ?? res?.outcome
@@ -10291,7 +10314,7 @@ function oversizedConsentMessage(hashError) {
       if (!cleanPkg) return false
       await rt.load()
       const liveBundle = cachedBundles.get(cleanPkg) ?? null
-      if (SYSTEM_BUNDLES.has(cleanPkg) || (liveBundle && isSystemBundle(liveBundle, peekCatalog().entries))) {
+      if (isSystemBundleName(cleanPkg) || (liveBundle && isSystemBundleForProfile(liveBundle, peekCatalog().entries))) {
         return false
       }
       const store = pluginStore()
@@ -10426,7 +10449,7 @@ function oversizedConsentMessage(hashError) {
       await rt.load()
       const current = (await refreshBundles()).get(cleanPkg) ?? null
       if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
-      if (SYSTEM_BUNDLES.has(cleanPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
+      if (isSystemBundleName(cleanPkg) || (current && isSystemBundleForProfile(current, peekCatalog().entries))) {
         return { maskCleared: false, discoveredChanged: false }
       }
       const app = res?.application ?? res?.outcome
@@ -10569,7 +10592,7 @@ function oversizedConsentMessage(hashError) {
       }
       if (!resolvedPkg) return { maskCleared: false, discoveredChanged: false }
       const current = refreshed.get(resolvedPkg) ?? null
-      if (SYSTEM_BUNDLES.has(resolvedPkg) || (current && isSystemBundle(current, peekCatalog().entries))) {
+      if (isSystemBundleName(resolvedPkg) || (current && isSystemBundleForProfile(current, peekCatalog().entries))) {
         return { maskCleared: false, discoveredChanged: false }
       }
       const { siblingRows, hasEnabledSibling, hasDisabledSibling } = inspectBundlePluginRows(resolvedPkg, cleanEntryId, current, livePlugins)
@@ -10684,7 +10707,7 @@ function oversizedConsentMessage(hashError) {
       await rt.load()
       const refreshed = await refreshBundles()
       const installedBundleNow = refreshed.get(cleanPkg) ?? null
-      if (SYSTEM_BUNDLES.has(cleanPkg) || (installedBundleNow && isSystemBundle(installedBundleNow, peekCatalog().entries))) {
+      if (isSystemBundleName(cleanPkg) || (installedBundleNow && isSystemBundleForProfile(installedBundleNow, peekCatalog().entries))) {
         return false
       }
       const app = installRes?.application ?? installRes?.outcome
