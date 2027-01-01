@@ -429,6 +429,7 @@ test('superseded TeamSidebar edge drag cannot overwrite a newer instance offset 
       await act(async () => {
         grip1.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
         grip1.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 340, bubbles: true }))
+        flushRaf(16)
       })
       assert.equal(center.style.marginLeft, '340px')
       assert.equal(center.style.transition, 'none')
@@ -603,6 +604,7 @@ test('committed drag pane left survives settle-window remount, superseded pointe
       await act(async () => {
         grip2.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
         grip2.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 100, bubbles: true }))
+        flushRaf(16)
       })
       assert.equal(sharedPane.style.left, '88px')
       const root3 = createRoot(document.getElementById('m1'))
@@ -756,6 +758,67 @@ test('correctRoom and ResizeObserver measure only the active owner column when a
         rootA.unmount()
         rootB.unmount()
       })
+    }
+  })
+})
+
+test('Issue #4456 R9 P1: losing left ownership mid-drag before pointerup restores inline width without committing', async (t) => {
+  await withDom(t, async ({ win, document, flushRaf }) => {
+    const { TeamSidebar, chatRoom } = loadBundle()
+    const root = createRoot(document.getElementById('m1'))
+    const frame = observable({ viewport: 1280, sidebarWidth: 280, collapsedWidth: 0, collapsed: true })
+    const pref = observable('open')
+    const counts = { width: 0, pref: 0, drawer: 0, yield: 0 }
+    const baseProps = makeSidebarProps(pref, frame)
+    const props = {
+      ...baseProps,
+      actions: {
+        ...baseProps.actions,
+        setSidebarWidth(w) { counts.width += 1; frame.set({ ...frame.getSnapshot(), sidebarWidth: w }) },
+        setSidebarPref(v) { counts.pref += 1; pref.set(v) },
+        setLeftDrawer() { counts.drawer += 1 },
+        setPanelYield() { counts.yield += 1 },
+      },
+    }
+    try {
+      await act(async () => { root.render(h(TeamSidebar, props)) })
+      const grip = document.querySelector('.bt-leftcol-grip')
+      assert.ok(grip)
+      const column = grip.parentElement
+      assert.equal(column.style.width, '280px')
+
+      // Live drag within open mode writes inline width 340px without committing React state.
+      await act(async () => {
+        grip.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0, clientX: 280, bubbles: true }))
+        grip.dispatchEvent(new win.MouseEvent('pointermove', { clientX: 340, bubbles: true }))
+        flushRaf(16)
+      })
+      assert.equal(column.style.width, '340px', 'live drag writes inline 340px before release')
+      assert.equal(frame.getSnapshot().sidebarWidth, 280)
+
+      // Another owner takes chatRoom left ownership while this drag is still active (not cancelled).
+      const otherOwner = Symbol('other-left-owner')
+      await act(async () => {
+        chatRoom.claimLeft(otherOwner)
+      })
+      assert.equal(chatRoom.isLeftOwner(otherOwner), true)
+      assert.equal(column.style.width, '340px', 'claimLeft leaves uncommitted inline width in place before pointerup')
+
+      // Releasing at clientX 360 after ownership loss must abort with width rollback, not track(360).
+      await act(async () => {
+        grip.dispatchEvent(new win.MouseEvent('pointerup', { clientX: 360, bubbles: true }))
+        flushRaf(32)
+      })
+      assert.equal(counts.width, 0, 'lost-ownership pointerup must not call setSidebarWidth')
+      assert.equal(counts.pref, 0, 'lost-ownership pointerup must not call setSidebarPref')
+      assert.equal(counts.drawer, 0, 'lost-ownership pointerup must not call setLeftDrawer')
+      assert.equal(counts.yield, 0, 'lost-ownership pointerup must not call setPanelYield')
+      assert.equal(pref.getSnapshot(), 'open')
+      assert.equal(frame.getSnapshot().sidebarWidth, 280)
+      assert.equal(column.style.width, '280px', 'losing left ownership before pointerup must roll back inline column width to 280px rather than leaving uncommitted width')
+    } finally {
+      await act(async () => { root.unmount() })
+      chatRoom.releaseLeft()
     }
   })
 })

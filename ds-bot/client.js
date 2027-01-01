@@ -93643,11 +93643,13 @@ function topInList(row, list) {
   }
   return node === list ? top : row.offsetTop;
 }
-function useListGlide(listRef, layout, key) {
+function useListGlide(listRef, layout, key, pausedRef, resumeRef, dirtyRef) {
   const tops = (0, import_react80.useRef)({ layout, map: /* @__PURE__ */ new Map() });
+  const recRef = (0, import_react80.useRef)({ gen: 0, done: 0, open: false });
   (0, import_react80.useLayoutEffect)(() => {
     const list = listRef.current;
     if (!list) return void 0;
+    let resumeFrame = 0;
     const measure = (animate) => {
       const next = /* @__PURE__ */ new Map();
       const secDeltas = animate ? /* @__PURE__ */ new Map() : null;
@@ -93672,6 +93674,11 @@ function useListGlide(listRef, layout, key) {
         }
       }
       tops.current = { layout, map: next };
+      if (!animate) {
+        dirtyRef.current = false;
+        if (resumeFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(resumeFrame);
+        resumeFrame = 0;
+      }
     };
     if (reducedMotion()) {
       tops.current = { layout, map: /* @__PURE__ */ new Map() };
@@ -93679,31 +93686,84 @@ function useListGlide(listRef, layout, key) {
     }
     const still = tops.current.layout !== layout || tops.current.map.size === 0;
     let observer2 = null;
+    const canMeasureBaseline = () => tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion();
+    const runRecovery = () => {
+      const r = recRef.current;
+      if (r.done >= r.gen) return;
+      r.done = r.gen;
+      measure(false);
+      if (typeof requestAnimationFrame === "function") {
+        const g = r.gen;
+        requestAnimationFrame(() => {
+          const cur = recRef.current;
+          if (cur.gen === g && cur.done === g) cur.open = false;
+        });
+      } else {
+        r.open = false;
+      }
+    };
+    const syncAfterPause = () => {
+      if (!dirtyRef.current || pausedRef?.current === true || reducedMotion()) return;
+      if (!recRef.current.open || recRef.current.done >= recRef.current.gen) {
+        recRef.current.gen += 1;
+        recRef.current.open = true;
+      }
+      if (typeof requestAnimationFrame !== "function") {
+        runRecovery();
+        return;
+      }
+      if (!resumeFrame) {
+        resumeFrame = requestAnimationFrame(() => {
+          resumeFrame = 0;
+          if (pausedRef?.current === true || reducedMotion()) return;
+          runRecovery();
+        });
+      }
+    };
+    if (resumeRef) resumeRef.current = syncAfterPause;
     const observe = () => {
       if (typeof ResizeObserver !== "function") return;
       observer2?.disconnect();
       observer2 = new ResizeObserver(() => {
-        if (tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()) {
-          measure(false);
+        if (pausedRef?.current === true) {
+          dirtyRef.current = true;
+          return;
         }
+        if (recRef.current.open) {
+          runRecovery();
+          return;
+        }
+        if (canMeasureBaseline()) measure(false);
       });
       observer2.observe(list);
       for (const child of list.children ?? []) observer2.observe(child);
     };
     const onTransitionEnd = (event) => {
-      if (event.propertyName === "grid-template-rows" && tops.current.layout === layout && tops.current.map.size > 0 && !reducedMotion()) {
-        measure(false);
+      if (event.propertyName === "grid-template-rows") {
+        if (pausedRef?.current === true) {
+          dirtyRef.current = true;
+          return;
+        }
+        if (recRef.current.open) {
+          runRecovery();
+          return;
+        }
+        if (canMeasureBaseline()) measure(false);
       }
     };
     list.addEventListener?.("transitionend", onTransitionEnd);
     let frame3 = 0;
-    if (!still) {
-      measure(true);
+    if (pausedRef?.current === true) {
+      dirtyRef.current = true;
+      observe();
+    } else if (!still) {
+      measure(!dirtyRef.current);
       observe();
     } else if (typeof requestAnimationFrame === "function") {
       frame3 = requestAnimationFrame(() => {
         frame3 = 0;
-        measure(false);
+        if (pausedRef?.current === true) dirtyRef.current = true;
+        else measure(false);
         observe();
       });
     } else {
@@ -93712,6 +93772,9 @@ function useListGlide(listRef, layout, key) {
     }
     return () => {
       if (frame3 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame3);
+      if (resumeFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(resumeFrame);
+      if (resumeRef && resumeRef.current === syncAfterPause) resumeRef.current = null;
+      recRef.current.open = false;
       observer2?.disconnect();
       list.removeEventListener?.("transitionend", onTransitionEnd);
     };
@@ -93820,7 +93883,10 @@ function TeamSidebar(props) {
     () => `${sections.map((s) => wideContent ? s.id : `${s.id}:${s.collapsed ? 1 : 0}`).join(",")}|${order.map((entry) => `${entry.item.id}:${entry.item.sectionId ?? ""}`).join(",")}`,
     [sections, order, wideContent]
   );
-  useListGlide(listRef, wideContent, glideKey);
+  const glidePausedRef = (0, import_react80.useRef)(false);
+  const glideResumeRef = (0, import_react80.useRef)(null);
+  const glideDirtyRef = (0, import_react80.useRef)(false);
+  useListGlide(listRef, wideContent, glideKey, glidePausedRef, glideResumeRef, glideDirtyRef);
   (0, import_react80.useEffect)(() => {
     if (renameSection && !wideContent) actions.setSidebarPref?.("open");
   }, [renameSection]);
@@ -94013,6 +94079,8 @@ function TeamSidebar(props) {
   collapsedWidthRef.current = collapsedWidth;
   const modeRef = (0, import_react80.useRef)(mode);
   modeRef.current = mode;
+  const baseWidthRef = (0, import_react80.useRef)(ourWidth);
+  baseWidthRef.current = ourWidth;
   const correctRoom = () => {
     const m = modeRef.current;
     const state = slideRef.current;
@@ -94255,6 +94323,7 @@ function TeamSidebar(props) {
     activeDrag.current?.cancel(false);
     const grip = event.currentTarget;
     const column = grip.parentElement;
+    const startLcVar = column.style.getPropertyValue("--bt-lc-w");
     delete column.dataset.folding;
     grip.setPointerCapture?.(event.pointerId);
     chatRoom.hold(true, roomOwner.current);
@@ -94264,6 +94333,7 @@ function TeamSidebar(props) {
     let last = null;
     let liveLeft = mode;
     let done = false;
+    let dragSet = false;
     const write = (at3) => {
       const width = at3.left === "rail" ? RAIL_WIDTH : at3.width;
       column.style.width = `${width}px`;
@@ -94296,24 +94366,49 @@ function TeamSidebar(props) {
       if (last.left !== liveLeft) {
         liveLeft = last.left;
         if (!reducedMotion()) springOn();
+        dragSet = true;
         setDrag(last);
       } else if (springUntil > 0 && prev !== null && last.left !== "rail" && last.width !== prev.width) {
         springOff();
       }
       write(last);
     };
-    const onMove = (move) => track(move.clientX);
+    let moveRaf = 0;
+    let pendingX = null;
+    const cancelMoveRaf = () => {
+      if (moveRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(moveRaf);
+      moveRaf = 0;
+      pendingX = null;
+    };
+    const flushMove = () => {
+      moveRaf = 0;
+      const x = pendingX;
+      pendingX = null;
+      if (!done && x !== null) track(x);
+    };
+    const onMove = (move) => {
+      if (typeof requestAnimationFrame !== "function") {
+        track(move.clientX);
+        return;
+      }
+      pendingX = move.clientX;
+      if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
+    };
     const ends = ["pointerup", "pointercancel", "lostpointercapture"];
     const dragState = {
       settling: false,
       landedMode: null,
       landedPushed: null,
-      cancel(commitLanded) {
+      cancel(commitLanded, restoreWidth = false) {
+        cancelMoveRaf();
         if (!done) {
           done = true;
           grip.removeEventListener("pointermove", onMove);
           for (const name of ends) grip.removeEventListener(name, onEnd);
-          if (dragRef.current !== null) setDrag(null);
+          if (dragSet || dragRef.current !== null) {
+            dragSet = false;
+            setDrag(null);
+          }
         }
         if (settleTimer.current) {
           clearTimeout(settleTimer.current);
@@ -94323,7 +94418,8 @@ function TeamSidebar(props) {
           clearTimeout(springTimer.current);
           springTimer.current = 0;
         }
-        if (activeDrag.current === dragState) activeDrag.current = null;
+        const wasActive = activeDrag.current === dragState;
+        if (wasActive) activeDrag.current = null;
         const ownsLeft = chatRoom.isLeftOwner(roomOwner.current);
         if (commitLanded && ownsLeft && column.isConnected && !column.hasAttribute("data-leaving") && modeRef.current !== "hidden" && dragState.landedPushed !== null) {
           chatRoom.setLeft(Math.max(0, dragState.landedPushed - collapsedWidthRef.current), roomOwner.current);
@@ -94334,20 +94430,35 @@ function TeamSidebar(props) {
         chatRoom.clearColumnTransitions(columns2, roomOwner.current);
         chatRoom.finishPanes(roomOwner.current, { restore: !commitLanded });
         column.style.removeProperty("--bt-lc-w");
+        if (restoreWidth && !commitLanded && column.isConnected) {
+          column.style.width = `${baseWidthRef.current}px`;
+          if (startLcVar) column.style.setProperty("--bt-lc-w", startLcVar);
+        }
         delete column.dataset.folding;
         chatRoom.hold(false, roomOwner.current);
+        if (wasActive) {
+          glidePausedRef.current = false;
+          glideResumeRef.current?.();
+        }
       }
     };
     activeDrag.current = dragState;
+    glidePausedRef.current = true;
     const onEnd = (end) => {
       if (done) return;
+      if (end.type !== "pointerup") {
+        dragState.cancel(false, true);
+        return;
+      }
       done = true;
-      if (end.type === "pointerup") track(end.clientX);
+      const hadMove = pendingX !== null || last !== null;
+      cancelMoveRaf();
+      if (chatRoom.isLeftOwner(roomOwner.current) && hadMove && Number.isFinite(end.clientX)) track(end.clientX);
       grip.removeEventListener("pointermove", onMove);
       for (const name of ends) grip.removeEventListener(name, onEnd);
       setDrag(null);
       if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) {
-        dragState.cancel(false);
+        dragState.cancel(false, true);
         return;
       }
       chatRoom.finishPanes(roomOwner.current, { restore: false });
