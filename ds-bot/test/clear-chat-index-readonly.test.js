@@ -4,7 +4,7 @@
 // and the purge rebuilds the pending set from the retired sessions at load.
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { existsSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -26,6 +26,27 @@ const indexRows = (home, sessionId) => {
     db.close()
   }
 }
+
+test('a pending rebuild with no session ids still warns when the rebuild fails', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, home, warnings } = h
+  await rt.load()
+  writeFileSync(join(home, 'chat-index-purge.json'), JSON.stringify({ ids: [], rebuild: true }))
+  await rt.searchOwnChat('b1', CANARY)
+  const db = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  let sabotageError
+  try {
+    // The index is already open, so openIndex will not recreate the dropped
+    // table: the rebuild step then fails while the (empty) deletes stay unaffected.
+    db.exec('DROP TABLE tool_lines')
+  } catch (error) {
+    sabotageError = String(error)
+  }
+  db.close()
+  await rt.purgeChatIndexSessions([])
+  assert.ok(warnings.some(line => line.includes('rebuild stays pending')), 'warnings=' + warnings.join(' | ') + ' sabotage=' + (sabotageError ?? 'none') + ' file=' + (existsSync(join(home, 'chat-index-purge.json')) ? readFileSync(join(home, 'chat-index-purge.json'), 'utf8') : 'gone'))
+  assert.deepEqual(readJson(join(home, 'chat-index-purge.json')), { ids: [], rebuild: true }, 'the rebuild request stays persisted for the next retry')
+})
 
 test('a read-only window persists the pending purge ids and warns instead of dropping them', async (t) => {
   const h = openClearingHost(t)

@@ -2178,9 +2178,9 @@ export function install(rt) {
       if (!lastWrittenPendingIds.has(id) && !targetSet.has(id)) pending.add(id)
     }
     if (!rebuiltHere && diskAfter.rebuild && !lastWrittenRebuild) pendingRebuild = true
-    const left = pending.size > 0
     await writePendingPurges()
-    if (left) rt.warn('ds-bot: %d cleared part(s) keep index rows pending retry: %s', pending.size, [...pending].join(', '))
+    if (pending.size > 0) rt.warn('ds-bot: %d cleared part(s) keep index rows pending retry: %s', pending.size, [...pending].join(', '))
+    else if (pendingRebuild) rt.warn('ds-bot: the chat index rebuild stays pending retry after a clear')
     return [...failed]
   }
 
