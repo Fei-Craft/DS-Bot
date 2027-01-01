@@ -4840,8 +4840,8 @@ var init_zh_tw = __esm({
       ["注册", "註冊"],
       ["周期", "週期"]
     ];
-    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅严习净厂抢拥挥携监积绍职脱觉赋遥驱";
-    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢嚴習淨廠搶擁揮攜監積紹職脫覺賦遙驅";
+    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅严习净厂抢拥挥携监积绍职脱觉赋遥驱谈";
+    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢嚴習淨廠搶擁揮攜監積紹職脫覺賦遙驅談";
     CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
     DICT_OVERRIDES = {
@@ -125767,22 +125767,19 @@ function ReleasePreview({ preview, connectors, prefs, actions, disabled, channel
 var RELEASE_NOTES = [
   {
     "version": "0.5.0",
-    "date": "2026-12-30",
+    "date": "2026-12-31",
     "notes": {
       "zh": {
         "items": [
-          "新增路由模式与独立工作会话，复杂任务在后台并行执行，主对话随时可聊",
-          "设置页顶部支持直接输入想改的内容，默认完整展示，也可切为简洁输入条",
-          "代码模式默认开启，复杂多步任务更快更省额度",
-          "插件与连接器整合为统一扩展中心，连接引导更顺滑并新增多家内置连接器",
-          "新增实时语音对话，外观新增主题强调色，安卓端体验同步升级",
-          "新增 DSH 远程中转连接，在「关于」中支持版本回滚与 Alpha 抢先版通道",
-          "Bot 可开启主动发现后续任务，需要你拍板时会第一时间提示",
-          "MCP 工具改为按需加载，大幅降低日常对话上下文开销",
-          "桌面端冷启动、长会话滚动与内存占用全面优化",
-          "修复多处任务卡住、图片加载、权限边界与跨平台界面细节问题"
+          "工作会话　多个任务后台并行，随时继续对话。",
+          "全新设置　用自然语言直接修改设置。",
+          "扩展中心　统一管理插件与连接器，新增更多内置连接器。",
+          "代码模式　默认开启，执行更快，消耗更少。",
+          "主动工作　Bot 主动发现并跟进任务，需要决策时及时提醒你。",
+          "实时语音　直接开口，与 Bot 实时交谈。",
+          "性能优化　启动更快，长对话更流畅，内存与上下文占用更低。"
         ],
-        "intro": "全新设置与工作会话、扩展中心升级、代码模式默认开启，更轻更快。",
+        "intro": "更简洁、更高效、更具生产力。",
         "cards": [
           {
             "id": "settings-layout",
@@ -125852,22 +125849,20 @@ var RELEASE_NOTES = [
               ]
             }
           }
-        ]
+        ],
+        "outro": "还有主题强调色、远程中转、版本回滚、Alpha 抢先体验，以及大量细节优化与问题修复。"
       },
       "en": {
         "items": [
-          "Router mode and Worker Sessions run independent tasks in parallel while your main chat stays responsive",
-          "Type what you want to change at the top of Settings, or switch to the compact Settings bar anytime",
-          "Code Mode is now on by default for faster, lower-cost multi-step work",
-          "Plugins and Connectors share one searchable Extensions hub with guided setup and new built-in connectors",
-          "Added live voice conversations, customizable accent colors in Appearance, and a smoother Android experience",
-          "Added DSH Remote relay support, one-click version rollback, and the Alpha preview channel in About",
-          "Optional Bot initiative lets Bots spot follow-up work and check in when they need your call",
-          "MCP tools now load on demand to keep everyday conversations lighter",
-          "Faster desktop startup, smoother long-chat scrolling, and lower memory usage",
-          "Fixed stalled foreground tasks, workspace image previews, permission edge cases, and cross-platform polish"
+          "Worker Sessions — Run multiple tasks in the background while keeping your main chat open.",
+          "Redesigned Settings — Change settings directly in natural language.",
+          "Extensions Hub — Manage plugins and connectors in one place, with more built-in connectors.",
+          "Code Mode — On by default for faster execution and lower usage.",
+          "Proactive Work — Bots spot and follow up on tasks, checking in whenever they need your call.",
+          "Live Voice — Speak directly to have real-time voice conversations with your Bot.",
+          "Performance — Faster startup, smoother long chats, and lower memory and context usage."
         ],
-        "intro": "Redesigned Settings, Worker Sessions, unified Extensions, default-on Code Mode, and faster performance.",
+        "intro": "Simpler, faster, and more productive.",
         "cards": [
           {
             "id": "settings-layout",
@@ -125937,7 +125932,8 @@ var RELEASE_NOTES = [
               ]
             }
           }
-        ]
+        ],
+        "outro": "Plus theme accent colors, remote relay, version rollback, Alpha preview, and many polish fixes."
       }
     }
   },
