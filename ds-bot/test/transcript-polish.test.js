@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { foldBotProgress, foldRoomProgress, progressContainsJump } from '../src/client/progress-folding.js'
 
 const { outputFiles } = await build({
   stdin: {
@@ -156,6 +157,127 @@ const roster = {
   roomsById: {},
   exchangeTurns: {},
 }
+
+test('Bot DM folds only text followed by work in a completed turn', () => {
+  const user = { kind: 'user', key: 'user' }
+  const answer = (turn, step, seq, text) => ({ kind: 'assistant', turn, step, seq, key: `text:${seq}`, texts: [text] })
+  const stepText = answer(1, 1, 2, 'Inspecting the source files.')
+  const independent = answer(1, 2, 4, 'The original file is still available.')
+  const cardLeadIn = answer(1, 3, 5, 'Choose an export format.')
+  const final = answer(1, 4, 8, 'The export is ready.')
+  const failedStep = answer(2, 1, 10, 'Checking the export settings.')
+  const rows = [user, stepText, independent, cardLeadIn, final, failedStep]
+  const event = (type, seq, data) => ({ type, seq, data })
+  const events = rows.slice(1).map(({ turn, step, seq, texts }) => event('assistant/message', seq, {
+    turn, step, message: { content: [{ type: 'text', text: texts[0] }] },
+  })).concat([
+    event('tool/call', 3, { turn: 1, step: 1, name: 'read_file' }),
+    event('tool/call', 6, { turn: 1, step: 3, name: 'read_file' }),
+    event('tool/call', 7, { turn: 1, step: 3, name: 'ask_user_question' }),
+    event('tool/call', 11, { turn: 2, step: 1, name: 'read_file' }),
+  ])
+  assert.equal(foldBotProgress(rows, events), rows)
+  events.push(event('turn/end', 9, { turn: 1, reason: { kind: 'completed' } }))
+  events.push(event('turn/end', 12, { turn: 2, reason: { kind: 'aborted' } }))
+  const display = foldBotProgress(rows, events.sort((a, b) => a.seq - b.seq), stepText.key)
+  assert.equal(display[1].kind, 'progress-group')
+  assert.deepEqual(display[1].items, [stepText])
+  assert.equal(display[1].unreadHere, true)
+  const jump = { sessionId: 'dm', turn: 1, role: 'response' }
+  const reveals = target => progressContainsJump(display[1].items, { ...jump, ...target }, 'dm')
+  assert.equal(reveals({}), false)
+  assert.equal(reveals({ snippet: final.texts[0] }), false)
+  assert.equal(reveals({ snippet: '…SOURCE files' }), true)
+  assert.equal(reveals({ messageId: 'event:2' }), true)
+  assert.equal(reveals({ messageId: 'event:8', snippet: stepText.texts[0] }), false)
+  assert.deepEqual([display[0], ...display.slice(2)], [user, independent, cardLeadIn, final, failedStep])
+
+  const between = { kind: 'event', key: 'note', time: 1000 }
+  const steps = [{ ...stepText, time: 0 }, between, { ...independent, time: 2000 }, final]
+  const withWork = [...events, event('tool/call', 13, { turn: 1, step: 2, name: 'read_file' })]
+  const split = foldBotProgress(steps, withWork, independent.key)
+  assert.deepEqual(split.map(r => r.key), ['progress:text:2', 'note', 'progress:text:4', final.key])
+  assert.equal(split[2].unreadHere, true)
+  assert.deepEqual(foldBotProgress(steps, withWork, between.key).map(r => r.key), split.map(r => r.key))
+  assert.equal(foldBotProgress(steps, withWork)[0].endTime, 0, 'keep the clock before the intervening event')
+  const thinking = { ...between, kind: 'assistant', texts: [], reasoning: 'Checking the file.' }
+  const withThinking = [steps[0], thinking, ...steps.slice(2)]
+  assert.equal(foldBotProgress(withThinking, withWork)[0].endTime, 2000)
+  assert.deepEqual(foldBotProgress(withThinking, withWork, null, true).map(r => r.key), split.map(r => r.key))
+  for (const detail of [{ reasoning: 'Checking the file.' }, { activity: ['Reading'] }]) {
+    const mixed = [{ ...stepText, ...detail }, final]
+    assert.equal(foldBotProgress(mixed, events)[0].kind, 'progress-group')
+    assert.equal(foldBotProgress(mixed, events, null, true), mixed, 'keep explicitly requested details visible')
+  }
+  for (const boundary of [{ kind: 'answer' }, { kind: 'deliverables' }, cardLeadIn,
+    { kind: 'tool', turn: 1, step: 3, block: { name: 'ask_user' } }]) {
+    const separated = foldBotProgress([stepText, boundary, independent, final], withWork)
+    assert.deepEqual(separated.map(r => r.kind), ['progress-group', boundary.kind, 'progress-group', 'assistant'])
+  }
+
+  const script = { kind: 'tool', turn: 1, step: 1, block: { name: 'run_code', subCalls: [{ name: 'read_file' }] } }
+  const scripted = events.map(e => e.seq === 3 ? { ...e, data: { ...e.data, name: 'run_code' } } : e)
+  const scriptedRows = [stepText, script, final]
+  assert.equal(foldBotProgress(scriptedRows, scripted)[0].kind, 'progress-group')
+  for (const name of ['ask_user_question', 'show_view', 'present_file', 'delegate_work', 'cua_run_code', 'cua_driver_native__click']) {
+    const block = { ...script.block, subCalls: [...script.block.subCalls, { name }] }
+    const actions = [stepText, { ...script, block }, final]
+    assert.equal(foldBotProgress(actions, scripted), actions, name)
+  }
+})
+
+test('group progress uses its own Bot, exchange and part, preserving unrelated speech and deliverables', () => {
+  const post = (key, botId, id, phase = 'step', sessionId = 'room') => ({
+    kind: 'post', key, messageId: key, botId, sessionId, text: key, transcriptProgress: { id, phase },
+  })
+  const first = post('Inspecting', 'analyst', 'task-a')
+  const next = post('Comparing', 'analyst', 'task-a')
+  const otherTask = post('Still checking', 'analyst', 'task-b')
+  const otherBot = post('Still running', 'reviewer', 'task-a')
+  const oldPart = post('Earlier part', 'analyst', 'task-a', 'step', 'room-old')
+  const user = { kind: 'user', key: 'user' }
+  const regular = { kind: 'post', key: 'regular', botId: 'analyst', text: 'Here is a separate observation.' }
+  const file = { ...post('Intermediate deliverable', 'analyst', 'task-a'), presented: [{ name: 'sample.txt' }] }
+  const latest = post('Drafting', 'analyst', 'task-a')
+  const end = post('The summary is ready.', 'analyst', 'task-a', 'complete')
+  const later = post('A new progress update', 'analyst', 'task-a')
+  const rows = [oldPart, first, otherTask, next, otherBot, user, latest, regular, file]
+  assert.equal(foldRoomProgress(rows, row => row.key), rows)
+  const display = foldRoomProgress([...rows, end, later], row => row.key)
+  assert.deepEqual(display.map(row => row.key), [oldPart.key, `progress:${first.key}`, otherTask.key, otherBot.key,
+    user.key, `progress:${latest.key}`, regular.key, file.key, end.key, later.key])
+  assert.deepEqual(display[1].items, [first, next])
+  assert.deepEqual(display[5].items, [latest])
+  assert.ok(progressContainsJump(display[1].items, { sessionId: 'room', messageId: next.messageId, role: 'reply' }))
+  assert.equal(progressContainsJump(display[1].items, { sessionId: 'room-old', messageId: next.messageId, role: 'reply' }), false)
+
+  const minute = 60_000
+  const timeline = [{ ...first, time: 0 }, { ...regular, time: minute }, { ...next, time: 20 * minute },
+    { ...latest, time: 40 * minute }, { ...end, time: 41 * minute }]
+  const continuous = foldRoomProgress(timeline, row => row.key)
+  assert.deepEqual(continuous.map(row => row.key), ['progress:Inspecting', regular.key, end.key])
+  assert.deepEqual(continuous[0].items.map(row => row.time), [0, 20 * minute, 40 * minute])
+  assert.equal(continuous[0].end, 0, 'the visible clock stays before the interleaved message')
+  const split = foldRoomProgress(timeline, row => row.key, row => row.time > minute)
+  assert.deepEqual(split.map(row => row.key), ['progress:Inspecting', regular.key, 'progress:Comparing', end.key])
+  assert.equal(split[2].end, 40 * minute)
+  assert.equal(split[2].items.length, 2)
+  const pause = foldRoomProgress([timeline[0], { ...next, time: 30 * minute }, end], row => row.key)
+  assert.deepEqual(pause.map(row => row.key), ['progress:Inspecting', 'progress:Comparing', end.key])
+  const busy = foldRoomProgress([timeline[0], { ...otherBot, time: 20 * minute }, { ...regular, time: 40 * minute },
+    { ...next, time: 50 * minute }, { ...end, time: 51 * minute }], row => row.key)
+  assert.deepEqual(busy.map(row => row.end ?? row.time), [0, 20, 40, 50, 51].map(n => n * minute))
+})
+
+test('progress previews keep supplementary characters intact at the truncation boundary', () => {
+  const preview = text => {
+    const el = expand(react.createElement(EventGroup, { items: [{ text: 'First' }, { text }], progress: {} }))
+    return textOf(walk(el, node => node.props?.className === 'bt-event-group-preview')[0])
+  }
+  const prefix = 'a'.repeat(58)
+  assert.equal(preview(prefix + '🚀xyz'), prefix + '🚀…')
+  assert.equal(preview(prefix + '𠮷好'), prefix + '𠮷好')
+})
 
 test('EventGroup summarizes participating bots and latest preview, and toggles aria-expanded on click', () => {
   const summary = summarizeEventGroup([

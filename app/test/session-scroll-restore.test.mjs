@@ -102,9 +102,11 @@ const entry = `
     const id = parsed.searchParams.get('id')
     return new Response(new ReadableStream({
       start(controller) {
+        const send = frame => controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
+        window.deliverEvent = event => send({ type: 'event', event })
         window.deliver = (records, extra = {}) => {
           const frame = { type: 'snapshot', header: { id }, records, cursor: records.length, hasMore: false, ...extra }
-          controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
+          send(frame)
           window.deliver = null
         }
       },
@@ -183,7 +185,7 @@ const entry = `
       remountKey: opts.remount ? id : 'transcript',
       actions,
     }
-    window.jumpTo = messageId => { jump = { sessionId: id, messageId, role: 'prompt' }; renderCurrent() }
+    window.jumpTo = (messageId, role = 'prompt') => { jump = { sessionId: id, messageId, role }; renderCurrent() }
     window.setThinking = value => { roster = { ...roster, prefs: { ...roster.prefs, thinking: Boolean(value) } }; renderCurrent() }
     renderCurrent()
   }
@@ -293,6 +295,119 @@ async function deliver(page, records, extra = {}) {
   await page.evaluate(([data, opts]) => window.deliver(data, opts), [records, extra])
   await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-umsg, .dsb-flow[aria-busy="false"] .dsb-dsh-user')
 }
+
+test('Bot DM keeps live narration visible and folds it after the final answer completes', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const records = []
+  const push = (type, data) => {
+    const seq = records.length + 1
+    records.push({ type: 'event', event: { type, data, seq, time: 1700000000000 + seq * 1000 } })
+  }
+  push('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Summarize the test results.' }] })
+  push('turn/start', { turn: 1 })
+  push('assistant/message', { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'I’m reading the test results.' }] } })
+  push('tool/call', { turn: 1, step: 1, callId: 'read', name: 'read_file', arguments: '{}' })
+  push('tool/result', { turn: 1, step: 1, message: { toolCallId: 'read', content: [{ type: 'text', text: 'All passed.' }] } })
+  await openChat(page, 'progress-dm', true)
+  await deliver(page, records)
+  const progress = page.getByText('I’m reading the test results.', { exact: true })
+  await progress.waitFor()
+  const toggle = page.locator('.bt-event-group-toggle')
+  assert.equal(await toggle.count(), 0)
+  push('assistant/message', { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'All checks passed.' }] } })
+  push('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await page.evaluate(events => events.forEach(window.deliverEvent), records.slice(-2).map(record => record.event))
+  await page.getByText('All checks passed.', { exact: true }).waitFor()
+  await toggle.waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await toggle.locator('.bt-event-group-label').textContent(), '1 progress update')
+  assert.equal(await toggle.locator('.bt-event-group-mark').count(), 1)
+  await progress.waitFor({ state: 'hidden' })
+  await page.evaluate(() => window.jumpTo('event:3', 'response'))
+  await progress.waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  await toggle.click()
+  await progress.waitFor({ state: 'hidden' })
+
+  // A short transcript has no virtual row wrappers. Save a deep offset in the
+  // narration, then return after it has collapsed while another chat was open.
+  const tall = structuredClone(records)
+  tall[0].event.data.content[0].text = 'Review these results. '.repeat(80)
+  tall[2].event.data.message.content[0].text = 'Reading the next set of results. '.repeat(350)
+  tall[5].event.data.message.content[0].text = 'Here are the detailed results. '.repeat(350)
+  await openChat(page, 'progress-scroll', true)
+  await deliver(page, tall.slice(0, -2))
+  await position(page)
+  assert.equal(await page.locator('[data-bt-virtual]').count(), 0)
+  await page.locator('[data-bt-message-id="event:3"]').evaluate(el => {
+    const node = el.closest('.dsb-scroll')
+    node.scrollTop += el.getBoundingClientRect().top - node.getBoundingClientRect().top + 100
+  })
+  await position(page)
+  await openChat(page, 'another-chat', true)
+  await deliver(page, historyOf(2))
+  const saved = await page.evaluate(() => window.cached('progress-scroll'))
+  assert.equal(saved.anchor.key, 'event:3')
+  await openChat(page, 'progress-scroll', true)
+  await deliver(page, tall)
+  await toggle.waitFor()
+  await position(page)
+  const offset = await toggle.evaluate(el => el.closest('.bt-event-group').getBoundingClientRect().top
+    - el.closest('.dsb-scroll').getBoundingClientRect().top)
+  assert.ok(Math.abs(offset) < 3, `expected the disclosure at the top, got ${offset}`)
+
+  // Hold the very first grouping chunk past the jump's two animation frames.
+  const cold = await fixture(t)
+  const gate = cold.__chunkGate
+  gate.match = /transcript-grouping/
+  gate.mode = 'hold'
+  await cold.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''))
+  await openChat(cold, 'progress-cold', true)
+  const request = cold.waitForRequest(gate.match, { timeout: 10000 })
+  await cold.evaluate(data => { window.jumpTo('event:3', 'response'); window.deliver(data) }, records)
+  await request
+  await position(cold)
+  assert.equal(await cold.locator('[data-bt-message-id="event:3"]').count(), 0)
+  gate.mode = 'allow'
+  for (const route of gate.held.splice(0)) {
+    await route.fulfill({ body: files.get(new URL(route.request().url()).pathname), contentType: 'text/javascript' })
+  }
+  await cold.waitForSelector('.bt-event-group [data-bt-message-id="event:3"].bt-message-jump', { timeout: 10000 })
+  assert.equal(await cold.locator('.bt-event-group-toggle').getAttribute('aria-expanded'), 'true')
+})
+
+test('group completion collapses only its Bot’s narration in the desktop transcript', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const bot = (seq, botId, text, id, phase) => ({
+    id: `item-${seq}`, messageId: `line:${seq}`, kind: 'bot', botId, name: botId === 'b1' ? 'Analyst' : 'Reviewer',
+    time: 1700000000000 + seq * 1000, text, ...(id ? { transcriptProgress: { id, phase } } : {}),
+  })
+  const items = [
+    { id: 'user', kind: 'user', text: 'Summarize the test results.', time: 1700000000000 },
+    bot(1, 'b1', 'I’m reading the test results.', 'analysis', 'step'),
+    bot(2, 'b2', 'I’m checking the release notes.', 'review', 'step'),
+    bot(3, 'b1', 'Here is an independent observation.'),
+    bot(4, 'b1', 'I’m comparing the two runs.', 'analysis', 'step'),
+    bot(5, 'b1', 'All checks passed.', 'analysis', 'complete'),
+  ]
+  await openChat(page, 'progress-room', true, { isRoom: true })
+  await page.evaluate(data => window.deliverRoom(data), items)
+  const toggle = page.locator('.bt-event-group-toggle')
+  const progress = page.getByText('I’m reading the test results.', { exact: true })
+  await toggle.waitFor()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await toggle.locator('.bt-event-group-label').textContent(), '2 progress updates')
+  assert.equal(await toggle.locator('.bt-event-group-preview').textContent(), 'I’m comparing the two runs.')
+  for (const text of ['Summarize the test results.', 'I’m checking the release notes.', 'Here is an independent observation.', 'All checks passed.']) {
+    await page.getByText(text, { exact: true }).waitFor()
+  }
+  await progress.waitFor({ state: 'hidden' })
+  await toggle.click()
+  await progress.waitFor()
+  await page.locator('.bt-event-group-list').getByText('I’m comparing the two runs.', { exact: true }).waitFor()
+})
 
 // Allow scroll events and ResizeObservers to settle across successive animation frames.
 async function position(page, messageId) {
@@ -1158,6 +1273,42 @@ test('PR #3859 R7: cross-part event:N anchor requires matching data-bt-message-s
   await page.waitForFunction(() => window.heldPageCount() > 0, null, { timeout: 5000 })
   assert.equal(await page.evaluate(() => window.heldPageCount()), 1, 'part-2 event:1 must not falsely match session A anchor')
   await page.evaluate(() => window.setHoldPages(false))
+})
+
+test('a cold earlier page waits for group posts before reporting its final height', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const gate = page.__chunkGate
+  gate.match = /transcript-grouping/
+  gate.mode = 'hold'
+  const earlier = {
+    items: [
+      { kind: 'post', botId: 'b1', sessionId: 'part-0', seq: 1, time: 1699990000000, text: 'Earlier step', transcriptProgress: { id: 'work', phase: 'step' } },
+      { kind: 'post', botId: 'b1', sessionId: 'part-0', seq: 2, time: 1699990001000, text: 'Earlier group reply', transcriptProgress: { id: 'work', phase: 'complete' } },
+    ],
+    cursor: null, btw: [], startedAt: 1699990000000,
+  }
+  await openChat(page, 'cold-post', false, { parts: ['part-0'], earlier })
+  await deliver(page, historyOf(2, 'text'))
+  await page.waitForFunction(() => window.earlierCalls.length > 0)
+  await position(page)
+  assert.ok(gate.held.length > 0)
+  assert.equal(await page.locator('.bt-earlier').getAttribute('aria-busy'), 'true')
+  await page.locator('.bt-earlier').evaluate(feed => {
+    const observer = new MutationObserver(() => {
+      if (feed.getAttribute('aria-busy') !== 'false') return
+      window.foldedAtFirstLayout = !!feed.querySelector('.bt-event-group-toggle')
+      observer.disconnect()
+    })
+    observer.observe(feed, { attributes: true, attributeFilter: ['aria-busy'] })
+  })
+  gate.mode = 'allow'
+  for (const route of gate.held.splice(0)) {
+    await route.fulfill({ body: files.get(new URL(route.request().url()).pathname), contentType: 'text/javascript' })
+  }
+  await page.waitForSelector('.bt-earlier[aria-busy="false"]')
+  assert.equal(await page.evaluate(() => window.foldedAtFirstLayout), true)
+  assert.match(await page.locator('.bt-earlier').innerText(), /Earlier group reply/)
 })
 
 test('PR #3859 R8: EarlierParts cross-part anchor defers exhaustion until earlier part settles and restores row', async t => {

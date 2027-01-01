@@ -1,7 +1,7 @@
 // Unified expandable `EventGroup`, `RelayEvent`, `MemoryEvent`, and `GroupReplies`
 // components shared by DM `SessionTranscript`, `ChatRows`, and `ToolCell`.
 // Re-exports pure compaction helpers from `./transcript-compaction.js`.
-import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { ChangesCard } from './changes-card.js'
 import { goalEventText } from './goal-model.js'
@@ -17,6 +17,8 @@ import { WorkerDispatch } from './worker-dispatch.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
+export { GroupMessageView } from './group-message.js'
+export { foldBotProgress, foldRoomProgress, mountedProgressAnchor, progressAnchorIndex, progressContainsJump, roomProgressAnchor } from './progress-folding.js'
 export {
   compactChatRows,
   compactGroupReplies,
@@ -329,8 +331,42 @@ function revealExpandedGroup(root) {
   return stop
 }
 
-export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', dataAttrs = null, children }) {
-  const [open, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
+let progressSegmenter
+function clippedProgress(text) {
+  if (text.length <= 60) return null
+  if (typeof Intl.Segmenter !== 'function') return /^(.{59}).{2}/u.exec(text)?.[1] ?? null
+  progressSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  // Stop at the first overflow, keeping combining marks and joined emoji intact.
+  let count = 0
+  let end
+  for (const { index } of progressSegmenter.segment(text)) {
+    if (++count === 60) end = index
+    if (count === 61) return text.slice(0, end)
+  }
+  return null
+}
+
+function summarizeProgress(items, bot) {
+  const last = items.at(-1)
+  const text = (last?.texts?.join(' ') ?? last?.text ?? '').trim().replace(/\s+/g, ' ')
+  const clipped = clippedProgress(text)
+  return {
+    bots: bot ? [bot] : [],
+    headline: items.length === 1 ? t('1 progress update') : t('{count} progress updates', { count: items.length }),
+    // Repeating a single short message would defeat the purpose of folding it.
+    batchPreview: clipped ? `${clipped}…` : items.length > 1 ? text : '',
+  }
+}
+
+export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, progress, preview, className = '', dataAttrs = null, reveal = false, children }) {
+  const [open, setOpen] = useState(() => Boolean(reveal || (groupKey && expandedEventGroups.has(groupKey))))
+  const [lastJump, setLastJump] = useState(reveal)
+  // Reveal each new jump before parent layout, even for consecutive hits in
+  // the same group. A manual collapse must stick for the current jump.
+  if (reveal !== lastJump) {
+    setLastJump(reveal)
+    if (reveal) setOpen(true)
+  }
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)
   const rootRef = useRef(null)
   const toggleRef = useRef(null)
@@ -339,7 +375,7 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
   const closingRef = useRef({ width: 0, headHeight: 28 })
   const list = Array.isArray(items) ? items : null
   const derived = list !== null && bots === undefined && preview === undefined
-    ? summarizeEventGroup(list, { roster, sessionId })
+    ? (progress ? summarizeProgress(list, progress.bot) : summarizeEventGroup(list, { roster, sessionId }))
     : null
   const shown = Array.isArray(derived ? derived.bots : bots) ? (derived ? derived.bots : bots).slice(0, 3) : []
   const total = count ?? list?.length ?? 0
@@ -373,6 +409,11 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
       expandedEventGroups.delete(groupKey)
     }
   }
+
+  // Restoring the virtual window remounts the disclosure after the jump ends.
+  useLayoutEffect(() => {
+    if (reveal && open) persistOpen(true)
+  }, [groupKey, reveal, open])
 
   const toggle = () => {
     const next = !open

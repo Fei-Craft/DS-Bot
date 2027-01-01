@@ -1400,6 +1400,8 @@ export const FR = {
   "Paused delegation to": "Délégation en pause vers",
   "Delegated to": "Délégué à",
   "{count} activity updates": "{count} mises à jour d’activité",
+  "1 progress update": "1 point d’avancement",
+  "{count} progress updates": "{count} points d’avancement",
   "Updated {count} Bots": "{count} Bots mis à jour",
   "Created {count} Bots": "{count} Bots créés",
   "Messaged {count} Bots": "Message envoyé à {count} Bots",

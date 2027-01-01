@@ -360,7 +360,7 @@ function replyItem(reply, id, extra = {}) {
   }
   if (reply.kind === undefined) {
     const files = presentedFileRefs(reply.presented)
-    return { id, kind: 'bot', ...who, text: String(reply.text ?? ''), time, ...mentions, ...roomMessageId(reply.roomSeq), ...(Number.isFinite(reply.duration) ? { duration: reply.duration } : {}), ...(reply.claims ? { claims: reply.claims } : {}), ...(reply.changes ? { changes: reply.changes } : {}), ...(files.length > 0 ? { files } : {}), ...extra }
+    return { id, kind: 'bot', ...who, text: String(reply.text ?? ''), time, ...mentions, ...roomMessageId(reply.roomSeq), ...(reply.transcriptProgress === undefined ? {} : { transcriptProgress: reply.transcriptProgress }), ...(Number.isFinite(reply.duration) ? { duration: reply.duration } : {}), ...(reply.claims ? { claims: reply.claims } : {}), ...(reply.changes ? { changes: reply.changes } : {}), ...(files.length > 0 ? { files } : {}), ...extra }
   }
   if (!ROUND_EVENTS.has(reply.kind)) return undefined
   return {
@@ -370,6 +370,8 @@ function replyItem(reply, id, extra = {}) {
     ...(reply.status !== undefined ? { status: reply.status } : {}),
     ...(reply.requestId ? { requestId: reply.requestId } : {}),
     ...(reply.workerId ? { workerId: reply.workerId } : {}),
+    ...(reply.transcriptProgress === undefined ? {} : { transcriptProgress: reply.transcriptProgress }),
+    ...(reply.kind === 'done' && reply.changes !== undefined ? { changes: reply.changes } : {}),
     time, ...extra,
   }
 }
@@ -493,6 +495,7 @@ export function roomItems(events, rowsOf = () => [], seedTurn, mentionRefsOf = (
           text: textOf(content).replace(POST_HEADER, ''), time: event.time ?? null,
           ...mentions,
           ...roomMessageId(undefined, source.exchangeId),
+          ...(source.transcriptProgress === undefined ? {} : { transcriptProgress: source.transcriptProgress }),
           ...(source.claims ? { claims: source.claims } : {}),
           ...(source.changes ? { changes: source.changes } : {}),
           ...(file ? {

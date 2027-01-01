@@ -29,7 +29,14 @@ export const messageAnchor = (sessionId, turn, role, messageId, messageIds) => s
 
 export const sessionEventMessageId = seq => Number.isInteger(seq) ? `event:${seq}` : undefined
 
+export const postHasMessageId = (row, messageId) => row?.kind === 'post'
+  && (row.messageId === messageId || (Array.isArray(row.messageIds) && row.messageIds.includes(messageId)))
+
 const normalized = text => String(text ?? '').replace(/\s+/g, '').toLowerCase()
+export function messageSnippetMatcher(snippet) {
+  const match = normalized(snippet).replace(/^…/, '')
+  return match ? text => normalized(text).includes(match) : null
+}
 const rowMatchesMessageId = (row, messageId) => row.getAttribute('data-bt-message-id') === messageId
   || (row.getAttribute('data-bt-message-ids')?.split(' ').includes(messageId) ?? false)
 
@@ -47,8 +54,8 @@ export function findMessageRow(root, { sessionId, sessionIds, turn, snippet, syn
   const preferred = role === undefined ? rows : rows.filter(row => row.getAttribute('data-bt-message-role') === role)
   if (messageId) return preferred.find(row => rowMatchesMessageId(row, messageId))
   if (group) return synthetic ? undefined : preferred[0]
-  const match = normalized(snippet).replace(/^…/, '')
-  const matches = match ? preferred.filter(row => normalized(row.textContent).includes(match)) : []
+  const match = messageSnippetMatcher(snippet)
+  const matches = match ? preferred.filter(row => match(row.textContent)) : []
   if (synthetic) return matches.length === 1 ? matches[0] : undefined
   return matches[0] ?? (allowFallback ? (preferred[0] ?? rows[0]) : undefined)
 }

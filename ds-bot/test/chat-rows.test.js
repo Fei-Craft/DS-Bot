@@ -244,6 +244,19 @@ test('consecutive group messages from the same Bot chain together, and cards or 
   assert.equal(m3.dataset.chainPrev, undefined)
   assert.equal(m3.dataset.chainNext, undefined)
   assert.equal(m4.dataset.chainPrev, undefined)
+
+  const disclosure = node(['bt-event-group'])
+  const step = node(['bt-group-msg'], 'a')
+  step.closest = sel => sel === '.bt-event-group-list' ? disclosure : null
+  for (const contents of [[], [step]]) {
+    syncGroupChains({ querySelectorAll: selector => {
+      assert.match(selector, /\.bt-event-group\b/)
+      return [m1, disclosure, ...contents, m2]
+    } })
+    assert.equal(m1.dataset.chainNext, undefined)
+    assert.equal(m2.dataset.chainPrev, undefined)
+    assert.equal(step.dataset.chainNext, undefined)
+  }
 })
 
 test('a final reply with a missing file and no work running draws both markers', () => {

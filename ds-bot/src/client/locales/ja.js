@@ -1400,6 +1400,8 @@ export const JA = {
   "Paused delegation to": "依頼を一時停止：",
   "Delegated to": "依頼先：",
   "{count} activity updates": "{count}件のアクティビティ",
+  "1 progress update": "1件の進捗報告",
+  "{count} progress updates": "{count}件の進捗報告",
   "Updated {count} Bots": "{count}体のBotを更新しました",
   "Created {count} Bots": "{count}体のBotを作成しました",
   "Messaged {count} Bots": "{count}体のBotに送信しました",

@@ -1407,6 +1407,8 @@ export const DE = {
   'Paused delegation to': 'Aufgabe pausiert für',
   'Delegated to': 'Übergeben an',
   '{count} activity updates': '{count} Aktivitätsmeldungen',
+  '1 progress update': '1 Fortschrittsmeldung',
+  '{count} progress updates': '{count} Fortschrittsmeldungen',
   'Updated {count} Bots': '{count} Bots aktualisiert',
   'Created {count} Bots': '{count} Bots erstellt',
   'Messaged {count} Bots': '{count} Bots geschrieben',

@@ -325,6 +325,13 @@ function legacyNoticeRecord(reply, time) {
   }
 }
 
+// Only the renderer pairs these opaque markers. Never use them for routing,
+// completion, mentions, or any other collaborative state.
+const roomTurnProgress = (exchangeId, phase) => typeof exchangeId === 'string' && exchangeId !== ''
+  ? { id: createHash('sha256').update(exchangeId).digest('hex'), phase }
+  : undefined
+const progressFields = line => line?.transcriptProgress === undefined ? {} : { transcriptProgress: line.transcriptProgress }
+
 export function extractGroupSessionLines(events, botNameOf = () => undefined) {
   const lines = []
   const relayCalls = new Set()
@@ -377,7 +384,7 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         const presented = presentedFiles(source.presented)
         const botId = source.senderSessionId
         const who = source.senderName ?? botNameOf(botId) ?? 'Bot'
-        lines.push({ who, ...(botId ? { botId } : {}), ...(source.trust ? { trust: source.trust } : {}), text, ...(files.length > 0 ? { files } : {}), ...(source.externalPost === true && Number.isInteger(source.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(source.duration === undefined ? {} : { duration: source.duration }), ...time })
+        lines.push({ who, ...(botId ? { botId } : {}), ...progressFields(source), ...(source.trust ? { trust: source.trust } : {}), text, ...(files.length > 0 ? { files } : {}), ...(source.externalPost === true && Number.isInteger(source.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(source.duration === undefined ? {} : { duration: source.duration }), ...time })
       }
       continue
     }
@@ -408,11 +415,12 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         const botId = reply.botId
         const who = reply.name ?? botNameOf(botId) ?? 'Bot'
         const presented = presentedFiles(reply.presented)
-        lines.push({ who, ...(botId ? { botId } : {}), text: reply.text ?? '', ...(presented.length > 0 ? { presented } : {}), ...time })
+        lines.push({ who, ...(botId ? { botId } : {}), ...progressFields(reply), text: reply.text ?? '', ...(presented.length > 0 ? { presented } : {}), ...time })
       } else if (reply.kind === 'lookup' || reply.kind === 'done' || reply.kind === 'stopped' || reply.kind === 'cut' || reply.kind === 'resumed' || reply.kind === 'worker') {
         const botId = reply.botId
         const who = reply.name ?? botNameOf(botId) ?? 'Bot'
-        lines.push({ who, ...(botId ? { botId } : {}), kind: reply.kind, text: reply.text ?? '', ...(reply.workerId ? { workerId: reply.workerId } : {}), ...time })
+        const changes = reply.kind === 'done' && reply.changes !== undefined ? { changes: reply.changes } : {}
+        lines.push({ who, ...(botId ? { botId } : {}), ...progressFields(reply), ...changes, kind: reply.kind, text: reply.text ?? '', ...(reply.workerId ? { workerId: reply.workerId } : {}), ...time })
       } else {
         lines.push(legacyNoticeRecord(reply, time))
       }
@@ -1539,6 +1547,7 @@ export function install(rt) {
         ...who, text: record.text, time,
         ...mentions,
         roomSeq: record.seq,
+        ...progressFields(record),
         ...(record.duration === undefined ? {} : { duration: record.duration }),
         ...(record.claims === undefined ? {} : { claims: record.claims }),
         ...(record.changes === undefined ? {} : { changes: record.changes }),
@@ -1547,7 +1556,7 @@ export function install(rt) {
     }
     if (record.kind === 'worker') return { kind: 'worker', ...who, text: record.text, workerId: record.workerId, time }
     if (record.kind === 'lookup') return { kind: 'lookup', ...who, text: record.text, time }
-    if (record.kind !== 'notice') return { kind: record.kind, ...who, time, ...(record.changes === undefined ? {} : { changes: record.changes }) }
+    if (record.kind !== 'notice') return { kind: record.kind, ...who, time, ...progressFields(record), ...(record.changes === undefined ? {} : { changes: record.changes }) }
     switch (record.reason) {
       case 'failed': return { kind: 'failed', ...who, code: record.code, ...(record.status ? { status: record.status } : {}), ...(record.requestId ? { requestId: record.requestId } : {}), text: record.message ?? record.detail, time }
       case 'helper-failed': return { kind: 'helper-failed', ...who, ...(record.stopReason ? { stopReason: record.stopReason } : {}), ...(record.helper ? { helper: record.helper } : {}), text: record.detail, time }
@@ -8626,7 +8635,7 @@ export function install(rt) {
   // in `room.log` for the next member's prompt even if the book later refuses it. Only the
   // three gated paths below wait for the write before drawing.
   const postInRound = (room, member, text, duration, claims, changes, route = roomVisible(), files = [], called, extra) => {
-    say(room, { who: member.name, botId: member.id, text, route, ...(duration === undefined ? {} : { duration }), ...(claims === undefined ? {} : { claims }), ...(changes === undefined ? {} : { changes }), ...(files.length > 0 ? { presented: files } : {}), ...(extra?.trust ? { trust: extra.trust } : {}) }, undefined, { called, ...(extra?.trustResolved === true ? { trustResolved: true } : {}) })
+    say(room, { who: member.name, botId: member.id, text, route, ...(duration === undefined ? {} : { duration }), ...(claims === undefined ? {} : { claims }), ...(changes === undefined ? {} : { changes }), ...(files.length > 0 ? { presented: files } : {}), ...(extra?.trust ? { trust: extra.trust } : {}), ...progressFields(extra) }, undefined, { called, ...(extra?.trustResolved === true ? { trustResolved: true } : {}) })
     saveSoon()
     return room.seq
   }
@@ -8845,12 +8854,12 @@ export function install(rt) {
           activityContexts.set(key, activity)
           if (activityContexts.size > 100) activityContexts.delete(activityContexts.keys().next().value)
         },
-        setTurn: (turnNumber) => {
+        setTurn: (turnNumber, reasonKind) => {
           if (Number.isInteger(turnNumber)) {
             if (slot.workId !== undefined) {
               try { writableDb()?.recordActiveTurn?.(slot.workId, turnNumber) } catch { /* best-effort */ }
             }
-            onTurn(turnNumber)
+            onTurn(turnNumber, reasonKind)
           }
         },
         touch, touchOnClaim, touchWorkGrace, work, say: onStepSay,
@@ -9831,18 +9840,26 @@ export function install(rt) {
         worked = true
         slot.worked = true
       }
-      let finishedTurn
+      let finishedTurn, finishedReason
       // Strictly zero-echo publishing: a Bot's speech body NEVER spawns new `call` edges
       // from `@Name` text. Delegations only enter via explicit `delegate_work` / `post_to_group`.
-      const publish = (body, completedSession, changes, { interim = false, presented = [] } = {}) => {
-        const holdsResult = interim || hasPendingChildWork(slot.workId) || unreadChildResultsOf(slot.workId).length > 0
+      const resultPending = () => hasPendingChildWork(slot.workId) || unreadChildResultsOf(slot.workId).length > 0
+      const completedProgress = () => {
+        if (finishedReason !== 'completed' || slot.waitingSecret || resultPending()) return undefined
+        if (slot.workId !== undefined && existingDb()?.listWaits({ workId: slot.workId, status: 'open' }).length > 0) return undefined
+        return roomTurnProgress(slot.exchangeId, 'complete')
+      }
+      const publish = (body, completedSession, changes, { interim = false, narration = false, presented = [] } = {}) => {
+        const holdsResult = interim || resultPending()
         const route = holdsResult
           ? roomVisible()
           : classifyBotGroupSpeech({ resultRef: slot.resultRef, activeCallId: slot.workId, askedBy: slot.by })
         const claims = body !== '' && completedSession ? claimsOf(completedSession, body, worked, (slot.explicitCalls?.size ?? 0) > 0) : undefined
         const sid = completedSession?.id ?? room.sessions?.[member.id] ?? session.id
         const turnTrust = (slot.trust === 'external_untrusted' || isSessionTurnTainted(sid, finishedTurn)) ? 'external_untrusted' : undefined
-        const seq = postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.explicitCalls, { ...(turnTrust ? { trust: turnTrust } : {}), trustResolved: true })
+        const transcriptProgress = narration ? roomTurnProgress(slot.exchangeId, 'step')
+          : !holdsResult ? completedProgress() : undefined
+        const seq = postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.explicitCalls, { ...(turnTrust ? { trust: turnTrust } : {}), trustResolved: true, transcriptProgress })
         posted.push(seq)
         if (!interim) externalResultSeq = seq
       }
@@ -9879,9 +9896,12 @@ export function install(rt) {
       }
       const reply = await roomTurn(
         room, member, session.id, { text, images: prompt.images, files: prompt.files, meta: prompt.meta, seenSnapshot: prompt.seenSnapshot }, slot.note ?? 'your turn', signal, round, slot, said,
-        line => publish(line, undefined, undefined, { interim: true }),
+        line => publish(line, undefined, undefined, { interim: true, narration: true }),
         onWork,
-        (turnNumber) => { finishedTurn = turnNumber },
+        (turnNumber, reasonKind) => {
+          finishedTurn = turnNumber
+          finishedReason = reasonKind
+        },
         ({ persisted = true } = {}) => {
           slot.deliveredResultWake = true
           const hadLedgerSeqs = slot.ledgerDispatchSeqs !== undefined && slot.ledgerDispatchSeqs.size > 0
@@ -9969,7 +9989,7 @@ export function install(rt) {
       slot.status = 'posted'
       if (slot.externalInvites?.size && slot.workId === undefined) publish('', liveSession, changes)
       else {
-        say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes })
+        say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes, ...progressFields({ transcriptProgress: completedProgress() }) })
         posted.push(room.seq)
       }
     } else if (final !== undefined || (typeof reply === 'string' && (said.length > 0 || files.length > 0))) {
@@ -9977,7 +9997,7 @@ export function install(rt) {
       if ((final !== undefined && final.trim() !== '') || files.length > 0) {
         publish(final !== undefined && final.trim() !== '' ? final : '', liveSession, changes, { presented: files })
       } else if (changes !== undefined) {
-        say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes })
+        say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes, ...progressFields({ transcriptProgress: completedProgress() }) })
       }
     } else {
       if (reply === null) clearPresented(room.id, member.id)
@@ -10655,10 +10675,10 @@ export function install(rt) {
         let loggedSeq
         if (post.failed !== undefined) round.failed.push(sender.name)
         else if (post.resumed || post.stopped || post.done) {
-          loggedSeq = say(room, { who: sender.name, botId: sender.id, kind: post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed', text: '', ...(post.changes === undefined ? {} : { changes: post.changes }) })?.seq
+          loggedSeq = say(room, { who: sender.name, botId: sender.id, kind: post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed', text: '', ...progressFields(post), ...(post.changes === undefined ? {} : { changes: post.changes }) })?.seq
         } else {
           const presented = presentedFiles(post.presented)
-          loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...(post.route ? { route: post.route } : {}), ...(post.trust ? { trust: post.trust } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: post.externalPost === true, ...(post.trustResolved === true ? { trustResolved: true } : {}) })?.seq
+          loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...progressFields(post), ...(post.route ? { route: post.route } : {}), ...(post.trust ? { trust: post.trust } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: post.externalPost === true, ...(post.trustResolved === true ? { trustResolved: true } : {}) })?.seq
         }
         const postWithSeq = typeof loggedSeq === 'number' ? { ...post, logged: loggedSeq } : post
         if (namedExternalPost(postWithSeq) && Number.isInteger(loggedSeq)) {
@@ -11300,6 +11320,7 @@ export function install(rt) {
         ...(post.summary ? { summary: post.summary } : {}),
         ...(post.causalChain ? { causalChain: post.causalChain } : {}),
         ...(post.botId && post.exchangeId ? { exchangeId: post.exchangeId } : {}),
+        ...progressFields(post),
         ...(post.route ? { route: post.route } : {}),
         text,
         ...(post.eventSeq === undefined ? {} : { eventSeq: post.eventSeq }),
@@ -11671,7 +11692,7 @@ export function install(rt) {
     for (const post of posts.filter(item => (item.resumed || item.stopped || item.done) && item.logged === undefined)) {
       const name = rt.botOf(post.botId)?.name ?? post.name
       const kind = post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed'
-      say(room, { who: name, botId: post.botId, kind, text: '', ...(post.changes === undefined ? {} : { changes: post.changes }) })
+      say(room, { who: name, botId: post.botId, kind, text: '', ...progressFields(post), ...(post.changes === undefined ? {} : { changes: post.changes }) })
     }
     if (posts.some(post => post.resumed || post.stopped || post.done)) await rt.save()
 
@@ -12427,13 +12448,13 @@ export function install(rt) {
           running.failed.push(sender.name)
         } else if (postExtra.resumed === true || postExtra.stopped === true || postExtra.done === true) {
           const kind = postExtra.done === true ? 'done' : postExtra.stopped === true ? 'stopped' : postExtra.again === true ? 'cut' : 'resumed'
-          loggedSeq = say(room, { who: sender.name, botId: sender.id, kind, text: '', ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }) })?.seq
+          loggedSeq = say(room, { who: sender.name, botId: sender.id, kind, text: '', ...progressFields(postExtra), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }) })?.seq
         } else {
           const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
           // The round must not go on as if the book had the line: draw only once it landed.
           // `record.seq` is the number this line took; it is the seq the caller reports, and it
           // is known even when the write later fails (which throws and reports nothing).
-          const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(postExtra.trust ? { trust: postExtra.trust } : {}), ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(openingBotPost ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called, trustResolved: true })
+          const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...progressFields(postExtra), ...(postExtra.trust ? { trust: postExtra.trust } : {}), ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(openingBotPost ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called, trustResolved: true })
           const write = lineWrites.get(lineWriteKey(room, record.seq)) ?? rt.ledger.written?.(bookOf(room.id))
           try {
             await write
@@ -12573,6 +12594,7 @@ export function install(rt) {
           botId: sender.id,
           text: line,
           route: roomVisible(),
+          ...progressFields(postExtra),
           ...(postExtra.trust ? { trust: postExtra.trust } : {}),
           ...(openingBotPost ? { openingPost: true } : {}),
           ...(files.length > 0 ? { files } : {}),
@@ -12671,6 +12693,7 @@ export function install(rt) {
           exchangeId,
           text: [text, ...files.map(fileLine)].filter(Boolean).join('\n'),
           route: postExtra.route,
+          ...progressFields(postExtra),
           ...(postExtra.trust ? { trust: postExtra.trust } : {}),
           ...(files.length > 0 ? { files } : {}),
           ...(presented.length > 0 ? { presented } : {}),
@@ -12745,7 +12768,7 @@ export function install(rt) {
     saveSoon()
   }
 
-  async function lateRoomReply(sessionId, info, reply, { shown = false, toolCount = 0, turn, duration, steps = '' } = {}) {
+  async function lateRoomReply(sessionId, info, reply, { shown = false, toolCount = 0, turn, reasonKind, duration, steps = '' } = {}) {
     const owner = rt.groupOwners.get(sessionId)
     const room = rt.roomOf(owner?.roomId ?? info.roomId)
     const member = rt.botOf(owner?.botId)
@@ -12931,6 +12954,10 @@ export function install(rt) {
       }
 
       const askedBy = info.role === 'room' ? info.askedBy : (info.askedBy ?? work?.meta?.callerBotId)
+      const waitingSecret = (rt.state.secretRequests?.[member.id] ?? []).some(request =>
+        request.roomId === room.id && request.sessionId === sessionId && request.status === 'pending')
+      const transcriptProgress = reasonKind === 'completed' && !waitingSecret && !pendingNow && unreadNow.length === 0
+        ? roomTurnProgress(info?.exchangeId, 'complete') : undefined
       if (askedBy === room.admin && (!isPass(text) || shown || hasFiles)) rt.goalTaskReported?.(room.id, member.id)
       if (workId !== undefined && work !== undefined) {
         let postedSeq
@@ -12940,6 +12967,7 @@ export function install(rt) {
             botId: member.id,
             text: isPass(text) ? '' : text,
             route: classifyBotGroupSpeech({ resultRef: info.resultRef, activeCallId: workId, askedBy }),
+            ...progressFields({ transcriptProgress }),
             ...trustExtra,
             ...(hasFiles ? { presented: files } : {}),
             ...(claims === undefined ? {} : { claims }),
@@ -12948,7 +12976,7 @@ export function install(rt) {
           }, undefined, { called: explicitCalls, trustResolved: true })
           postedSeq = line.seq
         } else if (changes !== undefined) {
-          const line = say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes })
+          const line = say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes, ...progressFields({ transcriptProgress }) })
           postedSeq = line.seq
         }
         if (!isPass(text) || shown || hasFiles) {
@@ -12979,6 +13007,7 @@ export function install(rt) {
         const posted = await postToRoom(room, member, isPass(text) ? '' : text, {
           late: true,
           externalInviteReply,
+          transcriptProgress,
           called: explicitCalls,
           route: askedBy ? roomResult(askedBy) : roomVisible(),
           ...(askedBy ? { askedBy } : {}),
@@ -12995,6 +13024,7 @@ export function install(rt) {
           done: true,
           quiet: true,
           route: roomVisible(),
+          transcriptProgress,
           changes,
         })
       } else if (externalInviteReply) {
@@ -13037,11 +13067,12 @@ export function install(rt) {
       ? 'external_untrusted'
       : undefined
     const running = [...rt.roomProgress.values()].find(round => round.roomId === room.id)
+    const transcriptProgress = roomTurnProgress(info?.exchangeId, 'step')
     if (running !== undefined) {
-      postInRound(room, member, text, undefined, undefined, undefined, roomVisible(), [], called, { ...(stepTrust ? { trust: stepTrust } : {}), trustResolved: true })
+      postInRound(room, member, text, undefined, undefined, undefined, roomVisible(), [], called, { ...(stepTrust ? { trust: stepTrust } : {}), trustResolved: true, transcriptProgress })
       return
     }
-    await postToRoom(room, member, text, { progress: true, quiet: true, route: roomVisible(), called, callerSessionId: sessionId, trustResolved: true, ...(stepTrust ? { trust: stepTrust } : {}) })
+    await postToRoom(room, member, text, { progress: true, quiet: true, route: roomVisible(), called, callerSessionId: sessionId, trustResolved: true, transcriptProgress, ...(stepTrust ? { trust: stepTrust } : {}) })
   }
 
   const held = new Map()

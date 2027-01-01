@@ -27,6 +27,8 @@ import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, contentText, normalizeFileLinks, toolArgs, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
+import { isCua, walkCalls } from '../../../ds-bot/src/client/transcript-compaction.js'
+import { EventGroup } from '../../../ds-bot/src/client/transcript-grouping.js'
 import { SendState, ViaTag, contentParts, mentionableBots, userMessageBody } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
@@ -1399,30 +1401,14 @@ const AssistantRow = memo(function AssistantRow({
 // Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
 const SETTLED_ONLY_BOT_TOOLS = new Set('create_bot update_bot create_group update_group delete_group post_to_group ask_user_question read_group_chat bot_remember remember bot_forget forget'.split(' '))
 
-// Returns true if the tool call tree (root or any nested PTC sub-call) contains a
-// Bot-level tool rendered by DS Bot's `ToolCell`.
-const walkCallTree = (root) => {
-  if (!root || typeof root !== 'object') return []
-  const out = []
-  const seen = new Set()
-  const stack = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (!cur || typeof cur !== 'object' || seen.has(cur.callId ?? cur)) continue
-    seen.add(cur.callId ?? cur)
-    out.push(cur)
-    if (Array.isArray(cur.subCalls)) for (let i = cur.subCalls.length - 1; i >= 0; i -= 1) stack.push(cur.subCalls[i])
-  }
-  return out
-}
 // 0 = no Bot tool, 1 = computer-use calls only, 2 = includes another Bot-drawn tool.
 function classifyToolTree(block) {
   if (!block || typeof isBotTool !== 'function') return 0
   let kind = 0
-  for (const cur of walkCallTree(block)) {
+  for (const cur of walkCalls(block)) {
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
-      if (name === 'cua' || name === 'cua_run_code' || name.startsWith('cua_driver_native__')) kind = 1
+      if (isCua(name)) kind = 1
       else return 2
     }
   }
@@ -1492,7 +1478,7 @@ function isSettledToolVisible(cur, name, ctx) {
 function hasBotToolInTree(block, visibleOnly = false, ctx = null) {
   if (!visibleOnly) return classifyToolTree(block) > 0
   if (!block || typeof isBotTool !== 'function') return false
-  for (const cur of walkCallTree(block)) {
+  for (const cur of walkCalls(block)) {
     const name = toolName(cur)
     if (name !== '' && isBotTool(name)) {
       if (!SETTLED_ONLY_BOT_TOOLS.has(name)) return true
@@ -1634,7 +1620,7 @@ function FastSlotFallback({ render }) {
 
 function renderTranscriptRows(props) {
   const {
-    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, omitRowKey = false, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false, timeSeparators = true,
+    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, omitRowKey = false, skipLeadingPartStartKey = null, inlineEarlierRowKey = undefined, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false, timeSeparators = true, messageJump, progressFolding,
     sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
@@ -1745,6 +1731,7 @@ function renderTranscriptRows(props) {
           useComputer: resolvedUseComputer,
         })
         case 'compaction': return h(CompactionRow, { row, sessionId, lang, rowKey })
+        case 'progress-group':
         case 'event-group': {
           const items = Array.isArray(row.items) ? row.items : []
           const inner = renderTranscriptRows({
@@ -1757,7 +1744,14 @@ function renderTranscriptRows(props) {
             omitRowKey: true,
             firstUnreadKey: null,
           })
-          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, rowKey, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }, inner)
+          const group = { groupKey: `${sessionId}:${row.key}`, rowKey, items, roster: safeRoster, sessionId, actions: toolActions, align: 'start', lang }
+          if (row.kind === 'progress-group') return h(EventGroup, {
+            ...group,
+            progress: { bot },
+            dataAttrs: { 'data-bt-row-key': rowKey, 'data-bt-row-session': sessionId },
+            reveal: progressFolding.progressContainsJump(items, messageJump, sessionId, rows) && messageJump,
+          }, inner)
+          return h(SessionEventGroupRow, group, inner)
         }
         case 'event': return h(SessionEventRow, { row, selfId, sessionId, roster, actions, lang, classic, rowKey })
         case 'turn-trigger': return h(TurnTriggerRow, { row, sessionId, lang, rowKey })
@@ -1899,7 +1893,7 @@ function hasPendingToolApproval(row, ctx) {
   if (!Array.isArray(approvals) || approvals.length === 0) return false
   const botId = ctx?.roster?.byId?.[ctx.sessionId]?.id
   if (!botId) return false
-  for (const call of walkCallTree(row.block)) {
+  for (const call of walkCalls(row.block)) {
     if (call?.kind === 'tool-result' || call?.phase === 'result' || !call?.callId) continue
     if (matchCallApprovals(approvals, { sessionId: ctx.sessionId, botId, callId: call.callId, turn: row.turn }).length > 0) {
       return true
@@ -1964,6 +1958,7 @@ function estimateCommittedRowHeight(row, { classic, showThinking, roster, sessio
       base = 72 + imgFiles * 320
       break
     }
+    case 'progress-group':
     case 'event-group': base = 34; break
     case 'event': base = 40; break
     case 'part-start': base = 44; break
@@ -2303,8 +2298,8 @@ export function SessionTranscript({
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false, forceEarlierParts = false,
   scrollerRef, following = true, initialScrollTop, followRef, beforeBreakFollowRef, reconcileAnchorRef,
-  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots, resolveAnchorRef = null,
-  earlierRestoreRef = null, onEarlierState = null, pendingSends = EMPTY_SENDS, reconnecting = false,
+  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots, resolveAnchorRef = null, messageJump,
+  earlierRestoreRef = null, onEarlierState = null, progressFolding, pendingSends = EMPTY_SENDS, reconnecting = false,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
   // a switch re-renders them in the new language, and a stream chunk never changes it.
@@ -2379,8 +2374,8 @@ export function SessionTranscript({
       : firstUnreadIn(rowParts.live)),
     [committedFirstUnreadKey, classic, visit?.seen, visit?.entered, rowParts.live, showThinking, roster, sessionId],
   )
-  const displayCommitted = useMemo(
-    () => compactSessionRows(rowParts.committed, {
+  const displayCommitted = useMemo(() => {
+    const compacted = compactSessionRows(rowParts.committed, {
       classic,
       roster,
       sessionId,
@@ -2388,9 +2383,9 @@ export function SessionTranscript({
       firstUnreadKey,
       separatorGapMs: SEPARATOR_GAP_MS,
       turns: turnFacts.turns,
-    }),
-    [rowParts.committed, classic, roster, sessionId, showThinking, firstUnreadKey, turnFacts.turns, failedLearningVersion],
-  )
+    })
+    return classic ? compacted : progressFolding?.foldBotProgress(compacted, log?.events ?? [], firstUnreadKey, showThinking) ?? compacted
+  }, [rowParts.committed, log?.events, classic, roster, sessionId, showThinking, firstUnreadKey, turnFacts.turns, failedLearningVersion, progressFolding])
   const totalCommitted = displayCommitted.length
 
   // True bidirectional windowed virtualization for long Bot transcripts (#3002):
@@ -2430,11 +2425,14 @@ export function SessionTranscript({
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
-    // Only assistant rows change height with `showThinking`; keep every other measured
-    // row so toggling it does not bounce the whole virtual window.
+    // A thinking-only row can split or merge a group without changing its first item's key.
     const keep = measuredHeightsRef.current.map
+    const hasThinking = row => row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)
     for (const row of [...rowParts.committed, ...rowParts.live]) {
-      if (row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)) keep.delete(row.key)
+      if (hasThinking(row)) keep.delete(row.key)
+    }
+    for (const row of displayCommitted) {
+      if (row.kind === 'progress-group') keep.delete(row.key)
     }
     measuredHeightsRef.current.modeKey = rowModeKey
     pendingShrinkKeysRef.current = new Set()
@@ -2996,7 +2994,7 @@ export function SessionTranscript({
   // list. The anchor row may be in `displayCommitted` while far outside the mounted
   // window, so callers cannot rely on finding it in the DOM until we position there.
   const resolveRestoreAnchor = useCallback((anchor) => {
-    if (!anchor || !virtualActive || !virtualLayout?.offsets) return null
+    if (!anchor) return null
     let index = -1
     if (anchor.kind === 'vrow') {
       const expectedSession = anchor.rowSession || anchor.msgSession
@@ -3011,20 +3009,27 @@ export function SessionTranscript({
         || row.key === anchor.key
       ))
     }
+    const redirected = index < 0
+    if (redirected) index = progressFolding?.progressAnchorIndex(displayCommitted, anchor.key) ?? -1
     if (index < 0) return null
-    // Zero-height rows (e.g. thinking-only rows hidden when showThinking toggles off) are skipped
-    // by `findAnchorElement`, so signal collapsed instead of paging or stalling on `positionAttempts`.
-    if (!(virtualLayout.offsets[index + 1] > virtualLayout.offsets[index])) return { found: false, collapsed: true }
     const scroller = scrollerRef?.current
     const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!scroller || !flow) return null
+    if (redirected) {
+      const target = progressFolding.mountedProgressAnchor(flow, displayCommitted[index].key, sessionId)
+      if (target) return target
+    }
+    if (!virtualActive || !virtualLayout?.offsets) return null
+    // Zero-height rows (e.g. thinking-only rows hidden when showThinking toggles off) are skipped
+    // by `findAnchorElement`, so signal collapsed instead of paging or stalling on `positionAttempts`.
+    if (!(virtualLayout.offsets[index + 1] > virtualLayout.offsets[index])) return { found: false, collapsed: true }
     const rowSpan = Math.max(0, virtualLayout.offsets[index + 1] - virtualLayout.offsets[index])
-    const offset = Number.isFinite(anchor.offset) ? anchor.offset : 0
+    const offset = !redirected && Number.isFinite(anchor.offset) ? anchor.offset : 0
     // Clamp negative intra-row offset to the current (possibly estimated) row span so an
     // unmeasured tall row always mounts inside the virtual window before exact DOM positioning.
     const seekOffset = offset < 0 ? Math.max(-Math.max(0, rowSpan - 1), offset) : offset
     return { found: true, top: computeVirtualOriginTop(scroller, flow) + virtualLayout.offsets[index] - seekOffset }
-  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef, sessionId])
+  }, [displayCommitted, virtualActive, virtualLayout, scrollerRef, sessionId, progressFolding])
   resolveRestoreAnchor.clearRestorePending = () => {
     restorePendingRef.current = false
   }
@@ -3630,7 +3635,7 @@ export function SessionTranscript({
     onProgrammaticScroll,
   }), [sessionId, roster, actions, openSessionFile, resolvedUseUi, renderEarlierUserAttachments, renderEarlierUserText, renderEarlierDeliverables, earlierRestoreRef, handleEarlierState, onProgrammaticScroll])
   const baseRowProps = useMemo(() => ({
-    canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang,
+    canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, mentionBots: earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang, messageJump, progressFolding,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
     selfId, cwd, showThinking,
@@ -3638,7 +3643,7 @@ export function SessionTranscript({
     onSelectFeedback: handleSelectFeedback, onRetractFeedback: handleRetractFeedback, earlierPartsProps,
     parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   }), [
-    canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang,
+    canLoadEarlierParts, inlineEarlierRowKey, firstUnreadKey, finalAssistantKeyByTurn, sessionId, bot, roster, earlierMentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, registry, hasChatNodeSlot, lang, messageJump, progressFolding,
     resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
     resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
     selfId, cwd, showThinking,

@@ -2030,6 +2030,9 @@ test('adaptRoomItem preserves presented files on group Bot messages for ChatRows
   assert.equal(adapted.messageId, 'line:1')
   assert.equal(adapted.kind, 'post')
   assert.deepEqual(adapted.presented, [file])
+  const changes = { files: [{ path: 'summary.md' }] }
+  const done = adaptRoomItem({ kind: 'event', event: 'done', botId: 'b1', changes })
+  assert.equal(done.reply.changes, changes)
   assert.equal(adaptRoomItem({ id: '42', kind: 'user', text: 'Hello', time: 101 }).seq, 42)
   assert.equal(adaptRoomItem({ id: 'call-1:0', kind: 'user', text: 'Steered', time: 102 }).seq, undefined)
 })

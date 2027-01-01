@@ -12,6 +12,7 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK } from './empty-hooks.js'
+import { useProgressFolding } from './lazy-client/transcript-grouping-lazy.js'
 import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurnTailKey, rowSessionOf, useSessionFollow } from './session-chat.js'
 import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers, sendIdOf } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
@@ -375,11 +376,13 @@ const sameRoomItemIdentity = (a, b) => (a.id !== undefined && b.id !== undefined
 // with RelayEvent instead of falling into the 1:1 'Message from a Bot' row.
 export function adaptRoomItem(item) {
   if (!item || typeof item !== 'object') return item
-  const seg = item.sessionId !== undefined ? { sessionId: item.sessionId } : {}
+  // Progress posts and completion notices must use the same part and exchange.
+  const shared = { id: item.id, time: item.time }
+  if (item.sessionId !== undefined) shared.sessionId = item.sessionId
+  if (item.transcriptProgress !== undefined) shared.transcriptProgress = item.transcriptProgress
   if (item.kind === 'bot') {
     return {
-      ...seg,
-      id: item.id,
+      ...shared,
       kind: 'post',
       seq: item.id,
       ...(item.messageId ? { messageId: item.messageId } : {}),
@@ -389,7 +392,6 @@ export function adaptRoomItem(item) {
       color: item.color,
       text: item.text,
       ...(item.mentionRefs === undefined ? {} : { mentionRefs: item.mentionRefs }),
-      time: item.time,
       ...(Number.isFinite(item.duration) ? { duration: item.duration } : {}),
       ...(item.changes ? { changes: item.changes } : {}),
       ...(item.claims && typeof item.claims === 'object' && !Array.isArray(item.claims)
@@ -406,10 +408,8 @@ export function adaptRoomItem(item) {
   }
   if (item.kind === 'event') {
     return {
-      ...seg,
-      id: item.id,
+      ...shared,
       kind: 'relay',
-      time: item.time,
       reply: {
         kind: item.event,
         botId: item.botId,
@@ -420,6 +420,7 @@ export function adaptRoomItem(item) {
         ...(item.status !== undefined ? { status: item.status } : {}),
         ...(item.requestId ? { requestId: item.requestId } : {}),
         ...(item.workerId ? { workerId: item.workerId } : {}),
+        ...(item.changes === undefined ? {} : { changes: item.changes }),
         time: item.time,
       },
     }
@@ -989,7 +990,10 @@ export const Transcript = memo(function Transcript({
 
   const sessionBlank = useSessions(list => list.byId[activeSessionId]?.blank === true)
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
-  const messageJump = hooks.useUi?.(state => state?.messageJump?.sessionId === sessionId ? state.messageJump : null)
+  const messageJump = hooks.useUi?.(state => {
+    const jump = state?.messageJump
+    return jump?.sessionId === sessionId || (isRoom && jump?.sessionIds?.includes(sessionId)) ? jump : null
+  })
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
   const hasCorruptRecord = hooks.useRoster(r => Boolean(activeSessionId && r?.corruptSessions?.[activeSessionId]))
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
@@ -1389,11 +1393,29 @@ export const Transcript = memo(function Transcript({
   const running = sessionRunning || dmWriting
 
   const contentRevision = isRoom ? roomChat.view.items : dmChat.log.revision
-  const contentLoading = isRoom ? roomChat.view.loading : dmChat.loading
+  // Group posts share the folding chunk. Wait for their real heights before
+  // the first anchor capture or search hit, even if the turn is still live.
+  // A failed chunk falls back to the full transcript, so navigation still works.
+  const hasProgressSource = isRoom ? roomChat.view.items.length > 0 : !isClassic && dmChat.log.events.length > 0
+  const progressSession = isRoom ? roomChat.view.sessionId : dmChat.displaySessionId
+  const progressFolding = useProgressFolding(hasProgressSource, progressSession)
+  const progressPending = progressFolding === undefined && (isRoom
+    ? roomChat.view.items.some(item => item?.kind === 'post')
+    : !isClassic && dmChat.log.events.some(e => e.type === 'turn/end' && e.data?.reason?.kind === 'completed')
+      && dmChat.log.events.some(e => e.type === 'tool/call' || (e.type === 'assistant/message'
+        && Array.isArray(e.data?.message?.content) && e.data.message.content.some(block => block?.type === 'tool-call'))))
+  // A live turn can finish while the chunk loads. Keep committed rows mounted
+  // in that case, but still wait for folding before restoring or jumping.
+  const mountedSession = useRef(null)
+  const deferTranscript = progressPending && (!progressSession || mountedSession.current !== progressSession)
+  useLayoutEffect(() => {
+    mountedSession.current = hasProgressSource && !deferTranscript ? progressSession : null
+  }, [hasProgressSource, deferTranscript, progressSession])
+  const contentLoading = progressPending || (isRoom ? roomChat.view.loading : dmChat.loading)
   const dmHeaderPresent = dmChat.log.header !== null
-  const contentMatches = isRoom
+  const contentMatches = !progressPending && (isRoom
     ? (Boolean(room?.id) && roomChat.view.sessionId === room.id)
-    : (dmChat.displaySessionId === viewedSessionId && dmHeaderPresent)
+    : (dmChat.displaySessionId === viewedSessionId && dmHeaderPresent))
   const contentLoadingRef = useRef(contentLoading)
   contentLoadingRef.current = contentLoading
   const locateAnchorInLoaded = useCallback((anchor) => {
@@ -1401,7 +1423,8 @@ export const Transcript = memo(function Transcript({
     if (!node || !anchor) return { found: false }
     const el = findAnchorElement(node, anchor)
     if (el) return { found: true, el }
-    const resolved = resolveAnchorRef.current?.(anchor)
+    const resolved = resolveAnchorRef.current?.(anchor, node)
+    if (resolved?.el) return resolved
     if (resolved?.found) return { found: true, top: resolved.top, virtual: true }
     if (resolved?.collapsed) return { found: false, collapsed: true }
     return { found: false }
@@ -1429,7 +1452,7 @@ export const Transcript = memo(function Transcript({
         let nextTop
         if (found.el) {
           const currentOffset = found.el.getBoundingClientRect().top - node.getBoundingClientRect().top
-          nextTop = (node.scrollTop ?? 0) + currentOffset - anchorOffsetForElement(found.el, target.anchor)
+          nextTop = (node.scrollTop ?? 0) + currentOffset - (found.offset ?? anchorOffsetForElement(found.el, target.anchor))
         } else if (Number.isFinite(found.top)) {
           nextTop = found.top
         }
@@ -1448,10 +1471,10 @@ export const Transcript = memo(function Transcript({
           }
           keep.current = null
           if (found.el) {
-            // Non-virtualized rows use `content-visibility: auto`, so re-verify once after
-            // paint before clearing `pendingRestoreRef` in case real bubble heights expand.
+            // A redirected anchor or content visibility can change geometry after the first paint.
             const virtualized = Boolean(node.hasAttribute?.('data-bt-virtual'))
-            if (!virtualized && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
+            if ((!virtualized || found.offset !== undefined)
+              && typeof requestAnimationFrame === 'function' && (!target.paintVerified || moved)) {
               // Count frames, not calls: several layout callbacks can land here within one frame.
               if (restoreSettleRafRef.current) return 'positioned'
               target.positionAttempts = (target.positionAttempts ?? 0) + 1
@@ -1877,10 +1900,10 @@ export const Transcript = memo(function Transcript({
 
   const roomMatches = Boolean(room?.id) && roomChat.view.sessionId === room.id
   const dmMatches = dmChat.displaySessionId === viewedSessionId
-  const busy = isRoom ? roomChat.view.loading : (dmChat.loading || dmChat.paging)
-  const canAutoLoadEarlier = isRoom
+  const busy = contentLoading || (!isRoom && dmChat.paging)
+  const canAutoLoadEarlier = !progressPending && (isRoom
     ? Boolean(roomMatches && roomChat.view.cursor && !roomChat.view.loading && !roomChat.refreshing && !roomChat.view.failed)
-    : Boolean(dmMatches && dmChat.hasMore && !dmChat.loading && !dmChat.paging && !dmChat.pageFailed)
+    : Boolean(dmMatches && dmChat.hasMore && !dmChat.loading && !dmChat.paging && !dmChat.pageFailed))
   const earlierCursorKey = isRoom
     ? (roomMatches ? roomCursorKey(roomChat.view.cursor) : null)
     : (dmMatches && pageBefore(dmChat.log) !== undefined ? String(pageBefore(dmChat.log)) : null)
@@ -2540,10 +2563,11 @@ export const Transcript = memo(function Transcript({
           onKeyDownCapture: onFlowKeyDownCapture,
         },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator', 'data-bt-history-reloaded': '' }, t('Conversation history was reloaded')) : null,
-          isRoom
-            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
+          deferTranscript ? null : isRoom
+            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, messageJump, progressFolding, resolveAnchorRef, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
             : h(SessionTranscript, {
               log: dmChat.log,
+              progressFolding,
               sessionId: dmChat.displaySessionId ?? viewedSessionId,
               parent: viewingSubagent?.parentSessionId,
               mode: viewingSubagent?.mode,
@@ -2568,6 +2592,7 @@ export const Transcript = memo(function Transcript({
               hasMore: dmChat.hasMore,
               quietSeq: dmChat.quietSeq,
               reloadEpoch: dmChat.reloadEpoch,
+              messageJump,
               forceFullMount: Boolean(messageJump) || jumpPinned,
               forceEarlierParts,
               scrollerRef,
