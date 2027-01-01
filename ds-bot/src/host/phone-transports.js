@@ -571,6 +571,7 @@ export class TailscaleServeBridge {
     //     leaking it — while a write that never landed leaves the stale route in
     //     place because teardown only removes mounts matching the current target.
     const hadPreexistingOwnTarget = state.slashHandlers.some(entry => entry.matchesCurrent && !isStaleServeHost(entry.hostKey, this.currentDnsName))
+    const hadPreexistingPreviousTarget = state.slashHandlers.some(entry => entry.ours && !entry.matchesCurrent && !isStaleServeHost(entry.hostKey, this.currentDnsName))
     let staleTargets = state.staleHostHandlers.filter(entry => entry.ours).map(entry => trimTrailingSlashes(entry.proxy))
     if (canSafelyResetStaleServe(config, this.servePort, state.staleHostHandlers)) {
       try {
@@ -601,7 +602,26 @@ export class TailscaleServeBridge {
       this.writeInFlight = false
       this.writePromise = null
       this.owned = true
-      try { if (this.onWriteSucceeded !== null) await this.onWriteSucceeded(this.ownTarget(), staleTargets) } catch { /* best-effort hook */ }
+      if (this.onWriteSucceeded !== null) {
+        let remainingStaleTargets = staleTargets
+        if (this.currentDnsName && hadPreexistingPreviousTarget && !this.stopped) {
+          // If the node was renamed right before `serve --bg`, tailscaled wrote the
+          // new host key without replacing the previous-generation target under the
+          // old host key. Verify which owned targets still exist before pruning.
+          try {
+            const afterConfig = await this.readServeConfig()
+            const afterState = analyzeServePort(afterConfig, this.servePort, this.ownTarget(), [...this.previousTargets, this.ownTarget()], this.currentDnsName)
+            remainingStaleTargets = afterState.slashHandlers
+              .filter(entry => entry.ours && !entry.matchesCurrent)
+              .map(entry => trimTrailingSlashes(entry.proxy))
+          } catch {
+            remainingStaleTargets = [...new Set([...staleTargets, ...this.previousTargets])]
+          }
+        }
+        if (!this.stopped || !hadPreexistingPreviousTarget) {
+          try { await this.onWriteSucceeded(this.ownTarget(), remainingStaleTargets) } catch { /* best-effort hook */ }
+        }
+      }
       if (this.stopped) {
         const shouldTeardown = this.owned
         this.owned = false
@@ -618,11 +638,26 @@ export class TailscaleServeBridge {
     }
   }
 
+  async hasMatchingLiveDnsName() {
+    if (!this.currentDnsName) return true
+    const { stdout } = await this.execFileFn(this.cliPath, ['status', '--json'], {
+      timeout: PROBE_TIMEOUT_MS,
+      maxBuffer: 2 * 1024 * 1024,
+      env: this.execEnv,
+    })
+    const liveDnsName = normalizeTailscaleDnsName(parseStatusJsonObject(stdout)?.Self?.DNSName)
+    return liveDnsName === this.currentDnsName
+  }
+
   async teardownOwnedRoute() {
     if (!this.cliPath) return
     try {
       const config = await this.readServeConfig()
-      const state = analyzeServePort(config, this.servePort, this.ownTarget(), this.previousTargets, this.currentDnsName)
+      // Include this.ownTarget() alongside previousTargets so a route written under
+      // a newly renamed hostname (between probe and `serve --bg`) is still recognized
+      // as ours and retained in staleTargets rather than dropped from ownership state.
+      const ownedTargets = [...this.previousTargets, this.ownTarget()]
+      const state = analyzeServePort(config, this.servePort, this.ownTarget(), ownedTargets, this.currentDnsName)
       const staleTargets = state.staleHostHandlers.filter(entry => entry.ours).map(entry => trimTrailingSlashes(entry.proxy))
       const currentHandlers = state.slashHandlers.filter(entry => !isStaleServeHost(entry.hostKey, this.currentDnsName))
       // Remove only when `/` is still exclusively ours on a clean HTTPS Serve port;
@@ -643,22 +678,16 @@ export class TailscaleServeBridge {
           }
           return
         }
-        if (this.currentDnsName) {
-          const { stdout } = await this.execFileFn(this.cliPath, ['status', '--json'], {
-            timeout: PROBE_TIMEOUT_MS,
-            maxBuffer: 2 * 1024 * 1024,
-            env: this.execEnv,
-          })
-          const liveDnsName = normalizeTailscaleDnsName(parseStatusJsonObject(stdout)?.Self?.DNSName)
-          if (liveDnsName !== this.currentDnsName) return
-        }
+        if (!(await this.hasMatchingLiveDnsName())) return
         await this.execFileFn(this.cliPath, ['serve', `--https=${this.servePort}`, '--set-path=/', 'off'], { timeout: SERVE_TIMEOUT_MS, env: this.execEnv })
         try { if (this.onRouteRemoved !== null) await this.onRouteRemoved(staleTargets) } catch { /* best-effort hook */ }
         return
       }
       // The current hostname's `/` is gone; retain any stale ownership records.
-      // Not while our own write is in flight though — the snapshot may predate it.
+      // Not while our own write is in flight or after the live hostname moved
+      // away from this.currentDnsName (a write may have landed under the new host).
       if (!this.writeInFlight) {
+        if (!(await this.hasMatchingLiveDnsName())) return
         try { if (this.onRouteRemoved !== null) await this.onRouteRemoved(staleTargets) } catch { /* best-effort hook */ }
       }
     } catch { /* best-effort teardown: fail closed, never delete unverified routes */ }

@@ -75,6 +75,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.': '请使用 wss:// 连接服务器。在 Android 上，ws:// 仅适用于可信网络中的私有 IP、IPv4 链路本地地址或回环地址。',
   "Could not reach the Server. Check the network. If the computer's Server address changed, pair again under Computers.": '连不上服务器。请检查网络；如果电脑的服务器地址改了，在「电脑」里重新配对。',
   'Cannot reach {host}. If the computer was renamed in Tailscale, remove it under Computers and scan the new QR code.': '无法连接 {host}。如果这台电脑在 Tailscale 中更改了名称，请在「电脑」里删除旧记录，然后扫描新的配对二维码。',
+  'Cannot reach {host}. Check that Tailscale is connected on both devices, or pair again under Computers.': '无法连接 {host}。请确认两台设备均已连接 Tailscale，或在「电脑」里重新配对。',
   'The relay server is busy right now due to high traffic. Please try again later.': '中转服务器当前资源紧张，请稍后再试。',
   'The relay server is currently at capacity. Please try again later.': '中转服务器当前负载已满，请稍后再试。',
   'The computer has too many remote connections right now. Please try again shortly.': '电脑当前远控连接过多，请稍后再试。',

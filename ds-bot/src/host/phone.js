@@ -830,6 +830,7 @@ export function install(rt, {
   relayDiagCooldownMs = RELAY_DIAG_COOLDOWN_MS,
   relayDiagStableOnlineMs = 30_000,
   dshPollIntervalMs = DEFAULT_DSH_POLL_INTERVAL_MS,
+  tailscaleProbeIntervalMs = 30_000,
 } = {}) {
   const path = join(rt.home, FILE)
   const dshAuthPath = join(rt.home, DSH_AUTH_FILE)
@@ -853,6 +854,8 @@ export function install(rt, {
   let readyCount = 0
   let probeSnapshot = null
   let probeInFlight = null
+  let tailscaleProbeInFlight = null
+  let probeSeq = 0
   let tailscaleProbeTimer = null
   let dshAuthEpoch = 0
   let dshSessionEpoch = 0
@@ -1511,8 +1514,10 @@ export function install(rt, {
     }
     return DEFAULT_SERVER
   }
+  const tailscaleProbeStateKey = (info) => JSON.stringify(info ?? null)
   const runProbe = async () => {
     if (probeInFlight !== null) return probeInFlight
+    probeSeq += 1
     probeInFlight = (async () => {
       const [tailscale, ssh] = await Promise.all([
         (probeTailscaleFn ?? probeTailscale)(execFileFn ? { execFileFn } : undefined),
@@ -1524,6 +1529,27 @@ export function install(rt, {
       probeInFlight = null
     })
     return probeInFlight
+  }
+  const runTailscaleProbe = async () => {
+    if (probeInFlight !== null) return probeInFlight
+    if (tailscaleProbeInFlight !== null) return tailscaleProbeInFlight
+    const seq = ++probeSeq
+    tailscaleProbeInFlight = (async () => {
+      const tailscale = await (probeTailscaleFn ?? probeTailscale)(execFileFn ? { execFileFn } : undefined)
+      if (seq !== probeSeq) return probeSnapshot
+      const prevTailscale = probeSnapshot?.tailscale ?? null
+      if (probeSnapshot === null || tailscaleProbeStateKey(prevTailscale) !== tailscaleProbeStateKey(tailscale)) {
+        probeSnapshot = {
+          ...(probeSnapshot ?? {}),
+          tailscale,
+          checkedAt: Date.now(),
+        }
+      }
+      return probeSnapshot
+    })().finally(() => {
+      tailscaleProbeInFlight = null
+    })
+    return tailscaleProbeInFlight
   }
   const discoveredTailscaleDnsName = () => normalizeTailscaleDnsName(probeSnapshot?.tailscale?.dnsName)
   const usesTailscaleDnsAddress = () => {
@@ -2501,7 +2527,7 @@ export function install(rt, {
       ...(diagnostic.wasClean !== undefined ? { wasClean: diagnostic.wasClean } : {}),
     })
   }
-  const stop = ({ resetRetry = true } = {}) => {
+  const stop = ({ resetRetry = true, keepStaleServeHosts = false } = {}) => {
     runGen += 1
     clearDirectRetry()
     clearTimeout(tailscaleProbeTimer)
@@ -2519,7 +2545,7 @@ export function install(rt, {
     const runningSsh = sshBridge
     link = null
     serveBridge = null
-    staleServeHosts = []
+    if (!keepStaleServeHosts) staleServeHosts = []
     sshBridge = null
     activeKey = null
     transportStatus = null
@@ -2720,14 +2746,20 @@ export function install(rt, {
     tailscaleProbeTimer = setTimeout(async () => {
       tailscaleProbeTimer = null
       try {
-        await runProbe()
+        const beforeTailscale = tailscaleProbeStateKey(probeSnapshot?.tailscale)
+        const beforeRenamed = JSON.stringify(data?.tailscaleRenamed ?? null)
+        const beforeLastDns = data?.tailscaleLastDnsName ?? ''
+        await runTailscaleProbe()
         if (myGen !== runGen) return
         noteTailscaleAddress()
         reconcile()
-        rt.notifyLive?.('phone')
+        const changed = beforeTailscale !== tailscaleProbeStateKey(probeSnapshot?.tailscale)
+          || beforeRenamed !== JSON.stringify(data?.tailscaleRenamed ?? null)
+          || beforeLastDns !== (data?.tailscaleLastDnsName ?? '')
+        if (changed) rt.notifyLive?.('phone')
       } catch { /* A failed probe must not interrupt a serving bridge. */ }
       if (myGen === runGen) scheduleTailscaleProbe(myGen)
-    }, 30_000)
+    }, tailscaleProbeIntervalMs)
     tailscaleProbeTimer.unref?.()
   }
 
@@ -2747,6 +2779,7 @@ export function install(rt, {
         if (data.tailscaleLastDnsName) noteTailscaleAddress()
         const info = probed.tailscale
         if (!info?.running) {
+          staleServeHosts = []
           transportStatus = 'offline'
           transportError = info?.error ?? 'Tailscale is not running on this computer'
           scheduleDirectRetry(myGen)
@@ -2990,7 +3023,10 @@ export function install(rt, {
     const want = data.on === true && serve !== null && blocked === undefined
     const nextKey = configKey()
     if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) {
-      void stop()
+      const ts = mode === 'tailscale' ? tailscaleConfig() : null
+      const keepStaleServeHosts = want && ts !== null && ts.useServe
+        && staleServeHosts.every(host => host.endsWith(`:${ts.servePort}`))
+      void stop({ keepStaleServeHosts })
       rt.bumpLive?.('phone')
     }
     if (!want || activeKey === nextKey) return
@@ -3222,11 +3258,11 @@ export function install(rt, {
         // If Tailscale or SSH direct mode is offline, clear failed state so reconcile retries immediately.
         const mode = effectiveMode()
         if ((mode === 'tailscale' || mode === 'ssh') && data.on && combinedStatus() === 'offline') {
-          void stop()
+          void stop({ keepStaleServeHosts: mode === 'tailscale' && tailscaleConfig().useServe })
         } else if (mode === 'tailscale' && data.on && rt.readOnly() === undefined && serveBridge?.active) {
           const bridge = serveBridge
           const routePresent = await bridge.hasCurrentRoute().catch(() => undefined)
-          if (routePresent === false && serveBridge === bridge && rt.readOnly() === undefined) void stop()
+          if (routePresent === false && serveBridge === bridge && rt.readOnly() === undefined) void stop({ keepStaleServeHosts: true })
         }
         rt.bumpLive?.('phone')
         break

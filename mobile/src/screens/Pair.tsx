@@ -127,7 +127,7 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
           }
         }
       }
-      setError(errorText(failure))
+      setError(errorText(failure, parsedServer))
     }
     finally { busyRef.current = false; setBusy(false) }
   }, [identity, onPaired])

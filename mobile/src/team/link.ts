@@ -1057,7 +1057,10 @@ export function errorText(error: unknown, serverUrl?: string, failStreak = 0): s
   if (host && (code === 'SERVER_UNREACHABLE' || code === 'ENOTFOUND'
     || /ENOTFOUND|UnknownHostException|Unable to resolve host/i.test(message)
     || (failStreak >= 2 && (code === 'TRANSPORT_CLOSED' || (code === undefined && /network request failed|connection refused|timed out/i.test(message)))))) {
-    return t('Cannot reach {host}. If the computer was renamed in Tailscale, remove it under Computers and scan the new QR code.', { host })
+    if (host.endsWith('.ts.net')) {
+      return t('Cannot reach {host}. If the computer was renamed in Tailscale, remove it under Computers and scan the new QR code.', { host })
+    }
+    return t('Cannot reach {host}. Check that Tailscale is connected on both devices, or pair again under Computers.', { host })
   }
   if (code === 'SERVER_UNREACHABLE') return t('Could not reach the Server. Check the network. If the computer\'s Server address changed, pair again under Computers.')
   return t(message)

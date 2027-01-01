@@ -661,6 +661,129 @@ test('TailscaleServeBridge does not remove another app on the new live hostname 
   }
 })
 
+test('TailscaleServeBridge preserves ownership when a node rename lands between probe and serve --bg', async (t) => {
+  await t.test('live hostname moved before serve --bg and stays moved on stop', async () => {
+    const fake = makeFakeTailscale({ hostKey: 'old.tail99.ts.net' })
+    let ownedTargets = []
+    let renamedOnce = false
+    const execFileFn = async (bin, args) => {
+      if (!renamedOnce && args[0] === 'serve' && args.includes('--bg')) {
+        renamedOnce = true
+        fake.state.hostKey = 'new.tail99.ts.net'
+      }
+      return fake.execFileFn(bin, args)
+    }
+    const bridge = new TailscaleServeBridge({
+      cliPath: 'tailscale',
+      currentDnsName: 'old.tail99.ts.net',
+      servePort: 8443,
+      localPort: 50001,
+      previousTargets: [],
+      execFileFn,
+      onBeforeWrite: target => { ownedTargets = [...new Set([...ownedTargets, target])] },
+      onWriteSucceeded: (target, stale) => { ownedTargets = [...new Set([target, ...stale])] },
+      onRouteRemoved: stale => { ownedTargets = [...new Set(stale)] },
+    })
+    await bridge.start()
+    assert.deepEqual(fake.state.config.Web['new.tail99.ts.net:8443'].Handlers['/'], { Proxy: 'http://127.0.0.1:50001' })
+    await bridge.stop()
+    assert.ok(!serveCallsOnly(fake.state).some(args => args.includes('off')), 'stop never runs serve off after live hostname moved')
+    assert.deepEqual(ownedTargets, ['http://127.0.0.1:50001'], 'stop must not wipe ownership of the route active under the new hostname')
+
+    // Next start on the new hostname with a new ephemeral port adopts and replaces the route.
+    const bridge2 = new TailscaleServeBridge({
+      cliPath: 'tailscale',
+      currentDnsName: 'new.tail99.ts.net',
+      servePort: 8443,
+      localPort: 50002,
+      previousTargets: ownedTargets,
+      execFileFn: fake.execFileFn,
+      onBeforeWrite: target => { ownedTargets = [...new Set([...ownedTargets, target])] },
+      onWriteSucceeded: (target, stale) => { ownedTargets = [...new Set([target, ...stale])] },
+      onRouteRemoved: stale => { ownedTargets = [...new Set(stale)] },
+    })
+    await bridge2.start()
+    assert.deepEqual(fake.state.config.Web['new.tail99.ts.net:8443'].Handlers['/'], { Proxy: 'http://127.0.0.1:50002' })
+    assert.deepEqual(ownedTargets, ['http://127.0.0.1:50002'])
+    await bridge2.stop()
+    assert.equal(fake.state.config.Web, undefined)
+    assert.deepEqual(ownedTargets, [])
+  })
+
+  await t.test('double rename old -> new before serve --bg and back to old before stop still keeps ownTarget in staleTargets', async () => {
+    const fake = makeFakeTailscale({ hostKey: 'old.tail99.ts.net' })
+    let ownedTargets = []
+    let renamedOnce = false
+    const execFileFn = async (bin, args) => {
+      if (!renamedOnce && args[0] === 'serve' && args.includes('--bg')) {
+        renamedOnce = true
+        fake.state.hostKey = 'new.tail99.ts.net'
+      }
+      return fake.execFileFn(bin, args)
+    }
+    const bridge = new TailscaleServeBridge({
+      cliPath: 'tailscale',
+      currentDnsName: 'old.tail99.ts.net',
+      servePort: 8443,
+      localPort: 50001,
+      previousTargets: [],
+      execFileFn,
+      onBeforeWrite: target => { ownedTargets = [...new Set([...ownedTargets, target])] },
+      onWriteSucceeded: (target, stale) => { ownedTargets = [...new Set([target, ...stale])] },
+      onRouteRemoved: stale => { ownedTargets = [...new Set(stale)] },
+    })
+    await bridge.start()
+    fake.state.hostKey = 'old.tail99.ts.net'
+    await bridge.stop()
+    assert.deepEqual(ownedTargets, ['http://127.0.0.1:50001'])
+  })
+
+  await t.test('rename before serve --bg with a previousTarget on the old host keeps both targets owned', async () => {
+    const fake = makeFakeTailscale({
+      hostKey: 'old.tail99.ts.net',
+      config: {
+        TCP: { '8443': { HTTPS: true } },
+        Web: { 'old.tail99.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:40001' } } } },
+      },
+    })
+    let ownedTargets = ['http://127.0.0.1:40001']
+    let renamedOnce = false
+    const execFileFn = async (bin, args) => {
+      if (!renamedOnce && args[0] === 'serve' && args.includes('--bg')) {
+        renamedOnce = true
+        fake.state.hostKey = 'new.tail99.ts.net'
+      }
+      return fake.execFileFn(bin, args)
+    }
+    const bridge = new TailscaleServeBridge({
+      cliPath: 'tailscale',
+      currentDnsName: 'old.tail99.ts.net',
+      servePort: 8443,
+      localPort: 50001,
+      previousTargets: ownedTargets,
+      execFileFn,
+      onBeforeWrite: target => { ownedTargets = [...new Set([...ownedTargets, target])] },
+      onWriteSucceeded: (target, stale) => { ownedTargets = [...new Set([target, ...stale])] },
+      onRouteRemoved: stale => { ownedTargets = [...new Set(stale)] },
+    })
+    await bridge.start()
+    assert.ok(ownedTargets.includes('http://127.0.0.1:50001'))
+    assert.ok(ownedTargets.includes('http://127.0.0.1:40001'), 'unreplaced old-hostname previousTarget stays owned')
+
+    const bridge2 = new TailscaleServeBridge({
+      cliPath: 'tailscale',
+      currentDnsName: 'new.tail99.ts.net',
+      servePort: 8443,
+      localPort: 50002,
+      previousTargets: ownedTargets,
+      execFileFn: fake.execFileFn,
+    })
+    await bridge2.start()
+    assert.deepEqual(fake.state.config.Web['new.tail99.ts.net:8443'].Handlers['/'], { Proxy: 'http://127.0.0.1:50002' })
+    await bridge2.stop()
+  })
+})
+
 test('TailscaleServeBridge leaves the stale warning and does not write a route when Serve reset fails', async () => {
   const oldKey = 'old.tail99.ts.net:8443'
   const fake = makeFakeTailscale({ config: { Web: { [oldKey]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:18789' } } } } } })
