@@ -60,6 +60,11 @@ function fileTitleAndDir(rawPath) {
   return { title: clean.slice(slash + 1), dir: clean.slice(0, slash) }
 }
 
+function normalizeSlashToken(raw) {
+  if (typeof raw !== 'string') return ''
+  return raw.trim().replace(/^\/+/, '')
+}
+
 function matchesQuery(needle, ...fields) {
   if (needle === '') return true
   return fields.some(field => typeof field === 'string' && field.toLowerCase().includes(needle))
@@ -100,11 +105,14 @@ export function buildSlashCommands({
 
     const planActive = classicCatalog?.planActive === true
     for (const cmd of hostCommands) {
-      if (!cmd?.name || seenCmds.has(cmd.name)) continue
-      seenCmds.add(cmd.name)
+      const cmdName = normalizeSlashToken(cmd?.name)
+      if (cmdName === '') continue
+      const cmdKey = cmdName.toLowerCase()
+      if (seenCmds.has(cmdKey)) continue
+      seenCmds.add(cmdKey)
       const aliases = aliasesOfCommand(cmd)
       const aliasTokens = aliases.flatMap(alias => [alias, `/${alias}`])
-      if (cmd.name === 'plan') {
+      if (cmdKey === 'plan') {
         const code = planActive ? '/plan off' : '/plan'
         const label = planActive ? t('Exit plan mode') : t('Enter plan mode')
         const description = cleanSubtitle(
@@ -126,14 +134,14 @@ export function buildSlashCommands({
         })
         continue
       }
-      const face = CLASSIC_COMMAND_FACES[cmd.name]
-      const code = `/${cmd.name}`
+      const face = CLASSIC_COMMAND_FACES[cmdKey]
+      const code = `/${cmdName}`
       const label = face ? t(face.label) : code
       const rawDescription = face ? (face.description ? t(face.description) : '') : (cmd.description || '')
       const description = cleanSubtitle(rawDescription, label, code)
       const icon = face?.icon ?? TerminalIcon
-      if (!matchesQuery(needle, code, cmd.name, ...aliasTokens, label, description)) continue
-      if (cmd.name === 'permission' && typeof onOpenPermission === 'function') {
+      if (!matchesQuery(needle, code, cmdName, ...aliasTokens, label, description)) continue
+      if (cmdKey === 'permission' && typeof onOpenPermission === 'function') {
         items.push({
           key: 'host-cmd:permission',
           kind: 'command',
@@ -147,7 +155,7 @@ export function buildSlashCommands({
         })
         continue
       }
-      if (cmd.name === 'feedback' && typeof onOpenFeedback === 'function') {
+      if (cmdKey === 'feedback' && typeof onOpenFeedback === 'function') {
         items.push({
           key: 'host-cmd:feedback',
           kind: 'command',
@@ -164,7 +172,7 @@ export function buildSlashCommands({
       // Commands with an input hint insert `/<name> ` so the user can supply arguments.
       const insertOnly = cmd.input !== undefined
       items.push({
-        key: `host-cmd:${cmd.name}`,
+        key: `host-cmd:${cmdName}`,
         kind: insertOnly ? 'insert' : 'command',
         name: code,
         aliases,
@@ -179,6 +187,7 @@ export function buildSlashCommands({
     }
 
     if (typeof onOpenModel === 'function' && !seenCmds.has('model')) {
+      seenCmds.add('model')
       const label = t('Switch model')
       const description = t('Choose model and thinking level')
       if (matchesQuery(needle, '/model', 'model', '/模型', '模型', label, description)) {
@@ -196,6 +205,7 @@ export function buildSlashCommands({
       }
     }
     if (typeof onAttachFile === 'function' && !seenCmds.has('file')) {
+      seenCmds.add('file')
       const label = t('Add files')
       const description = t('Attach files to this message')
       if (matchesQuery(needle, '/file', 'file', '/文件', '文件', label, description)) {
@@ -213,6 +223,7 @@ export function buildSlashCommands({
       }
     }
     if (typeof actions?.openFiles === 'function' && !seenCmds.has('files')) {
+      seenCmds.add('files')
       const label = t('Files')
       const description = t('Browse workspace files')
       if (matchesQuery(needle, '/files', label, description)) {
@@ -229,6 +240,7 @@ export function buildSlashCommands({
       }
     }
     if (actions?.canOpenTerminal?.() === true && typeof actions?.newTerminal === 'function' && !seenCmds.has('terminal')) {
+      seenCmds.add('terminal')
       const label = t('Terminal')
       const description = t('Open a workspace terminal')
       if (matchesQuery(needle, '/terminal', label, description)) {
@@ -245,6 +257,7 @@ export function buildSlashCommands({
       }
     }
     if (typeof actions?.openShortcuts === 'function' && !seenCmds.has('shortcuts')) {
+      seenCmds.add('shortcuts')
       const label = t('Keyboard shortcuts')
       const description = t('View keyboard shortcuts')
       if (matchesQuery(needle, '/shortcuts', label, description)) {
@@ -261,16 +274,21 @@ export function buildSlashCommands({
       }
     }
 
+    const seenSkills = new Set()
     for (const skill of skills) {
-      if (!skill?.name) continue
-      const code = `/${skill.name}`
-      const desc = cleanSubtitle(skill.description || skill.whenToUse || '', skill.name, code)
-      if (!matchesQuery(needle, code, skill.name, desc)) continue
+      const skillName = normalizeSlashToken(skill?.name)
+      if (skillName === '') continue
+      const normName = skillName.toLowerCase()
+      if (seenSkills.has(normName) || seenCmds.has(normName)) continue
+      seenSkills.add(normName)
+      const code = `/${skillName}`
+      const desc = cleanSubtitle(skill.description || skill.whenToUse || '', skillName, code)
+      if (!matchesQuery(needle, code, skillName, desc)) continue
       items.push({
-        key: `skill:${skill.name}`,
+        key: `skill:${skillName}`,
         kind: 'insert',
         name: code,
-        label: skill.name,
+        label: skillName,
         description: desc,
         icon: BlocksIcon,
         section: t('Skills'),
@@ -279,17 +297,21 @@ export function buildSlashCommands({
     }
 
     const fileLimit = needle === '' ? SLASH_FILES_LIMIT_EMPTY : SLASH_FILES_LIMIT_QUERY
+    const seenFiles = new Set()
     let fileCount = 0
     for (const entry of files) {
       if (fileCount >= fileLimit) break
       if (!entry?.path) continue
+      const fileKey = `${entry.kind}:${entry.path}`
+      if (seenFiles.has(fileKey)) continue
       if (!matchesQuery(needle, entry.path)) continue
       const formatted = formatClassicFileMention(entry, false)
       if (!formatted) continue
+      seenFiles.add(fileKey)
       const { title, dir } = fileTitleAndDir(entry.path)
       const label = entry.kind === 'directory' ? `${title}/` : title
       items.push({
-        key: `file:${entry.kind}:${entry.path}`,
+        key: `file:${fileKey}`,
         kind: 'insert',
         name: entry.kind === 'directory' ? `${entry.path}/` : entry.path,
         label,
@@ -304,95 +326,111 @@ export function buildSlashCommands({
     return items
   }
 
-  const items = []
+  const commandItems = []
+  const seenCmds = new Set()
   const snapshot = { getSnapshot: () => roster }
   const { contributions, decorations } = commandEntries({ roster: snapshot, actions })
   const session = { sessionId }
   const sessionSkills = Array.isArray(classicCatalog?.skills) ? classicCatalog.skills : []
-  const hasRichCatalog = sessionSkills.length > 0
 
   for (const contrib of contributions) {
     if (typeof contrib.available === 'function' && !contrib.available(session)) continue
+    const cmdName = normalizeSlashToken(contrib.name)
+    if (cmdName === '') continue
+    const cmdKey = cmdName.toLowerCase()
+    if (seenCmds.has(cmdKey)) continue
+    seenCmds.add(cmdKey)
     const description = contrib.name === NEW_PART && room
       ? t('Start a clean part for idle Bots here, or add @Bot')
       : (typeof contrib.description === 'function' ? contrib.description() : '')
-    items.push({
-      key: `cmd:${contrib.name}`,
-      name: `/${contrib.name}`,
+    commandItems.push({
+      key: `cmd:${cmdName}`,
+      name: `/${cmdName}`,
       ...(Array.isArray(contrib.aliases) && contrib.aliases.length > 0 ? { aliases: contrib.aliases } : {}),
-      label: typeof contrib.label === 'function' ? contrib.label() : contrib.name,
+      label: typeof contrib.label === 'function' ? contrib.label() : cmdName,
       description,
       icon: contrib.icon ?? ClockIcon,
-      ...(hasRichCatalog ? { section: t('Commands') } : {}),
       run: () => contrib.ui?.run?.(session),
     })
   }
 
-  if (bot && !room && (typeof actions?.newSideChat === 'function' || typeof actions?.openSideChat === 'function')) {
-    items.push({
+  if (bot && !room && !seenCmds.has('side') && (typeof actions?.newSideChat === 'function' || typeof actions?.openSideChat === 'function')) {
+    seenCmds.add('side')
+    commandItems.push({
       key: 'cmd:side',
       kind: 'insert',
       name: '/side',
       label: t('Side chat'),
       description: t('Ask without interrupting'),
       icon: SideIcon,
-      ...(hasRichCatalog ? { section: t('Commands') } : {}),
       insertText: '/side ',
     })
   }
 
   const goalDec = decorations.find(item => item.name === 'goal')
-  if (goalDec && canSetGoal(room, roster) && (!goalDec.available || goalDec.available(session))) {
-    items.push({
+  if (goalDec && !seenCmds.has('goal') && canSetGoal(room, roster) && (!goalDec.available || goalDec.available(session))) {
+    seenCmds.add('goal')
+    commandItems.push({
       key: 'cmd:goal',
       name: '/goal',
       label: t('Set a goal'),
       description: t('Set a goal for this group chat'),
       icon: GoalIcon,
-      ...(hasRichCatalog ? { section: t('Commands') } : {}),
       run: () => goalDec.ui?.run?.(session),
     })
   }
 
-  if (typeof actions?.showDetails === 'function') {
-    items.push({
+  if (typeof actions?.showDetails === 'function' && !seenCmds.has('details')) {
+    seenCmds.add('details')
+    commandItems.push({
       key: 'cmd:details',
       name: '/details',
       label: t('Details'),
       description: t('View conversation details'),
       icon: SlidersIcon,
-      ...(hasRichCatalog ? { section: t('Commands') } : {}),
       run: () => actions.showDetails(sessionId),
     })
   }
 
-  if (typeof actions?.openShortcuts === 'function') {
-    items.push({
+  if (typeof actions?.openShortcuts === 'function' && !seenCmds.has('shortcuts')) {
+    seenCmds.add('shortcuts')
+    commandItems.push({
       key: 'cmd:shortcuts',
       name: '/shortcuts',
       label: t('Keyboard shortcuts'),
       description: t('View keyboard shortcuts'),
       icon: InfoIcon,
-      ...(hasRichCatalog ? { section: t('Commands') } : {}),
       run: () => actions.openShortcuts(),
     })
   }
 
+  const skillItems = []
+  const seenSkills = new Set()
   for (const skill of sessionSkills) {
-    if (!skill?.name) continue
-    const code = `/${skill.name}`
-    const desc = cleanSubtitle(skill.description || skill.whenToUse || '', skill.name, code)
-    items.push({
-      key: `skill:${skill.name}`,
+    const skillName = normalizeSlashToken(skill?.name)
+    if (skillName === '') continue
+    const normName = skillName.toLowerCase()
+    if (seenSkills.has(normName) || seenCmds.has(normName)) continue
+    seenSkills.add(normName)
+    const code = `/${skillName}`
+    const desc = cleanSubtitle(skill.description || skill.whenToUse || '', skillName, code)
+    skillItems.push({
+      key: `skill:${skillName}`,
       kind: 'insert',
       name: code,
-      label: skill.name,
+      label: skillName,
       description: desc,
       icon: BlocksIcon,
       section: t('Skills'),
       insertText: `${code} `,
     })
   }
+
+  const hasSkills = skillItems.length > 0
+  const items = [
+    ...(hasSkills ? commandItems.map(item => ({ ...item, section: t('Commands') })) : commandItems),
+    ...skillItems,
+  ]
 
   if (needle === '') return items
   return items.filter(item => item.name.toLowerCase().includes(needle)
@@ -425,15 +463,20 @@ export function buildComposerMenuItems({
   if (mode === 'mention') {
     const files = Array.isArray(classicCatalog?.files) ? classicCatalog.files : []
     const fileItems = []
-    for (const entry of files.slice(0, 32)) {
+    const seenFiles = new Set()
+    for (const entry of files) {
+      if (fileItems.length >= 32) break
       if (!entry?.path) continue
+      const fileKey = `${entry.kind}:${entry.path}`
+      if (seenFiles.has(fileKey)) continue
       const formatted = formatClassicFileMention(entry, quoted)
       if (!formatted) continue
+      seenFiles.add(fileKey)
       const isDir = entry.kind === 'directory'
       const { title, dir } = fileTitleAndDir(entry.path)
       const label = isDir ? `${title}/` : title
       fileItems.push({
-        key: `atfile:${entry.kind}:${entry.path}`,
+        key: `atfile:${fileKey}`,
         kind: 'insert',
         isDirectory: isDir,
         icon: isDir ? FolderIcon : FileIcon,
@@ -552,7 +595,7 @@ export function ComposerMenu({ items, activeIndex, label, breadcrumb = '', onHov
           : item.icon ? h(item.icon) : null),
       h('span', { className: 'dsb-cmenu-text' },
         h('span', { className: 'dsb-cmenu-title' },
-          item.title,
+          h('span', { className: 'dsb-cmenu-name' }, item.title),
           item.code ? h('span', { className: 'dsb-cmenu-code' }, item.code) : null),
         item.subtitle ? h('span', { className: 'dsb-cmenu-sub' }, item.subtitle) : null)))
   }))

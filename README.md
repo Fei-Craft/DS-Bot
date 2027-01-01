@@ -4,7 +4,7 @@
 
 **Website: [dsbot.app](https://dsbot.app)** · English | [中文](README.zh.md) · [Docs](docs/README.md) · [Vision](docs/vision.md) · [Known issues](docs/known-issues.md) · [Contributing](CONTRIBUTING.md)
 
-![version](https://img.shields.io/badge/version-v0.4.15-blue) ![DSH](https://img.shields.io/badge/DSH-0.4.0--rc.1-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
+![version](https://img.shields.io/badge/version-v0.5.0-blue) ![DSH](https://img.shields.io/badge/DSH-0.4.0--rc.1-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
 
 DS Bot is an open-source project built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), available as a standalone desktop app or as a DSH plugin. It turns DSH into a team of long-lived bots that you create, talk to and work with.
 
@@ -129,7 +129,7 @@ All bots share your desktop, so only one bot can hold an app or the foreground p
 - **Settings → Extensions → Connectors**: Connect GitHub, X, Gmail, QQ Mail, 163 and other mailboxes, and remote MCP servers (OAuth browser sign-in or static headers/keys), or import configs from Claude Desktop, Cursor and VS Code. Credentials stay in encrypted/protected secrets (`Settings → Tools → Secrets`, including optional 1Password CLI integration), and outbound emails require confirmation by default.
 - **Settings → Tools → Capabilities**: Manage shared MCP servers, skills and packs for the team. Each bot can set an item to **Always on** (loaded every turn), **In catalog** (listed in a compact index and loaded on demand via `use_pack` / `drop_pack`), or **Off**. Local commands added by a bot require your approval before they run.
 - **Settings → Extensions → Plugins**: Manage built-in plugins (such as Bot Browser), browse the plugin catalog, and enable UI or theme extensions. See [`docs/plugin-development.md`](docs/plugin-development.md).
-- **Code Mode**: Bots combine tool calls in one script, and tools they rarely need are looked up on demand. It is on by default (**Layered**); each Bot can use another mode or **Off**. To turn it off for every Bot without a mode of its own, set `config.codeMode.enabled: false` on the active profile's `bot` row (`cordis.patch.yml`) and restart. See [`docs/plans/2026-12-21-code-mode-v3.md`](docs/plans/2026-12-21-code-mode-v3.md).
+- **Code Mode**: Bots combine tool calls in one script, keeping interactive/control tools direct and looking up long-tail tools on demand via `tool_search`. It is always on by default as DS Bot's single tool-execution architecture (no per-Bot UI toggle). To turn it off at the host level for debugging or compatibility, set `config.codeMode.enabled: false` on the active profile's `bot` row (`cordis.patch.yml`) and restart. See [`docs/plans/2026-12-21-code-mode-v3.md`](docs/plans/2026-12-21-code-mode-v3.md).
 
 ### Web search & DeepSeek services
 

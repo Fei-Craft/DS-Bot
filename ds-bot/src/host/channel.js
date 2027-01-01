@@ -4,6 +4,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
+import { registerRunStats, resolveRunStats, runStatsValues } from './run-stats.js'
 import { partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
@@ -32,7 +33,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
-import { normalizeWorkerConfig } from './worker-routing.js'
+import { changeWorkerConfig, normalizeWorkerConfig } from './worker-routing.js'
 import { resolvedViewsRoutes } from './resolved-views.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
 import { initiativeRoutes } from './initiative.js'
@@ -209,24 +210,7 @@ const LANGUAGES = {
   fr: 'French (Français)',
   de: 'German (Deutsch)',
 }
-const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
-const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
-
-// Local CLI agents run many internal tool steps inside one DSH turn, so their
-// `assistant/message.usage` carries cumulative billed tokens. Replace DSH's
-// cumulative `contextPressure` wholesale with the CLI's per-step occupancy, or
-// omit it when the CLI has no fresh occupancy sample yet (e.g. after compaction).
-export function runStatsValues(values, localContext) {
-  if (values === null || values === undefined || typeof values !== 'object') return values
-  const used = localContext?.stale === true ? undefined : nonNegativeInt(localContext?.used)
-  const contextWindow = positiveInt(localContext?.size) ?? positiveInt(values.contextPressure?.contextWindow)
-  return {
-    ...values,
-    contextPressure: used !== undefined && contextWindow !== undefined
-      ? { pressureTokens: used, projectedTokens: used, contextWindow }
-      : undefined,
-  }
-}
+export { runStatsValues }
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const MEMORY_LIMIT_SCOPES = new Set(['group', 'bot', 'team'])
@@ -238,6 +222,7 @@ export { errorCode }
 export function install(rt) {
   installBtw(rt)
   installSide(rt)
+  const readRunStats = registerRunStats(rt.ctx, rt.warn)
   const { ctx, state } = rt
 
   // The DSH interface language of the last browser that asked for the team.
@@ -666,6 +651,7 @@ export function install(rt) {
     learningEnabled: rt.learningEnabled?.() === true,
     learningAvailable: rt.learningAvailable?.() === true,
     codeModeAvailable: typeof rt.codeModeFor === 'function',
+    codeModeDefault: typeof rt.codeModeFor === 'function' && rt.codeModeDefault !== false,
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
@@ -1008,6 +994,8 @@ export function install(rt) {
     unconfirmedSendFailureError,
     resolveUserQuestionWait,
     runStatsValues,
+    resolveRunStats,
+    readRunStats,
     fail: channelFail,
   }
 
@@ -1159,20 +1147,40 @@ export function install(rt) {
       if (rt.isLocalAgentRef?.(ref)) throw invalid('Choose a model API for approval review')
       approvalModel = ref ? await rt.resolveModel(ref) : undefined
     }
-    const before = structuredClone(state.prefs)
+    const hasWorkerUpdate = body.workerConfig !== undefined || body.workerChange !== undefined
     let secretChanges
-    try {
-      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
-    } catch (error) {
-      for (const key of Object.keys(state.prefs)) delete state.prefs[key]
-      Object.assign(state.prefs, before)
-      throw error
+    let addedWorkerRefs = []
+    if (!hasWorkerUpdate) {
+      const before = structuredClone(state.prefs)
+      try {
+        secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
+      } catch (error) {
+        for (const key of Object.keys(state.prefs)) delete state.prefs[key]
+        Object.assign(state.prefs, before)
+        throw error
+      }
+      if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
+      if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
+      if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+      // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
+      await rt.save()
+    } else {
+      const saved = await saveTransactionalPrefs(() => applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests))
+      secretChanges = saved.secretChanges
+      addedWorkerRefs = saved.addedWorkerRefs
+      if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
+      if (saved.memoryReviewChanged) rt.memoryReviewChanged?.()
+      if (saved.learningChanged) rt.learningChanged?.()
     }
-    if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
-    if (before.learning !== state.prefs.learning) rt.learningChanged?.()
-    // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
-    await rt.save()
-    if (body.workerConfig !== undefined) rt.syncLocalAgentRoutes?.()
+    if (hasWorkerUpdate) {
+      rt.syncLocalAgentRoutes?.()
+      if (addedWorkerRefs.length > 0 && typeof rt.cachedCatalog === 'function' && typeof rt.dropCatalog === 'function') {
+        const cached = new Map((rt.cachedCatalog() ?? []).map(entry => [entry.ref, entry]))
+        if (addedWorkerRefs.some(ref => cached.has(ref) && cached.get(ref)?.reasoning === undefined)) {
+          rt.dropCatalog()
+        }
+      }
+    }
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
       rt.onSecretPrefsChanged?.({
         shellModeChanged: secretChanges.secretShellModeChanged,
@@ -1181,6 +1189,59 @@ export function install(rt) {
     }
     if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
     if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
+  }
+
+  const workerModelRefs = config => [
+    config?.defaultModel,
+    ...(config?.profiles ?? []).map(profile => profile.model),
+  ].filter(Boolean)
+
+  // Worker updates (incremental `workerChange` or full `workerConfig`) serialize on store.js's
+  // write queue so concurrent saves never overwrite each other, failed writes never linger in
+  // memory, and `commit` only writes pre-computed fields (so it can never throw after rename).
+  async function saveTransactionalPrefs(apply) {
+    const DELETE = Symbol('delete')
+    let stagedDiff = []
+    let secretChanges
+    let addedWorkerRefs = []
+    let memoryReviewChanged = false
+    let learningChanged = false
+    const restorePrefs = (snapshot) => {
+      for (const key of Object.keys(state.prefs)) delete state.prefs[key]
+      Object.assign(state.prefs, snapshot)
+    }
+    await rt.save({
+      required: true,
+      stage: () => {
+        const before = structuredClone(state.prefs)
+        const prevRefs = new Set(workerModelRefs(before.workerConfig))
+        try {
+          secretChanges = apply()
+        } catch (error) {
+          restorePrefs(before)
+          throw error
+        }
+        const diff = []
+        const keys = new Set([...Object.keys(before), ...Object.keys(state.prefs)])
+        for (const key of keys) {
+          if (JSON.stringify(before[key]) !== JSON.stringify(state.prefs[key])) {
+            diff.push([key, state.prefs[key] === undefined ? DELETE : structuredClone(state.prefs[key])])
+          }
+        }
+        stagedDiff = diff
+        addedWorkerRefs = workerModelRefs(state.prefs.workerConfig).filter(ref => !prevRefs.has(ref))
+        memoryReviewChanged = before.memoryReview !== state.prefs.memoryReview
+        learningChanged = before.learning !== state.prefs.learning
+        return () => restorePrefs(before)
+      },
+      commit: () => {
+        for (const [key, value] of stagedDiff) {
+          if (value === DELETE) delete state.prefs[key]
+          else state.prefs[key] = value
+        }
+      },
+    })
+    return { secretChanges, addedWorkerRefs, memoryReviewChanged, learningChanged }
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the
@@ -1386,14 +1447,17 @@ export function install(rt) {
       }
       secretProvidersChanged = JSON.stringify(state.prefs.secretProviders ?? {}) !== prevJson
     }
+    let approvalModelChanged = false
     if (body.approvalModel !== undefined && (requests.approvalModel === undefined || requests.approvalModel === modelRequests.approvalModel)) {
-      rt.cancelApprovalReviews?.({})
+      approvalModelChanged = true
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
     }
-    if (body.workerConfig !== undefined) {
+    if (body.workerConfig !== undefined || body.workerChange !== undefined) {
       try {
-        const config = normalizeWorkerConfig(body.workerConfig)
+        const config = body.workerChange !== undefined
+          ? changeWorkerConfig(state.prefs.workerConfig, body.workerChange)
+          : normalizeWorkerConfig(body.workerConfig)
         if (config) state.prefs.workerConfig = config
         else delete state.prefs.workerConfig
       } catch (error) {
@@ -1401,7 +1465,7 @@ export function install(rt) {
       }
     }
     rt.appearancePrefs(body)
-    return { secretShellModeChanged, secretProvidersChanged }
+    return { secretShellModeChanged, secretProvidersChanged, approvalModelChanged }
   }
 
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {
