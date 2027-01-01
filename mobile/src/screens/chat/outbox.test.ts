@@ -138,6 +138,41 @@ test('a host echo still settles a send whose acknowledgment was lost', () => {
   assert.deepEqual(reconcileOutbox([failed], [echo(1)], latest), [])
 })
 
+test('loading earlier messages settles a failed send only by its own request ID', () => {
+  const failed = outgoing('first', [])
+  failed.item.local = 'failed'
+  const second = outgoing('second', [])
+  const pending = [failed, second]
+  const page = [{ ...echo(100), requestId: 'another-device' }]
+  const current = outboxWindow('part', 2, { part: 0, beforeSeq: 100 })
+  assert.equal(reconcileOutbox(pending, page, current), pending)
+  const older: ChatItem[] = [
+    echo(1),
+    { ...echo(2), requestId: 'other' },
+    { ...echo(3), requestId: 'second', via: 'slack' },
+    { ...echo(4), kind: 'bot', requestId: 'second' },
+  ]
+  assert.equal(reconcileOutbox(pending, page, current, false, older), pending)
+  older.push({ ...echo(5), requestId: 'first' })
+  const remaining = reconcileOutbox(pending, page, current, false, older)
+  assert.deepEqual(remaining, [second])
+  assert.equal(reconcileOutbox(remaining, page, current, false, older), remaining)
+})
+
+test('an earlier room part can confirm an acknowledged send after rollover', () => {
+  const entry = outgoing('phone', [], outboxWindow(0, 1, null))
+  entry.confirmedAfter = 2
+  const current = outboxWindow(1, 3, { part: 0 })
+  const older: ChatItem[] = [{ kind: 'user', id: 'round:0', text: '[secret]', requestId: 'phone' }]
+  assert.deepEqual(reconcileOutbox([entry], [{ kind: 'post' }], current, false, older), [])
+})
+
+test('an exact match in loaded history leaves a new unmarked echo for the other send', () => {
+  const pending = [outgoing('first', []), outgoing('second', [])]
+  const older = [{ ...echo(1), requestId: 'first' }]
+  assert.deepEqual(reconcileOutbox(pending, [echo(2)], latest, false, older), [])
+})
+
 test('a new part can echo the same sequence number as the previous part', () => {
   const pending = [outgoing('first', [echo(1)], outboxWindow('old', 1, null))]
   assert.deepEqual(reconcileOutbox(pending, [echo(1)], outboxWindow('new', 2, { part: 0 })), [])
