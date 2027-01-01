@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { claimsFor } from './claims.js'
+import { isProviderGateRewritten } from './provider-gate.js'
 import {
   DISPATCH_FLUSH_TIMEOUT_MS,
   GROUP_LINE_READ,
@@ -88,7 +89,7 @@ const roomChainWorkId = roomId => `rw_chain:${roomId}`
 
 const SHOWN_ONLY = new Set(['working', 'approval'])
 // Kind rows that stay visible after a refused write (a notice carries its own kind).
-const KIND_RESIDUE = new Set(['done', 'stopped', 'cut', 'resumed', 'lookup'])
+const KIND_RESIDUE = new Set(['done', 'stopped', 'cut', 'resumed', 'lookup', 'worker'])
 // Ledger lifecycle records (`round`, `anchor`, `dispatched`, `supersede`) carry `event` with
 // neither `kind` nor `seq`, unlike structured goal notices (`kind: 'notice', reason: 'goal', event: 'start'|'pause', seq`).
 const isLedgerLifecycleEvent = record => (
@@ -159,6 +160,7 @@ const presentedLine = file => `[Presented file ${file.path}${file.description ? 
 // `text` is what to show of a message line, by default what the log keeps of it.
 export const lineText = (line, text = line.text) => {
   if (line.kind === 'lookup') return `[${speakerOf(line)} looked up its own chat${line.text ? ` for "${line.text}"` : ''}]`
+  if (line.kind === 'worker') return `[${speakerOf(line)} started the Worker Session "${line.text}"]`
   if (line.kind === 'resumed') return `[${speakerOf(line)}'s work here was cut off when DeepSeek Harness restarted; it is picking it back up and posts when done]`
   if (line.kind === 'cut') return `[${speakerOf(line)}'s work here was cut off by a restart again, so it stopped; ask it to go on if it still matters]`
   if (line.kind === 'stopped') return `[The user stopped ${speakerOf(line)}'s work here]`
@@ -407,10 +409,10 @@ export function extractGroupSessionLines(events, botNameOf = () => undefined) {
         const who = reply.name ?? botNameOf(botId) ?? 'Bot'
         const presented = presentedFiles(reply.presented)
         lines.push({ who, ...(botId ? { botId } : {}), text: reply.text ?? '', ...(presented.length > 0 ? { presented } : {}), ...time })
-      } else if (reply.kind === 'lookup' || reply.kind === 'done' || reply.kind === 'stopped' || reply.kind === 'cut' || reply.kind === 'resumed') {
+      } else if (reply.kind === 'lookup' || reply.kind === 'done' || reply.kind === 'stopped' || reply.kind === 'cut' || reply.kind === 'resumed' || reply.kind === 'worker') {
         const botId = reply.botId
         const who = reply.name ?? botNameOf(botId) ?? 'Bot'
-        lines.push({ who, ...(botId ? { botId } : {}), kind: reply.kind, text: reply.text ?? '', ...time })
+        lines.push({ who, ...(botId ? { botId } : {}), kind: reply.kind, text: reply.text ?? '', ...(reply.workerId ? { workerId: reply.workerId } : {}), ...time })
       } else {
         lines.push(legacyNoticeRecord(reply, time))
       }
@@ -1543,6 +1545,7 @@ export function install(rt) {
         ...(record.presented?.length ? { presented: record.presented } : {}),
       }
     }
+    if (record.kind === 'worker') return { kind: 'worker', ...who, text: record.text, workerId: record.workerId, time }
     if (record.kind === 'lookup') return { kind: 'lookup', ...who, text: record.text, time }
     if (record.kind !== 'notice') return { kind: record.kind, ...who, time, ...(record.changes === undefined ? {} : { changes: record.changes }) }
     switch (record.reason) {
@@ -12140,7 +12143,7 @@ export function install(rt) {
             ? `Part ${number} is the current one; it is in your context.${partsNote}`
             : `Part ${number} is still open and has no closing handoff note yet. Search it with query, browse it with view "browse", or omit query for its latest messages.${partsNote}`
         }
-        const note = rt.noteText(part)
+        const note = typeof rt.noteTextAsync === 'function' ? await rt.noteTextAsync(part) : rt.noteText(part)
         if (note === undefined && Number.isInteger(part.throughSeq)) {
           return `Part ${number} of ${scopeLabel.toLowerCase()} (${rt.clock(part.startedAt)} – ${rt.clock(part.endedAt)}) has no closing handoff note. Search it with query, browse it with view "browse", or omit query for its latest messages.${partsNote}`
         }
@@ -12736,6 +12739,11 @@ export function install(rt) {
     return coldDuplicate ? { duplicate: true } : externalInviteReply ? { seq: postExtra.logged } : undefined
   }
   rt.postToRoom = postToRoom
+  /** The group hears who handed work on, as its own chat does. */
+  rt.sayWorkerStarted = (room, bot, worker) => {
+    say(room, { who: bot.name, botId: bot.id, kind: 'worker', workerId: worker.id, text: worker.title })
+    saveSoon()
+  }
 
   async function lateRoomReply(sessionId, info, reply, { shown = false, toolCount = 0, turn, duration, steps = '' } = {}) {
     const owner = rt.groupOwners.get(sessionId)
@@ -16561,7 +16569,7 @@ export function install(rt) {
   })
 
   ctx.on('llm/stream', (options, next) => {
-    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest(options)) return next()
     return (async function* relayOrPass() {
       await rt.load()
       const room = rt.roomOf(options.sessionId)

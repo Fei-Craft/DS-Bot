@@ -307,6 +307,46 @@ test('turns.js keeps waiting localDoing across thought chunks and clears it on i
   assert.equal(rt.live.get('s1').localDoing, undefined)
 })
 
+test('a Worker waiting on a request keeps saying so while its CLI thinks', () => {
+  const noted = []
+  const rt = {
+    ctx: { on() {} }, state: { bots: [], rooms: [], exchangeTurns: {} }, groupOwners: new Map(),
+    selfOf: () => undefined, botBySession: () => undefined, roomBySession: () => undefined,
+    workerOwners: new Map([['ws', {}]]),
+    noteWorkerActivity: (id, doing, keepWaiting = false, step = undefined) => noted.push([doing?.waiting, keepWaiting, step]),
+  }
+  installTurns(rt)
+  rt.noteLocalAgentEvent('ws', { type: 'status', text: 'Waiting on subagent', waiting: true })
+  rt.noteLocalAgentEvent('ws', { type: 'activity', text: '▸ Run `npm test`' })
+  rt.noteLocalAgentEvent('ws', { type: 'thought', text: 'Checking' })
+  rt.noteLocalAgentEvent('ws', { type: 'idle' })
+  assert.deepEqual(noted, [[true, false, undefined], [undefined, false, 'Run `npm test`'], [undefined, true, undefined], [undefined, false, undefined]])
+})
+
+test('a Worker step hides a secret before it is cut short', () => {
+  const marker = 'private-marker/with-a-slash'
+  const redact = text => text.replaceAll(marker, '[hidden]')
+  const noted = []
+  const rt = {
+    ctx: { on() {} }, state: { bots: [], rooms: [], exchangeTurns: {} }, groupOwners: new Map(),
+    selfOf: () => undefined, botBySession: () => undefined, roomBySession: () => undefined,
+    workerOwners: new Map([['ws', {}]]), redactWorkerText: (_id, text) => redact(text),
+    noteWorkerActivity: (_id, doing) => noted.push(doing),
+  }
+  installTurns(rt)
+  const doing = (name, args, step) => rt.doingOf({ step, calls: new Map([['c', { name, args: JSON.stringify(args) }]]) }, undefined, redact)
+  // Each text is cut in the middle of the marker.
+  const steps = [
+    doing('bash', { description: `${'a'.repeat(112)}${marker}` }, `${'b'.repeat(152)}${marker}`),
+    doing('search', { query: `${'c'.repeat(72)}${marker}` }),
+    doing('read', { path: `/tmp/${marker}` }),
+  ]
+  rt.noteLocalAgentEvent('ws', { type: 'activity', text: `▸ ${'d'.repeat(112)}${marker}` })
+  assert.equal(noted.length, 1)
+  assert.doesNotMatch(JSON.stringify([steps, noted]), /private|with-a-slash/)
+  assert.deepEqual(doing('request_secret', { description: 'why' }), { tool: 'request_secret' })
+})
+
 test('claudeActivity formats Agent and Task tool_use blocks as Subagent activities', () => {
   assert.equal(
     claudeActivity({ name: 'Agent', input: { subagent_type: 'Explore', description: 'Find ACP handlers' } }),
