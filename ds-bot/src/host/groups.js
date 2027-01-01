@@ -1549,7 +1549,18 @@ export function install(rt) {
     if (record.kind === 'lookup') return { kind: 'lookup', ...who, text: record.text, time }
     if (record.kind !== 'notice') return { kind: record.kind, ...who, time, ...(record.changes === undefined ? {} : { changes: record.changes }) }
     switch (record.reason) {
-      case 'failed': return { kind: 'failed', ...who, code: record.code, ...(record.status ? { status: record.status } : {}), ...(record.requestId ? { requestId: record.requestId } : {}), text: record.message ?? record.detail, time }
+      case 'failed': return {
+        kind: 'failed',
+        ...who,
+        code: record.code,
+        ...(record.status ? { status: record.status } : {}),
+        ...(record.requestId ? { requestId: record.requestId } : {}),
+        ...(Number.isInteger(record.seq) ? { roomSeq: record.seq } : {}),
+        ...(typeof record.sessionId === 'string' && record.sessionId !== '' ? { sessionId: record.sessionId } : {}),
+        ...(record.delegated === true ? { delegated: true } : {}),
+        text: record.message ?? record.detail,
+        time,
+      }
       case 'helper-failed': return { kind: 'helper-failed', ...who, ...(record.stopReason ? { stopReason: record.stopReason } : {}), ...(record.helper ? { helper: record.helper } : {}), text: record.detail, time }
       case 'missed': return { kind: 'missed', ...who, time }
       case 'admin-passed': return { kind: 'admin-passed', ...who, time }
@@ -4061,7 +4072,73 @@ export function install(rt) {
       .sort((a, b) => a.seq - b.seq)
       .map(line => rowOf(projectRoomLine(room, line), { persisted: persistedBooked.has(line) }))
       .filter(Boolean)
-    return { rows, open: end === undefined }
+    const open = end === undefined
+    const roundOwnsRange = (entry) => {
+      if (entry === undefined) return false
+      if (anchor !== undefined) {
+        if (entry.anchor === anchor) return true
+        if (Array.isArray(entry.anchors) && entry.anchors.includes(anchor)) return true
+      }
+      return Number.isInteger(entry.from) && Number.isInteger(from) && from >= entry.from
+        && (!Number.isInteger(entry.to) || from <= entry.to)
+    }
+    let roundActive = false
+    let roundOpen = false
+    const running = to === undefined ? runningRound(roomId) : undefined
+    if (to === undefined) {
+      if (open) {
+        roundActive = rt.roomActive(roomId)
+        roundOpen = true
+      } else if (roundOwnsRange(running)) {
+        roundActive = true
+        roundOpen = true
+      } else if (running === undefined) {
+        let lastRoundAt = -1
+        for (let i = ledgerRecords.length - 1; i >= 0; i -= 1) {
+          if (ledgerRecords[i]?.event === 'round') { lastRoundAt = i; break }
+        }
+        if (lastRoundAt !== -1 && roundOwnsRange(ledgerRecords[lastRoundAt])) {
+          let hasNewerAnchor = false
+          for (let i = lastRoundAt + 1; i < ledgerRecords.length; i += 1) {
+            if (ledgerRecords[i]?.event === 'anchor') { hasNewerAnchor = true; break }
+          }
+          if (!hasNewerAnchor) roundOpen = true
+        }
+      }
+    }
+    let resolvedBots
+    if (!open && roundOpen) {
+      const resolved = new Set()
+      if (running !== undefined) {
+        for (const slot of running.slots ?? []) {
+          if (slot?.status === 'speaking' && typeof slot.id === 'string' && slot.id !== '') resolved.add(slot.id)
+        }
+      }
+      const afterBooked = rt.ledger.range(book, end + 1, undefined)
+        .filter(record => (
+          record.session !== true
+          && record.event === undefined
+          && !isSeqSuperseded(roomId, record.seq, superseded)
+          && !isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)
+        ))
+      const afterKnown = new Set(afterBooked.map(record => record.seq).filter(Number.isInteger))
+      const afterRefused = (room?.log ?? []).filter(line => Number.isInteger(line.seq)
+        && line.seq > end
+        && !afterKnown.has(line.seq)
+        && !isSeqSuperseded(roomId, line.seq, superseded)
+        && line.session !== true
+        && (line.kind === 'notice' || KIND_RESIDUE.has(line.kind)))
+      for (const line of [...afterBooked, ...afterRefused]) {
+        const row = rowOf(projectRoomLine(room, line))
+        if (!row || typeof row.botId !== 'string' || row.botId === '') continue
+        if (row.kind === undefined || row.kind === 'failed' || row.kind === 'done' || row.kind === 'working'
+          || row.kind === 'resumed' || row.kind === 'stopped' || row.kind === 'approval' || row.kind === 'cut' || row.kind === 'lookup') {
+          resolved.add(row.botId)
+        }
+      }
+      if (resolved.size > 0) resolvedBots = [...resolved]
+    }
+    return { rows, open, roundOpen, roundActive, ...(resolvedBots !== undefined ? { resolvedBots } : {}) }
   }
   const groupRows = (roomId, from, to, anchor) => rowsView(roomId, from, to, anchor).rows
   const isRoomLedgerUserHandoverRecord = (record, inboxId, rpcId) => {
@@ -5486,9 +5563,24 @@ export function install(rt) {
     return find(room.log ?? []) ?? find(rt.ledger.records(bookOf(room.id)))
   }
 
-  const noteFailure = (room, member, failure) => {
+  const noteFailure = (room, member, failure, meta) => {
     const { code, status, requestId, message } = failure
-    say(room, { who: 'DS Bot', kind: 'notice', reason: 'failed', names: [member.name], about: member.id, detail: failureLine(failure), code, ...(status ? { status } : {}), ...(requestId ? { requestId } : {}), message })
+    const sessionId = typeof meta?.sessionId === 'string' && meta.sessionId !== '' ? meta.sessionId : room?.sessions?.[member.id]
+    const delegated = meta?.delegated === true
+    say(room, {
+      who: 'DS Bot',
+      kind: 'notice',
+      reason: 'failed',
+      names: [member.name],
+      about: member.id,
+      detail: failureLine(failure),
+      code,
+      ...(status ? { status } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(delegated ? { delegated: true } : {}),
+      message,
+    })
   }
   const noteGroupFailure = (roomId, botId, failure) => {
     const room = rt.roomOf(roomId)
@@ -5734,6 +5826,10 @@ export function install(rt) {
   const isDelegationWork = work => work !== undefined && work !== null && work.kind === 'room_work' && !isReportWork(work) && !isChainWork(work)
   const isCallWork = work => work?.meta?.kind === CALL_WORK_KIND
     || (work?.meta?.migratedFrom === 'state.roomBatches' && work.parentWorkId !== null && work.parentWorkId !== undefined)
+  const isDelegatedWorkId = (workId) => {
+    if (workId === undefined) return false
+    return isCallWork(existingDb()?.getWork(workId))
+  }
   const isCallerWork = work => work?.meta?.kind === CALLER_WORK_KIND
     || (work?.meta?.migratedFrom === 'state.roomBatches' && (work.parentWorkId === null || work.parentWorkId === undefined))
 
@@ -9791,7 +9887,10 @@ export function install(rt) {
           await settleRoomCallWork(room, slot.workId, 'failed', { round, signal, member, error: { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) } })
         }
         round.failed.push(member.name)
-        noteFailure(room, member, { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) })
+        noteFailure(room, member, { code: 'SESSION', message: String(error?.message ?? error).slice(0, 300) }, {
+          sessionId: room.sessions?.[member.id],
+          delegated: slot.by !== undefined || isDelegatedWorkId(slot.workId),
+        })
         return
       }
       if (session === undefined) {
@@ -9943,7 +10042,10 @@ export function install(rt) {
       // Not a pass: the user sees why the member is silent, and the round goes on.
       slot.status = 'failed'
       round.failed.push(member.name)
-      noteFailure(room, member, reply.failure)
+      noteFailure(room, member, reply.failure, {
+        sessionId: activeSid,
+        delegated: slot.by !== undefined || isDelegatedWorkId(slot.workId),
+      })
     } else if (reply?.answer) {
       const answerText = typeof reply.text === 'string' && !isPass(reply.text) ? reply.text : ''
       if (answerText !== '' || files.length > 0) {
@@ -10550,10 +10652,19 @@ export function install(rt) {
     return deduped.duplicates.length > 0 ? { ok: true, duplicates: deduped.duplicates } : true
   }
 
-  async function joinRound(room, running, posts, agent) {
+  async function joinRound(room, running, posts, agent, anchor) {
+    const noteJoinedAnchor = (target) => {
+      if (target === undefined || typeof anchor !== 'string' || anchor === '') return
+      if (target.anchor === undefined) target.anchor = anchor
+      if (!Array.isArray(target.anchors)) target.anchors = target.anchor === anchor ? [anchor] : [target.anchor, anchor]
+      else if (!target.anchors.includes(anchor)) target.anchors.push(anchor)
+    }
     const filterJoinPosts = list => list.filter(post => !isPostStoppedByRoomGen(room, post))
     posts = filterJoinPosts(posts)
-    if (posts.length === 0) return
+    if (posts.length === 0) {
+      noteJoinedAnchor(running)
+      return
+    }
     // The posts left every scanned queue the moment `group_relay` dequeued them, but the
     // round that decides them admits nothing durable before this function returns: they are
     // visible to admission dedup under the owner key of the round lane the whole way —
@@ -10565,6 +10676,8 @@ export function install(rt) {
       round = running.starting ? await running.ready : running
       posts = filterJoinPosts(posts)
       if (posts.length === 0) {
+        if (round !== undefined) noteJoinedAnchor(round)
+        if (running !== round) noteJoinedAnchor(running)
         sweepDequeuedPosts(running)
         return
       }
@@ -10574,7 +10687,7 @@ export function install(rt) {
           // Hand the lane to the round the recursion re-notes it under: no leaked entries
           // under the dead starter key, no visibility gap in between.
           rekeyDequeuedPosts(running, current)
-          return joinRound(room, current, posts, agent)
+          return joinRound(room, current, posts, agent, anchor)
         }
         sweepDequeuedPosts(running)
         if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
@@ -10584,7 +10697,7 @@ export function install(rt) {
           posts = filterJoinPosts(posts)
           if (posts.length === 0 || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) return
           const live = runningRound(room.id)
-          if (live !== undefined) return joinRound(room, live, posts, resolvedAgent)
+          if (live !== undefined) return joinRound(room, live, posts, resolvedAgent, anchor)
           if (finalizing.has(room.id)) {
             laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...posts])
             return
@@ -10596,7 +10709,7 @@ export function install(rt) {
           }
           const left = laterPosts.get(room.id) ?? []
           laterPosts.delete(room.id)
-          startRound(room, [...left, ...posts], resolvedAgent)
+          startRound(room, [...left, ...posts], resolvedAgent, undefined, anchor)
         }
         return
       }
@@ -10615,6 +10728,8 @@ export function install(rt) {
       throw error
     }
     try {
+    noteJoinedAnchor(round)
+    if (running !== round) noteJoinedAnchor(running)
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const post of posts) {
       if (post.logged !== undefined || isPostStoppedByRoomGen(room, post)) continue
@@ -11446,6 +11561,9 @@ export function install(rt) {
       batches: 0,
       from: startSeq,
       ...(holder.anchor !== undefined ? { anchor: holder.anchor } : {}),
+      ...(Array.isArray(holder.anchors) && holder.anchors.length > 0
+        ? { anchors: [...holder.anchors] }
+        : holder.anchor !== undefined ? { anchors: [holder.anchor] } : {}),
       userIdentities: new Set(
         userPosts.flatMap(post => roomIdentityKeysOf({ inboxId: post.messageId, rpcId: post.rpcId })),
       ),
@@ -11737,13 +11855,19 @@ export function install(rt) {
         }
         round.to = room.seq
         const roundUserIdentities = round.userIdentities instanceof Set ? [...round.userIdentities] : []
+        const roundAnchors = Array.isArray(round.anchors) && round.anchors.length > 0
+          ? round.anchors
+          : (Array.isArray(holder?.anchors) && holder.anchors.length > 0
+              ? holder.anchors
+              : (typeof holder?.anchor === 'string' && holder.anchor !== '' ? [holder.anchor] : []))
+        const roundAnchor = roundAnchors[0] ?? (typeof holder?.anchor === 'string' && holder.anchor !== '' ? holder.anchor : undefined)
         if (!disposed && rt.ledger?.isDisposed?.() !== true && !rt.deletingRooms?.has(room.id) && rt.roomOf(room.id) === room) {
           rt.ledger.append(bookOf(room.id), {
             event: 'round',
             from: round.from,
             to: round.to,
-            ...(typeof holder?.anchor === 'string' && holder.anchor !== '' ? { anchor: holder.anchor } : {}),
-            ...(Array.isArray(holder?.anchors) && holder.anchors.length > 1 ? { anchors: holder.anchors } : {}),
+            ...(roundAnchor !== undefined ? { anchor: roundAnchor } : {}),
+            ...(roundAnchors.length > 1 ? { anchors: roundAnchors } : {}),
             userIdentities: roundUserIdentities,
             passed: round.passed,
             failed: round.failed,
@@ -11873,7 +11997,7 @@ export function install(rt) {
       }
       rt.ledger.append(bookOf(room.id), { event: 'anchor', id: anchor, from, time: Date.now() })
       const running = runningRound(room.id)
-      if (running !== undefined) await joinRound(room, running, queued, exec.agent)
+      if (running !== undefined) await joinRound(room, running, queued, exec.agent, anchor)
       else if (finalizing.has(room.id)) laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...queued])
       else if (hasBlockingPendingLedgerHead(room, queued)) {
         laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...queued])
@@ -14473,7 +14597,11 @@ export function install(rt) {
       const failText = `Could not finish: its model call failed (${failureLine(failure)}).`
       const failExtra = { late: true, failed: { code, ...(status ? { status } : {}), message } }
       rt.goalTaskReset?.(room.id, member.id, 'Could not finish: its model call failed')
-      noteFailure(room, member, failure)
+      const work = beforeWork ?? (workId !== undefined ? existingDb()?.getWork(workId) : undefined)
+      noteFailure(room, member, failure, {
+        sessionId: sessionId ?? room.sessions?.[member.id],
+        delegated: info?.askedBy !== undefined || isCallWork(work),
+      })
       if (workId !== undefined) {
         await settleRoomCallWork(room, workId, 'failed', {
           member,

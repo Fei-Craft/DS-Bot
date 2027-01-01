@@ -3636,10 +3636,13 @@ export function install(rt) {
       const blockedSessionId = typeof bot.blocked.sessionId === 'string' && bot.blocked.sessionId !== ''
         ? bot.blocked.sessionId
         : undefined
+      const blockedRoomId = bot.blocked.roomId
+      const blockedIsGroupSession = blockedRoomId !== undefined
+        || (blockedSessionId !== undefined && (rt.groupOwners?.has(blockedSessionId) === true || rt.pastOwners?.get?.(blockedSessionId)?.roomId !== undefined))
       const currentId = typeof rt.chatOf === 'function' ? rt.chatOf(botId) : undefined
       delete bot.blocked
       if (blockedSessionId !== undefined) dropLostUserPrompt(blockedSessionId)
-      if (typeof currentId === 'string' && currentId !== '' && currentId !== blockedSessionId) {
+      if (!blockedIsGroupSession && typeof currentId === 'string' && currentId !== '' && currentId !== blockedSessionId) {
         dropLostUserPrompt(currentId)
       }
       dismissed.push(botId)

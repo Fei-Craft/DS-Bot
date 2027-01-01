@@ -9,7 +9,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "import './src/client/locales/all.js'",
-      "export { EventGroup, compactChatRows, compactGroupReplies, compactSessionRows, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
+      "export { EventGroup, GroupReplies, RelayEvent, compactChatRows, compactGroupReplies, compactSessionRows, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
       "export { EVENT_TOOLS, visibleTurnTailSet } from './src/client/transcript-compaction.js'",
       "export { clearFailedAnswer, failedAnswers, recordFailedAnswer } from './src/client/learning-state.js'",
       "export { probeLearning } from './src/client/request-registry.js'",
@@ -32,6 +32,7 @@ const { outputFiles } = await build({
 })
 
 const stateSlots = new Map()
+const pendingEffects = []
 let scope = ''
 let cursor = 0
 const hook = (make) => {
@@ -49,7 +50,13 @@ const react = {
     return [cell.v, (next) => { cell.v = typeof next === 'function' ? next(cell.v) : next }]
   },
   useRef: initial => hook(() => ({ current: initial })),
-  useEffect() {},
+  useEffect(fn, deps) {
+    const cell = hook(() => ({ deps: null }))
+    if (deps === undefined || cell.deps === null || deps.some((dep, i) => !Object.is(dep, cell.deps[i]))) {
+      cell.deps = deps ?? null
+      pendingEffects.push(fn)
+    }
+  },
   useLayoutEffect() {},
   useMemo: fn => fn(),
   useCallback: fn => fn,
@@ -67,8 +74,8 @@ const mod = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module: mod,
   exports: mod.exports,
-  setTimeout,
-  clearTimeout,
+  setTimeout: (...args) => globalThis.setTimeout(...args),
+  clearTimeout: (...args) => globalThis.clearTimeout(...args),
   URL,
   URLSearchParams,
   navigator: { clipboard: { writeText: async () => {} } },
@@ -82,6 +89,8 @@ runInNewContext(outputFiles[0].text, {
 
 const {
   EventGroup,
+  GroupReplies,
+  RelayEvent,
   compactChatRows,
   compactGroupReplies,
   compactSessionRows,
@@ -582,6 +591,462 @@ test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bo
   const unresolvedSummary = summarizeEventGroup(unresolvedBatch, { roster, sessionId: 'self' })
   assert.equal(unresolvedSummary.headline, null, 'unresolved targets without roster id must fall back to list mode instead of dead chips')
   assert.equal(unresolvedSummary.batchChips, null)
+})
+
+test('GroupReplies tracks latest unresolved failure per botId in open ledger rounds and settles superseded, pending, closed, or legacy completed failures', async () => {
+  const b1 = { id: 'b1', name: 'Coder', color: 'blue', model: 'deepseek-official/deepseek-chat' }
+  const b2 = { id: 'b2', name: 'Reviewer', color: 'green', model: 'deepseek-official/deepseek-chat' }
+  const b3 = { id: 'b3', name: 'Writer', color: 'purple', model: 'deepseek-official/deepseek-chat' }
+  const room = { id: 'room-1', name: 'Release Squad', members: ['b1', 'b2', 'b3'], memberSessions: { b1: 'r1-b1', b2: 'r1-b2', b3: 'r1-b3' } }
+  const groupRoster = {
+    byId: { b1, b2, b3 },
+    bots: [b1, b2, b3],
+    rooms: [room],
+    roomsById: { 'room-1': room },
+    models: [{ ref: 'deepseek-official/deepseek-chat', provider: 'deepseek-official', providerName: 'DeepSeek' }],
+  }
+  const parts = {
+    GroupMessage: ({ bot, texts }) => react.createElement('div', { className: 'test-msg' }, `${bot.name}:${texts.join('')}`),
+    EarlierUser: () => null,
+    Shimmer: ({ children }) => react.createElement('span', null, children),
+    workPhrase: () => '',
+  }
+  const rows = [
+    { kind: 'failed', botId: 'b1', code: 'TIMEOUT', text: 'first timeout', time: 1, roomSeq: 11 },
+    { botId: 'b1', text: 'Recovered answer', time: 2, roomSeq: 12 },
+    { kind: 'failed', botId: 'b2', code: 'TIMEOUT', text: 'older failure', time: 3, roomSeq: 13 },
+    { kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', status: 429, text: 'latest failure', time: 4, roomSeq: 14 },
+    { kind: 'failed', botId: 'b3', code: 'SERVER', text: 'speaking again', time: 5, roomSeq: 15 },
+  ]
+  const flush = async () => {
+    const cleanups = []
+    for (const fn of pendingEffects.splice(0)) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    }
+    await new Promise(resolve => setTimeout(resolve, 0))
+    for (const cleanup of cleanups) cleanup()
+  }
+
+  // Case 1: Ledger-backed open round (`from` + `view.open: true`) marks latest unresolved failure for b2 as live,
+  // settles b1 (superseded by reply), settles earlier b2 failure, and settles b3 (currently speaking / pending).
+  const openActions = {
+    resume: async () => {},
+    dismissBlocked: async () => {},
+    showDetails: () => {},
+    roomProgress: async () => [],
+    groupRows: async () => ({ rows, open: true, active: false, speaking: ['b3'] }),
+  }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-open',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 10 }) }],
+    roster: groupRoster,
+    actions: openActions,
+    parts,
+  }))
+  await flush()
+  scope = ''; cursor = 0
+  const openTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-open',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 10 }) }],
+    roster: groupRoster,
+    actions: openActions,
+    parts,
+  }))
+  const openRelays = walk(openTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(openRelays.length, 4)
+  assert.equal(openRelays[0].props.liveFailure, false, 'b1 failure superseded by later reply must settle')
+  assert.equal(openRelays[1].props.liveFailure, false, 'older b2 failure superseded by newer failure must settle')
+  assert.equal(openRelays[2].props.liveFailure, true, 'latest unresolved b2 failure must be live')
+  assert.equal(openRelays[3].props.liveFailure, false, 'b3 failure must settle while b3 is speaking (pending)')
+  assert.equal(openRelays[2].props.room, room)
+  assert.equal(openRelays[2].props.roster, groupRoster)
+  assert.equal(openRelays[2].props.actions, openActions)
+  const liveCards = walk(openTree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-group-fail'))
+  const settledRows = walk(openTree, n => typeof n.type === 'string' && String(n.props?.className ?? '').split(' ').includes('bt-fail-row'))
+  assert.equal(liveCards.length, 1)
+  assert.equal(settledRows.length, 3)
+
+  // Case 2: Ledger-backed closed round (`from` + `view.open: false`) renders all failures as read-only.
+  const closedActions = {
+    ...openActions,
+    groupRows: async () => ({ rows, open: false, active: false, speaking: [] }),
+  }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-closed',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 20, to: 30 }) }],
+    roster: groupRoster,
+    actions: closedActions,
+    parts,
+  }))
+  await flush()
+  scope = ''; cursor = 0
+  const closedTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-closed',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 20, to: 30 }) }],
+    roster: groupRoster,
+    actions: closedActions,
+    parts,
+  }))
+  const closedRelays = walk(closedTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(closedRelays.length, 4)
+  assert.ok(closedRelays.every(n => n.props.liveFailure === false), 'closed ledger round must settle all failures')
+
+  // Case 3: Completed legacy inline group_relay (no `from`, `done: true`) defaults to read-only.
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  const legacyTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-legacy',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ replies: rows }) }],
+    roster: groupRoster,
+    actions: openActions,
+    parts,
+  }))
+  const legacyRelays = walk(legacyTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(legacyRelays.length, 4)
+  assert.ok(legacyRelays.every(n => n.props.liveFailure === false), 'completed legacy inline group_relay must stay read-only')
+
+  // Case 4: Live-to-done handoff keeps unresolved failures live AND keeps speaking bots settled
+  // while groupRows is still in flight (view === null, fallback to live.replies + live.speaking).
+  let resolveHandoffRows
+  const handoffRowsPromise = new Promise(resolve => { resolveHandoffRows = resolve })
+  const handoffReplies = [
+    { kind: 'failed', botId: 'b1', code: 'RATE_LIMIT', text: '429', time: 8 },
+    { kind: 'failed', botId: 'b2', code: 'MISSING_CREDENTIAL', text: 'missing key', time: 9 },
+  ]
+  const handoffActions = {
+    ...openActions,
+    roomProgress: async () => [{ callId: 'c-handoff', replies: handoffReplies, speaking: ['b1'] }],
+    groupRows: () => handoffRowsPromise,
+  }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-handoff',
+    done: false,
+    content: [],
+    roster: groupRoster,
+    actions: handoffActions,
+    parts,
+  }))
+  await flush()
+  scope = ''; cursor = 0
+  const liveHandoffTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-handoff',
+    done: false,
+    content: [],
+    roster: groupRoster,
+    actions: handoffActions,
+    parts,
+  }))
+  const liveHandoffRelays = walk(liveHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(liveHandoffRelays.length, 2)
+  assert.equal(liveHandoffRelays[0].props.liveFailure, false, 'speaking bot b1 must stay settled in active live round')
+  assert.equal(liveHandoffRelays[1].props.liveFailure, true, 'unresolved bot b2 must pass liveFailure=true in active live round')
+
+  // Transition done false -> true with ledger range while groupRows has not resolved yet.
+  pendingEffects.length = 0; scope = ''; cursor = 0
+  const inFlightHandoffTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-handoff',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 40 }) }],
+    roster: groupRoster,
+    actions: handoffActions,
+    parts,
+  }))
+  const inFlightRelays = walk(inFlightHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(inFlightRelays.length, 2)
+  assert.equal(inFlightRelays[0].props.liveFailure, false, 'live-to-done handoff must keep speaking bot b1 settled while groupRows is in flight')
+  assert.equal(inFlightRelays[1].props.liveFailure, true, 'live-to-done handoff must preserve liveFailure=true for unresolved bot b2 while groupRows is in flight')
+
+  resolveHandoffRows({
+    rows: [
+      { ...handoffReplies[0], roomSeq: 40 },
+      { ...handoffReplies[1], roomSeq: 41 },
+    ],
+    open: true,
+    active: true,
+    speaking: ['b1'],
+  })
+  await flush()
+  scope = ''; cursor = 0
+  const resolvedHandoffTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-handoff',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 40 }) }],
+    roster: groupRoster,
+    actions: handoffActions,
+    parts,
+  }))
+  const resolvedRelays = walk(resolvedHandoffTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(resolvedRelays.length, 2)
+  assert.equal(resolvedRelays[0].props.liveFailure, false, 'resolved open groupRows must keep speaking bot b1 settled')
+  assert.equal(resolvedRelays[1].props.liveFailure, true, 'resolved open groupRows must keep liveFailure=true for unresolved bot b2')
+
+  // Case 5: Multi-anchor split round (`open: false` because a later anchor joined the same running round)
+  // keeps unresolved failures interactive via `roundOpen: true` and settles them when `resolvedBots` reports recovery.
+  let splitView = {
+    rows: [
+      { kind: 'failed', botId: 'b1', code: 'RATE_LIMIT', text: '429', time: 20, roomSeq: 51 },
+      { kind: 'failed', botId: 'b2', code: 'TIMEOUT', text: 'timeout', time: 21, roomSeq: 52 },
+    ],
+    open: false,
+    active: false,
+    roundOpen: true,
+    roundActive: true,
+    speaking: [],
+    resolvedBots: ['b1'],
+  }
+  let splitCalls = 0
+  const splitActions = {
+    ...openActions,
+    groupRows: async () => { splitCalls += 1; return splitView },
+  }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-split',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 50, anchor: 'a-split-1' }) }],
+    roster: groupRoster,
+    actions: splitActions,
+    parts,
+  }))
+  await flush()
+  scope = ''; cursor = 0
+  const splitActiveTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-split',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 50, anchor: 'a-split-1' }) }],
+    roster: groupRoster,
+    actions: splitActions,
+    parts,
+  }))
+  const splitActiveRelays = walk(splitActiveTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.equal(splitActiveRelays.length, 2)
+  assert.equal(splitActiveRelays[0].props.liveFailure, false, 'b1 failure resolved in a later segment of the same round must settle')
+  assert.equal(splitActiveRelays[1].props.liveFailure, true, 'b2 unresolved failure in an earlier segment of an active round must stay live')
+
+  // Once the round is superseded (`roundOpen: false`), a remount fetches fresh data (was not prematurely cached) and settles.
+  splitView = { ...splitView, roundOpen: false, roundActive: false, resolvedBots: undefined }
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-split',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 50, anchor: 'a-split-1' }) }],
+    roster: groupRoster,
+    actions: splitActions,
+    parts,
+  }))
+  await flush()
+  assert.ok(splitCalls >= 2, 'active multi-anchor segment must not be cached in settledRows while roundOpen is true')
+  scope = ''; cursor = 0
+  const splitSupersededTree = expand(react.createElement(GroupReplies, {
+    sessionId: 'room-1',
+    callId: 'c-split',
+    done: true,
+    content: [{ type: 'text', text: JSON.stringify({ from: 50, anchor: 'a-split-1' }) }],
+    roster: groupRoster,
+    actions: splitActions,
+    parts,
+  }))
+  const splitSupersededRelays = walk(splitSupersededTree, n => n.type === RelayEvent).filter(n => n.props.reply?.kind === 'failed')
+  assert.ok(splitSupersededRelays.every(n => n.props.liveFailure === false), 'superseded multi-anchor round must settle all failures')
+
+  // Case 6: Quiet open-round segments ignore unrelated roster.revision / unrelated-room work bumps,
+  // and wake immediately on room-specific state (seq, idlePaused, blocked.code, active room work, or inline Retry/Continue).
+  let quietCalls = 0
+  let quietResumeCalls = 0
+  const quietView = {
+    rows: [
+      { kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', text: '429', time: 100 },
+      { kind: 'paused', botId: 'b1', count: 3, idle: true, names: ['B2'], time: 101 },
+    ],
+    open: false,
+    active: false,
+    roundOpen: true,
+    roundActive: false,
+    speaking: [],
+  }
+  const quietActions = {
+    roomProgress: async () => [],
+    groupRows: async () => { quietCalls += 1; return { ...quietView } },
+    resumeRoomPause: async () => { quietResumeCalls += 1; return true },
+  }
+  const makeQuietRoster = (revision, seq, { idlePaused, blocked } = {}) => ({
+    ...groupRoster,
+    revision,
+    byId: {
+      ...groupRoster.byId,
+      b2: { ...groupRoster.byId.b2, ...(blocked !== undefined ? { blocked } : {}) },
+    },
+    roomsById: {
+      'room-1': {
+        ...groupRoster.roomsById['room-1'],
+        seq,
+        ...(idlePaused !== undefined ? { idlePaused } : {}),
+      },
+    },
+  })
+  stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+  const renderQuiet = (revision, seq, { idlePaused, blocked, work = { rooms: {} } } = {}) => {
+    const r = makeQuietRoster(revision, seq, { idlePaused, blocked })
+    scope = ''; cursor = 0
+    return expand(react.createElement(GroupReplies, {
+      sessionId: 'room-1',
+      callId: 'c-quiet',
+      done: true,
+      content: [{ type: 'text', text: JSON.stringify({ from: 60, anchor: 'a-quiet-1' }) }],
+      roster: r,
+      useRoster: select => select(r),
+      useWork: select => select(work),
+      actions: quietActions,
+      parts,
+    }))
+  }
+  renderQuiet(1, 10, { idlePaused: { at: 500, count: 3 } })
+  await flush()
+  assert.equal(quietCalls, 1, 'initial mount fetches groupRows once')
+  // Unrelated roster.revision bump or unrelated-room work must NOT refetch.
+  renderQuiet(2, 10, { idlePaused: { at: 500, count: 3 }, work: { rooms: { 'other-room': [{ botId: 'b9', since: 1 }] } } })
+  await flush()
+  assert.equal(quietCalls, 1, 'unrelated roster.revision and unrelated-room work must not refetch quiet open-round segment')
+  // Active work starting in THIS room DOES wake and refetch even with unchanged room.seq/lastAt/blocked.
+  renderQuiet(2, 10, { idlePaused: { at: 500, count: 3 }, work: { rooms: { 'room-1': [{ botId: 'b2', since: 700 }] } } })
+  await flush()
+  assert.equal(quietCalls, 2, 'active work in this room must wake quiet open-round segment')
+  // Active work clearing (e.g. silent [PASS] completion) DOES refetch again.
+  renderQuiet(2, 10, { idlePaused: { at: 500, count: 3 }, work: { rooms: {} } })
+  await flush()
+  assert.equal(quietCalls, 3, 'clearing active work in this room must wake quiet open-round segment')
+  // Clearing room.idlePaused DOES wake and refetch.
+  renderQuiet(3, 10, { idlePaused: undefined })
+  await flush()
+  assert.equal(quietCalls, 4, 'room.idlePaused transition must wake quiet open-round segment')
+  // Changing bot.blocked.code with same timestamp DOES wake and refetch.
+  renderQuiet(4, 10, { blocked: { code: 'QUOTA', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, 5, 'bot.blocked set must wake quiet open-round segment')
+  renderQuiet(5, 10, { blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, 6, 'bot.blocked.code change must wake quiet open-round segment')
+  // Room-specific seq bump DOES refetch.
+  renderQuiet(6, 11, { blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, 7, 'room.seq bump must refetch quiet open-round segment')
+  // Inline Retry/Continue onWake callback wakes quiet open-round segment even without roster/work changes.
+  const quietTree = renderQuiet(6, 11, { idlePaused: { at: 999, count: 3 }, blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  const callsBeforeWake = quietCalls
+  const failedRelay = walk(quietTree, n => n.type === RelayEvent && n.props.reply?.kind === 'failed')[0]
+  assert.equal(typeof failedRelay?.props?.onWake, 'function', 'GroupReplies must pass onWake to RelayEvent')
+  failedRelay.props.onWake()
+  renderQuiet(6, 11, { idlePaused: { at: 999, count: 3 }, blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, callsBeforeWake + 1, 'onWake from inline Retry/Continue must refetch quiet open-round segment')
+  // Continue button on RoomPauseEvent invokes resumeRoomPause and triggers onWake.
+  const pausedRelay = walk(quietTree, n => n.type === RelayEvent && n.props.reply?.kind === 'paused')[0]
+  const pausedExpanded = expand(RelayEvent(pausedRelay.props))
+  const continueBtn = walk(pausedExpanded, n => n.type === 'button' && n.props.onClick)[0]
+  assert.ok(continueBtn, 'paused event in quiet open round must render Continue button')
+  continueBtn.props.onClick()
+  await flush()
+  assert.equal(quietResumeCalls, 1, 'Continue must invoke actions.resumeRoomPause')
+  renderQuiet(6, 11, { idlePaused: { at: 999, count: 3 }, blocked: { code: 'AUTH', at: 900 } })
+  await flush()
+  assert.equal(quietCalls, callsBeforeWake + 2, 'Continue resolution must wake quiet open-round segment')
+
+  // Case 7: Active-to-quiet polling transition must record the latest currentQuietToken (not the stale
+  // token captured when the active polling effect started), avoiding a redundant groupRows RPC on transition.
+  let transitionCalls = 0
+  let transitionView = {
+    rows: [{ kind: 'failed', botId: 'b2', code: 'RATE_LIMIT', text: '429', time: 200 }],
+    open: true,
+    active: true,
+    roundOpen: true,
+    roundActive: true,
+    speaking: ['b1'],
+  }
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  const scheduled = []
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (typeof ms === 'number' && ms >= 100) {
+      scheduled.push(fn)
+      return scheduled.length
+    }
+    return origSetTimeout(fn, ms, ...args)
+  }
+  globalThis.clearTimeout = (id) => origClearTimeout(id)
+  const cleanups = []
+  const runEffectsKeepAlive = async () => {
+    for (const fn of pendingEffects.splice(0)) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    }
+    await new Promise(resolve => origSetTimeout(resolve, 0))
+  }
+  try {
+    stateSlots.clear(); pendingEffects.length = 0; scope = ''; cursor = 0
+    const renderTransition = (revision, seq) => {
+      const r = makeQuietRoster(revision, seq)
+      scope = ''; cursor = 0
+      return expand(react.createElement(GroupReplies, {
+        sessionId: 'room-1',
+        callId: 'c-transition',
+        done: true,
+        content: [{ type: 'text', text: JSON.stringify({ from: 70, anchor: 'a-trans-1' }) }],
+        roster: r,
+        useRoster: select => select(r),
+        useWork: select => select({ rooms: {} }),
+        actions: {
+          roomProgress: async () => [],
+          groupRows: async () => { transitionCalls += 1; return { ...transitionView } },
+        },
+        parts,
+      }))
+    }
+    // 1. Mount while round is active at seq=20.
+    renderTransition(1, 20)
+    await runEffectsKeepAlive()
+    assert.equal(transitionCalls, 1, 'initial active mount fetches groupRows once')
+    assert.equal(scheduled.length, 1, 'active round schedules next poll tick')
+    // 2. While active, room.seq advances to 21 and component re-renders (quiet is still false).
+    renderTransition(2, 21)
+    await runEffectsKeepAlive()
+    assert.equal(transitionCalls, 1, 'active re-render with updated seq does not restart effect')
+    // 3. Next poll tick resolves with roundActive=false; quiet flips true with seq=21.
+    transitionView = { ...transitionView, active: false, roundActive: false, speaking: [] }
+    const pollTick = scheduled.shift()
+    await pollTick()
+    renderTransition(2, 21)
+    await runEffectsKeepAlive()
+    assert.equal(transitionCalls, 2, 'transitioning active->quiet at seq=21 must NOT trigger a redundant third groupRows call')
+  } finally {
+    for (const cleanup of cleanups) cleanup()
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  }
+
+  // Touch target CSS guard for new GroupFailureEvent controls (>= 28px).
+  assert.match(TURN_ERROR_CSS, /\.bt-fail-tech-toggle\{[^}]*min-height:28px/)
+  assert.match(TURN_ERROR_CSS, /\.bt-group-fail-details \.bt-fail-copy\{[^}]*min-height:28px/)
 })
 
 test('P2-20: compactSessionRows keeps turn-tail visible when it owns a BTW or Learning card so events and errors never reorder across it', () => {

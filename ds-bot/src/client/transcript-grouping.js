@@ -514,12 +514,13 @@ function helperFailureReason(reply) {
   return reply.helper ? `${reply.helper} (${why})` : why
 }
 
-function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
+function RoomPauseEvent({ reply, bot, room, canResume, actions, onWake }) {
   const [busy, setBusy] = useState(false)
   const onContinue = () => {
     if (busy || !room?.id) return
     setBusy(true)
     Promise.resolve(actions.resumeRoomPause(room.id))
+      .then(() => { onWake?.() })
       .catch(error => actions.reportError?.(error, 'room-pause'))
       .finally(() => setBusy(false))
   }
@@ -532,13 +533,13 @@ function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
       : null)
 }
 
-export function RelayEvent({ reply, bot, room, sessionId, actions, roster, latestPaused = false }) {
+export function RelayEvent({ reply, bot, room, sessionId, roster, actions, latestPaused = false, liveFailure = false, callId, replyIndex, onWake }) {
   if (reply.kind === 'worker') {
     // A group's line names the Bot; a chat's own history has only one.
     return h(WorkerDispatch, { call: reply.call, started: reply.call ? undefined : reply.workers ?? [{ id: reply.workerId, title: reply.text }], bot: reply.workers ? undefined : bot, roster, sessionId, actions })
   }
   if (reply.kind === 'failed') {
-    return h(GroupFailureEvent, { reply, bot })
+    return h(GroupFailureEvent, { reply, bot, room, sessionId, roster, actions, liveFailure, callId, replyIndex, onWake })
   }
   if (reply.kind === 'helper-failed') {
     return h('div', { className: 'bt-event bt-event-error', role: 'status', title: reply.text || undefined },
@@ -557,7 +558,7 @@ export function RelayEvent({ reply, bot, room, sessionId, actions, roster, lates
   }
   if (reply.kind === 'paused') {
     const canResume = latestPaused && room?.idlePaused !== undefined && typeof actions?.resumeRoomPause === 'function'
-    return h(RoomPauseEvent, { reply, bot, room, canResume, actions })
+    return h(RoomPauseEvent, { reply, bot, room, canResume, actions, onWake })
   }
   if (reply.kind === 'resumed') {
     return h('div', { className: 'bt-event' }, t('{name} was cut off by a restart and picked its work back up', { name: bot.name }))
@@ -585,6 +586,13 @@ export function RelayEvent({ reply, bot, room, sessionId, actions, roster, lates
     return reply.changes === undefined ? line : h(Fragment, null, line, h(ChangesCard, { changes: reply.changes, actions }))
   }
   return null
+}
+
+const resolvesBotFailure = (reply) => {
+  if (!reply?.botId) return false
+  const kind = reply.kind
+  return kind === undefined || kind === 'failed' || kind === 'done' || kind === 'working'
+    || kind === 'resumed' || kind === 'stopped' || kind === 'approval' || kind === 'cut' || kind === 'lookup'
 }
 
 const MAX_SETTLED_ROWS = 120
@@ -685,6 +693,29 @@ function groupRowsOnce(actions, sessionId, range, scopeKey = '') {
   }
 }
 
+function roomQuietToken(snapshot, sessionId) {
+  const room = snapshot?.roomsById?.[sessionId]
+  if (room === undefined) return snapshot?.revision
+  const hasRoomSeq = Number.isInteger(room.seq)
+  const hasLastAt = room.lastAt !== undefined && room.lastAt !== null
+  if (!hasRoomSeq && !hasLastAt) return snapshot?.revision
+  const pausedPart = room.idlePaused?.at ?? (room.idlePaused ? 1 : 0)
+  const memberPart = Array.isArray(room.members)
+    ? room.members.map(id => `${id}:${room.memberSessions?.[id] ?? ''}:${snapshot.byId?.[id]?.blocked?.code ?? ''}:${snapshot.byId?.[id]?.blocked?.at ?? ''}`).join(',')
+    : ''
+  return `${room.seq ?? ''}:${room.lastAt ?? ''}:${pausedPart}:${room.ownParts?.length ?? 0}:${room.parts?.length ?? 0}:${memberPart}`
+}
+
+function roomWorkToken(work, roomId) {
+  if (roomId === undefined) return ''
+  const entries = work?.rooms?.[roomId]
+  if (!Array.isArray(entries) || entries.length === 0) return ''
+  return entries
+    .map(item => `${item?.botId ?? ''}:${item?.since ?? ''}:${item?.switching === true ? 1 : 0}`)
+    .sort()
+    .join(',')
+}
+
 export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage, EarlierUser, Shimmer, workPhrase } = parts
   const [live, setLive] = useState({ replies: [], speaking: [] })
@@ -715,20 +746,47 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   }, [sessionId, preview])
   const rowsKey = range === undefined ? undefined : `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
   const [view, setView] = useState(() => (rowsKey === undefined ? null : lruGet(settledRows, rowsKey) ?? null))
-  const quiet = view?.open === true && view.active !== true
-  const quietRevision = useRoster?.(value => (quiet ? value.revision : undefined))
-  const quietKey = quiet ? (quietRevision ?? roster.revision) : undefined
+  const [wakeNonce, setWakeNonce] = useState(0)
+  const wakeQuiet = () => setWakeNonce(value => value + 1)
+  const seenRowsRef = useRef({ rowsKey: undefined, json: '', quietKey: undefined })
+  const roundOpen = view?.roundOpen === true || view?.open === true
+  const roundActive = view?.roundActive === true || view?.active === true
+  const quiet = roundOpen && !roundActive
+  const roomId = roster?.roomsById?.[sessionId]?.id
+  const roomToken = roomQuietToken(roster, sessionId)
+  const quietToken = useRoster?.(value => (quiet ? roomQuietToken(value, sessionId) : undefined))
+  const quietWorkToken = useWork?.(work => (quiet ? roomWorkToken(work, roomId) : undefined))
+  const baseQuietToken = quietToken ?? roomToken
+  const quietExtra = [quietWorkToken || '', wakeNonce > 0 ? `w${wakeNonce}` : ''].filter(Boolean).join('|')
+  const currentQuietToken = quietExtra ? `${baseQuietToken}|${quietExtra}` : baseQuietToken
+  const currentQuietTokenRef = useRef(currentQuietToken)
+  useEffect(() => {
+    currentQuietTokenRef.current = currentQuietToken
+  }, [currentQuietToken])
+  const quietKey = quiet ? currentQuietToken : undefined
   useEffect(() => {
     if (rowsKey === undefined) return undefined
+    if (seenRowsRef.current.rowsKey !== rowsKey) {
+      seenRowsRef.current = { rowsKey, json: '', quietKey: undefined }
+    } else if (quietKey !== undefined && seenRowsRef.current.json !== '' && seenRowsRef.current.quietKey === quietKey) {
+      return undefined
+    }
     const known = lruGet(settledRows, rowsKey)
-    if (known !== undefined) { setView(known); return undefined }
+    if (known !== undefined) {
+      const knownJson = JSON.stringify(known)
+      if (knownJson !== seenRowsRef.current.json) {
+        seenRowsRef.current.json = knownJson
+        setView(known)
+      }
+      return undefined
+    }
     let stop = false
     let timer
-    let seen = ''
     let delay = 1000
     const pendingRows = new Set()
     const scopeKey = quietKey === undefined ? '' : `quiet:${quietKey}`
     const tick = async () => {
+      const reqToken = quietKey ?? currentQuietTokenRef.current
       const req = groupRowsOnce(actions, sessionId, range, scopeKey)
       pendingRows.add(req)
       try {
@@ -736,10 +794,13 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
         if (stop) return
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1000
-          if (!next.open) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS)
+          const nextRoundOpen = next.roundOpen === true || next.open === true
+          const nextRoundActive = next.roundActive === true || next.active === true
+          if (!nextRoundOpen) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS)
+          seenRowsRef.current.quietKey = reqToken
           const key = JSON.stringify(next)
-          if (key !== seen) { seen = key; setView(next) }
-          if (!next.open || next.active !== true) return
+          if (key !== seenRowsRef.current.json) { seenRowsRef.current.json = key; setView(next) }
+          if (!nextRoundOpen || !nextRoundActive) return
         } else {
           delay = Math.min(delay * 2, 30_000)
         }
@@ -773,7 +834,10 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       broken = parsed.broken
     }
   }
-  const pending = range !== undefined ? (view?.open ? view.speaking ?? [] : []) : done ? [] : live.speaking
+  const awaitingOpenRows = range !== undefined && view === null && live.replies.length > 0
+  const pending = range !== undefined
+    ? (view?.open ? view.speaking ?? [] : awaitingOpenRows ? live.speaking : [])
+    : done ? [] : live.speaking
   const doing = JSON.parse(useWork?.(work => JSON.stringify(pending.map((id) => {
     const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find(item => item.botId === id)
     return entry ? [entry.tool, entry.tool ? workPhrase(entry) : '', entry.since, entry.switching === true] : []
@@ -784,11 +848,41 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   const room = roster.roomsById[sessionId]
   const stacked = stackReplies(replies)
   const compacted = compactGroupReplies(stacked)
-  const latestRound = range === undefined || view?.open === true
+  const latestRound = range === undefined || roundOpen || awaitingOpenRows
+  const trackLiveFailures = range !== undefined ? (roundOpen || awaitingOpenRows) : done !== true
   let lastPausedIndex = -1
+  const liveFailureIndexByBot = new Map()
   if (latestRound) {
+    const resolvedBots = new Set(pending)
+    if (Array.isArray(view?.resolvedBots)) {
+      for (const botId of view.resolvedBots) {
+        if (typeof botId === 'string' && botId !== '') resolvedBots.add(botId)
+      }
+    }
     for (let at = compacted.length - 1; at >= 0; at -= 1) {
-      if (compacted[at].reply?.kind === 'paused') { lastPausedIndex = at; break }
+      const entry = compacted[at]
+      if (entry.kind === 'event-group') {
+        if (trackLiveFailures) {
+          for (const sub of entry.items ?? []) {
+            if (resolvesBotFailure(sub?.reply)) resolvedBots.add(sub.reply.botId)
+          }
+        }
+        continue
+      }
+      const reply = entry.reply
+      if (!reply) continue
+      if (lastPausedIndex === -1 && reply.kind === 'paused') {
+        lastPausedIndex = at
+      }
+      if (!trackLiveFailures || !resolvesBotFailure(reply)) continue
+      if (reply.kind === 'failed') {
+        if (!resolvedBots.has(reply.botId) && !liveFailureIndexByBot.has(reply.botId)) {
+          liveFailureIndexByBot.set(reply.botId, at)
+        }
+        resolvedBots.add(reply.botId)
+      } else {
+        resolvedBots.add(reply.botId)
+      }
     }
   }
   const renderRelayEntry = (entry, at) => {
@@ -798,7 +892,8 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       return h('div', { key: `goal-${index}`, className: 'bt-event', title: reply.text || undefined },
         h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
     }
-    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, roster, sessionId, actions, latestPaused: at === lastPausedIndex })
+    const liveFailure = reply.kind === 'failed' && at >= 0 && liveFailureIndexByBot.get(reply.botId) === at
+    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, roster, actions, latestPaused: at === lastPausedIndex, liveFailure, callId, replyIndex: index, onWake: wakeQuiet })
   }
   return h('div', { className: 'bt-group-replies' },
     compacted.map((entry, at) => {

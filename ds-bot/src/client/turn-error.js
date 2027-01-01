@@ -1,6 +1,6 @@
-import { createElement as h, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { currentPart, isHiddenTurn } from './text.js'
-import { CheckIcon, ChevronRightIcon, CopyIcon } from './icons.js'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon } from './icons.js'
 import { SPRING_SLIDE, spring } from './motion.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
 import { extractProviderReason, failureLabelWithStatus, isAuthLikeFailure, knownFailure, shouldShowProviderReason } from './diagnostics.js'
@@ -8,6 +8,7 @@ import { hostText, t } from './i18n.js'
 import { useRosterPick } from './memo.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
+import { formatGroupNewPartOutcome } from './new-part-model.js'
 
 export { isConsecutiveRecoverableCode }
 
@@ -155,12 +156,18 @@ const NO_SUBSCRIBE = () => () => {}
 const NO_VIEW = () => null
 
 // The shell account plugin's view of the DeepSeek account: its sign-in status and links.
-function useAccountView(actions) {
-  const entry = actions.signInEntry?.() ?? null
+function useAccountView(actions, active = true) {
+  const entry = active ? (actions?.signInEntry?.() ?? null) : null
   const ops = useMemo(() => entry?.inject?.() ?? {}, [entry])
-  const source = ops.hooks?.account
+  const source = active ? ops.hooks?.account : undefined
   const read = source ? () => source.getSnapshot()?.view ?? null : NO_VIEW
   return useSyncExternalStore(source?.subscribe ?? NO_SUBSCRIBE, read, read)
+}
+
+function useSignInAttempt(actions, active = true) {
+  const subscribe = active && typeof actions?.watchSignIn === 'function' ? actions.watchSignIn : NO_SUBSCRIBE
+  const read = active && typeof actions?.signInAttempt === 'function' ? () => actions.signInAttempt() ?? null : NO_VIEW
+  return useSyncExternalStore(subscribe, read, read)
 }
 
 // The DeepSeek account's own top-up page.
@@ -173,21 +180,21 @@ const topUpOf = (view) => {
 // else the first one listed. The account lists its models only once it is signed in,
 // a moment after the sign-in itself.
 export function accountModel(roster) {
-  const models = (roster.models ?? []).filter(model => model.provider === ACCOUNT)
-  return (models.find(model => model.ref === roster.defaultModel) ?? models[0])?.ref
+  const models = (roster?.models ?? []).filter(model => model.provider === ACCOUNT)
+  return (models.find(model => model.ref === roster?.defaultModel) ?? models[0])?.ref
 }
 
 const providerOf = (bot, roster) => {
   const ref = bot?.model ?? bot?.appliedModel
   if (!ref) return undefined
-  return (roster.models ?? []).find(model => model.ref === ref)?.provider ?? ref.split('/')[0]
+  return (roster?.models ?? []).find(model => model.ref === ref)?.provider ?? ref.split('/')[0]
 }
 // A provider without a key may not be in the catalog yet, so DeepSeek's own two routes
 // keep a readable name instead of their id.
 const KNOWN_PROVIDERS = { 'deepseek-official': 'DeepSeek', 'deepseek-account': 'DeepSeek account' }
 const providerName = (roster, provider) => (provider === undefined
   ? t('The model service')
-  : (roster.models ?? []).find(model => model.provider === provider)?.providerName
+  : (roster?.models ?? []).find(model => model.provider === provider)?.providerName
     ?? (KNOWN_PROVIDERS[provider] ? t(KNOWN_PROVIDERS[provider]) : provider))
 
 // What Technical details lists, and copies in English for a report.
@@ -434,49 +441,500 @@ function groupFailureHint(code) {
   }
 }
 
-export function GroupFailureEvent({ reply, bot }) {
+const DISMISSED_GROUP_FAILURES_KEY = 'ds-bot.dismissed-group-failures.v1'
+const DISMISSED_GROUP_FAILURES_MAX = 200
+const dismissedGroupFailuresFallback = new Set()
+const dismissedStorageCache = new WeakMap()
+
+function storageOf(name) {
+  try {
+    const store = globalThis[name]
+    if (typeof store?.getItem === 'function' && typeof store?.setItem === 'function') {
+      return store
+    }
+  } catch { /* storage unavailable */ }
+  return null
+}
+
+function readDismissedSetFrom(storage) {
+  if (storage === null) return null
+  try {
+    const raw = storage.getItem(DISMISSED_GROUP_FAILURES_KEY)
+    if (!raw) return null
+    const cached = dismissedStorageCache.get(storage)
+    if (cached !== undefined && cached.raw === raw) return cached.set
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return null
+    const set = new Set()
+    for (const item of parsed) {
+      if (typeof item === 'string' && item !== '') set.add(item)
+    }
+    dismissedStorageCache.set(storage, { raw, set })
+    return set
+  } catch {
+    return null
+  }
+}
+
+function writeDismissedKeysTo(storage, keys) {
+  if (storage === null) return false
+  try {
+    const next = new Set(readDismissedSetFrom(storage) ?? [])
+    for (const key of keys) {
+      if (!key) continue
+      next.delete(key)
+      next.add(key)
+    }
+    const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX)
+    const raw = JSON.stringify(list)
+    storage.setItem(DISMISSED_GROUP_FAILURES_KEY, raw)
+    dismissedStorageCache.set(storage, { raw, set: new Set(list) })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isGroupFailureDismissed(key) {
+  if (!key) return false
+  if (dismissedGroupFailuresFallback.has(key)) return true
+  if (readDismissedSetFrom(storageOf('localStorage'))?.has(key) === true) return true
+  if (readDismissedSetFrom(storageOf('sessionStorage'))?.has(key) === true) return true
+  return false
+}
+
+function recordDismissedGroupFailures(keys) {
+  const unique = []
+  for (const key of keys) {
+    if (key && !unique.includes(key)) unique.push(key)
+  }
+  if (unique.length === 0) return
+  const pending = dismissedGroupFailuresFallback.size > 0
+    ? [...Array.from(dismissedGroupFailuresFallback).filter(item => !unique.includes(item)), ...unique]
+    : unique
+  if (writeDismissedKeysTo(storageOf('localStorage'), pending)) {
+    dismissedGroupFailuresFallback.clear()
+    return
+  }
+  if (writeDismissedKeysTo(storageOf('sessionStorage'), pending)) {
+    dismissedGroupFailuresFallback.clear()
+    return
+  }
+  for (const key of unique) {
+    dismissedGroupFailuresFallback.delete(key)
+    dismissedGroupFailuresFallback.add(key)
+  }
+  while (dismissedGroupFailuresFallback.size > DISMISSED_GROUP_FAILURES_MAX) {
+    const oldest = dismissedGroupFailuresFallback.values().next().value
+    if (oldest === undefined) break
+    dismissedGroupFailuresFallback.delete(oldest)
+  }
+}
+
+function replyTimestampMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
+}
+
+function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
+  const blocked = bot?.blocked
+  if (blocked == null || blocked.code !== reply?.code) return undefined
+  const roomMatches = roomId !== undefined && (blocked.roomId === roomId
+    || (blocked.roomId === undefined && memberSessionId !== undefined && blocked.sessionId === memberSessionId))
+  if (!roomMatches) return undefined
+  const replySessionId = typeof reply?.sessionId === 'string' && reply.sessionId !== '' ? reply.sessionId : undefined
+  const expectedSessionId = replySessionId ?? memberSessionId
+  if (expectedSessionId !== undefined && blocked.sessionId !== undefined && blocked.sessionId !== expectedSessionId) {
+    return undefined
+  }
+  if (reply?.status !== undefined && blocked.status !== undefined && blocked.status !== reply.status) {
+    return undefined
+  }
+  if (reply?.requestId && blocked.requestId && blocked.requestId !== reply.requestId) {
+    return undefined
+  }
+  const confirmedByRequest = Boolean(reply?.requestId && blocked.requestId === reply.requestId)
+  const replyTime = replyTimestampMs(reply?.time)
+  const blockedAt = typeof blocked.at === 'number' && Number.isFinite(blocked.at) ? blocked.at : undefined
+  if (!confirmedByRequest && replyTime !== undefined && blockedAt !== undefined && blockedAt > replyTime) {
+    return undefined
+  }
+  const confirmedBySession = expectedSessionId !== undefined && blocked.sessionId === expectedSessionId
+  const confirmedByTime = replyTime !== undefined && blockedAt !== undefined && blockedAt <= replyTime
+  if (!confirmedBySession && !confirmedByRequest && !confirmedByTime) return undefined
+  return blocked
+}
+
+export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions, liveFailure = false, callId, replyIndex, onWake }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const reason = failureLabelWithStatus(reply.code, reply.status, reply.text)
+  const [keyingTarget, setKeyingTarget] = useState(null)
+  const [retry, setRetry] = useState('idle')
+  const [switching, setSwitching] = useState('idle')
+  const [dismissing, setDismissing] = useState('idle')
+  const [dismissedKey, setDismissedKey] = useState(null)
+  const [dismissedToken, setDismissedToken] = useState(null)
+  const [joining, setJoining] = useState(null)
+  const [error, setError] = useState('')
+  const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
+  const replySessionId = typeof reply.sessionId === 'string' && reply.sessionId !== '' ? reply.sessionId : undefined
+  const currentMemberSession = room?.memberSessions?.[bot?.id] ?? room?.sessions?.[bot?.id]
+  const staleSession = replySessionId !== undefined && currentMemberSession !== undefined && currentMemberSession !== replySessionId
+  const memberInRoom = !Array.isArray(room?.members) || room.members.includes(bot?.id)
+  const canInteract = liveFailure
+    && !staleSession
+    && room?.id !== undefined
+    && bot?.id !== undefined
+    && memberInRoom
+    && !roster?.readOnly
+    && actions !== undefined
+    && actions !== null
+  const account = useAccountView(actions, canInteract)
+  const signedIn = account?.status === 'credential-stored'
+  const signInAttempt = useSignInAttempt(actions, canInteract && joining !== null)
+  const tracksSignIn = typeof actions?.watchSignIn === 'function' && typeof actions?.signInAttempt === 'function'
+  const topUp = topUpOf(account)
+  const hasReliableTime = (typeof reply.time === 'number' && Number.isFinite(reply.time))
+    || (typeof reply.time === 'string' && reply.time.trim() !== '')
+  const hasRoomSeq = Number.isInteger(reply.roomSeq)
+  const hasRequestId = typeof reply.requestId === 'string' && reply.requestId.trim() !== ''
+  const hasEventIdentity = hasReliableTime || hasRequestId
+  const hasRowIdentity = callId !== undefined && callId !== '' && Number.isInteger(replyIndex)
+  const hasNonSeqIdentity = hasEventIdentity || hasRowIdentity
+  const rowIdentityPart = !hasEventIdentity && hasRowIdentity ? `${callId}#${replyIndex}` : ''
+  const baseFailureToken = `${replySessionId ?? ''}:${reply.code ?? ''}:${hasReliableTime ? reply.time : ''}:${hasRequestId ? reply.requestId : ''}:${rowIdentityPart}:${repeatCount}`
+  const failureToken = `${hasRoomSeq ? reply.roomSeq : ''}:${baseFailureToken}`
+  const interactionToken = hasNonSeqIdentity ? baseFailureToken : failureToken
+  const activeTokenRef = useRef(interactionToken)
+  activeTokenRef.current = interactionToken
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const isCurrentToken = token => mountedRef.current && activeTokenRef.current === token
+  const canPersistDismiss = hasRoomSeq || hasNonSeqIdentity
+  const dismissKey = room?.id !== undefined && bot?.id !== undefined && canPersistDismiss
+    ? `${room.id}:${bot.id}:${failureToken}`
+    : null
+  const fallbackDismissKey = room?.id !== undefined && bot?.id !== undefined && hasRoomSeq && hasNonSeqIdentity
+    ? `${room.id}:${bot.id}::${baseFailureToken}`
+    : null
+  const dismissed = canInteract && (
+    (dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)))
+    || (fallbackDismissKey !== null && (dismissedKey === fallbackDismissKey || isGroupFailureDismissed(fallbackDismissKey)))
+    || dismissedToken === interactionToken
+  )
+  const interactive = canInteract && !dismissed
+  const knownMemberSessionId = replySessionId ?? currentMemberSession
+  const blocked = interactive ? groupBlockedForFailure(bot, reply, room?.id, knownMemberSessionId) : undefined
+  const memberSessionId = knownMemberSessionId ?? blocked?.sessionId
+  const host = interactive && memberSessionId ? bot?.failures?.[memberSessionId] : undefined
+  const currentProvider = providerOf(bot, roster)
+  const provider = blocked?.provider ?? currentProvider ?? host?.provider
+  const keyTarget = `${interactionToken}:${room?.id ?? ''}:${bot?.id ?? ''}:${memberSessionId ?? ''}:${provider ?? ''}`
+  const keying = interactive && keyingTarget === keyTarget
+  const status = interactive ? (reply.status ?? blocked?.status) : reply.status
+  const requestId = interactive ? (reply.requestId ?? blocked?.requestId) : reply.requestId
+  const reason = failureLabelWithStatus(reply.code, status, reply.text)
   const hint = groupFailureHint(reply.code)
-  const extracted = shouldShowProviderReason(reply.code, reply.status, reply.text) ? extractProviderReason(reply.text, reply.code, reply.status) : ''
+  const extracted = shouldShowProviderReason(reply.code, status, reply.text) ? extractProviderReason(reply.text, reply.code, status) : ''
   const detail = extracted !== '' && extracted !== reason ? extracted : ''
   const facts = failureFacts({
     code: reply.code,
-    status: reply.status,
-    requestId: reply.requestId,
+    status,
+    requestId,
     message: reply.text,
-  })
-  const title = [reply.code, reply.status, isAuthLikeFailure(reply.code, reply.status) ? '' : reply.text].filter(Boolean).join(' · ') || undefined
+  }, blocked)
+  const title = [reply.code, status, isAuthLikeFailure(reply.code, status) ? '' : reply.text].filter(Boolean).join(' · ') || undefined
   const copy = () => {
     const text = facts.map(([name, , value]) => `${name}: ${value}`).join('\n')
     const writer = navigator.clipboard?.writeText
     if (typeof writer !== 'function') return
-    void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
+    void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => {
+      if (!mountedRef.current) return
+      setCopied(true)
+      setTimeout(() => { if (mountedRef.current) setCopied(false) }, 1000)
+    }).catch(() => {})
   }
-  const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
-  const failBadges = [
-    renderRepeatBadge(repeatCount, 'repeat'),
+  const moveToAccount = () => {
+    const model = accountModel(roster)
+    if (model === undefined) { actions?.showDetails?.(bot?.id ?? sessionId); return }
+    if (model === bot?.model || typeof actions?.updateBot !== 'function') return
+    const token = interactionToken
+    setError('')
+    void Promise.resolve(actions.updateBot(bot.id, { model })).catch((failure) => {
+      if (!isCurrentToken(token)) return
+      setError(hostText(failure?.message ?? String(failure)))
+    })
+  }
+  const listed = accountModel(roster)
+  useEffect(() => {
+    setRetry('idle')
+    setSwitching('idle')
+    setDismissing('idle')
+    setJoining(null)
+    setKeyingTarget(null)
+    setError('')
+  }, [interactionToken])
+  useEffect(() => {
+    setKeyingTarget(null)
+  }, [keyTarget])
+  useEffect(() => {
+    if (!interactive) {
+      setJoining(null)
+      setKeyingTarget(null)
+    }
+  }, [interactive])
+  useEffect(() => {
+    if (joining === null) return undefined
+    if (!interactive || joining.token !== interactionToken) { setJoining(null); return undefined }
+    if (joining.attempt !== null && signInAttempt !== null && signInAttempt !== joining.attempt) {
+      setJoining(null)
+      return undefined
+    }
+    if (!signedIn) {
+      if (joining.attempt !== null && signInAttempt !== joining.attempt) setJoining(null)
+      return undefined
+    }
+    if (bot === undefined || bot.model !== joining.from) { setJoining(null); return undefined }
+    if (listed !== undefined) { setJoining(null); moveToAccount(); return undefined }
+    void actions?.refreshModels?.()
+    const timer = setTimeout(() => { setJoining(null); actions?.showDetails?.(bot.id ?? sessionId) }, ACCOUNT_MODELS_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [joining, interactive, interactionToken, signInAttempt, signedIn, listed, bot?.model])
+  const label = t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint })
+  const settled = () => {
+    const failBadges = [
+      renderRepeatBadge(repeatCount, 'repeat'),
+      facts.length > 0
+        ? h('span', { key: 'toggle', className: 'bt-fail-row-toggle-label' }, open ? t('Hide details') : t('Details'))
+        : null,
+    ].filter(Boolean)
+    return h(DeepViewRow, {
+      className: 'bt-event bt-event-error bt-fail-row',
+      headClassName: facts.length > 0 ? 'bt-fail-row-toggle' : '',
+      isError: true,
+      label,
+      summary: detail && !open ? h('span', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
+      summaryTitle: detail || undefined,
+      badges: failBadges.length > 0 ? failBadges : null,
+      hasBody: facts.length > 0,
+      expanded: open,
+      onToggle: facts.length > 0 ? () => setOpen(value => !value) : null,
+      dataAttrs: { role: 'status', title },
+    },
+    h('div', { className: 'bt-fail-row-details' },
+      h('dl', null, facts.map(([name, labelText, value]) => [h('dt', { key: `${name}:t` }, labelText), h('dd', { key: `${name}:d` }, value)])),
+      h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
+  }
+  if (!interactive) return settled()
+
+  const official = provider === OFFICIAL
+  const canSignIn = typeof actions.signIn === 'function' && actions.canSignIn?.() === true
+  const keyHere = typeof actions.setProviderKey === 'function' && provider !== undefined
+  const keyElsewhere = official && actions.openHarnessOnboarding ? () => actions.openHarnessOnboarding(OFFICIAL) : manageModels(actions)
+  const viaAccount = () => {
+    if (signedIn) { moveToAccount(); return }
+    const returned = actions.signIn()
+    const attempt = typeof returned === 'number' ? returned : actions.signInAttempt?.()
+    setJoining({
+      from: bot.model,
+      token: interactionToken,
+      attempt: tracksSignIn && typeof attempt === 'number' ? attempt : null,
+    })
+  }
+  const cancelJoining = fn => (typeof fn === 'function'
+    ? (...args) => {
+        setJoining(null)
+        return fn(...args)
+      }
+    : undefined)
+  const toggleKeying = () => {
+    setJoining(null)
+    setKeyingTarget(value => (value === keyTarget ? null : keyTarget))
+  }
+  const withBotName = (list) => (Array.isArray(list)
+    ? list.map(entry => (entry && typeof entry === 'object' && !entry.name && bot?.name ? { ...entry, name: bot.name } : entry))
+    : [])
+  const startCleanPart = () => {
+    if (switching !== 'idle' || typeof actions.groupNewPart !== 'function') return
+    const token = interactionToken
+    setJoining(null)
+    setSwitching('busy')
+    setError('')
+    void Promise.resolve(actions.groupNewPart(room.id, { botIds: [bot.id] }))
+      .then((result) => {
+        if (!isCurrentToken(token)) return
+        const switched = Array.isArray(result?.switched) ? result.switched : []
+        if (switched.length > 0) {
+          setSwitching('sent')
+          return
+        }
+        const normalized = result && typeof result === 'object'
+          ? {
+              ...result,
+              alreadyClean: withBotName(result.alreadyClean),
+              skipped: withBotName(result.skipped),
+            }
+          : result
+        setSwitching('idle')
+        setError(formatGroupNewPartOutcome(normalized).text)
+      }, (failure) => {
+        if (!isCurrentToken(token)) return
+        setSwitching('idle')
+        setError(hostText(failure?.message ?? String(failure)))
+      })
+  }
+  const runs = {
+    key: keyHere ? toggleKeying : cancelJoining(keyElsewhere),
+    rekey: keyHere ? toggleKeying : cancelJoining(keyElsewhere),
+    'sign-in': viaAccount,
+    'use-account': viaAccount,
+    'sign-in-again': cancelJoining(() => actions.signIn()),
+    'new-part': typeof actions.groupNewPart === 'function' ? startCleanPart : undefined,
+    model: typeof actions.showDetails === 'function' ? () => { setJoining(null); actions.showDetails(bot.id) } : undefined,
+    'model-settings': cancelJoining(manageModels(actions)),
+  }
+  const fixes = fixesFor(reply.code, { canSignIn, official, topUp: topUp !== undefined, onAccount: provider === ACCOUNT })
+    .filter(fix => fix === 'top-up' || runs[fix] !== undefined)
+  const repeatedCleanPart = !fixes.includes('new-part')
+    && repeatCount >= 2
+    && isConsecutiveRecoverableCode(reply.code, status)
+    && typeof actions.groupNewPart === 'function'
+  const hasResumeTarget = memberSessionId !== undefined || blocked?.code === 'PART_SWITCH_FAILED'
+  const retrying = reply.delegated !== true
+    && hasResumeTarget
+    && typeof actions.resume === 'function'
+    && retryShownForFailure(bot, reply.code, memberSessionId)
+  const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(reply.code))
+  const resume = () => {
+    if (retry !== 'idle') return
+    const token = interactionToken
+    setJoining(null)
+    setRetry('busy')
+    setError('')
+    void Promise.resolve(actions.resume(bot.id, { ...(memberSessionId === undefined ? {} : { sessionId: memberSessionId }), roomId: room.id }))
+      .then((result) => {
+        if (!isCurrentToken(token)) return
+        if (result === false || result?.resumed === false) {
+          setRetry('idle')
+          return
+        }
+        setRetry('sent')
+        onWake?.()
+      }, (failure) => {
+        if (!isCurrentToken(token)) return
+        setRetry('idle')
+        setError(hostText(failure?.message ?? String(failure)))
+      })
+  }
+  const markDismissed = (token = interactionToken, primaryKey = dismissKey, fallbackKey = fallbackDismissKey) => {
+    const keysToPersist = [primaryKey, fallbackKey].filter(Boolean)
+    if (keysToPersist.length > 0) {
+      recordDismissedGroupFailures(keysToPersist)
+    }
+    if (!isCurrentToken(token)) return
+    setJoining(null)
+    setKeyingTarget(null)
+    if (primaryKey !== null) {
+      setDismissedKey(primaryKey)
+    } else {
+      setDismissedToken(token)
+    }
+  }
+  const dismiss = () => {
+    if (dismissing !== 'idle') return
+    const token = interactionToken
+    const primaryKey = dismissKey
+    const fallbackKey = fallbackDismissKey
+    setJoining(null)
+    setKeyingTarget(null)
+    if (blocked === undefined || typeof actions.dismissBlocked !== 'function') {
+      markDismissed(token, primaryKey, fallbackKey)
+      return
+    }
+    setDismissing('busy')
+    setError('')
+    void Promise.resolve(actions.dismissBlocked(bot.id, blocked.at))
+      .then(() => {
+        if (isCurrentToken(token)) setDismissing('idle')
+        markDismissed(token, primaryKey, fallbackKey)
+      }, (failure) => {
+        if (!isCurrentToken(token)) return
+        setDismissing('idle')
+        setError(hostText(failure?.message ?? String(failure)))
+      })
+  }
+  const button = (fix, primary) => {
+    const className = primary ? 'bt-send bt-fail-go' : 'bt-soft bt-soft-sm'
+    if (fix === 'top-up') {
+      return h('a', { key: fix, className: `${className} bt-fail-link`, href: reply.code === 'ACCOUNT_QUOTA' ? topUp : TOP_UP_URL, target: '_blank', rel: 'noopener noreferrer' }, FIX_LABELS[fix]())
+    }
+    if (fix === 'new-part') {
+      return h('button', { key: fix, type: 'button', className, disabled: switching !== 'idle', onClick: startCleanPart }, switching === 'idle' ? FIX_LABELS[fix](reply.code) : t('Starting a new part…'))
+    }
+    const toggles = keyHere && (fix === 'key' || fix === 'rekey')
+    return h('button', { key: fix, type: 'button', className, 'aria-expanded': toggles ? keying : undefined, onClick: () => runs[fix]() }, FIX_LABELS[fix](signedIn))
+  }
+  const paused = PAUSED_CODES.has(reply.code)
+  const retryButton = primary => h('button', {
+    key: 'retry',
+    type: 'button',
+    className: primary ? 'bt-send bt-fail-go' : 'bt-soft bt-soft-sm',
+    disabled: retry !== 'idle',
+    onClick: resume,
+  }, retry === 'idle' ? (paused ? t('Continue') : t('Retry')) : (paused ? t('Continuing…') : t('Retrying…')))
+  const cleanPartButton = repeatedCleanPart
+    ? h('button', {
+        key: 'new-part',
+        type: 'button',
+        className: 'bt-soft bt-soft-sm',
+        disabled: switching !== 'idle',
+        onClick: startCleanPart,
+      }, switching === 'idle' ? t('Start a clean part') : t('Starting a new part…'))
+    : null
+  const dismissButton = h('button', {
+    key: 'dismiss',
+    type: 'button',
+    className: 'bt-soft bt-soft-sm bt-fail-dismiss',
+    disabled: dismissing !== 'idle',
+    onClick: dismiss,
+  }, t('Dismiss'))
+  const actionRow = retryFirst
+    ? [retryButton(true), ...fixes.map(fix => button(fix, false)), cleanPartButton, dismissButton]
+    : [...fixes.map((fix, index) => button(fix, index === 0)), retrying ? retryButton(false) : null, cleanPartButton, dismissButton]
+
+  return h('div', { className: 'bt-fail bt-group-fail', role: 'status', title },
+    h('div', { className: 'bt-fail-head' },
+      h('span', { className: 'bt-fail-dot', 'aria-hidden': true }),
+      h('span', { className: 'bt-fail-text' }, label),
+      renderRepeatBadge(repeatCount, 'repeat')),
+    detail ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, detail) : null,
+    repeatedCleanPart ? h('div', { className: 'bt-fail-hint' }, t('Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.', { count: repeatCount })) : null,
+    h('div', { className: 'bt-fail-actions' }, actionRow),
+    keying && keyHere ? h(ModelKeyCard, { key: keyTarget, model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeyingTarget(null) }) : null,
+    error ? h('div', { className: 'bt-fail-error', role: 'alert' }, error) : null,
     facts.length > 0
-      ? h('span', { key: 'toggle', className: 'bt-fail-row-toggle-label' }, open ? t('Hide details') : t('Details'))
-      : null,
-  ].filter(Boolean)
-  return h(DeepViewRow, {
-    className: 'bt-event bt-event-error bt-fail-row',
-    headClassName: facts.length > 0 ? 'bt-fail-row-toggle' : '',
-    isError: true,
-    label: t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint }),
-    summary: detail && !open ? h('span', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
-    summaryTitle: detail || undefined,
-    badges: failBadges.length > 0 ? failBadges : null,
-    hasBody: facts.length > 0,
-    expanded: open,
-    onToggle: facts.length > 0 ? () => setOpen(value => !value) : null,
-    dataAttrs: { role: 'status', title },
-  },
-  h('div', { className: 'bt-fail-row-details' },
-    h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
-    h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
+      ? h('div', { className: 'bt-fail-tech bt-group-fail-tech' },
+          h('button', {
+            type: 'button',
+            className: 'bt-fail-tech-toggle',
+            'aria-expanded': open,
+            onClick: () => setOpen(value => !value),
+          },
+          h('span', { className: 'bt-fail-tech-chev', 'aria-hidden': true }, h(open ? ChevronDownIcon : ChevronRightIcon)),
+          h('span', null, open ? t('Hide details') : t('Details'))),
+          open
+            ? h('div', { className: 'bt-group-fail-details' },
+                h('dl', null, facts.map(([name, labelText, value]) => [h('dt', { key: `${name}:t` }, labelText), h('dd', { key: `${name}:d` }, value)])),
+                h('button', { type: 'button', className: 'bt-mini bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
+            : null)
+      : null)
 }
 
 export const TURN_ERROR_CSS = `
@@ -513,6 +971,19 @@ body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
+.bt-fail.bt-group-fail{margin:6px auto;width:min(580px,92%);max-width:min(580px,92%);box-shadow:inset 0 0 0 1px var(--bt-line),var(--bt-card-shadow)}
+.bt-fail.bt-group-fail:has(.bt-model-key){width:min(580px,92%)}
+.bt-fail-dismiss{background:transparent;color:var(--bt-ink-2)}
+.bt-fail-dismiss:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-group-fail-tech{margin-left:0;padding-top:8px;border-top:1px solid var(--bt-line);display:flex;flex-direction:column;gap:8px}
+.bt-fail-tech-toggle{display:inline-flex;align-items:center;gap:4px;min-height:28px;width:max-content;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer}
+.bt-fail-tech-toggle:hover{color:var(--bt-ink)}
+.bt-fail-tech-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-fail-tech-toggle .bt-fail-tech-chev{justify-content:center;width:14px;height:14px}
+.bt-group-fail-details{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:12px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line)}
+.bt-group-fail-details dl{margin:0;min-width:0;flex:1 1 auto}
+.bt-group-fail-details .bt-fail-copy{flex:none;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
+.bt-group-fail-details .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}

@@ -52,9 +52,39 @@ const react = {
 const copied = []
 // Timers the card set, for a test to run.
 const timers = []
+const storageMap = new Map()
+const sessionStorageMap = new Map()
+let localStorageQuotaError = false
+let sessionStorageQuotaError = false
+let localStorageGetCount = 0
+let sessionStorageGetCount = 0
+const mockStorage = {
+  getItem: (key) => {
+    localStorageGetCount += 1
+    return storageMap.has(key) ? storageMap.get(key) : null
+  },
+  setItem: (key, value) => {
+    if (localStorageQuotaError) throw new Error('QuotaExceededError')
+    storageMap.set(key, String(value))
+  },
+  removeItem: (key) => { storageMap.delete(key) },
+}
+const mockSessionStorage = {
+  getItem: (key) => {
+    sessionStorageGetCount += 1
+    return sessionStorageMap.has(key) ? sessionStorageMap.get(key) : null
+  },
+  setItem: (key, value) => {
+    if (sessionStorageQuotaError) throw new Error('QuotaExceededError')
+    sessionStorageMap.set(key, String(value))
+  },
+  removeItem: (key) => { sessionStorageMap.delete(key) },
+}
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
+  localStorage: mockStorage,
+  sessionStorage: mockSessionStorage,
   navigator: { clipboard: { writeText: async (text) => { copied.push(text) } } },
   setTimeout: (run) => { timers.push(run); return timers.length },
   clearTimeout: () => {},
@@ -1113,3 +1143,1002 @@ test('removing a running local agent profile reads in Chinese on the desktop car
     off()
   }
 })
+
+function groupCell({
+  code = 'RATE_LIMIT',
+  status,
+  requestId,
+  text = '',
+  time = 100,
+  repeatCount,
+  blocked,
+  model = models[0].ref,
+  liveFailure = true,
+  signIn = true,
+  account,
+  readOnly = null,
+  members = ['coder', 'reviewer'],
+  catalog = models,
+  memberSessions = { coder: 'room-1-coder' },
+  failures,
+  replySessionId,
+  roomSeq,
+  delegated,
+  callId,
+  replyIndex,
+} = {}) {
+  slots.clear()
+  effects.length = 0
+  const calls = []
+  const bot = { id: 'coder', name: 'Coder', model, sessionId: 'coder-part', blocked, ...(failures ? { failures } : {}) }
+  const room = { id: 'room-1', name: 'Release Squad', members, memberSessions }
+  const roster = {
+    ready: true,
+    readOnly,
+    byId: { coder: bot, 'coder-part': bot },
+    bots: [bot],
+    rooms: [room],
+    roomsById: { 'room-1': room },
+    models: catalog,
+    defaultModel: null,
+    exchangeTurns: {},
+  }
+  const ops = account ? { hooks: { account: { subscribe: () => () => {}, getSnapshot: () => ({ view: account }) } } } : {}
+  const actions = {
+    resume: async (id, target) => {
+      calls.push(['resume', id, target ? { ...target } : undefined])
+      if (actions.pendingResume) return actions.pendingResume
+      if (actions.failResume) throw new Error(actions.failResume)
+    },
+    dismissBlocked: async (id, at) => {
+      calls.push(['dismissBlocked', id, at])
+      if (actions.failDismiss) throw new Error(actions.failDismiss)
+      bot.blocked = undefined
+    },
+    groupNewPart: async (roomId, options) => {
+      calls.push(['groupNewPart', roomId, options ? { ...options, ...(Array.isArray(options.botIds) ? { botIds: [...options.botIds] } : {}) } : undefined])
+      if (actions.failNewPart) throw new Error(actions.failNewPart)
+      if ('groupNewPartResult' in actions) return actions.groupNewPartResult
+      return { switched: [{ id: bot.id, name: bot.name }], alreadyClean: [], skipped: [] }
+    },
+    updateBot: async (id, patch) => { calls.push(['updateBot', id, { ...patch }]) },
+    signIn: () => calls.push(['signIn']),
+    canSignIn: () => signIn,
+    signInEntry: () => (signIn ? { inject: () => ops } : null),
+    showDetails: id => calls.push(['showDetails', id]),
+    setProviderKey: (provider, value) => calls.push(['key', provider, value]),
+    openModels: () => calls.push(['openModels']),
+    openHarnessOnboarding: id => calls.push(['onboarding', id]),
+  }
+  const reply = {
+    kind: 'failed',
+    botId: bot.id,
+    code,
+    ...(status !== undefined ? { status } : {}),
+    ...(requestId !== undefined ? { requestId } : {}),
+    ...(repeatCount !== undefined ? { repeatCount } : {}),
+    ...(replySessionId !== undefined ? { sessionId: replySessionId } : {}),
+    ...(roomSeq !== undefined ? { roomSeq } : {}),
+    ...(delegated === true ? { delegated: true } : {}),
+    text,
+    ...(time !== undefined ? { time } : {}),
+  }
+  const props = { reply, bot, room, sessionId: room.id, roster, actions, liveFailure, ...(callId !== undefined ? { callId } : {}), ...(replyIndex !== undefined ? { replyIndex } : {}) }
+  const render = () => {
+    scope = ''
+    cursor = 0
+    const tree = expand(GroupFailureEvent(props))
+    for (const effect of effects.splice(0)) effect()
+    return tree
+  }
+  const actionButtons = tree => walk(tree, node => (node.type === 'button' || node.type === 'a')
+    && !String(node.props.className ?? '').includes('bt-fail-copy')
+    && !String(node.props.className ?? '').includes('bt-fail-tech-toggle')
+    && !String(node.props.className ?? '').includes('bt-fail-row-toggle'))
+    .map(node => ({ node, label: textOf(node), primary: String(node.props.className).includes('bt-send') }))
+  return { render, actionButtons, calls, actions, bot, room, roster, props }
+}
+
+test('live GroupFailureEvent retries with roomId and memberSessionId, prevents duplicate clicks, and expands Details with Copy', async () => {
+  copied.length = 0
+  const side = groupCell({ code: 'RATE_LIMIT', status: 429, requestId: 'req_9a4f2c', text: 'Too many requests' })
+  let finishResume
+  side.actions.pendingResume = new Promise((resolve) => { finishResume = resolve })
+  const tree = side.render()
+  const btns = side.actionButtons(tree)
+  assert.deepEqual(btns.map(b => b.label), ['Retry', 'Dismiss'])
+  assert.equal(btns[0].primary, true)
+
+  // Clicking Retry invokes actions.resume and disables the button with Retrying… while in flight.
+  btns[0].node.props.onClick()
+  const busyTree = side.render()
+  const busyRetry = side.actionButtons(busyTree)[0]
+  assert.equal(busyRetry.label, 'Retrying…')
+  assert.equal(busyRetry.node.props.disabled, true)
+  busyRetry.node.props.onClick()
+  assert.deepEqual(side.calls, [['resume', 'coder', { sessionId: 'room-1-coder', roomId: 'room-1' }]])
+  finishResume()
+  await tick()
+
+  // Collapsible Details expands facts and Copy writes English report text to clipboard.
+  const [detailsBtn] = walk(busyTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-tech-toggle'))
+  assert.ok(detailsBtn)
+  assert.equal(detailsBtn.props['aria-expanded'], false)
+  detailsBtn.props.onClick()
+  const expanded = side.render()
+  const facts = walk(expanded, node => node.type === 'dd').map(textOf)
+  assert.deepEqual(facts, ['RATE_LIMIT', '429', 'req_9a4f2c', 'Too many requests'])
+  const [copyBtn] = walk(expanded, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-copy'))
+  assert.ok(copyBtn)
+  copyBtn.props.onClick()
+  await tick()
+  assert.equal(copied.at(-1), 'Code: RATE_LIMIT\nHTTP status: 429\nRequest ID: req_9a4f2c\nMessage: Too many requests')
+})
+
+test('live GroupFailureEvent renders Continue for paused codes and surfaces resume errors', async () => {
+  const side = groupCell({
+    code: 'TURN_PAUSED_LOOP',
+    blocked: { code: 'TURN_PAUSED_LOOP', roomId: 'room-1', sessionId: 'room-1-coder', at: 55 },
+  })
+  side.actions.failResume = 'Host unavailable'
+  const tree = side.render()
+  const btns = side.actionButtons(tree)
+  assert.deepEqual(btns.map(b => b.label), ['Continue', 'Dismiss'])
+  btns[0].node.props.onClick()
+  await tick()
+  const afterErr = side.render()
+  assert.equal(textOf(walk(afterErr, node => node.props?.className === 'bt-fail-error')[0]), 'Host unavailable')
+  assert.equal(side.actionButtons(afterErr)[0].label, 'Continue')
+})
+
+test('live GroupFailureEvent opens inline ModelKeyCard for MISSING_CREDENTIAL and opens Bot details for Pick another model', () => {
+  const side = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 77 },
+    signIn: false,
+  })
+  const tree = side.render()
+  const btns = side.actionButtons(tree)
+  assert.deepEqual(btns.map(b => b.label), ['Enter API key', 'Pick another model', 'Dismiss'])
+  assert.equal(btns[0].primary, true)
+
+  // Clicking Enter API key expands ModelKeyCard inline.
+  btns[0].node.props.onClick()
+  const withKeyCard = side.render()
+  assert.ok(walk(withKeyCard, node => node.type?.name === 'ModelKeyCard').length === 1)
+
+  // Clicking Pick another model opens the failing Bot's details panel (by bot.id, not room.id).
+  const modelBtn = side.actionButtons(withKeyCard).find(b => b.label === 'Pick another model')
+  modelBtn.node.props.onClick()
+  assert.deepEqual(side.calls, [['showDetails', 'coder']])
+
+  // Once credentials are saved and blocked clears, Retry becomes available as the primary action.
+  side.bot.blocked = undefined
+  const unblocked = side.render()
+  assert.equal(side.actionButtons(unblocked)[0].label, 'Retry')
+  assert.equal(side.actionButtons(unblocked)[0].primary, true)
+})
+
+test('live GroupFailureEvent routes Start a new/clean part to groupNewPart and Open model settings to openModels', async () => {
+  const ctxSide = groupCell({ code: 'CONTEXT_WINDOW_EXCEEDED' })
+  const ctxBtns = ctxSide.actionButtons(ctxSide.render())
+  assert.deepEqual(ctxBtns.map(b => b.label), ['Start a new part', 'Pick another model', 'Retry', 'Dismiss'])
+  ctxBtns[0].node.props.onClick()
+  await tick()
+  assert.deepEqual(ctxSide.calls, [['groupNewPart', 'room-1', { botIds: ['coder'] }]])
+
+  const cfgSide = groupCell({ code: 'INVALID_CONFIG' })
+  const cfgBtns = cfgSide.actionButtons(cfgSide.render())
+  assert.deepEqual(cfgBtns.map(b => b.label), ['Pick another model', 'Open model settings', 'Retry', 'Dismiss'])
+  cfgBtns[1].node.props.onClick()
+  assert.deepEqual(cfgSide.calls, [['openModels']])
+})
+
+test('clicking Dismiss calls dismissBlocked and settles GroupFailureEvent into read-only mode with Details and Copy intact', async () => {
+  const side = groupCell({
+    code: 'AUTH',
+    status: 401,
+    requestId: 'req_auth_1',
+    time: 12345,
+    blocked: { code: 'AUTH', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 12345 },
+    signIn: false,
+  })
+  const tree = side.render()
+  const dismissBtn = side.actionButtons(tree).find(b => b.label === 'Dismiss')
+  assert.ok(dismissBtn)
+  dismissBtn.node.props.onClick()
+  await tick()
+  assert.deepEqual(side.calls, [['dismissBlocked', 'coder', 12345]])
+  assert.equal(side.bot.blocked, undefined)
+
+  // Card has settled to compact DeepViewRow with no action buttons, keeping Details + Copy.
+  const settledTree = side.render()
+  assert.equal(side.actionButtons(settledTree).length, 0)
+  const [toggleBtn] = walk(settledTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-row-toggle'))
+  assert.ok(toggleBtn)
+  toggleBtn.props.onClick()
+  const expanded = side.render()
+  assert.ok(walk(expanded, node => node.type === 'dd').map(textOf).includes('req_auth_1'))
+  assert.ok(walk(expanded, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-copy')).length === 1)
+
+  // Historical / non-live failure renders settled read-only mode directly.
+  const historical = groupCell({ code: 'RATE_LIMIT', status: 429, liveFailure: false })
+  assert.equal(historical.actionButtons(historical.render()).length, 0)
+})
+
+test('GroupFailureEvent startCleanPart resets button and surfaces error when groupNewPart skips busy member or reports alreadyClean', async () => {
+  // Busy member skipped: button re-enables and displays formatted busy outcome message.
+  const busySide = groupCell({ code: 'CONTEXT_WINDOW_EXCEEDED', time: 201 })
+  busySide.actions.groupNewPartResult = { switched: [], alreadyClean: [], skipped: [{ reason: 'busy' }] }
+  busySide.actionButtons(busySide.render())[0].node.props.onClick()
+  await tick()
+  const busyTree = busySide.render()
+  assert.equal(busySide.actionButtons(busyTree)[0].label, 'Start a new part')
+  assert.equal(busySide.actionButtons(busyTree)[0].node.props.disabled, false)
+  assert.equal(
+    textOf(walk(busyTree, node => node.props?.className === 'bt-fail-error')[0]),
+    'Wait for Coder to finish before starting a new part',
+  )
+
+  // Already clean: button re-enables and displays formatted already-clean outcome message.
+  const cleanSide = groupCell({ code: 'CONTEXT_WINDOW_EXCEEDED', time: 202 })
+  cleanSide.actions.groupNewPartResult = { switched: [], alreadyClean: [{ id: 'coder', name: 'Coder' }], skipped: [] }
+  cleanSide.actionButtons(cleanSide.render())[0].node.props.onClick()
+  await tick()
+  const cleanTree = cleanSide.render()
+  assert.equal(cleanSide.actionButtons(cleanTree)[0].label, 'Start a new part')
+  assert.equal(cleanSide.actionButtons(cleanTree)[0].node.props.disabled, false)
+  assert.equal(
+    textOf(walk(cleanTree, node => node.props?.className === 'bt-fail-error')[0]),
+    'Coder is already in a clean part',
+  )
+
+  // Switched successfully: button stays disabled in sent state with no error.
+  const okSide = groupCell({ code: 'CONTEXT_WINDOW_EXCEEDED', time: 203 })
+  okSide.actionButtons(okSide.render())[0].node.props.onClick()
+  await tick()
+  const okTree = okSide.render()
+  assert.equal(okSide.actionButtons(okTree)[0].label, 'Starting a new part…')
+  assert.equal(okSide.actionButtons(okTree)[0].node.props.disabled, true)
+  assert.equal(walk(okTree, node => node.props?.className === 'bt-fail-error').length, 0)
+})
+
+test('GroupFailureEvent Dismiss does not clear unrelated DM bot.blocked and persists across remount without hiding newer failures', async () => {
+  // Unrelated DM AUTH blocked must NOT be cleared when dismissing a group RATE_LIMIT card.
+  const dmBlocked = { code: 'AUTH', provider: 'deepseek-official', sessionId: 'coder-part', at: 999 }
+  const side = groupCell({ code: 'RATE_LIMIT', status: 429, time: 301, blocked: dmBlocked })
+  const dismissBtn = side.actionButtons(side.render()).find(b => b.label === 'Dismiss')
+  assert.ok(dismissBtn)
+  dismissBtn.node.props.onClick()
+  await tick()
+  assert.deepEqual(side.calls, [])
+  assert.deepEqual(side.bot.blocked, dmBlocked)
+  assert.equal(side.actionButtons(side.render()).length, 0)
+
+  // Remounting the same failure (fresh component state) stays settled and persists in storage.
+  const stored = JSON.parse(storageMap.get('ds-bot.dismissed-group-failures.v1') ?? '[]')
+  assert.ok(stored.some(key => key.startsWith('room-1:coder:') && key.includes(':RATE_LIMIT:301:')))
+  const remounted = groupCell({ code: 'RATE_LIMIT', status: 429, time: 301, blocked: dmBlocked })
+  assert.equal(remounted.actionButtons(remounted.render()).length, 0)
+
+  // A newer failure for the same bot in the same room remains interactive.
+  const newer = groupCell({ code: 'RATE_LIMIT', status: 429, time: 302, blocked: dmBlocked })
+  assert.deepEqual(newer.actionButtons(newer.render()).map(b => b.label), ['Retry', 'Dismiss'])
+
+  // Even when the failure code matches (AUTH), an unrelated DM blocked (different sessionId, no roomId) is not dismissed.
+  const sameCodeDm = groupCell({ code: 'AUTH', status: 401, time: 303, blocked: dmBlocked, signIn: false })
+  const sameCodeDismiss = sameCodeDm.actionButtons(sameCodeDm.render()).find(b => b.label === 'Dismiss')
+  assert.ok(sameCodeDismiss)
+  sameCodeDismiss.node.props.onClick()
+  await tick()
+  assert.deepEqual(sameCodeDm.calls, [])
+  assert.deepEqual(sameCodeDm.bot.blocked, dmBlocked)
+  assert.equal(sameCodeDm.actionButtons(sameCodeDm.render()).length, 0)
+})
+
+test('GroupFailureEvent enforces readOnly string gate, timeless non-persistence, quota fallback, and multi-tab eviction', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+  localStorageQuotaError = false
+
+  // 1. Host sends readOnly as a non-empty string when another dsh owns the team.
+  const ro = groupCell({ code: 'RATE_LIMIT', status: 429, time: 401, readOnly: 'The Bot team is open in another dsh' })
+  assert.equal(ro.actionButtons(ro.render()).length, 0, 'readOnly string must render settled read-only row')
+
+  // 2. Timeless failure without roomSeq/requestId/callId settles locally without poisoning future timeless failures.
+  const timeless1 = groupCell({ code: 'RATE_LIMIT', status: 429, time: null })
+  const dismiss1 = timeless1.actionButtons(timeless1.render()).find(b => b.label === 'Dismiss')
+  assert.ok(dismiss1)
+  dismiss1.node.props.onClick()
+  await tick()
+  assert.equal(timeless1.actionButtons(timeless1.render()).length, 0)
+  assert.equal(storageMap.has('ds-bot.dismissed-group-failures.v1'), false, 'timeless failure without row identity must not persist')
+  const timeless2 = groupCell({ code: 'RATE_LIMIT', status: 429, time: null })
+  assert.deepEqual(timeless2.actionButtons(timeless2.render()).map(b => b.label), ['Retry', 'Dismiss'])
+
+  // 3. QuotaExceededError on localStorage falls back to sessionStorage and survives remount even after localStorage recovers.
+  localStorageQuotaError = true
+  try {
+    const quotaSide = groupCell({ code: 'TIMEOUT', time: 402 })
+    quotaSide.actionButtons(quotaSide.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+    await tick()
+    assert.equal(quotaSide.actionButtons(quotaSide.render()).length, 0)
+  } finally {
+    localStorageQuotaError = false
+  }
+  const quotaRemount = groupCell({ code: 'TIMEOUT', time: 402 })
+  assert.equal(quotaRemount.actionButtons(quotaRemount.render()).length, 0, 'sessionStorage fallback must survive remount')
+
+  // 4. Multi-tab eviction: keys evicted by another window are not resurrected by an older window.
+  storageMap.clear()
+  sessionStorageMap.clear()
+  for (let i = 1; i <= 200; i += 1) {
+    const s = groupCell({ code: 'RATE_LIMIT', time: 1000 + i })
+    s.actionButtons(s.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+    await tick()
+  }
+  const windowBKeys = Array.from({ length: 200 }, (_, idx) => `room-1:coder:::RATE_LIMIT:${5000 + idx}:::1`)
+  storageMap.set('ds-bot.dismissed-group-failures.v1', JSON.stringify(windowBKeys))
+  const nextA = groupCell({ code: 'RATE_LIMIT', time: 9001 })
+  nextA.actionButtons(nextA.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const finalStored = JSON.parse(storageMap.get('ds-bot.dismissed-group-failures.v1') ?? '[]')
+  assert.equal(finalStored.length, 200)
+  assert.ok(finalStored.includes(windowBKeys[199]), 'Window B recent dismissals must be preserved')
+  assert.ok(finalStored.includes(windowBKeys[1]), 'Window B non-oldest dismissals must be preserved')
+  assert.equal(finalStored.some(k => k.includes(':1001:')), false, 'Window A evicted keys must not be resurrected')
+
+  // 5. Pending failed-write records flush in dismissal order once storage recovers, and are cleared so later eviction cannot resurrect them.
+  storageMap.clear()
+  sessionStorageMap.clear()
+  localStorageQuotaError = true
+  sessionStorageQuotaError = true
+  try {
+    const failedWrite1 = groupCell({ code: 'TIMEOUT', time: 9101 })
+    failedWrite1.actionButtons(failedWrite1.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+    await tick()
+    assert.equal(failedWrite1.actionButtons(failedWrite1.render()).length, 0)
+    assert.equal(storageMap.has('ds-bot.dismissed-group-failures.v1'), false)
+  } finally {
+    localStorageQuotaError = false
+    sessionStorageQuotaError = false
+  }
+  const recoveredWrite = groupCell({ code: 'TIMEOUT', time: 9102 })
+  recoveredWrite.actionButtons(recoveredWrite.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const flushed = JSON.parse(storageMap.get('ds-bot.dismissed-group-failures.v1') ?? '[]')
+  assert.equal(flushed.length, 2)
+  assert.ok(flushed[0].includes(':9101:'), 'pending failed-write key must flush before newer key')
+  assert.ok(flushed[1].includes(':9102:'), 'newer key must appear after flushed pending key')
+  const windowCKeys = Array.from({ length: 200 }, (_, idx) => `room-1:coder:::TIMEOUT:${9500 + idx}:::1`)
+  storageMap.set('ds-bot.dismissed-group-failures.v1', JSON.stringify(windowCKeys))
+  const afterEvict = groupCell({ code: 'TIMEOUT', time: 9999 })
+  afterEvict.actionButtons(afterEvict.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const postEvictStored = JSON.parse(storageMap.get('ds-bot.dismissed-group-failures.v1') ?? '[]')
+  assert.equal(postEvictStored.length, 200)
+  assert.equal(postEvictStored.some(k => k.includes(':9101:')), false, 'flushed key must not be resurrected after eviction')
+})
+
+test('GroupFailureEvent isolates historical rows, settles rotated sessions, updates provider on account switch, cancels joining, keys ModelKeyCard, and hides Retry on delegated failures', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  // 1. Historical row does not borrow status/requestId from a newer bot.blocked in the same room.
+  const newerBlocked = { code: 'AUTH', status: 401, requestId: 'req-new', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder-2', at: 2000 }
+  const historical = groupCell({ code: 'AUTH', time: 1000, liveFailure: false, blocked: newerBlocked, memberSessions: { coder: 'room-1-coder-2' } })
+  const histTree = historical.render()
+  assert.equal(historical.actionButtons(histTree).length, 0)
+  const [histToggle] = walk(histTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-row-toggle'))
+  histToggle.props.onClick()
+  const histExpanded = historical.render()
+  assert.equal(walk(histExpanded, node => node.type === 'dd').map(textOf).includes('req-new'), false, 'historical row must not borrow newer requestId')
+
+  // 2. Stale member session (bot rotated to a clean part) settles old failure card to read-only.
+  const rotated = groupCell({
+    code: 'CONTEXT_WINDOW_EXCEEDED',
+    time: 1001,
+    replySessionId: 'room-1-coder-old',
+    memberSessions: { coder: 'room-1-coder-fresh' },
+  })
+  assert.equal(rotated.actionButtons(rotated.render()).length, 0, 'rotated session must settle old failure card')
+
+  // 3. Switching bot to account model (clearing bot.blocked) removes stale key-provider fixes even when bot.failures retains old provider.
+  const acctSide = groupCell({
+    code: 'AUTH',
+    time: 1002,
+    model: 'deepseek-account/deepseek-v4-flash',
+    catalog: withAccount,
+    blocked: undefined,
+    failures: { 'room-1-coder': { provider: 'deepseek-official', code: 'AUTH' } },
+    signIn: true,
+    account: { status: 'credential-stored' },
+  })
+  assert.deepEqual(acctSide.actionButtons(acctSide.render()).map(b => b.label), ['Retry', 'Dismiss'])
+
+  // 4. Joining state is cancelled on Dismiss so later unrelated sign-in never mutates bot model.
+  const accountView = { status: 'signed-out', links: null }
+  const joinSide = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 1003,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 1003 },
+    account: accountView,
+    catalog: withAccount,
+    signIn: true,
+  })
+  const signInBtn = joinSide.actionButtons(joinSide.render()).find(b => b.label === 'Sign in with a DeepSeek account')
+  assert.ok(signInBtn)
+  signInBtn.node.props.onClick()
+  assert.deepEqual(joinSide.calls, [['signIn']])
+  joinSide.actionButtons(joinSide.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  accountView.status = 'credential-stored'
+  joinSide.render()
+  assert.equal(joinSide.calls.some(call => call[0] === 'updateBot'), false, 'dismissed card must not trigger updateBot on later sign-in')
+
+  // 5. ModelKeyCard gets a target-bound key (failureToken + memberSessionId + provider) and closes immediately on provider or session change.
+  const keySide = groupCell({
+    code: 'AUTH',
+    time: 1004,
+    blocked: { code: 'AUTH', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 1004 },
+    signIn: false,
+  })
+  keySide.actionButtons(keySide.render()).find(b => b.label === 'Enter the key again').node.props.onClick()
+  const openKeyTree = keySide.render()
+  const keyCards = walk(openKeyTree, node => node.type?.name === 'ModelKeyCard')
+  assert.equal(keyCards.length, 1)
+  const initialKey = String(keyCards[0].props.key ?? '')
+  assert.ok(initialKey.includes('1004'), 'ModelKeyCard key must include failureToken')
+  assert.ok(initialKey.includes('room-1-coder'), 'ModelKeyCard key must include memberSessionId')
+  assert.ok(initialKey.includes('deepseek-official'), 'ModelKeyCard key must include provider')
+  // Switching provider closes ModelKeyCard synchronously on the first render (never mounts for the new provider).
+  keySide.bot.blocked = undefined
+  keySide.bot.model = 'router/flash'
+  const firstSwitchTree = keySide.render()
+  assert.equal(walk(firstSwitchTree, node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must close immediately when target provider changes')
+  // Reverting back to the original provider must stay closed.
+  keySide.bot.model = 'deepseek-official/deepseek-chat'
+  assert.equal(walk(keySide.render(), node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must stay closed after provider reverts')
+  // Re-open, then rotate memberSessionId while keeping the same provider: must close immediately on first render.
+  keySide.actionButtons(keySide.render()).find(b => b.label === 'Enter the key again').node.props.onClick()
+  const reopenedKeyCards = walk(keySide.render(), node => node.type?.name === 'ModelKeyCard')
+  assert.equal(reopenedKeyCards.length, 1)
+  keySide.room.memberSessions.coder = 'room-1-coder-2'
+  const firstRotatedTree = keySide.render()
+  assert.equal(walk(firstRotatedTree, node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must close immediately when memberSessionId rotates')
+  keySide.room.memberSessions.coder = 'room-1-coder'
+  assert.equal(walk(keySide.render(), node => node.type?.name === 'ModelKeyCard').length, 0, 'ModelKeyCard must stay closed after session reverts')
+
+  // 6. Delegated failure hides Retry while keeping fix actions and Dismiss.
+  const delegatedServer = groupCell({ code: 'SERVER', status: 500, time: 1005, delegated: true })
+  assert.deepEqual(delegatedServer.actionButtons(delegatedServer.render()).map(b => b.label), ['Dismiss'])
+  const delegatedConfig = groupCell({ code: 'INVALID_CONFIG', time: 1006, delegated: true })
+  assert.deepEqual(delegatedConfig.actionButtons(delegatedConfig.render()).map(b => b.label), ['Pick another model', 'Open model settings', 'Dismiss'])
+})
+
+test('GroupFailureEvent does not borrow newer same-room bot.blocked or dismiss it on stale live/settled cards', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  // 1. Same bot, same room, same session, same code: newer blocked (at > reply.time) arrived before transcript refresh.
+  const newerSameSession = { code: 'AUTH', status: 401, requestId: 'req-newer-2', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 1001 }
+  const staleLive = groupCell({ code: 'AUTH', time: 1000, replySessionId: 'room-1-coder', blocked: newerSameSession, signIn: false })
+  const staleTree = staleLive.render()
+  const [staleDetailsBtn] = walk(staleTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-tech-toggle'))
+  staleDetailsBtn.props.onClick()
+  const staleExpanded = staleLive.render()
+  const staleFacts = walk(staleExpanded, node => node.type === 'dd').map(textOf)
+  assert.equal(staleFacts.includes('req-newer-2'), false, 'older live card must not borrow newer requestId')
+  assert.equal(staleFacts.includes('401'), false, 'older live card must not borrow newer HTTP status')
+  staleLive.actionButtons(staleExpanded).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(staleLive.calls, [], 'dismissing older live card must not call dismissBlocked with newer blocked.at')
+  assert.deepEqual(staleLive.bot.blocked, newerSameSession, 'newer bot.blocked must remain intact')
+
+  // 2. Non-interactive settled row (readOnly) with liveFailure=true still uses only its own fields.
+  const matchingBlocked = { code: 'AUTH', status: 401, requestId: 'req-ro-1', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 2000 }
+  const readOnlyRow = groupCell({ code: 'AUTH', time: 2000, replySessionId: 'room-1-coder', blocked: matchingBlocked, readOnly: 'Read-only window' })
+  const roTree = readOnlyRow.render()
+  assert.equal(readOnlyRow.actionButtons(roTree).length, 0)
+  const [roToggle] = walk(roTree, node => node.type === 'button' && String(node.props.className ?? '').includes('bt-fail-row-toggle'))
+  roToggle.props.onClick()
+  const roExpanded = readOnlyRow.render()
+  assert.equal(walk(roExpanded, node => node.type === 'dd').map(textOf).includes('req-ro-1'), false, 'settled read-only row must not borrow blocked requestId')
+
+  // 3. roomId-only match without session, requestId, or timestamp confirmation does not borrow or dismiss bot.blocked.
+  const roomOnlyBlocked = { code: 'AUTH', status: 401, requestId: 'req-room-only', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder-2', at: 3000 }
+  const roomOnlyCard = groupCell({ code: 'AUTH', time: undefined, memberSessions: {}, blocked: roomOnlyBlocked, signIn: false })
+  roomOnlyCard.actionButtons(roomOnlyCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(roomOnlyCard.calls, [], 'roomId-only match without session/requestId/timestamp confirmation must not call dismissBlocked')
+  assert.deepEqual(roomOnlyCard.bot.blocked, roomOnlyBlocked)
+
+  // 3b. Known memberSessionId mismatching blocked.sessionId still rejects bot.blocked even when roomId and timestamp match.
+  const mismatchedSessionCard = groupCell({ code: 'AUTH', time: 3000, memberSessions: { coder: 'room-1-coder-1' }, blocked: roomOnlyBlocked, signIn: false })
+  mismatchedSessionCard.actionButtons(mismatchedSessionCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(mismatchedSessionCard.calls, [], 'known sessionId mismatch must not call dismissBlocked')
+  assert.deepEqual(mismatchedSessionCard.bot.blocked, roomOnlyBlocked)
+
+  // 4. ISO string reply.time rejects newer blocked.at when requestId does not confirm identity.
+  const isoTime = '2026-12-28T03:00:00.000Z'
+  const isoNewerBlocked = { code: 'AUTH', status: 401, requestId: 'req-iso-new', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: Date.parse(isoTime) + 1 }
+  const isoCard = groupCell({ code: 'AUTH', time: isoTime, replySessionId: 'room-1-coder', blocked: isoNewerBlocked, signIn: false })
+  isoCard.actionButtons(isoCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(isoCard.calls, [], 'ISO reply.time must reject newer blocked.at')
+  assert.deepEqual(isoCard.bot.blocked, isoNewerBlocked)
+
+  // 5. Exact matching requestId confirms identity even if blocked.at was stamped after reply.time.
+  const reqMatchBlocked = { code: 'AUTH', status: 401, requestId: 'req-exact-1', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 5005 }
+  const reqMatchCard = groupCell({ code: 'AUTH', time: 5000, requestId: 'req-exact-1', replySessionId: 'room-1-coder', blocked: reqMatchBlocked, signIn: false })
+  reqMatchCard.actionButtons(reqMatchCard.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(reqMatchCard.calls, [['dismissBlocked', 'coder', 5005]], 'exact requestId match must confirm blocked record even when blocked.at > reply.time')
+})
+
+test('GroupFailureEvent binds joining to the initiated sign-in attempt and cancels on abandonment, replacement, or switching to API key', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  const attachSignInTracker = (side) => {
+    let seq = 0
+    let active = null
+    const listeners = new Set()
+    const notify = () => { for (const fn of listeners) fn() }
+    side.actions.signIn = () => {
+      seq += 1
+      active = seq
+      side.calls.push(['signIn', active])
+      notify()
+      return active
+    }
+    side.actions.closeSignIn = () => {
+      active = null
+      notify()
+    }
+    side.actions.signInAttempt = () => active
+    side.actions.watchSignIn = (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+    return {
+      openFromElsewhere: () => side.actions.signIn(),
+      closeDialog: () => side.actions.closeSignIn(),
+    }
+  }
+
+  // 1. User starts sign-in from the card, then abandons/closes the dialog without signing in.
+  //    Later signing in from another entry point must NOT mutate the Bot's model.
+  const abandonedAccount = { status: 'signed-out', links: null }
+  const abandoned = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4001,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4001 },
+    account: abandonedAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  const abandonedTracker = attachSignInTracker(abandoned)
+  abandoned.actionButtons(abandoned.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  abandoned.render()
+  abandonedTracker.closeDialog()
+  abandoned.render()
+  abandonedTracker.openFromElsewhere()
+  abandonedAccount.status = 'credential-stored'
+  abandoned.render()
+  await tick()
+  assert.equal(abandoned.calls.some(call => call[0] === 'updateBot'), false, 'abandoned sign-in must not trigger updateBot on later sign-in')
+
+  // 2. Another sign-in attempt starts before the first finishes: completing the newer attempt must NOT mutate the Bot's model.
+  const replacedAccount = { status: 'signed-out', links: null }
+  const replaced = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4002,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4002 },
+    account: replacedAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  const replacedTracker = attachSignInTracker(replaced)
+  replaced.actionButtons(replaced.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  replaced.render()
+  replacedTracker.openFromElsewhere()
+  replacedAccount.status = 'credential-stored'
+  replaced.render()
+  await tick()
+  assert.equal(replaced.calls.some(call => call[0] === 'updateBot'), false, 'superseded sign-in attempt must not trigger updateBot')
+
+  // 3. Completing THIS sign-in attempt (even if the dialog closes as credential-stored arrives) moves the Bot to the account model.
+  const completedAccount = { status: 'signed-out', links: null }
+  const completed = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4003,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4003 },
+    account: completedAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  const completedTracker = attachSignInTracker(completed)
+  completed.actionButtons(completed.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  completed.render()
+  completedAccount.status = 'credential-stored'
+  completedTracker.closeDialog()
+  completed.render()
+  await tick()
+  assert.deepEqual(
+    completed.calls.filter(call => call[0] === 'updateBot'),
+    [['updateBot', 'coder', { model: 'deepseek-account/deepseek-v4-flash' }]],
+    'completing the card sign-in attempt must switch the Bot to the account model',
+  )
+
+  // 4. Switching to external API key onboarding (when inline setProviderKey is unavailable) cancels joining.
+  const apiKeyAccount = { status: 'signed-out', links: null }
+  const apiKeySide = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4004,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4004 },
+    account: apiKeyAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  apiKeySide.actions.setProviderKey = undefined
+  apiKeySide.actionButtons(apiKeySide.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  apiKeySide.render()
+  apiKeySide.actionButtons(apiKeySide.render()).find(b => b.label === 'Enter API key').node.props.onClick()
+  apiKeySide.render()
+  apiKeyAccount.status = 'credential-stored'
+  apiKeySide.render()
+  await tick()
+  assert.equal(apiKeySide.calls.some(call => call[0] === 'onboarding'), true)
+  assert.equal(apiKeySide.calls.some(call => call[0] === 'updateBot'), false, 'switching to external API key flow must cancel joining')
+
+  // 5. Card becoming read-only cancels joining so later sign-in does not mutate the Bot's model.
+  const settledAccount = { status: 'signed-out', links: null }
+  const settledSide = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 4005,
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 4005 },
+    account: settledAccount,
+    catalog: withAccount,
+    signIn: true,
+  })
+  settledSide.actionButtons(settledSide.render()).find(b => b.label === 'Sign in with a DeepSeek account').node.props.onClick()
+  settledSide.render()
+  settledSide.props.liveFailure = false
+  settledSide.render()
+  settledSide.props.liveFailure = true
+  settledAccount.status = 'credential-stored'
+  settledSide.render()
+  await tick()
+  assert.equal(settledSide.calls.some(call => call[0] === 'updateBot'), false, 'turning read-only must cancel joining')
+})
+
+test('GroupFailureEvent matches PART_SWITCH_FAILED bot.blocked when member session is cleared and preserves state when roomSeq arrives', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  // 1. PART_SWITCH_FAILED clears room.sessions[bot.id] while bot.blocked still holds the switching sessionId.
+  const switchBlocked = { code: 'PART_SWITCH_FAILED', roomId: 'room-1', sessionId: 'switching-session-1', at: 5000 }
+  const switchSide = groupCell({
+    code: 'PART_SWITCH_FAILED',
+    time: 5000,
+    memberSessions: {},
+    blocked: switchBlocked,
+    signIn: false,
+  })
+  const switchButtons = switchSide.actionButtons(switchSide.render())
+  const retryBtn = switchButtons.find(b => b.label === 'Retry')
+  assert.ok(retryBtn, 'PART_SWITCH_FAILED with cleared member session must still expose Retry')
+  retryBtn.node.props.onClick()
+  await tick()
+  assert.deepEqual(
+    switchSide.calls,
+    [['resume', 'coder', { sessionId: 'switching-session-1', roomId: 'room-1' }]],
+    'Retry must pass blocked.sessionId to actions.resume',
+  )
+  const dismissSide = groupCell({
+    code: 'PART_SWITCH_FAILED',
+    time: 5000,
+    memberSessions: {},
+    blocked: switchBlocked,
+    signIn: false,
+  })
+  dismissSide.actionButtons(dismissSide.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  assert.deepEqual(
+    dismissSide.calls,
+    [['dismissBlocked', 'coder', 5000]],
+    'Dismiss must clear PART_SWITCH_FAILED bot.blocked on host',
+  )
+
+  // 2. Populating roomSeq on the same live failure must not reset open ModelKeyCard or in-flight Retry state.
+  const seqSide = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: 6000,
+    callId: 'call-seq',
+    replyIndex: 1,
+    replySessionId: 'room-1-coder',
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 6000 },
+    signIn: false,
+  })
+  const initialSeqButtons = seqSide.actionButtons(seqSide.render())
+  initialSeqButtons.find(b => b.label === 'Enter API key').node.props.onClick()
+  const openedKeyTree = seqSide.render()
+  const [openedKeyCard] = walk(openedKeyTree, node => node.type?.name === 'ModelKeyCard')
+  assert.ok(openedKeyCard, 'ModelKeyCard should be open before roomSeq arrives')
+  const keyBeforeSeq = openedKeyCard.key
+
+  seqSide.props.reply = { ...seqSide.props.reply, roomSeq: 42 }
+  const afterSeqTree = seqSide.render()
+  const [afterSeqKeyCard] = walk(afterSeqTree, node => node.type?.name === 'ModelKeyCard')
+  assert.ok(afterSeqKeyCard, 'ModelKeyCard must stay open when roomSeq is populated')
+  assert.equal(afterSeqKeyCard.key, keyBeforeSeq, 'ModelKeyCard key must remain stable when roomSeq is populated')
+
+  let resolveResume
+  const pendingResume = new Promise(resolve => { resolveResume = resolve })
+  const retrySeqSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6002,
+    callId: 'call-seq-retry',
+    replyIndex: 3,
+    replySessionId: 'room-1-coder',
+  })
+  retrySeqSide.actions.resume = (id, opts) => {
+    retrySeqSide.calls.push(['resume', id, opts])
+    return pendingResume
+  }
+  retrySeqSide.actionButtons(retrySeqSide.render()).find(b => b.label === 'Retry').node.props.onClick()
+  assert.ok(retrySeqSide.actionButtons(retrySeqSide.render()).some(b => b.label === 'Retrying…'), 'Retry should be busy before roomSeq arrives')
+  retrySeqSide.props.reply = { ...retrySeqSide.props.reply, roomSeq: 43 }
+  assert.ok(retrySeqSide.actionButtons(retrySeqSide.render()).some(b => b.label === 'Retrying…'), 'in-flight Retry state must not reset when roomSeq is populated')
+  resolveResume(true)
+  await tick()
+
+  // 3. Dismissing a failure before roomSeq arrives must stay dismissed after roomSeq is populated (including across remount).
+  const dismissSeqSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6001,
+    callId: 'call-seq-dismiss',
+    replyIndex: 2,
+    replySessionId: 'room-1-coder',
+  })
+  dismissSeqSide.actionButtons(dismissSeqSide.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  dismissSeqSide.props.reply = { ...dismissSeqSide.props.reply, roomSeq: 77 }
+  assert.equal(dismissSeqSide.actionButtons(dismissSeqSide.render()).length, 0, 'dismissed card must stay settled when roomSeq is populated')
+  const remountedWithSeq = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6001,
+    callId: 'call-seq-dismiss',
+    replyIndex: 2,
+    replySessionId: 'room-1-coder',
+    roomSeq: 77,
+  })
+  assert.equal(remountedWithSeq.actionButtons(remountedWithSeq.render()).length, 0, 'remounted card with populated roomSeq must remain dismissed from storage')
+
+  // 4. Dismissing a failure that already has roomSeq persists symmetrically so a non-roomSeq re-render/remount stays dismissed.
+  const dismissWithSeq = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6003,
+    callId: 'call-seq-sym',
+    replyIndex: 4,
+    replySessionId: 'room-1-coder',
+    roomSeq: 88,
+  })
+  dismissWithSeq.actionButtons(dismissWithSeq.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const remountedWithoutSeq = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 6003,
+    callId: 'call-seq-sym',
+    replyIndex: 4,
+    replySessionId: 'room-1-coder',
+  })
+  assert.equal(remountedWithoutSeq.actionButtons(remountedWithoutSeq.render()).length, 0, 'dismissing a row with roomSeq must also match when re-rendered without roomSeq')
+})
+
+test('GroupFailureEvent skips storage/store subscriptions on settled rows and ignores stale async RPC callbacks after token change', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+  storageMap.set('ds-bot.dismissed-group-failures.v1', JSON.stringify(['room-1:coder:1:room-1-coder:RATE_LIMIT:7000::call-old#0:1']))
+
+  // 1. Settled historical row (liveFailure: false) must not read storage or subscribe to account/sign-in stores.
+  let signInEntryReads = 0
+  let signInAttemptReads = 0
+  let watchSignInCalls = 0
+  const settledSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 7001,
+    callId: 'call-settled',
+    replyIndex: 0,
+    roomSeq: 91,
+    liveFailure: false,
+  })
+  settledSide.actions.signInEntry = () => { signInEntryReads += 1; return null }
+  settledSide.actions.signInAttempt = () => { signInAttemptReads += 1; return null }
+  settledSide.actions.watchSignIn = () => { watchSignInCalls += 1; return () => {} }
+  const localBefore = localStorageGetCount
+  const sessionBefore = sessionStorageGetCount
+  assert.equal(settledSide.actionButtons(settledSide.render()).length, 0)
+  assert.equal(localStorageGetCount, localBefore, 'settled row must not read localStorage')
+  assert.equal(sessionStorageGetCount, sessionBefore, 'settled row must not read sessionStorage')
+  assert.equal(signInEntryReads, 0, 'settled row must not read signInEntry')
+  assert.equal(signInAttemptReads, 0, 'settled row must not read signInAttempt')
+  assert.equal(watchSignInCalls, 0, 'settled row must not subscribe to watchSignIn')
+
+  // 2. Idle live row does not read signInAttempt until joining starts.
+  let liveSignInAttemptReads = 0
+  const idleLive = groupCell({ code: 'RATE_LIMIT', status: 429, time: 7002 })
+  idleLive.actions.signInAttempt = () => { liveSignInAttemptReads += 1; return null }
+  idleLive.actions.watchSignIn = () => () => {}
+  idleLive.render()
+  assert.equal(liveSignInAttemptReads, 0, 'idle live row must not read signInAttempt before starting sign-in')
+
+  // 3. Stale async resume/startCleanPart/dismiss rejections must not overwrite a newer failure's state.
+  let rejectResumeA
+  const resumePromiseA = new Promise((_, reject) => { rejectResumeA = reject })
+  const raceSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 7010,
+    callId: 'call-race',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+  })
+  raceSide.actions.resume = () => resumePromiseA
+  raceSide.actionButtons(raceSide.render()).find(b => b.label === 'Retry').node.props.onClick()
+  assert.ok(raceSide.actionButtons(raceSide.render()).some(b => b.label === 'Retrying…'))
+
+  // Replace failure A with failure B in place before A's RPC settles.
+  raceSide.props.reply = { ...raceSide.props.reply, code: 'TIMEOUT', time: 7011 }
+  raceSide.render()
+  assert.ok(raceSide.actionButtons(raceSide.render()).some(b => b.label === 'Retry'), 'new failure B must start idle')
+  rejectResumeA(new Error('stale failure A error'))
+  await tick()
+  const treeB = raceSide.render()
+  assert.equal(walk(treeB, node => node.props?.className === 'bt-fail-error').length, 0, 'stale resume rejection from failure A must not write error onto failure B')
+
+  // Stale startCleanPart rejection must not overwrite failure C.
+  let rejectPartB
+  const partPromiseB = new Promise((_, reject) => { rejectPartB = reject })
+  const partRace = groupCell({
+    code: 'CONTEXT_WINDOW_EXCEEDED',
+    time: 7020,
+    callId: 'call-part-race',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+  })
+  partRace.actions.groupNewPart = () => partPromiseB
+  partRace.actionButtons(partRace.render()).find(b => b.label === 'Start a new part').node.props.onClick()
+  partRace.render()
+  partRace.props.reply = { ...partRace.props.reply, time: 7021 }
+  partRace.render()
+  rejectPartB(new Error('stale new-part error'))
+  await tick()
+  assert.equal(walk(partRace.render(), node => node.props?.className === 'bt-fail-error').length, 0, 'stale groupNewPart rejection must not write error onto newer failure')
+
+  // Stale dismiss rejection must not overwrite newer failure D.
+  let rejectDismissC
+  const dismissPromiseC = new Promise((_, reject) => { rejectDismissC = reject })
+  const dismissRace = groupCell({
+    code: 'AUTH',
+    status: 401,
+    time: 7030,
+    callId: 'call-dismiss-race',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+    blocked: { code: 'AUTH', status: 401, provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', at: 7030 },
+  })
+  dismissRace.actions.dismissBlocked = () => dismissPromiseC
+  dismissRace.actionButtons(dismissRace.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  dismissRace.render()
+  dismissRace.props.reply = { ...dismissRace.props.reply, code: 'RATE_LIMIT', status: 429, time: 7031 }
+  dismissRace.render()
+  rejectDismissC(new Error('stale dismiss error'))
+  await tick()
+  assert.equal(walk(dismissRace.render(), node => node.props?.className === 'bt-fail-error').length, 0, 'stale dismissBlocked rejection must not write error onto newer failure')
+})
+
+test('GroupFailureEvent keeps dismissal and interaction state stable across live-to-ledger replyIndex shifts and invokes onWake on Retry', async () => {
+  storageMap.clear()
+  sessionStorageMap.clear()
+
+  // 1. Live failure with reliable time dismissed at replyIndex 0 stays dismissed when ledger shifts it to replyIndex 1 with roomSeq.
+  const liveDismiss = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 8100,
+    callId: 'call-shift',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+  })
+  liveDismiss.actionButtons(liveDismiss.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const ledgerShifted = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 8100,
+    roomSeq: 55,
+    callId: 'call-shift',
+    replyIndex: 1,
+    replySessionId: 'room-1-coder',
+  })
+  assert.equal(
+    ledgerShifted.actionButtons(ledgerShifted.render()).length,
+    0,
+    'dismissed live failure with stable time must remain dismissed when ledger shifts replyIndex and populates roomSeq',
+  )
+
+  // 2. Live failure with requestId (no time) keeps open ModelKeyCard and dismissal across replyIndex shift.
+  const reqIdShift = groupCell({
+    code: 'MISSING_CREDENTIAL',
+    time: null,
+    requestId: 'req-shift-1',
+    callId: 'call-shift-req',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+    blocked: { code: 'MISSING_CREDENTIAL', provider: 'deepseek-official', roomId: 'room-1', sessionId: 'room-1-coder', requestId: 'req-shift-1', at: 8101 },
+    signIn: false,
+  })
+  reqIdShift.actionButtons(reqIdShift.render()).find(b => b.label === 'Enter API key').node.props.onClick()
+  const [cardBeforeShift] = walk(reqIdShift.render(), node => node.type?.name === 'ModelKeyCard')
+  assert.ok(cardBeforeShift, 'ModelKeyCard should open before index shift')
+  reqIdShift.props.reply = { ...reqIdShift.props.reply, roomSeq: 56 }
+  reqIdShift.props.replyIndex = 2
+  const [cardAfterShift] = walk(reqIdShift.render(), node => node.type?.name === 'ModelKeyCard')
+  assert.ok(cardAfterShift, 'ModelKeyCard must stay open when replyIndex shifts on a requestId-identified failure')
+  assert.equal(cardAfterShift.key, cardBeforeShift.key)
+
+  // 3. Timeless/requestId-less failures still use callId#replyIndex so distinct row indices stay distinct.
+  const timelessIdx0 = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: null,
+    callId: 'call-timeless-shift',
+    replyIndex: 0,
+    replySessionId: 'room-1-coder',
+  })
+  timelessIdx0.actionButtons(timelessIdx0.render()).find(b => b.label === 'Dismiss').node.props.onClick()
+  await tick()
+  const timelessIdx1 = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: null,
+    callId: 'call-timeless-shift',
+    replyIndex: 1,
+    replySessionId: 'room-1-coder',
+  })
+  assert.ok(
+    timelessIdx1.actionButtons(timelessIdx1.render()).some(b => b.label === 'Dismiss'),
+    'timeless/requestId-less failure at a different replyIndex must remain interactive',
+  )
+
+  // 4. Retry calls onWake when resume succeeds, and does not call onWake when resume returns false or rejects.
+  let wakeCount = 0
+  const wakeSide = groupCell({
+    code: 'RATE_LIMIT',
+    status: 429,
+    time: 8200,
+    replySessionId: 'room-1-coder',
+  })
+  wakeSide.props.onWake = () => { wakeCount += 1 }
+  wakeSide.actions.resume = async () => false
+  wakeSide.actionButtons(wakeSide.render()).find(b => b.label === 'Retry').node.props.onClick()
+  await tick()
+  assert.equal(wakeCount, 0, 'resume returning false must not invoke onWake')
+
+  wakeSide.actions.resume = async () => true
+  wakeSide.actionButtons(wakeSide.render()).find(b => b.label === 'Retry').node.props.onClick()
+  await tick()
+  assert.equal(wakeCount, 1, 'successful resume must invoke onWake')
+})
+
+
+

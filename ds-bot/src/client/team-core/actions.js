@@ -39,6 +39,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
   // Cards of long pastes, numbered as they come; each waits for the shell's attachment.
   let pastes = 0
+  let signInAttempts = 0
   const pasteState = (state, sessionId, blocks) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks } })
   // An action that shows the panel lands the yield with it: when a folded
   // panel's explicit opener fires, the column gives way in the same set.
@@ -50,6 +51,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, 'side') }))
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
+  const clearUi = key => () => { ui.set(state => (state[key] ? { ...state, [key]: null } : state)) }
   let settingsSession = 0
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
   const openSettings = (page = 'overview', id = null, options) => {
@@ -161,10 +163,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       if (!roster.getSnapshot().roomsById[roomId]?.members.includes(botId)) return
       ui.set(state => ({ ...state, groupActivity: { roomId, botId, since, switching } }))
     },
-    closeGroupActivity: () => ui.set(state => (state.groupActivity ? { ...state, groupActivity: null } : state)),
+    closeGroupActivity: clearUi('groupActivity'),
     openExchange: (a, b) => { if (a && b) ui.set(state => ({ ...state, exchange: [a, b] })) },
     openVoice: (id) => { if (id) ui.set(state => ({ ...state, voice: id, menu: null })) },
-    closeVoice: () => { ui.set(state => (state.voice ? { ...state, voice: null } : state)) },
+    closeVoice: clearUi('voice'),
     toggleDetails: (id, force, tab = null) => {
       ui.set((state) => {
         const snap = roster.getSnapshot()
@@ -232,26 +234,32 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings('models'),
-    closeSettings: () => { ui.set(state => (state.settings ? { ...state, settings: null } : state)) },
+    closeSettings: clearUi('settings'),
     openReleaseNotes: (options = {}) => { ui.set(state => ({ ...state, releaseNotes: { mode: 'manual', current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null })) },
-    closeReleaseNotes: () => { ui.set(state => (state.releaseNotes ? { ...state, releaseNotes: null } : state)) },
+    closeReleaseNotes: clearUi('releaseNotes'),
     claimReleaseNotes: version => after(call('release-notes-claim', { version })),
     openAnnouncements: () => { ui.set(state => ({ ...state, announcements: { mode: 'manual', token: Date.now() }, menu: null, palette: null })) },
-    closeAnnouncements: () => { ui.set(state => (state.announcements ? { ...state, announcements: null } : state)) },
+    closeAnnouncements: clearUi('announcements'),
     announcementStatus: () => call('announcement-status'),
     refreshAnnouncements: (force = true) => after(call('announcement-refresh', { force })),
     dismissAnnouncement: ids => after(call('announcement-dismiss', Array.isArray(ids) ? { ids } : { id: ids })),
     setAnnouncementsEnabled: enabled => after(call('announcement-set', { enabled })),
     openMemory: (id) => { ui.set(state => ({ ...state, memory: id, menu: null, palette: null })) },
-    closeMemory: () => { ui.set(state => (state.memory ? { ...state, memory: null } : state)) },
+    closeMemory: clearUi('memory'),
     openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
-    signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
+    signIn: () => {
+      const attempt = ++signInAttempts
+      ui.set(state => ({ ...state, signIn: attempt }))
+      return attempt
+    },
     closeSignIn: () => ui.set(state => ({ ...state, signIn: null })),
+    signInAttempt: () => ui.getSnapshot().signIn ?? null,
+    watchSignIn: listener => ui.subscribe(listener),
     learningAnswer: (id, approve) => after(call('learning-answer', { id, approve })),
     beginAgentRename: sessionId => ui.set(state => ({ ...state, renameAgent: sessionId })),
-    endAgentRename: () => ui.set(state => (state.renameAgent ? { ...state, renameAgent: null } : state)),
+    endAgentRename: clearUi('renameAgent'),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== 'workspace') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
@@ -302,7 +310,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         ? { ...state, taskDeck: null }
         : { ...state, taskDeck: { targetId, taskId: null, token: Date.now() }, approvalOpen: null, goalOpen: null, goalCompose: null, menu: null, palette: null }))
     },
-    closeTaskDeck: () => { ui.set(state => (state.taskDeck ? { ...state, taskDeck: null } : state)) },
+    closeTaskDeck: clearUi('taskDeck'),
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return
       ui.set(state => ({ ...state, details: sessionId, view: 'task', task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, 'details') }))
@@ -391,12 +399,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     reorderPinned: payload => after(call('pin-order', payload)),
     deleteSection: id => after(call('section-delete', { id })),
     beginSectionRename: id => ui.set(state => ({ ...state, renameSection: id })),
-    endSectionRename: () => ui.set(state => (state.renameSection ? { ...state, renameSection: null } : state)),
+    endSectionRename: clearUi('renameSection'),
     deleteRoom: id => after(call('delete-room', { id })),
     openMenu: (menu) => { ui.set(state => ({ ...state, menu, palette: null })) },
-    closeMenu: () => { ui.set(state => (state.menu ? { ...state, menu: null } : state)) },
+    closeMenu: clearUi('menu'),
     closeNewChat: () => { ui.set(state => (state.newChat || state.newChatSection ? { ...state, newChat: null, newChatSection: null } : state)) },
-    closeExchange: () => { ui.set(state => (state.exchange ? { ...state, exchange: null } : state)) },
+    closeExchange: clearUi('exchange'),
     closeOverlay: () => {
       ui.set((state) => {
         const keepPanel = Boolean(state.newChat || state.exchange || state.inbox)
@@ -627,7 +635,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // open, `goalOpen` the room whose goal panel is open, `approvalOpen` the room
     // whose approval panel is open. Goal and approval panels stay mutually exclusive.
     composeGoal: roomId => ui.set(state => ({ ...state, goalCompose: roomId, goalOpen: roomId, approvalOpen: null, taskDeck: null })),
-    closeGoalCompose: () => ui.set(state => (state.goalCompose ? { ...state, goalCompose: null } : state)),
+    closeGoalCompose: clearUi('goalCompose'),
     toggleGoal: roomId => ui.set(state => ({
       ...state,
       goalOpen: state.goalOpen === roomId ? null : roomId,
@@ -635,7 +643,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       taskDeck: state.goalOpen === roomId ? state.taskDeck : null,
     })),
     openGoal: roomId => ui.set(state => ({ ...state, goalOpen: roomId, approvalOpen: null, taskDeck: null })),
-    closeGoal: () => ui.set(state => (state.goalOpen ? { ...state, goalOpen: null } : state)),
+    closeGoal: clearUi('goalOpen'),
     toggleApproval: roomId => ui.set(state => ({
       ...state,
       approvalOpen: state.approvalOpen === roomId ? null : roomId,
@@ -644,7 +652,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       taskDeck: state.approvalOpen === roomId ? state.taskDeck : null,
     })),
     openApproval: roomId => ui.set(state => ({ ...state, approvalOpen: roomId, goalOpen: null, goalCompose: null, taskDeck: null })),
-    closeApproval: () => ui.set(state => (state.approvalOpen ? { ...state, approvalOpen: null } : state)),
+    closeApproval: clearUi('approvalOpen'),
     // Values go out in these requests and never come back in a response.
     secretSet: payload => after(call('secret-set', payload)),
     secretAllow: requestId => after(call('secret-allow', { requestId })),

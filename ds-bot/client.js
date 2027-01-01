@@ -32521,7 +32521,7 @@ __export(new_part_model_exports, {
   runGroupNewPart: () => runGroupNewPart,
   submitNewPart: () => submitNewPart
 });
-function joinNames2(entries3) {
+function joinNames(entries3) {
   const names2 = entries3.map((entry) => typeof entry === "string" ? entry : entry?.name).filter(Boolean);
   const sep = CJK_LIST_LOCALES.has(language()) ? "、" : ", ";
   return names2.join(sep);
@@ -32595,7 +32595,7 @@ function formatGroupNewPartOutcome(result) {
   if (switched.length > 0 && skipped.length === 0) {
     return {
       tone: "success",
-      text: t("Started a clean part for {names}", { names: joinNames2(switched) })
+      text: t("Started a clean part for {names}", { names: joinNames(switched) })
     };
   }
   if (switched.length > 0 && skipped.length > 0) {
@@ -32603,9 +32603,9 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("Started a clean part for {switched}; skipped busy: {busy}; could not switch: {failed}", {
-          switched: joinNames2(switched),
-          busy: joinNames2(busySkipped),
-          failed: joinNames2(failedSkipped)
+          switched: joinNames(switched),
+          busy: joinNames(busySkipped),
+          failed: joinNames(failedSkipped)
         })
       };
     }
@@ -32613,16 +32613,16 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("Started a clean part for {switched}; could not switch: {failed}", {
-          switched: joinNames2(switched),
-          failed: joinNames2(failedSkipped)
+          switched: joinNames(switched),
+          failed: joinNames(failedSkipped)
         })
       };
     }
     return {
       tone: "warn",
       text: t("Started a clean part for {switched}; skipped busy: {busy}", {
-        switched: joinNames2(switched),
-        busy: joinNames2(busySkipped)
+        switched: joinNames(switched),
+        busy: joinNames(busySkipped)
       })
     };
   }
@@ -32631,9 +32631,9 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("{clean} already in a clean part; skipped busy: {busy}; could not switch: {failed}", {
-          clean: joinNames2(alreadyClean),
-          busy: joinNames2(busySkipped),
-          failed: joinNames2(failedSkipped)
+          clean: joinNames(alreadyClean),
+          busy: joinNames(busySkipped),
+          failed: joinNames(failedSkipped)
         })
       };
     }
@@ -32641,16 +32641,16 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("{clean} already in a clean part; could not switch: {failed}", {
-          clean: joinNames2(alreadyClean),
-          failed: joinNames2(failedSkipped)
+          clean: joinNames(alreadyClean),
+          failed: joinNames(failedSkipped)
         })
       };
     }
     return {
       tone: "warn",
       text: t("{clean} already in a clean part; skipped busy: {busy}", {
-        clean: joinNames2(alreadyClean),
-        busy: joinNames2(busySkipped)
+        clean: joinNames(alreadyClean),
+        busy: joinNames(busySkipped)
       })
     };
   }
@@ -32663,22 +32663,22 @@ function formatGroupNewPartOutcome(result) {
     }
     return {
       tone: "info",
-      text: t("{names} are already in a clean part", { names: joinNames2(alreadyClean) })
+      text: t("{names} are already in a clean part", { names: joinNames(alreadyClean) })
     };
   }
   if (busySkipped.length > 0 && failedSkipped.length > 0) {
     return {
       tone: "error",
       text: t("Wait for busy Bots: {busy}; could not switch: {failed}", {
-        busy: joinNames2(busySkipped),
-        failed: joinNames2(failedSkipped)
+        busy: joinNames(busySkipped),
+        failed: joinNames(failedSkipped)
       })
     };
   }
   if (failedSkipped.length > 0) {
     return {
       tone: "error",
-      text: t("Could not start a new part for {names}", { names: joinNames2(failedSkipped) })
+      text: t("Could not start a new part for {names}", { names: joinNames(failedSkipped) })
     };
   }
   if (busySkipped.length > 0) {
@@ -32690,7 +32690,7 @@ function formatGroupNewPartOutcome(result) {
     }
     return {
       tone: "error",
-      text: t("Wait for busy Bots to finish before starting a new part: {names}", { names: joinNames2(busySkipped) })
+      text: t("Wait for busy Bots to finish before starting a new part: {names}", { names: joinNames(busySkipped) })
     };
   }
   return {
@@ -32710,25 +32710,25 @@ async function runGroupNewPart({ room: room2, actions, botIds }) {
   actions.notice?.(outcome.text, { tone: outcome.tone });
   return { result, outcome };
 }
-function liveRoster2(roster) {
+function liveRoster(roster) {
   if (typeof roster?.getSnapshot === "function" && typeof roster?.subscribe === "function") return roster;
   return void 0;
 }
-function readRoster2(roster) {
+function readRoster(roster) {
   return typeof roster?.getSnapshot === "function" ? roster.getSnapshot() : roster;
 }
-function abortError2(signal) {
+function abortError(signal) {
   if (signal?.reason instanceof Error) return signal.reason;
   return new Error("slash adjudication aborted");
 }
-function whenRosterReady2(roster, signal) {
-  const current2 = readRoster2(roster);
+function whenRosterReady(roster, signal) {
+  const current2 = readRoster(roster);
   if (current2?.ready) return Promise.resolve(current2);
-  const live2 = liveRoster2(roster);
-  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL2)));
+  const live2 = liveRoster(roster);
+  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL)));
   return new Promise((resolve2, reject) => {
     if (signal?.aborted) {
-      reject(abortError2(signal));
+      reject(abortError(signal));
       return;
     }
     let gate = true;
@@ -32748,7 +32748,7 @@ function whenRosterReady2(roster, signal) {
     };
     const onAbort = () => {
       stop();
-      reject(abortError2(signal));
+      reject(abortError(signal));
     };
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
     off = live2.subscribe(() => {
@@ -32761,9 +32761,9 @@ function whenRosterReady2(roster, signal) {
 function resolveNewPartCommand(roster, sessionId, parsed, envelope2 = {}) {
   const surface = newPartSurface(roster, sessionId);
   if (surface === "other") return void 0;
-  if (surface !== "bot" && surface !== "group") throw new Error(t(LOADING_REFUSAL2));
+  if (surface !== "bot" && surface !== "group") throw new Error(t(LOADING_REFUSAL));
   if ((envelope2.attachments ?? 0) > 0 || (envelope2.quotes ?? 0) > 0) {
-    throw new Error(t(ATTACHMENT_REFUSAL2));
+    throw new Error(t(ATTACHMENT_REFUSAL));
   }
   if (surface === "bot") {
     const bot = roster.byId?.[sessionId];
@@ -32776,7 +32776,7 @@ function resolveNewPartCommand(roster, sessionId, parsed, envelope2 = {}) {
   const parsedArgs = parseGroupNewPartArgs(parsed.args, room2, roster);
   if (!parsedArgs.ok) {
     if (parsedArgs.error === "unknown-member") {
-      throw new Error(t("Unknown group member: {names}", { names: joinNames2(parsedArgs.unknown) }));
+      throw new Error(t("Unknown group member: {names}", { names: joinNames(parsedArgs.unknown) }));
     }
     throw new Error(t(GROUP_ARGS_REFUSAL));
   }
@@ -32792,7 +32792,7 @@ function newPartQueryMatches(query) {
 function matchNewPartSpace(roster, sessionId, token) {
   const parsed = parseNewPartLine(token);
   if (!parsed || !parsed.bare) return void 0;
-  const snap = readRoster2(roster);
+  const snap = readRoster(roster);
   if (!snap?.ready) return void 0;
   const surface = newPartSurface(snap, sessionId);
   if (surface !== "bot" && surface !== "group") return void 0;
@@ -32803,7 +32803,7 @@ function matchNewPartSpace(roster, sessionId, token) {
 async function matchNewPartClaim(roster, sessionId, token, signal) {
   const parsed = parseNewPartLine(token);
   if (!parsed || !parsed.bare) return void 0;
-  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
+  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
   const surface = newPartSurface(snap, sessionId);
   if (surface !== "bot" && surface !== "group") return void 0;
   const entry = surface === "group" ? snap.roomsById?.[sessionId] : snap.byId?.[sessionId];
@@ -32815,7 +32815,7 @@ async function matchNewPartEnter(roster, sessionId, line, envelope2, signal) {
   if (!parsed) return void 0;
   const attachments = envelope2?.attachments ?? 0;
   const quotes = envelope2?.quotes ?? 0;
-  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
+  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
   const resolved = resolveNewPartCommand(snap, sessionId, parsed, { attachments, quotes });
   if (resolved === void 0) return void 0;
   return { claim: true, resolved };
@@ -32823,7 +32823,7 @@ async function matchNewPartEnter(roster, sessionId, line, envelope2, signal) {
 async function submitNewPart({ roster, sessionId, line, args, attachments = [], quotes = 0, actions }) {
   const parsed = line !== void 0 ? parseNewPartLine(line) : { token: "/new-part", args: String(args ?? ""), bare: String(args ?? "").trim() === "", isAlias: false };
   if (!parsed) throw new Error(t(UNAVAILABLE_REFUSAL));
-  const snap = readRoster2(roster);
+  const snap = readRoster(roster);
   const resolved = resolveNewPartCommand(snap, sessionId, parsed, {
     attachments: Array.isArray(attachments) ? attachments.length : Number(attachments) || 0,
     quotes
@@ -32838,7 +32838,7 @@ async function submitNewPart({ roster, sessionId, line, args, attachments = [], 
   await runGroupNewPart({ room: resolved.room, actions, botIds: resolved.botIds });
   return { kind: "success" };
 }
-var NEW_PART_SOURCE, LOADING_REFUSAL2, ATTACHMENT_REFUSAL2, OLDER_PART_REFUSAL, DM_ARGS_REFUSAL, GROUP_ARGS_REFUSAL, CHAT_GONE_REFUSAL, UNAVAILABLE_REFUSAL, CJK_LIST_LOCALES;
+var NEW_PART_SOURCE, LOADING_REFUSAL, ATTACHMENT_REFUSAL, OLDER_PART_REFUSAL, DM_ARGS_REFUSAL, GROUP_ARGS_REFUSAL, CHAT_GONE_REFUSAL, UNAVAILABLE_REFUSAL, CJK_LIST_LOCALES;
 var init_new_part_model = __esm({
   "src/client/new-part-model.js"() {
     init_text();
@@ -32846,8 +32846,8 @@ var init_new_part_model = __esm({
     init_mentions();
     init_new_part_syntax();
     NEW_PART_SOURCE = "ds-bot-new-part";
-    LOADING_REFUSAL2 = "DS Bot is still loading this chat.";
-    ATTACHMENT_REFUSAL2 = "/new-part does not take attachments.";
+    LOADING_REFUSAL = "DS Bot is still loading this chat.";
+    ATTACHMENT_REFUSAL = "/new-part does not take attachments.";
     OLDER_PART_REFUSAL = "Open the current part to start a new part.";
     DM_ARGS_REFUSAL = "Use /new-part with no arguments in a direct chat.";
     GROUP_ARGS_REFUSAL = "Use /new-part for all idle Bots, or /new-part @Bot to pick specific members.";
@@ -43719,12 +43719,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
+  let signInAttempts = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
   const openSideChat = (sessionId, chatId) => {
     ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side") }));
   };
   const clearShortcutsPatch = (state) => state.shortcuts ? { shortcuts: false } : {};
+  const clearUi = (key) => () => {
+    ui.set((state) => state[key] ? { ...state, [key]: null } : state);
+  };
   let settingsSession = 0;
   const openSettings = (page = "overview", id = null, options) => {
     ui.set((state) => {
@@ -43845,16 +43849,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       if (!roster.getSnapshot().roomsById[roomId]?.members.includes(botId)) return;
       ui.set((state) => ({ ...state, groupActivity: { roomId, botId, since, switching } }));
     },
-    closeGroupActivity: () => ui.set((state) => state.groupActivity ? { ...state, groupActivity: null } : state),
+    closeGroupActivity: clearUi("groupActivity"),
     openExchange: (a, b2) => {
       if (a && b2) ui.set((state) => ({ ...state, exchange: [a, b2] }));
     },
     openVoice: (id) => {
       if (id) ui.set((state) => ({ ...state, voice: id, menu: null }));
     },
-    closeVoice: () => {
-      ui.set((state) => state.voice ? { ...state, voice: null } : state);
-    },
+    closeVoice: clearUi("voice"),
     toggleDetails: (id, force, tab = null) => {
       ui.set((state) => {
         const snap = roster.getSnapshot();
@@ -43924,22 +43926,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
     openModels: () => openSettings("models"),
-    closeSettings: () => {
-      ui.set((state) => state.settings ? { ...state, settings: null } : state);
-    },
+    closeSettings: clearUi("settings"),
     openReleaseNotes: (options = {}) => {
       ui.set((state) => ({ ...state, releaseNotes: { mode: "manual", current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null }));
     },
-    closeReleaseNotes: () => {
-      ui.set((state) => state.releaseNotes ? { ...state, releaseNotes: null } : state);
-    },
+    closeReleaseNotes: clearUi("releaseNotes"),
     claimReleaseNotes: (version2) => after(call2("release-notes-claim", { version: version2 })),
     openAnnouncements: () => {
       ui.set((state) => ({ ...state, announcements: { mode: "manual", token: Date.now() }, menu: null, palette: null }));
     },
-    closeAnnouncements: () => {
-      ui.set((state) => state.announcements ? { ...state, announcements: null } : state);
-    },
+    closeAnnouncements: clearUi("announcements"),
     announcementStatus: () => call2("announcement-status"),
     refreshAnnouncements: (force = true) => after(call2("announcement-refresh", { force })),
     dismissAnnouncement: (ids) => after(call2("announcement-dismiss", Array.isArray(ids) ? { ids } : { id: ids })),
@@ -43947,19 +43943,23 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openMemory: (id) => {
       ui.set((state) => ({ ...state, memory: id, menu: null, palette: null }));
     },
-    closeMemory: () => {
-      ui.set((state) => state.memory ? { ...state, memory: null } : state);
-    },
+    closeMemory: clearUi("memory"),
     openConnectors: () => {
       ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
     },
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings("plugins", focus),
-    signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
+    signIn: () => {
+      const attempt = ++signInAttempts;
+      ui.set((state) => ({ ...state, signIn: attempt }));
+      return attempt;
+    },
     closeSignIn: () => ui.set((state) => ({ ...state, signIn: null })),
+    signInAttempt: () => ui.getSnapshot().signIn ?? null,
+    watchSignIn: (listener) => ui.subscribe(listener),
     learningAnswer: (id, approve) => after(call2("learning-answer", { id, approve })),
     beginAgentRename: (sessionId) => ui.set((state) => ({ ...state, renameAgent: sessionId })),
-    endAgentRename: () => ui.set((state) => state.renameAgent ? { ...state, renameAgent: null } : state),
+    endAgentRename: clearUi("renameAgent"),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== "workspace") return;
       ui.set((state) => state.details && state.view !== view ? { ...state, view, ...view === "details" ? { tab: null } : {}, panelYield: yieldTo(state, view) } : state);
@@ -44007,9 +44007,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       if (!targetId) return;
       ui.set((state) => state.taskDeck?.targetId === targetId ? { ...state, taskDeck: null } : { ...state, taskDeck: { targetId, taskId: null, token: Date.now() }, approvalOpen: null, goalOpen: null, goalCompose: null, menu: null, palette: null });
     },
-    closeTaskDeck: () => {
-      ui.set((state) => state.taskDeck ? { ...state, taskDeck: null } : state);
-    },
+    closeTaskDeck: clearUi("taskDeck"),
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return;
       ui.set((state) => ({ ...state, details: sessionId, view: "task", task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, "details") }));
@@ -44094,20 +44092,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     reorderPinned: (payload) => after(call2("pin-order", payload)),
     deleteSection: (id) => after(call2("section-delete", { id })),
     beginSectionRename: (id) => ui.set((state) => ({ ...state, renameSection: id })),
-    endSectionRename: () => ui.set((state) => state.renameSection ? { ...state, renameSection: null } : state),
+    endSectionRename: clearUi("renameSection"),
     deleteRoom: (id) => after(call2("delete-room", { id })),
     openMenu: (menu) => {
       ui.set((state) => ({ ...state, menu, palette: null }));
     },
-    closeMenu: () => {
-      ui.set((state) => state.menu ? { ...state, menu: null } : state);
-    },
+    closeMenu: clearUi("menu"),
     closeNewChat: () => {
       ui.set((state) => state.newChat || state.newChatSection ? { ...state, newChat: null, newChatSection: null } : state);
     },
-    closeExchange: () => {
-      ui.set((state) => state.exchange ? { ...state, exchange: null } : state);
-    },
+    closeExchange: clearUi("exchange"),
     closeOverlay: () => {
       ui.set((state) => {
         const keepPanel = Boolean(state.newChat || state.exchange || state.inbox);
@@ -44332,7 +44326,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // open, `goalOpen` the room whose goal panel is open, `approvalOpen` the room
     // whose approval panel is open. Goal and approval panels stay mutually exclusive.
     composeGoal: (roomId) => ui.set((state) => ({ ...state, goalCompose: roomId, goalOpen: roomId, approvalOpen: null, taskDeck: null })),
-    closeGoalCompose: () => ui.set((state) => state.goalCompose ? { ...state, goalCompose: null } : state),
+    closeGoalCompose: clearUi("goalCompose"),
     toggleGoal: (roomId) => ui.set((state) => ({
       ...state,
       goalOpen: state.goalOpen === roomId ? null : roomId,
@@ -44340,7 +44334,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       taskDeck: state.goalOpen === roomId ? state.taskDeck : null
     })),
     openGoal: (roomId) => ui.set((state) => ({ ...state, goalOpen: roomId, approvalOpen: null, taskDeck: null })),
-    closeGoal: () => ui.set((state) => state.goalOpen ? { ...state, goalOpen: null } : state),
+    closeGoal: clearUi("goalOpen"),
     toggleApproval: (roomId) => ui.set((state) => ({
       ...state,
       approvalOpen: state.approvalOpen === roomId ? null : roomId,
@@ -44349,7 +44343,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       taskDeck: state.approvalOpen === roomId ? state.taskDeck : null
     })),
     openApproval: (roomId) => ui.set((state) => ({ ...state, approvalOpen: roomId, goalOpen: null, goalCompose: null, taskDeck: null })),
-    closeApproval: () => ui.set((state) => state.approvalOpen ? { ...state, approvalOpen: null } : state),
+    closeApproval: clearUi("approvalOpen"),
     // Values go out in these requests and never come back in a response.
     secretSet: (payload) => after(call2("secret-set", payload)),
     secretAllow: (requestId) => after(call2("secret-allow", { requestId })),
@@ -87486,6 +87480,7 @@ function isConsecutiveRecoverableCode(code, status) {
 var import_react71 = require("react");
 init_text();
 init_i18n();
+init_new_part_model();
 var OFFICIAL = "deepseek-official";
 var ACCOUNT = "deepseek-account";
 var TOP_UP_URL = "https://platform.deepseek.com/top_up";
@@ -87645,28 +87640,33 @@ var FIX_LABELS = {
 var NO_SUBSCRIBE = () => () => {
 };
 var NO_VIEW = () => null;
-function useAccountView(actions) {
-  const entry = actions.signInEntry?.() ?? null;
+function useAccountView(actions, active = true) {
+  const entry = active ? actions?.signInEntry?.() ?? null : null;
   const ops = (0, import_react71.useMemo)(() => entry?.inject?.() ?? {}, [entry]);
-  const source = ops.hooks?.account;
+  const source = active ? ops.hooks?.account : void 0;
   const read = source ? () => source.getSnapshot()?.view ?? null : NO_VIEW;
   return (0, import_react71.useSyncExternalStore)(source?.subscribe ?? NO_SUBSCRIBE, read, read);
+}
+function useSignInAttempt(actions, active = true) {
+  const subscribe2 = active && typeof actions?.watchSignIn === "function" ? actions.watchSignIn : NO_SUBSCRIBE;
+  const read = active && typeof actions?.signInAttempt === "function" ? () => actions.signInAttempt() ?? null : NO_VIEW;
+  return (0, import_react71.useSyncExternalStore)(subscribe2, read, read);
 }
 var topUpOf = (view) => {
   const url = view?.links?.topUpUrl;
   return typeof url === "string" && url.startsWith("https://") ? url : void 0;
 };
 function accountModel(roster) {
-  const models2 = (roster.models ?? []).filter((model) => model.provider === ACCOUNT);
-  return (models2.find((model) => model.ref === roster.defaultModel) ?? models2[0])?.ref;
+  const models2 = (roster?.models ?? []).filter((model) => model.provider === ACCOUNT);
+  return (models2.find((model) => model.ref === roster?.defaultModel) ?? models2[0])?.ref;
 }
 var providerOf = (bot, roster) => {
   const ref = bot?.model ?? bot?.appliedModel;
   if (!ref) return void 0;
-  return (roster.models ?? []).find((model) => model.ref === ref)?.provider ?? ref.split("/")[0];
+  return (roster?.models ?? []).find((model) => model.ref === ref)?.provider ?? ref.split("/")[0];
 };
 var KNOWN_PROVIDERS = { "deepseek-official": "DeepSeek", "deepseek-account": "DeepSeek account" };
-var providerName = (roster, provider) => provider === void 0 ? t("The model service") : (roster.models ?? []).find((model) => model.provider === provider)?.providerName ?? (KNOWN_PROVIDERS[provider] ? t(KNOWN_PROVIDERS[provider]) : provider);
+var providerName = (roster, provider) => provider === void 0 ? t("The model service") : (roster?.models ?? []).find((model) => model.provider === provider)?.providerName ?? (KNOWN_PROVIDERS[provider] ? t(KNOWN_PROVIDERS[provider]) : provider);
 function failureFacts(data, blocked) {
   const facts2 = [];
   if (data.code) facts2.push(["Code", t("Code"), data.code]);
@@ -87929,56 +87929,493 @@ function groupFailureHint(code) {
       return t("Switch its model or ask it to go on.");
   }
 }
-function GroupFailureEvent({ reply, bot }) {
+var DISMISSED_GROUP_FAILURES_KEY = "ds-bot.dismissed-group-failures.v1";
+var DISMISSED_GROUP_FAILURES_MAX = 200;
+var dismissedGroupFailuresFallback = /* @__PURE__ */ new Set();
+var dismissedStorageCache = /* @__PURE__ */ new WeakMap();
+function storageOf(name) {
+  try {
+    const store = globalThis[name];
+    if (typeof store?.getItem === "function" && typeof store?.setItem === "function") {
+      return store;
+    }
+  } catch {
+  }
+  return null;
+}
+function readDismissedSetFrom(storage) {
+  if (storage === null) return null;
+  try {
+    const raw = storage.getItem(DISMISSED_GROUP_FAILURES_KEY);
+    if (!raw) return null;
+    const cached = dismissedStorageCache.get(storage);
+    if (cached !== void 0 && cached.raw === raw) return cached.set;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const set = /* @__PURE__ */ new Set();
+    for (const item of parsed) {
+      if (typeof item === "string" && item !== "") set.add(item);
+    }
+    dismissedStorageCache.set(storage, { raw, set });
+    return set;
+  } catch {
+    return null;
+  }
+}
+function writeDismissedKeysTo(storage, keys) {
+  if (storage === null) return false;
+  try {
+    const next = new Set(readDismissedSetFrom(storage) ?? []);
+    for (const key of keys) {
+      if (!key) continue;
+      next.delete(key);
+      next.add(key);
+    }
+    const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX);
+    const raw = JSON.stringify(list);
+    storage.setItem(DISMISSED_GROUP_FAILURES_KEY, raw);
+    dismissedStorageCache.set(storage, { raw, set: new Set(list) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function isGroupFailureDismissed(key) {
+  if (!key) return false;
+  if (dismissedGroupFailuresFallback.has(key)) return true;
+  if (readDismissedSetFrom(storageOf("localStorage"))?.has(key) === true) return true;
+  if (readDismissedSetFrom(storageOf("sessionStorage"))?.has(key) === true) return true;
+  return false;
+}
+function recordDismissedGroupFailures(keys) {
+  const unique = [];
+  for (const key of keys) {
+    if (key && !unique.includes(key)) unique.push(key);
+  }
+  if (unique.length === 0) return;
+  const pending = dismissedGroupFailuresFallback.size > 0 ? [...Array.from(dismissedGroupFailuresFallback).filter((item) => !unique.includes(item)), ...unique] : unique;
+  if (writeDismissedKeysTo(storageOf("localStorage"), pending)) {
+    dismissedGroupFailuresFallback.clear();
+    return;
+  }
+  if (writeDismissedKeysTo(storageOf("sessionStorage"), pending)) {
+    dismissedGroupFailuresFallback.clear();
+    return;
+  }
+  for (const key of unique) {
+    dismissedGroupFailuresFallback.delete(key);
+    dismissedGroupFailuresFallback.add(key);
+  }
+  while (dismissedGroupFailuresFallback.size > DISMISSED_GROUP_FAILURES_MAX) {
+    const oldest = dismissedGroupFailuresFallback.values().next().value;
+    if (oldest === void 0) break;
+    dismissedGroupFailuresFallback.delete(oldest);
+  }
+}
+function replyTimestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return void 0;
+}
+function groupBlockedForFailure(bot, reply, roomId, memberSessionId) {
+  const blocked = bot?.blocked;
+  if (blocked == null || blocked.code !== reply?.code) return void 0;
+  const roomMatches = roomId !== void 0 && (blocked.roomId === roomId || blocked.roomId === void 0 && memberSessionId !== void 0 && blocked.sessionId === memberSessionId);
+  if (!roomMatches) return void 0;
+  const replySessionId = typeof reply?.sessionId === "string" && reply.sessionId !== "" ? reply.sessionId : void 0;
+  const expectedSessionId = replySessionId ?? memberSessionId;
+  if (expectedSessionId !== void 0 && blocked.sessionId !== void 0 && blocked.sessionId !== expectedSessionId) {
+    return void 0;
+  }
+  if (reply?.status !== void 0 && blocked.status !== void 0 && blocked.status !== reply.status) {
+    return void 0;
+  }
+  if (reply?.requestId && blocked.requestId && blocked.requestId !== reply.requestId) {
+    return void 0;
+  }
+  const confirmedByRequest = Boolean(reply?.requestId && blocked.requestId === reply.requestId);
+  const replyTime = replyTimestampMs(reply?.time);
+  const blockedAt = typeof blocked.at === "number" && Number.isFinite(blocked.at) ? blocked.at : void 0;
+  if (!confirmedByRequest && replyTime !== void 0 && blockedAt !== void 0 && blockedAt > replyTime) {
+    return void 0;
+  }
+  const confirmedBySession = expectedSessionId !== void 0 && blocked.sessionId === expectedSessionId;
+  const confirmedByTime = replyTime !== void 0 && blockedAt !== void 0 && blockedAt <= replyTime;
+  if (!confirmedBySession && !confirmedByRequest && !confirmedByTime) return void 0;
+  return blocked;
+}
+function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions, liveFailure = false, callId, replyIndex, onWake }) {
   const [open, setOpen] = (0, import_react71.useState)(false);
   const [copied, setCopied] = (0, import_react71.useState)(false);
-  const reason = failureLabelWithStatus(reply.code, reply.status, reply.text);
+  const [keyingTarget, setKeyingTarget] = (0, import_react71.useState)(null);
+  const [retry, setRetry] = (0, import_react71.useState)("idle");
+  const [switching, setSwitching] = (0, import_react71.useState)("idle");
+  const [dismissing, setDismissing] = (0, import_react71.useState)("idle");
+  const [dismissedKey, setDismissedKey] = (0, import_react71.useState)(null);
+  const [dismissedToken, setDismissedToken] = (0, import_react71.useState)(null);
+  const [joining, setJoining] = (0, import_react71.useState)(null);
+  const [error, setError] = (0, import_react71.useState)("");
+  const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1;
+  const replySessionId = typeof reply.sessionId === "string" && reply.sessionId !== "" ? reply.sessionId : void 0;
+  const currentMemberSession = room2?.memberSessions?.[bot?.id] ?? room2?.sessions?.[bot?.id];
+  const staleSession = replySessionId !== void 0 && currentMemberSession !== void 0 && currentMemberSession !== replySessionId;
+  const memberInRoom = !Array.isArray(room2?.members) || room2.members.includes(bot?.id);
+  const canInteract = liveFailure && !staleSession && room2?.id !== void 0 && bot?.id !== void 0 && memberInRoom && !roster?.readOnly && actions !== void 0 && actions !== null;
+  const account = useAccountView(actions, canInteract);
+  const signedIn = account?.status === "credential-stored";
+  const signInAttempt = useSignInAttempt(actions, canInteract && joining !== null);
+  const tracksSignIn = typeof actions?.watchSignIn === "function" && typeof actions?.signInAttempt === "function";
+  const topUp = topUpOf(account);
+  const hasReliableTime = typeof reply.time === "number" && Number.isFinite(reply.time) || typeof reply.time === "string" && reply.time.trim() !== "";
+  const hasRoomSeq = Number.isInteger(reply.roomSeq);
+  const hasRequestId = typeof reply.requestId === "string" && reply.requestId.trim() !== "";
+  const hasEventIdentity = hasReliableTime || hasRequestId;
+  const hasRowIdentity = callId !== void 0 && callId !== "" && Number.isInteger(replyIndex);
+  const hasNonSeqIdentity = hasEventIdentity || hasRowIdentity;
+  const rowIdentityPart = !hasEventIdentity && hasRowIdentity ? `${callId}#${replyIndex}` : "";
+  const baseFailureToken = `${replySessionId ?? ""}:${reply.code ?? ""}:${hasReliableTime ? reply.time : ""}:${hasRequestId ? reply.requestId : ""}:${rowIdentityPart}:${repeatCount}`;
+  const failureToken = `${hasRoomSeq ? reply.roomSeq : ""}:${baseFailureToken}`;
+  const interactionToken = hasNonSeqIdentity ? baseFailureToken : failureToken;
+  const activeTokenRef = (0, import_react71.useRef)(interactionToken);
+  activeTokenRef.current = interactionToken;
+  const mountedRef = (0, import_react71.useRef)(true);
+  (0, import_react71.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isCurrentToken = (token) => mountedRef.current && activeTokenRef.current === token;
+  const canPersistDismiss = hasRoomSeq || hasNonSeqIdentity;
+  const dismissKey = room2?.id !== void 0 && bot?.id !== void 0 && canPersistDismiss ? `${room2.id}:${bot.id}:${failureToken}` : null;
+  const fallbackDismissKey = room2?.id !== void 0 && bot?.id !== void 0 && hasRoomSeq && hasNonSeqIdentity ? `${room2.id}:${bot.id}::${baseFailureToken}` : null;
+  const dismissed = canInteract && (dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey)) || fallbackDismissKey !== null && (dismissedKey === fallbackDismissKey || isGroupFailureDismissed(fallbackDismissKey)) || dismissedToken === interactionToken);
+  const interactive = canInteract && !dismissed;
+  const knownMemberSessionId = replySessionId ?? currentMemberSession;
+  const blocked = interactive ? groupBlockedForFailure(bot, reply, room2?.id, knownMemberSessionId) : void 0;
+  const memberSessionId = knownMemberSessionId ?? blocked?.sessionId;
+  const host = interactive && memberSessionId ? bot?.failures?.[memberSessionId] : void 0;
+  const currentProvider = providerOf(bot, roster);
+  const provider = blocked?.provider ?? currentProvider ?? host?.provider;
+  const keyTarget = `${interactionToken}:${room2?.id ?? ""}:${bot?.id ?? ""}:${memberSessionId ?? ""}:${provider ?? ""}`;
+  const keying = interactive && keyingTarget === keyTarget;
+  const status = interactive ? reply.status ?? blocked?.status : reply.status;
+  const requestId = interactive ? reply.requestId ?? blocked?.requestId : reply.requestId;
+  const reason = failureLabelWithStatus(reply.code, status, reply.text);
   const hint = groupFailureHint(reply.code);
-  const extracted = shouldShowProviderReason(reply.code, reply.status, reply.text) ? extractProviderReason(reply.text, reply.code, reply.status) : "";
+  const extracted = shouldShowProviderReason(reply.code, status, reply.text) ? extractProviderReason(reply.text, reply.code, status) : "";
   const detail = extracted !== "" && extracted !== reason ? extracted : "";
   const facts2 = failureFacts({
     code: reply.code,
-    status: reply.status,
-    requestId: reply.requestId,
+    status,
+    requestId,
     message: reply.text
-  });
-  const title = [reply.code, reply.status, isAuthLikeFailure(reply.code, reply.status) ? "" : reply.text].filter(Boolean).join(" · ") || void 0;
+  }, blocked);
+  const title = [reply.code, status, isAuthLikeFailure(reply.code, status) ? "" : reply.text].filter(Boolean).join(" · ") || void 0;
   const copy2 = () => {
     const text = facts2.map(([name, , value]) => `${name}: ${value}`).join("\n");
     const writer = navigator.clipboard?.writeText;
     if (typeof writer !== "function") return;
     void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => {
+      if (!mountedRef.current) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1e3);
+      setTimeout(() => {
+        if (mountedRef.current) setCopied(false);
+      }, 1e3);
     }).catch(() => {
     });
   };
-  const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1;
-  const failBadges = [
-    renderRepeatBadge(repeatCount, "repeat"),
-    facts2.length > 0 ? (0, import_react71.createElement)("span", { key: "toggle", className: "bt-fail-row-toggle-label" }, open ? t("Hide details") : t("Details")) : null
-  ].filter(Boolean);
+  const moveToAccount = () => {
+    const model = accountModel(roster);
+    if (model === void 0) {
+      actions?.showDetails?.(bot?.id ?? sessionId);
+      return;
+    }
+    if (model === bot?.model || typeof actions?.updateBot !== "function") return;
+    const token = interactionToken;
+    setError("");
+    void Promise.resolve(actions.updateBot(bot.id, { model })).catch((failure) => {
+      if (!isCurrentToken(token)) return;
+      setError(hostText(failure?.message ?? String(failure)));
+    });
+  };
+  const listed = accountModel(roster);
+  (0, import_react71.useEffect)(() => {
+    setRetry("idle");
+    setSwitching("idle");
+    setDismissing("idle");
+    setJoining(null);
+    setKeyingTarget(null);
+    setError("");
+  }, [interactionToken]);
+  (0, import_react71.useEffect)(() => {
+    setKeyingTarget(null);
+  }, [keyTarget]);
+  (0, import_react71.useEffect)(() => {
+    if (!interactive) {
+      setJoining(null);
+      setKeyingTarget(null);
+    }
+  }, [interactive]);
+  (0, import_react71.useEffect)(() => {
+    if (joining === null) return void 0;
+    if (!interactive || joining.token !== interactionToken) {
+      setJoining(null);
+      return void 0;
+    }
+    if (joining.attempt !== null && signInAttempt !== null && signInAttempt !== joining.attempt) {
+      setJoining(null);
+      return void 0;
+    }
+    if (!signedIn) {
+      if (joining.attempt !== null && signInAttempt !== joining.attempt) setJoining(null);
+      return void 0;
+    }
+    if (bot === void 0 || bot.model !== joining.from) {
+      setJoining(null);
+      return void 0;
+    }
+    if (listed !== void 0) {
+      setJoining(null);
+      moveToAccount();
+      return void 0;
+    }
+    void actions?.refreshModels?.();
+    const timer3 = setTimeout(() => {
+      setJoining(null);
+      actions?.showDetails?.(bot.id ?? sessionId);
+    }, ACCOUNT_MODELS_WAIT_MS);
+    return () => clearTimeout(timer3);
+  }, [joining, interactive, interactionToken, signInAttempt, signedIn, listed, bot?.model]);
+  const label = t("{name} stopped: {reason}. {hint}", { name: bot.name, reason, hint });
+  const settled = () => {
+    const failBadges = [
+      renderRepeatBadge(repeatCount, "repeat"),
+      facts2.length > 0 ? (0, import_react71.createElement)("span", { key: "toggle", className: "bt-fail-row-toggle-label" }, open ? t("Hide details") : t("Details")) : null
+    ].filter(Boolean);
+    return (0, import_react71.createElement)(
+      DeepViewRow,
+      {
+        className: "bt-event bt-event-error bt-fail-row",
+        headClassName: facts2.length > 0 ? "bt-fail-row-toggle" : "",
+        isError: true,
+        label,
+        summary: detail && !open ? (0, import_react71.createElement)("span", { className: "bt-fail-row-reason", "data-provider-reason": "" }, detail) : null,
+        summaryTitle: detail || void 0,
+        badges: failBadges.length > 0 ? failBadges : null,
+        hasBody: facts2.length > 0,
+        expanded: open,
+        onToggle: facts2.length > 0 ? () => setOpen((value) => !value) : null,
+        dataAttrs: { role: "status", title }
+      },
+      (0, import_react71.createElement)(
+        "div",
+        { className: "bt-fail-row-details" },
+        (0, import_react71.createElement)("dl", null, facts2.map(([name, labelText, value]) => [(0, import_react71.createElement)("dt", { key: `${name}:t` }, labelText), (0, import_react71.createElement)("dd", { key: `${name}:d` }, value)])),
+        (0, import_react71.createElement)("button", { type: "button", className: "bt-fail-copy", onClick: copy2 }, copied ? (0, import_react71.createElement)(CheckIcon) : (0, import_react71.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
+      )
+    );
+  };
+  if (!interactive) return settled();
+  const official = provider === OFFICIAL;
+  const canSignIn = typeof actions.signIn === "function" && actions.canSignIn?.() === true;
+  const keyHere = typeof actions.setProviderKey === "function" && provider !== void 0;
+  const keyElsewhere = official && actions.openHarnessOnboarding ? () => actions.openHarnessOnboarding(OFFICIAL) : manageModels(actions);
+  const viaAccount = () => {
+    if (signedIn) {
+      moveToAccount();
+      return;
+    }
+    const returned = actions.signIn();
+    const attempt = typeof returned === "number" ? returned : actions.signInAttempt?.();
+    setJoining({
+      from: bot.model,
+      token: interactionToken,
+      attempt: tracksSignIn && typeof attempt === "number" ? attempt : null
+    });
+  };
+  const cancelJoining = (fn2) => typeof fn2 === "function" ? (...args) => {
+    setJoining(null);
+    return fn2(...args);
+  } : void 0;
+  const toggleKeying = () => {
+    setJoining(null);
+    setKeyingTarget((value) => value === keyTarget ? null : keyTarget);
+  };
+  const withBotName = (list) => Array.isArray(list) ? list.map((entry) => entry && typeof entry === "object" && !entry.name && bot?.name ? { ...entry, name: bot.name } : entry) : [];
+  const startCleanPart = () => {
+    if (switching !== "idle" || typeof actions.groupNewPart !== "function") return;
+    const token = interactionToken;
+    setJoining(null);
+    setSwitching("busy");
+    setError("");
+    void Promise.resolve(actions.groupNewPart(room2.id, { botIds: [bot.id] })).then((result) => {
+      if (!isCurrentToken(token)) return;
+      const switched = Array.isArray(result?.switched) ? result.switched : [];
+      if (switched.length > 0) {
+        setSwitching("sent");
+        return;
+      }
+      const normalized2 = result && typeof result === "object" ? {
+        ...result,
+        alreadyClean: withBotName(result.alreadyClean),
+        skipped: withBotName(result.skipped)
+      } : result;
+      setSwitching("idle");
+      setError(formatGroupNewPartOutcome(normalized2).text);
+    }, (failure) => {
+      if (!isCurrentToken(token)) return;
+      setSwitching("idle");
+      setError(hostText(failure?.message ?? String(failure)));
+    });
+  };
+  const runs = {
+    key: keyHere ? toggleKeying : cancelJoining(keyElsewhere),
+    rekey: keyHere ? toggleKeying : cancelJoining(keyElsewhere),
+    "sign-in": viaAccount,
+    "use-account": viaAccount,
+    "sign-in-again": cancelJoining(() => actions.signIn()),
+    "new-part": typeof actions.groupNewPart === "function" ? startCleanPart : void 0,
+    model: typeof actions.showDetails === "function" ? () => {
+      setJoining(null);
+      actions.showDetails(bot.id);
+    } : void 0,
+    "model-settings": cancelJoining(manageModels(actions))
+  };
+  const fixes = fixesFor(reply.code, { canSignIn, official, topUp: topUp !== void 0, onAccount: provider === ACCOUNT }).filter((fix) => fix === "top-up" || runs[fix] !== void 0);
+  const repeatedCleanPart = !fixes.includes("new-part") && repeatCount >= 2 && isConsecutiveRecoverableCode(reply.code, status) && typeof actions.groupNewPart === "function";
+  const hasResumeTarget = memberSessionId !== void 0 || blocked?.code === "PART_SWITCH_FAILED";
+  const retrying = reply.delegated !== true && hasResumeTarget && typeof actions.resume === "function" && retryShownForFailure(bot, reply.code, memberSessionId);
+  const retryFirst = retrying && (fixes.length === 0 || CREDENTIAL_CODES.has(reply.code));
+  const resume = () => {
+    if (retry !== "idle") return;
+    const token = interactionToken;
+    setJoining(null);
+    setRetry("busy");
+    setError("");
+    void Promise.resolve(actions.resume(bot.id, { ...memberSessionId === void 0 ? {} : { sessionId: memberSessionId }, roomId: room2.id })).then((result) => {
+      if (!isCurrentToken(token)) return;
+      if (result === false || result?.resumed === false) {
+        setRetry("idle");
+        return;
+      }
+      setRetry("sent");
+      onWake?.();
+    }, (failure) => {
+      if (!isCurrentToken(token)) return;
+      setRetry("idle");
+      setError(hostText(failure?.message ?? String(failure)));
+    });
+  };
+  const markDismissed = (token = interactionToken, primaryKey = dismissKey, fallbackKey = fallbackDismissKey) => {
+    const keysToPersist = [primaryKey, fallbackKey].filter(Boolean);
+    if (keysToPersist.length > 0) {
+      recordDismissedGroupFailures(keysToPersist);
+    }
+    if (!isCurrentToken(token)) return;
+    setJoining(null);
+    setKeyingTarget(null);
+    if (primaryKey !== null) {
+      setDismissedKey(primaryKey);
+    } else {
+      setDismissedToken(token);
+    }
+  };
+  const dismiss = () => {
+    if (dismissing !== "idle") return;
+    const token = interactionToken;
+    const primaryKey = dismissKey;
+    const fallbackKey = fallbackDismissKey;
+    setJoining(null);
+    setKeyingTarget(null);
+    if (blocked === void 0 || typeof actions.dismissBlocked !== "function") {
+      markDismissed(token, primaryKey, fallbackKey);
+      return;
+    }
+    setDismissing("busy");
+    setError("");
+    void Promise.resolve(actions.dismissBlocked(bot.id, blocked.at)).then(() => {
+      if (isCurrentToken(token)) setDismissing("idle");
+      markDismissed(token, primaryKey, fallbackKey);
+    }, (failure) => {
+      if (!isCurrentToken(token)) return;
+      setDismissing("idle");
+      setError(hostText(failure?.message ?? String(failure)));
+    });
+  };
+  const button = (fix, primary) => {
+    const className = primary ? "bt-send bt-fail-go" : "bt-soft bt-soft-sm";
+    if (fix === "top-up") {
+      return (0, import_react71.createElement)("a", { key: fix, className: `${className} bt-fail-link`, href: reply.code === "ACCOUNT_QUOTA" ? topUp : TOP_UP_URL, target: "_blank", rel: "noopener noreferrer" }, FIX_LABELS[fix]());
+    }
+    if (fix === "new-part") {
+      return (0, import_react71.createElement)("button", { key: fix, type: "button", className, disabled: switching !== "idle", onClick: startCleanPart }, switching === "idle" ? FIX_LABELS[fix](reply.code) : t("Starting a new part…"));
+    }
+    const toggles = keyHere && (fix === "key" || fix === "rekey");
+    return (0, import_react71.createElement)("button", { key: fix, type: "button", className, "aria-expanded": toggles ? keying : void 0, onClick: () => runs[fix]() }, FIX_LABELS[fix](signedIn));
+  };
+  const paused = PAUSED_CODES.has(reply.code);
+  const retryButton = (primary) => (0, import_react71.createElement)("button", {
+    key: "retry",
+    type: "button",
+    className: primary ? "bt-send bt-fail-go" : "bt-soft bt-soft-sm",
+    disabled: retry !== "idle",
+    onClick: resume
+  }, retry === "idle" ? paused ? t("Continue") : t("Retry") : paused ? t("Continuing…") : t("Retrying…"));
+  const cleanPartButton = repeatedCleanPart ? (0, import_react71.createElement)("button", {
+    key: "new-part",
+    type: "button",
+    className: "bt-soft bt-soft-sm",
+    disabled: switching !== "idle",
+    onClick: startCleanPart
+  }, switching === "idle" ? t("Start a clean part") : t("Starting a new part…")) : null;
+  const dismissButton = (0, import_react71.createElement)("button", {
+    key: "dismiss",
+    type: "button",
+    className: "bt-soft bt-soft-sm bt-fail-dismiss",
+    disabled: dismissing !== "idle",
+    onClick: dismiss
+  }, t("Dismiss"));
+  const actionRow = retryFirst ? [retryButton(true), ...fixes.map((fix) => button(fix, false)), cleanPartButton, dismissButton] : [...fixes.map((fix, index) => button(fix, index === 0)), retrying ? retryButton(false) : null, cleanPartButton, dismissButton];
   return (0, import_react71.createElement)(
-    DeepViewRow,
-    {
-      className: "bt-event bt-event-error bt-fail-row",
-      headClassName: facts2.length > 0 ? "bt-fail-row-toggle" : "",
-      isError: true,
-      label: t("{name} stopped: {reason}. {hint}", { name: bot.name, reason, hint }),
-      summary: detail && !open ? (0, import_react71.createElement)("span", { className: "bt-fail-row-reason", "data-provider-reason": "" }, detail) : null,
-      summaryTitle: detail || void 0,
-      badges: failBadges.length > 0 ? failBadges : null,
-      hasBody: facts2.length > 0,
-      expanded: open,
-      onToggle: facts2.length > 0 ? () => setOpen((value) => !value) : null,
-      dataAttrs: { role: "status", title }
-    },
+    "div",
+    { className: "bt-fail bt-group-fail", role: "status", title },
     (0, import_react71.createElement)(
       "div",
-      { className: "bt-fail-row-details" },
-      (0, import_react71.createElement)("dl", null, facts2.map(([name, label, value]) => [(0, import_react71.createElement)("dt", { key: `${name}:t` }, label), (0, import_react71.createElement)("dd", { key: `${name}:d` }, value)])),
-      (0, import_react71.createElement)("button", { type: "button", className: "bt-fail-copy", onClick: copy2 }, copied ? (0, import_react71.createElement)(CheckIcon) : (0, import_react71.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
-    )
+      { className: "bt-fail-head" },
+      (0, import_react71.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }),
+      (0, import_react71.createElement)("span", { className: "bt-fail-text" }, label),
+      renderRepeatBadge(repeatCount, "repeat")
+    ),
+    detail ? (0, import_react71.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, detail) : null,
+    repeatedCleanPart ? (0, import_react71.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.", { count: repeatCount })) : null,
+    (0, import_react71.createElement)("div", { className: "bt-fail-actions" }, actionRow),
+    keying && keyHere ? (0, import_react71.createElement)(ModelKeyCard, { key: keyTarget, model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeyingTarget(null) }) : null,
+    error ? (0, import_react71.createElement)("div", { className: "bt-fail-error", role: "alert" }, error) : null,
+    facts2.length > 0 ? (0, import_react71.createElement)(
+      "div",
+      { className: "bt-fail-tech bt-group-fail-tech" },
+      (0, import_react71.createElement)(
+        "button",
+        {
+          type: "button",
+          className: "bt-fail-tech-toggle",
+          "aria-expanded": open,
+          onClick: () => setOpen((value) => !value)
+        },
+        (0, import_react71.createElement)("span", { className: "bt-fail-tech-chev", "aria-hidden": true }, (0, import_react71.createElement)(open ? ChevronDownIcon : ChevronRightIcon)),
+        (0, import_react71.createElement)("span", null, open ? t("Hide details") : t("Details"))
+      ),
+      open ? (0, import_react71.createElement)(
+        "div",
+        { className: "bt-group-fail-details" },
+        (0, import_react71.createElement)("dl", null, facts2.map(([name, labelText, value]) => [(0, import_react71.createElement)("dt", { key: `${name}:t` }, labelText), (0, import_react71.createElement)("dd", { key: `${name}:d` }, value)])),
+        (0, import_react71.createElement)("button", { type: "button", className: "bt-mini bt-fail-copy", onClick: copy2 }, copied ? (0, import_react71.createElement)(CheckIcon) : (0, import_react71.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
+      ) : null
+    ) : null
   );
 }
 var TURN_ERROR_CSS = `
@@ -88015,6 +88452,19 @@ body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
+.bt-fail.bt-group-fail{margin:6px auto;width:min(580px,92%);max-width:min(580px,92%);box-shadow:inset 0 0 0 1px var(--bt-line),var(--bt-card-shadow)}
+.bt-fail.bt-group-fail:has(.bt-model-key){width:min(580px,92%)}
+.bt-fail-dismiss{background:transparent;color:var(--bt-ink-2)}
+.bt-fail-dismiss:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-group-fail-tech{margin-left:0;padding-top:8px;border-top:1px solid var(--bt-line);display:flex;flex-direction:column;gap:8px}
+.bt-fail-tech-toggle{display:inline-flex;align-items:center;gap:4px;min-height:28px;width:max-content;padding:2px 4px;margin-left:-4px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer}
+.bt-fail-tech-toggle:hover{color:var(--bt-ink)}
+.bt-fail-tech-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-fail-tech-toggle .bt-fail-tech-chev{justify-content:center;width:14px;height:14px}
+.bt-group-fail-details{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:12px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line)}
+.bt-group-fail-details dl{margin:0;min-width:0;flex:1 1 auto}
+.bt-group-fail-details .bt-fail-copy{flex:none;min-height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
+.bt-group-fail-details .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
@@ -88708,12 +89158,14 @@ function helperFailureReason(reply) {
   }
   return reply.helper ? `${reply.helper} (${why})` : why;
 }
-function RoomPauseEvent({ reply, bot, room: room2, canResume, actions }) {
+function RoomPauseEvent({ reply, bot, room: room2, canResume, actions, onWake }) {
   const [busy, setBusy] = (0, import_react73.useState)(false);
   const onContinue = () => {
     if (busy || !room2?.id) return;
     setBusy(true);
-    Promise.resolve(actions.resumeRoomPause(room2.id)).catch((error) => actions.reportError?.(error, "room-pause")).finally(() => setBusy(false));
+    Promise.resolve(actions.resumeRoomPause(room2.id)).then(() => {
+      onWake?.();
+    }).catch((error) => actions.reportError?.(error, "room-pause")).finally(() => setBusy(false));
   };
   return (0, import_react73.createElement)(
     "div",
@@ -88722,12 +89174,12 @@ function RoomPauseEvent({ reply, bot, room: room2, canResume, actions }) {
     canResume ? (0, import_react73.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onContinue }, t("Continue")) : null
   );
 }
-function RelayEvent({ reply, bot, room: room2, sessionId, actions, roster, latestPaused = false }) {
+function RelayEvent({ reply, bot, room: room2, sessionId, roster, actions, latestPaused = false, liveFailure = false, callId, replyIndex, onWake }) {
   if (reply.kind === "worker") {
     return (0, import_react73.createElement)(WorkerDispatch, { call: reply.call, started: reply.call ? void 0 : reply.workers ?? [{ id: reply.workerId, title: reply.text }], bot: reply.workers ? void 0 : bot, roster, sessionId, actions });
   }
   if (reply.kind === "failed") {
-    return (0, import_react73.createElement)(GroupFailureEvent, { reply, bot });
+    return (0, import_react73.createElement)(GroupFailureEvent, { reply, bot, room: room2, sessionId, roster, actions, liveFailure, callId, replyIndex, onWake });
   }
   if (reply.kind === "helper-failed") {
     return (0, import_react73.createElement)(
@@ -88755,7 +89207,7 @@ function RelayEvent({ reply, bot, room: room2, sessionId, actions, roster, lates
   }
   if (reply.kind === "paused") {
     const canResume = latestPaused && room2?.idlePaused !== void 0 && typeof actions?.resumeRoomPause === "function";
-    return (0, import_react73.createElement)(RoomPauseEvent, { reply, bot, room: room2, canResume, actions });
+    return (0, import_react73.createElement)(RoomPauseEvent, { reply, bot, room: room2, canResume, actions, onWake });
   }
   if (reply.kind === "resumed") {
     return (0, import_react73.createElement)("div", { className: "bt-event" }, t("{name} was cut off by a restart and picked its work back up", { name: bot.name }));
@@ -88791,6 +89243,11 @@ function RelayEvent({ reply, bot, room: room2, sessionId, actions, roster, lates
   }
   return null;
 }
+var resolvesBotFailure = (reply) => {
+  if (!reply?.botId) return false;
+  const kind = reply.kind;
+  return kind === void 0 || kind === "failed" || kind === "done" || kind === "working" || kind === "resumed" || kind === "stopped" || kind === "approval" || kind === "cut" || kind === "lookup";
+};
 var MAX_SETTLED_ROWS = 120;
 var settledRows = /* @__PURE__ */ new Map();
 var roomProgressPolls = /* @__PURE__ */ new WeakMap();
@@ -88891,6 +89348,22 @@ function groupRowsOnce(actions, sessionId, range, scopeKey = "") {
     }
   };
 }
+function roomQuietToken(snapshot, sessionId) {
+  const room2 = snapshot?.roomsById?.[sessionId];
+  if (room2 === void 0) return snapshot?.revision;
+  const hasRoomSeq = Number.isInteger(room2.seq);
+  const hasLastAt = room2.lastAt !== void 0 && room2.lastAt !== null;
+  if (!hasRoomSeq && !hasLastAt) return snapshot?.revision;
+  const pausedPart = room2.idlePaused?.at ?? (room2.idlePaused ? 1 : 0);
+  const memberPart = Array.isArray(room2.members) ? room2.members.map((id) => `${id}:${room2.memberSessions?.[id] ?? ""}:${snapshot.byId?.[id]?.blocked?.code ?? ""}:${snapshot.byId?.[id]?.blocked?.at ?? ""}`).join(",") : "";
+  return `${room2.seq ?? ""}:${room2.lastAt ?? ""}:${pausedPart}:${room2.ownParts?.length ?? 0}:${room2.parts?.length ?? 0}:${memberPart}`;
+}
+function roomWorkToken(work, roomId) {
+  if (roomId === void 0) return "";
+  const entries3 = work?.rooms?.[roomId];
+  if (!Array.isArray(entries3) || entries3.length === 0) return "";
+  return entries3.map((item) => `${item?.botId ?? ""}:${item?.since ?? ""}:${item?.switching === true ? 1 : 0}`).sort().join(",");
+}
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
   const [live2, setLive] = (0, import_react73.useState)({ replies: [], speaking: [] });
@@ -88929,23 +89402,47 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   }, [sessionId, preview]);
   const rowsKey = range === void 0 ? void 0 : `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}`;
   const [view, setView] = (0, import_react73.useState)(() => rowsKey === void 0 ? null : lruGet(settledRows, rowsKey) ?? null);
-  const quiet2 = view?.open === true && view.active !== true;
-  const quietRevision = useRoster?.((value) => quiet2 ? value.revision : void 0);
-  const quietKey = quiet2 ? quietRevision ?? roster.revision : void 0;
+  const [wakeNonce, setWakeNonce] = (0, import_react73.useState)(0);
+  const wakeQuiet = () => setWakeNonce((value) => value + 1);
+  const seenRowsRef = (0, import_react73.useRef)({ rowsKey: void 0, json: "", quietKey: void 0 });
+  const roundOpen = view?.roundOpen === true || view?.open === true;
+  const roundActive = view?.roundActive === true || view?.active === true;
+  const quiet2 = roundOpen && !roundActive;
+  const roomId = roster?.roomsById?.[sessionId]?.id;
+  const roomToken = roomQuietToken(roster, sessionId);
+  const quietToken = useRoster?.((value) => quiet2 ? roomQuietToken(value, sessionId) : void 0);
+  const quietWorkToken = useWork?.((work) => quiet2 ? roomWorkToken(work, roomId) : void 0);
+  const baseQuietToken = quietToken ?? roomToken;
+  const quietExtra = [quietWorkToken || "", wakeNonce > 0 ? `w${wakeNonce}` : ""].filter(Boolean).join("|");
+  const currentQuietToken = quietExtra ? `${baseQuietToken}|${quietExtra}` : baseQuietToken;
+  const currentQuietTokenRef = (0, import_react73.useRef)(currentQuietToken);
+  (0, import_react73.useEffect)(() => {
+    currentQuietTokenRef.current = currentQuietToken;
+  }, [currentQuietToken]);
+  const quietKey = quiet2 ? currentQuietToken : void 0;
   (0, import_react73.useEffect)(() => {
     if (rowsKey === void 0) return void 0;
+    if (seenRowsRef.current.rowsKey !== rowsKey) {
+      seenRowsRef.current = { rowsKey, json: "", quietKey: void 0 };
+    } else if (quietKey !== void 0 && seenRowsRef.current.json !== "" && seenRowsRef.current.quietKey === quietKey) {
+      return void 0;
+    }
     const known = lruGet(settledRows, rowsKey);
     if (known !== void 0) {
-      setView(known);
+      const knownJson = JSON.stringify(known);
+      if (knownJson !== seenRowsRef.current.json) {
+        seenRowsRef.current.json = knownJson;
+        setView(known);
+      }
       return void 0;
     }
     let stop = false;
     let timer3;
-    let seen = "";
     let delay = 1e3;
     const pendingRows = /* @__PURE__ */ new Set();
     const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
     const tick2 = async () => {
+      const reqToken = quietKey ?? currentQuietTokenRef.current;
       const req = groupRowsOnce(actions, sessionId, range, scopeKey);
       pendingRows.add(req);
       try {
@@ -88953,13 +89450,16 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         if (stop) return;
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1e3;
-          if (!next.open) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS);
+          const nextRoundOpen = next.roundOpen === true || next.open === true;
+          const nextRoundActive = next.roundActive === true || next.active === true;
+          if (!nextRoundOpen) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS);
+          seenRowsRef.current.quietKey = reqToken;
           const key = JSON.stringify(next);
-          if (key !== seen) {
-            seen = key;
+          if (key !== seenRowsRef.current.json) {
+            seenRowsRef.current.json = key;
             setView(next);
           }
-          if (!next.open || next.active !== true) return;
+          if (!nextRoundOpen || !nextRoundActive) return;
         } else {
           delay = Math.min(delay * 2, 3e4);
         }
@@ -88993,7 +89493,8 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       broken = parsed.broken;
     }
   }
-  const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : [] : done ? [] : live2.speaking;
+  const awaitingOpenRows = range !== void 0 && view === null && live2.replies.length > 0;
+  const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : awaitingOpenRows ? live2.speaking : [] : done ? [] : live2.speaking;
   const doing = JSON.parse(useWork?.((work) => JSON.stringify(pending.map((id) => {
     const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find((item) => item.botId === id);
     return entry ? [entry.tool, entry.tool ? workPhrase2(entry) : "", entry.since, entry.switching === true] : [];
@@ -89004,13 +89505,40 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   const room2 = roster.roomsById[sessionId];
   const stacked = stackReplies(replies);
   const compacted = compactGroupReplies(stacked);
-  const latestRound = range === void 0 || view?.open === true;
+  const latestRound = range === void 0 || roundOpen || awaitingOpenRows;
+  const trackLiveFailures = range !== void 0 ? roundOpen || awaitingOpenRows : done !== true;
   let lastPausedIndex = -1;
+  const liveFailureIndexByBot = /* @__PURE__ */ new Map();
   if (latestRound) {
+    const resolvedBots = new Set(pending);
+    if (Array.isArray(view?.resolvedBots)) {
+      for (const botId of view.resolvedBots) {
+        if (typeof botId === "string" && botId !== "") resolvedBots.add(botId);
+      }
+    }
     for (let at3 = compacted.length - 1; at3 >= 0; at3 -= 1) {
-      if (compacted[at3].reply?.kind === "paused") {
+      const entry = compacted[at3];
+      if (entry.kind === "event-group") {
+        if (trackLiveFailures) {
+          for (const sub2 of entry.items ?? []) {
+            if (resolvesBotFailure(sub2?.reply)) resolvedBots.add(sub2.reply.botId);
+          }
+        }
+        continue;
+      }
+      const reply = entry.reply;
+      if (!reply) continue;
+      if (lastPausedIndex === -1 && reply.kind === "paused") {
         lastPausedIndex = at3;
-        break;
+      }
+      if (!trackLiveFailures || !resolvesBotFailure(reply)) continue;
+      if (reply.kind === "failed") {
+        if (!resolvedBots.has(reply.botId) && !liveFailureIndexByBot.has(reply.botId)) {
+          liveFailureIndexByBot.set(reply.botId, at3);
+        }
+        resolvedBots.add(reply.botId);
+      } else {
+        resolvedBots.add(reply.botId);
       }
     }
   }
@@ -89025,7 +89553,8 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         goalEventText(reply)
       );
     }
-    return (0, import_react73.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, roster, sessionId, actions, latestPaused: at3 === lastPausedIndex });
+    const liveFailure = reply.kind === "failed" && at3 >= 0 && liveFailureIndexByBot.get(reply.botId) === at3;
+    return (0, import_react73.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, roster, actions, latestPaused: at3 === lastPausedIndex, liveFailure, callId, replyIndex: index, onWake: wakeQuiet });
   };
   return (0, import_react73.createElement)(
     "div",
@@ -92939,11 +93468,11 @@ var minutesLabel = (at3, now3) => {
   const rest = minutes % 60;
   return hours === 0 ? `${minutes}m` : rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
 };
-var joinNames = (names2) => [...new Set(names2.filter(Boolean))].join(t(" and "));
+var joinNames2 = (names2) => [...new Set(names2.filter(Boolean))].join(t(" and "));
 var timeOf = (at3) => Number.isFinite(at3) ? { at: at3 } : {};
 var waitName = (roster, wait) => (wait.to !== void 0 ? roster.byId?.[wait.to]?.name : roster.roomsById?.[wait.room]?.name) ?? wait.name;
 var waitText = (names2) => {
-  const joined = joinNames(names2);
+  const joined = joinNames2(names2);
   return joined === "" ? "" : t("Waiting for {names} to hand back", { names: joined });
 };
 var awayText = (roster, entry, more = 0) => `${roster.roomsById?.[entry.roomId]?.name ?? t("a group chat")} · ${workPhrase(entry)}…${more > 0 ? ` +${more}` : ""}`;
@@ -92962,7 +93491,7 @@ function statusFacts(bot, work, roster, { running = false } = {}) {
       facts2.push({ kind: "wait", text: waitText([name]), name, ...wait.to !== void 0 ? { botId: wait.to } : { roomId: wait.room }, ...timeOf(wait.at) });
     }
   }
-  const forNames = joinNames((waiting?.for ?? []).map((id) => roster.byId?.[id]?.name));
+  const forNames = joinNames2((waiting?.for ?? []).map((id) => roster.byId?.[id]?.name));
   if (forNames !== "") facts2.push({ kind: "for", text: t("For {names}", { names: forNames }) });
   return facts2;
 }
@@ -136686,9 +137215,9 @@ init_i18n();
 var SIDE_SOURCE = "ds-bot-side";
 var SIDE_TOKEN = "/side ";
 var GROUP_REFUSAL = "Side chat is only available in a Bot's private chat.";
-var ATTACHMENT_REFUSAL = "/side does not take attachments.";
+var ATTACHMENT_REFUSAL2 = "/side does not take attachments.";
 var EMPTY_REFUSAL = "Write a question after /side.";
-var LOADING_REFUSAL = "DS Bot is still loading this chat.";
+var LOADING_REFUSAL2 = "DS Bot is still loading this chat.";
 function sideSurface(roster, sessionId) {
   if (!roster?.ready) return "unknown";
   if (roster.roomsById?.[sessionId]) return "group";
@@ -136720,26 +137249,26 @@ function matchSideClaim(roster, sessionId, token) {
   if (token !== "/side" || sideSurface(roster, sessionId) !== "bot") return void 0;
   return true;
 }
-function liveRoster(roster) {
+function liveRoster2(roster) {
   if (typeof roster?.getSnapshot === "function" && typeof roster?.subscribe === "function") return roster;
   return void 0;
 }
-function readRoster(roster) {
-  const live2 = liveRoster(roster);
+function readRoster2(roster) {
+  const live2 = liveRoster2(roster);
   return live2 ? live2.getSnapshot() : roster;
 }
-function abortError(signal) {
+function abortError2(signal) {
   if (signal?.reason instanceof Error) return signal.reason;
   return new Error("slash adjudication aborted");
 }
-function whenRosterReady(roster, signal) {
-  const current2 = readRoster(roster);
+function whenRosterReady2(roster, signal) {
+  const current2 = readRoster2(roster);
   if (current2?.ready) return Promise.resolve(current2);
-  const live2 = liveRoster(roster);
-  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL)));
+  const live2 = liveRoster2(roster);
+  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL2)));
   return new Promise((resolve2, reject) => {
     if (signal?.aborted) {
-      reject(abortError(signal));
+      reject(abortError2(signal));
       return;
     }
     let gate = true;
@@ -136759,7 +137288,7 @@ function whenRosterReady(roster, signal) {
     };
     const onAbort = () => {
       stop();
-      reject(abortError(signal));
+      reject(abortError2(signal));
     };
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
     off = live2.subscribe(() => {
@@ -136772,19 +137301,19 @@ function whenRosterReady(roster, signal) {
 async function matchSideEnter(roster, sessionId, line, envelope2, signal) {
   const parsed = parseSideLine(line);
   if (!parsed) return void 0;
-  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
+  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
   const surface = sideSurface(snap, sessionId);
   if (surface === "other") return void 0;
   if (surface === "group") throw new Error(t(GROUP_REFUSAL));
-  if (surface !== "bot") throw new Error(t(LOADING_REFUSAL));
-  if ((envelope2?.attachments ?? 0) > 0) throw new Error(t(ATTACHMENT_REFUSAL));
+  if (surface !== "bot") throw new Error(t(LOADING_REFUSAL2));
+  if ((envelope2?.attachments ?? 0) > 0) throw new Error(t(ATTACHMENT_REFUSAL2));
   if (parsed.bare) throw new Error(t(EMPTY_REFUSAL));
   return { claim: true };
 }
 async function submitSide({ call: call2, roster, sessionId, args, attachments, open }) {
   const text = String(args ?? "").trim();
   if (sideSurface(roster, sessionId) === "group") throw new Error(t(GROUP_REFUSAL));
-  if (Array.isArray(attachments) && attachments.length > 0) throw new Error(t(ATTACHMENT_REFUSAL));
+  if (Array.isArray(attachments) && attachments.length > 0) throw new Error(t(ATTACHMENT_REFUSAL2));
   if (text === "") throw new Error(t(EMPTY_REFUSAL));
   const value = await call2("side-ask", { sessionId, recent: true, text });
   open?.(value?.chatId);
