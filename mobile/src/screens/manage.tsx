@@ -33,6 +33,8 @@ import { ModelMenu, ModelPicker } from './model-menu.tsx'
 import { startChainedPoll, type ChainedPoller } from './chat/polling.ts'
 import { useForegroundActive } from './use-foreground-active.ts'
 import { isLocalRoute } from '../team/model-picker.ts'
+import { primaryMainBotId } from '../team/sections.ts'
+import { SectionSetting } from './section-controls.tsx'
 
 export const SHAPES = PICKER_SHAPES
 export const COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray', 'aurora']
@@ -366,6 +368,7 @@ export function BotEdit({ route, navigation }: any) {
           <Field label={t('Name')} value={bot.name} placeholder="Bob" required disabled={readOnly} onSave={name => save({ name })} />
           <Field label={t('Label')} value={bot.role} placeholder={t('Research, admin…')} disabled={readOnly} onSave={role => save({ role })} />
           <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is for…')} disabled={readOnly} onSave={instructions => save({ instructions })} />
+          {bot.id !== primaryMainBotId(team) ? <SectionSetting id={bot.id} sectionId={bot.sectionId} disabled={readOnly || busy} /> : null}
         </Section>
         <Section label={t('Model')}>
           <ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} />
@@ -596,6 +599,7 @@ export function GroupSettings({ route, navigation }: any) {
           {canSetAvatar ? <Row action label={t('Upload photo')} disabled={readOnly} onPress={() => { void upload() }} /> : null}
           {canSetAvatar && (room.avatar?.image || room.avatar?.imageRef) ? <Row danger label={t('Remove photo')} disabled={readOnly} onPress={() => update({ avatar: null })} /> : null}
           <Field label={t('Notice')} value={room.notice} multiline placeholder={t('Shared instructions every member reads before speaking…')} disabled={readOnly} onSave={notice => update({ notice })} />
+          <SectionSetting id={room.id} sectionId={room.sectionId} disabled={readOnly || busy} />
         </Section>
         <Section label={t('Who answers')}>
           <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>

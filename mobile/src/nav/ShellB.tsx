@@ -1,6 +1,6 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ActivityIndicator, AppState, Image, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as SecureStore from '../storage'
@@ -30,6 +30,7 @@ import { NeedsYou } from '../screens/NeedsYou.tsx'
 import { NotificationsSettings } from '../screens/NotificationsSettings.tsx'
 import { Settings } from '../screens/Settings.tsx'
 import { TeamList, type ChatTarget } from '../screens/TeamList.tsx'
+import { canEditSections, SectionEditor, useSectionWrite } from '../screens/section-controls.tsx'
 import { BotDetails, BotEdit, NewBot, NewGroup, GroupDetails, GroupSettings, Memory, Schedules, Folder, Usage, Computers, Secrets } from '../screens/manage.tsx'
 import { Providers, Connectors, Capabilities, TeamUsage, Location, Updates, About } from '../screens/settings-pages.tsx'
 import { Side } from '../screens/side.tsx'
@@ -61,6 +62,11 @@ function DrawerContent() {
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [newOpen, setNewOpen] = useState(false)
+  const [newSection, setNewSection] = useState(false)
+  const canCreateSection = online && canEditSections(team)
+  const hostId = computer?.hostDeviceId
+  const sectionWrite = useSectionWrite(newOpen && newSection && canCreateSection)
+  useLayoutEffect(() => { setNewSection(false) }, [hostId, canCreateSection])
   const create = (screen: 'NewBot' | 'NewGroup') => { setNewOpen(false); drawer.close(); afterSheets(() => navigation.navigate(screen)) }
   // A team holds at most one DSH Agent; the entry exists only while there is none.
   const canAddAgent = hello?.capabilities?.includes('agents') === true && (team?.agents ?? []).length === 0
@@ -104,7 +110,7 @@ function DrawerContent() {
     else if (target.kind === 'settings') navigation.navigate('Settings')
     else openChat(navigation, target)
   }
-  const closeNew = () => { setNewOpen(false); setAddError(null) }
+  const closeNew = () => { setNewOpen(false); setNewSection(false); setAddError(null); sectionWrite.clearError() }
   const updateWaiting = Platform.OS === 'android' && (appUpdate.hasUpdate || appUpdate.phase === 'ready')
   return (
     <View style={{ flex: 1, backgroundColor: p.sidebar }}>
@@ -127,11 +133,18 @@ function DrawerContent() {
       <View style={{ flex: 1 }}>
         <TeamList onOpen={open} query={searching ? query : ''} current={current} />
       </View>
-      <BottomSheet visible={newOpen} locked={adding} onClose={closeNew}>
-        <SheetRow icon={<PlusIcon size={22} color={p.ink} />} label={t('Create new Bot')} disabled={adding} onPress={() => create('NewBot')} />
-        <SheetRow icon={<PeopleIcon size={22} color={p.ink} />} label={t('Create group chat')} disabled={adding} onPress={() => create('NewGroup')} />
-        {canAddAgent ? <SheetRow icon={<FishLogo size={22} />} label={t('Add DSH Agent')} disabled={adding} end={adding ? <ActivityIndicator size="small" color={p.ink3} /> : undefined} onPress={() => void addAgent()} /> : null}
-        <ErrorNote text={addError} />
+      <BottomSheet visible={newOpen} locked={adding || sectionWrite.busy} onClose={closeNew} title={newSection ? t('New section') : undefined}>
+        {newSection ? <>
+          <SectionEditor busy={sectionWrite.busy} disabled={!canCreateSection || sectionWrite.busy}
+            onSave={(name, color) => void sectionWrite.run({ type: 'save', name, color }).then(saved => { if (saved) closeNew() })} />
+          <ErrorNote text={sectionWrite.error} />
+        </> : <>
+          <SheetRow icon={<PlusIcon size={22} color={p.ink} />} label={t('Create new Bot')} disabled={adding} onPress={() => create('NewBot')} />
+          <SheetRow icon={<PeopleIcon size={22} color={p.ink} />} label={t('Create group chat')} disabled={adding} onPress={() => create('NewGroup')} />
+          {canAddAgent ? <SheetRow icon={<FishLogo size={22} />} label={t('Add DSH Agent')} disabled={adding} end={adding ? <ActivityIndicator size="small" color={p.ink3} /> : undefined} onPress={() => void addAgent()} /> : null}
+          {canCreateSection ? <SheetRow icon={<PlusIcon size={22} color={p.ink} />} label={t('New section')} disabled={adding} onPress={() => setNewSection(true)} /> : null}
+          <ErrorNote text={addError} />
+        </>}
       </BottomSheet>
       <View style={{ paddingBottom: insets.bottom, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: p.line }}>
         <Press accessibilityLabel={t('Settings')} onPress={() => open({ kind: 'settings' })} style={styles.foot}>

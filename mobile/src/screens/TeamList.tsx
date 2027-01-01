@@ -1,28 +1,28 @@
-import { useContext, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { FlatList, StyleSheet, Text, View } from 'react-native'
-import { orderConversations } from '../../../ds-bot/src/shared/conversation-order.js'
-import type { Agent, Bot, Room } from '../connection.ts'
+import type { Bot, Room } from '../connection.ts'
 import { useTeam } from '../team/context.tsx'
 import { roomHasPending } from '../nav/pending.ts'
 import { botMarkState, botPreviewKind, hasUnreadBotReply } from '../team/mark-state.ts'
 import { isUnread, seenVersion, subscribeSeen } from '../team/seen.ts'
+import { agentName, groupSections, mainBotIdsOf, primaryMainBotId, sectionIsCollapsed, type SectionEntry, type TeamSection } from '../team/sections.ts'
 import { getLang, rowClock, t } from '../ui/i18n.ts'
-import { Press } from '../ui/press.tsx'
+import { IconButton, Press } from '../ui/press.tsx'
 import { over, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
 import { MarksShown } from '../ui/avatar/LiveMark.tsx'
-import { FishLogo, MainStarIcon, PinMarkIcon } from '../ui/icons.tsx'
+import { ChevronRightIcon, DotsIcon, FishLogo, MainStarIcon, PinMarkIcon } from '../ui/icons.tsx'
 import { roomTitle, workPhrase, type WorkDetail } from '../ui/phrases.ts'
 import { teamListEmptyMessage } from '../nav/team-list-empty.ts'
 import { cleanPreview } from './chat/settled.ts'
+import { canEditSections, SectionDot, SectionMenu, sectionName, SectionPicker, useSectionWrite } from './section-controls.tsx'
 
 export interface ChatTarget { kind: 'bot' | 'room' | 'agent'; id: string; focus?: string }
 
-// The drawer's team list, in the desktop sidebar's order (sidebar.js): the Main Bots,
-// the DSH Agent, then the other Bots and groups, pinned first, then by their latest
-// message. Every chat is the same row: who, when, the last word, and whether it waits.
+type ListRow = SectionEntry | { kind: 'section'; item: TeamSection; count: number; collapsed: boolean }
+
 export function TeamList({ onOpen, query = '', current }: { onOpen: (target: ChatTarget) => void; query?: string; current?: string }) {
-  const { team, error, computer } = useTeam()
+  const { team, error, computer, online } = useTeam()
   const { p, dark } = useTheme()
   const hostId = computer?.hostDeviceId ?? ''
   useSyncExternalStore(subscribeSeen, seenVersion)
@@ -33,33 +33,35 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
   const onViewable = useRef(({ viewableItems }: { viewableItems: { key: string }[] }) => setInView(new Set(viewableItems.map(token => token.key)))).current
   const viewability = useRef({ itemVisiblePercentThreshold: 1 }).current
   const bots = Array.isArray(team?.bots) ? team.bots : []
-  const mains = new Set(team?.mainBotIds ?? [])
+  const mains = new Set(mainBotIdsOf(team))
   const needle = query.trim().toLowerCase()
   const lang = getLang()
-  const mainList = bots.filter(bot => mains.has(bot.id) && bot.hidden !== true && (needle === '' || (bot.name ?? '').toLowerCase().includes(needle)))
-  const agentList = (Array.isArray(team?.agents) ? team.agents : []).filter(agent => needle === '' || agentName(agent).toLowerCase().includes(needle))
+  const canEdit = online && canEditSections(team)
+  const [localFolds, setLocalFolds] = useState<ReadonlyMap<string, boolean>>(new Map())
+  const [menuId, setMenuId] = useState<string | null>(null)
+  const [pickerId, setPickerId] = useState<string | null>(null)
+  const { run: writeFold, busy: folding, error: foldError } = useSectionWrite(canEdit && Boolean(team?.sections?.length))
+  useLayoutEffect(() => {
+    setMenuId(null)
+    setPickerId(null)
+  }, [hostId])
   const workRooms = team?.work?.rooms ?? {}
   const approvals = (Array.isArray(team?.work?.approvals) ? team.work.approvals : []).filter(a => a?.answerable !== false)
 
-  const entries = useMemo(() => {
-    const rooms = Array.isArray(team?.rooms) ? team.rooms : []
-    const list = [
-      ...bots.filter(bot => !mains.has(bot.id) && bot.hidden !== true).map(bot => ({ kind: 'bot' as const, item: bot })),
-      ...rooms.filter(room => room.hidden !== true).map(room => ({ kind: 'room' as const, item: room })),
-    ]
-    const matches = list.filter(entry => needle === '' || (entry.item.name ?? '').toLowerCase().includes(needle) ||
-      (entry.kind === 'room' && roomTitle(entry.item).toLowerCase().includes(needle)))
-    return orderConversations(matches, entry => entry.item.lastAt, { sections: team?.sections })
-  }, [bots, team?.rooms, team?.mainBotIds, team?.sections, needle, lang])
-
-  const emptyMessage = teamListEmptyMessage(team !== null, needle, mainList.length + agentList.length + entries.length)
-
-  type Entry = { kind: 'bot'; item: Bot } | { kind: 'room'; item: Room } | { kind: 'agent'; item: Agent }
-  const rows: Entry[] = [
-    ...mainList.map(item => ({ kind: 'bot' as const, item })),
-    ...agentList.map(item => ({ kind: 'agent' as const, item })),
-    ...entries,
-  ]
+  const grouped = useMemo(() => groupSections(team, needle, roomTitle), [team, needle, lang])
+  const emptyMessage = teamListEmptyMessage(team !== null, needle, grouped.count)
+  const localKey = (id: string) => `${hostId}:${id}`
+  const rows: ListRow[] = [...grouped.mains, ...grouped.ungrouped]
+  for (const { section, entries } of grouped.sections) {
+    const collapsed = sectionIsCollapsed(section, needle, canEdit ? undefined : localFolds.get(localKey(section.id)))
+    rows.push({ kind: 'section', item: section, count: entries.length, collapsed })
+    if (!collapsed) rows.push(...entries)
+  }
+  const toggle = (id: string, collapsed: boolean) => {
+    if (needle) return
+    if (canEdit) void writeFold({ type: 'fold', id, collapsed })
+    else setLocalFolds(prev => new Map(prev).set(localKey(id), collapsed))
+  }
 
   // The line under a name, and whether it asks for the user.
   const botLine = (bot: Bot): { text?: string; waits?: boolean } => {
@@ -85,7 +87,7 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
 
   return (
     <View style={styles.root}>
-      {error ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 20, paddingBottom: 4 }]} accessibilityRole="alert">{error}</Text> : null}
+      {error || foldError ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 20, paddingBottom: 4 }]} accessibilityRole="alert">{error || foldError}</Text> : null}
       <FlatList
         data={rows}
         keyExtractor={entry => `${entry.kind}-${entry.item.id}`}
@@ -95,27 +97,42 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
         viewabilityConfig={viewability}
         renderItem={({ item: entry }) => {
           const { id } = entry.item
+          if (entry.kind === 'section') {
+            const name = sectionName(entry.item)
+            return <View style={styles.sectionHead}>
+              <Press style={styles.sectionFold} disabled={Boolean(needle) || folding}
+                accessibilityLabel={`${name}, ${entry.count}`} accessibilityState={{ expanded: !entry.collapsed, disabled: Boolean(needle) || folding }}
+                onPress={() => toggle(id, !entry.collapsed)}>
+                <View style={{ transform: [{ rotate: entry.collapsed ? '0deg' : '90deg' }] }}><ChevronRightIcon size={16} color={p.ink2} /></View>
+                <SectionDot color={entry.item.color} />
+                <Text style={[typeScale.rowName, { color: p.ink, flexShrink: 1 }]} numberOfLines={1}>{name}</Text>
+                <Text style={[typeScale.caption, { color: p.ink3 }]}>{entry.count}</Text>
+              </Press>
+              {canEdit ? <IconButton label={t('Manage section {name}', { name })} onPress={() => setMenuId(id)}><DotsIcon size={20} color={p.ink2} /></IconButton> : null}
+            </View>
+          }
           const selected = current === id
           // The badge and the avatars in front are ringed in what the row lies on.
           const under = selected ? over(p.active, p.sidebar) : p.sidebar
           const live = shown && (inView === null || inView.has(`${entry.kind}-${id}`))
           const tap = () => onOpen({ kind: entry.kind, id })
+          const hold = canEdit && id !== primaryMainBotId(team) && Boolean(team?.sections?.length) ? () => setPickerId(id) : undefined
           if (entry.kind === 'agent') {
-            return <ChatRow name={agentName(entry.item)} selected={selected} onPress={tap}
+            return <ChatRow name={agentName(entry.item)} selected={selected} onPress={tap} onLongPress={hold} pinned={entry.item.pinned === true}
               mark={<View style={[styles.agentMark, { backgroundColor: p.hover }]}><FishLogo size={26} /></View>} />
           }
           if (entry.kind === 'bot') {
             const bot = entry.item
             const replied = hasUnreadBotReply(bot, isUnread(hostId, id, bot.lastBotAt, selected))
             return <ChatRow name={bot.name} main={mains.has(id)} pinned={bot.pinned === true} at={bot.lastAt} line={botLine(bot)} selected={selected} onPress={tap}
-              unread={isUnread(hostId, id, bot.lastAt, selected)}
+              unread={isUnread(hostId, id, bot.lastAt, selected)} onLongPress={hold}
               mark={<MarksShown.Provider value={live}><Avatar bot={bot} dark={dark} size={AVATAR} ring={under} state={botMarkState(team, bot, { replied })} live /></MarksShown.Provider>} />
           }
           const room = entry.item
           const waiting = roomHasPending(team, room)
           const working = (workRooms[id] ?? []).length > 0
           return <ChatRow name={roomTitle(room)} pinned={room.pinned === true} at={room.lastAt} line={roomLine(room)} selected={selected} onPress={tap}
-            unread={isUnread(hostId, id, room.lastAt, selected)}
+            unread={isUnread(hostId, id, room.lastAt, selected)} onLongPress={hold}
             mark={<View>
               <RoomAvatar room={room} bots={bots} dark={dark} size={AVATAR} ring={under} />
               {waiting ? <View style={[styles.badge, { borderColor: under, backgroundColor: p.accent }]}><Text style={[styles.badgeText, { color: p.accentInk }]}>?</Text></View>
@@ -126,20 +143,20 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
           <Text style={[typeScale.rowPreview, { color: p.ink3, textAlign: 'center', marginTop: 48 }]} accessibilityLiveRegion="polite">{emptyMessage}</Text>
         )}
       />
+      <SectionMenu id={menuId} onClose={() => setMenuId(null)} />
+      <SectionPicker id={pickerId} onClose={() => setPickerId(null)} />
     </View>
   )
 }
 
 const AVATAR = 44
 
-export const agentName = (agent: Agent) => agent.name ?? 'DSH Agent'
-
-function ChatRow({ mark, name, main = false, pinned = false, at, line, unread = false, selected, onPress }: {
-  mark: ReactNode; name: string; main?: boolean; pinned?: boolean; at?: number; line?: { text?: string; waits?: boolean }; unread?: boolean; selected: boolean; onPress: () => void
+function ChatRow({ mark, name, main = false, pinned = false, at, line, unread = false, selected, onPress, onLongPress }: {
+  mark: ReactNode; name: string; main?: boolean; pinned?: boolean; at?: number; line?: { text?: string; waits?: boolean }; unread?: boolean; selected: boolean; onPress: () => void; onLongPress?: () => void
 }) {
   const { p } = useTheme()
   return (
-    <Press clip={[styles.rowShape, selected ? { backgroundColor: p.active } : null]} accessibilityLabel={[name, main ? t('Main Bot') : '', at !== undefined && at > 0 ? rowClock(at) : '', line?.text].filter(Boolean).join(', ')} accessibilityState={{ selected }} onPress={onPress} style={styles.row}>
+    <Press clip={[styles.rowShape, selected ? { backgroundColor: p.active } : null]} accessibilityLabel={[name, main ? t('Main Bot') : '', at !== undefined && at > 0 ? rowClock(at) : '', line?.text].filter(Boolean).join(', ')} accessibilityState={{ selected }} onPress={onPress} onLongPress={onLongPress} style={styles.row}>
       {mark}
       <View style={styles.rowBody}>
         <View style={styles.line}>
@@ -162,6 +179,8 @@ function ChatRow({ mark, name, main = false, pinned = false, at, line, unread = 
 const styles = StyleSheet.create({
   root: { flex: 1 },
   list: { paddingTop: 2, paddingBottom: 12 },
+  sectionHead: { flexDirection: 'row', marginHorizontal: 8, marginTop: 4, alignItems: 'center' },
+  sectionFold: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 8 },
   rowShape: { marginHorizontal: 8, borderRadius: 14, borderCurve: 'continuous' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 66, paddingVertical: 9, paddingHorizontal: 12 },
   rowBody: { flex: 1, minWidth: 0, gap: 1 },
