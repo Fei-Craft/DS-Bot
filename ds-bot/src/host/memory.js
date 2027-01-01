@@ -375,7 +375,14 @@ export function install(rt) {
   }
   const resolveRollbackArchivePath = async (intent) => {
     if (typeof intent.archive === 'string') {
-      return inside(root, intent.archive)
+      // A hostile or corrupted intent must not block writes forever: an archive
+      // path outside the memory root is not a rollback this host can perform, so
+      // report it as absent and let the caller drop the intent file.
+      try {
+        return inside(root, intent.archive)
+      } catch {
+        return undefined
+      }
     }
     if (typeof intent.archiveHash !== 'string') return undefined
     let names

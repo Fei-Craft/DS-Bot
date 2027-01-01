@@ -1510,6 +1510,28 @@ test('a persist keeps rows another host appended to the queue file', { skip: pro
   assert.equal(existsSync(intentPath), false, 'the rollback completes once the parent is readable')
 })
 
+test('an out-of-root archive path in an intent does not block writes', async (t) => {
+  const first = openMemoryHost(t, { keep: true })
+  await first.rt.load()
+  await addOwnMemory(first.rt, 'CANARY_OUTROOT Keep me')
+  await first.dispose()
+  const memoryDir = join(first.home, 'memory')
+  mkdirSync(join(memoryDir, 'archive'), { recursive: true })
+  renameSync(join(memoryDir, 'bots', 'b1'), join(memoryDir, 'archive', 'b1-out'))
+  const intentDir = join(memoryDir, 'archive-rollbacks')
+  mkdirSync(intentDir, { recursive: true })
+  const intentPath = join(intentDir, 'arc-out.json')
+  writeFileSync(intentPath, JSON.stringify({ id: 'arc-out', dir: 'bots/b1', archive: '../../outside/b1-rolled', time: new Date(Date.now() + 60_000).toISOString() }))
+  const second = openMemoryHost(t, { home: first.home, agents: first.agents, beforeApply: undefined })
+  const rt2 = second.rt
+  await rt2.load()
+  await rt2.channelCall('memory-history', { botId: 'b1' })
+  assert.equal(existsSync(intentPath), false, 'the invalid intent file is dropped')
+  const write = await rt2.channelCall('memory-add', { botId: 'b1', scope: 'own', text: 'CANARY_OUTROOT_AFTER' })
+  assert.equal(write.ok, true, JSON.stringify(write), 'the invalid intent no longer blocks writes')
+  assert.match(readFileSync(join(memoryDir, 'bots', 'b1', 'MEMORY.md'), 'utf8'), /CANARY_OUTROOT_AFTER/)
+})
+
 test('an unreadable rollback intent blocks memory writes and stays recoverable', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
   const first = openMemoryHost(t, { keep: true })
   await first.rt.load()
