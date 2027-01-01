@@ -237,7 +237,26 @@ test('SettingRow auto-wires label IDs via useId without overwriting explicit ari
   const badgeRowSwitch = findAll(tree, n => n.props?.role === 'switch')[0]
   assert.equal(badgeRowSwitch.props['aria-labelledby'], badgeRowLabel.props.id)
 
-  // 10. Nested array children (e.g. [items.map(...)]) are flattened for both single-control and group wiring.
+  // 10. Nested array children (e.g. [items.map(...)]) preserve their original array structure
+  // for both single-control cloning and group fallback.
+  const nestedChildren = [[h('input', { type: 'text' })]]
+  const origCreateElement = harness.React.createElement
+  let controlContentArg = null
+  harness.React.createElement = (type, props, ...args) => {
+    if (type === 'div' && typeof props?.className === 'string' && props.className.includes('bt-set-control')) {
+      controlContentArg = args[0]
+    }
+    return origCreateElement(type, props, ...args)
+  }
+  try {
+    SettingRow({ label: 'Mapped input', children: nestedChildren })
+  } finally {
+    harness.React.createElement = origCreateElement
+  }
+  assert.ok(Array.isArray(controlContentArg) && Array.isArray(controlContentArg[0]), 'nested array structure is preserved without flattening')
+  assert.equal(controlContentArg[0][0].type, 'input')
+  assert.ok(controlContentArg[0][0].props['aria-labelledby'], 'cloned control inside nested array receives aria-labelledby')
+
   tree = harness.render(h(SettingRow, { label: 'Mapped input' }, [[h('input', { type: 'text' })]]))
   const mappedSingleLabel = findAll(tree, n => n.type === 'span' && n.props?.id)[0]
   const mappedSingleInput = findAll(tree, n => n.type === 'input')[0]

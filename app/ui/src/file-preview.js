@@ -1297,7 +1297,7 @@ function SpreadsheetPreview({ file }) {
           'aria-label': sheet.name || file.name || t('Spreadsheet'),
         },
           h('thead', null, h('tr', null,
-            h('th', { className: 'dsb-pv-rn dsb-pv-sheet-corner', 'aria-hidden': true }, ''),
+            h('th', { className: 'dsb-pv-rn dsb-pv-sheet-corner' }, ''),
             colHeaders.map((letter, cIdx) => h('th', {
               key: letter,
               scope: 'col',

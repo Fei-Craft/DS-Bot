@@ -250,28 +250,45 @@ const isSimpleBadge = el => (
   && (typeof el.props?.children === 'string' || typeof el.props?.children === 'number' || el.props?.children == null)
 )
 
+function collectElements(node, out) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectElements(item, out)
+  } else if (isReactElement(node)) {
+    out.push(node)
+  }
+}
+
+function replaceElement(node, target, replacement) {
+  if (node === target) return replacement
+  if (!Array.isArray(node)) return node
+  let changed = false
+  const copy = node.map((item) => {
+    const next = replaceElement(item, target, replacement)
+    if (next !== item) changed = true
+    return next
+  })
+  return changed ? copy : node
+}
+
 function wireSettingControl(children, labelId) {
   if (!children) return { content: children, groupProps: null }
-  const list = Array.isArray(children) ? children.flat(Infinity) : [children]
-  const validIndexes = []
-  for (let i = 0; i < list.length; i += 1) {
-    if (isReactElement(list[i])) validIndexes.push(i)
-  }
-  if (validIndexes.length === 0) return { content: children, groupProps: null }
-  let idx = validIndexes[0]
-  if (validIndexes.length > 1) {
-    const ctrlIndexes = validIndexes.filter(i => isDirectControl(list[i]))
-    if (ctrlIndexes.length === 1 && validIndexes.every(i => i === ctrlIndexes[0] || isSimpleBadge(list[i]))) {
-      idx = ctrlIndexes[0]
+  const elements = []
+  collectElements(children, elements)
+  if (elements.length === 0) return { content: children, groupProps: null }
+  let child = elements[0]
+  if (elements.length > 1) {
+    const ctrls = elements.filter(isDirectControl)
+    if (ctrls.length === 1 && elements.every(el => el === ctrls[0] || isSimpleBadge(el))) {
+      child = ctrls[0]
     } else {
       return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
     }
   }
-  const child = list[idx]
   const props = child.props ?? {}
   if (props['aria-label'] || props['aria-labelledby'] || props.label) {
     return { content: children, groupProps: null }
   }
+  let extra = null
   if (typeof child.type === 'string') {
     if (!NATIVE_LABELED_CONTROLS.has(child.type) && !props.role) {
       return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
@@ -287,27 +304,19 @@ function wireSettingControl(children, labelId) {
     }
     const hasOwnLabelText = isButtonInput
       || (isLeafRoleControl && hasVisibleText(childNodes))
-    let extra
     if (hasOwnLabelText) {
       const ctrlId = props.id ?? `${labelId}-ctrl`
       extra = { id: ctrlId, 'aria-labelledby': `${labelId} ${ctrlId}` }
     } else {
       extra = { 'aria-labelledby': labelId }
     }
-    const next = cloneWithProps(child, extra)
-    if (!Array.isArray(children)) return { content: next, groupProps: null }
-    const copy = list.slice()
-    copy[idx] = next
-    return { content: copy, groupProps: null }
-  }
-  if (!acceptsAriaLabelledby(child.type)) {
+  } else if (acceptsAriaLabelledby(child.type)) {
+    extra = { 'aria-labelledby': labelId }
+  } else {
     return { content: children, groupProps: { role: 'group', 'aria-labelledby': labelId } }
   }
-  const next = cloneWithProps(child, { 'aria-labelledby': labelId })
-  if (!Array.isArray(children)) return { content: next, groupProps: null }
-  const copy = list.slice()
-  copy[idx] = next
-  return { content: copy, groupProps: null }
+  const next = cloneWithProps(child, extra)
+  return { content: replaceElement(children, child, next), groupProps: null }
 }
 
 const acceptsAriaLabelledby = type => (

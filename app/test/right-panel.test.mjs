@@ -6348,6 +6348,9 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
     const table = all(tree, n => n.type === 'table')[0]
     assert.equal(table.props.role, 'grid')
     assert.equal(table.props['aria-label'], 'Q1')
+    const cornerTh = all(tree, n => n.type === 'th' && String(n.props?.className ?? '').includes('dsb-pv-sheet-corner'))[0]
+    assert.ok(cornerTh, 'corner header cell renders in thead')
+    assert.equal(cornerTh.props['aria-hidden'], undefined, 'corner header cell must not be aria-hidden inside role="grid"')
 
     const cells = all(tree, n => n.type === 'td' && n.props?.role === 'gridcell')
     assert.equal(cells.length, 4)

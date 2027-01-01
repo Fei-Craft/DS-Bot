@@ -1187,6 +1187,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     const sel = raw.trim()
     if (sel === '[aria-modal="true"]') return node.ariaModal === 'true'
     if (sel === '[role="alertdialog"]') return node.role === 'alertdialog'
+    if (sel === '[role="alertdialog"]:not([data-variant="inline"])') return node.role === 'alertdialog' && node.variant !== 'inline'
     if (sel === '.bt-opening') return node.classes?.includes('bt-opening') === true
     if (sel === '.bt-panel[data-overlay]') return node.classes?.includes('bt-panel') === true && node.overlay === true
     return false
@@ -1510,14 +1511,28 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     tree = render()
   }
 
-  // Inline non-modal role="alertdialog" (e.g. sidebar account menu sign-out confirm)
-  // does not cover main content and must not hide the skip link.
-  domNodes = [makeDomNode({ role: 'alertdialog' })]
+  // Inline non-modal role="alertdialog" (e.g. sidebar account menu sign-out confirm,
+  // Dialog variant="inline" sets data-variant="inline") does not cover main content
+  // and must not hide the skip link.
+  domNodes = [makeDomNode({ role: 'alertdialog', variant: 'inline' })]
   syncObservers()
   assert.equal(skipLink().props.tabIndex, undefined)
   assert.equal(skipLink().props['aria-hidden'], undefined)
   clickSkip()
   assert.equal(mainFocusCalls, 3)
+
+  // Non-inline role="alertdialog" without aria-modal="true" still covers main content
+  // (aligned with focus-trap.js activeModalsIn) and hides the skip link.
+  domNodes = [makeDomNode({ role: 'alertdialog' })]
+  clickSkip()
+  assert.equal(mainFocusCalls, 3)
+  syncObservers()
+  assert.equal(skipLink().props.tabIndex, -1)
+  assert.equal(skipLink().props['aria-hidden'], true)
+  domNodes = []
+  syncObservers()
+  assert.equal(skipLink().props.tabIndex, undefined)
+  assert.equal(skipLink().props['aria-hidden'], undefined)
 
   // Portaled aria-modal="true" without a ui-store flag:
   // sync click guard blocks focus even before MutationObserver runs.

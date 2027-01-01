@@ -395,7 +395,7 @@ export function StandaloneIsland({ useConnection, onReconnect, sessionId = null,
     }))
 }
 
-const COVERING_DOM_SELECTOR = '[aria-modal="true"], .bt-opening, .bt-panel[data-overlay]'
+const COVERING_DOM_SELECTOR = '[aria-modal="true"], [role="alertdialog"]:not([data-variant="inline"]), .bt-opening, .bt-panel[data-overlay]'
 const STREAM_COVER_IGNORE_CONTAINERS = '[data-bt-flow], [data-bt-scroll], [data-bt-composer], .xterm'
 
 const matchesDomCover = node => Boolean(node?.nodeType === 1 && node.matches?.(COVERING_DOM_SELECTOR))
@@ -413,6 +413,8 @@ function hasRelevantDomCoverMutation(records, openNow = false) {
       if (t?.nodeType !== 1) continue
       const a = r.attributeName
       if (a === 'aria-modal' || a === 'data-overlay'
+        || (a === 'role' && (openNow || t.getAttribute?.('role') === 'alertdialog'))
+        || (a === 'data-variant' && t.getAttribute?.('role') === 'alertdialog')
         || ((a === 'data-leaving' || a === 'aria-hidden') && nodeTouchesDomCover(t))
         || (a === 'class' && (matchesDomCover(t) || (openNow && !t.closest?.(STREAM_COVER_IGNORE_CONTAINERS))))) return true
       continue
@@ -470,7 +472,7 @@ function useDomCoverOpen() {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-modal', 'data-overlay', 'data-leaving', 'aria-hidden', 'class'],
+      attributeFilter: ['aria-modal', 'role', 'data-variant', 'data-overlay', 'data-leaving', 'aria-hidden', 'class'],
     })
     return () => {
       active = false
