@@ -79733,7 +79733,7 @@ function timeError(value) {
 function atError(value) {
   if (value === "") return t("Pick a date and time");
   const match = AT_TEXT.exec(value);
-  if (match === null || Number(match[2]) < 1 || Number(match[2]) > 12 || Number(match[4]) > 23 || Number(match[5]) > 59) return t("Use YYYY-MM-DD HH:mm");
+  if (match === null || Number(match[2]) < 1 || Number(match[2]) > 12) return t("Use YYYY-MM-DD HH:mm");
   const date = new Date(atMachine(value));
   if (!Number.isFinite(date.getTime()) || date.getFullYear() !== Number(match[1]) || date.getMonth() !== Number(match[2]) - 1 || date.getDate() !== Number(match[3])) return t("That date does not exist");
   if (date.getTime() <= Date.now()) return t("Pick a time in the future");
@@ -79786,7 +79786,7 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
   const validTime = timeFault === "";
   const timing = () => {
     if (kind === "at") {
-      const parsed = new Date(at3);
+      const parsed = new Date(atMachine(at3));
       if (!Number.isFinite(parsed.getTime())) throw new Error("invalid date");
       return { kind, at: parsed.toISOString() };
     }

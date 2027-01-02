@@ -283,9 +283,9 @@ function timeError(value) {
 function atError(value) {
   if (value === '') return t('Pick a date and time')
   const match = AT_TEXT.exec(value)
-  // The shape check also covers the ranges: month 13 or hour 25 is still the
-  // wrong shape to a reader, so it reads as "use the format", not "no such date".
-  if (match === null || Number(match[2]) < 1 || Number(match[2]) > 12 || Number(match[4]) > 23 || Number(match[5]) > 59) return t('Use YYYY-MM-DD HH:mm')
+  // The pattern already bounds the clock (00-23 / 00-59); the month is the one
+  // field it leaves open, and month 13 reads as the wrong shape, not a date.
+  if (match === null || Number(match[2]) < 1 || Number(match[2]) > 12) return t('Use YYYY-MM-DD HH:mm')
   const date = new Date(atMachine(value))
   // Date.parse accepts impossible dates by rolling them over (Feb 30 -> Mar 1),
   // so the calendar is checked against the typed digits as well.
@@ -340,7 +340,9 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
   const validTime = timeFault === ''
   const timing = () => {
     if (kind === 'at') {
-      const parsed = new Date(at)
+      // Same normalisation as atError: the field may hold the space or the T
+      // spelling, and both must resolve to the one machine moment.
+      const parsed = new Date(atMachine(at))
       if (!Number.isFinite(parsed.getTime())) throw new Error('invalid date')
       return { kind, at: parsed.toISOString() }
     }

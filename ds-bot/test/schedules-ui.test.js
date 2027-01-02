@@ -622,18 +622,31 @@ test('TaskForm once kind uses a validated YYYY-MM-DD HH:mm text field and submit
   assert.deepEqual(f.alerts(view), ['Pick a date and time'])
   assert.equal(f.submitDisabled(view), true)
   // The placeholder's space separator is the form a reader types; it is
-  // accepted and submitted as the same machine moment as the T spelling.
+  // accepted and submitted as the same machine moment as the T spelling —
+  // locked by submitting it for real, not only by the field's verdict.
   f.fill(f.atInput(view), '2030-06-01 09:00')
   view = f.view()
   assert.equal(f.alerts(view).length, 0, 'the space separator is accepted')
   assert.equal(f.submitDisabled(view), false)
-  f.fill(f.atInput(view), fixedAt)
+  f.submit()
+  await f.tick()
+  await f.tick()
+  assert.equal(f.created.length, 1, 'a one-off task typed with the space separator is created')
+  assert.deepEqual(f.created[0].when, { kind: 'at', at: expectedIso }, 'and resolves to the same machine moment as the T spelling')
+})
+
+
+test('TaskForm once kind submits the T spelling of the moment as the same ISO value', async (t) => {
+  const f = await openTaskForm(t, await loadSchedulesModule())
+  f.pickKind('Once')
+  let view = f.view()
+  f.fill(f.atInput(view), '2030-06-01T09:00')
   view = f.view()
   assert.equal(f.alerts(view).length, 0)
   assert.equal(f.submitDisabled(view), false)
   f.submit()
   await f.tick()
   await f.tick()
-  assert.equal(f.created.length, 1, 'a valid one-off task is created')
-  assert.deepEqual(f.created[0].when, { kind: 'at', at: expectedIso })
+  assert.equal(f.created.length, 1)
+  assert.deepEqual(f.created[0].when, { kind: 'at', at: new Date('2030-06-01T09:00').toISOString() })
 })
