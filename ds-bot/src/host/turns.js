@@ -1,6 +1,8 @@
 // Turns: live Session activity & mascot views, group round waiters/inboxes, failure
 // diagnostics, and normalized turn lifecycle forwarding to `dsh-adapter.js` (`coordDb`).
 import { createHash, randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
@@ -3567,6 +3569,26 @@ export function install(rt) {
   // replacement across host modules automatically retires stale metadata and
   // cannot collide on same-millisecond `at` timestamps.
   const blockedOrder = new WeakMap()
+  const isExistingFolderSync = (dir) => {
+    if (typeof dir !== 'string' || dir === '') return false
+    try { return statSync(dir).isDirectory() } catch { return false }
+  }
+  const effectiveLocalCwd = (bot, sessionId, session, roomId) => {
+    const workerDir = sessionId !== undefined ? rt.workerOwners?.get(sessionId)?.workDir : undefined
+    if (typeof workerDir === 'string' && workerDir !== '') return workerDir
+    const teamDir = typeof rt.teamFolder === 'function' ? rt.teamFolder() : undefined
+    const taskEntry = sessionId !== undefined ? rt.taskBySession?.(sessionId)?.task : undefined
+    const configured = taskEntry?.workDir !== undefined
+      ? taskEntry.workDir
+      : (typeof rt.workDirOf === 'function' ? rt.workDirOf({ botId: bot?.id, roomId }) : undefined)
+    // Match `cliStartFolder` fallback rules when a cold session's configured folder is unavailable.
+    const candidates = [configured, session?.header?.cwd, teamDir, tmpdir()]
+      .filter(dir => typeof dir === 'string' && dir !== '')
+    for (const dir of candidates) {
+      if (isExistingFolderSync(dir)) return dir
+    }
+    return configured ?? session?.header?.cwd ?? teamDir
+  }
   const faultScopeOf = (bot, sessionId, session, roomId, provider, code, options = {}) => {
     const resolvedProvider = provider ?? session?.requestHeader?.()?.config?.provider ?? splitRef(bot?.appliedModel ?? bot?.model)?.provider
     const isLocal = (resolvedProvider !== undefined && rt.isLocalAgentRoute?.(resolvedProvider) === true)
@@ -3574,10 +3596,7 @@ export function install(rt) {
       || (typeof code === 'string' && code.startsWith('LOCAL_AGENT_'))
     if (isLocal) {
       if (resolvedProvider === undefined || typeof rt.localAgentFaultScope !== 'function') return null
-      const taskWorkDir = sessionId !== undefined ? rt.taskBySession?.(sessionId)?.task?.workDir : undefined
-      const cwd = session?.header?.cwd
-        ?? taskWorkDir
-        ?? (typeof rt.workDirOf === 'function' ? (rt.workDirOf({ botId: bot?.id, roomId }) ?? rt.teamFolder?.()) : undefined)
+      const cwd = effectiveLocalCwd(bot, sessionId, session, roomId)
       return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd, code, ...options }) ?? null
     }
     if (typeof resolvedProvider === 'string' && resolvedProvider !== '') {
@@ -3585,22 +3604,50 @@ export function install(rt) {
     }
     return null
   }
+  const workspaceFaultsMap = (bot) => (
+    bot?.workspaceFaults != null && typeof bot.workspaceFaults === 'object' && !Array.isArray(bot.workspaceFaults)
+      ? bot.workspaceFaults
+      : undefined
+  )
+  const sameFaultEntry = (a, b) => (
+    a === b || (
+      a != null && b != null
+      && a.code === b.code
+      && a.sessionId === b.sessionId
+      && a.roomId === b.roomId
+      && a.provider === b.provider
+      && a.at === b.at
+      && a.status === b.status
+      && a.requestId === b.requestId
+    )
+  )
+  const workspaceFaultScopeOf = (bot, entry) => {
+    const map = workspaceFaultsMap(bot)
+    if (map === undefined || entry == null || typeof entry !== 'object') return undefined
+    for (const [scope, wsEntry] of Object.entries(map)) {
+      if (isWorkspaceFaultScope(scope) && wsEntry === entry) return scope
+    }
+    let matched
+    for (const [scope, wsEntry] of Object.entries(map)) {
+      if (!isWorkspaceFaultScope(scope) || !sameFaultEntry(wsEntry, entry)) continue
+      if (matched !== undefined) return undefined
+      matched = scope
+    }
+    return matched
+  }
   const blockedFaultScope = (bot) => {
     const blocked = bot?.blocked
     if (blocked == null) return null
     const localBlock = blockedOrder.get(blocked)
     if (localBlock !== undefined) return localBlock.scope
+    const savedScope = workspaceFaultScopeOf(bot, blocked)
+    if (savedScope !== undefined) return savedScope
     return faultScopeOf(bot, blocked.sessionId, undefined, blocked.roomId, blocked.provider, blocked.code)
   }
   const conversationFaultScope = (bot, sessionId, roomId, code, fallbackProvider) => {
     const provider = splitRef(bot?.appliedModel ?? bot?.model)?.provider ?? fallbackProvider
     return faultScopeOf(bot, sessionId, undefined, roomId, provider, code)
   }
-  const workspaceFaultsMap = (bot) => (
-    bot?.workspaceFaults != null && typeof bot.workspaceFaults === 'object' && !Array.isArray(bot.workspaceFaults)
-      ? bot.workspaceFaults
-      : undefined
-  )
   const recordWorkspaceFault = (bot, scope, entry, order) => {
     if (!isWorkspaceFaultScope(scope)) return
     const map = workspaceFaultsMap(bot) ?? (bot.workspaceFaults = {})
@@ -3752,7 +3799,8 @@ export function install(rt) {
       const faultScope = explicitScope
         ?? (localBlock !== undefined
           ? localBlock.scope
-          : faultScopeOf(bot, entry.sessionId, undefined, entry.roomId, entry.provider, entry.code))
+          : (workspaceFaultScopeOf(bot, entry)
+            ?? faultScopeOf(bot, entry.sessionId, undefined, entry.roomId, entry.provider, entry.code)))
       const recoverScope = sameTarget
         ? faultScope
         : faultScopeOf(bot, sessionId, session, roomId, undefined, entry.code, { forRecovery: true })
@@ -3814,10 +3862,7 @@ export function install(rt) {
       if (isWorkspaceFaultScope(dismissedScope)) {
         dropWorkspaceFault(bot, dismissedScope)
       }
-      const nextWs = latestWorkspaceFault(bot)
-      if (nextWs !== undefined) {
-        bot.blocked = nextWs.entry
-      }
+      promoteWorkspaceFault(bot)
       if (blockedSessionId !== undefined) dropLostUserPrompt(blockedSessionId)
       if (typeof currentId === 'string' && currentId !== '' && currentId !== blockedSessionId) {
         dropLostUserPrompt(currentId)
@@ -3851,8 +3896,7 @@ export function install(rt) {
         const old = bot.blocked
         delete bot.blocked
         blockedOrder.delete(old)
-        const nextWs = latestWorkspaceFault(bot)
-        if (nextWs !== undefined) bot.blocked = nextWs.entry
+        promoteWorkspaceFault(bot)
         changed = true
         if (bot.blocked == null) lifted.push(bot)
       }

@@ -1004,6 +1004,100 @@ test('clearBotFaults clears matching ACP sign-in workspace faults and promotes u
   assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer still errored', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
 })
 
+test('promoted workspace fault keeps its original workspace key across restart and does not block a moved group', async (t) => {
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-restart-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-restart-wsb-'))
+  const wsC = mkdtempSync(join(tmpdir(), 'dsb-restart-wsc-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsC, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const scopeA = `local-acp:local-devin-cli:${wsA}`
+  const scopeB = `local-acp:local-devin-cli:${wsB}`
+  const faultA = { code: 'LOCAL_AGENT_ERROR', provider: 'local-devin-cli', sessionId: 'gb', roomId: 'r1', at: 1000 }
+  const faultB = { code: 'LOCAL_AGENT_ERROR', provider: 'local-devin-cli', sessionId: 'pb', roomId: 'r2', at: 2000 }
+
+  // Simulate state reloaded after a restart where Ops already moved from wsA to healthy wsC
+  // and `blockedOrder` is empty, with cloned objects (no shared object identity).
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { ...seed.bots.b, id: 'c', name: 'Helper', sessionId: 'c' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.bots.b.blocked = { ...faultB }
+  seed.bots.b.workspaceFaults = { [scopeA]: { ...faultA }, [scopeB]: { ...faultB } }
+  seed.rooms.r1.workDir = wsC
+  seed.rooms.r2.workDir = wsB
+  seed.rooms.r2.members = ['a', 'b', 'c']
+  seed.rooms.r2.sessions.c = 'pc'
+
+  const { rt, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Removing Writer from Planning promotes Ops's saved fault (wsA) into bot.blocked.
+  await rt.updateRoom('r2', { members: ['a', 'c'] })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1')
+  assert.equal(rt.blockedFaultScope(rt.botOf('b')), scopeA, 'promoted fault must preserve original wsA scope key')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer in healthy wsC', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Ops"/,
+  )
+
+  // Even after another JSON clone (save + reload with broken object identity), wsA scope is still preserved.
+  rt.botOf('b').blocked = structuredClone(rt.botOf('b').blocked)
+  rt.botOf('b').workspaceFaults = structuredClone(rt.botOf('b').workspaceFaults)
+  assert.equal(rt.blockedFaultScope(rt.botOf('b')), scopeA)
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer still healthy in wsC after reload', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Ops"/,
+  )
+})
+
+test('cold ACP session with unavailable configured folder checks fallback workspace fault scope', async (t) => {
+  const wsHealthy = mkdtempSync(join(tmpdir(), 'dsb-cold-healthy-'))
+  const fallbackDir = mkdtempSync(join(tmpdir(), 'dsb-cold-team-'))
+  const missingDir = join(wsHealthy, 'does-not-exist-drive')
+  t.after(() => {
+    rmSync(wsHealthy, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(fallbackDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const seed = teamWithTwoGroups()
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = missingDir
+  seed.rooms.r2.workDir = wsHealthy
+
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => fallbackDir
+  let liveCwd = fallbackDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (sid, route, { cwd }) => {
+    const active = sid === 'gb' && liveCwd !== undefined ? liveCwd : cwd
+    return active ? `local-acp:${route}:${active}` : null
+  }
+
+  // Warm worker ran in fallbackDir (because missingDir is unavailable) and faulted there.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'fallback down' } } })
+  assert.ok(Object.hasOwn(rt.botOf('b').workspaceFaults ?? {}, `local-acp:local-devin-cli:${fallbackDir}`))
+
+  // Idle cleanup closes the ACP worker so Ops ('gb') is now cold.
+  liveCwd = undefined
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1'), true, 'cold session must resolve fallback folder and stay faulted')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer cold fallback still faulted', intent: 'request', report_back: false }, 'a'),
+    /Writer is faulted/,
+  )
+  // Planning in a distinct existing folder stays open.
+  assert.match(
+    await tool('post_to_group', { group: 'Planning', message: '@Writer healthy folder stays open', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Planning"/,
+  )
+})
+
 test('delegate_work(deliver_to:user) recovers an abandoned running foreground and delivers earlier unread input (#4867)', async (t) => {
   const { rt, agentOf, tool, stop } = await start(team())
   t.after(stop)
