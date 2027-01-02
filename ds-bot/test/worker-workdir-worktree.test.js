@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -1034,4 +1035,76 @@ test('termination never deletes dirty/unmerged worktrees; retire() preserves met
   await h.rt.cleanupWorkerWorktree(retRow.id)
   assert.equal(existsSync(directWt.path), false)
   assert.equal(hostname().length > 0, true)
+})
+
+test('PR2 Margo fixes: bare repo rejection, idempotent replay avoids extra git worktree, and reset-past-base cleanup succeeds', async t => {
+  const root = REAL_TMP()
+
+  // 1. Bare repository must be rejected by findEnclosingGitRepoRoot / validateWorktreeRoot
+  const bareRepo = join(root, 'bare.git')
+  mkdirSync(bareRepo, { recursive: true })
+  execFileSync('git', ['init', '--bare'], { cwd: bareRepo })
+  const nestedInBare = join(bareRepo, 'nested-wt')
+  const detectedBare = await findEnclosingGitRepoRoot(nestedInBare)
+  assert.ok(detectedBare && sameCanonicalPath(detectedBare, bareRepo))
+  const h = makeWorkerHarness(t, root, {
+    dshHome: makeSubdir(root, 'dsh-1'),
+    baseDir: root,
+    extraDirs: [bareRepo],
+    cleanupRoot: false,
+  })
+  await assert.rejects(
+    () => validateWorktreeRoot(h.rt, nestedInBare, { botId: 'b1', fromAgent: false }),
+    err => err?.code === 'WORKTREE_ROOT_IN_GIT_REPO',
+  )
+
+  // 2. Idempotent replay of worker_start with worktree:'auto' short-circuits before preflight/git
+  const repo = join(root, 'repo')
+  const wtRoot = join(root, 'custom-wt')
+  mkdirSync(wtRoot, { recursive: true })
+  initGitRepo(repo)
+  const h2 = makeWorkerHarness(t, root, {
+    dshHome: makeSubdir(root, 'dsh-2'),
+    baseDir: repo,
+    extraDirs: [wtRoot],
+    bot: { worktreeRoot: wtRoot },
+    cleanupRoot: true,
+  })
+  const first = JSON.parse(await h2.tool('worker_start').execute({
+    title: 'IdemWt', goal: 'run once', worktree: 'auto',
+  }, h2.dmExec('call-idem-wt')))
+  assert.ok(first.worktree?.path)
+  const beforeEntries = readdirSync(wtRoot)
+  // Even if source work_dir argument points elsewhere on retry, same callId returns recorded worker without creating another worktree
+  const replay = JSON.parse(await h2.tool('worker_start').execute({
+    title: 'IdemWt', goal: 'run once', work_dir: join(root, 'missing-dir'), worktree: 'auto',
+  }, h2.dmExec('call-idem-wt')))
+  assert.equal(replay.worker_id, first.worker_id)
+  assert.deepEqual(readdirSync(wtRoot), beforeEntries)
+
+  // 3. Clean aheadCount===0 worktree cleans up & deletes branch even after main repo resets past baseRevision
+  writeFileSync(join(repo, 'c2.txt'), 'c2\n')
+  gitSync(repo, 'add', 'c2.txt')
+  gitSync(repo, 'commit', '-m', 'c2')
+  const wtReset = await createManagedWorktree({ sourceDir: repo, worktreeRoot: wtRoot, botId: 'b1', workerId: 'worker:reset-clean' })
+  const resetRow = h2.db.workers.accept({
+    id: 'worker:reset-clean',
+    botId: 'b1',
+    title: 'ResetClean',
+    input: ['g'],
+    model: 'test/worker',
+    access: 'write',
+    workDir: wtReset.workDir,
+    baseWorkDir: repo,
+    lockKey: lockKeyOf(wtReset.path),
+    worktree: { ...wtReset, status: 'retained' },
+  }, 'reset-1').worker
+  h2.db.workers.change(resetRow, ['queued'], { status: 'completed' })
+  gitSync(repo, 'reset', '--hard', 'HEAD~1')
+
+  const cleaned = await h2.rt.cleanupWorkerWorktree(resetRow.id)
+  assert.equal(cleaned.cleaned, true)
+  assert.equal(cleaned.deletedBranch, wtReset.branch)
+  assert.equal(existsSync(wtReset.path), false)
+  assert.equal(h2.db.workers.get(resetRow.id).worktree.status, 'cleaned')
 })

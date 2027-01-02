@@ -145,6 +145,15 @@ async function nearestExistingAncestor(targetPath) {
   }
 }
 
+async function isBareGitDir(dir) {
+  const [head, objects, refs] = await Promise.all([
+    lstat(join(dir, 'HEAD')).catch(() => undefined),
+    lstat(join(dir, 'objects')).catch(() => undefined),
+    lstat(join(dir, 'refs')).catch(() => undefined),
+  ])
+  return Boolean(head?.isFile() && objects?.isDirectory() && refs?.isDirectory())
+}
+
 export async function findEnclosingGitRepoRoot(dir) {
   if (typeof dir !== 'string' || dir === '' || dir.includes('\0')) return null
   const existing = await nearestExistingAncestor(dir)
@@ -154,7 +163,7 @@ export async function findEnclosingGitRepoRoot(dir) {
   if (st && !st.isDirectory()) current = dirname(current)
   for (let at = current; ; at = dirname(at)) {
     const dotGit = await lstat(join(at, '.git')).catch(() => undefined)
-    if (dotGit !== undefined) {
+    if (dotGit !== undefined || await isBareGitDir(at)) {
       return await realpath(at).catch(() => at)
     }
     const parent = dirname(at)
@@ -805,16 +814,33 @@ export async function cleanupManagedWorktree(worktree, { force = false } = {}) {
   await runGit(removeArgs)
 
   let deletedBranch = null
+  let branchWarning
   if (
     typeof info.porcelainBranch === 'string'
     && info.porcelainBranch === worktree.branch
     && MANAGED_BRANCH_RE.test(info.porcelainBranch)
   ) {
-    await runGit(['-C', worktree.repoRoot, 'branch', force ? '-D' : '-d', '--', info.porcelainBranch])
-    deletedBranch = info.porcelainBranch
+    try {
+      await runGit(['-C', worktree.repoRoot, 'branch', force ? '-D' : '-d', '--', info.porcelainBranch])
+      deletedBranch = info.porcelainBranch
+    } catch (error) {
+      // When `!force` already verified `aheadCount === 0` (no unmerged commits on the managed
+      // branch), `branch -d` can still refuse if the main repo reset/checked out a different ref.
+      // Force-delete the managed branch safely rather than stranding an already-removed worktree.
+      if (!force && info.aheadCount === 0) {
+        try {
+          await runGit(['-C', worktree.repoRoot, 'branch', '-D', '--', info.porcelainBranch])
+          deletedBranch = info.porcelainBranch
+        } catch (fallbackError) {
+          branchWarning = fallbackError?.message ?? String(fallbackError)
+        }
+      } else {
+        branchWarning = error?.message ?? String(error)
+      }
+    }
   }
 
-  return { cleaned: true, removedPath: worktree.path, deletedBranch }
+  return { cleaned: true, removedPath: worktree.path, deletedBranch, ...(branchWarning ? { branchWarning } : {}) }
 }
 
 export async function rollbackManagedWorktree(worktree) {

@@ -45,7 +45,7 @@ const privateTools = new Set(TEAM_TOOLS.filter(name => ![
 // Deterministic read-only blocklist enforced in both allowed() and tools/execute
 // so DSH 0.2.2 toolSet caching and bridged MCP calls cannot bypass read-only mode.
 const readOnlyBlockedTools = new Set([
-  'write', 'edit', 'apply_patch', 'str_replace_editor',
+  'write', 'write_file', 'edit', 'edit_file', 'apply_patch', 'str_replace_editor',
   'multi_edit', 'notebook_edit', 'delete_file', 'remove_file',
   'move_file', 'rename_file', 'create_file', 'mkdir',
   'bash', 'pwsh', 'shell', VAULT_SHELL_TOOL,
@@ -1049,6 +1049,10 @@ export function install(rt) {
     return { brief, worktreeMode, worktreeRoot }
   }
   async function startWorker(bot, args, exec, key) {
+    if (key) {
+      const existing = journal().byRequest?.(key)
+      if (existing) return { worker_id: existing.id, ...briefOf(existing) }
+    }
     const plan = await prepareBrief(bot, args, exec)
     let wt
     try {
@@ -1119,6 +1123,10 @@ export function install(rt) {
         schedule()
       }
       return publicRow(worker)
+    }
+    if (key) {
+      const existing = journal().byRequest?.(key)
+      if (existing) return publicRow(existing)
     }
     return (async () => {
       const { workDir } = await resolveTaskWorkDir(bot, undefined, rawWorkDir, { requireExisting: worktreeMode === 'auto' })
@@ -1224,6 +1232,16 @@ export function install(rt) {
     } },
   }, async (bot, args, exec, key) => {
     checkBatchSize(args.tasks)
+    if (key) {
+      const existing = journal().byRequest?.(key)
+      if (existing) {
+        const workers = journal().list(existing.botId).filter(w => w.batchId === existing.batchId).reverse()
+        return workers.map(w => ({
+          worker_id: w.id, title: w.title, status: w.status, revision: w.revision, access: workerAccess(w),
+          ...(w.worktree ? { worktree: publicWorktree(w.worktree) } : {}),
+        }))
+      }
+    }
     const plans = []
     for (const task of args.tasks) {
       plans.push(await prepareBrief(bot, task, exec, { preflightGit: true }))

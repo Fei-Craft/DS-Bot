@@ -376,6 +376,6 @@ export function workerJournal(db, transaction) {
   const parkRoomIm = runId => db.prepare(`UPDATE worker_room_receipts SET body=json_set(body, '$.imRetry', 1)
     WHERE run_id=?`).run(runId)
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retire, setWorktree, forget,
+  return { get, list, byRequest, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, retire, setWorktree, forget,
     pendingRooms, nextRoom, stageRoomIm, stageDirectIm, pendingRoomIm, parkRoomIm, ackRoom }
 }
