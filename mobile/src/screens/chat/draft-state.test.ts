@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { clearDrafts, keepDrafts } from './draft-state.ts'
+import { clearDrafts, keepDrafts, viewDraftKey } from './draft-state.ts'
 
 const store = () => new Map<string, unknown>([
   ['view:s:1/form', { name: 'x' }],
@@ -44,4 +44,111 @@ test('past cards are told apart by their row, and no store outlives its chat', (
   assert.match(read('../Chat.tsx'), /<Item rowKey=\{row\.rawKey\}/)
   assert.match(read('../Chat.tsx'), /useMemo<Drafts>\(\(\) => new Map\(\), \[chatKey\]\)/)
   assert.doesNotMatch(read('./draft-state.ts'), /^const \w+ = new Map/m)
+})
+
+test('dual-mounted usePersistentState subscribers stay synced and never clobber handoff edits', async () => {
+  const { runInNewContext } = await import('node:vm')
+  const ts = (await import('typescript')).default
+  const source = readFileSync(new URL('./draft-state.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+
+  const activeDrafts = new Map<string, unknown>()
+  const instances: Array<{ initialized: boolean; state: unknown; setter?: (next: unknown) => void; cleanup?: () => void }> = []
+  let currentIdx = -1
+  const reactStub = {
+    createContext: () => ({ Provider: 'Provider' }),
+    useContext: () => activeDrafts,
+    useState: (init: () => unknown) => {
+      const inst = instances[currentIdx]!
+      if (!inst.initialized) {
+        inst.initialized = true
+        inst.state = typeof init === 'function' ? init() : init
+      }
+      const setState = (next: unknown) => {
+        inst.state = typeof next === 'function' ? (next as (prev: unknown) => unknown)(inst.state) : next
+      }
+      inst.setter = setState
+      return [inst.state, setState]
+    },
+    useEffect: (fn: () => void | (() => void)) => {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') instances[currentIdx]!.cleanup = cleanup
+    },
+    useCallback: (fn: unknown) => fn,
+  }
+  const mod: { exports: Record<string, any> } = { exports: {} }
+  runInNewContext(code, {
+    exports: mod.exports,
+    module: mod,
+    require: (id: string) => (id === 'react' ? reactStub : {}),
+  })
+
+  const mount = (key: string) => {
+    const idx = instances.length
+    instances.push({ initialized: false, state: undefined })
+    currentIdx = idx
+    const [, set] = mod.exports.usePersistentState(key, () => ({}))
+    return {
+      get value() { return instances[idx]!.state as Record<string, unknown> },
+      set: set as (next: Record<string, unknown> | ((prev: Record<string, unknown>) => Record<string, unknown>)) => void,
+      unmount: () => instances[idx]!.cleanup?.(),
+    }
+  }
+
+  const key = 'fence:["s1",[8,3,1],0]'
+  const streamingFence = mount(key)
+  streamingFence.set(prev => ({ ...prev, qty: 3 }))
+  assert.deepEqual(streamingFence.value, { qty: 3 })
+
+  // Saved Item mounts while StreamingRow is still mounted (overlap window).
+  const savedFence = mount(key)
+  assert.deepEqual(savedFence.value, { qty: 3 })
+
+  // User drags slider on StreamingRow during the overlap window -> savedFence updates immediately.
+  streamingFence.set(prev => ({ ...prev, qty: 7 }))
+  assert.deepEqual(savedFence.value, { qty: 7 })
+
+  // StreamingRow unmounts on phase:'end'; subsequent edit on savedFence preserves qty: 7.
+  streamingFence.unmount()
+  savedFence.set(prev => ({ ...prev, rate: 2 }))
+  assert.deepEqual(savedFence.value, { qty: 7, rate: 2 })
+  assert.deepEqual(activeDrafts.get(key), { qty: 7, rate: 2 })
+
+  // clearDrafts also notifies mounted subscribers.
+  mod.exports.clearDrafts(activeDrafts, key)
+  assert.deepEqual(savedFence.value, {})
+  savedFence.unmount()
+
+  // Display-only show_view calculators use a separate namespace so keepDrafts(drafts, 'view:', ...)
+  // when unrelated pending prompts/views change never resets still-mounted display-only values.
+  const displayKey = mod.exports.viewDraftKey('s1', undefined, 'view-row-7', true) as string
+  const pendingKey = mod.exports.viewDraftKey('s1', 'req-1', 'view-row-8', false) as string
+  assert.equal(displayKey, 'view-display:s1:view-row-7')
+  assert.equal(pendingKey, 'view:s1:req-1')
+  assert.equal(mod.exports.viewDraftKey('s1', undefined, undefined, false), undefined)
+  const calc = mount(displayKey)
+  const pending = mount(pendingKey)
+  calc.set({ units: 7 })
+  pending.set({ choice: 'yes' })
+  assert.deepEqual(calc.value, { units: 7 })
+  assert.deepEqual(pending.value, { choice: 'yes' })
+
+  mod.exports.keepDrafts(activeDrafts, 'view:', ['view:s1:req-2'])
+  assert.deepEqual(calc.value, { units: 7 }, 'still-mounted display-only view must keep its edited value')
+  assert.deepEqual(activeDrafts.get(displayKey), { units: 7 })
+  assert.deepEqual(pending.value, {}, 'withdrawn pending request view resets when dropped by keepDrafts')
+  assert.equal(activeDrafts.has(pendingKey), false)
+  calc.unmount()
+  pending.unmount()
+})
+
+test('viewDraftKey separates display-only transcript views from pending request views', () => {
+  const viewSource = readFileSync(new URL('./view.tsx', import.meta.url), 'utf8')
+  assert.match(viewSource, /const draftKey = viewDraftKey\(sessionId, id, draftId, displayOnly\)/)
+  assert.equal(viewDraftKey('s1', 'v1', 'row-1', false), 'view:s1:v1')
+  assert.equal(viewDraftKey('s1', undefined, 'row-1', true), 'view-display:s1:row-1')
+  assert.equal(viewDraftKey('s1', 'v1', 'row-1', true), 'view-display:s1:row-1')
+  assert.equal(viewDraftKey('s1', undefined, undefined, false), undefined)
 })
