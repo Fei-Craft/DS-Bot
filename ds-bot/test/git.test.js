@@ -2669,3 +2669,52 @@ test('linked worktree pre-fence validates commonDir/config relative core.worktre
   const ok = await call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'wt' })
   assert.equal(ok.counts.commits, 1)
 })
+
+test('repoOf rejects enclosing repos containing private Bot folders or protected data roots before spawning git', async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-enclose-')))
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+
+  const repo = join(base, 'projects')
+  const secretBot = join(repo, 'secret-bot')
+  const shellData = join(repo, 'shell-data')
+  mkdirSync(secretBot, { recursive: true })
+  mkdirSync(shellData, { recursive: true })
+  git(repo, 'init', '-q', '-b', 'main')
+  writeFileSync(join(repo, 'readme.txt'), 'hi\n')
+  git(repo, 'add', 'readme.txt')
+  commit(repo, 'ref: update dependencies')
+  writeFileSync(join(repo, '.git', 'COMMIT_EDITMSG'), 'ref: update dependencies\n')
+
+  // 1. A commit titled `ref: ...` in COMMIT_EDITMSG must not block ordinary reads.
+  const okRepo = await call(gitRoutes(rtFor(repo)), 'git-repo', { sessionId: 's1' })
+  assert.equal(okRepo.counts.commits, 1)
+
+  // 2. Author filter matches case-insensitively even without `q`.
+  const byAuthor = await call(gitRoutes(rtFor(repo)), 'git-log', { sessionId: 's1', author: 'ann author' })
+  assert.equal(byAuthor.commits.length, 1)
+
+  // 3. Enclosing repo containing a private Bot is refused via `privateOwnerOf(..., { search: true })`.
+  const privateCalls = []
+  const rtPrivate = {
+    ...rtFor(repo),
+    privateOwnerOf: async (target, opts) => {
+      privateCalls.push({ target, opts })
+      if (opts?.search === true && target === repo) return 'secret-bot'
+      return undefined
+    },
+  }
+  const errPrivate = await failure(call(gitRoutes(rtPrivate), 'git-repo', { sessionId: 's1' }))
+  assert.equal(errPrivate?.code, 'bot/refused')
+  assert.ok(privateCalls.some(c => c.target === repo && c.opts?.search === true))
+
+  // 4. Enclosing repo containing a protected data root (rt.guarded or DS_BOT_SHELL_DATA) is refused.
+  const rtGuarded = {
+    ...rtFor(repo),
+    guarded: async target => target === repo,
+  }
+  const errGuarded = await failure(call(gitRoutes(rtGuarded), 'git-repo', { sessionId: 's1' }))
+  assert.equal(errGuarded?.code, 'bot/refused')
+
+  const errEnvData = await failure(call(gitRoutes(rtFor(repo), { env: { ...process.env, DS_BOT_SHELL_DATA: shellData } }), 'git-repo', { sessionId: 's1' }))
+  assert.equal(errEnvData?.code, 'bot/refused')
+})

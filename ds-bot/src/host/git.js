@@ -3,7 +3,7 @@
 // subcommands in READ_ONLY_SUBCOMMANDS and always passes --no-optional-locks, so no
 // call can refresh the index, lock a ref or write anything to the repository.
 import { execFile } from 'node:child_process'
-import { lstat, open, readdir, readFile, readlink, stat } from 'node:fs/promises'
+import { lstat, open, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, win32 as win32Path } from 'node:path'
 import { promisify } from 'node:util'
@@ -51,6 +51,10 @@ const GIT_NON_REF_FILES = new Set([
   'shallow', 'commondir', 'gitdir', 'commit_editmsg', 'merge_msg',
   'squash_msg', 'edit_description', 'auto_merge', 'bisect_log',
 ])
+// Commit/merge prose files whose natural first line may start with `ref:` (e.g. a
+// commit subject `ref: update deps`). Skip them during the unconditional top-level
+// scan; explicit ref requests or symref chains targeting them still validate them.
+const GIT_PROSE_FILES = new Set(['commit_editmsg', 'merge_msg', 'squash_msg', 'edit_description'])
 const REF_FORBIDDEN_RE = /[~^:?*[\\]/
 const SHA_RE = /^[0-9a-fA-F]{4,64}$/
 // Git commit objects cannot contain NUL bytes, so NUL-delimited fields (`%x00` + `log -z`)
@@ -582,16 +586,51 @@ const rootsOf = async (rt, sessionId, signal, platform = process.platform) => {
   return { primary, roots, self: selfOf(rt, sessionId) }
 }
 
+// Rejects any repository root that encloses a protected Harness/team data root
+// (e.g. a dotfiles repo at `~` containing `~/.dsh` or `~/.ds-bot`), while preserving
+// the team-workspace-inside-data exemption handled by `rt.guarded`/`rt.isProtectedData`.
+const enclosesProtectedData = async (rt, target, platform = process.platform, env = process.env) => {
+  if (typeof rt.guarded === 'function' && await rt.guarded(target) === true) return true
+  const rawDirs = [
+    rt.dshHome,
+    rt.home,
+    env?.DS_BOT_USER_DSH_HOME?.trim(),
+    env?.DS_BOT_APP_USER_DATA?.trim(),
+    env?.DS_BOT_SHELL_DATA?.trim(),
+  ].filter(Boolean)
+  const home = homedir()
+  if (typeof home === 'string' && home !== '') {
+    rawDirs.push(joinFor(home, '.dsh', platform), joinFor(home, '.ds-bot', platform))
+  }
+  const realFn = typeof rt.realBeyond === 'function'
+    ? dir => rt.realBeyond(dir)
+    : typeof rt.real === 'function'
+      ? dir => rt.real(dir)
+      : dir => realpath(dir).catch(() => resolvePathFor(dir, '.', platform))
+  for (const dir of rawDirs) {
+    const resolvedDir = resolvePathFor(dir, '.', platform)
+    if (withinRoot(resolvedDir, target, platform)) return true
+    const realDir = await realFn(dir)
+    if (typeof realDir === 'string' && realDir !== '' && withinRoot(realDir, target, platform)) return true
+  }
+  return false
+}
+
 // One fence for every path a read touches: inside an authorised root, out of the host's
-// own data, and not a private Bot's folder.
-const assertReadable = async (rt, roots, self, target, outside, platform = process.platform) => {
+// own data, and not a private Bot's folder. Recursive repository roots additionally pass
+// `{ search: true }` to `privateOwnerOf` and reject ancestors enclosing protected data
+// because native `git status` / `git log` walk every subdirectory without per-entry JS filtering.
+const assertReadable = async (rt, roots, self, target, outside, platform = process.platform, { recursive = false, env = process.env } = {}) => {
   if (typeof target !== 'string' || target === '') throw refused(outside)
   if (!roots.some(root => withinRoot(target, root, platform))) throw refused(outside)
   const protectedData = typeof rt.isProtectedData === 'function'
     ? await rt.isProtectedData(target)
     : await rt.inData?.(target)
   if (protectedData === true) throw refused('That path is inside DeepSeek Harness or team data, which cannot be read here')
-  if (typeof rt.privateOwnerOf === 'function' && await rt.privateOwnerOf(target, { self }) !== undefined) {
+  if (recursive && await enclosesProtectedData(rt, target, platform, env)) {
+    throw refused('That path holds DeepSeek Harness or team data, which cannot be read here')
+  }
+  if (typeof rt.privateOwnerOf === 'function' && await rt.privateOwnerOf(target, recursive ? { self, search: true } : { self }) !== undefined) {
     throw refused('That path belongs to a private Bot and cannot be read here')
   }
 }
@@ -1502,6 +1541,19 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, {
         if (checked === null || checked.isDir || !withinRoot(checked.real, storeDir, platform)) {
           throw refused(STORE_OUTSIDE)
         }
+        if (checked.isFile && !GIT_PROSE_FILES.has(entryLower)) {
+          checkScanDeadline(budget, signal)
+          budget.refReads += 1
+          if (budget.refReads > GIT_STORE_MAX_REF_READS) throw refused('That repository took too long to inspect')
+          const prefix = await readFilePrefix(checked.real, 'ref:'.length)
+          if (prefix.startsWith('ref:')) {
+            await followSymrefChain(rt, roots, self, uniqueStoreDirs, entry.name, signal, {
+              allowDirCollision: true,
+              allowMetadataCollision: true,
+              platform,
+            })
+          }
+        }
       } else if (kind === 'dir') {
         if (GIT_SKIP_CRAWL_DIRS.has(entryLower)) continue
         await assertDirTreeReadable(rt, roots, self, full, visitedDirs, budget, signal, {
@@ -1514,12 +1566,13 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, {
           lstatFn,
         })
       } else if (kind === 'file') {
+        if (GIT_PROSE_FILES.has(entryLower)) continue
         checkScanDeadline(budget, signal)
         budget.refReads += 1
         if (budget.refReads > GIT_STORE_MAX_REF_READS) throw refused('That repository took too long to inspect')
-        // Guard every top-level file (including metadata/pseudoref names like AUTO_MERGE
-        // or COMMIT_EDITMSG) via a cheap 4-byte `ref:` check before git resolves bare or
-        // `main-worktree/<ref>` symrefs into skipped `$GIT_DIR` subdirs.
+        // Guard every top-level non-prose file (including pseudoref names like AUTO_MERGE)
+        // via a cheap 4-byte `ref:` check before git resolves bare or `main-worktree/<ref>`
+        // symrefs into skipped `$GIT_DIR` subdirs.
         const prefix = await readFilePrefix(full, 'ref:'.length)
         if (prefix.startsWith('ref:')) {
           await followSymrefChain(rt, roots, self, uniqueStoreDirs, entry.name, signal, {
@@ -1775,6 +1828,8 @@ const repoOf = async (rt, body, signal, {
     lstatFn,
     env,
   })
+  const outside = 'That repository reaches outside the working folder'
+  await assertReadable(rt, roots, self, foundTop, outside, platform, { recursive: true, env })
   // For a linked worktree without explicit `core.worktree` (notably one attached to a
   // bare repository whose common config sets `core.bare = true`), pass `--work-tree=foundTop`
   // so `rev-parse --show-toplevel` aligns with native `.git` file discovery across Git versions.
@@ -1792,13 +1847,13 @@ const repoOf = async (rt, body, signal, {
   }
   const top = stripLineEndings(rawTop)
   if (top === '') throw notFound('That folder is not a Git repository')
-  const outside = 'That repository reaches outside the working folder'
   if (isWindowsDeviceNamespace(top, platform)) throw refused(outside)
   const normalizedTop = isUncLike(top, platform)
     ? win32Path.resolve(foundTop, top)
     : resolvePathFor(foundTop, top, platform)
   const workTree = await assertEntryReadable(rt, roots, self, normalizedTop, outside, { platform })
   if (!workTree?.isDir) throw refused(outside)
+  await assertReadable(rt, roots, self, workTree.real, outside, platform, { recursive: true, env })
   const options = { ...gitOpts, commonDir, workTree: workTree.real }
   const configOverrides = await neutralizedConfigOverrides(workTree.real, options)
   return { root: workTree.real, options: { ...options, configOverrides } }
@@ -2054,9 +2109,9 @@ async function gitLog(rt, body, signal, routeOpts) {
   const author = checkFilter(body?.author, 'author')
   const { root, options: opts } = await repoOf(rt, body, signal, { ...routeOpts, ref })
   const args = ['-z', '--topo-order', `--max-count=${limit + 1}`, `--skip=${offset}`, `--format=${LOG_FORMAT}`]
-  if (q !== undefined || author !== undefined) args.push('--fixed-strings')
+  if (q !== undefined || author !== undefined) args.push('--fixed-strings', '-i')
   // `--grep` searches the full commit message (subject and body), case-insensitively.
-  if (q !== undefined) args.push('-i', `--grep=${q}`)
+  if (q !== undefined) args.push(`--grep=${q}`)
   if (author !== undefined) args.push(`--author=${author}`)
   const isShortRef = !all && ref !== 'HEAD' && !ref.startsWith('refs/')
   const refScopes = ['refs/heads', 'refs/remotes', 'refs/tags']
