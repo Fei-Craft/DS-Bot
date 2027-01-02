@@ -180,14 +180,16 @@ const nodeTurn = (node) => node?.location?.turn?.turn
 // (`callOf`), preserving each step's own root and `${callId}@${turn}.${step}` identity
 // so a later turn or step reusing the same callId never mutates an earlier turn's summary.
 export function resolvedTurnToolsSource(nodes, turn) {
-  const base = nodes.turnDataSource(turn, 'tool-call')
+  const parsed = typeof turn === 'number' ? turn : Number(turn)
+  const turnKey = Number.isFinite(parsed) ? parsed : turn
+  const base = nodes.turnDataSource(turnKey, 'tool-call')
   if (typeof nodes.values !== 'function' || typeof nodes.source !== 'function') return base
   let byTurn = turnToolsCache.get(nodes)
   if (byTurn === undefined) {
     byTurn = new Map()
     turnToolsCache.set(nodes, byTurn)
   }
-  const existing = byTurn.get(turn)
+  const existing = byTurn.get(turnKey)
   if (existing !== undefined) return existing
 
   let cached
@@ -217,7 +219,8 @@ export function resolvedTurnToolsSource(nodes, turn) {
     const toolNodes = []
     for (const node of nodes.values()) {
       if (node.kind !== 'tool-call' || node.visibility === 'hidden') continue
-      if (nodeTurn(node) !== turn) continue
+      const nTurn = nodeTurn(node)
+      if (nTurn === undefined || String(nTurn) !== String(turnKey)) continue
       toolNodes.push(node)
     }
     toolNodes.sort((a, b) => (a.anchorSeq ?? 0) - (b.anchorSeq ?? 0))
@@ -270,6 +273,6 @@ export function resolvedTurnToolsSource(nodes, turn) {
       }
     },
   }
-  byTurn.set(turn, source)
+  byTurn.set(turnKey, source)
   return source
 }

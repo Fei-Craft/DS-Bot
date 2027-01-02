@@ -2,24 +2,25 @@
 export const RELEASE_NOTES = [
   {
     "version": "0.5.0",
-    "date": "2026-12-25",
+    "date": "2026-12-31",
     "notes": {
       "zh": {
         "items": [
-          "全新设置窗支持直接输入想改的设置，也随时可切回完整设置页",
-          "代码模式默认开启，复杂多步任务更快更省额度",
-          "插件与连接器整合为统一扩展目录，新增多家内置连接器",
-          "提供 Alpha 抢先版更新通道，可在「关于」中随时切换体验新功能",
-          "MCP 工具改为按需加载，大幅降低日常对话上下文开销",
-          "桌面端与长会话全面提速，修复多项稳定性和界面细节问题"
+          "工作会话　多个任务后台并行，随时继续对话。",
+          "全新设置　用自然语言直接修改设置。",
+          "扩展中心　统一管理插件与连接器，新增更多内置连接器。",
+          "代码模式　默认开启，执行更快，消耗更少。",
+          "主动工作　Bot 主动发现并跟进任务，需要决策时及时提醒你。",
+          "实时语音　直接开口，与 Bot 实时交谈。",
+          "性能优化　启动更快，长对话更流畅，内存与上下文占用更低。"
         ],
-        "intro": "全新设置窗、扩展目录升级与代码模式进化，整体更轻更快。",
+        "intro": "更简洁、更高效、更具生产力。",
         "cards": [
           {
             "id": "settings-layout",
             "title": "全新设置页",
             "preview": "settings-layout",
-            "summary": "输入想改的内容，确认后生效。",
+            "summary": "默认完整展示，顶部可直接输入改动，也可切为简洁输入条。",
             "platforms": [
               "desktop",
               "plugin"
@@ -30,13 +31,13 @@ export const RELEASE_NOTES = [
               "options": [
                 {
                   "value": "legacy",
-                  "label": "保留旧版",
-                  "statusLabel": "已保留旧版"
+                  "label": "完整设置页",
+                  "statusLabel": "当前完整页"
                 },
                 {
                   "value": "intent",
-                  "label": "默认用新版",
-                  "statusLabel": "已启用新版"
+                  "label": "简洁输入条",
+                  "statusLabel": "当前输入条"
                 }
               ]
             }
@@ -83,24 +84,26 @@ export const RELEASE_NOTES = [
               ]
             }
           }
-        ]
+        ],
+        "outro": "还有主题强调色、远程中转、版本回滚、Alpha 抢先体验，以及大量细节优化与问题修复。"
       },
       "en": {
         "items": [
-          "Type what you want to change in the new Settings bar, or switch back to full settings anytime",
-          "Code Mode is now on by default for faster, lower-cost multi-step work",
-          "Plugins and Connectors share one Extensions hub with new built-in connectors",
-          "Alpha preview channel is available in About to try upcoming features early",
-          "MCP tools now load on demand to keep everyday conversations lighter",
-          "Faster desktop rendering and long-session performance with stability fixes"
+          "Worker Sessions — Run multiple tasks in the background while keeping your main chat open.",
+          "Redesigned Settings — Change settings directly in natural language.",
+          "Extensions Hub — Manage plugins and connectors in one place, with more built-in connectors.",
+          "Code Mode — On by default for faster execution and lower usage.",
+          "Proactive Work — Bots spot and follow up on tasks, checking in whenever they need your call.",
+          "Live Voice — Speak directly to have real-time voice conversations with your Bot.",
+          "Performance — Faster startup, smoother long chats, and lower memory and context usage."
         ],
-        "intro": "Redesigned Settings, unified Extensions, and faster Code Mode.",
+        "intro": "Simpler, faster, and more productive.",
         "cards": [
           {
             "id": "settings-layout",
             "title": "Redesigned settings",
             "preview": "settings-layout",
-            "summary": "Type what you want to change or open the full settings page.",
+            "summary": "Full settings open by default with a top input bar, or switch to the compact bar.",
             "platforms": [
               "desktop",
               "plugin"
@@ -111,13 +114,13 @@ export const RELEASE_NOTES = [
               "options": [
                 {
                   "value": "legacy",
-                  "label": "Keep classic",
-                  "statusLabel": "Classic active"
+                  "label": "Full settings",
+                  "statusLabel": "Full view active"
                 },
                 {
                   "value": "intent",
-                  "label": "Use new by default",
-                  "statusLabel": "New active"
+                  "label": "Compact bar",
+                  "statusLabel": "Compact bar active"
                 }
               ]
             }
@@ -164,7 +167,8 @@ export const RELEASE_NOTES = [
               ]
             }
           }
-        ]
+        ],
+        "outro": "Plus theme accent colors, remote relay, version rollback, Alpha preview, and many polish fixes."
       }
     }
   },

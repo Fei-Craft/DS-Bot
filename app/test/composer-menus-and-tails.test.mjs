@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -202,6 +203,7 @@ const {
   activeComposerTrigger,
   applyTriggerText,
   buildComposerMenuItems,
+  ComposerMenu,
   foregroundApprovalsOf,
   ApprovalTail,
   makeTailContext,
@@ -1284,4 +1286,165 @@ test('ErrorToast renders semantic tones as status without Feedback Details butto
     successToast.unmount()
     errorToast.unmount()
   }
+})
+
+test('Issue #4950: slash menu deduplicates skills within and across sections and guards flex-shrink & single-line CSS', () => {
+  const roster = {
+    ready: true,
+    bots: [
+      { id: 'b1', name: 'iOS需求流程', sessionId: 'b1' },
+      { id: 'b2', name: 'iOS编码验证', sessionId: 'b2' },
+    ],
+    byId: {
+      b1: { id: 'b1', name: 'iOS需求流程', sessionId: 'b1' },
+      b2: { id: 'b2', name: 'iOS编码验证', sessionId: 'b2' },
+    },
+    rooms: [{ id: 'r1', name: 'iOS 研发群', admin: 'b1', members: ['b1', 'b2'], sessionId: 'r1' }],
+    roomsById: { r1: { id: 'r1', name: 'iOS 研发群', admin: 'b1', members: ['b1', 'b2'], sessionId: 'r1' } },
+    agentOf: { 'a-s1': 'a1' },
+  }
+  const actions = {
+    openSettings: () => {},
+    composeGoal: () => {},
+    newSideChat: () => {},
+    showDetails: () => {},
+    openShortcuts: () => {},
+    openFiles: () => {},
+    canOpenTerminal: () => true,
+    newTerminal: () => {},
+    newPart: async () => ({ sessionId: 'b1-next' }),
+    groupNewPart: async () => ({ roomId: 'r1', switched: [], alreadyClean: [], skipped: [] }),
+  }
+
+  // 1. Group chat: dedupes exact duplicates, case variants, leading slashes, blanks,
+  // and skills whose name collides with active Commands (/goal, /new-part, /details, /shortcuts).
+  const groupItems = buildComposerMenuItems({
+    mode: 'command',
+    query: '',
+    roster,
+    sessions: { ids: [], byId: {} },
+    sessionId: 'r1',
+    actions,
+    classicCatalog: {
+      skills: [
+        { name: '', description: 'blank' },
+        { name: '   ', description: 'spaces' },
+        { name: '/', description: 'bare slash' },
+        { name: 'goal', description: 'collides with /goal command in group' },
+        { name: 'NEW-PART', description: 'collides case-insensitively with /new-part' },
+        { name: 'ios-dev-workflow', description: 'Workflow skill' },
+        { name: 'my-code-safety-audit', description: 'First audit description' },
+        { name: 'my-code-safety-audit', description: 'Exact duplicate' },
+        { name: 'My-Code-Safety-Audit', description: 'Case duplicate' },
+        { name: '/sim-use', description: 'Simulator driver' },
+        { name: 'sim-use', description: 'Leading-slash duplicate' },
+      ],
+    },
+  })
+  const groupSkillItems = groupItems.filter(item => item.section === 'Skills')
+  assert.deepEqual(plain(groupSkillItems.map(i => i.code)), ['/ios-dev-workflow', '/my-code-safety-audit', '/sim-use'])
+  assert.equal(groupSkillItems.find(i => i.code === '/my-code-safety-audit').subtitle, 'First audit description', 'first occurrence wins')
+  assert.equal(new Set(groupItems.map(i => i.key)).size, groupItems.length, 'every menu item must have a unique React key')
+  assert.equal(new Set(groupItems.map(i => i.code.toLowerCase())).size, groupItems.length, 'no command/skill code may duplicate across sections')
+
+  // When every skill entry is invalid or collides with Commands, omit the orphan Commands heading.
+  const onlyColliding = buildComposerMenuItems({
+    mode: 'command',
+    query: '',
+    roster,
+    sessions: { ids: [], byId: {} },
+    sessionId: 'r1',
+    actions,
+    classicCatalog: { skills: [{ name: 'goal', description: 'dup' }, { name: '  ', description: 'blank' }] },
+  })
+  assert.equal(onlyColliding.some(i => i.section !== undefined), false, 'no orphan section headings when zero unique skills remain')
+
+  // 2. Bot DM: /goal is not a DM command so skill `goal` stays, while /side IS a DM command so skill `side` is deduped.
+  const dmItems = buildComposerMenuItems({
+    mode: 'command',
+    query: '',
+    roster,
+    sessions: { ids: [], byId: {} },
+    sessionId: 'b1',
+    actions,
+    classicCatalog: {
+      skills: [
+        { name: 'side', description: 'collides with /side in DM' },
+        { name: 'goal', description: 'allowed in DM where /goal command is absent' },
+      ],
+    },
+  })
+  assert.deepEqual(plain(dmItems.filter(i => i.section === 'Skills').map(i => i.code)), ['/goal'])
+
+  // 3. Classic Agent: dedupes duplicate hostCommands, duplicate skills, cross-section collisions with
+  // host/client commands (even when query filters commands), and duplicate workspace files.
+  const classicItems = buildComposerMenuItems({
+    mode: 'command',
+    query: '',
+    roster,
+    sessions: { ids: [], byId: {} },
+    sessionId: 'a-s1',
+    actions,
+    onOpenModel: () => {},
+    onAttachFile: () => {},
+    classicCatalog: {
+      commands: [
+        { name: 'plan', description: 'Plan' },
+        { name: 'PLAN', description: 'Duplicate plan' },
+        { name: 'compact', description: 'Compact' },
+      ],
+      skills: [
+        { name: 'plan', description: 'collides with host /plan' },
+        { name: 'model', description: 'collides with client /model' },
+        { name: 'shortcuts', description: 'collides with client /shortcuts' },
+        { name: 'audit-code', description: 'Audit code' },
+        { name: '/AUDIT-CODE', description: 'Duplicate audit' },
+      ],
+      files: [
+        { path: 'src/app.js', kind: 'file' },
+        { path: 'src/app.js', kind: 'file' },
+      ],
+    },
+  })
+  assert.deepEqual(plain(classicItems.filter(i => i.section === 'Skills').map(i => i.code)), ['/audit-code'])
+  assert.deepEqual(plain(classicItems.filter(i => i.section === 'Files').map(i => i.key)), ['file:file:src/app.js'])
+  assert.equal(new Set(classicItems.map(i => i.key)).size, classicItems.length)
+
+  // Filtered Classic query still suppresses skills shadowed by active commands (e.g. `model`).
+  const classicFiltered = buildComposerMenuItems({
+    mode: 'command',
+    query: 'shadow',
+    roster,
+    sessions: { ids: [], byId: {} },
+    sessionId: 'a-s1',
+    actions,
+    onOpenModel: () => {},
+    classicCatalog: {
+      commands: [],
+      skills: [{ name: 'model', description: 'shadowed by /model' }],
+      files: [],
+    },
+  })
+  assert.equal(classicFiltered.some(i => i.key === 'skill:model'), false)
+
+  // 4. ComposerMenu wraps item.title in .dsb-cmenu-name alongside .dsb-cmenu-code so both truncate cleanly on 1 line.
+  const menuInst = mount(ComposerMenu, { items: groupItems, activeIndex: 0, label: 'Commands' })
+  try {
+    const tree = menuInst.render()
+    const names = all(tree, n => n.props?.className === 'dsb-cmenu-name')
+    const codes = all(tree, n => n.props?.className === 'dsb-cmenu-code')
+    assert.equal(names.length, groupItems.length, 'every row title renders inside .dsb-cmenu-name')
+    assert.equal(codes.length, groupItems.length, 'every command/skill renders .dsb-cmenu-code')
+    assert.equal(all(tree, n => n.props?.className === 'dsb-cmenu-sec').length, 2, 'Commands and Skills render once each')
+  } finally {
+    menuInst.unmount()
+  }
+
+  // 5. CSS layout regression guards: flex-shrink:0 on menu rows/headers/crumbs + single-line ellipsis on title parts.
+  const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  const classicCss = readFileSync(new URL('../ui/src/composer-classic.css', import.meta.url), 'utf8')
+  assert.match(appCss, /\.dsb-cmenu-row\{[^}]*flex-shrink:0/, '.dsb-cmenu-row must declare flex-shrink:0 inside flex-column .dsb-cmenu')
+  assert.match(appCss, /\.dsb-cmenu-name,\.dsb-cmenu-code\{[^}]*min-width:0[^}]*white-space:nowrap[^}]*overflow:hidden[^}]*text-overflow:ellipsis/, '.dsb-cmenu-name and .dsb-cmenu-code must truncate on a single line')
+  assert.match(classicCss, /\.dsb-cmenu-sec\{[^}]*flex-shrink:0/, '.dsb-cmenu-sec must declare flex-shrink:0')
+  assert.match(classicCss, /\.dsb-cmenu-crumb\{[^}]*flex-shrink:0/, '.dsb-cmenu-crumb must declare flex-shrink:0')
 })

@@ -362,12 +362,13 @@ test('resolvedTurnToolsSource isolates settled turn summaries across reused shor
     s2.stepStart(1, 2), s2.call(1, 2, 'call_0', 12, 'bash'), s2.result(1, 2, 'call_0'), s2.stepEnd(1, 2),
     s2.turnEnd(1),
   )
-  const sameTurnTools = resolvedTurnToolsSource(sameTurnNodes, 1).getSnapshot()
+  const sameTurnTools = resolvedTurnToolsSource(sameTurnNodes, String(1)).getSnapshot()
   const sameTurnRecords = collectTurnToolCalls(sameTurnTools)
   assert.deepEqual(sameTurnRecords.map(r => [r.callId, r.name, r.failed]), [
     ['call_0@1.1', 'read_file', true],
     ['call_0', 'bash', false],
   ])
+  assert.equal(resolvedTurnToolsSource(sameTurnNodes, 1), resolvedTurnToolsSource(sameTurnNodes, '1'), 'numeric and string turn keys share one cached source')
   const sameTurnSummary = buildToolSummary({ tools: sameTurnRecords, running: false })
   assert.equal(sameTurnSummary.total, 2, 'same-turn callId reuse keeps both steps')
   assert.equal(sameTurnSummary.failed, 1, 'earlier step failure is preserved')

@@ -91,7 +91,7 @@ function clip(text, max) {
 
 function sanitizeRole(raw) {
   let text = String(raw ?? '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
-  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/.test(text) || /\bbearer\s+\S+/i.test(text) || detectSecrets(text).length) return ''
+  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(text) || /\bbearer\s+\S+/i.test(text) || detectSecrets(text).length) return ''
   for (const [p, r] of SECRET_RES) { p.lastIndex = 0; text = text.replace(p, r) }
   text = text.replace(/\s+at\s+(?:async\s+)?\S+\s*\([^\n]*\)|\s+at\s+\S+:\d+:\d+/, '').replace(/\s+/g, ' ').trim()
   // Roles are short human labels; URLs, JSON, key=value pairs, or other punctuation

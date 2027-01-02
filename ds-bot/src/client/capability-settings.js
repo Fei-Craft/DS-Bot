@@ -128,19 +128,26 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
         item.builtin ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: onDelete }, confirming ? t('Click again to delete.') : t('Delete')))))
 }
 
-export function CapabilitiesPage({ roster, actions, run }) {
+export function CapabilitiesPage({ roster, actions, run, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const items = [...(roster.capabilities ?? [])].sort((a, b) => a.name.localeCompare(b.name))
   const [draft, setDraft] = useState(null)
+  const inDraft = draft !== null
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('capabilities', inDraft)
+    return () => onLocalSubview('capabilities', false)
+  }, [onLocalSubview, inDraft])
   const [confirming, setConfirming] = useState('')
   useEffect(() => {
     if (!confirming) return undefined
     const timer = setTimeout(() => setConfirming(''), 4000)
     return () => clearTimeout(timer)
   }, [confirming])
-  const startNew = () => { if (!readOnly) setDraft(blank()) }
+  const startNew = () => { if (!readOnly) { onDismissTour?.(); setDraft(blank()) } }
   const edit = item => {
     if (readOnly) return
+    onDismissTour?.()
     setDraft({
       ...blank(),
       ...item,

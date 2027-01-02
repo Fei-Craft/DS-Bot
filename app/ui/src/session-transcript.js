@@ -57,7 +57,7 @@ function turnToolRecords(turn, toolHandles, extra = []) {
     // An orphaned result with no recoverable name still counts as a generic tool.
     records.push({
       callId: block.callId,
-      name: blockName !== '' ? blockName : 'tool',
+      name: blockName !== '' ? blockName : (block.kind === 'tool-result' && block.call === null ? 'tool' : ''),
       settled: block.kind === 'tool-result' || block.phase === 'result',
       failed: block.isError === true,
     })
@@ -241,11 +241,11 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
     const skillNames = Array.isArray(data.skillNames)
       ? data.skillNames.filter(name => typeof name === 'string' && name.trim() !== '')
       : []
-    const domIdent = inboxMessageIdentity(data)
+    const domKey = userDomKey(data)
     return {
       kind: 'user',
       key: `user:${event.seq}`,
-      ...(domIdent !== null ? { domKey: `u:${domIdent}` } : {}),
+      ...(domKey !== null ? { domKey } : {}),
       seq: event.seq,
       time: event.time,
       turn,
@@ -1326,9 +1326,9 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     }
 
     if (item.type === 'tool/ptc-dispatch-start') {
-      const turn = currentTurn
-      const step = currentStep
       const data = item.data ?? {}
+      const turn = Number.isInteger(data.turn) ? data.turn : currentTurn
+      const step = Number.isInteger(data.step) ? data.step : currentStep
       const subCallId = data.subCallId ?? `ptc-${item.seq}`
       const parentCallId = data.parentCallId ?? data.rootCallId
       const rootCallId = data.rootCallId
@@ -1371,8 +1371,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const rootCallId = data.rootCallId
       const parentHandle = parentCallId ? callsById.get(parentCallId) : undefined
       const existing = callsById.get(subCallId)
-      const effectiveTurn = existing?.turn ?? parentHandle?.turn ?? currentTurn
-      const effectiveStep = existing?.step ?? parentHandle?.step ?? currentStep
+      const effectiveTurn = existing?.turn ?? parentHandle?.turn ?? (Number.isInteger(data.turn) ? data.turn : currentTurn)
+      const effectiveStep = existing?.step ?? parentHandle?.step ?? (Number.isInteger(data.step) ? data.step : currentStep)
       const name = typeof data.name === 'string' ? data.name : (existing?.block?.name ?? '')
       if (hidden(effectiveTurn, item) && existing === undefined && !isClosedCard(name, subCallId, {})) continue
       const argsRaw = data.arguments !== undefined ? stringifyArgs(data.arguments) : (existing?.block?.argsRaw ?? '')
@@ -1590,10 +1590,12 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
   let liveSummary
   if (!classic && Number.isInteger(effectiveWritingTurn)) {
     const liveTools = []
-    for (let i = 0, n = 0; i < writing.length; i += 1) {
+    let liveToolIdx = 0
+    for (let i = 0; i < writing.length; i += 1) {
       const block = writing[i]
       if (block?.type !== 'tool-call') continue
-      const callId = block.id || `writing-${attemptId}-${n++}`
+      const callId = block.id || `writing-${attemptId}-${liveToolIdx}`
+      liveToolIdx += 1
       const known = committed.callsById?.get(callId)
       const repeated = known !== undefined && isEarlierCall(known, { turn: writingTurn, step: writingStep })
       if (known === undefined || repeated) {
@@ -1689,6 +1691,35 @@ function inboxMessageIdentity(message) {
   if (id !== null) return `id:${id}`
   const rpc = strOf(message.source?.rpcId)
   return rpc !== null ? `rpc:${rpc}` : null
+}
+
+// The sender knows only the request id, so rows keyed by it keep their DOM from the
+// moment of sending until the committed message lands.
+function userDomKey(message) {
+  const rpc = strOf(message?.source?.rpcId)
+  const ident = rpc !== null ? `rpc:${rpc}` : inboxMessageIdentity(message)
+  return ident !== null ? `u:${ident}` : null
+}
+
+/** A sent message the conversation does not have yet, drawn as the row it will become. */
+// A retry may go out under an id the host chose, so the one in use is the request's.
+export const sendIdOf = entry => entry.request?.requestId ?? entry.requestId
+
+export function pendingSendRow(entry, reconnecting) {
+  const requestId = sendIdOf(entry)
+  return {
+    kind: 'user',
+    key: `inbox-user:${requestId}`,
+    domKey: `u:rpc:${requestId}`,
+    seq: null,
+    time: entry.steer ? null : entry.time,
+    queuedAt: entry.time,
+    text: entry.text,
+    attachments: entry.attachments,
+    pendingClaimed: true,
+    ...(entry.settled || entry.seen ? {} : { sending: reconnecting ? 'waiting' : 'sending' }),
+    requestId,
+  }
 }
 
 const attKey = blk => strOf(blk?.attachment?.attachmentId) ?? `${blk?.type ?? ''}:${blk?.attachment?.name ?? ''}`
@@ -1913,13 +1944,13 @@ function pendingInboxRowsOf(log, roster) {
     const via = viaOf(source, roster)
     const inboxId = strOf(message.id)
     const requestId = strOf(source.rpcId)
-    const domIdent = inboxMessageIdentity(message)
+    const domKey = userDomKey(message)
     const pendingSteering = status === 'steering'
     const pendingClaimed = status === 'claimed'
     const row = {
       kind: 'user',
       key: `inbox-user:${inboxId ?? requestId ?? `${origin}:${i}`}`,
-      ...(domIdent !== null ? { domKey: `u:${domIdent}` } : {}),
+      ...(domKey !== null ? { domKey } : {}),
       seq: null,
       time: pendingSteering ? null : (Number.isFinite(time) ? time : null),
       turn: undefined,
