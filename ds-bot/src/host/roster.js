@@ -1960,12 +1960,24 @@ export function install(rt) {
     for (const member of removed) {
       if (rt.retireWorkers) noteCleanups.push(rt.retireWorkers(member, room.id))
       const bot = rt.botOf(member)
-      if (bot?.blocked?.roomId === room.id) delete bot.blocked
-      if (bot?.workspaceFaults != null) {
-        for (const [wsScope, wsEntry] of Object.entries(bot.workspaceFaults)) {
-          if (wsEntry?.roomId === room.id) delete bot.workspaceFaults[wsScope]
+      if (bot !== undefined) {
+        if (typeof rt.clearBotFaults === 'function') {
+          rt.clearBotFaults(bot, entry => entry?.roomId === room.id)
+        } else {
+          if (bot.workspaceFaults != null) {
+            for (const [wsScope, wsEntry] of Object.entries(bot.workspaceFaults)) {
+              if (wsEntry?.roomId === room.id) delete bot.workspaceFaults[wsScope]
+            }
+            if (Object.keys(bot.workspaceFaults).length === 0) delete bot.workspaceFaults
+          }
+          if (bot.blocked?.roomId === room.id) {
+            delete bot.blocked
+            const remaining = Object.values(bot.workspaceFaults ?? {})
+              .filter(entry => entry != null && typeof entry === 'object')
+              .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0]
+            if (remaining !== undefined) bot.blocked = remaining
+          }
         }
-        if (Object.keys(bot.workspaceFaults).length === 0) delete bot.workspaceFaults
       }
       if (room.seen) delete room.seen[member]
       if (room.seenGaps !== undefined) {
@@ -2150,18 +2162,28 @@ export function install(rt) {
       state.exchangeTurns,
     ].filter(Boolean)
     let committedSids = new Set()
-    const removeRoomFromState = (sids = committedSids) => {
+    const removeRoomFromState = (sids = committedSids, { keepOrder = false } = {}) => {
       // The canonical id keys the room everywhere: `roomOf` also resolves the group's
       // current Session id, so the raw argument can be a Session id whose `delete` and
       // ledger drop would silently miss the room.
       delete state.rooms[room.id]
       for (const bot of Object.values(state.bots)) {
-        if (bot.blocked?.roomId === room.id) delete bot.blocked
-        if (bot.workspaceFaults != null) {
-          for (const [wsScope, wsEntry] of Object.entries(bot.workspaceFaults)) {
-            if (wsEntry?.roomId === room.id) delete bot.workspaceFaults[wsScope]
+        if (typeof rt.clearBotFaults === 'function') {
+          rt.clearBotFaults(bot, entry => entry?.roomId === room.id, { keepOrder })
+        } else {
+          if (bot.workspaceFaults != null) {
+            for (const [wsScope, wsEntry] of Object.entries(bot.workspaceFaults)) {
+              if (wsEntry?.roomId === room.id) delete bot.workspaceFaults[wsScope]
+            }
+            if (Object.keys(bot.workspaceFaults).length === 0) delete bot.workspaceFaults
           }
-          if (Object.keys(bot.workspaceFaults).length === 0) delete bot.workspaceFaults
+          if (bot.blocked?.roomId === room.id) {
+            delete bot.blocked
+            const remaining = Object.values(bot.workspaceFaults ?? {})
+              .filter(entry => entry != null && typeof entry === 'object')
+              .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0]
+            if (remaining !== undefined) bot.blocked = remaining
+          }
         }
       }
       for (const map of sessionStateMaps()) {
@@ -2171,7 +2193,20 @@ export function install(rt) {
     const stageDelete = (currentSids) => {
       committedSids = currentSids
       const savedRoom = Object.hasOwn(state.rooms, room.id) ? state.rooms[room.id] : undefined
-      const savedBlocks = Object.values(state.bots).filter(bot => bot.blocked?.roomId === room.id).map(bot => [bot, bot.blocked])
+      const savedFaults = []
+      for (const bot of Object.values(state.bots)) {
+        const hasRoomBlock = bot.blocked?.roomId === room.id
+        const hasRoomWs = bot.workspaceFaults != null
+          && Object.values(bot.workspaceFaults).some(wsEntry => wsEntry?.roomId === room.id)
+        if (!hasRoomBlock && !hasRoomWs) continue
+        savedFaults.push([
+          bot,
+          Object.hasOwn(bot, 'blocked'),
+          bot.blocked,
+          Object.hasOwn(bot, 'workspaceFaults'),
+          bot.workspaceFaults != null ? { ...bot.workspaceFaults } : undefined,
+        ])
+      }
       const savedEntries = []
       for (const map of sessionStateMaps()) {
         for (const sid of committedSids) {
@@ -2197,11 +2232,14 @@ export function install(rt) {
           delete request.answerPending
         }
       }
-      removeRoomFromState(committedSids)
+      removeRoomFromState(committedSids, { keepOrder: true })
       return () => {
         if (savedRoom !== undefined) state.rooms[room.id] = savedRoom
-        for (const [bot, blocked] of savedBlocks) {
-          if (bot.blocked === undefined) bot.blocked = blocked
+        for (const [bot, hadBlocked, blocked, hadWs, wsFaults] of savedFaults) {
+          if (hadBlocked) bot.blocked = blocked
+          else delete bot.blocked
+          if (hadWs) bot.workspaceFaults = wsFaults
+          else delete bot.workspaceFaults
         }
         for (const [map, sid, value] of savedEntries) map[sid] = value
         for (const [request, status, settledAt, hadAnswerPending, answerPending] of savedRequests) {

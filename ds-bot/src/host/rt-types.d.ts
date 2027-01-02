@@ -374,6 +374,8 @@ export interface HostRuntime {
   clearActivity: any
   /** @owner src/host/parts.js */
   clearAutoSwitchChain: any
+  /** @owner src/host/turns.js */
+  clearBotFaults: any
   /** @owner src/host/session-recovery.js */
   clearCorruptSession: any
   /** @owner src/host/roster.js */
@@ -462,8 +464,6 @@ export interface HostRuntime {
   contextRuntime: any
   /** @owner src/host/turns.js */
   conversationFaultScope: any
-  /** @owner src/host/turns.js */
-  workspaceFaulted: any
   /** @owner src/host/coordination-db.js */
   coordDb: any
   /** @owner src/host/coordination-db.js */
@@ -2262,6 +2262,8 @@ export interface HostRuntime {
   workRoomTurn: any
   /** @owner src/host/workspace-panel.js */
   workspaceEndpoint: any
+  /** @owner src/host/turns.js */
+  workspaceFaulted: any
   /** @owner src/host/workspace-panel.js */
   workspaceMediaRequest: any
   /** @owner src/host/models.js */

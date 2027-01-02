@@ -880,6 +880,130 @@ test('workspace-scoped ACP faults survive a second workspace fault or global fau
   assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer wsA recovered', intent: 'request', report_back: false }, 'a'), /^Posted in "Ops"/)
 })
 
+test('moving a faulted group to a new folder unblocks healthy turns and limits fallback to the original session', async (t) => {
+  const seed = teamWithTwoGroups()
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-move-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-move-wsb-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+  })
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = wsA
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  let resolveScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+  rt.localAgentFaultScope = (...args) => resolveScope(...args)
+
+  // Writer faults in Ops while Ops works in wsA.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsA down' } } })
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer in wsA', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // Ops moves to wsB and Writer gets a fresh session in wsB (simulating followFolder part switch).
+  await rt.updateRoom('r1', { workDir: wsB })
+  rt.roomOf('r1').sessions.b = 'gb-wsb'
+  rt.groupOwners.set('gb-wsb', { botId: 'b', roomId: 'r1' })
+  // Even while the old wsA fault record stays in workspaceFaults, Ops in wsB is NOT blocked.
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer in wsB', intent: 'request', report_back: false }, 'a'), /^Posted in "Ops"/)
+
+  // When scope resolution returns null, fallback matches ONLY the original session ('gb'), never 'gb-wsb'.
+  resolveScope = () => null
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1'), true)
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb-wsb', 'r1'), false)
+})
+
+test('removing a Bot from or deleting its latest faulted group promotes remaining workspace faults, and failed delete restores them', async (t) => {
+  const seed = teamWithTwoGroups()
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-promo-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-promo-wsb-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+  })
+  seed.bots.c = { ...seed.bots.b, id: 'c', name: 'Helper', sessionId: 'c' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = wsA
+  seed.rooms.r2.workDir = wsB
+  seed.rooms.r2.members = ['a', 'b', 'c']
+  seed.rooms.r2.sessions.c = 'pc'
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Fault Ops (wsA) first, then Planning (wsB) so Planning owns primary bot.blocked.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsA down' } } })
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsB down' } } })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+
+  // 1. Failed deletion of Ops (r1, whose workspace fault is NOT primary) must restore its workspaceFaults entry.
+  const origSave = rt.save
+  rt.save = async (opts = {}) => {
+    const revert = opts.stage?.()
+    revert?.()
+    throw new Error('simulated disk failure')
+  }
+  await assert.rejects(() => rt.deleteRoom('r1'), /simulated disk failure/)
+  rt.save = origSave
+  assert.ok(rt.roomOf('r1'), 'Ops remains intact after failed delete')
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2', 'primary fault remains Planning')
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1'), true, 'non-primary Ops workspace fault survives failed delete')
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer still blocked', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // 2. Removing Writer from Planning (latest faulted group) promotes Ops fault into primary bot.blocked.
+  await rt.updateRoom('r2', { members: ['a', 'c'] })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1', 'removing Bot from latest faulted group must promote remaining workspace fault')
+
+  // 3. Re-add Writer to Planning, fault Planning again, then delete Planning -> promotes Ops fault into bot.blocked.
+  await rt.updateRoom('r2', { members: ['a', 'b', 'c'] })
+  rt.roomOf('r2').sessions.b = 'pb2'
+  rt.groupOwners.set('pb2', { botId: 'b', roomId: 'r2' })
+  emit('pb2', 'turn/start', { turn: 1 })
+  emit('pb2', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsB down again' } } })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+  await rt.deleteRoom('r2')
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1', 'deleting latest faulted group must promote remaining workspace fault')
+  assert.equal(Object.keys(rt.botOf('b').workspaceFaults ?? {}).length, 1)
+})
+
+test('clearBotFaults clears matching ACP sign-in workspace faults and promotes unrelated remaining faults', async (t) => {
+  const seed = teamWithTwoGroups()
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-signin-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-signin-wsb-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+  })
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = wsA
+  seed.rooms.r2.workDir = wsB
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Ops faults with LOCAL_AGENT_ERROR, Planning faults with LOCAL_AGENT_SIGNIN.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsA error' } } })
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_SIGNIN', message: 'sign in' } } })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+
+  // Clearing LOCAL_AGENT_SIGNIN clears Planning's workspace fault AND promotes Ops's unrelated fault.
+  const res = rt.clearBotFaults(rt.botOf('b'), entry => entry.code === 'LOCAL_AGENT_SIGNIN' && entry.provider === 'local-devin-cli')
+  assert.equal(res.changed, true)
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1')
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer signed in', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer still errored', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+})
+
 test('delegate_work(deliver_to:user) recovers an abandoned running foreground and delivers earlier unread input (#4867)', async (t) => {
   const { rt, agentOf, tool, stop } = await start(team())
   t.after(stop)

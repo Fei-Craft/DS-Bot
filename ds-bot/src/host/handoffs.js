@@ -53,8 +53,9 @@ export function botFaulted(rt, bot, roomId, logicalAddress) {
   if (!HOST_BLOCKING_CODES.has(blocked.code)) {
     const faultScope = rt.blockedFaultScope?.(bot)
     if (!isWorkspaceFaultScope(faultScope)) return true
-    if (blocked.roomId === roomId && (roomId !== undefined || blocked.sessionId === targetSessionId)) return true
-    return rt.conversationFaultScope?.(bot, targetSessionId, roomId, blocked.code, blocked.provider) === faultScope
+    const destScope = rt.conversationFaultScope?.(bot, targetSessionId, roomId, blocked.code, blocked.provider)
+    if (typeof destScope === 'string' && destScope !== '') return destScope === faultScope
+    return blocked.roomId === roomId && blocked.sessionId !== undefined && blocked.sessionId === targetSessionId
   }
   if (blocked.roomId !== roomId) return false
   // Background rollover repairs are displayed in the private chat, not necessarily owned by it.

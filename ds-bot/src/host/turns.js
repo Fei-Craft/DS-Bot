@@ -3635,13 +3635,53 @@ export function install(rt) {
     }
     return best
   }
+  const promoteWorkspaceFault = (bot) => {
+    if (bot == null || bot.blocked != null) return false
+    const nextWs = latestWorkspaceFault(bot)
+    if (nextWs === undefined) return false
+    bot.blocked = nextWs.entry
+    return true
+  }
+  const clearBotFaults = (bot, predicate, { keepOrder = false } = {}) => {
+    if (bot == null || typeof predicate !== 'function') return { changed: false, primaryCleared: false }
+    let changed = false
+    const blocked = bot.blocked
+    const blockedMatches = blocked != null && predicate(blocked, blockedFaultScope(bot))
+    const wsMap = workspaceFaultsMap(bot)
+    if (wsMap !== undefined) {
+      for (const [wsScope, wsEntry] of Object.entries(wsMap)) {
+        if (wsEntry == null || typeof wsEntry !== 'object' || predicate(wsEntry, wsScope)) {
+          if (keepOrder) {
+            delete wsMap[wsScope]
+            if (Object.keys(wsMap).length === 0) delete bot.workspaceFaults
+          } else {
+            dropWorkspaceFault(bot, wsScope)
+          }
+          changed = true
+        }
+      }
+    }
+    let primaryCleared = false
+    if (blockedMatches) {
+      delete bot.blocked
+      if (!keepOrder) blockedOrder.delete(blocked)
+      promoteWorkspaceFault(bot)
+      changed = true
+      primaryCleared = bot.blocked === undefined
+    }
+    return { changed, primaryCleared }
+  }
+  const matchesWorkspaceFault = (bot, entry, wsScope, sessionId, roomId) => {
+    if (!isWorkspaceFaultScope(wsScope) || entry == null || typeof entry !== 'object') return false
+    const destScope = conversationFaultScope(bot, sessionId, roomId, entry.code, entry.provider)
+    if (typeof destScope === 'string' && destScope !== '') return destScope === wsScope
+    return entry.roomId === roomId && entry.sessionId !== undefined && entry.sessionId === sessionId
+  }
   const workspaceFaulted = (bot, sessionId, roomId) => {
     const map = workspaceFaultsMap(bot)
     if (map === undefined) return false
     for (const [wsScope, entry] of Object.entries(map)) {
-      if (!isWorkspaceFaultScope(wsScope) || entry == null || typeof entry !== 'object') continue
-      if (entry.roomId === roomId && (roomId !== undefined || entry.sessionId === sessionId)) return true
-      if (conversationFaultScope(bot, sessionId, roomId, entry.code, entry.provider) === wsScope) return true
+      if (matchesWorkspaceFault(bot, entry, wsScope, sessionId, roomId)) return true
     }
     return false
   }
@@ -3719,6 +3759,8 @@ export function install(rt) {
       const sameScope = typeof faultScope === 'string' && faultScope !== '' && faultScope === recoverScope
       return sameTarget || (recovered && BLOCKING_CODES.has(entry.code) && causallyAfter && sameScope)
     }
+    const blocked = bot?.blocked
+    const blockedMatches = blocked != null && matchesEntry(blocked, undefined)
     const wsMap = workspaceFaultsMap(bot)
     if (wsMap !== undefined) {
       for (const [wsScope, entry] of Object.entries(wsMap)) {
@@ -3733,15 +3775,11 @@ export function install(rt) {
         }
       }
     }
-    const blocked = bot?.blocked
-    if (blocked != null && matchesEntry(blocked, undefined)) {
+    if (blockedMatches) {
       if (!(blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { repairOnly: true }) === true)) {
         delete bot.blocked
         blockedOrder.delete(blocked)
-        const nextWs = latestWorkspaceFault(bot)
-        if (nextWs !== undefined) {
-          bot.blocked = nextWs.entry
-        }
+        promoteWorkspaceFault(bot)
         changed = true
       }
     }
@@ -6530,5 +6568,5 @@ export function install(rt) {
   const callStep = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.step
   const callTime = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.since
 
-  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, blockedFaultScope, conversationFaultScope, workspaceFaulted, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, blockedFaultScope, conversationFaultScope, workspaceFaulted, clearBotFaults, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

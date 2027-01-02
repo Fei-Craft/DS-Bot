@@ -628,9 +628,8 @@ export function install(rt, {
   const unblockRouteBots = (route, { includeSignIn = false, customOnly = false, officialOnly = false, minBlockedBeforeMs } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     if (baseRouteOf(route) === null) return
-    const lifted = Object.values(state.bots ?? {}).filter((bot) => {
-      const blocked = bot?.blocked
-      if (blocked == null) return false
+    const matchesEntry = (bot, blocked) => {
+      if (blocked == null || typeof blocked !== 'object') return false
       if (blocked.code === 'LOCAL_AGENT_QUOTA' && blocked.provider === route) {
         if (typeof minBlockedBeforeMs === 'number' && typeof blocked.at === 'number' && blocked.at >= minBlockedBeforeMs) {
           return false
@@ -652,9 +651,43 @@ export function install(rt, {
       }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
       return false
-    })
-    if (lifted.length === 0) return
-    for (const bot of lifted) delete bot.blocked
+    }
+    const lifted = []
+    let anyChanged = false
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (bot == null) continue
+      if (typeof rt.clearBotFaults === 'function') {
+        const { changed } = rt.clearBotFaults(bot, entry => matchesEntry(bot, entry))
+        if (changed) {
+          anyChanged = true
+          if (bot.blocked === undefined) lifted.push(bot)
+        }
+        continue
+      }
+      let botChanged = false
+      if (bot.workspaceFaults != null && typeof bot.workspaceFaults === 'object' && !Array.isArray(bot.workspaceFaults)) {
+        for (const [wsScope, wsEntry] of Object.entries(bot.workspaceFaults)) {
+          if (matchesEntry(bot, wsEntry)) {
+            delete bot.workspaceFaults[wsScope]
+            botChanged = true
+          }
+        }
+        if (Object.keys(bot.workspaceFaults).length === 0) delete bot.workspaceFaults
+      }
+      if (matchesEntry(bot, bot.blocked)) {
+        delete bot.blocked
+        const remaining = Object.values(bot.workspaceFaults ?? {})
+          .filter(entry => entry != null && typeof entry === 'object')
+          .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0]
+        if (remaining !== undefined) bot.blocked = remaining
+        botChanged = true
+      }
+      if (botChanged) {
+        anyChanged = true
+        if (bot.blocked === undefined) lifted.push(bot)
+      }
+    }
+    if (!anyChanged) return
     void rt.save?.().catch(() => {})
     for (const bot of lifted) {
       void rt.releaseKickoff?.(bot)?.catch?.(error => rt.warn?.('ds-bot: greeting of %s not sent again: %s', bot.name, error))
