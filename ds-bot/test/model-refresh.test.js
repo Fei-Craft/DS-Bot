@@ -781,6 +781,30 @@ test('firstSync sanitizes invalid maxTokens in baseline so later valid gateway m
   assert.equal(second.models.find(m => m.id === 'a')?.maxTokens, 16_384)
 })
 
+test('firstSync validates stored model maxTokens against inherited context window rather than advertised window', () => {
+  // Stored model has no explicit contextWindow (inherits 1,000,000) and maxTokens: 64,000.
+  // Gateway advertises a smaller 128,000 contextWindow with the same 64,000 maxTokens
+  // (which does not fit 128,000 under compaction headroom, but DOES fit inherited 1,000,000).
+  const first = mergeDiscovered(
+    stored(['a', { maxTokens: 64_000 }]),
+    remote(['a', { contextWindow: 128_000, maxTokens: 64_000 }]),
+    undefined,
+    { firstSync: true, defaultContextWindow: 1_000_000 },
+  )
+  assert.equal(first.baseline.a.maxTokens, 64_000)
+  assert.equal(first.savedBaseline.a.maxTokens, 64_000)
+
+  // Later gateway update lowers maxTokens to 16,000; because firstSync kept 64,000 in the
+  // baseline, it is not misclassified as a local customization and updates cleanly.
+  const second = mergeDiscovered(
+    stored(['a', { maxTokens: 64_000 }]),
+    remote(['a', { contextWindow: 128_000, maxTokens: 16_000 }]),
+    { identity: 'x', baseline: first.baseline, savedBaseline: first.savedBaseline, excluded: [], added: [] },
+    { defaultContextWindow: 1_000_000 },
+  )
+  assert.equal(second.models.find(m => m.id === 'a')?.maxTokens, 16_000)
+})
+
 test('recordManualModels with previousIds keeps untouched baseline candidates out of excluded', () => {
   const first = mergeDiscovered(
     stored(['a', { contextWindow: 100 }]),

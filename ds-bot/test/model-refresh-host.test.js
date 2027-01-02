@@ -320,9 +320,15 @@ test('the real providers module keeps the sync record honest on hand saves and e
   await rt.modelRefreshRound()
   assert.deepEqual(Object.keys(rt.state.providerSync.magpie.baseline).sort(), ['a', 'b', 'c'])
 
-  // A hand-picked list drops b and c: the record remembers them as removed by hand.
+  // A hand-picked list drops stored model b while leaving untouched discovery candidate c
+  // in baseline so manual exclusions stay bounded to explicitly removed stored models.
   await rt.saveProviderModels({ provider: 'magpie', models: [{ id: 'a' }] })
-  assert.deepEqual([...rt.state.providerSync.magpie.excluded].sort(), ['b', 'c'])
+  assert.deepEqual([...rt.state.providerSync.magpie.excluded].sort(), ['b'])
+  assert.equal(Object.hasOwn(rt.state.providerSync.magpie.baseline, 'c'), true)
+  assert.deepEqual(rt.state.providerSync.magpie.added, [])
+
+  // Subsequent refresh respects both the exclusion of b and the baseline record for c.
+  await rt.modelRefreshRound()
   assert.deepEqual(rt.state.providerSync.magpie.added, [])
 
   // Retargeting the route invalidates the whole record: the new endpoint starts clean.

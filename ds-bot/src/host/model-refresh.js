@@ -198,9 +198,9 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
       : (contextWindowFor?.(modelId) ?? defaultContextWindow)
   )
 
-  const sanitizeBaselineFields = (id, fields, localContextWindow) => {
+  const sanitizeBaselineFields = (id, fields, effectiveContextWindow) => {
     if (fields.maxTokens === undefined) return fields
-    const cleanMax = sanitizeMaxTokens(effectiveWindowOf(id, localContextWindow ?? fields.contextWindow), fields.maxTokens)
+    const cleanMax = sanitizeMaxTokens(effectiveContextWindow, fields.maxTokens)
     if (cleanMax === fields.maxTokens) return fields
     const copy = { ...fields }
     if (cleanMax === undefined) delete copy.maxTokens
@@ -219,7 +219,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
       if (count >= MAX_SYNC_MODELS) break
       const row = rowsById.get(model.id)
       if (row !== undefined && !Object.hasOwn(firstBaseline, row.id)) {
-        const sanitized = sanitizeBaselineFields(row.id, row.fields, model.contextWindow)
+        const sanitized = sanitizeBaselineFields(row.id, row.fields, effectiveWindowOf(row.id, model.contextWindow))
         firstBaseline[row.id] = sanitized
         firstSavedBaseline[row.id] = sanitized
         count += 1
@@ -228,7 +228,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
     for (const row of candidateRows) {
       if (count >= MAX_SYNC_MODELS) break
       if (!Object.hasOwn(firstBaseline, row.id)) {
-        firstBaseline[row.id] = sanitizeBaselineFields(row.id, row.fields, undefined)
+        firstBaseline[row.id] = sanitizeBaselineFields(row.id, row.fields, effectiveWindowOf(row.id, row.fields.contextWindow))
         count += 1
       }
     }
