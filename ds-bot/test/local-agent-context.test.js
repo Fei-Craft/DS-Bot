@@ -222,6 +222,44 @@ test('silent ACP compactions clear stale memory and re-inject team instructions 
   assert.doesNotMatch((await turn(adapter, 's1', history)).text, /Updated team instructions/)
 })
 
+test('dead ACP engineSession mid-compaction clears stuck live.compacting on recovery and deduplicates trailing completed notice', async t => {
+  const records = {}
+  const engines = []
+  const notices = []
+  const adapter = makeAdapter({ records, engines, onCompaction: (_, info) => notices.push(info.compactions) })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const firstSession = live.engineSession
+  const firstId = firstSession.acpSessionId
+  engines[0].onNotice('_cognition.ai/compaction', { sessionId: firstId, status: 'started' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.compacting?.session, firstSession)
+
+  // Simulate process crash mid-compaction (no terminal compaction event, no user cancel).
+  firstSession.dead = true
+  history.push(user('m2', 'recover'))
+  await turn(adapter, 's1', history)
+  const secondSession = live.engineSession
+  assert.notEqual(secondSession, firstSession)
+  assert.equal(live.compacting, undefined, 'dead session compacting state cleared on recovery')
+
+  const secondId = secondSession.acpSessionId
+  const usageUpdate = used => engines[0].onNotice('session/update', {
+    sessionId: secondId, update: { sessionUpdate: 'usage_update', used, size: 1_048_576 },
+  })
+  usageUpdate(510_000)
+  usageUpdate(50_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(notices, [1], 'silent self-compaction detection remains active after recovery')
+
+  // If the session dies right before a buffered trailing completed notice is observed, do not double-count.
+  secondSession.dead = true
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  assert.deepEqual(notices, [1], 'trailing completed notice after dead session deduplicates cleanly')
+})
+
 test('a delayed ACP completion arriving after the next reply begins deduplicates until usage grows, started fires, permission resumes, or compactionId differs', async t => {
   const records = {}
   const adapter = makeAdapter({ records })

@@ -365,11 +365,21 @@ const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value :
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
 
-function acpUsageBaseline(live, size, acpModel) {
+function acpUsageBaseline(live, size, acpModel, { allowDead = false } = {}) {
   const session = live.engineSession
-  if (live.spec.kind !== 'acp' || session === undefined || session.dead === true) return
+  if (live.spec.kind !== 'acp' || session === undefined || (!allowDead && session.dead === true)) return
   const selected = session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
   return { session, model: live.model, size, ...(acpModel ?? { generation: session.modelChangeGeneration, selected }) }
+}
+
+function activeCompacting(live) {
+  const compacting = live.compacting
+  if (compacting === undefined) return undefined
+  if (compacting.session !== live.engineSession || compacting.session?.dead === true) {
+    live.compacting = undefined
+    return undefined
+  }
+  return compacting
 }
 
 function sameAcpUsageBaseline(sample, baseline) {
@@ -393,7 +403,7 @@ function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt,
       live.pendingInferredCompaction = undefined
     }
   }
-  if (baseline === undefined || live.compacting !== undefined || !(used > 0)) return false
+  if (baseline === undefined || activeCompacting(live) !== undefined || !(used > 0)) return false
   const drop = comparable ? previous.used - used : 0
   const inferred = drop >= 100_000 && drop >= previous.used / 2
   if (inferred) {
@@ -425,8 +435,9 @@ function clearPendingInferredOnNewPrompt(live) {
 // usage baseline. Returns true when an active compaction was cancelled.
 function resetAcpTrackingOnCancel(live) {
   if (live.spec.kind !== 'acp') return false
-  if (live.compacting !== undefined) {
-    if (live.context?.stale === true) live.context = live.compacting.before
+  const compacting = activeCompacting(live)
+  if (compacting !== undefined) {
+    if (live.context?.stale === true) live.context = compacting.before
     live.compacting = undefined
     live.acpUsage = undefined
     live.pendingInferredCompaction = undefined
@@ -1388,6 +1399,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.pending.clear()
     }
     this.clearCancelledEvents(live)
+    if (live.engineSession?.dead === true) {
+      live.compacting = undefined
+      live.acpUsage = undefined
+      live.pendingInferredCompaction = undefined
+    }
     live.state = 'idle'
     live.scheduleIdle?.()
     return true
@@ -1526,6 +1542,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (existing.engineSession?.dead === true) {
           this.rollbackUnread(existing, sessionId)
           existing.engineSession = undefined
+          existing.compacting = undefined
+          existing.acpUsage = undefined
+          existing.pendingInferredCompaction = undefined
           existing.pumpToken = {}
           // The queue belongs to the process that is gone: the retry starts clean
           // instead of reading its exit as the new turn's failure.
@@ -1741,11 +1760,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       // Explicit started begins a distinct compaction (e.g. /compact right after
       // a silent drop), so clear any prior silent-drop dedupe slot.
       live.pendingInferredCompaction = undefined
-      live.compacting = { before: live.context }
+      live.compacting = { session: live.engineSession, before: live.context }
       live.context = { ...live.context, stale: true }
       return
     }
-    const during = live.compacting
+    const during = activeCompacting(live)
     live.compacting = undefined
     if (event.status !== 'completed') {
       // Non-completed notices (e.g. failed or malformed status) must not consume
@@ -1759,7 +1778,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       && typeof event.compactionId === 'string' && event.compactionId !== ''
       && pendingInferred.compactionId !== event.compactionId
     if (during === undefined && pendingInferred !== undefined && !idMismatch
-      && sameAcpUsageBaseline(pendingInferred, acpUsageBaseline(live, live.context?.size, event.acpModel))) return
+      && sameAcpUsageBaseline(pendingInferred, acpUsageBaseline(live, live.context?.size, event.acpModel, { allowDead: true }))) return
     if (during === undefined) live.context = { ...live.context, stale: true }
     this.recordCompletedCompaction(live)
   }
