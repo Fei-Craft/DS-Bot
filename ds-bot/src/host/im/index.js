@@ -5169,8 +5169,10 @@ export function install(rt) {
         // Multi-select questions vote only where the button card can carry a
         // multi-pick + submit (WeCom's checkbox card); everywhere else they keep
         // the number-reply path, whose in-range check already accepts several picks.
+        // Keyed off the platform id on the host side so the shared UI descriptor
+        // stays identical to dev (it is part of the desktop eager bundle budget).
         const questionPlatform = imPlatform(conn.platform)
-        const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.multiPickButtons === true) ? cardButtons.question(question) : undefined
+        const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.id === 'wecom') ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
