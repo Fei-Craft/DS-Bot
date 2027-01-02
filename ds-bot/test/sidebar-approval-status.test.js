@@ -11,7 +11,7 @@ import { teamActions } from '../src/client/team-actions.js'
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 
 const { outputFiles } = await build({
-  stdin: { contents: "export { TeamSidebar } from './src/client/sidebar.js'\nexport { waitsOf, waitLineOf } from './src/client/inbox.js'\nexport { HeaderPill } from './src/client/header.js'\nexport { DetailsDrawer } from './src/client/details-drawer.js'", resolveDir: PLUGIN },
+  stdin: { contents: "export { TeamSidebar } from './src/client/sidebar.js'\nexport { SidebarUpdateButton } from './src/client/sidebar-update-button.js'\nexport { waitsOf, waitLineOf } from './src/client/inbox.js'\nexport { HeaderPill } from './src/client/header.js'\nexport { DetailsDrawer } from './src/client/details-drawer.js'", resolveDir: PLUGIN },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -32,7 +32,7 @@ runInNewContext(outputFiles[0].text, {
   document: { body: {}, documentElement: { hasAttribute: () => false }, querySelector: () => null },
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: child => child } : {}),
 })
-const { TeamSidebar, HeaderPill, DetailsDrawer, waitsOf, waitLineOf } = module.exports
+const { TeamSidebar, SidebarUpdateButton, HeaderPill, DetailsDrawer, waitsOf, waitLineOf } = module.exports
 
 // What waits for the user, as the host's inbox lists it (src/host/inbox.js; its items'
 // shape is pinned by test/inbox.test.js against the state each module writes).
@@ -963,7 +963,7 @@ test('the row keeps the engine badge next to the name and puts the role tag afte
 
 test('UpdateButton aria-label and title reflect failed rollback or failed update instead of falling back to undefined DSH version', () => {
   const buttonFor = (update) => walk(
-    renderSidebar({ update }),
+    expand(SidebarUpdateButton({ update, actions: noopActions })),
     node => node.type === 'button' && classes(node).includes('bt-update'),
   )[0]
 
