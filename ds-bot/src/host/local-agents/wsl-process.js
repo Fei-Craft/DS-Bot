@@ -126,7 +126,7 @@ inner='
     shift 19 2>/dev/null && printf "%s" "$1"
   }
   st=$(read_st "$pid")
-  printf "%s\\n%s\\n%s\\n" "$pid" "$uid" "$st" > "$meta.tmp" && mv -f "$meta.tmp" "$meta"
+  printf "%s\\n%s\\n%s\\n" "$pid" "$uid" "$st" > "$meta.tmp" && mv -f "$meta.tmp" "$meta" || exit 126
   exec "$@"
 '
 
@@ -153,7 +153,11 @@ def preexec():
   with open(meta + ".tmp", "w") as f:
     f.write(f"{pid}\\n{uid}\\n{st}\\n")
   os.replace(meta + ".tmp", meta)
-p = subprocess.Popen(cmd, preexec_fn=preexec)
+try:
+  p = subprocess.Popen(cmd, preexec_fn=preexec)
+except OSError as exc:
+  sys.stderr.write(f"ds-bot-wsl: {exc}\\n")
+  sys.exit(126)
 rc = p.wait()
 sys.exit(rc if rc >= 0 else 128 - rc)
 ' "$meta" "$@"

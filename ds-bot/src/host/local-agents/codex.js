@@ -510,6 +510,10 @@ export class CodexEngine {
         const reply = (decision) => resolve({ decision: decision ?? 'decline' })
         const rawCwd = method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval' ? params?.cwd : thread?.cwd
         const pushPerm = (resolvedCwd) => {
+          if (thread.dead || (params?.turnId !== undefined && thread.cancelledTurns?.has(params.turnId))) {
+            resolve({ decision: decisions.includes('cancel') ? 'cancel' : 'decline' })
+            return
+          }
           thread.push({
             type: 'permission', id: `perm-${Math.random().toString(36).slice(2)}`, reply,
             action: params?.reason ?? params?.command ?? 'The agent asks to run an action',

@@ -196,7 +196,7 @@ export function install(rt, {
     ensureLaunch: async (spec, opts) => {
       await initialWslScan.catch(() => {})
       const launch = await wslInventory.ensureLaunch(spec, opts)
-      await applyWslScan(wslInventory.snapshot())
+      await applyWslScan(wslInventory.snapshot(), { launchingRoute: spec?.wsl?.provider ?? spec?.route })
       return launch
     },
     toGuestPath: (hostPath, distribution, opts) => toGuestPath(hostPath, distribution, {
@@ -357,7 +357,7 @@ export function install(rt, {
 
   // A distro may restart under a different default user between scans.
   const offlineWslUsers = new Map()
-  const applyWslScan = (snapshot) => {
+  const applyWslScan = (snapshot, { launchingRoute } = {}) => {
     if (disposed || platform !== 'win32') return Promise.resolve()
     const nextByRoute = snapshot?.byRoute ?? new Map()
     let changed = false
@@ -434,10 +434,16 @@ export function install(rt, {
         .catch(() => {})
         .finally(() => release()))
     }
-    // Binary path/fingerprint changed under the same Linux user: recycle the live
-    // driver without discarding compatible persisted sessions.
+    // Binary path/fingerprint changed under the same Linux user: when discovered
+    // inside `ensureLaunch`, adopt the refreshed identity in place so we never
+    // self-kill the in-flight launch or active sibling turns; outside ensureLaunch
+    // (explicit refresh), recycle the live driver without discarding compatible sessions.
     for (const route of binaryChangedRoutes) {
-      cleanups.push(adapter.closeRoute(route, 'WSL executable changed', { code: 'LOCAL_AGENT_EXIT' }).catch(() => {}))
+      if (route === launchingRoute) {
+        adapter.adoptWslIdentity?.(route, adapter.deps?.wslRuntimeIdentity?.(route))
+      } else {
+        cleanups.push(adapter.closeRoute(route, 'WSL executable changed', { code: 'LOCAL_AGENT_EXIT' }).catch(() => {}))
+      }
     }
     return cleanups.length === 0 ? Promise.resolve() : Promise.allSettled(cleanups)
   }

@@ -5,10 +5,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { cleanLocalTarget, isRemoteLocalTarget, isUncPath } from '../src/host/local-targets.js'
 import { folderNameOk, install as installFolders } from '../src/host/folders.js'
+import { createProbeRunner } from '../src/host/events/probes.js'
 import { install as installExtraFolders } from '../src/host/extra-folders.js'
 import { install as installWorkspacePanel } from '../src/host/workspace-panel.js'
 import {
   WSL_RESOLVE_DIR_SCRIPT,
+  clearWslDistroDriveMounts,
   formatCanonicalWslUnc,
   isPosixAbsolutePath,
   isPseudoLinuxPath,
@@ -17,6 +19,7 @@ import {
   looksLikeWslUncPath,
   normalizeWslDirInput,
   parseWslUncPath,
+  setWslDistroDriveMounts,
   toGuestPath,
   toHostPath,
   withinCanonicalPath,
@@ -536,4 +539,79 @@ test('folderEndpoint folder-list never forwards stopped, excluded, or device-pre
     )
   }
   assert.equal(browseCalls, 0, 'browse.list must never be called for WSL UNC paths')
+})
+
+test('withinCanonicalPath fails closed under protectData on malformed/excluded/custom-automount/cross-distro WSL UNC paths', (t) => {
+  t.after(() => clearWslDistroDriveMounts())
+  const data = 'C:\\Users\\alice\\.dsh'
+  for (const malformed of [
+    '\\\\wsl.localhost\\docker-desktop\\mnt\\c\\Users\\alice\\.dsh',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\alice\\.dsh',
+    '\\\\wsl.localhost.\\Ubuntu\\mnt\\c\\Users\\alice\\.dsh',
+  ]) {
+    assert.equal(withinCanonicalPath(malformed, data, 'win32'), false, `allow check refuses ${malformed}`)
+    assert.equal(withinCanonicalPath(malformed, data, 'win32', { protectData: true }), true, `deny check fails closed on ${malformed}`)
+    assert.equal(withinCanonicalPath(data, malformed, 'win32', { protectData: true }), true, `reverse deny check fails closed on ${malformed}`)
+  }
+
+  // Custom [automount] root = / (/c/...)
+  assert.equal(withinCanonicalPath('\\\\wsl.localhost\\Ubuntu\\c\\Users\\alice\\.dsh', data, 'win32'), false)
+  assert.equal(withinCanonicalPath('\\\\wsl.localhost\\Ubuntu\\c\\Users\\alice\\.dsh', data, 'win32', { protectData: true }), true)
+
+  // Registered custom [automount] root = /custom
+  setWslDistroDriveMounts('Ubuntu', new Map([['c', '/custom/c']]), ['/custom/c'])
+  assert.equal(withinCanonicalPath('\\\\wsl.localhost\\Ubuntu\\custom\\c\\Users\\alice\\.dsh', data, 'win32', { protectData: true }), true)
+  assert.equal(withinCanonicalPath(data, '\\\\wsl.localhost\\Ubuntu\\custom', 'win32', { protectData: true }), true)
+
+  // Cross-distro /mnt/<drive> aliases under protectData
+  const uPath = '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\alice\\secret'
+  const dPath = '\\\\wsl.localhost\\Debian\\mnt\\c\\Users\\alice\\secret'
+  assert.equal(withinCanonicalPath(uPath, dPath, 'win32'), false)
+  assert.equal(withinCanonicalPath(uPath, dPath, 'win32', { protectData: true }), true)
+})
+
+test('events/probes assertSafeFolderPath guards malformed, excluded, and stopped WSL UNC paths before stat', async (t) => {
+  if (process.platform !== 'win32') return
+  const tmp = mkdtempSync(join(tmpdir(), 'dsb-wsl-probes-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const dshHome = join(tmp, 'dsh')
+  const home = join(dshHome, 'bot')
+  const teamDir = join(tmp, 'team')
+  let normalizeCalls = 0
+  const rt = {
+    config: { workspace: teamDir },
+    dshHome,
+    home,
+    state: { bots: {}, rooms: {} },
+    teamFolder: () => teamDir,
+    workDirOf: () => undefined,
+    botOf: () => undefined,
+    findBot: () => undefined,
+    normalizeWslDirInput: async (raw, opts) => {
+      normalizeCalls += 1
+      return normalizeWslDirInput(raw, {
+        platform: 'win32',
+        wslExe: 'C:\\Windows\\System32\\wsl.exe',
+        isDistroRunning: async d => d.toLowerCase() === 'ubuntu',
+        execWsl: async () => ({ ok: false, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+        ...opts,
+      })
+    },
+  }
+  const runner = createProbeRunner(rt, { getWatch: () => null, listWatches: () => [] })
+  t.after(() => runner.dispose())
+
+  for (const blocked of [
+    '\\\\wsl.localhost\\Ubuntu-Recovery\\home\\user',
+    '\\\\wsl.localhost\\docker-desktop\\tmp',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\Public\\.dsh',
+    '\\\\wsl.localhost.\\Ubuntu\\home\\user',
+  ]) {
+    await assert.rejects(
+      () => runner.assertSafeFolderPath(blocked),
+      err => err?.code === 'bot/invalid',
+      `assertSafeFolderPath rejects ${blocked}`,
+    )
+  }
+  assert.equal(normalizeCalls, 1, 'malformed/excluded UNC paths fail before normalizeWslDirInput; only valid stopped distro reaches it')
 })

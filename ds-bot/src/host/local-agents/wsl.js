@@ -21,6 +21,7 @@ import {
   listRunningWsl2Distributions,
 } from './wsl-probe.js'
 import { runWslProbe } from './wsl-process.js'
+import { setWslDistroDriveMounts } from './wsl-paths.js'
 
 export {
   WSL_LIST_TIMEOUT_MS,
@@ -964,12 +965,14 @@ export class WslInventory {
           const driveMounts = result.driveMounts instanceof Map
             ? new Map(result.driveMounts)
             : (result.driveMounts && typeof result.driveMounts === 'object' ? new Map(Object.entries(result.driveMounts)) : new Map())
+          const winMounts = Array.isArray(result.winMounts) ? [...result.winMounts] : []
+          setWslDistroDriveMounts(result.distribution, driveMounts, winMounts)
           distros.set(result.distribution, {
             name: result.distribution,
             home: result.home ?? '',
             uid: result.uid ?? '',
             safePath: result.safePath ?? '',
-            winMounts: Array.isArray(result.winMounts) ? [...result.winMounts] : [],
+            winMounts,
             driveMounts,
           })
           for (const entry of result.entries ?? []) {

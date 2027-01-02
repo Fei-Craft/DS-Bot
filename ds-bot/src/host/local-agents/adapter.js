@@ -605,6 +605,25 @@ export class LocalAgentAdapter extends LlmAdapter {
       })
   }
 
+  adoptWslIdentity(route, nextIdentity) {
+    const baked = this.engineSpecs.get(route)
+    if (baked !== undefined && nextIdentity !== undefined) {
+      baked.wslIdentity = nextIdentity
+    }
+  }
+
+  retireRoute(route) {
+    const driver = this.engines.get(route)
+    this.engines.delete(route)
+    this.engineSpecs.delete(route)
+    if (driver === undefined) return Promise.resolve()
+    if (this.engineInUse(driver)) {
+      this.retiredDrivers.add(driver)
+      return Promise.resolve()
+    }
+    return Promise.resolve(driver.close?.()).catch(() => {})
+  }
+
   drainRetiredDrivers() {
     for (const driver of Array.from(this.retiredDrivers)) {
       if (this.engineInUse(driver)) continue

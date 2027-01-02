@@ -105,13 +105,85 @@ export function formatCanonicalWslUnc(distribution, guestPath) {
 }
 
 const WSL_MNT_DRIVE_RE = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/u
+const WSL_ROOT_DRIVE_RE = /^\/([a-zA-Z])(?:\/(.*))?$/u
 
-function wslGuestToWinDrivePath(guestPath) {
-  const match = WSL_MNT_DRIVE_RE.exec(guestPath)
-  if (match === null) return null
-  const drive = match[1].toUpperCase()
-  const rest = match[2] ?? ''
-  return rest === '' ? `${drive}:\\` : `${drive}:\\${rest.replace(/\//g, '\\')}`
+// Per-distro mount registry updated by WslInventory scans so deny-guards like
+// `withinProtected()` automatically map custom `[automount] root` paths even when
+// callers pass only `(inner, outer)`.
+const knownDistroMounts = new Map()
+
+export function setWslDistroDriveMounts(distribution, driveMounts, winMounts) {
+  if (typeof distribution !== 'string' || distribution === '') return
+  const key = distribution.toLowerCase()
+  const mounts = new Map()
+  if (driveMounts instanceof Map) {
+    for (const [letter, guestMount] of driveMounts.entries()) {
+      if (typeof letter === 'string' && letter.length === 1 && typeof guestMount === 'string' && guestMount.startsWith('/')) {
+        mounts.set(letter.toLowerCase(), normalizePosixLexical(guestMount))
+      }
+    }
+  } else if (driveMounts && typeof driveMounts === 'object') {
+    for (const [letter, guestMount] of Object.entries(driveMounts)) {
+      if (typeof letter === 'string' && letter.length === 1 && typeof guestMount === 'string' && guestMount.startsWith('/')) {
+        mounts.set(letter.toLowerCase(), normalizePosixLexical(guestMount))
+      }
+    }
+  }
+  const winMountList = Array.isArray(winMounts)
+    ? winMounts.filter(m => typeof m === 'string' && m.startsWith('/')).map(m => normalizePosixLexical(m))
+    : [...mounts.values()]
+  knownDistroMounts.set(key, { driveMounts: mounts, winMounts: winMountList })
+}
+
+export function clearWslDistroDriveMounts(distribution) {
+  if (distribution === undefined) knownDistroMounts.clear()
+  else if (typeof distribution === 'string') knownDistroMounts.delete(distribution.toLowerCase())
+}
+
+function knownWinMountsFor(distribution) {
+  if (typeof distribution !== 'string' || distribution === '') return []
+  return knownDistroMounts.get(distribution.toLowerCase())?.winMounts ?? []
+}
+
+function wslGuestToWinDrivePath(guestPath, { distribution, driveMounts, allowRootDrive = false } = {}) {
+  const normalized = normalizePosixLexical(guestPath)
+  const sources = []
+  if (driveMounts instanceof Map) sources.push(driveMounts)
+  else if (driveMounts && typeof driveMounts === 'object') sources.push(new Map(Object.entries(driveMounts)))
+  if (typeof distribution === 'string' && distribution !== '') {
+    const registered = knownDistroMounts.get(distribution.toLowerCase())?.driveMounts
+    if (registered !== undefined) sources.push(registered)
+  }
+  let best = null
+  for (const map of sources) {
+    for (const [letter, rawMount] of map.entries()) {
+      if (typeof letter !== 'string' || letter.length !== 1 || typeof rawMount !== 'string' || !rawMount.startsWith('/')) continue
+      const mount = normalizePosixLexical(rawMount)
+      if (normalized === mount || normalized.startsWith(`${mount}/`)) {
+        if (best === null || mount.length > best.mount.length) {
+          best = { mount, drive: letter.toUpperCase(), rest: normalized === mount ? '' : normalized.slice(mount.length + 1) }
+        }
+      }
+    }
+  }
+  if (best !== null) {
+    return best.rest === '' ? `${best.drive}:\\` : `${best.drive}:\\${best.rest.replace(/\//g, '\\')}`
+  }
+  const match = WSL_MNT_DRIVE_RE.exec(normalized)
+  if (match !== null) {
+    const drive = match[1].toUpperCase()
+    const rest = match[2] ?? ''
+    return rest === '' ? `${drive}:\\` : `${drive}:\\${rest.replace(/\//g, '\\')}`
+  }
+  if (allowRootDrive) {
+    const rootMatch = WSL_ROOT_DRIVE_RE.exec(normalized)
+    if (rootMatch !== null) {
+      const drive = rootMatch[1].toUpperCase()
+      const rest = rootMatch[2] ?? ''
+      return rest === '' ? `${drive}:\\` : `${drive}:\\${rest.replace(/\//g, '\\')}`
+    }
+  }
+  return null
 }
 
 function withinWin32DrivePath(inner, outer) {
@@ -141,30 +213,59 @@ function isDisallowedWslRootOrMountParent(guestPath, winMounts = []) {
 // Linux subpath strictly case-sensitive); cross-checks WSL UNC `/`, `/mnt`, and
 // `/mnt/<drive>/...` against Windows drive paths so `guarded()` / `isProtectedData()`
 // fail closed across the host/WSL mount boundary.
-export function withinCanonicalPath(inner, outer, platform = process.platform, { protectData = false } = {}) {
+export function withinCanonicalPath(inner, outer, platform = process.platform, { protectData = false, driveMounts } = {}) {
   if (typeof inner !== 'string' || typeof outer !== 'string' || inner === '' || outer === '') return false
   const innerLooksWsl = looksLikeWslUncPath(inner)
   const outerLooksWsl = looksLikeWslUncPath(outer)
   if (innerLooksWsl || outerLooksWsl) {
     const innerWsl = innerLooksWsl ? parseWslUncPath(inner) : null
     const outerWsl = outerLooksWsl ? parseWslUncPath(outer) : null
-    if ((innerLooksWsl && innerWsl === null) || (outerLooksWsl && outerWsl === null)) return false
+    // Non-canonical / excluded / device-prefixed WSL UNC spellings must fail closed
+    // under deny checks (`protectData: true`), while never establishing an allow grant.
+    if ((innerLooksWsl && innerWsl === null) || (outerLooksWsl && outerWsl === null)) return Boolean(protectData)
     if (innerWsl !== null && outerWsl !== null) {
-      if (innerWsl.distribution.toLowerCase() !== outerWsl.distribution.toLowerCase()) return false
-      const a = innerWsl.guestPath
-      const b = outerWsl.guestPath
-      if (b === '/') return true
-      return a === b || a.startsWith(`${b}/`)
+      if (innerWsl.distribution.toLowerCase() === outerWsl.distribution.toLowerCase()) {
+        const a = innerWsl.guestPath
+        const b = outerWsl.guestPath
+        if (b === '/') return true
+        if (a === b || a.startsWith(`${b}/`)) return true
+        if (!protectData || platform !== 'win32') return false
+      } else if (!protectData || platform !== 'win32') {
+        return false
+      }
+      const innerDrive = wslGuestToWinDrivePath(innerWsl.guestPath, {
+        distribution: innerWsl.distribution,
+        driveMounts,
+        allowRootDrive: true,
+      })
+      const outerDrive = wslGuestToWinDrivePath(outerWsl.guestPath, {
+        distribution: outerWsl.distribution,
+        driveMounts,
+        allowRootDrive: true,
+      })
+      if (innerDrive !== null && outerDrive !== null) return withinWin32DrivePath(innerDrive, outerDrive)
+      if (innerDrive !== null && isDisallowedWslRootOrMountParent(outerWsl.guestPath, knownWinMountsFor(outerWsl.distribution))) {
+        return true
+      }
+      return false
     }
     // Mount aliases may deny access, but never establish an access grant.
     if (protectData && platform === 'win32') {
       if (outerWsl !== null && WIN_DRIVE_ABS_RE.test(inner)) {
-        if (outerWsl.guestPath === '/' || outerWsl.guestPath === '/mnt') return true
-        const outerDrive = wslGuestToWinDrivePath(outerWsl.guestPath)
+        if (isDisallowedWslRootOrMountParent(outerWsl.guestPath, knownWinMountsFor(outerWsl.distribution))) return true
+        const outerDrive = wslGuestToWinDrivePath(outerWsl.guestPath, {
+          distribution: outerWsl.distribution,
+          driveMounts,
+          allowRootDrive: true,
+        })
         if (outerDrive !== null) return withinWin32DrivePath(inner, outerDrive)
       }
       if (innerWsl !== null && WIN_DRIVE_ABS_RE.test(outer)) {
-        const innerDrive = wslGuestToWinDrivePath(innerWsl.guestPath)
+        const innerDrive = wslGuestToWinDrivePath(innerWsl.guestPath, {
+          distribution: innerWsl.distribution,
+          driveMounts,
+          allowRootDrive: true,
+        })
         if (innerDrive !== null) return withinWin32DrivePath(innerDrive, outer)
       }
     }

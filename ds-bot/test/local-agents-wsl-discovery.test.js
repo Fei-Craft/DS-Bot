@@ -567,11 +567,22 @@ test('installLocalAgents handles WSL uid/home vs binary path drift, awaits initi
     return origCloseRoute(route, reason, opts)
   }
 
-  // Phase 1: binary path changed (same uid/home) -> closes route, preserves persisted session.
+  // Phase 1: binary path changed (same uid/home) -> closes route on explicit refresh, preserves persisted session.
   scanPhase = 1
   await rt.localAgentsEndpoint('local-agent-refresh', {})
   assert.ok(closedReasons.some(r => r.route === UBUNTU_CLAUDE_ROUTE && /executable changed/i.test(r.reason)))
   assert.equal(rt.state.localAgents.sessions.s1?.cliSessionId, 'cli-1', 'same-user binary upgrade keeps session')
+
+  // Binary change detected during wslRuntime.ensureLaunch adopts the new identity without self-closing the route.
+  const driverBeforeUpgrade = adapter.engine(UBUNTU_CLAUDE_ROUTE)
+  const closesBeforeEnsure = closedReasons.length
+  scanPhase = 0
+  const launch = await driverBeforeUpgrade.wslRuntime.ensureLaunch(adapter.specOf(UBUNTU_CLAUDE_ROUTE), { forceRefresh: true })
+  assert.equal(launch.path, '/home/user/.local/bin/claude')
+  assert.equal(closedReasons.length, closesBeforeEnsure, 'ensureLaunch binary upgrade must not self-kill via closeRoute')
+  assert.equal(adapter.engine(UBUNTU_CLAUDE_ROUTE), driverBeforeUpgrade, 'in-flight driver stays alive after binary adoption')
+  scanPhase = 1
+  await rt.localAgentsEndpoint('local-agent-refresh', {})
 
   // Phase 2: uid/home changed -> closes route, clears persisted session, and saves state.
   const savesBefore = saveCount
