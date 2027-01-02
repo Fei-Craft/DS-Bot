@@ -17,7 +17,7 @@ export function secretProviderTimeoutError(providerId, timeoutMs = SECRET_PROVID
 // handler, so a late answer neither writes back nor escapes as an unhandled rejection;
 // callers with side effects (such as unlock) can pass onLateResolve to undo a session
 // that finished after abort or timeout.
-export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS, onLateResolve } = {}) {
+export function withDriverTimeout(start, { providerId, signal, driverAbortSignal, timeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS, onLateResolve } = {}) {
   return new Promise((resolve, reject) => {
     const controller = new AbortController()
     let timer
@@ -27,6 +27,7 @@ export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRE
       settled = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
+      driverAbortSignal?.removeEventListener('abort', onDriverAbort)
       settle(value)
       return true
     }
@@ -34,6 +35,9 @@ export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRE
       if (!controller.signal.aborted) {
         try { controller.abort(reason) } catch { /* ignore driver abort listener errors */ }
       }
+    }
+    const onDriverAbort = () => {
+      abortDriver(secretResolutionAbortError())
     }
     const onAbort = () => {
       const error = secretResolutionAbortError()
@@ -43,6 +47,11 @@ export function withDriverTimeout(start, { providerId, signal, timeoutMs = SECRE
     if (signal?.aborted) {
       onAbort()
       return
+    }
+    if (driverAbortSignal?.aborted) {
+      onDriverAbort()
+    } else {
+      driverAbortSignal?.addEventListener('abort', onDriverAbort, { once: true })
     }
     signal?.addEventListener('abort', onAbort, { once: true })
     timer = setTimeout(() => {
