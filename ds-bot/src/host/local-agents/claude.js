@@ -353,7 +353,7 @@ class ClaudeSession {
       this.cleanupSystemFile()
       throw error
     }
-    this.launchSeq = this.engine.onLaunch?.() ?? ((this.launchSeq ?? 0) + 1)
+    this.launchSeq = this.onLaunch?.() ?? ((this.launchSeq ?? 0) + 1)
     // stderr is not part of the protocol, but it is where a CLI that cannot
     // start says why; its tail goes into the error the turn shows.
     let stderr = ''

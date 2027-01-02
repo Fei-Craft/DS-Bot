@@ -1096,6 +1096,45 @@ test('cold ACP session with unavailable configured folder checks fallback worksp
     await tool('post_to_group', { group: 'Planning', message: '@Writer healthy folder stays open', intent: 'request', report_back: false }, 'a'),
     /^Posted in "Planning"/,
   )
+  // Moving Ops from the unavailable folder to a healthy folder clears the match without touching disk.
+  await rt.updateRoom('r1', { workDir: wsHealthy })
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1'), false)
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer moved off missing folder', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Ops"/,
+  )
+})
+
+test('LOCAL_AGENT_MISSING fault scope bypasses workspace cwd resolution entirely', async (t) => {
+  const seed = teamWithTwoGroups()
+  seed.bots.b.model = 'local-claude-code/default'
+  seed.bots.b.appliedModel = 'local-claude-code/default'
+  const { rt, emit, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  let workDirCalls = 0
+  let teamFolderCalls = 0
+  const origWorkDirOf = rt.workDirOf
+  const origTeamFolder = rt.teamFolder
+  rt.workDirOf = (...args) => { workDirCalls += 1; return origWorkDirOf(...args) }
+  rt.teamFolder = (...args) => { teamFolderCalls += 1; return origTeamFolder(...args) }
+  rt.isLocalAgentRoute = route => route === 'local-claude-code'
+  let seenCwd = 'unset'
+  rt.localAgentFaultScope = (_sid, route, { cwd, code }) => {
+    seenCwd = cwd
+    return code === 'LOCAL_AGENT_MISSING' ? `local-executable:${route}` : null
+  }
+
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_MISSING', message: 'missing claude' } } })
+  assert.equal(seenCwd, undefined, 'LOCAL_AGENT_MISSING blockBot must not resolve or pass a workspace cwd')
+  workDirCalls = 0
+  teamFolderCalls = 0
+  seenCwd = 'unset'
+  assert.equal(rt.blockedFaultScope(rt.botOf('b')), 'local-executable:local-claude-code')
+  assert.equal(rt.conversationFaultScope(rt.botOf('b'), 'gb', 'r1', 'LOCAL_AGENT_MISSING', 'local-claude-code'), 'local-executable:local-claude-code')
+  assert.equal(seenCwd, undefined, 'LOCAL_AGENT_MISSING scope lookup must not resolve or pass a workspace cwd')
+  assert.equal(workDirCalls, 0, 'LOCAL_AGENT_MISSING must not read workDirOf')
+  assert.equal(teamFolderCalls, 0, 'LOCAL_AGENT_MISSING must not read teamFolder')
 })
 
 test('delegate_work(deliver_to:user) recovers an abandoned running foreground and delivers earlier unread input (#4867)', async (t) => {
