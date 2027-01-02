@@ -2623,7 +2623,7 @@ export class AcpEngine {
           for (const entry of Array.isArray(this.listed.models) ? this.listed.models : []) {
             const id = catalogEntryId(entry)
             if (!freshIds.has(id)) continue
-            if (entry?._meta?.[SYNTHETIC_BASE_ENTRY] === true || entry?._meta?.[OBSERVED_EFFORTS] === true) {
+            if (entry?._meta?.[SYNTHETIC_BASE_ENTRY] === true || entry?._meta?.[OBSERVED_EFFORTS] === true || Array.isArray(entry?._meta?.reasoningEfforts)) {
               preservedById.set(id, entry)
             }
           }
@@ -2631,7 +2631,12 @@ export class AcpEngine {
             const prev = preservedById.get(catalogEntryId(entry))
             if (prev === undefined) return entry
             if (!Array.isArray(entry?._meta?.reasoningEfforts) && Array.isArray(prev?._meta?.reasoningEfforts)) {
-              const meta = { ...entry._meta, reasoningEfforts: prev._meta.reasoningEfforts, [OBSERVED_EFFORTS]: true }
+              const meta = { ...entry._meta, reasoningEfforts: prev._meta.reasoningEfforts }
+              if (prev._meta?.[OBSERVED_EFFORTS] === true || prev._meta?.[SYNTHETIC_BASE_ENTRY] === true) {
+                meta[OBSERVED_EFFORTS] = true
+              } else {
+                delete meta[OBSERVED_EFFORTS]
+              }
               delete meta[SYNTHETIC_BASE_ENTRY]
               return { ...prev, ...entry, _meta: meta }
             }

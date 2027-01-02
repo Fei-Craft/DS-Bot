@@ -799,7 +799,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       if (entry === undefined || entry.epoch !== epoch) {
         const workspace = this.modelCatalogCwds.get(route)
-        const created = { epoch, target: undefined, refresh: true, promise: undefined, ok: false }
+        const created = { epoch, target: undefined, refresh: true, promise: undefined, ok: false, blocked: false }
         created.promise = this.askModels(route, epoch, workspace, undefined, { outcome: created, refresh: true }).finally(() => {
           if (this.probes.get(route) === created) this.probes.delete(route)
         })
@@ -810,7 +810,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const current = this.probes.get(route)
       if (current !== undefined && current !== entry && current.epoch === epoch) continue
       if (this.modelEpochOf(route) !== epoch) return { ok: false, blocked: true }
-      if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return { ok: false, blocked: true }
+      if (entry.blocked === true || this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return { ok: false, blocked: true }
       return { ok: entry.ok === true }
     }
   }
@@ -1157,7 +1157,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     // reaches back into exactly this probe. Waiting would deadlock the chain;
     // the empty answer degrades to "models unknown" for the switch's duration,
     // which is correct — no CLI starts against the identity being replaced.
-    if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return []
+    if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) {
+      if (outcome !== undefined) outcome.blocked = true
+      return []
+    }
     const engine = this.engine(route)
     const token = { route, engine, epoch }
     const cwd = workspace ?? this.deps.probeCwd()
@@ -1219,13 +1222,17 @@ export class LocalAgentAdapter extends LlmAdapter {
           this.markModelFailure(route)
         }
       }
-      if (outcome !== undefined) outcome.ok = succeeded
+      if (outcome !== undefined) {
+        outcome.ok = succeeded
+        if (!valid) outcome.blocked = true
+      }
       if (succeeded) await this.syncDiscoveredModels(route, epoch)
       return models
     } catch {
-      if (catalogProbe && this.modelEpochOf(route) === epoch && !this.disposed
-        && !this.hasRouteGate(route) && !this.closingRoutes.has(route)
-        && (this.modelCache.get(route)?.length ?? 0) > 0) {
+      const blocked = this.modelEpochOf(route) !== epoch || this.disposed
+        || this.hasRouteGate(route) || this.closingRoutes.has(route)
+      if (blocked && outcome !== undefined) outcome.blocked = true
+      if (catalogProbe && !blocked && (this.modelCache.get(route)?.length ?? 0) > 0) {
         this.markModelFailure(route)
       }
       return []

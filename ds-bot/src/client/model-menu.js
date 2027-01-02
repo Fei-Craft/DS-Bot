@@ -471,8 +471,10 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   }))
   const scoped = scopedRoute(currentRoute)
   const scopedModels = scoped ? choicesFor(currentRoute) : undefined
+  const scopedLoaded = scoped && scopedResultFor(currentRoute) !== undefined
   const served = scoped ? scopedModels.find(model => model.ref === current) : servedOf(roster, current)
-  const shown = modelOf({ ...bot, model: current }, scoped ? { models: [...scopedModels, ...(roster.models ?? [])] } : roster)
+  const shownBase = modelOf({ ...bot, model: current }, scoped ? { models: [...scopedModels, ...(roster.models ?? [])] } : roster)
+  const shown = scopedLoaded && !served ? { ...shownBase, served: false } : shownBase
   const [opening, setOpening] = useState(0)
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))

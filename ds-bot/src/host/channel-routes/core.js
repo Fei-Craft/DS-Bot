@@ -58,8 +58,11 @@ export function modelRoutes(rt, ch) {
       readOnly: true,
       handler: async ({ body }) => {
         if (body.workDir !== undefined && typeof body.workDir !== 'string') throw ch.fail('workDir must be a string', 'bot/invalid')
-        const cwd = body.workDir === undefined ? undefined : await rt.cleanWorkDir(body.workDir)
-        return await rt.reasoningOf(String(body.ref ?? ''), body.workDir === undefined ? undefined : { cwd, discoverDefault: true }) ?? { efforts: [] }
+        let cwd
+        if (body.workDir !== undefined) {
+          try { cwd = await rt.cleanWorkDir(body.workDir) } catch { cwd = undefined }
+        }
+        return await rt.reasoningOf(String(body.ref ?? ''), cwd === undefined ? undefined : { cwd }) ?? { efforts: [] }
       },
     },
     // A Turn's exact thinking time, from the timed stream in its events; `ms`

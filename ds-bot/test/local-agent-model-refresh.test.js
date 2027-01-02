@@ -2044,3 +2044,44 @@ test('manual refresh: true inside TTL revalidates CLI version and selectSessionM
   assert.equal(scopedResult?.selected?.model, 'm-v1', 'selectSessionModel with { cwd } modelScope must probe invalidated non-OpenCode route')
   assert.equal(selected.at(-1)?.model, 'm-v1')
 })
+
+test('AcpEngine replaceModels preserves native reasoningEfforts and refreshModels reports busy when gated transiently', async (t) => {
+  const engine = new AcpEngine('local-acp-native-preserve', { name: 'ACP Native' }, {})
+  t.after(() => engine.close())
+  engine.remember({
+    models: { availableModels: [{ modelId: 'm1', name: 'M1', _meta: { reasoningEfforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } }] },
+  })
+  // Refresh returns m1 without _meta; native reasoningEfforts must survive as native (not demoted to observed).
+  engine.remember({
+    models: { availableModels: [{ modelId: 'm1', name: 'M1 Updated' }] },
+  }, { replaceModels: true })
+  const afterReplace = engine.listed.models.find(m => m.modelId === 'm1')
+  assert.deepEqual(afterReplace?._meta?.reasoningEfforts?.map(e => e.id), ['low', 'high'])
+  // Subsequent observed configOptions evidence must not overwrite the preserved native efforts.
+  engine.remember({
+    configOptions: [{ id: 'thought_level', category: 'thought_level', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }] }],
+  }, { contextModel: 'm1' })
+  const afterObserved = engine.listed.models.find(m => m.modelId === 'm1')
+  assert.deepEqual(afterObserved?._meta?.reasoningEfforts?.map(e => e.id), ['low', 'high'])
+
+  // Forced refresh whose askModels was interrupted by a routeGate that releases before
+  // refreshModels resumes must still report LOCAL_AGENT_BUSY (not LOCAL_AGENT_MODELS_UNAVAILABLE).
+  const { adapter } = makeAdapter(t, {
+    engines: { [ROUTE_A]: async () => [{ id: 'm1', name: 'M1' }] },
+  })
+  let gateCalls = 0
+  adapter.hasRouteGate = (r) => {
+    if (r === ROUTE_A) {
+      gateCalls += 1
+      // First check is in readModels (false -> proceeds into refreshModels -> askModels),
+      // second check is inside askModels (true -> aborts askModels), third check in refreshModels is false (gate released!).
+      return gateCalls === 2
+    }
+    return false
+  }
+  await assert.rejects(
+    adapter.readModels(ROUTE_A, { refresh: true }),
+    { code: 'LOCAL_AGENT_BUSY' },
+    'transient routeGate during askModels must surface LOCAL_AGENT_BUSY even after gate releases',
+  )
+})

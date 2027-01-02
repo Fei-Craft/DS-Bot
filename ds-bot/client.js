@@ -77752,8 +77752,10 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   }));
   const scoped2 = scopedRoute(currentRoute);
   const scopedModels = scoped2 ? choicesFor(currentRoute) : void 0;
+  const scopedLoaded = scoped2 && scopedResultFor(currentRoute) !== void 0;
   const served = scoped2 ? scopedModels.find((model) => model.ref === current2) : servedOf(roster, current2);
-  const shown = modelOf({ ...bot, model: current2 }, scoped2 ? { models: [...scopedModels, ...roster.models ?? []] } : roster);
+  const shownBase = modelOf({ ...bot, model: current2 }, scoped2 ? { models: [...scopedModels, ...roster.models ?? []] } : roster);
+  const shown = scopedLoaded && !served ? { ...shownBase, served: false } : shownBase;
   const [opening, setOpening] = (0, import_react53.useState)(0);
   const [query, setQuery] = (0, import_react53.useState)("");
   const [tab, setTab] = (0, import_react53.useState)(() => local ? "local" : "model");

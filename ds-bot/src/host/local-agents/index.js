@@ -1519,7 +1519,11 @@ export function install(rt, {
       }
       case 'local-agent-workspace-keys': {
         if (body?.workDir !== undefined && typeof body.workDir !== 'string') throw invalid('workDir must be a string')
-        const cwd = body?.workDir === undefined ? undefined : (await rt.cleanWorkDir(body.workDir) ?? await defaultWorkspaceCwd())
+        let cwd
+        if (body?.workDir !== undefined) {
+          try { cwd = await rt.cleanWorkDir(body.workDir) } catch { cwd = undefined }
+          cwd ??= await defaultWorkspaceCwd()
+        }
         return adapter.workspaceModelKeys(cwd)
       }
       case 'local-agent-models': {
@@ -1535,7 +1539,9 @@ export function install(rt, {
         const entry = found.get(baseRoute)
         const revalidate = entry === undefined ? undefined : () => probeEntryVersion(entry, { revalidate: true })
         if (body.workDir !== undefined && adapter.specOf(route)?.modelScopedThoughtLevels) {
-          const cwd = await rt.cleanWorkDir(body.workDir) ?? await defaultWorkspaceCwd()
+          let cwd
+          try { cwd = await rt.cleanWorkDir(body.workDir) } catch { cwd = undefined }
+          cwd ??= await defaultWorkspaceCwd()
           const stale = adapter.isWorkspaceModelCacheStale(route, cwd) === true
           const beforeRefresh = (refresh || stale) ? revalidate : undefined
           if (body.withWorkspaceMeta === true) {
