@@ -771,85 +771,118 @@ test('a session-claimed ledger row is not treated as an active handover (#4083)'
   assert.equal(rt.findRoomLedgerRpc(room.id, rpcId).found, false, 'a session-claimed row must not be returned as an active handover')
 })
 
-test('a recovery that enters while the room is stopping never records a clean cache once the stop finishes (#4083)', async (t) => {
-  const { rt } = await startHost(t)
-  const { room } = installRoom(rt, 'r-stopped-stopping', { sessionId: 'room-s1' })
-  const book = `group-${room.id}`
-  room.members = []
-  const base = 1_733_700_000_000
-  const claimMessage = {
-    id: 'msg-stopping',
-    source: { kind: 'user', rpcId: 'rpc-stopping' },
-    content: [{ type: 'text', text: 'Stopping claim' }],
+test('a recovery that enters during or before stopRoomWork never restores claims or records a clean cache once the stop finishes (#4083)', async (t) => {
+  const makeFixture = async (t, roomId) => {
+    const { rt } = await startHost(t)
+    const { room } = installRoom(rt, roomId, { sessionId: 'room-s1' })
+    const book = `group-${room.id}`
+    const base = 1_733_700_000_000
+    room.members = []
+    const claimMessage = {
+      id: 'msg-stopping',
+      source: { kind: 'user', rpcId: 'rpc-stopping' },
+      content: [{ type: 'text', text: 'Stopping claim' }],
+    }
+    const events = [
+      { seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [claimMessage] } },
+      { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+      { seq: 3, type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } } } },
+      { seq: 4, type: 'user/message', time: base, data: { id: 'msg-orphan', content: [{ type: 'text', text: 'Orphan' }], source: { kind: 'user', rpcId: 'rpc-orphan' } } },
+      { seq: 5, type: 'turn/end', time: base + 1, data: { reason: { kind: 'completed' } } },
+    ]
+    const prepends = []
+    const inbox = {
+      nextStep: [],
+      nextTurn: [],
+      prepend(lane, message) {
+        prepends.push({ lane, message })
+        const target = lane === 'next-step' ? 'next-step' : 'next-turn'
+        const list = target === 'next-step' ? inbox.nextStep : inbox.nextTurn
+        list.unshift(message)
+        events.push({
+          seq: events.length + 1,
+          type: 'agent/inbox/spliced',
+          data: { target, start: 0, removedCount: 0, inserted: [message] },
+        })
+      },
+    }
+    const session = {
+      id: 'room-s1',
+      snapshotEvents() {
+        return [...events]
+      },
+    }
+    const idleAgent = { id: 'room-s1', status: 'idle', session, inbox }
+    return { rt, room, book, events, prepends, inbox, idleAgent }
   }
-  const events = [
-    { seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [claimMessage] } },
-    { seq: 2, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
-    { seq: 3, type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot/stopped' } } } },
-    { seq: 4, type: 'user/message', time: base, data: { id: 'msg-orphan', content: [{ type: 'text', text: 'Orphan' }], source: { kind: 'user', rpcId: 'rpc-orphan' } } },
-    { seq: 5, type: 'turn/end', time: base + 1, data: { reason: { kind: 'completed' } } },
-  ]
-  const prepends = []
-  const inbox = {
-    nextStep: [],
-    nextTurn: [],
-    prepend(lane, message) {
-      prepends.push({ lane, message })
-      const target = lane === 'next-step' ? 'next-step' : 'next-turn'
-      const list = target === 'next-step' ? inbox.nextStep : inbox.nextTurn
-      list.unshift(message)
-      events.push({
-        seq: events.length + 1,
-        type: 'agent/inbox/spliced',
-        data: { target, start: 0, removedCount: 0, inserted: [message] },
-      })
-    },
-  }
-  const session = {
-    id: 'room-s1',
-    snapshotEvents() {
-      return [...events]
-    },
-  }
-  const idleAgent = { id: 'room-s1', status: 'idle', session, inbox }
 
-  let markGoalAwait
-  const goalAwaitEntered = new Promise(resolve => { markGoalAwait = resolve })
-  let releaseGoal
-  const goalGate = new Promise(resolve => { releaseGoal = resolve })
-  const goalThenable = {}
-  const thenProperty = ['th', 'en'].join('')
-  Object.defineProperty(goalThenable, thenProperty, {
-    value(onFulfilled, onRejected) {
-      markGoalAwait()
-      return goalGate.then(onFulfilled, onRejected)
-    },
+  await t.test('entering during stopRoomWork exits early without reading evidence or caching', async (t) => {
+    const { rt, room, book, prepends, idleAgent } = await makeFixture(t, 'r-stopped-during')
+    let markGoalAwait
+    const goalAwaitEntered = new Promise(resolve => { markGoalAwait = resolve })
+    let releaseGoal
+    const goalGate = new Promise(resolve => { releaseGoal = resolve })
+    const goalThenable = {}
+    const thenProperty = ['th', 'en'].join('')
+    Object.defineProperty(goalThenable, thenProperty, {
+      value(onFulfilled, onRejected) {
+        markGoalAwait()
+        return goalGate.then(onFulfilled, onRejected)
+      },
+    })
+    rt.goalUserStopped = () => goalThenable
+    let evidenceCalls = 0
+    rt.readSessionEvidence = async () => {
+      evidenceCalls += 1
+      return { status: 'ok', persisted: true, events: [] }
+    }
+
+    const stopping = rt.stopRoomWork(room.id)
+    await goalAwaitEntered
+    // #3726 fences recovery while stopRoomWork is active: return 0 without calling readSessionEvidence or caching.
+    assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, idleAgent), 0)
+    assert.equal(evidenceCalls, 1, 'recovery entering during stopRoomWork must not call readSessionEvidence')
+    assert.equal(prepends.length, 0, 'recovery entering during stopRoomWork must not restore claims')
+    releaseGoal()
+    await stopping
+    assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, idleAgent), 0)
+    assert.equal(prepends.length, 1, 'the later idle recovery must restore the stopped claim instead of hitting a cache written during the stop')
+    await rt.ledger.written(book)
   })
-  rt.goalUserStopped = () => goalThenable
-  let markConfirmAwait
-  const confirmAwaitEntered = new Promise(resolve => { markConfirmAwait = resolve })
-  let releaseConfirm
-  const confirmGate = new Promise(resolve => { releaseConfirm = resolve })
-  let evidenceCalls = 0
-  rt.readSessionEvidence = async () => {
-    evidenceCalls += 1
-    if (evidenceCalls === 1) return { status: 'ok', persisted: true, events: [] }
-    markConfirmAwait()
-    return confirmGate
-  }
 
-  const stopping = rt.stopRoomWork(room.id)
-  await goalAwaitEntered
-  releaseGoal()
-  const recovery = rt.recoverPendingRoomLedgerDispatches(room.id, idleAgent)
-  await confirmAwaitEntered
-  await stopping
-  rt.deletingRooms.add(room.id)
-  releaseConfirm({ status: 'ok', persisted: true, events: [...events] })
-  assert.equal(await recovery, 0)
-  rt.deletingRooms.delete(room.id)
-  assert.equal(prepends.length, 0, 'a scan that entered while stopping must not restore claims')
-  assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, idleAgent), 0)
-  assert.equal(prepends.length, 1, 'the later idle recovery must restore the stopped claim instead of hitting a cache written during the stop')
-  await rt.ledger.written(book)
+  await t.test('entering before stopRoomWork and resolving after stop finishes never restores claims or caches', async (t) => {
+    const { rt, room, book, events, prepends, inbox, idleAgent } = await makeFixture(t, 'r-stopped-before')
+    const realPrepend = inbox.prepend
+    // Defer claim restore until after confirmAwaitEntered so recovery genuinely pauses in confirmRoomNativeUserMessagePersisted.
+    inbox.prepend = undefined
+    let markConfirmAwait
+    const confirmAwaitEntered = new Promise(resolve => { markConfirmAwait = resolve })
+    let releaseConfirm
+    const confirmGate = new Promise(resolve => { releaseConfirm = resolve })
+    let paused = false
+    rt.readSessionEvidence = async () => {
+      if (!paused) {
+        paused = true
+        markConfirmAwait()
+        return confirmGate
+      }
+      return { status: 'ok', persisted: true, events: [] }
+    }
+
+    const recovery = rt.recoverPendingRoomLedgerDispatches(room.id, idleAgent)
+    await confirmAwaitEntered
+    inbox.prepend = realPrepend
+    await rt.stopRoomWork(room.id)
+    releaseConfirm({ status: 'ok', persisted: true, events: [...events] })
+    assert.equal(await recovery, 0)
+    assert.equal(prepends.length, 0, 'a stale scan finishing after stopRoomWork must not restore claims')
+    assert.equal(
+      rt.ledger.records(book).some(record => record?.rpcId === 'rpc-orphan'),
+      false,
+      'a stale scan finishing after stopRoomWork must not append orphaned dispatches',
+    )
+    assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, idleAgent), 0)
+    assert.equal(prepends.length, 1, 'the later idle recovery must restore the stopped claim instead of hitting a stale clean cache')
+    await rt.ledger.written(book)
+  })
 })
