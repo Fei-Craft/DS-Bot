@@ -11,7 +11,7 @@ import { clockLabel, EarlierParts, newDividerIn, openingTurn, subscribeNewDivide
 import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
-import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
+import { ApprovalIslandPod, MemberWorkIslandPod, PartSwitchPauseIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
@@ -22,6 +22,7 @@ import { isWorkerPending } from './transcript-compaction.js'
 import { viewBottom } from './motion.js'
 import { botTintStyle } from '../shared/theme-palette.js'
 import { t } from './i18n.js'
+import { partSwitchPauses } from './team-core/index.js'
 
 // -------------------------------------------------------------------------
 // Conversation header
@@ -541,6 +542,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const memberWorkItems = away ? 0 : memberWorkCount({ room, bot, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork, roster })
   const showMemberWork = memberWorkItems > 0
   const memberWorkExpandable = memberWorkItems > 1
+  const partPauses = away ? [] : partSwitchPauses(roster, sessionId)
+  const showPartPause = partPauses.length > 0
   const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
   const voiceTarget = useUi(state => state.voice)
@@ -566,19 +569,18 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
+  const extraVisible = {
+    learning: showLearning,
+    todo: showTodos,
+    computer: showComputer,
+    'live-voice': showLiveVoice,
+    'member-work': memberWorkExpandable,
+    'part-switch-pause': showPartPause,
+  }
+  const extraOpen = Boolean(extraVisible[activeExtraPod])
   useEffect(() => {
-    if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null)
-  }, [openExtraPod, sessionId])
-  useEffect(() => {
-    if (activeExtraPod === 'learning' && !showLearning) setOpenExtraPod(null)
-    else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
-    else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
-    else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
-    else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
-  useEffect(() => {
-    if (externalPodOpen) setOpenExtraPod(null)
-  }, [externalPodOpen])
+    if (openExtraPod !== null && (openExtraPod.sessionId !== sessionId || externalPodOpen || !extraOpen)) setOpenExtraPod(null)
+  }, [openExtraPod, sessionId, externalPodOpen, extraOpen])
   const toggleExtraPod = (id) => {
     const next = activeExtraPod === id ? null : id
     if (next !== null) {
@@ -588,85 +590,49 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next })
   }
-  const learningOpen = activeExtraPod === 'learning' && showLearning
-  const todoOpen = activeExtraPod === 'todo' && showTodos
-  const computerOpen = activeExtraPod === 'computer' && showComputer
-  const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
-  const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
+  const extraPod = (id, Component, props, options) => {
+    const open = activeExtraPod === id && extraOpen
+    return { id, ...options, node: h(Component, { ...props, open, onToggle: () => toggleExtraPod(id) }), open }
+  }
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
-    showLiveVoice ? {
-      id: 'live-voice',
-      node: h(LiveVoicePod, {
-        key: `live:${bot?.id ?? liveSessionId}`,
-        sessionId: liveSessionId,
-        open: liveVoiceOpen,
-        onToggle: () => toggleExtraPod('live-voice'),
-        roster,
-        actions,
-        useUi,
-        useSessionStatus,
-        useWork,
-        useUserQuestions,
-        useBrowserPages,
-        useFrame,
-        useSidebarPref,
-      }),
-      open: liveVoiceOpen,
-    } : null,
-    showComputer ? {
-      id: 'computer',
-      node: h(ComputerIslandPod, {
-        useComputer,
-        useRoster,
-        actions,
-        open: computerOpen,
-        onToggle: () => toggleExtraPod('computer'),
-      }),
-      open: computerOpen,
-    } : null,
-    showLearning ? {
-      id: 'learning',
-      node: h(LearningIslandPod, {
-        proposals: learning.proposals,
-        open: learningOpen,
-        onToggle: () => toggleExtraPod('learning'),
-        actions,
-        onFailure: learning.onFailure,
-        onResolved: learning.onResolved,
-      }),
-      open: learningOpen,
-      count: learning.proposals.length,
-    } : null,
-    showTodos ? {
-      id: 'todo',
-      node: h(TodoIslandPod, {
-        todos: resolvedTodos,
-        open: todoOpen,
-        onToggle: () => toggleExtraPod('todo'),
-      }),
-      open: todoOpen,
-    } : null,
-    showMemberWork ? {
-      id: 'member-work',
-      placement: 'after',
-      node: h(MemberWorkIslandPod, {
-        sessionId,
-        roster,
-        roomWork,
-        roomApprovalsRaw,
-        roomComputerAsksRaw,
-        botAwayWork,
-        open: memberWorkOpen,
-        onToggle: () => toggleExtraPod('member-work'),
-        onClose: () => setOpenExtraPod(null),
-        actions,
-      }),
-      open: memberWorkOpen,
-      count: memberWorkItems,
-    } : null,
+    showLiveVoice ? extraPod('live-voice', LiveVoicePod, {
+      key: `live:${bot?.id ?? liveSessionId}`,
+      sessionId: liveSessionId,
+      roster,
+      actions,
+      useUi,
+      useSessionStatus,
+      useWork,
+      useUserQuestions,
+      useBrowserPages,
+      useFrame,
+      useSidebarPref,
+    }) : null,
+    showComputer ? extraPod('computer', ComputerIslandPod, { useComputer, useRoster, actions }) : null,
+    showLearning ? extraPod('learning', LearningIslandPod, {
+      proposals: learning.proposals,
+      actions,
+      onFailure: learning.onFailure,
+      onResolved: learning.onResolved,
+    }, { count: learning.proposals.length }) : null,
+    showTodos ? extraPod('todo', TodoIslandPod, { todos: resolvedTodos }) : null,
+    showPartPause ? extraPod('part-switch-pause', PartSwitchPauseIslandPod, {
+      pauses: partPauses,
+      readOnly: roster.readOnly,
+      actions,
+    }, { placement: 'after', count: partPauses.length }) : null,
+    showMemberWork ? extraPod('member-work', MemberWorkIslandPod, {
+      sessionId,
+      roster,
+      roomWork,
+      roomApprovalsRaw,
+      roomComputerAsksRaw,
+      botAwayWork,
+      onClose: () => setOpenExtraPod(null),
+      actions,
+    }, { placement: 'after', count: memberWorkItems }) : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.

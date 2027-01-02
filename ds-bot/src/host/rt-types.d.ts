@@ -1032,6 +1032,8 @@ export interface HostRuntime {
   isPiAiProvider: any
   /** @owner src/host/plugins/index.js */
   isPluginToolBlockedForBot: any
+  /** @owner src/host/parts.js */
+  isPrecommitPaused: any
   /** @owner src/host/approvals.js */
   isPrivacyApproval: any
   /** @owner src/host/privacy.js */
@@ -1728,6 +1730,8 @@ export interface HostRuntime {
   retireGroupSession: any
   /** @owner src/host/store.js */
   retireParts: any
+  /** @owner src/host/parts.js */
+  retirePartSwitchOrphans: any
   /** @owner src/host/bot-tasks.js */
   retireSettledTasksAfterIdle: any
   /** @owner src/host/bot-tasks.js */

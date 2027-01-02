@@ -29,6 +29,26 @@ export function ownerOfSession(roster, sessionId) {
     ?? Object.values(roster.roomsById ?? {}).find(room => (room.sessionId ?? room.id) === sessionId)
 }
 
+// A part can pause before DSH emits a failed-turn row, so use the saved roster failure.
+export function partSwitchPauses(roster, sessionId) {
+  const found = ownerOfSession(roster, sessionId)
+  const pauses = []
+  const add = (entry, partId) => {
+    const failure = entry.failures?.[partId]
+    if (failure?.code === 'TURN_PAUSED_PART_SWITCH') pauses.push({ owner: entry, partId, failure })
+  }
+  if (!found?.members) {
+    if (found) add(found, sessionId === found.id ? (found.sessionId ?? found.id) : sessionId)
+  } else {
+    found.members.forEach(id => {
+      const member = roster.byId?.[id]
+      const sessions = found.memberSessions
+      if (member) (sessions ? [sessions[id]] : new Set(found.parts)).forEach(partId => partId && add(member, partId))
+    })
+  }
+  return pauses
+}
+
 // Canonical visit-tracking key: Bots and group chats span parts, so last-left timestamps
 // are keyed by the stable Bot or room id rather than an ephemeral segment id.
 export function seenKeyOf(roster, id) {

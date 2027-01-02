@@ -33836,6 +33836,24 @@ function ownerOfSession(roster, sessionId) {
   if (roster.roomsById?.[sessionId] !== void 0) return roster.roomsById[sessionId];
   return Object.values(roster.byId ?? {}).find((bot) => (bot.sessionId ?? bot.id) === sessionId) ?? Object.values(roster.roomsById ?? {}).find((room2) => (room2.sessionId ?? room2.id) === sessionId);
 }
+function partSwitchPauses(roster, sessionId) {
+  const found = ownerOfSession(roster, sessionId);
+  const pauses = [];
+  const add = (entry, partId) => {
+    const failure = entry.failures?.[partId];
+    if (failure?.code === "TURN_PAUSED_PART_SWITCH") pauses.push({ owner: entry, partId, failure });
+  };
+  if (!found?.members) {
+    if (found) add(found, sessionId === found.id ? found.sessionId ?? found.id : sessionId);
+  } else {
+    found.members.forEach((id) => {
+      const member = roster.byId?.[id];
+      const sessions3 = found.memberSessions;
+      if (member) (sessions3 ? [sessions3[id]] : new Set(found.parts)).forEach((partId) => partId && add(member, partId));
+    });
+  }
+  return pauses;
+}
 function seenKeyOf(roster, id) {
   return roster?.byId?.[id]?.id ?? roster?.roomsById?.[id]?.id ?? id;
 }
@@ -87452,6 +87470,7 @@ function goalEventText(reply) {
 }
 
 // src/shared/failure-recovery.js
+var TURN_PAUSED_PART_SWITCH = "TURN_PAUSED_PART_SWITCH";
 var NON_CONSECUTIVE_RECOVERY_CODES = /* @__PURE__ */ new Set([
   "MISSING_CREDENTIAL",
   "INVALID_CREDENTIAL",
@@ -87472,7 +87491,8 @@ var NON_CONSECUTIVE_RECOVERY_CODES = /* @__PURE__ */ new Set([
   "INVALID_CONFIG",
   "CLIENT_UPGRADE_REQUIRED",
   "TURN_PAUSED_LOOP",
-  "TURN_PAUSED_SWITCH_LIMIT"
+  "TURN_PAUSED_SWITCH_LIMIT",
+  TURN_PAUSED_PART_SWITCH
 ]);
 function isConsecutiveRecoverableCode(code, status) {
   if (typeof code !== "string" || code === "" || NON_CONSECUTIVE_RECOVERY_CODES.has(code)) return false;
@@ -129609,6 +129629,43 @@ function memberWorkIslandModel({ sessionId, roster, work = NO_WORK3, computer = 
     faces: []
   };
 }
+function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
+  const [busy, setBusy] = (0, import_react138.useState)(false);
+  return (0, import_react138.createElement)(DeepView, {
+    title: owner.name,
+    detail: hostText(failure.message),
+    buttons: readOnly ? [] : [{
+      key: "continue",
+      label: t("Continue"),
+      variant: "primary",
+      disabled: busy,
+      onClick() {
+        if (busy) return;
+        setBusy(true);
+        void Promise.resolve().then(() => actions.resume(owner.id, partId)).catch((error) => actions.reportError?.(error, "part-switch-pause")).finally(() => setBusy(false));
+      }
+    }]
+  });
+}
+function PartSwitchPauseIslandPod({ pauses, readOnly, open, onToggle, actions }) {
+  const [first] = pauses;
+  if (!first) return null;
+  const label = [first.owner.name, hostText(first.failure.message)].filter(Boolean).join(" · ");
+  const ariaLabel = pauses.length > 1 ? `${label} +${pauses.length - 1}` : label;
+  return (0, import_react138.createElement)(IslandPod, {
+    dotTone: "star",
+    label,
+    count: pauses.length > 1 ? pauses.length : null,
+    open,
+    onClick: onToggle,
+    barAttrs: { "aria-label": ariaLabel },
+    panel: (0, import_react138.createElement)(
+      IslandPanel,
+      { label },
+      pauses.map(({ owner, partId, failure }) => (0, import_react138.createElement)(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly, actions }))
+    )
+  });
+}
 function MemberWorkIslandPod({
   sessionId,
   roster,
@@ -135198,6 +135255,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const memberWorkItems = away ? 0 : memberWorkCount({ room: room2, bot, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork, roster });
   const showMemberWork = memberWorkItems > 0;
   const memberWorkExpandable = memberWorkItems > 1;
+  const partPauses = away ? [] : partSwitchPauses(roster, sessionId);
+  const showPartPause = partPauses.length > 0;
   const hasComputerLeases = useComputer?.((live2) => computerLeasesOf(live2).total > 0) === true;
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
   const voiceTarget = useUi((state) => state.voice);
@@ -135220,19 +135279,18 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const [openExtraPod, setOpenExtraPod] = (0, import_react142.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
+  const extraVisible = {
+    learning: showLearning,
+    todo: showTodos,
+    computer: showComputer,
+    "live-voice": showLiveVoice,
+    "member-work": memberWorkExpandable,
+    "part-switch-pause": showPartPause
+  };
+  const extraOpen = Boolean(extraVisible[activeExtraPod]);
   (0, import_react142.useEffect)(() => {
-    if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null);
-  }, [openExtraPod, sessionId]);
-  (0, import_react142.useEffect)(() => {
-    if (activeExtraPod === "learning" && !showLearning) setOpenExtraPod(null);
-    else if (activeExtraPod === "todo" && !showTodos) setOpenExtraPod(null);
-    else if (activeExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
-    else if (activeExtraPod === "live-voice" && !showLiveVoice) setOpenExtraPod(null);
-    else if (activeExtraPod === "member-work" && !memberWorkExpandable) setOpenExtraPod(null);
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable]);
-  (0, import_react142.useEffect)(() => {
-    if (externalPodOpen) setOpenExtraPod(null);
-  }, [externalPodOpen]);
+    if (openExtraPod !== null && (openExtraPod.sessionId !== sessionId || externalPodOpen || !extraOpen)) setOpenExtraPod(null);
+  }, [openExtraPod, sessionId, externalPodOpen, extraOpen]);
   const toggleExtraPod = (id) => {
     const next = activeExtraPod === id ? null : id;
     if (next !== null) {
@@ -135242,85 +135300,49 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next });
   };
-  const learningOpen = activeExtraPod === "learning" && showLearning;
-  const todoOpen = activeExtraPod === "todo" && showTodos;
-  const computerOpen = activeExtraPod === "computer" && showComputer;
-  const liveVoiceOpen = activeExtraPod === "live-voice" && showLiveVoice;
-  const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
+  const extraPod = (id, Component3, props, options) => {
+    const open = activeExtraPod === id && extraOpen;
+    return { id, ...options, node: (0, import_react142.createElement)(Component3, { ...props, open, onToggle: () => toggleExtraPod(id) }), open };
+  };
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react142.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
-    showLiveVoice ? {
-      id: "live-voice",
-      node: (0, import_react142.createElement)(LiveVoicePod, {
-        key: `live:${bot?.id ?? liveSessionId}`,
-        sessionId: liveSessionId,
-        open: liveVoiceOpen,
-        onToggle: () => toggleExtraPod("live-voice"),
-        roster,
-        actions,
-        useUi,
-        useSessionStatus,
-        useWork,
-        useUserQuestions,
-        useBrowserPages,
-        useFrame,
-        useSidebarPref
-      }),
-      open: liveVoiceOpen
-    } : null,
-    showComputer ? {
-      id: "computer",
-      node: (0, import_react142.createElement)(ComputerIslandPod, {
-        useComputer,
-        useRoster,
-        actions,
-        open: computerOpen,
-        onToggle: () => toggleExtraPod("computer")
-      }),
-      open: computerOpen
-    } : null,
-    showLearning ? {
-      id: "learning",
-      node: (0, import_react142.createElement)(LearningIslandPod, {
-        proposals: learning.proposals,
-        open: learningOpen,
-        onToggle: () => toggleExtraPod("learning"),
-        actions,
-        onFailure: learning.onFailure,
-        onResolved: learning.onResolved
-      }),
-      open: learningOpen,
-      count: learning.proposals.length
-    } : null,
-    showTodos ? {
-      id: "todo",
-      node: (0, import_react142.createElement)(TodoIslandPod, {
-        todos: resolvedTodos,
-        open: todoOpen,
-        onToggle: () => toggleExtraPod("todo")
-      }),
-      open: todoOpen
-    } : null,
-    showMemberWork ? {
-      id: "member-work",
-      placement: "after",
-      node: (0, import_react142.createElement)(MemberWorkIslandPod, {
-        sessionId,
-        roster,
-        roomWork,
-        roomApprovalsRaw,
-        roomComputerAsksRaw,
-        botAwayWork,
-        open: memberWorkOpen,
-        onToggle: () => toggleExtraPod("member-work"),
-        onClose: () => setOpenExtraPod(null),
-        actions
-      }),
-      open: memberWorkOpen,
-      count: memberWorkItems
-    } : null
+    showLiveVoice ? extraPod("live-voice", LiveVoicePod, {
+      key: `live:${bot?.id ?? liveSessionId}`,
+      sessionId: liveSessionId,
+      roster,
+      actions,
+      useUi,
+      useSessionStatus,
+      useWork,
+      useUserQuestions,
+      useBrowserPages,
+      useFrame,
+      useSidebarPref
+    }) : null,
+    showComputer ? extraPod("computer", ComputerIslandPod, { useComputer, useRoster, actions }) : null,
+    showLearning ? extraPod("learning", LearningIslandPod, {
+      proposals: learning.proposals,
+      actions,
+      onFailure: learning.onFailure,
+      onResolved: learning.onResolved
+    }, { count: learning.proposals.length }) : null,
+    showTodos ? extraPod("todo", TodoIslandPod, { todos: resolvedTodos }) : null,
+    showPartPause ? extraPod("part-switch-pause", PartSwitchPauseIslandPod, {
+      pauses: partPauses,
+      readOnly: roster.readOnly,
+      actions
+    }, { placement: "after", count: partPauses.length }) : null,
+    showMemberWork ? extraPod("member-work", MemberWorkIslandPod, {
+      sessionId,
+      roster,
+      roomWork,
+      roomApprovalsRaw,
+      roomComputerAsksRaw,
+      botAwayWork,
+      onClose: () => setOpenExtraPod(null),
+      actions
+    }, { placement: "after", count: memberWorkItems }) : null
   ].filter(Boolean);
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen;
   const showIsland = showGoal || showApprovals || extraPods.length > 0;
   (0, import_react142.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();

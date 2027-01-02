@@ -1369,6 +1369,37 @@ test('contentBlocked part switch keeps blocked inbox quarantined, skips forwardi
   assert.equal(forwarded.length, 0, 'blocked input must never be forwarded to clean replacement part')
 })
 
+test('#3259 R5: retry after a preset pause keeps the original blocked inbox boundary', async (t) => {
+  const fail = { create: Object.assign(new Error('preset unavailable'), { code: 'ds-bot/agent-preset-unusable' }) }
+  const host = await start({ services, fail })
+  t.after(host.stop)
+  const old = host.agentOf('b')
+  const get = host.ctx.get
+  host.ctx.get = name => name === 'agents' ? { get: id => id === 'b' ? old : undefined } : get(name)
+  old.inbox.append('next-turn', said('blocked', 'original input'))
+  host.rt.botOf('b').failures = { b: { code: 'INPUT_CONTENT_BLOCKED' } }
+  const notify = host.rt.notifyLive
+  let moving
+  host.rt.notifyLive = (...domains) => {
+    if (domains.includes('sessionQueues')) moving = host.rt.isSwitchingPart('b')
+    return notify?.(...domains)
+  }
+  await assert.rejects(host.rt.recoverNewPart('b', 'b'), /Could not start/)
+  assert.ok(host.state().switching.b.precommitPause)
+  assert.equal(moving, false, 'the last queue update ends the move when the switch pauses')
+  assert.deepEqual(host.state().switching.b.blockedInboxIds, ['blocked'])
+  old.inbox.append('next-turn', said('late', 'later input'))
+  fail.create = false
+  const stopped = []
+  host.rt.stopBlockedPartRuns = messages => stopped.push(...messages.map(m => m.id))
+  const { sessionId } = await host.rt.recoverNewPart('b', 'b')
+  await host.rt.heldBack()
+  assert.deepEqual(stopped, ['blocked'])
+  const received = host.agentOf(sessionId).calls.map(([, message]) => JSON.stringify(message))
+  assert.equal(received.filter(body => body.includes('later input')).length, 1)
+  assert.equal(received.some(body => body.includes('original input')), false)
+})
+
 for (const via of ['pre-step', 'inbox', 'cold inbox', 'during switch']) {
   test(`contentBlocked part switch hands on new input and quarantines only the blocked input (#4875, via ${via})`, async (t) => {
     const host = await start({ services })
@@ -1863,4 +1894,100 @@ test('kickHeldBackForSession records deferred pastForward retry when agent/pre-s
   const successor = host.agentOf(host.rt.chatOf('b'))
   const delivered = successor.calls.filter(([kind, msg]) => kind === 'followup' && text(msg) === text(late))
   assert.equal(delivered.length, 1, 'late message must reach successor and retiring part must archive without stranding')
+})
+
+test('#3259 R5B: a blocked group retry keeps messages posted during the preset pause unread', async (t) => {
+  const fail = { create: Object.assign(new Error('preset unavailable'), { code: 'ds-bot/agent-preset-unusable' }) }
+  const host = await start({ state: GROUP_TEAM, services, fail })
+  t.after(host.stop)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const old = host.agentOf('gb')
+  const get = host.ctx.get
+  host.ctx.get = name => name === 'agents' ? { get: id => id === 'gb' ? old : undefined } : get(name)
+  room.log.push({ seq: ++room.seq, botId: 'a', who: 'Chief', text: 'before the block', time: Date.now() })
+  const boundary = room.seq
+  rt.noteGroupFailure = () => {} // Reserve the next sequence for the incoming message, not a failure notice.
+  old.inbox.append('next-turn', said('blocked', 'original input'))
+  rt.botOf('b').failures = { gb: { code: 'INPUT_CONTENT_BLOCKED' } }
+  await assert.rejects(rt.recoverNewPart('b', 'gb'), /Could not start/)
+  const saved = host.state().switching.gb
+  assert.ok(saved.precommitPause)
+  assert.deepEqual(saved.blockedInboxIds, ['blocked'])
+
+  room.log.push({ seq: ++room.seq, botId: 'a', who: 'Chief', text: 'posted while paused', time: Date.now() })
+  assert.equal(room.seq, boundary + 1)
+  fail.create = false
+  const stopped = []
+  rt.stopBlockedPartRuns = messages => stopped.push(...messages.map(m => m.id))
+  await rt.recoverNewPart('b', 'gb')
+  assert.equal(room.seen.b, boundary)
+  assert.deepEqual(stopped, ['blocked'])
+  assert.equal(saved.blockedRoomSeq, boundary)
+  assert.deepEqual(saved.blockedRoomCursor, { watermark: boundary, gaps: [] })
+
+  // Ask Writer for a fresh turn so the real group prompt reads the unseen window.
+  let prompt
+  rt.deliver = async args => {
+    if (args.toId === 'b') prompt = args.text
+    setImmediate(() => rt.roomWaiters.get(args.exchangeId)?.resolve('ok'))
+    return { ok: true }
+  }
+  rt.ledger.append('group-r1', {
+    seq: room.seq + 1, who: 'User', text: '@Writer continue', rpcId: 'rpc-next', messageId: 'msg-next', dispatch: 'pending', time: Date.now(),
+  })
+  await rt.ledger.written('group-r1')
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  await until(() => prompt !== undefined && !rt.roomActive(room.id))
+  assert.match(prompt, /posted while paused/)
+  assert.doesNotMatch(prompt, /before the block/)
+})
+
+test('#3259 R6: fresh input keeps a contentBlocked preset pause parked', async (t) => {
+  const fail = { create: Object.assign(new Error('preset unavailable'), { code: 'ds-bot/agent-preset-unusable' }) }
+  const host = await start({ services, fail })
+  t.after(host.stop)
+  const old = host.agentOf('b')
+  const get = host.ctx.get
+  host.ctx.get = name => name === 'agents' ? { get: id => id === 'b' ? old : undefined } : get(name)
+  old.inbox.append('next-turn', said('blocked', 'original input'))
+  host.rt.botOf('b').failures = { b: { code: 'INPUT_CONTENT_BLOCKED' } }
+  await assert.rejects(host.rt.recoverNewPart('b', 'b'), /Could not start/)
+  const before = host.state().switching.b
+  assert.equal(before.contentBlocked, true)
+  assert.equal(before.precommitPause.reason, 'ds-bot/agent-preset-unusable')
+  assert.deepEqual(before.blockedInboxIds, ['blocked'])
+  const fresh = said('fresh', 'new harmless prompt')
+  const result = await host.preStep('b', [fresh])
+  assert.deepEqual(result, { kind: 'enter', messages: [] })
+  const after = host.state().switching.b
+  assert.ok(after?.precommitPause, 'the preset pause must survive fresh input')
+  assert.equal(after.contentBlocked, true)
+  assert.deepEqual(after.blockedInboxIds, ['blocked'])
+  assert.deepEqual(inboxTexts(old).sort(), ['new harmless prompt', 'original input'])
+  assert.equal(old.calls.length, 0, 'the poisoned old part must not run')
+})
+
+test('#3259 R6: fresh input during a contentBlocked generic pause retries on a clean part', async (t) => {
+  const pause = { reason: 'generic', message: 'Could not start a new part right now', keys: ['blocked'] }
+  const state = { ...TEAM, switching: { b: { botId: 'b', contentBlocked: true, blockedInboxIds: ['blocked'], precommitPause: pause } } }
+  const host = await start({ services, state })
+  t.after(host.stop)
+  const old = host.agentOf('b')
+  const get = host.ctx.get
+  host.ctx.get = name => name === 'agents' ? { get: id => id === 'b' ? old : undefined } : get(name)
+  old.inbox.append('next-turn', said('blocked', 'original input'))
+  host.rt.botOf('b').failures = { b: { code: 'INPUT_CONTENT_BLOCKED' } }
+  const fresh = said('fresh', 'new harmless prompt')
+  const result = await host.preStep('b', [fresh])
+  assert.deepEqual(result, { kind: 'enter', messages: [] })
+  await until(() => host.rt.chatOf('b') !== 'b' && !host.rt.isSwitchingPart('b'))
+  const target = host.agentOf(host.rt.chatOf('b'))
+  const deliveredMessages = target.calls.map(([, message]) => message)
+  const delivered = deliveredMessages.filter(message => text(message) === 'new harmless prompt')
+  assert.equal(delivered.length, 1, 'fresh input must move once')
+  assert.equal(deliveredMessages.some(message => text(message) === 'original input'), false, 'blocked input must stay quarantined')
+  assert.ok(old.inbox.nextTurn.some(message => message.id === 'blocked'), 'blocked input stays in the old inbox')
+  const after = host.state().switching?.b
+  assert.equal(after?.precommitPause, undefined, 'successful retry clears the pause')
 })
