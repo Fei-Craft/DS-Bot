@@ -33,7 +33,7 @@ const readOnlyBlockedTools = new Set([
   'move_file', 'rename_file', 'create_file', 'mkdir',
   'bash', 'pwsh', 'shell', VAULT_SHELL_TOOL,
   'terminal_open', 'terminal_send', 'terminal_close', 'terminal_signal',
-  'run_code', 'wait_for_script', 'cua_run_code', 'job_kill',
+  'run_code', 'wait_for_script', 'cua', 'cua_run_code', 'job_kill',
   'working_directory', 'enter_worktree', 'exit_worktree', 'load_workspace_dependencies',
   'schedule_create', 'schedule_edit', 'schedule_delete', 'group_schedule_create', 'schedule_script',
   'create_goal', 'update_goal', 'team_task_create', 'team_task_update',
@@ -192,6 +192,13 @@ export function install(rt) {
     const tier = rt.localAgentReadOnlyTier?.(model)
     if (tier !== 'sandbox' && tier !== 'advisory') throw readOnlyUnsupported(model)
   }
+  function safeToolAnnotations(name, agent) {
+    try {
+      return ctx.tools?.get?.(name, agent)?.annotations
+    } catch {
+      return undefined
+    }
+  }
   function allowed(id, name, options) {
     if (router(id, options)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
@@ -199,7 +206,7 @@ export function install(rt) {
       if (workerAccess(workerOf(id)) === 'read') {
         if (isReadOnlyBlockedTool(name)) return false
         if (!options?.executing && typeof name === 'string' && name.startsWith('mcp__')) {
-          const annotations = ctx.tools?.get?.(name)?.annotations
+          const annotations = safeToolAnnotations(name)
           if (annotations?.readOnlyHint !== true || annotations?.destructiveHint === true) return false
         }
       }
@@ -217,16 +224,18 @@ export function install(rt) {
       const isDirectMcp = typeof exec.name === 'string' && exec.name.startsWith('mcp__')
       const targetName = isMcpCall && typeof callArgs?.name === 'string' ? callArgs.name.trim() : undefined
       const annotations = targetName
-        ? ctx.tools?.get?.(targetName, exec.agent)?.annotations
+        ? safeToolAnnotations(targetName, exec.agent)
         : (exec.definition?.annotations ?? exec.tool?.annotations
-          ?? (isDirectMcp ? ctx.tools?.get?.(exec.name, exec.agent)?.annotations : undefined))
+          ?? (isDirectMcp ? safeToolAnnotations(exec.name, exec.agent) : undefined))
       // Match connectors/gateway.js read-only contract: MCP tools must explicitly declare
       // `readOnlyHint === true` (unannotated or empty annotations fail closed as mutating).
       const mcpBlocked = (isMcpCall && !targetName)
         || ((isMcpCall || isDirectMcp) && (annotations?.readOnlyHint !== true || annotations?.destructiveHint === true))
+      const mailAttachmentWrite = exec.name === 'mail_read' && Boolean(callArgs?.save_attachments)
       if (isReadOnlyBlockedTool(exec.name)
         || (targetName && isReadOnlyBlockedTool(targetName))
         || mcpBlocked
+        || mailAttachmentWrite
         || annotations?.readOnlyHint === false
         || annotations?.destructiveHint === true) {
         throw new Error(`Tool "${exec.name}" is blocked in read-only Worker mode.`)

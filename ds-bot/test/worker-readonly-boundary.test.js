@@ -680,6 +680,35 @@ test('Layer 2 (worker-sessions.js): allowed() and guardWorkerTools block mutatin
   assert.equal(rt.workerToolAllowed('ws-ro', 'mcp__github__unannotated_write'), false)
   assert.equal(rt.workerToolAllowed('ws-ro', 'mcp__github__empty_annotations'), false)
 
+  // Bare `cua` tool and `mail_read` with save_attachments must be blocked; plain `mail_read` stays allowed
+  assert.equal(rt.workerToolAllowed('ws-ro', 'cua'), false)
+  await assert.rejects(
+    () => runGuard('ws-ro', 'cua', { arguments: { method: 'click', params: {} } }),
+    /blocked in read-only Worker mode/,
+  )
+  await assert.rejects(
+    () => runGuard('ws-ro', 'mail_read', { arguments: { uid: '123', save_attachments: true } }),
+    /blocked in read-only Worker mode/,
+  )
+  assert.equal(await runGuard('ws-ro', 'mail_read', { arguments: { uid: '123' } }), 'ok')
+
+  // Throwing ctx.tools.get must fail closed without crashing allowed() or leaking raw registry error
+  const prevGet = ctx.tools.get
+  ctx.tools.get = () => { throw new Error('registry unavailable') }
+  try {
+    assert.equal(rt.workerToolAllowed('ws-ro', 'mcp__github__get_issue'), false)
+    await assert.rejects(
+      () => runGuard('ws-ro', 'mcp__github__get_issue'),
+      /blocked in read-only Worker mode/,
+    )
+    await assert.rejects(
+      () => runGuard('ws-ro', 'mcp_call', { arguments: { name: 'mcp__github__get_issue' } }),
+      /blocked in read-only Worker mode/,
+    )
+  } finally {
+    ctx.tools.get = prevGet
+  }
+
   // Read-only tools and Worker control tools stay allowed
   const allowedReadTools = [
     'read', 'grep', 'glob', 'web_search', 'web_fetch',
