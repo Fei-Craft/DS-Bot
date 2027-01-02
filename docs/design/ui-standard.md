@@ -31,6 +31,8 @@
 
 - **只写用户需要的信息**：不把内部实现、计划或过程词（「马上」「下个版本」）写进界面；设置项默认不加说明文字，确有必要时仅写一句中性描述，不比较选项。
 - **更新日志**：`release-notes.json` 面向普通用户、说人话、一屏读完（由 `build-release-notes.mjs` 校验字数、句式与禁词）。
+  - 每次发版在 `ds-bot/src/shared/release-notes.json` 对应版本的 `notes.zh` 和 `notes.en` 中写齐 `items`。只把重点功能按展示顺序写进可选的 `cards` 数组，双语保持相同的 ID、顺序、平台和操作。没有重点时省略 `cards`，直接展示文字。卡片嵌在原更新弹窗顶部，下面始终展示完整文字，保留原有底部操作。
+  - 参考 `0.5.0` 的多张卡片。每张卡提供唯一 `id`、`title`、`preview`，按需配置 `summary`、`platforms` 和 `action`。桌面端和插件端支持 `settings-layout`、`extensions-hub`、`alpha-channel` 实景预览，其他预览 ID 显示品牌标志。新交互需先注册到客户端，配置中只写受支持的操作和目标。修改后在 `ds-bot/` 运行 `npm run build` 校验并生成产物。
 - **源文案**：英文 sentence case，按钮动词开头不加句号，一律走 `t()` 并补齐全部 7 种非英文语言（`i18n.test.js`）。
 - **统一术语**：`Bot` → `Bot` · `Main Bot` → `主 Bot` · `Group chat` → `群聊` · `Group admin` → `群管理员` · `DSH Agent` → `DSH Agent` · `Memory` → `记忆` · `Connectors` → `连接器` · `Extensions`（插件和连接器）→ `扩展` · `Scheduled tasks` → `定时任务` · `Usage` → `用量`。
 

@@ -55,7 +55,7 @@ class SecretResolutionMap extends Map {
 export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS }) {
   /** @type {Map<string, { ok: true, value: string } | { ok: false, error: Error }>} */
   const cache = new Map()
-  /** @type {Map<string, { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: any }> } }>} */
+  /** @type {Map<string, { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: object }> } }>} */
   const inflight = new Map()
   /** @type {Map<string, Promise<void>>} */
   const groupLocks = new Map()
@@ -77,8 +77,8 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
   }
   const clearBatchInflight = (batch) => {
     if (!Array.isArray(batch?.entries)) return
-    for (const { key, entry } of batch.entries) {
-      if (inflight.get(key) === entry) inflight.delete(key)
+    for (const item of batch.entries) {
+      clearInflight(item)
     }
   }
   const isTransient = (providerId, reference, item) => {
@@ -188,7 +188,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
     const waits = []
     const attachedBatches = new Set()
     const waiterToken = {}
-    /** @type {Map<string, { providerId: string, config: any, configKey: string, globalGen: number, providerGen: number, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: any }> }, items: Map<string, { reference: string, key: string, keyGen: number, entry: { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: any }> } }, resolve: Function }> }>} */
+    /** @type {Map<string, { providerId: string, config: any, configKey: string, globalGen: number, providerGen: number, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: object }> }, items: Map<string, { reference: string, key: string, keyGen: number, entry: { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: object }> } }, resolve: Function }> }>} */
     const freshGroups = new Map()
 
     const attachBatch = (batch) => {

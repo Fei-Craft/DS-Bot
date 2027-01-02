@@ -398,9 +398,9 @@ describe('ScriptSessionStore', () => {
 })
 
 describe('discovery.js', () => {
-  test('buildToolCatalog is deterministic and classifies namespaces accurately', () => {
-    const catalogA = buildToolCatalog(SAMPLE_TOOLS, { mode: 'code-only' })
-    const catalogB = buildToolCatalog(SAMPLE_TOOLS.slice().reverse(), { mode: 'code-only' })
+  test('buildToolCatalog is deterministic, omits control-plane tools, and classifies namespaces accurately', () => {
+    const catalogA = buildToolCatalog(SAMPLE_TOOLS)
+    const catalogB = buildToolCatalog(SAMPLE_TOOLS.slice().reverse())
     assert.deepEqual(catalogA, catalogB)
 
     const byName = new Map(catalogA.map(entry => [entry.name, entry]))
@@ -414,9 +414,9 @@ describe('discovery.js', () => {
     assert.equal(byName.get('computer_screenshot').namespace, 'computer')
     assert.equal(byName.get('cua_click').namespace, 'computer')
     assert.equal(byName.get('mail_search').namespace, 'mail')
-    assert.equal(byName.get('delegate_work').namespace, 'team')
     assert.equal(byName.get('list_connectors').namespace, 'connectors')
-    assert.equal(byName.get('ask_user').namespace, 'other')
+    assert.equal(byName.has('delegate_work'), false, 'control-plane tools stay top-level direct')
+    assert.equal(byName.has('ask_user'), false, 'control-plane tools stay top-level direct')
 
     for (const entry of catalogA) {
       assert.ok(entry.summary.length <= 120)
@@ -425,7 +425,7 @@ describe('discovery.js', () => {
   })
 
   test('buildAllToolsList emits minimal ALL_TOOLS entries capped at 120 chars', () => {
-    const catalog = buildToolCatalog(SAMPLE_TOOLS, { mode: 'script' })
+    const catalog = buildToolCatalog(SAMPLE_TOOLS)
     const allTools = buildAllToolsList(catalog)
     assert.equal(allTools.length, catalog.length)
     for (const item of allTools) {
@@ -435,7 +435,7 @@ describe('discovery.js', () => {
   })
 
   test('searchToolCatalog ranks exact, leaf, namespace, prefix, and token matches', () => {
-    const catalog = buildToolCatalog(SAMPLE_TOOLS, { mode: 'script' })
+    const catalog = buildToolCatalog(SAMPLE_TOOLS)
 
     const exact = searchToolCatalog(catalog, 'mcp.github.get_issue')
     assert.equal(exact.matches[0].name, 'mcp__github__get_issue')
@@ -457,7 +457,7 @@ describe('discovery.js', () => {
   })
 
   test('describeToolCatalog resolves raw name, dotPath, namespace, and reports misses', () => {
-    const catalog = buildToolCatalog(SAMPLE_TOOLS, { mode: 'script' })
+    const catalog = buildToolCatalog(SAMPLE_TOOLS)
 
     const byRaw = describeToolCatalog(catalog, 'mcp__github__list_issues')
     assert.match(byRaw, /list_issues\(/)
@@ -582,5 +582,58 @@ describe('variant-pi', () => {
     assert.equal(variant.describeDirectCall('mcp__linear__list_teams').topLevel, false)
     assert.deepEqual(variant.searchTools('linear teams').matches.map(tool => tool.name), ['mcp__linear__list_teams'])
     assert.match(variant.describeTools('mcp.linear'), /list_teams\(/)
+  })
+
+  test('discovery indexes parameter schemas, resolves short MCP server names, and supports compact describeToolCatalog', () => {
+    const tools = [
+      ...SAMPLE_TOOLS,
+      {
+        name: 'mcp__ops__manage_endpoint',
+        description: 'Manage control-plane delivery records.',
+        parameters: {
+          type: 'object',
+          properties: {
+            target_id: { type: 'string', description: 'Endpoint ID.' },
+            secret_rotation: { type: 'boolean', description: 'Rotate HMAC signing secret.' },
+          },
+          required: ['target_id'],
+        },
+        outputSchema: {
+          type: 'object',
+          properties: { ok: { type: 'boolean' }, version: { type: 'integer' } },
+          required: ['ok', 'version'],
+        },
+      },
+      {
+        name: 'mcp__browser__open_remote',
+        description: 'Open remote MCP browser session.',
+        parameters: { type: 'object', properties: {} },
+      },
+    ]
+    const catalog = buildToolCatalog(tools)
+
+    // Parameter-only keyword discovery hits mcp__ops__manage_endpoint
+    const paramSearch = searchToolCatalog(catalog, 'secret_rotation')
+    assert.equal(paramSearch.matches[0]?.name, 'mcp__ops__manage_endpoint')
+
+    // Explicit mcp.browser filter never leaks built-in browser_click
+    const mcpBrowserOnly = searchToolCatalog(catalog, '', { namespace: 'mcp.browser' })
+    assert.deepEqual(mcpBrowserOnly.matches.map(m => m.name), ['mcp__browser__open_remote'])
+
+    // Short MCP server name ("ops") works in both search namespace filter and describeToolCatalog
+    const shortNsSearch = searchToolCatalog(catalog, '', { namespace: 'ops' })
+    assert.deepEqual(shortNsSearch.matches.map(m => m.name), ['mcp__ops__manage_endpoint'])
+
+    const compactDoc = describeToolCatalog(catalog, 'ops', { includeFingerprint: false, compact: true })
+    assert.doesNotMatch(compactDoc, /Script tools loaded:|sha256:/)
+    assert.match(compactDoc, /tools\.mcp\.ops\.manage_endpoint\(.*Promise<\{ ok: boolean; version: number \}>;/)
+
+    // CamelCase query splitting finds snake_case tools cleanly
+    assert.equal(searchToolCatalog(catalog, 'manageEndpoint').matches[0]?.name, 'mcp__ops__manage_endpoint')
+    assert.equal(searchToolCatalog(catalog, 'openRemote').matches[0]?.name, 'mcp__browser__open_remote')
+
+    // Unambiguous leaf lookup resolves unique MCP leaf directly
+    const uniqueLeafDoc = describeToolCatalog(catalog, 'manage_endpoint', { includeFingerprint: false, compact: true })
+    assert.match(uniqueLeafDoc, /tools\.mcp\.ops\.manage_endpoint\(/)
   })
 })

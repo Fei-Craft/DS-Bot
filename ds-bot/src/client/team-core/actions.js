@@ -9,7 +9,7 @@ import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
-import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
+import { FILE_TABS_MAX, NEW_WORKER, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps-core.js'
 import { dropSession } from '../side-file-registry.js'
 import { countCards, createSource, heldCardKey } from '../sources.js'
 import { currentPart } from '../text.js'
@@ -34,6 +34,7 @@ export function sectionFoldWrites() {
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
 export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
+  const post = (...args) => after(call(...args))
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -165,15 +166,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openExchange: (a, b) => { if (a && b) ui.set(state => ({ ...state, exchange: [a, b] })) },
     openVoice: (id) => { if (id) ui.set(state => ({ ...state, voice: id, menu: null })) },
     closeVoice: () => { ui.set(state => (state.voice ? { ...state, voice: null } : state)) },
-    toggleDetails: (id, force) => {
+    toggleDetails: (id, force, tab = null) => {
       ui.set((state) => {
         const snap = roster.getSnapshot()
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id)
         const details = force || !sameSubject || state.view !== 'details' ? id : null
         // A folded panel is open but not shown: its opener then means "show it"
         // (the column yields it room), not "close it".
-        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab: null, details: id, view: 'details', panelYield: true }
-        return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab, details: id, view: 'details', panelYield: true }
+        return { ...state, renaming: false, tab: details === null ? null : tab, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
       })
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -198,13 +199,35 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           : state.view === 'browser' && snap.byId[id] === undefined ? 'details'
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
               : state.view === 'task' ? 'details'
-                : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
-                  : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
-                    : state.view
+                : state.view === 'worker' && !(state.workerTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.id === state.worker) ? 'details'
+                  : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
+                    : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
+                      : state.view
         return { ...state, details: id, view, task: null, renaming: false, tab: null }
       })
     },
     showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
+    openWorker: (sessionId, { id, title }) => {
+      ui.set((state) => {
+        const subject = subjectOf(roster.getSnapshot(), sessionId)
+        const own = state.workerTabs?.[subject] ?? []
+        return {
+          ...state, inbox: false, details: sessionId, view: 'worker', worker: id, renaming: false, tab: null, panelYield: yieldTo(state, 'worker'),
+          workerTabs: own.some(tab => tab.id === id) ? state.workerTabs : { ...state.workerTabs, [subject]: [...own, { id, title }] },
+        }
+      })
+    },
+    // Closing the one on show goes back to the list.
+    closeWorker: (sessionId, id) => {
+      ui.set((state) => {
+        const subject = subjectOf(roster.getSnapshot(), sessionId)
+        const rest = (state.workerTabs?.[subject] ?? []).filter(tab => tab.id !== id)
+        return {
+          ...state, workerTabs: { ...state.workerTabs, [subject]: rest },
+          ...(state.view === 'worker' && state.worker === id && subjectOf(roster.getSnapshot(), state.details) === subject ? { view: 'details', tab: 'workers', worker: null } : {}),
+        }
+      })
+    },
     // Opening the conversation would move focus to its composer and blur the name field.
     renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
     openSettings,
@@ -213,13 +236,13 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeSettings: () => { ui.set(state => (state.settings ? { ...state, settings: null } : state)) },
     openReleaseNotes: (options = {}) => { ui.set(state => ({ ...state, releaseNotes: { mode: 'manual', current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null })) },
     closeReleaseNotes: () => { ui.set(state => (state.releaseNotes ? { ...state, releaseNotes: null } : state)) },
-    claimReleaseNotes: version => after(call('release-notes-claim', { version })),
+    claimReleaseNotes: version => post('release-notes-claim', { version }),
     openAnnouncements: () => { ui.set(state => ({ ...state, announcements: { mode: 'manual', token: Date.now() }, menu: null, palette: null })) },
     closeAnnouncements: () => { ui.set(state => (state.announcements ? { ...state, announcements: null } : state)) },
     announcementStatus: () => call('announcement-status'),
-    refreshAnnouncements: (force = true) => after(call('announcement-refresh', { force })),
+    refreshAnnouncements: (force = true) => post('announcement-refresh', { force }),
     dismissAnnouncement: ids => after(call('announcement-dismiss', Array.isArray(ids) ? { ids } : { id: ids })),
-    setAnnouncementsEnabled: enabled => after(call('announcement-set', { enabled })),
+    setAnnouncementsEnabled: enabled => post('announcement-set', { enabled }),
     openMemory: (id) => { ui.set(state => ({ ...state, memory: id, menu: null, palette: null })) },
     closeMemory: () => { ui.set(state => (state.memory ? { ...state, memory: null } : state)) },
     openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
@@ -227,7 +250,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openPlugins: (focus = null) => openSettings('plugins', focus),
     signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
     closeSignIn: () => ui.set(state => ({ ...state, signIn: null })),
-    learningAnswer: (id, approve) => after(call('learning-answer', { id, approve })),
+    learningAnswer: (id, approve) => post('learning-answer', { id, approve }),
     beginAgentRename: sessionId => ui.set(state => ({ ...state, renameAgent: sessionId })),
     endAgentRename: () => ui.set(state => (state.renameAgent ? { ...state, renameAgent: null } : state)),
     setPanelView: (view) => {
@@ -288,8 +311,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     closeTask: () => {
       ui.set(state => (state.details && state.view === 'task' ? { ...state, view: 'details', task: null, tab: null } : { ...state, task: null }))
     },
-    stopTask: (botId, taskId) => after(call('bot-stop-task', { botId, taskId })),
-    sendTask: (botId, taskId, text) => after(call('bot-task-send', { botId, taskId, text })),
+    stopTask: (botId, taskId) => post('bot-stop-task', { botId, taskId }),
+    sendTask: (botId, taskId, text) => post('bot-task-send', { botId, taskId, text }),
     readTask: (botId, taskId, cursor, steps = false) => call('bot-task-read', { botId, taskId, ...(cursor ? { cursor } : {}), ...(steps ? { steps: true } : {}) }),
     moveToBackground: (botId, sessionId, expectedTurn) => after(call('bot-move-to-background', {
       botId,
@@ -310,9 +333,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       openSideChat(sessionId, value?.chatId)
       return value
     },
-    sideCall: (name, body) => after(call(name, body)),
-    askSide: (sessionId, chatId, text) => after(call('side-ask', { sessionId, chatId, text })),
-    cancelSide: (chatId, entryId) => after(call('side-cancel', { chatId, entryId })),
+    sideCall: (name, body) => post(name, body),
+    askSide: (sessionId, chatId, text) => post('side-ask', { sessionId, chatId, text }),
+    cancelSide: (chatId, entryId) => post('side-cancel', { chatId, entryId }),
     closeSideChat: (chatId) => {
       ui.set(state => (state.details && state.view === 'side' && state.side === chatId ? { ...state, view: 'details', side: null } : state))
       return after(call('side-close', { chatId }))
@@ -363,14 +386,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       return kept.length === blocks.length ? state : pasteState(state, sessionId, kept)
     }),
     clearQuote: token => ui.set(state => (state.quote?.token === token ? { ...state, quote: null } : state)),
-    setFlags: (id, flags) => after(call('set-flags', { id, ...flags })),
+    setFlags: (id, flags) => post('set-flags', { id, ...flags }),
     saveSection,
-    reorderSections: ids => after(call('section-order', { ids })),
-    reorderPinned: payload => after(call('pin-order', payload)),
-    deleteSection: id => after(call('section-delete', { id })),
+    reorderSections: ids => post('section-order', { ids }),
+    reorderPinned: payload => post('pin-order', payload),
+    deleteSection: id => post('section-delete', { id }),
     beginSectionRename: id => ui.set(state => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set(state => (state.renameSection ? { ...state, renameSection: null } : state)),
-    deleteRoom: id => after(call('delete-room', { id })),
+    deleteRoom: id => post('delete-room', { id }),
     openMenu: (menu) => { ui.set(state => ({ ...state, menu, palette: null })) },
     closeMenu: () => { ui.set(state => (state.menu ? { ...state, menu: null } : state)) },
     closeNewChat: () => { ui.set(state => (state.newChat || state.newChatSection ? { ...state, newChat: null, newChatSection: null } : state)) },
@@ -390,22 +413,40 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         }
       })
     },
-    createBot: payload => after(call('create-bot', payload)),
+    createBot: payload => post('create-bot', payload),
     // The avatar library: photos the user imported once, kept by the host.
     avatarLibrary: (options = {}) => call('avatar-library', options),
     importAvatars: items => call('avatar-import', { items }),
     deleteAvatar: id => call('avatar-delete', { id }),
-    createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
-    updateBot: (id, patch) => after(call('update-bot', { id, ...patch })),
+    createRoom: (members, options = {}) => post('create-room', { members, ...options }),
+    updateBot: (id, patch) => post('update-bot', { id, ...patch }),
+    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => post('set-all-work-mode', { workMode, changeWorkMode }),
+    // The tab that held the order becomes the Worker it started.
+    startWorker: async (sessionId, botId, order) => {
+      const worker = await after(call('worker-start', { botId, ...order }))
+      ui.set((state) => {
+        const subject = subjectOf(roster.getSnapshot(), sessionId)
+        const own = state.workerTabs?.[subject] ?? []
+        if (!own.some(tab => tab.id === NEW_WORKER)) return state
+        const shown = state.worker === NEW_WORKER && subjectOf(roster.getSnapshot(), state.details) === subject
+        return {
+          ...state, ...(shown ? { worker: worker.id } : {}),
+          workerTabs: { ...state.workerTabs, [subject]: own.some(tab => tab.id === worker.id)
+            ? own.filter(tab => tab.id !== NEW_WORKER)
+            : own.map(tab => (tab.id === NEW_WORKER ? { id: worker.id, title: worker.title } : tab)) },
+        }
+      })
+      return worker
+    },
     sendWorker: (botId, workerId, message, revision, roomId) => after(call('worker-send', { botId, workerId, roomId, message, revision, requestId: newSendRequestId() })),
-    stopWorker: (botId, workerId, revision, roomId) => after(call('worker-stop', { botId, workerId, revision, roomId })),
+    stopWorker: (botId, workerId, revision, roomId) => post('worker-stop', { botId, workerId, revision, roomId }),
     inspectWorker: (botId, workerId, roomId) => call('worker-inspect', { botId, workerId, roomId }),
-    workerPage: (botId, roomId, before) => call('worker-page', { botId, roomId, before }),
+    workerPage: (botId, roomId, before, workerId) => call('worker-page', { botId, roomId, before, workerId }),
     // Give up one wait the Bot has on a hand-off that will not come back.
-    abandonWork: id => after(call('abandon-work', { id })),
-    resumeWork: id => after(call('resume-work', { id })),
+    abandonWork: id => post('abandon-work', { id }),
+    resumeWork: id => post('resume-work', { id }),
     cancelWork: (id, reason) => after(call('cancel-work', { id, ...(reason ? { reason } : {}) })),
-    resumeRoomPause: roomId => after(call('resume-room-pause', { roomId })),
+    resumeRoomPause: roomId => post('resume-room-pause', { roomId }),
     refreshModels: () => after(call('models')).catch(() => {}),
     // The Agent presets of the profile: the directory the Agent preset picker shows.
     presets: () => call('presets'),
@@ -425,13 +466,13 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     xaiPlanCancel: () => call('xai-plan-cancel'),
     xaiPlanSignOut: () => call('xai-plan-sign-out'),
     xaiPlanModels: () => call('xai-plan-models'),
-    setProviderKey: (provider, value) => after(call('provider-key', { provider, value })),
-    addProvider: body => after(call('provider-add', body)),
+    setProviderKey: (provider, value) => post('provider-key', { provider, value }),
+    addProvider: body => post('provider-add', body),
     providerModels: body => call('provider-models', body),
     testProvider: body => call('provider-test', body),
     providerDetail: (provider, options) => call('provider-detail', { provider, ...options }),
-    saveProvider: body => after(call('provider-save', body)),
-    removeProvider: provider => after(call('provider-remove', { provider })),
+    saveProvider: body => post('provider-save', body),
+    removeProvider: provider => post('provider-remove', { provider }),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
     resume: (botId, target) => {
       const sessionId = typeof target === 'string' ? target : target?.sessionId
@@ -442,7 +483,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       ? { items: botIdOrItems }
       : { botId: botIdOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
     // Call off the return a Bot set for itself (`at` names the one the user saw).
-    cancelComeBack: (botId, at) => after(call('come-back-cancel', { botId, at })),
+    cancelComeBack: (botId, at) => post('come-back-cancel', { botId, at }),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at) => after(call('dismiss-event-alert', Array.isArray(refOrItems)
       ? { items: refOrItems }
@@ -473,16 +514,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         window.open(target, '_blank', 'noopener,noreferrer')
       }
     },
-    setTeamWorkspace: path => after(call('team-workspace', { path })),
-    deleteBot: id => after(call('delete-bot', { id })),
-    releasePrivate: id => after(call('private-release', { id })),
-    duplicateBot: id => after(call('duplicate-bot', { id })),
+    setTeamWorkspace: path => post('team-workspace', { path }),
+    deleteBot: id => post('delete-bot', { id }),
+    releasePrivate: id => post('private-release', { id }),
+    duplicateBot: id => post('duplicate-bot', { id }),
     setPrefs: (prefs) => after(Promise.resolve(call('set-prefs', prefs)).then((res) => {
       if (prefs !== null && typeof prefs === 'object' && ('settingsExpanded' in prefs || 'enterToSend' in prefs || 'memoryAutoRecall' in prefs)) {
         roster.set((state) => {
           const nextPrefs = { ...state.prefs }
-          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true
-          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
+          if (prefs.settingsExpanded === false) nextPrefs.settingsExpanded = false
+          else if (prefs.settingsExpanded === true || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
           if (prefs.enterToSend === false) nextPrefs.enterToSend = false
           else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend
           if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false
@@ -496,12 +537,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     planSettings: (request, signal) => call('settings-intent', request, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: image => call('background-add', { image }),
-    setChatBackground: body => after(call('set-chat-background', body)),
-    setMain: (id, main = true, options = {}) => after(call('set-main', { id, main, ...options })),
-    updateRoom: (id, patch) => after(call('update-room', { id, ...patch })),
-    roomTodoCheck: (roomId, id, done) => after(call('room-todo', { roomId, id, done })),
-    roomTodoRemove: (roomId, id) => after(call('room-todo', { roomId, id, action: 'remove' })),
-    roomTodoClear: roomId => after(call('room-todo', { roomId, action: 'clear' })),
+    setChatBackground: body => post('set-chat-background', body),
+    setMain: (id, main = true, options = {}) => post('set-main', { id, main, ...options }),
+    updateRoom: (id, patch) => post('update-room', { id, ...patch }),
+    roomTodoCheck: (roomId, id, done) => post('room-todo', { roomId, id, done }),
+    roomTodoRemove: (roomId, id) => post('room-todo', { roomId, id, action: 'remove' }),
+    roomTodoClear: roomId => post('room-todo', { roomId, action: 'clear' }),
     send: (sessionId, text, options = {}) => {
       const explicitRequestId = typeof options.requestId === 'string' && options.requestId.trim() !== ''
         ? options.requestId.trim()
@@ -553,36 +594,36 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     stageImage: (mediaType, data, name, signal) => call('stage-image', { mediaType, data, ...(name ? { name } : {}) }, signal),
     stageFile: (name, data, mediaType, signal) => call('stage-file', { name, data, ...(mediaType ? { mediaType } : {}) }, signal),
-    stopChat: botId => after(call('stop-chat', { botId })),
+    stopChat: botId => post('stop-chat', { botId }),
     answerQuestion: (sessionId, questionId, answer) => after(call('answer-question', { sessionId: partFor(sessionId), questionId, answer })),
-    dismissQuestion: sessionId => after(call('dismiss-question', { sessionId })),
+    dismissQuestion: sessionId => post('dismiss-question', { sessionId }),
     answerView: (sessionId, viewId, action, values) => after(call('view-reply', { sessionId: partFor(sessionId), viewId, action, values })),
     dismissView: sessionId => after(call('dismiss-view', { sessionId: partFor(sessionId) })),
-    deleteBtw: (sessionId, cardId) => after(call('btw-delete', { sessionId, cardId })),
-    answerApproval: (id, choice) => after(call('approval-answer', { id, choice })),
-    computerSetEnabled: enabled => after(call('computer-set-enabled', { enabled })),
-    computerSetLevel: (botId, level) => after(call('computer-set-level', { botId, level })),
-    computerRevokeApp: (botId, appKey) => after(call('computer-revoke-app', { botId, appKey })),
-    computerProviderRetry: () => after(call('computer-provider-retry', {})),
+    deleteBtw: (sessionId, cardId) => post('btw-delete', { sessionId, cardId }),
+    answerApproval: (id, choice) => post('approval-answer', { id, choice }),
+    computerSetEnabled: enabled => post('computer-set-enabled', { enabled }),
+    computerSetLevel: (botId, level) => post('computer-set-level', { botId, level }),
+    computerRevokeApp: (botId, appKey) => post('computer-revoke-app', { botId, appKey }),
+    computerProviderRetry: () => post('computer-provider-retry', {}),
     computerSystemStatus: () => call('computer-system-status', {}),
     computerPermission: permission => call('computer-permission', { permission }),
-    computerStop: (botId, all = false) => after(call('computer-stop', all ? { all: true } : { botId })),
-    computerTakeover: botId => after(call('computer-takeover', { botId })),
-    computerHandback: botId => after(call('computer-handback', { botId })),
+    computerStop: (botId, all = false) => post('computer-stop', all ? { all: true } : { botId }),
+    computerTakeover: botId => post('computer-takeover', { botId }),
+    computerHandback: botId => post('computer-handback', { botId }),
     computerAllowForeground: botId => call('computer-allow-foreground', { botId }),
-    computerAppAnswer: (id, answer) => after(call('computer-app-answer', { id, answer })),
+    computerAppAnswer: (id, answer) => post('computer-app-answer', { id, answer }),
     computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), ...(holdId !== undefined ? { holdId } : {}), outcome })),
     computerShot: attachmentId => call('computer-shot', { attachmentId }),
     computerTargetIcon: (kind, target) => call('computer-target-icon', { kind, target }),
     computerUserActive: idleSeconds => call('computer-user-active', { idleSeconds }),
-    stopMemberWork: (roomId, botId) => after(call('stop-member-work', { roomId, botId })),
-    stopRoomWork: roomId => after(call('stop-room-work', { roomId })),
-    goalDraft: (roomId, text) => after(call('goal-draft', { roomId, text })),
+    stopMemberWork: (roomId, botId) => post('stop-member-work', { roomId, botId }),
+    stopRoomWork: roomId => post('stop-room-work', { roomId }),
+    goalDraft: (roomId, text) => post('goal-draft', { roomId, text }),
     goalControl: (roomId, goalId, action, stopWork) => after(call('goal-control', { roomId, goalId, action, ...(stopWork ? { stopWork: true } : {}) })),
     // The group task board: the user's note is kept on the task and posted to the
     // group as a user message that calls its owner; cancelling is the panel's own.
-    taskNote: (roomId, id, text) => after(call('task-note', { roomId, id, text })),
-    taskCancel: (roomId, id) => after(call('task-cancel', { roomId, id })),
+    taskNote: (roomId, id, text) => post('task-note', { roomId, id, text }),
+    taskCancel: (roomId, id) => post('task-cancel', { roomId, id }),
     // The goal / approval island: `goalCompose` holds the room whose draft form is
     // open, `goalOpen` the room whose goal panel is open, `approvalOpen` the room
     // whose approval panel is open. Goal and approval panels stay mutually exclusive.
@@ -606,97 +647,100 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openApproval: roomId => ui.set(state => ({ ...state, approvalOpen: roomId, goalOpen: null, goalCompose: null, taskDeck: null })),
     closeApproval: () => ui.set(state => (state.approvalOpen ? { ...state, approvalOpen: null } : state)),
     // Values go out in these requests and never come back in a response.
-    secretSet: payload => after(call('secret-set', payload)),
-    secretAllow: requestId => after(call('secret-allow', { requestId })),
-    secretCancel: requestId => after(call('secret-cancel', { requestId })),
-    secretUpdate: (name, { scope, purpose } = {}) => after(call('secret-update', { name, scope, purpose })),
-    secretDelete: name => after(call('secret-delete', { name })),
-    secretUnlock: passphrase => after(call('secret-unlock', { passphrase })),
-    secretEncrypt: passphrase => after(call('secret-encrypt', { passphrase })),
-    secretDecrypt: passphrase => after(call('secret-decrypt', { passphrase })),
-    secretRefreshExternal: (providerId, resolve = false) => after(call('secret-refresh-external', { ...(providerId ? { providerId } : {}), ...(resolve ? { resolve: true } : {}) })),
-    secretProviderStatus: providerId => call('secret-provider-status', typeof providerId === 'object' && providerId !== null ? { providerId: providerId.providerId } : { providerId }),
-    secretProviderUnlock: (providerId, secret) => after(call('secret-provider-unlock', typeof providerId === 'object' && providerId !== null ? { ...providerId } : { providerId, secret })),
-    secretProviderLock: providerId => after(call('secret-provider-lock', typeof providerId === 'object' && providerId !== null ? { providerId: providerId.providerId } : { providerId })),
+    secretSet: payload => post('secret-set', payload),
+    secretAllow: requestId => post('secret-allow', { requestId }),
+    secretCancel: requestId => post('secret-cancel', { requestId }),
+    secretUpdate: (name, { scope, purpose } = {}) => post('secret-update', { name, scope, purpose }),
+    secretDelete: name => post('secret-delete', { name }),
+    secretUnlock: passphrase => post('secret-unlock', { passphrase }),
+    secretEncrypt: passphrase => post('secret-encrypt', { passphrase }),
+    secretDecrypt: passphrase => post('secret-decrypt', { passphrase }),
+    secretRefreshExternal: (providerId, resolve = false) => post('secret-refresh-external', { ...(providerId ? { providerId } : {}), ...(resolve ? { resolve: true } : {}) }),
+    secretProviderStatus: p => call('secret-provider-status', { providerId: p?.providerId ?? p }),
+    secretProviderUnlock: (p, secret) => post('secret-provider-unlock', p && typeof p === 'object' ? { ...p } : { providerId: p, secret }),
+    secretProviderLock: p => post('secret-provider-lock', { providerId: p?.providerId ?? p }),
     connectorConnect: (id, payload = {}) => call('connector-connect', { id, ...payload }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
-    connectorDisconnect: id => after(call('connector-disconnect', { id })),
+    connectorDisconnect: id => post('connector-disconnect', { id }),
     connectorRetry: id => call('connector-retry', { id }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
-    connectorSignInCode: (id, input) => after(call('connector-sign-in-code', { id, input })),
-    connectorCancel: (id, which = {}) => after(call('connector-cancel', { ...which, id })),
-    connectorClient: (id, clientId, clientSecret) => after(call('connector-client', { id, clientId, clientSecret })),
-    connectorSet: (id, patch) => after(call('connector-set', { id, ...patch })),
-    connectorAdd: spec => after(call('connector-add', spec)),
-    connectorRemove: id => after(call('connector-remove', { id })),
+    connectorSignInCode: (id, input) => post('connector-sign-in-code', { id, input }),
+    connectorCancel: (id, which = {}) => post('connector-cancel', { ...which, id }),
+    connectorClient: (id, clientId, clientSecret) => post('connector-client', { id, clientId, clientSecret }),
+    connectorSet: (id, patch) => post('connector-set', { id, ...patch }),
+    connectorAdd: spec => post('connector-add', spec),
+    connectorRemove: id => post('connector-remove', { id }),
     connectorImportScan: () => call('connector-import-scan', {}),
-    connectorImport: items => after(call('connector-import', { items })),
-    connectorRequestCancel: requestId => after(call('connector-request-cancel', { requestId })),
-    mailAccountAdd: payload => after(call('mail-account-add', payload)),
-    mailAccountRemove: id => after(call('mail-account-remove', { id })),
-    mailRuleSet: payload => after(call('mail-rule-set', payload)),
-    mailSendAnswer: (requestId, choice, extra = {}) => after(call('mail-send-answer', { requestId, choice, ...extra })),
-    mailSignInCode: payload => after(call('mail-sign-in-code', payload)),
+    connectorImport: items => post('connector-import', { items }),
+    connectorRequestCancel: requestId => post('connector-request-cancel', { requestId }),
+    mailAccountAdd: payload => post('mail-account-add', payload),
+    mailAccountRemove: id => post('mail-account-remove', { id }),
+    mailRuleSet: payload => post('mail-rule-set', payload),
+    mailSendAnswer: (requestId, choice, extra = {}) => post('mail-send-answer', { requestId, choice, ...extra }),
+    mailSignInCode: payload => post('mail-sign-in-code', payload),
     // DeepSeek's own document and speech services (api.deepseek.com/v1/tools/*), each
     // off until enabled. The status answer names the credential ref, never its value.
     deepseekServices: () => call('deepseek-services'),
     // absent keeps a field, null resets it; the full status comes back with the roster.
-    setDeepseekServices: patch => after(call('deepseek-services-config', patch)),
+    setDeepseekServices: patch => post('deepseek-services-config', patch),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call('deepseek-synthesize', body, signal),
     // Unified multi-provider voice settings, TTS synthesis, and OpenAI ASR.
     voiceStatus: () => call('voice-status', {}),
-    setVoiceConfig: patch => after(call('voice-config', patch)),
+    setVoiceConfig: patch => post('voice-config', patch),
     synthesizeVoice: (body, signal) => call('voice-synthesize', body, signal),
     transcribeVoice: (body, signal) => call('voice-transcribe', body, signal),
     // Live Realtime front-end availability & ephemeral token / WS relay ticket minting (keys stay on host).
     liveRealtimeStatus: () => call('live-realtime-status', {}),
     createRealtimeSession: (body, signal) => call('live-realtime-session', body ?? {}, signal),
-    phoneSet: settings => after(call('phone-set', settings)),
-    phonePair: () => after(call('phone-pair')),
-    phonePairCancel: () => after(call('phone-pair-cancel')),
-    phoneRemove: id => after(call('phone-remove', { id })),
-    phoneProbe: () => after(call('phone-probe')),
+    phoneSet: settings => post('phone-set', settings),
+    phonePair: () => post('phone-pair'),
+    phonePairCancel: () => post('phone-pair-cancel'),
+    phoneRemove: id => post('phone-remove', { id }),
+    phoneProbe: () => post('phone-probe'),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
+    phoneAuthStart: () => post('phone-auth-start'),
+    phoneAuthCancel: () => post('phone-auth-cancel'),
+    phoneAuthSignOut: () => post('phone-auth-signout'),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
-    cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
+    cloudAuthStart: (provider, opts) => post('cloud-auth-start', {
       provider,
       ...(opts?.remote ? { remote: true } : {}),
       ...(opts?.mode ? { mode: opts.mode } : {}),
-    })),
-    cloudAuthComplete: callbackUrl => after(call('cloud-auth-complete', { callbackUrl })),
-    cloudAuthCancel: () => after(call('cloud-auth-cancel')),
-    cloudAuthSignOut: () => after(call('cloud-auth-signout')),
-    apiSet: settings => after(call('api-set', settings)),
-    apiTokenCreate: payload => after(call('api-token-create', payload)),
-    apiTokenUpdate: (keyId, patch) => after(call('api-token-update', { keyId, ...patch })),
-    apiTokenRevoke: keyId => after(call('api-token-revoke', { keyId })),
-    apiAudit: (options = {}) => after(call('api-audit', options)),
+    }),
+    cloudAuthComplete: callbackUrl => post('cloud-auth-complete', { callbackUrl }),
+    cloudAuthCancel: () => post('cloud-auth-cancel'),
+    cloudAuthSignOut: () => post('cloud-auth-signout'),
+    apiSet: settings => post('api-set', settings),
+    apiTokenCreate: payload => post('api-token-create', payload),
+    apiTokenUpdate: (keyId, patch) => post('api-token-update', { keyId, ...patch }),
+    apiTokenRevoke: keyId => post('api-token-revoke', { keyId }),
+    apiAudit: (options = {}) => post('api-audit', options),
     apiAuditClear: () => call('api-audit-clear', {}),
-    imAdd: payload => after(call('im-add', payload)),
-    imUpdate: (id, patch) => after(call('im-update', { id, ...patch })),
-    imRemove: id => after(call('im-remove', { id })),
-    imPair: (id, senderId, allow) => after(call('im-pair', { id, senderId, allow })),
-    imUnpair: (id, senderId) => after(call('im-unpair', { id, senderId })),
-    imChat: (id, body) => after(call('im-chat', { id, ...body })),
-    imRetry: id => after(call('im-retry', { id })),
+    imAdd: payload => post('im-add', payload),
+    imUpdate: (id, patch) => post('im-update', { id, ...patch }),
+    imRemove: id => post('im-remove', { id }),
+    imPair: (id, senderId, allow) => post('im-pair', { id, senderId, allow }),
+    imUnpair: (id, senderId) => post('im-unpair', { id, senderId }),
+    imChat: (id, body) => post('im-chat', { id, ...body }),
+    imRetry: id => post('im-retry', { id }),
     imLoginStart: payload => call('im-login-start', payload),
     imLoginWait: payload => call('im-login-wait', payload),
-    saveCapability: capability => after(call('capability-save', capability)),
-    deleteCapability: name => after(call('capability-delete', { name })),
-    approveCapability: name => after(call('capability-approve', { name })),
-    setBotCapability: (botId, name, attached, mode = 'always') => after(call('bot-capability', { botId, name, attached, mode })),
+    saveCapability: capability => post('capability-save', capability),
+    deleteCapability: name => post('capability-delete', { name }),
+    approveCapability: name => post('capability-approve', { name }),
+    setBotCapability: (botId, name, attached, mode = 'always') => post('bot-capability', { botId, name, attached, mode }),
     pluginsList: (refresh = false) => call('plugins-list', { refresh }),
     pluginsCatalogRefresh: () => call('plugins-catalog-refresh', {}),
-    pluginsInstall: body => after(call('plugins-install', body)),
-    pluginsToggle: (id, enabled) => after(call('plugins-toggle', { id, enabled })),
-    pluginsRemove: id => after(call('plugins-remove', { id })),
+    pluginsInstall: body => post('plugins-install', body),
+    pluginsToggle: (id, enabled) => post('plugins-toggle', { id, enabled }),
+    pluginsRemove: id => post('plugins-remove', { id }),
     pluginsUpdate: (id, version) => after(call('plugins-update', { id, ...(version ? { version } : {}) })),
-    pluginsConsent: id => after(call('plugins-consent', { id })),
-    pluginsSlotSet: (slot, id) => after(call('plugins-slot-set', { slot, id })),
-    pluginsBotToggle: (id, botId, enabled) => after(call('plugins-bot-toggle', { id, botId, enabled })),
-    pluginsCustomSave: body => after(call('plugins-custom-save', body)),
-    pluginsSourceSave: body => after(call('plugins-source-save', body)),
-    pluginsSourceRemove: id => after(call('plugins-source-remove', { id })),
-    pluginsRetry: () => after(call('plugins-retry', {})),
+    pluginsConsent: id => post('plugins-consent', { id }),
+    pluginsSlotSet: (slot, id) => post('plugins-slot-set', { slot, id }),
+    pluginsBotToggle: (id, botId, enabled) => post('plugins-bot-toggle', { id, botId, enabled }),
+    pluginsCustomSave: body => post('plugins-custom-save', body),
+    pluginsSourceSave: body => post('plugins-source-save', body),
+    pluginsSourceRemove: id => post('plugins-source-remove', { id }),
+    pluginsRetry: () => post('plugins-retry', {}),
     schedules: () => call('schedules'),
     scheduleEnable: () => call('schedule-enable'),
     scheduleCreate: task => call('schedule-create', task),
@@ -739,7 +783,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     diagnosticsLog: () => call('diagnostics-log'),
     diagnosticsClear: () => call('diagnostics-clear'),
     telemetryStatus: () => call('telemetry-status'),
-    telemetryUpdate: patch => after(call('telemetry-update', patch)),
+    telemetryUpdate: patch => post('telemetry-update', patch),
     telemetryResetId: () => call('telemetry-reset-id'),
     telemetryClearLog: () => call('telemetry-clear-log'),
     telemetryClientError: payload => call('telemetry-client-error', payload).catch(() => {}),
@@ -1299,22 +1343,24 @@ export function createBrowserController({
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
       browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
       browserClearErrors: tabId => ensureBrowsers()?.clearConsoleErrors(tabId),
-      browserTakeover: bridge.views ? async (botId) => {
+      // The handoff lives on the host; the bridge's view hold is optional because
+      // DSH Desktop's browser bridge has no `views` object.
+      browserTakeover: async (botId) => {
         const result = await call('browser-takeover', { botId })
-        await bridge.views.hold(botId, true)
+        await bridge.views?.hold?.(botId, true)
         return result
-      } : undefined,
-      browserStop: bridge.views ? async (botId) => {
+      },
+      browserStop: async (botId) => {
         const result = await call('browser-stop', { botId })
-        await bridge.views.hold(botId, true)
+        await bridge.views?.hold?.(botId, true)
         return result
-      } : undefined,
+      },
       // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
-      browserGiveBack: bridge.views ? async (botId, answer = {}) => {
+      browserGiveBack: async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
-        await bridge.views.hold(botId, false)
+        await bridge.views?.hold?.(botId, false)
         return result
-      } : undefined,
+      },
       // Cookie imports, only where the bridge offers them (the desktop app): an installed
       // browser profile, a file, or pasted cookies/cURL is previewed, then applied into
       // the Bot's storage key.
@@ -1680,6 +1726,7 @@ export function assembleTeamActions({
   const storeActions = createStoreActions({ store, clearPanelYieldOnToggle })
 
   const actions = {}
+  let changesOpenSeq = 0
   const sharedActions = {
     ...baseActions,
     ...storeActions,
@@ -1702,9 +1749,15 @@ export function assembleTeamActions({
       baseActions.closeOverlay()
       if (!hadDialog) host.afterCloseOverlay?.()
     },
-    toggleDetails: (id, force) => {
+    // The panel as it was left: the same tab in front, the others beside it.
+    openPanel: (id) => {
+      const { view = 'details', side = null, worker = null, fileTab = null, rightPanel } = store.closedPanel(id) ?? {}
+      const empty = view === 'task' || (view === 'workspace' && !rightPanel?.tabs?.length)
+      ui.set(state => ({ ...state, inbox: false, details: id, view: empty ? 'details' : view, side, worker, fileTab, task: null, renaming: false, tab: null, panelYield: true }))
+    },
+    toggleDetails: (id, force, tab = null) => {
       browserCtrl.cancelPendingOpen?.()
-      baseActions.toggleDetails(id, force)
+      baseActions.toggleDetails(id, force, tab)
       host.afterToggleDetails?.()
     },
     setPanelView: (view) => {
@@ -1725,12 +1778,13 @@ export function assembleTeamActions({
     openChanges: async (changes) => {
       if (changes === null || typeof changes !== 'object'
         || typeof changes.sessionId !== 'string'
-        || !Number.isInteger(changes.seq)
-        || (host.requireChangesTurn === true && !Number.isInteger(changes.turn))) return
-      let available = false
-      try { available = (await call('changes-check', { sessionId: changes.sessionId, seq: changes.seq })) === true } catch { available = false }
-      if (!available) { actions.notice(t('These changes are no longer available')); return }
-      await host.openChanges?.(changes, actions)
+        || !Number.isInteger(changes.seq)) return
+      const seq = ++changesOpenSeq
+      const place = nav.actions.navSeq()
+      const current = () => seq === changesOpenSeq && place === nav.actions.navSeq()
+      host.cancelChanges?.()
+      const { openChanges } = await import('../changes-open.js')
+      await openChanges(changes, { current, call, actions, host })
     },
 
     steerQueued: async (sessionId) => {
@@ -1765,6 +1819,8 @@ export function assembleTeamActions({
     },
     setSurface: (mode) => {
       browserCtrl.cancelPendingOpen?.()
+      changesOpenSeq += 1
+      host.cancelChanges?.()
       return host.setSurface?.(mode, { actions })
     },
 
