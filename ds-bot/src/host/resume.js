@@ -1138,7 +1138,7 @@ export function install(rt) {
               ...reconciled,
             })
           }
-        } else if (reconciled.action === 'yielded' || deliveryStatus?.consumed === true) {
+        } else if (deliveryStatus?.consumed === true || deliveryStatus?.status === 'completed') {
           rt.markWorkDeliveredPairs?.(work, work.lastDeliveredSeq ?? work.claimedInboxSeq ?? 0, sessionId)
         }
       }
@@ -1197,11 +1197,29 @@ export function install(rt) {
           : (Number.isInteger(work.activeTurn) ? { turn: work.activeTurn } : undefined)
 
         if (!query) {
+          if (work.status === 'stopping') {
+            if (work.kind === 'foreground') {
+              coordDb.recoverStrandedForegroundWork?.(work.workId, { reason: 'restart_stopping_foreground', allowStopping: true })
+            } else {
+              const settled = coordDb.settleWork({
+                workId: work.workId,
+                outcome: 'stopped',
+                force: true,
+                error: { code: 'work/stopped', message: 'Stopped before host restart' },
+              })
+              if (settled.settled) rt.emitWorkSettled?.({ outcome: 'stopped', ...settled })
+            }
+            continue
+          }
           // Direct-dispatched `task` works without a durable delivery key or unread inbox messages
           // (e.g. legacy `state.json` left-over tasks) cannot be replayed via `kickScheduler`; let
           // `reconcileTasksAfterRestart` inspect and settle them as `interrupted`.
           if (work.kind === 'task' && coordDb.listInbox(work.workId, { unreadOnly: true, includeNotes: false, limit: 1 }).length === 0) {
             if (emptyWorkShell(coordDb, work)) dropEmptyShell(coordDb, work)
+            continue
+          }
+          if (work.kind === 'foreground') {
+            coordDb.recoverStrandedForegroundWork?.(work.workId, { reason: 'restart_no_delivery_key' })
             continue
           }
           if (emptyWorkShell(coordDb, work)) {
@@ -1338,7 +1356,29 @@ export function install(rt) {
             if (target !== undefined) pendingSecretTargetIds.add(target.targetId)
           }
         }
-        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, pendingSecretTargetIds })
+        // Pending question/view cards are the only live owners of `user_question`
+        // waits: a wait whose card is gone from both maps can never be answered and
+        // would leave its work parked in `waiting` forever after a restart.
+        const pendingQuestionCards = []
+        for (const [sessionId, card] of Object.entries(rt.state.questions ?? {})) {
+          if (card === undefined || card === null) continue
+          const cardId = typeof card.id === 'string' && card.id !== '' ? card.id : undefined
+          pendingQuestionCards.push({
+            cardKind: 'question',
+            ...(cardId === undefined ? { targetId: `question:${sessionId}` } : { cardId }),
+            ...(typeof card.callId === 'string' && card.callId !== '' ? { callId: card.callId } : {}),
+          })
+        }
+        for (const [sessionId, card] of Object.entries(rt.state.views ?? {})) {
+          if (card === undefined || card === null) continue
+          const viewId = typeof card.id === 'string' && card.id !== '' ? card.id : undefined
+          pendingQuestionCards.push({
+            cardKind: 'view',
+            ...(viewId === undefined ? { targetId: `view:${sessionId}` } : { cardId: viewId }),
+            ...(typeof card.callId === 'string' && card.callId !== '' ? { callId: card.callId } : {}),
+          })
+        }
+        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, pendingSecretTargetIds, pendingQuestionCards })
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
