@@ -266,6 +266,30 @@ function inAnHour() {
   date.setMinutes(0, 0, 0)
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:00`
 }
+// The "when" fields are plain text (no native date/time pickers): a time is
+// typed as HH:mm on the same rule the host enforces, and a one-off moment as
+// YYYY-MM-DDTHH:mm in the local zone. Each field shows its own verdict beside
+// itself and blocks the submit, so a typo never reaches the host as a schedule.
+const TIME_TEXT = /^([01]\d|2[0-3]):[0-5]\d$/
+const AT_TEXT = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)$/
+function timeError(value) {
+  if (value === '') return t('Pick a time of day')
+  if (!TIME_TEXT.test(value)) return t('Use HH:mm, for example 09:00')
+  return ''
+}
+function atError(value) {
+  if (value === '') return t('Pick a date and time')
+  const match = AT_TEXT.exec(value)
+  // The shape check also covers the ranges: month 13 or hour 25 is still the
+  // wrong shape to a reader, so it reads as "use the format", not "no such date".
+  if (match === null || Number(match[2]) < 1 || Number(match[2]) > 12 || Number(match[4]) > 23 || Number(match[5]) > 59) return t('Use YYYY-MM-DD HH:mm')
+  const date = new Date(value)
+  // Date.parse accepts impossible dates by rolling them over (Feb 30 -> Mar 1),
+  // so the calendar is checked against the typed digits as well.
+  if (!Number.isFinite(date.getTime()) || date.getFullYear() !== Number(match[1]) || date.getMonth() !== Number(match[2]) - 1 || date.getDate() !== Number(match[3])) return t('That date does not exist')
+  if (date.getTime() <= Date.now()) return t('Pick a time in the future')
+  return ''
+}
 const KINDS = [['at', 'Once'], ['daily', 'Every day'], ['weekly', 'Every week'], ['every', 'Repeat']]
 const UNITS = [['minutes', 1, 'minutes'], ['hours', 60, 'hours'], ['days', 1440, 'days']]
 const SCRIPT_PLACEHOLDER = 'const res = await tools.web_fetch({ url: "https://example.com/status" });\nif (!res.body.content.includes("ERROR")) return null;\nreturn "Service check failed — inspect latest status.";'
@@ -304,10 +328,13 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
       }
     }
   }
-  const validAt = kind !== 'at' || (at !== '' && Number.isFinite(Date.parse(at)))
+  const timeFault = kind === 'daily' || kind === 'weekly' ? timeError(time) : ''
+  const atFault = kind === 'at' ? atError(at) : ''
+  const validAt = kind !== 'at' || atFault === ''
   const validDays = kind !== 'weekly' || weekdays.length > 0
   const validEvery = kind !== 'every' || (Number.isFinite(Number(count)) && Number(count) >= 1)
   const validBody = mode === 'script' ? script.trim() !== '' : prompt.trim() !== ''
+  const validTime = timeFault === ''
   const timing = () => {
     if (kind === 'at') {
       const parsed = new Date(at)
@@ -400,11 +427,17 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('When'))),
       h(Segmented, { label: t('When'), value: kind }, KINDS.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': kind === id, onClick: () => { setKindTouched(true); setKind(id) } }, t(label)))),
       h('div', { key: kind, className: 'bt-task-when bt-veil' },
-        kind === 'at' ? h('input', { className: 'bt-input', type: 'datetime-local', value: at, 'aria-label': t('Date and time'), onChange: event => setAt(event.target.value) }) : null,
+        // Text fields on the page's own bt-input carrier; the verdict sits under the
+        // field (bt-danger, the form's existing error ink) and the submit is disabled.
+        kind === 'at' ? h('div', { className: 'bt-task-field' },
+          h('input', { className: 'bt-input', type: 'text', inputMode: 'numeric', autoComplete: 'off', spellCheck: false, placeholder: 'YYYY-MM-DD HH:mm', maxLength: 16, value: at, 'aria-label': t('Date and time'), 'aria-invalid': atFault === '' ? undefined : 'true', 'aria-describedby': atFault === '' ? undefined : 'bt-task-at-error', onChange: event => setAt(event.target.value) }),
+          atFault === '' ? null : h('span', { id: 'bt-task-at-error', className: 'bt-danger bt-set-hint', role: 'alert' }, atFault)) : null,
         kind === 'weekly' ? h('div', { className: 'bt-task-days', role: 'group', 'aria-label': t('Days') }, [1, 2, 3, 4, 5, 6, 7].map(day => h('button', {
           key: day, type: 'button', className: 'bt-task-day', 'aria-pressed': weekdays.includes(day), onClick: () => toggleDay(day),
         }, when(Date.UTC(2024, 0, day), { weekday: 'narrow', timeZone: 'UTC' })))) : null,
-        kind === 'daily' || kind === 'weekly' ? h('input', { className: 'bt-input bt-task-time', type: 'time', value: time, 'aria-label': t('Time'), onChange: event => setTime(event.target.value) }) : null,
+        kind === 'daily' || kind === 'weekly' ? h('div', { className: 'bt-task-field' },
+          h('input', { className: 'bt-input bt-task-time', type: 'text', inputMode: 'numeric', autoComplete: 'off', spellCheck: false, placeholder: 'HH:mm', maxLength: 5, value: time, 'aria-label': t('Time'), 'aria-invalid': timeFault === '' ? undefined : 'true', 'aria-describedby': timeFault === '' ? undefined : 'bt-task-time-error', onChange: event => setTime(event.target.value) }),
+          timeFault === '' ? null : h('span', { id: 'bt-task-time-error', className: 'bt-danger bt-set-hint', role: 'alert' }, timeFault)) : null,
         kind === 'every' ? h(Fragment, null,
           h('span', { className: 'bt-task-every' }, t('Every')),
           h('input', { className: 'bt-input bt-task-count', type: 'number', min: 1, value: count, 'aria-label': t('How many'), onChange: event => setCount(event.target.value) }),
@@ -422,7 +455,7 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
         ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || testing || !target || script.trim() === '', onClick: testScript }, testing ? t('Testing…') : t('Test check'))
         : null,
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onCancel }, t('Cancel')),
-      h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: busy || !target || title.trim() === '' || !validBody || !validAt || !validDays || !validEvery }, busy ? t('Creating…') : t('Create task'))))
+      h('button', { type: 'submit', className: 'bt-send bt-soft-sm', disabled: busy || !target || title.trim() === '' || !validBody || !validAt || !validDays || !validEvery || !validTime }, busy ? t('Creating…') : t('Create task'))))
 }
 
 // Settings has no schedule service to show: either the DSH schedule plugin is off
@@ -649,6 +682,10 @@ export const SCHEDULE_CSS = `
 .bt-task-when{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:4px}
 .bt-task-when .bt-input{width:auto;height:34px}
 .bt-task-time{min-width:116px}
+.bt-task-field{display:flex;flex-direction:column;gap:4px;flex:0 1 auto}
+.bt-task-field>.bt-input{width:116px;min-width:116px;flex:none}
+.bt-task-field>.bt-input:not(.bt-task-time){width:201px;min-width:201px}
+.bt-task-field .bt-set-hint{font-size:12px;line-height:16px}
 .bt-task-count{width:76px!important}
 .bt-task-unit{width:auto;height:34px}
 .bt-task-every{font-size:13px;color:var(--bt-ink-2)}

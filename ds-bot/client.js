@@ -2475,6 +2475,9 @@ var init_zh = __esm({
       "Pick a date and time": "选一个日期和时间",
       "Pick a time in the future": "选一个将来的时间",
       "Pick a time of day": "选一个时间",
+      "Use HH:mm, for example 09:00": "按 HH:mm 填写，例如 09:00",
+      "Use YYYY-MM-DD HH:mm": "按 YYYY-MM-DD HH:mm 填写",
+      "That date does not exist": "这个日期不存在",
       "Pick at least one day": "至少选一天",
       "Repeat every 1 minute to 7 days": "重复间隔要在 1 分钟到 7 天之间",
       "Pick when it runs": "选择什么时候运行",
@@ -4805,6 +4808,9 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "That date does not exist": "その日付は存在しません",
+      "Use YYYY-MM-DD HH:mm": "YYYY-MM-DD HH:mm の形式で入力してください",
+      "Use HH:mm, for example 09:00": "HH:mm の形式で入力してください（例: 09:00）",
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
       "Profile id": "プロファイル ID",
       "When should Router pick this profile?": "使う場面",
@@ -12319,6 +12325,9 @@ var init_ko = __esm({
       "Pick a date and time": "날짜와 시간을 선택하세요",
       "Pick a time in the future": "미래의 시간을 선택하세요",
       "Pick a time of day": "시간을 선택하세요",
+      "Use HH:mm, for example 09:00": "HH:mm 형식으로 입력하세요. 예: 09:00",
+      "Use YYYY-MM-DD HH:mm": "YYYY-MM-DD HH:mm 형식으로 입력하세요",
+      "That date does not exist": "존재하지 않는 날짜입니다",
       "Pick at least one day": "최소 하나의 요일을 선택하세요",
       "Repeat every 1 minute to 7 days": "반복 주기는 1분에서 7일 사이여야 합니다",
       "Pick when it runs": "실행 시점을 선택하세요",
@@ -17524,6 +17533,9 @@ var init_es = __esm({
       "Pick a date and time": "Elige una fecha y una hora",
       "Pick a time in the future": "Elige una hora en el futuro",
       "Pick a time of day": "Elige una hora del día",
+      "Use HH:mm, for example 09:00": "Usa HH:mm, por ejemplo 09:00",
+      "Use YYYY-MM-DD HH:mm": "Usa YYYY-MM-DD HH:mm",
+      "That date does not exist": "Esa fecha no existe",
       "Pick at least one day": "Elige al menos un día",
       "Repeat every 1 minute to 7 days": "Repite cada entre 1 minuto y 7 días",
       "Pick when it runs": "Elige cuándo se ejecuta",
@@ -20375,6 +20387,9 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "That date does not exist": "Cette date n'existe pas",
+      "Use YYYY-MM-DD HH:mm": "Utilise YYYY-MM-DD HH:mm",
+      "Use HH:mm, for example 09:00": "Utilise HH:mm, par exemple 09:00",
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file} : {bytes} octets, {lines} lignes non vides dont {distinct} distinctes.",
       "Profile id": "ID du profil",
       "When should Router pick this profile?": "Quand l’utiliser",
@@ -27889,6 +27904,9 @@ var init_de = __esm({
       "Pick a date and time": "Wähle Datum und Uhrzeit",
       "Pick a time in the future": "Wähle einen Zeitpunkt in der Zukunft",
       "Pick a time of day": "Wähle eine Uhrzeit",
+      "Use HH:mm, for example 09:00": "Verwende HH:mm, zum Beispiel 09:00",
+      "Use YYYY-MM-DD HH:mm": "Verwende YYYY-MM-DD HH:mm",
+      "That date does not exist": "Dieses Datum existiert nicht",
       "Pick at least one day": "Wähle mindestens einen Tag",
       "Repeat every 1 minute to 7 days": "Das Wiederholungsintervall muss zwischen 1 Minute und 7 Tagen liegen",
       "Pick when it runs": "Wähle den Ausführungszeitpunkt",
@@ -79704,6 +79722,22 @@ function inAnHour() {
   date.setMinutes(0, 0, 0);
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:00`;
 }
+var TIME_TEXT = /^([01]\d|2[0-3]):[0-5]\d$/;
+var AT_TEXT = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)$/;
+function timeError(value) {
+  if (value === "") return t("Pick a time of day");
+  if (!TIME_TEXT.test(value)) return t("Use HH:mm, for example 09:00");
+  return "";
+}
+function atError(value) {
+  if (value === "") return t("Pick a date and time");
+  const match = AT_TEXT.exec(value);
+  if (match === null || Number(match[2]) < 1 || Number(match[2]) > 12 || Number(match[4]) > 23 || Number(match[5]) > 59) return t("Use YYYY-MM-DD HH:mm");
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.getFullYear() !== Number(match[1]) || date.getMonth() !== Number(match[2]) - 1 || date.getDate() !== Number(match[3])) return t("That date does not exist");
+  if (date.getTime() <= Date.now()) return t("Pick a time in the future");
+  return "";
+}
 var KINDS = [["at", "Once"], ["daily", "Every day"], ["weekly", "Every week"], ["every", "Repeat"]];
 var UNITS = [["minutes", 1, "minutes"], ["hours", 60, "hours"], ["days", 1440, "days"]];
 var SCRIPT_PLACEHOLDER = 'const res = await tools.web_fetch({ url: "https://example.com/status" });\nif (!res.body.content.includes("ERROR")) return null;\nreturn "Service check failed — inspect latest status.";';
@@ -79742,10 +79776,13 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
       }
     }
   };
-  const validAt = kind !== "at" || at3 !== "" && Number.isFinite(Date.parse(at3));
+  const timeFault = kind === "daily" || kind === "weekly" ? timeError(time) : "";
+  const atFault = kind === "at" ? atError(at3) : "";
+  const validAt = kind !== "at" || atFault === "";
   const validDays = kind !== "weekly" || weekdays.length > 0;
   const validEvery = kind !== "every" || Number.isFinite(Number(count)) && Number(count) >= 1;
   const validBody = mode === "script" ? script.trim() !== "" : prompt.trim() !== "";
+  const validTime = timeFault === "";
   const timing = () => {
     if (kind === "at") {
       const parsed = new Date(at3);
@@ -79871,7 +79908,14 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
       (0, import_react56.createElement)(
         "div",
         { key: kind, className: "bt-task-when bt-veil" },
-        kind === "at" ? (0, import_react56.createElement)("input", { className: "bt-input", type: "datetime-local", value: at3, "aria-label": t("Date and time"), onChange: (event) => setAt(event.target.value) }) : null,
+        // Text fields on the page's own bt-input carrier; the verdict sits under the
+        // field (bt-danger, the form's existing error ink) and the submit is disabled.
+        kind === "at" ? (0, import_react56.createElement)(
+          "div",
+          { className: "bt-task-field" },
+          (0, import_react56.createElement)("input", { className: "bt-input", type: "text", inputMode: "numeric", autoComplete: "off", spellCheck: false, placeholder: "YYYY-MM-DD HH:mm", maxLength: 16, value: at3, "aria-label": t("Date and time"), "aria-invalid": atFault === "" ? void 0 : "true", "aria-describedby": atFault === "" ? void 0 : "bt-task-at-error", onChange: (event) => setAt(event.target.value) }),
+          atFault === "" ? null : (0, import_react56.createElement)("span", { id: "bt-task-at-error", className: "bt-danger bt-set-hint", role: "alert" }, atFault)
+        ) : null,
         kind === "weekly" ? (0, import_react56.createElement)("div", { className: "bt-task-days", role: "group", "aria-label": t("Days") }, [1, 2, 3, 4, 5, 6, 7].map((day) => (0, import_react56.createElement)("button", {
           key: day,
           type: "button",
@@ -79879,7 +79923,12 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
           "aria-pressed": weekdays.includes(day),
           onClick: () => toggleDay(day)
         }, when2(Date.UTC(2024, 0, day), { weekday: "narrow", timeZone: "UTC" })))) : null,
-        kind === "daily" || kind === "weekly" ? (0, import_react56.createElement)("input", { className: "bt-input bt-task-time", type: "time", value: time, "aria-label": t("Time"), onChange: (event) => setTime(event.target.value) }) : null,
+        kind === "daily" || kind === "weekly" ? (0, import_react56.createElement)(
+          "div",
+          { className: "bt-task-field" },
+          (0, import_react56.createElement)("input", { className: "bt-input bt-task-time", type: "text", inputMode: "numeric", autoComplete: "off", spellCheck: false, placeholder: "HH:mm", maxLength: 5, value: time, "aria-label": t("Time"), "aria-invalid": timeFault === "" ? void 0 : "true", "aria-describedby": timeFault === "" ? void 0 : "bt-task-time-error", onChange: (event) => setTime(event.target.value) }),
+          timeFault === "" ? null : (0, import_react56.createElement)("span", { id: "bt-task-time-error", className: "bt-danger bt-set-hint", role: "alert" }, timeFault)
+        ) : null,
         kind === "every" ? (0, import_react56.createElement)(
           import_react56.Fragment,
           null,
@@ -79902,7 +79951,7 @@ function TaskForm({ roster, actions, start, canPrompt = true, canScript = false,
       { className: "bt-set-row bt-task-foot" },
       mode === "script" && typeof actions.scheduleTest === "function" ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || testing || !target || script.trim() === "", onClick: testScript }, testing ? t("Testing…") : t("Test check")) : null,
       (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onCancel }, t("Cancel")),
-      (0, import_react56.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: busy || !target || title.trim() === "" || !validBody || !validAt || !validDays || !validEvery }, busy ? t("Creating…") : t("Create task"))
+      (0, import_react56.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: busy || !target || title.trim() === "" || !validBody || !validAt || !validDays || !validEvery || !validTime }, busy ? t("Creating…") : t("Create task"))
     )
   );
 }
@@ -80146,6 +80195,10 @@ var SCHEDULE_CSS = `
 .bt-task-when{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding-top:4px}
 .bt-task-when .bt-input{width:auto;height:34px}
 .bt-task-time{min-width:116px}
+.bt-task-field{display:flex;flex-direction:column;gap:4px;flex:0 1 auto}
+.bt-task-field>.bt-input{width:116px;min-width:116px;flex:none}
+.bt-task-field>.bt-input:not(.bt-task-time){width:201px;min-width:201px}
+.bt-task-field .bt-set-hint{font-size:12px;line-height:16px}
 .bt-task-count{width:76px!important}
 .bt-task-unit{width:auto;height:34px}
 .bt-task-every{font-size:13px;color:var(--bt-ink-2)}
