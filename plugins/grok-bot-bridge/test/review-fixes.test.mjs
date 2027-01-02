@@ -16,6 +16,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import { syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
 import { startFakeWebhook } from "./harness/fake-webhook.mjs";
 import {
   buildServerEnv,
@@ -2250,6 +2251,36 @@ test("ownerScope migration blocks active old-scope server, in-flight delegations
       const clean = await ledger.migrateOwnerScope({ fromScope, toScope, drainWaitMs: 50 });
       assert.equal(clean.jobsMigrated, 1);
       assert.equal((await ledger.getJob(sneakyJobId)).ownerScope, toScope);
+
+      // 4. server.js fails closed at startup when .migration.lock is active (refuses to serve).
+      const lockDir = path.join(stateDir, ".migration.lock");
+      fs.mkdirSync(lockDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(lockDir, "owner-live0001"),
+        `${JSON.stringify({ pid: process.pid, host: os.hostname(), createdAt: Date.now() })}\n`,
+        "utf8",
+      );
+      try {
+        const serverPath = fileURLToPath(new URL("../server.js", import.meta.url));
+        const res = spawnSync(process.execPath, [serverPath], {
+          input: "",
+          encoding: "utf8",
+          timeout: 10_000,
+          env: {
+            ...process.env,
+            GROKBOT_BRIDGE_TEST_MODE: "1",
+            GROKBOT_BRIDGE_TEST_HARNESS_URL: "http://127.0.0.1:18080/hooks/test",
+            GROKBOT_BRIDGE_TEST_KEY: "test-key-migstart01",
+            GROKBOT_BRIDGE_STATE_DIR: stateDir,
+          },
+        });
+        assert.notEqual(res.status, 0, "server.js must refuse to start while .migration.lock is held");
+        assert.match(res.stderr, /refusing to start|migration/i);
+        const serversDir = path.join(stateDir, ".servers");
+        assert.equal(!fs.existsSync(serversDir) || fs.readdirSync(serversDir).length === 0, true, "server marker must not remain when startup refuses");
+      } finally {
+        fs.rmSync(lockDir, { recursive: true, force: true });
+      }
     } finally {
       fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }

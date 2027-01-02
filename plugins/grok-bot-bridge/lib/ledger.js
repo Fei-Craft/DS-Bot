@@ -1279,16 +1279,19 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
 
       // Post-pass verification: fail closed if an old-scope server started or
       // wrote new old-scope records concurrently during the migration window.
-      migrationLock.assertHeld()
-      const activeAfter = await findActiveServers({ matchingScope: fromScope })
-      if (activeAfter.length > 0) {
-        const pids = activeAfter.map((s) => s.pid).join(', ')
-        const err = new Error(
-          `old-scope bridge server became active during migration on ${stateDir} (pid: ${pids}); stop the old server and re-run migration`,
-        )
-        err.code = 'migration_blocked_active_server'
-        throw err
+      const assertNoActiveOldServers = async () => {
+        migrationLock.assertHeld()
+        const activeAfter = await findActiveServers({ matchingScope: fromScope })
+        if (activeAfter.length > 0) {
+          const pids = activeAfter.map((s) => s.pid).join(', ')
+          const err = new Error(
+            `old-scope bridge server became active during migration on ${stateDir} (pid: ${pids}); stop the old server and re-run migration`,
+          )
+          err.code = 'migration_blocked_active_server'
+          throw err
+        }
       }
+      await assertNoActiveOldServers()
       let remainingJobs = []
       try { remainingJobs = await readdir(jobsDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
       for (const file of remainingJobs) {
@@ -1322,6 +1325,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
           throw err
         }
       }
+      await assertNoActiveOldServers()
 
       return summary
     }, { ...lockOptions, label: 'owner-migration' })

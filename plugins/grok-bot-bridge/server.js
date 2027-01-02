@@ -66,7 +66,8 @@ async function main() {
     try {
       unregisterServer = await ledger.registerServer({ ownerScope: ownerScopeOf(config) })
     } catch (error) {
-      log(`failed to register active server marker: ${error?.message ?? String(error)}`)
+      log(`failed to register active server marker; refusing to start: ${error?.message ?? String(error)}`)
+      throw error
     }
   }
 
