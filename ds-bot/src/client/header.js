@@ -33,6 +33,9 @@ const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24'
 const MEMORY_NOTICE_MS = 3_200
 const noNews = select => select({})
 const noConn = () => null
+const TAIL_ATTR = 'data-bt-following-tail'
+const TO_BOTTOM_SEL = '[data-bt-to-bottom]'
+const isDesktopDoc = () => typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')
 
 // True while the latest memory change of the Bots in this conversation is news.
 function useMemoryNotice(ids, useMemoryNews) {
@@ -104,7 +107,7 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
       lastMounted = mounted
       mountedRef.current?.(mounted)
     }
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) {
+    if (isDesktopDoc()) {
       setPortal(null)
       report(false)
       return undefined
@@ -298,7 +301,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useUserQuestions, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useUserQuestions, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory, screenShare = null, screenShareState = null, screenSharePod = null }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -327,7 +330,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   })
   const suppressOpeningSep = cleanHistory && cleanHistoryMounted
   useEffect(() => {
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    if (isDesktopDoc()) return undefined
     const next = !suppressOpeningSep && opening ? JSON.stringify(opening) : ''
     const style = document.body?.style
     if (!style) return undefined
@@ -485,7 +488,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   // Desktop mode sets the native textarea placeholder attribute directly and skips mutating `document.body.style`.
   const placeholderText = name ? t('Message {name}', { name }) : t('Message')
   useEffect(() => {
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return
+    if (isDesktopDoc()) return
     const style = document.body?.style
     if (!style) return
     const next = JSON.stringify(placeholderText)
@@ -513,14 +516,14 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   // Desktop mode sets `data-bt-room` directly on `.dsb-chat` to avoid invalidating the sidebar.
   const isRoomHeader = Boolean(room)
   useEffect(() => {
-    if (!isRoomHeader || typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    if (!isRoomHeader || isDesktopDoc()) return undefined
     document.body.dataset.btRoom = ''
     return () => { delete document.body.dataset.btRoom }
   }, [isRoomHeader])
   // The app puts the Bot's tint on `.dsb-chat` (app/ui/src/chat.js); here the body carries it.
   const tintColor = bot === undefined ? undefined : bot.color ?? 'gray'
   useEffect(() => {
-    if (tintColor === undefined || typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    if (tintColor === undefined || isDesktopDoc()) return undefined
     const { dataset, style } = document.body
     if (!dataset || !style?.setProperty) return undefined
     for (const [name, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name, value)
@@ -543,6 +546,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const memberWorkExpandable = memberWorkItems > 1
   const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
+  // A first pick opens the dialog alone, so the pod belongs to a chat that already holds a
+  // stream. The pod itself (dot, copy, source name, preview panel) is composed by the lazy
+  // screen-share module, so none of its look reaches the cold bundle.
+  const showScreenShare = Boolean(screenShareState && subjectId && screenShareState.chatId === subjectId
+    && !away && (screenShareState.phase === 'live' || screenShareState.phase === 'paused'))
   const voiceTarget = useUi(state => state.voice)
   const liveVoiceSelected = isSameLiveTarget(roster, sessionId, voiceTarget)
   const showLiveVoice = !away && room === undefined && liveVoiceSelected
@@ -565,7 +573,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const pendingWorkers = !away && (room ? currentPart(room) : bot?.sessionId) === sessionId ? workerOwner?.workers?.filter(isWorkerPending).length ?? 0 : 0
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
-  const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
+  const activeExtraPod = !externalPodOpen && openExtraPod && openExtraPod.sessionId === sessionId ? openExtraPod.id : null
   useEffect(() => {
     if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null)
   }, [openExtraPod, sessionId])
@@ -575,7 +583,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
+    else if (activeExtraPod === 'screen-share' && !showScreenShare) setOpenExtraPod(null)
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable, showScreenShare])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -593,8 +602,19 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
+  const screenShareOpen = activeExtraPod === 'screen-share' && showScreenShare
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    showScreenShare && screenSharePod ? {
+      id: 'screen-share',
+      node: h(screenSharePod, {
+        controller: screenShare,
+        snapshot: screenShareState,
+        open: screenShareOpen,
+        onClick: () => toggleExtraPod('screen-share'),
+      }),
+      open: screenShareOpen,
+    } : null,
     showLiveVoice ? {
       id: 'live-voice',
       node: h(LiveVoicePod, {
@@ -666,7 +686,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen || screenShareOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
@@ -721,12 +741,12 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
 export function pinWatch() {
   let button = null
   return (scroller) => {
-    const following = scroller.getAttribute?.('data-bt-following-tail')
+    const following = scroller.getAttribute?.(TAIL_ATTR)
     if (following === 'true') return false
     if (following === 'false') return true
     if (button?.isConnected && (scroller.contains(button) || scroller.parentElement?.contains(button))) return true
-    button = scroller.querySelector?.('[data-bt-to-bottom]')
-      ?? scroller.parentElement?.querySelector?.('[data-bt-to-bottom]')
+    button = scroller.querySelector?.(TO_BOTTOM_SEL)
+      ?? scroller.parentElement?.querySelector?.(TO_BOTTOM_SEL)
       ?? null
     return button !== null
   }
@@ -767,15 +787,15 @@ export function useTranscriptView(headRef) {
     })
     const bindScrollerObserver = (scroller) => {
       observer.disconnect()
-      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.('data-bt-following-tail'))
+      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.(TAIL_ATTR))
       if (!scroller) return
       // Both desktop `Chat` and DSH plugin mode (`adapter-dsh.js`) publish
       // `data-bt-following-tail`, and DSH writes `--dsh-composer-height` to
       // `scroller.style`. Avoid `childList + subtree` unless a host omits the flag.
       if (watchedHasTailAttr) {
-        observer.observe(scroller, { attributes: true, attributeFilter: ['data-bt-following-tail', 'style'] })
+        observer.observe(scroller, { attributes: true, attributeFilter: [TAIL_ATTR, 'style'] })
       } else {
-        observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-bt-following-tail', 'style'] })
+        observer.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: [TAIL_ATTR, 'style'] })
       }
     }
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
@@ -799,7 +819,7 @@ export function useTranscriptView(headRef) {
         }
         layoutDirty = true
       } else if (scroller) {
-        const hasTailAttr = Boolean(scroller.hasAttribute?.('data-bt-following-tail'))
+        const hasTailAttr = Boolean(scroller.hasAttribute?.(TAIL_ATTR))
         if (hasTailAttr !== watchedHasTailAttr) bindScrollerObserver(scroller)
         if (headNode !== watchedHead) {
           if (watchedHead) ro?.unobserve?.(watchedHead)
@@ -899,7 +919,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const toLatest = () => {
     const scroller = document.querySelector('[data-bt-scroll]')
     const scope = scroller?.closest?.('[data-bt-center]') ?? scroller?.parentElement ?? document
-    const back = scope?.querySelector?.('[data-bt-to-bottom]')
+    const back = scope?.querySelector?.(TO_BOTTOM_SEL)
     if (back) back.click()
     else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
   }

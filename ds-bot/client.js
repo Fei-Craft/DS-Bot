@@ -50,6 +50,36 @@ var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Share paused": "共享已暂停",
+      "Share": "共享",
+      "Screens": "屏幕",
+      "Windows": "窗口",
+      "Screen sharing": "屏幕共享",
+      "Screen sharing paused": "屏幕共享已暂停",
+      "Share screen": "共享屏幕",
+      "Screen share preview": "屏幕共享预览",
+      "Shared screen": "共享的屏幕",
+      "Source type": "来源类型",
+      "No sources found": "没有找到可共享的来源",
+      "Untitled": "未命名",
+      "this chat": "当前聊天",
+      "Pause screen sharing": "暂停屏幕共享",
+      "Resume screen sharing": "继续屏幕共享",
+      "Switch source": "切换来源",
+      "Stop screen sharing": "停止屏幕共享",
+      "Choose what to share": "选择要共享的内容",
+      "Screen recording permission is blocked": "屏幕录制权限被阻止",
+      "Screen sharing failed. Try again.": "屏幕共享失败，请重试。",
+      "If screen sharing is blocked, check your browser site permissions.": "如果屏幕共享被阻止，请检查浏览器的网站权限。",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中允许 DS Bot 录制屏幕，然后重试。",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "这块屏幕会与 {name} 共享。你每次发送消息时，当前画面都会作为图片附带发送。",
+      "In group chats, the screenshot is attached as a group message image.": "在群聊中，截图会作为群消息图片发送。",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "当前模型不接受图片。请选择支持图片的模型，或暂停屏幕共享。",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "屏幕共享画面尚未就绪。暂停屏幕共享后即可发送消息。",
+      "Could not capture the screen. Pause screen sharing to send your message.": "无法截取屏幕。暂停屏幕共享后即可发送消息。",
+      "Screen share too large. Pause sharing.": "屏幕共享图片过大。暂停屏幕共享后即可发送消息。",
+      "Message not sent because the draft changed. Send it again.": "消息内容已更改，未发送。请重新发送。",
+      "Message not sent because screen sharing changed. Send it again.": "屏幕共享状态已更改，消息未发送。请重新发送。",
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} 字节，{lines} 个非空行，去重后 {distinct} 行。",
       "Profile id": "预设 ID",
       "When should Router pick this profile?": "什么时候用它",
@@ -4805,6 +4835,36 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Share paused": "共有は一時停止中",
+      "Share": "共有",
+      "Screens": "画面",
+      "Windows": "ウィンドウ",
+      "Screen sharing": "画面共有",
+      "Screen sharing paused": "画面共有は一時停止中",
+      "Share screen": "画面を共有",
+      "Screen share preview": "画面共有プレビュー",
+      "Shared screen": "共有中の画面",
+      "Source type": "共有元の種類",
+      "No sources found": "共有できるソースが見つかりません",
+      "Untitled": "無題",
+      "this chat": "このチャット",
+      "Pause screen sharing": "画面共有を一時停止",
+      "Resume screen sharing": "画面共有を再開",
+      "Switch source": "共有元を切り替え",
+      "Stop screen sharing": "画面共有を停止",
+      "Choose what to share": "共有する画面を選択",
+      "Screen recording permission is blocked": "画面収録の権限が許可されていません",
+      "Screen sharing failed. Try again.": "画面共有に失敗しました。もう一度お試しください。",
+      "If screen sharing is blocked, check your browser site permissions.": "画面共有がブロックされている場合は、ブラウザーのサイト権限を確認してください。",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "システム設定 → プライバシーとセキュリティ → 画面収録とシステム音声収録 で DS Bot に画面収録を許可してから、もう一度お試しください。",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "この画面は {name} と共有されます。メッセージを送信するたびに、現在の画面が画像として添付されます。",
+      "In group chats, the screenshot is attached as a group message image.": "グループチャットでは、スクリーンショットはグループメッセージの画像として送信されます。",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "現在のモデルは画像に対応していません。画像に対応したモデルを選ぶか、画面共有を一時停止してください。",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "画面共有のフレームがまだ準備できていません。画面共有を一時停止してからメッセージを送信してください。",
+      "Could not capture the screen. Pause screen sharing to send your message.": "画面をキャプチャできませんでした。画面共有を一時停止してからメッセージを送信してください。",
+      "Screen share too large. Pause sharing.": "画面共有の画像が大きすぎます。画面共有を一時停止してからメッセージを送信してください。",
+      "Message not sent because the draft changed. Send it again.": "下書きが変更されたため、メッセージは送信されませんでした。もう一度送信してください。",
+      "Message not sent because screen sharing changed. Send it again.": "画面共有の状態が変わったため、メッセージは送信されませんでした。もう一度送信してください。",
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} バイト、空行を除く {lines} 行、重複を除く {distinct} 行。",
       "Profile id": "プロファイル ID",
       "When should Router pick this profile?": "使う場面",
@@ -9965,6 +10025,36 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Share paused": "공유 일시중지됨",
+      "Share": "공유",
+      "Screens": "화면",
+      "Windows": "창",
+      "Screen sharing": "화면 공유",
+      "Screen sharing paused": "화면 공유 일시중지됨",
+      "Share screen": "화면 공유",
+      "Screen share preview": "화면 공유 미리보기",
+      "Shared screen": "공유 중인 화면",
+      "Source type": "소스 유형",
+      "No sources found": "공유할 소스를 찾을 수 없습니다",
+      "Untitled": "제목 없음",
+      "this chat": "이 채팅",
+      "Pause screen sharing": "화면 공유 일시중지",
+      "Resume screen sharing": "화면 공유 재개",
+      "Switch source": "소스 전환",
+      "Stop screen sharing": "화면 공유 중지",
+      "Choose what to share": "공유할 화면 선택",
+      "Screen recording permission is blocked": "화면 기록 권한이 차단되었습니다",
+      "Screen sharing failed. Try again.": "화면 공유에 실패했습니다. 다시 시도하세요.",
+      "If screen sharing is blocked, check your browser site permissions.": "화면 공유가 차단되면 브라우저의 사이트 권한을 확인하세요.",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 DS Bot의 화면 기록을 허용한 뒤 다시 시도하세요.",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "이 화면은 {name}에서 공유됩니다. 메시지를 보낼 때마다 현재 화면이 이미지로 첨부됩니다.",
+      "In group chats, the screenshot is attached as a group message image.": "그룹 채팅에서는 스크린샷이 그룹 메시지 이미지로 전송됩니다.",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "현재 모델은 이미지를 지원하지 않습니다. 이미지를 지원하는 모델을 선택하거나 화면 공유를 일시중지하세요.",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "화면 공유 화면이 아직 준비되지 않았습니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
+      "Could not capture the screen. Pause screen sharing to send your message.": "화면을 캡처하지 못했습니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
+      "Screen share too large. Pause sharing.": "화면 공유 이미지가 너무 큽니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
+      "Message not sent because the draft changed. Send it again.": "초안이 변경되어 메시지를 보내지 않았습니다. 다시 보내 주세요.",
+      "Message not sent because screen sharing changed. Send it again.": "화면 공유 상태가 변경되어 메시지를 보내지 않았습니다. 다시 보내 주세요.",
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes}바이트, 빈 줄 제외 {lines}줄, 중복 제외 {distinct}줄.",
       "Profile id": "프로필 ID",
       "When should Router pick this profile?": "사용할 때",
@@ -15170,6 +15260,36 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Share paused": "Pantalla compartida en pausa",
+      "Share": "Compartir",
+      "Screens": "Pantallas",
+      "Windows": "Ventanas",
+      "Screen sharing": "Pantalla compartida",
+      "Screen sharing paused": "Pantalla compartida en pausa",
+      "Share screen": "Compartir pantalla",
+      "Screen share preview": "Vista previa de la pantalla compartida",
+      "Shared screen": "Pantalla compartida",
+      "Source type": "Tipo de fuente",
+      "No sources found": "No se encontraron fuentes",
+      "Untitled": "Sin título",
+      "this chat": "este chat",
+      "Pause screen sharing": "Pausar pantalla compartida",
+      "Resume screen sharing": "Reanudar pantalla compartida",
+      "Switch source": "Cambiar fuente",
+      "Stop screen sharing": "Detener pantalla compartida",
+      "Choose what to share": "Elige qué compartir",
+      "Screen recording permission is blocked": "El permiso de grabación de pantalla está bloqueado",
+      "Screen sharing failed. Try again.": "Error al compartir pantalla. Inténtalo de nuevo.",
+      "If screen sharing is blocked, check your browser site permissions.": "Si se bloquea la pantalla compartida, revisa los permisos del sitio en tu navegador.",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Permite la grabación de pantalla para DS Bot en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema y vuelve a intentarlo.",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Esta pantalla se comparte con {name}. Cada vez que envíes un mensaje, el fotograma actual se adjunta como imagen.",
+      "In group chats, the screenshot is attached as a group message image.": "En los chats de grupo, la captura se envía como imagen del mensaje grupal.",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "El modelo actual no admite imágenes. Elige un modelo que admita imágenes o pausa la pantalla compartida.",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "La pantalla compartida aún no está lista. Pausa la pantalla compartida para enviar tu mensaje.",
+      "Could not capture the screen. Pause screen sharing to send your message.": "No se pudo capturar la pantalla. Pausa la pantalla compartida para enviar tu mensaje.",
+      "Screen share too large. Pause sharing.": "La imagen de la pantalla compartida es demasiado grande. Pausa la pantalla compartida para enviar tu mensaje.",
+      "Message not sent because the draft changed. Send it again.": "El mensaje no se envió porque cambió el borrador. Vuelve a enviarlo.",
+      "Message not sent because screen sharing changed. Send it again.": "El mensaje no se envió porque cambió la pantalla compartida. Vuelve a enviarlo.",
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} bytes, {lines} líneas no vacías, {distinct} distintas.",
       "Profile id": "ID del perfil",
       "When should Router pick this profile?": "Cuándo usarlo",
@@ -20375,6 +20495,36 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Share paused": "Partage en pause",
+      "Share": "Partager",
+      "Screens": "Écrans",
+      "Windows": "Fenêtres",
+      "Screen sharing": "Partage d'écran",
+      "Screen sharing paused": "Partage d'écran en pause",
+      "Share screen": "Partager l'écran",
+      "Screen share preview": "Aperçu du partage d'écran",
+      "Shared screen": "Écran partagé",
+      "Source type": "Type de source",
+      "No sources found": "Aucune source trouvée",
+      "Untitled": "Sans titre",
+      "this chat": "cette discussion",
+      "Pause screen sharing": "Mettre le partage d'écran en pause",
+      "Resume screen sharing": "Reprendre le partage d'écran",
+      "Switch source": "Changer de source",
+      "Stop screen sharing": "Arrêter le partage d'écran",
+      "Choose what to share": "Choisissez ce que vous voulez partager",
+      "Screen recording permission is blocked": "L'autorisation d'enregistrement de l'écran est bloquée",
+      "Screen sharing failed. Try again.": "Le partage d'écran a échoué. Réessayez.",
+      "If screen sharing is blocked, check your browser site permissions.": "Si le partage d’écran est bloqué, vérifiez les autorisations du site dans votre navigateur.",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Autorisez l'enregistrement de l'écran pour DS Bot dans Réglages Système → Confidentialité et sécurité → Enregistrement de l'écran et de l'audio du système, puis réessayez.",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Cet écran est partagé avec {name}. Chaque fois que vous envoyez un message, l'image actuelle est jointe en tant qu'image.",
+      "In group chats, the screenshot is attached as a group message image.": "Dans les discussions de groupe, la capture est envoyée comme image du message de groupe.",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "Le modèle actuel n'accepte pas les images. Choisissez un modèle compatible avec les images ou mettez le partage d'écran en pause.",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "L'image du partage d'écran n'est pas encore prête. Mettez le partage d'écran en pause pour envoyer votre message.",
+      "Could not capture the screen. Pause screen sharing to send your message.": "Impossible de capturer l'écran. Mettez le partage d'écran en pause pour envoyer votre message.",
+      "Screen share too large. Pause sharing.": "L'image du partage d'écran est trop volumineuse. Mettez le partage d'écran en pause pour envoyer votre message.",
+      "Message not sent because the draft changed. Send it again.": "Le message n’a pas été envoyé car le brouillon a changé. Renvoyez-le.",
+      "Message not sent because screen sharing changed. Send it again.": "Le message n’a pas été envoyé car le partage d’écran a changé. Renvoyez-le.",
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file} : {bytes} octets, {lines} lignes non vides dont {distinct} distinctes.",
       "Profile id": "ID du profil",
       "When should Router pick this profile?": "Quand l’utiliser",
@@ -25535,6 +25685,36 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Share paused": "Bildschirmfreigabe pausiert",
+      "Share": "Teilen",
+      "Screens": "Bildschirme",
+      "Windows": "Fenster",
+      "Screen sharing": "Bildschirmfreigabe",
+      "Screen sharing paused": "Bildschirmfreigabe pausiert",
+      "Share screen": "Bildschirm teilen",
+      "Screen share preview": "Vorschau der Bildschirmfreigabe",
+      "Shared screen": "Geteilter Bildschirm",
+      "Source type": "Quellentyp",
+      "No sources found": "Keine Quellen gefunden",
+      "Untitled": "Ohne Titel",
+      "this chat": "diesem Chat",
+      "Pause screen sharing": "Bildschirmfreigabe pausieren",
+      "Resume screen sharing": "Bildschirmfreigabe fortsetzen",
+      "Switch source": "Quelle wechseln",
+      "Stop screen sharing": "Bildschirmfreigabe beenden",
+      "Choose what to share": "Auswählen, was geteilt wird",
+      "Screen recording permission is blocked": "Die Berechtigung zur Bildschirmaufnahme ist blockiert",
+      "Screen sharing failed. Try again.": "Bildschirmfreigabe fehlgeschlagen. Bitte erneut versuchen.",
+      "If screen sharing is blocked, check your browser site permissions.": "Wenn die Bildschirmfreigabe blockiert ist, prüfe die Website-Berechtigungen im Browser.",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Erlaube DS Bot die Bildschirmaufnahme unter Systemeinstellungen → Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme und versuche es dann erneut.",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Dieser Bildschirm wird mit {name} geteilt. Bei jeder Nachricht wird das aktuelle Bild als Bild angehängt.",
+      "In group chats, the screenshot is attached as a group message image.": "In Gruppenchats wird der Screenshot als Gruppen-Nachrichtenbild gesendet.",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "Das aktuelle Modell akzeptiert keine Bilder. Wähle ein bildfähiges Modell oder pausiere die Bildschirmfreigabe.",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "Der Bildschirmfreigabe-Rahmen ist noch nicht bereit. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
+      "Could not capture the screen. Pause screen sharing to send your message.": "Der Bildschirm konnte nicht aufgenommen werden. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
+      "Screen share too large. Pause sharing.": "Das Bildschirmfreigabe-Bild ist zu groß. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
+      "Message not sent because the draft changed. Send it again.": "Die Nachricht wurde nicht gesendet, weil der Entwurf geändert wurde. Sende sie erneut.",
+      "Message not sent because screen sharing changed. Send it again.": "Die Nachricht wurde nicht gesendet, weil sich die Bildschirmfreigabe geändert hat. Sende sie erneut.",
       "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}: {bytes} Byte, {lines} nicht leere Zeilen, davon {distinct} verschieden.",
       "Profile id": "Profil-ID",
       "When should Router pick this profile?": "Wann verwenden",
@@ -45940,108 +46120,8 @@ var washColor = (mode, alpha) => rgba(mode.bg, alpha);
 var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
 var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
 var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
-var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
-var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
-var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
 var distance = (a, b2) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b2)[index])));
-var anchorOf = (color, mode) => {
-  const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
-  if (Math.min(toText, toBg) > 24) return void 0;
-  return toText <= toBg ? "text" : "bg";
-};
-var SPAN = 16;
-function followBasics(mode, change) {
-  const next = { ...mode, ...change };
-  const [bg, text, newBg, newText] = [mode.bg, mode.text, next.bg, next.text].map(channels);
-  const spans = bg.map((value, index) => text[index] - value);
-  for (const key of ["sidebar", "bubble", "card"]) {
-    const at3 = channels(mode[key]).map((value, index) => Math.abs(spans[index]) >= SPAN ? (value - bg[index]) / spans[index] : void 0);
-    const known = at3.filter((value) => value !== void 0);
-    if (known.length === 0) continue;
-    const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
-    next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
-  }
-  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
-  if (user !== userText || user === void 0) {
-    if (user !== void 0) next.user = next[user];
-    if (userText !== void 0) next.userText = next[userText];
-  }
-  if (bubbleFollows(mode)) {
-    const onDark = luminance(next.text) > 0.4;
-    next.user = bubbleTint(next.accent, onDark);
-    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE);
-    return next;
-  }
-  const basics = [next.bg, next.text];
-  const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
-  if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
-  if (userText === void 0 && user !== void 0 && contrast(next.user, next.userText) < READABLE) next.user = readOn(next.userText);
-  return next;
-}
-function moveBasics(colors, change) {
-  const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
-  const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
-  return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
-}
-function moveAccent(colors, accent) {
-  const follow = (mode) => bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode;
-  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} };
-}
-var hslOf = (hex) => {
-  const [r, g, b2] = channels(hex).map((value) => value / 255);
-  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
-  const l = (hi + lo) / 2;
-  if (hi === lo) return [0, 0, l];
-  const d = hi - lo;
-  const s = d / (1 - Math.abs(2 * l - 1));
-  const h146 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h146 < 0 ? h146 + 360 : h146, s, l];
-};
-var hexOfHsl = (h146, s, l) => {
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h146 / 60 % 2 - 1));
-  const m = l - c / 2;
-  const rgb = h146 < 60 ? [c, x, 0] : h146 < 120 ? [x, c, 0] : h146 < 180 ? [0, c, x] : h146 < 240 ? [0, x, c] : h146 < 300 ? [x, 0, c] : [c, 0, x];
-  return toHex(rgb.map((value) => (value + m) * 255));
-};
-var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
-var TEXT_TARGET = 7;
-var readableOn = (ink, canvas) => {
-  const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
-  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
-  for (let step = 1; step <= 6; step += 1) {
-    const moved = toward(ink, pure, step / 6);
-    if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
-  }
-  return pure;
-};
-function deriveThemeMode(canvasHex, accentHex, appearance) {
-  if (!isHex(canvasHex) || !isHex(accentHex)) throw new TypeError("A canvas and an accent as #rrggbb colors");
-  const canvas = canvasHex.toLowerCase();
-  const accent = accentHex.toLowerCase();
-  const [hue, saturation, lightness] = hslOf(canvas);
-  const dark = appearance === void 0 ? lightness < 0.5 : appearance === "dark";
-  const step = (delta) => hexOfHsl(hue, saturation, Math.min(1, Math.max(0, lightness + delta)));
-  const text = readableOn(dark ? "#f2f2f2" : "#141414", canvas);
-  const awaySign = contrast(text, "#000000") > contrast(text, "#ffffff") ? -1 : 1;
-  const surface = (delta) => {
-    const preferred = step(delta);
-    if (contrast(text, preferred) >= READABLE) return preferred;
-    return step(awaySign * Math.abs(delta));
-  };
-  return {
-    accent,
-    bg: canvas,
-    text,
-    sidebar: surface(dark ? 0.03 : -0.03),
-    bubble: surface(dark ? 0.075 : -0.075),
-    // Cards float a little lighter than the canvas in both modes.
-    card: surface(0.045),
-    user: accent,
-    userText: accentInk(accent)
-  };
-}
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
   const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
@@ -47312,131 +47392,6 @@ function installLastStyles(tag) {
   lastSheet = style;
   return style;
 }
-var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
-var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
-function sheetClassNames(sheet) {
-  const names2 = [];
-  const visit = (rules) => {
-    for (const rule of rules) {
-      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
-      if (rule.cssRules) visit(rule.cssRules);
-    }
-  };
-  try {
-    visit(sheet.cssRules);
-  } catch {
-  }
-  return names2;
-}
-function compileFragmentSelectors(text, names2) {
-  const compiled2 = /* @__PURE__ */ new Map();
-  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
-    if (!compiled2.has(fragment)) {
-      const exact = [];
-      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
-      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
-    }
-    return compiled2.get(fragment);
-  });
-}
-var compiledEntries = /* @__PURE__ */ new Set();
-var sheetCache = /* @__PURE__ */ new WeakMap();
-var headObserver = null;
-var headTimer = 0;
-var headLoadAttached = false;
-function collectSheetNames() {
-  const names2 = /* @__PURE__ */ new Set();
-  for (const sheet of document.styleSheets) {
-    if (sheet.ownerNode?.dataset?.dshBot) continue;
-    let list = sheetCache.get(sheet);
-    if (!list) {
-      list = sheetClassNames(sheet);
-      sheetCache.set(sheet, list);
-    }
-    for (const name of list) names2.add(name);
-  }
-  return names2;
-}
-function flushCompiledStyles(onlyMissing = false) {
-  let names2 = null;
-  for (const entry of compiledEntries) {
-    if (entry.disposed) continue;
-    if (!entry.style.isConnected) document.head.appendChild(entry.style);
-    if (onlyMissing || !entry.needsCompile) continue;
-    if (names2 === null) names2 = collectSheetNames();
-    const next = compileFragmentSelectors(entry.text, names2);
-    if (entry.style.textContent !== next) entry.style.textContent = next;
-  }
-}
-var scheduleCompiledFlush = () => {
-  clearTimeout(headTimer);
-  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
-};
-var onStyleLinkLoad = (event) => {
-  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
-};
-function syncHeadWatchers() {
-  if (compiledEntries.size === 0) {
-    headObserver?.disconnect();
-    headObserver = null;
-    if (headLoadAttached) {
-      document.removeEventListener("load", onStyleLinkLoad, true);
-      headLoadAttached = false;
-    }
-    clearTimeout(headTimer);
-    return;
-  }
-  if (headObserver === null) {
-    const shell = (node) => node?.dataset?.dshBot === void 0;
-    headObserver = new MutationObserver((records) => {
-      let missing = false;
-      let shellChanged = false;
-      for (const record of records) {
-        for (const removed of record.removedNodes) {
-          for (const entry of compiledEntries) {
-            if (entry.style === removed) {
-              missing = true;
-              break;
-            }
-          }
-          if (shell(removed)) shellChanged = true;
-        }
-        for (const added of record.addedNodes) {
-          if (shell(added)) shellChanged = true;
-        }
-      }
-      if (missing) flushCompiledStyles(true);
-      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
-    });
-    headObserver.observe(document.head, { childList: true });
-  }
-  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
-  if (anyCompile && !headLoadAttached) {
-    document.addEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = true;
-  } else if (!anyCompile && headLoadAttached) {
-    document.removeEventListener("load", onStyleLinkLoad, true);
-    headLoadAttached = false;
-  }
-}
-function installCompiledStyles(source, tag) {
-  const text = scaleCss(source);
-  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
-  const style = installStyles(needsCompile ? "" : text, tag);
-  const entry = { style, text, needsCompile, disposed: false };
-  compiledEntries.add(entry);
-  if (needsCompile) {
-    const next = compileFragmentSelectors(text, collectSheetNames());
-    if (style.textContent !== next) style.textContent = next;
-  }
-  syncHeadWatchers();
-  return () => {
-    entry.disposed = true;
-    compiledEntries.delete(entry);
-    syncHeadWatchers();
-    style.remove();
-  };
-}
 
 // src/client/managed-style.js
 var PLUGIN_ID2 = "ds-bot";
@@ -47535,7 +47490,7 @@ function springEasing(stiffness, damping, velocity = 0) {
   const speed = (ms) => ms >= duration || ms < 0 ? 0 : ms < 1 ? velocity : (at3((ms + 1) / 1e3) - at3((ms - 1) / 1e3)) * 500;
   return { duration, easing: `linear(${points.join(",")})`, stiffness, damping, progress, speed };
 }
-var springFrom = (curve, distance2, velocity) => Math.abs(distance2) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance2);
+var springFrom = (curve, distance3, velocity) => Math.abs(distance3) < 0.5 || Math.abs(velocity) < 1 ? curve : springEasing(curve.stiffness, curve.damping, velocity / distance3);
 function launch(node, frames, options) {
   const animation = node.animate(frames, options);
   const now3 = globalThis.document?.timeline?.currentTime;
@@ -48246,6 +48201,133 @@ function stepMenuFocus(menu, event, trigger, rows2 = MENU_ITEMS) {
   const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current2 + 1) % items.length : current2 <= 0 ? items.length - 1 : current2 - 1;
   items[next]?.focus();
   return true;
+}
+
+// src/client/compiled-style.js
+var FRAGMENT_SELECTOR = /\[class\*="(_[\w-]+)"\]/g;
+var CLASS_TOKEN = /\.((?:\\.|[\w-])+)/g;
+function sheetClassNames(sheet) {
+  const names2 = [];
+  const visit = (rules) => {
+    for (const rule of rules) {
+      if (rule.selectorText) for (const match of rule.selectorText.matchAll(CLASS_TOKEN)) names2.push(match[1]);
+      if (rule.cssRules) visit(rule.cssRules);
+    }
+  };
+  try {
+    visit(sheet.cssRules);
+  } catch {
+  }
+  return names2;
+}
+function compileFragmentSelectors(text, names2) {
+  const compiled2 = /* @__PURE__ */ new Map();
+  return text.replace(FRAGMENT_SELECTOR, (whole2, fragment) => {
+    if (!compiled2.has(fragment)) {
+      const exact = [];
+      for (const name of names2) if (name.includes(fragment)) exact.push(`.${name}`);
+      compiled2.set(fragment, exact.length ? `:is(${exact.join(",")})` : whole2);
+    }
+    return compiled2.get(fragment);
+  });
+}
+var compiledEntries = /* @__PURE__ */ new Set();
+var sheetCache = /* @__PURE__ */ new WeakMap();
+var headObserver = null;
+var headTimer = 0;
+var headLoadAttached = false;
+function collectSheetNames() {
+  const names2 = /* @__PURE__ */ new Set();
+  for (const sheet of document.styleSheets) {
+    if (sheet.ownerNode?.dataset?.dshBot) continue;
+    let list = sheetCache.get(sheet);
+    if (!list) {
+      list = sheetClassNames(sheet);
+      sheetCache.set(sheet, list);
+    }
+    for (const name of list) names2.add(name);
+  }
+  return names2;
+}
+function flushCompiledStyles(onlyMissing = false) {
+  let names2 = null;
+  for (const entry of compiledEntries) {
+    if (entry.disposed) continue;
+    if (!entry.style.isConnected) document.head.appendChild(entry.style);
+    if (onlyMissing || !entry.needsCompile) continue;
+    if (names2 === null) names2 = collectSheetNames();
+    const next = compileFragmentSelectors(entry.text, names2);
+    if (entry.style.textContent !== next) entry.style.textContent = next;
+  }
+}
+var scheduleCompiledFlush = () => {
+  clearTimeout(headTimer);
+  headTimer = setTimeout(() => flushCompiledStyles(false), 120);
+};
+var onStyleLinkLoad = (event) => {
+  if (event.target instanceof HTMLLinkElement) scheduleCompiledFlush();
+};
+function syncHeadWatchers() {
+  if (compiledEntries.size === 0) {
+    headObserver?.disconnect();
+    headObserver = null;
+    if (headLoadAttached) {
+      document.removeEventListener("load", onStyleLinkLoad, true);
+      headLoadAttached = false;
+    }
+    clearTimeout(headTimer);
+    return;
+  }
+  if (headObserver === null) {
+    const shell = (node) => node?.dataset?.dshBot === void 0;
+    headObserver = new MutationObserver((records) => {
+      let missing = false;
+      let shellChanged = false;
+      for (const record of records) {
+        for (const removed of record.removedNodes) {
+          for (const entry of compiledEntries) {
+            if (entry.style === removed) {
+              missing = true;
+              break;
+            }
+          }
+          if (shell(removed)) shellChanged = true;
+        }
+        for (const added of record.addedNodes) {
+          if (shell(added)) shellChanged = true;
+        }
+      }
+      if (missing) flushCompiledStyles(true);
+      if (shellChanged && [...compiledEntries].some((entry) => entry.needsCompile)) scheduleCompiledFlush();
+    });
+    headObserver.observe(document.head, { childList: true });
+  }
+  const anyCompile = [...compiledEntries].some((entry) => entry.needsCompile);
+  if (anyCompile && !headLoadAttached) {
+    document.addEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = true;
+  } else if (!anyCompile && headLoadAttached) {
+    document.removeEventListener("load", onStyleLinkLoad, true);
+    headLoadAttached = false;
+  }
+}
+function installCompiledStyles(source, tag) {
+  const text = scaleCss(source);
+  const needsCompile = /\[class\*="_[\w-]+"\]/.test(text);
+  const style = installStyles(needsCompile ? "" : text, tag);
+  const entry = { style, text, needsCompile, disposed: false };
+  compiledEntries.add(entry);
+  if (needsCompile) {
+    const next = compileFragmentSelectors(text, collectSheetNames());
+    if (style.textContent !== next) style.textContent = next;
+  }
+  syncHeadWatchers();
+  return () => {
+    entry.disposed = true;
+    compiledEntries.delete(entry);
+    syncHeadWatchers();
+    style.remove();
+  };
 }
 
 // src/client/styles.js
@@ -81311,6 +81393,110 @@ function MemoryDialog({ owner, actions, leaving = false }) {
     ),
     moveShown && moving !== null && view !== null ? (0, import_react59.createElement)(MoveMenu, { menuRef: moveRef, moving, view, move, leaving: moveLeaving }) : null
   );
+}
+
+// src/shared/theme-editor.js
+var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
+var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
+var channels2 = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
+var distance2 = (a, b2) => Math.max(...channels2(a).map((value, index) => Math.abs(value - channels2(b2)[index])));
+var anchorOf = (color, mode) => {
+  const [toText, toBg] = [distance2(color, mode.text), distance2(color, mode.bg)];
+  if (Math.min(toText, toBg) > 24) return void 0;
+  return toText <= toBg ? "text" : "bg";
+};
+var SPAN = 16;
+function followBasics(mode, change) {
+  const next = { ...mode, ...change };
+  const [bg, text, newBg, newText] = [mode.bg, mode.text, next.bg, next.text].map(channels2);
+  const spans = bg.map((value, index) => text[index] - value);
+  for (const key of ["sidebar", "bubble", "card"]) {
+    const at3 = channels2(mode[key]).map((value, index) => Math.abs(spans[index]) >= SPAN ? (value - bg[index]) / spans[index] : void 0);
+    const known = at3.filter((value) => value !== void 0);
+    if (known.length === 0) continue;
+    const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
+    next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
+  }
+  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
+  if (user !== userText || user === void 0) {
+    if (user !== void 0) next.user = next[user];
+    if (userText !== void 0) next.userText = next[userText];
+  }
+  if (bubbleFollows(mode)) {
+    const onDark = luminance(next.text) > 0.4;
+    next.user = bubbleTint(next.accent, onDark);
+    next.userText = [next.text, onDark ? "#ffffff" : "#141414"].find((color) => contrast(color, next.user) >= READABLE);
+    return next;
+  }
+  const basics = [next.bg, next.text];
+  const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
+  if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
+  if (userText === void 0 && user !== void 0 && contrast(next.user, next.userText) < READABLE) next.user = readOn(next.userText);
+  return next;
+}
+function moveBasics(colors, change) {
+  const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
+  const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
+  return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
+}
+function moveAccent(colors, accent) {
+  const follow = (mode) => bubbleFollows({ ...mode, accent: colors.accent }) ? { ...mode, user: bubbleTint(accent, luminance(mode.userText) > 0.4) } : mode;
+  return { ...follow(colors), accent, ...colors.base ? { base: follow(colors.base) } : {} };
+}
+var hslOf = (hex) => {
+  const [r, g, b2] = channels2(hex).map((value) => value / 255);
+  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
+  const l = (hi + lo) / 2;
+  if (hi === lo) return [0, 0, l];
+  const d = hi - lo;
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h146 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h146 < 0 ? h146 + 360 : h146, s, l];
+};
+var hexOfHsl = (h146, s, l) => {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(h146 / 60 % 2 - 1));
+  const m = l - c / 2;
+  const rgb = h146 < 60 ? [c, x, 0] : h146 < 120 ? [x, c, 0] : h146 < 180 ? [0, c, x] : h146 < 240 ? [0, x, c] : h146 < 300 ? [x, 0, c] : [c, 0, x];
+  return toHex(rgb.map((value) => (value + m) * 255));
+};
+var toward = (from, to, ratio) => toHex(channels2(from).map((value, index) => value + (channels2(to)[index] - value) * ratio));
+var TEXT_TARGET = 7;
+var readableOn = (ink, canvas) => {
+  const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
+  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
+  for (let step = 1; step <= 6; step += 1) {
+    const moved = toward(ink, pure, step / 6);
+    if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
+  }
+  return pure;
+};
+function deriveThemeMode(canvasHex, accentHex, appearance) {
+  if (!isHex(canvasHex) || !isHex(accentHex)) throw new TypeError("A canvas and an accent as #rrggbb colors");
+  const canvas = canvasHex.toLowerCase();
+  const accent = accentHex.toLowerCase();
+  const [hue, saturation, lightness] = hslOf(canvas);
+  const dark = appearance === void 0 ? lightness < 0.5 : appearance === "dark";
+  const step = (delta) => hexOfHsl(hue, saturation, Math.min(1, Math.max(0, lightness + delta)));
+  const text = readableOn(dark ? "#f2f2f2" : "#141414", canvas);
+  const awaySign = contrast(text, "#000000") > contrast(text, "#ffffff") ? -1 : 1;
+  const surface = (delta) => {
+    const preferred = step(delta);
+    if (contrast(text, preferred) >= READABLE) return preferred;
+    return step(awaySign * Math.abs(delta));
+  };
+  return {
+    accent,
+    bg: canvas,
+    text,
+    sidebar: surface(dark ? 0.03 : -0.03),
+    bubble: surface(dark ? 0.075 : -0.075),
+    // Cards float a little lighter than the canvas in both modes.
+    card: surface(0.045),
+    user: accent,
+    userText: accentInk(accent)
+  };
 }
 
 // src/client/vscode-theme-import.js
@@ -123921,15 +124107,15 @@ function useReleaseArc(cards, leaving) {
     function paint() {
       slides.forEach((node, i) => {
         const d = deltaTo(i);
-        const distance2 = Math.abs(d);
-        const edge = Math.max(0, Math.min(1, (1.5 - distance2) * 2));
+        const distance3 = Math.abs(d);
+        const edge = Math.max(0, Math.min(1, (1.5 - distance3) * 2));
         node.style.visibility = edge ? "" : "hidden";
         if (!edge) return;
-        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance2));
+        const focus = 0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, distance3));
         const radius = step / Math.sin(angle);
         const x = radius * Math.sin(angle * d);
         const y = radius * (1 - Math.cos(angle * d));
-        node.style.transform = distance2 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
+        node.style.transform = distance3 < 1e-4 ? "none" : `translate3d(${x}px,${y}px,0) rotate(${angle * d}rad) scale(${0.7 + 0.3 * focus})`;
         node.style.opacity = String(edge);
         node.style.setProperty("--rn-light", String(0.75 + 0.25 * focus));
       });
@@ -123949,17 +124135,17 @@ function useReleaseArc(cards, leaving) {
       stop();
       target = count < 3 ? Math.max(0, Math.min(count - 1, next)) : next;
       setIndex(wrap3(target, count));
-      const from = position, distance2 = target - from;
-      const curve = springFrom(SPRING_SLIDE, distance2 * step, speed * step);
+      const from = position, distance3 = target - from;
+      const curve = springFrom(SPRING_SLIDE, distance3 * step, speed * step);
       const start = window.performance.now();
       function tick2(now3) {
         const elapsed = now3 - start;
-        if (!distance2 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
+        if (!distance3 || elapsed >= curve.duration || reducedEffects() || !window.requestAnimationFrame) {
           target = position = wrap3(target, count);
           speed = animation = 0;
         } else {
-          position = from + distance2 * curve.progress(elapsed);
-          speed = distance2 * curve.speed(elapsed);
+          position = from + distance3 * curve.progress(elapsed);
+          speed = distance3 * curve.speed(elapsed);
           animation = window.requestAnimationFrame(tick2);
         }
         paint();
@@ -126690,8 +126876,8 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
   }
   const platforms = normalizeStringEnumList(raw.platforms, ANNOUNCEMENT_PLATFORMS, { strict, field: "platforms", context: entryCtx });
   if (platforms === null) return null;
-  const channels2 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
-  if (channels2 === null) return null;
+  const channels3 = normalizeStringEnumList(raw.channels, ANNOUNCEMENT_CHANNELS, { strict, field: "channels", context: entryCtx });
+  if (channels3 === null) return null;
   let minVersion;
   if (raw.minVersion !== void 0) {
     minVersion = cleanSemver(raw.minVersion);
@@ -126740,7 +126926,7 @@ function normalizeAnnouncement(raw, { strict = false, index = 0 } = {}) {
       rawSeverity
     ),
     ...platforms ? { platforms } : {},
-    ...channels2 ? { channels: channels2 } : {},
+    ...channels3 ? { channels: channels3 } : {},
     ...minVersion ? { minVersion } : {},
     ...maxVersion ? { maxVersion } : {},
     locales
@@ -134722,6 +134908,9 @@ var GoArrow = () => (0, import_react142.createElement)("svg", { width: 14, heigh
 var MEMORY_NOTICE_MS = 3200;
 var noNews = (select) => select({});
 var noConn = () => null;
+var TAIL_ATTR = "data-bt-following-tail";
+var TO_BOTTOM_SEL = "[data-bt-to-bottom]";
+var isDesktopDoc = () => typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop");
 function useMemoryNotice(ids, useMemoryNews) {
   const seen = useMemoryNews((map) => Math.max(0, ...ids.map((id) => map?.[id]?.seen ?? 0)));
   const [shown, setShown] = (0, import_react142.useState)(false);
@@ -134781,7 +134970,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       lastMounted = mounted2;
       mountedRef.current?.(mounted2);
     };
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) {
+    if (isDesktopDoc()) {
       setPortal(null);
       report(false);
       return void 0;
@@ -134979,7 +135168,7 @@ function followsCleanPart(owner, parts, sessionId) {
   const index = sessionId === owner.sessionId ? parts.length : parts.indexOf(sessionId);
   return index > 0 && owner.cleanParts.includes(parts[index - 1]);
 }
-function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive3, useWork, useUserQuestions, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
+function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive3, useWork, useUserQuestions, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, CleanHistory, screenShare = null, screenShareState = null, screenSharePod = null }) {
   const roster = useRoster((value) => value);
   const selectedView = useStore?.((state) => state.view);
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
@@ -135003,7 +135192,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   });
   const suppressOpeningSep = cleanHistory && cleanHistoryMounted;
   (0, import_react142.useEffect)(() => {
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (isDesktopDoc()) return void 0;
     const next = !suppressOpeningSep && opening ? JSON.stringify(opening) : "";
     const style = document.body?.style;
     if (!style) return void 0;
@@ -135143,7 +135332,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const changed = useNews((map) => latestMemoryChange(map, memoryIds));
   const placeholderText = name ? t("Message {name}", { name }) : t("Message");
   (0, import_react142.useEffect)(() => {
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return;
+    if (isDesktopDoc()) return;
     const style = document.body?.style;
     if (!style) return;
     const next = JSON.stringify(placeholderText);
@@ -135167,7 +135356,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   (0, import_react142.useEffect)(() => actions.watchAgentTerminals?.(sessionId), [sessionId]);
   const isRoomHeader = Boolean(room2);
   (0, import_react142.useEffect)(() => {
-    if (!isRoomHeader || typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (!isRoomHeader || isDesktopDoc()) return void 0;
     document.body.dataset.btRoom = "";
     return () => {
       delete document.body.dataset.btRoom;
@@ -135175,7 +135364,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   }, [isRoomHeader]);
   const tintColor = bot === void 0 ? void 0 : bot.color ?? "gray";
   (0, import_react142.useEffect)(() => {
-    if (tintColor === void 0 || typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (tintColor === void 0 || isDesktopDoc()) return void 0;
     const { dataset, style } = document.body;
     if (!dataset || !style?.setProperty) return void 0;
     for (const [name2, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name2, value);
@@ -135200,6 +135389,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const memberWorkExpandable = memberWorkItems > 1;
   const hasComputerLeases = useComputer?.((live2) => computerLeasesOf(live2).total > 0) === true;
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
+  const showScreenShare = Boolean(screenShareState && subjectId && screenShareState.chatId === subjectId && !away && (screenShareState.phase === "live" || screenShareState.phase === "paused"));
   const voiceTarget = useUi((state) => state.voice);
   const liveVoiceSelected = isSameLiveTarget(roster, sessionId, voiceTarget);
   const showLiveVoice = !away && room2 === void 0 && liveVoiceSelected;
@@ -135219,7 +135409,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const pendingWorkers = !away && (room2 ? currentPart(room2) : bot?.sessionId) === sessionId ? workerOwner?.workers?.filter(isWorkerPending).length ?? 0 : 0;
   const [openExtraPod, setOpenExtraPod] = (0, import_react142.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
-  const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
+  const activeExtraPod = !externalPodOpen && openExtraPod && openExtraPod.sessionId === sessionId ? openExtraPod.id : null;
   (0, import_react142.useEffect)(() => {
     if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null);
   }, [openExtraPod, sessionId]);
@@ -135229,7 +135419,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     else if (activeExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
     else if (activeExtraPod === "live-voice" && !showLiveVoice) setOpenExtraPod(null);
     else if (activeExtraPod === "member-work" && !memberWorkExpandable) setOpenExtraPod(null);
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable]);
+    else if (activeExtraPod === "screen-share" && !showScreenShare) setOpenExtraPod(null);
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable, showScreenShare]);
   (0, import_react142.useEffect)(() => {
     if (externalPodOpen) setOpenExtraPod(null);
   }, [externalPodOpen]);
@@ -135247,8 +135438,19 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const computerOpen = activeExtraPod === "computer" && showComputer;
   const liveVoiceOpen = activeExtraPod === "live-voice" && showLiveVoice;
   const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
+  const screenShareOpen = activeExtraPod === "screen-share" && showScreenShare;
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react142.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    showScreenShare && screenSharePod ? {
+      id: "screen-share",
+      node: (0, import_react142.createElement)(screenSharePod, {
+        controller: screenShare,
+        snapshot: screenShareState,
+        open: screenShareOpen,
+        onClick: () => toggleExtraPod("screen-share")
+      }),
+      open: screenShareOpen
+    } : null,
     showLiveVoice ? {
       id: "live-voice",
       node: (0, import_react142.createElement)(LiveVoicePod, {
@@ -135320,7 +135522,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       count: memberWorkItems
     } : null
   ].filter(Boolean);
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen;
+  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen || screenShareOpen;
   const showIsland = showGoal || showApprovals || extraPods.length > 0;
   (0, import_react142.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();
@@ -135380,11 +135582,11 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
 function pinWatch() {
   let button = null;
   return (scroller) => {
-    const following = scroller.getAttribute?.("data-bt-following-tail");
+    const following = scroller.getAttribute?.(TAIL_ATTR);
     if (following === "true") return false;
     if (following === "false") return true;
     if (button?.isConnected && (scroller.contains(button) || scroller.parentElement?.contains(button))) return true;
-    button = scroller.querySelector?.("[data-bt-to-bottom]") ?? scroller.parentElement?.querySelector?.("[data-bt-to-bottom]") ?? null;
+    button = scroller.querySelector?.(TO_BOTTOM_SEL) ?? scroller.parentElement?.querySelector?.(TO_BOTTOM_SEL) ?? null;
     return button !== null;
   };
 }
@@ -135420,12 +135622,12 @@ function useTranscriptView(headRef) {
     });
     const bindScrollerObserver = (scroller) => {
       observer2.disconnect();
-      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.("data-bt-following-tail"));
+      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.(TAIL_ATTR));
       if (!scroller) return;
       if (watchedHasTailAttr) {
-        observer2.observe(scroller, { attributes: true, attributeFilter: ["data-bt-following-tail", "style"] });
+        observer2.observe(scroller, { attributes: true, attributeFilter: [TAIL_ATTR, "style"] });
       } else {
-        observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail", "style"] });
+        observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: [TAIL_ATTR, "style"] });
       }
     };
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
@@ -135449,7 +135651,7 @@ function useTranscriptView(headRef) {
         }
         layoutDirty = true;
       } else if (scroller) {
-        const hasTailAttr = Boolean(scroller.hasAttribute?.("data-bt-following-tail"));
+        const hasTailAttr = Boolean(scroller.hasAttribute?.(TAIL_ATTR));
         if (hasTailAttr !== watchedHasTailAttr) bindScrollerObserver(scroller);
         if (headNode !== watchedHead) {
           if (watchedHead) ro?.unobserve?.(watchedHead);
@@ -135572,7 +135774,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const toLatest = () => {
     const scroller = document.querySelector("[data-bt-scroll]");
     const scope = scroller?.closest?.("[data-bt-center]") ?? scroller?.parentElement ?? document;
-    const back = scope?.querySelector?.("[data-bt-to-bottom]");
+    const back = scope?.querySelector?.(TO_BOTTOM_SEL);
     if (back) back.click();
     else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   };
@@ -135648,6 +135850,7 @@ var steerQueued = async (session, steerBatch) => {
 var import_react143 = require("react");
 var import_react_dom22 = require("react-dom");
 init_i18n();
+var ScreenShareMonitorIcon = lineIcon(["M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z", "M8 17.5h4", "M10 14.5v3"]);
 var speechApi2 = () => window.SpeechRecognition ?? window.webkitSpeechRecognition;
 var desktopShell = () => {
   const scope = typeof window === "undefined" ? globalThis : window;
@@ -136185,7 +136388,7 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onShareScreen = null, screenSharePending = false }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
   const isRoom = Boolean(roster.roomsById?.[sessionId]);
@@ -136317,6 +136520,12 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
         "data-leaving": leaving || void 0
       },
       shown.files ? (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onClick: attach }, (0, import_react143.createElement)(PaperclipIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Add files"))) : null,
+      onShareScreen ? (0, import_react143.createElement)("button", { type: "button", role: "menuitem", disabled: Boolean(screenSharePending), onClick: () => {
+        if (!screenSharePending) {
+          setOpen(null);
+          onShareScreen();
+        }
+      } }, (0, import_react143.createElement)(ScreenShareMonitorIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Share screen"))) : null,
       canReference ? (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onMouseDown: keepComposerFocus, onClick: reference }, (0, import_react143.createElement)(ChatsIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Reference a chat"))) : null,
       canSetGoal(room2, roster) ? (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onClick: goal }, (0, import_react143.createElement)(GoalIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Set a goal"))) : null,
       (0, import_react143.createElement)("button", { type: "button", role: "menuitem", onClick: schedule }, (0, import_react143.createElement)(ClockIcon), (0, import_react143.createElement)("span", { className: "bt-menu-label" }, t("Scheduled task")))
