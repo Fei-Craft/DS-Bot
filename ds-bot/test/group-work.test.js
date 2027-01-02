@@ -7556,6 +7556,66 @@ for (const stop of ['room', 'round', 'room after turn end']) {
   })
 }
 
+test('#3384 member Stop still finishes the member when stopRoomTurn recorded the exchange first', { timeout: 8000 }, async (t) => {
+  const host = await start(t)
+  const agent = host.agentOf('gb')
+  host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  const idle = Promise.withResolvers()
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.whenIdle = () => idle.promise
+  agent.inbox.prepend = (target, message) => agent.inbox[target === 'next-turn' ? 'nextTurn' : 'nextStep'].unshift(message)
+  agent.cancel = () => {}
+  rt.roomOf('r1').workDir = host.home
+  agent.session.header = { cwd: tmpdir() }
+  const round = host.round('part-stop-race', host.say('@Writer check the build'))
+  await settle(() => agent.calls.length === 1)
+  const parked = { ...host.begin('gb'), id: 'parked' }
+  agent.status = 'running'
+  rt.live.get('gb').info = undefined
+  const payload = { agent, step: 1, messages: [parked], signal: AbortSignal.timeout(3000) }
+  const step = host.ctx.listeners.get('agent/pre-step').reduceRight(
+    (next, hook) => () => hook(payload, next),
+    () => ({ kind: 'enter', messages: payload.messages }),
+  )
+  await step()
+  assert.equal(rt.isSwitchingPart('gb'), true)
+  const job = rt.inTurnPartSwitch('gb')
+  assert.ok(job)
+  const [exchangeId] = [...job.exchangeIds].filter(id => rt.roomWaiters.get(id)?.sessionId === 'gb')
+  assert.ok(exchangeId)
+  const opened = rt.openRoomCall(rt.roomOf('r1'), 'a', [rt.botOf('b')], { goalText: 'Check deployment' })
+  const work = opened.children[0].work
+  const realFlush = host.ctx.sessions.flush
+  const flushEntered = Promise.withResolvers()
+  const releaseFlush = Promise.withResolvers()
+  let heldFlush = false
+  host.ctx.sessions.flush = async session => {
+    if (!heldFlush) {
+      heldFlush = true
+      flushEntered.resolve()
+      await releaseFlush.promise
+    }
+    return realFlush(session)
+  }
+  try {
+    const stoppingTurn = rt.stopRoomTurn('gb', exchangeId)
+    await flushEntered.promise
+    assert.equal(rt.roomWaiters.has(exchangeId), true, 'the waiter is still pending when member Stop arrives')
+    assert.equal(await rt.stopMemberWork('r1', 'b'), true)
+    releaseFlush.resolve()
+    await stoppingTurn
+    await settle(() => !rt.isSwitchingPart('gb'))
+    assert.equal(rt.coordDb.getWork(work.workId)?.status, 'stopped', 'member Stop must close the room call even after stopRoomTurn recorded the exchange')
+  } finally {
+    releaseFlush.resolve()
+    if (rt.isSwitchingPart('gb')) rt.cancelPartSwitch('gb')
+    idle.resolve()
+    rt.stopRoomRound('r1')
+    round.cancel?.()
+  }
+})
+
 test('group member Stop still clears queued input when only a context check overlaps the turn', { timeout: 8000 }, async (t) => {
   const host = await start(t)
   const agent = host.agentOf('gb')

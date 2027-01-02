@@ -1930,3 +1930,74 @@ test('#3385 R5: stop_bot cancels an in-turn switch started during its awaits', a
   await until(() => host.rt.switchJobs().every(job => job.turn !== 1), 1000)
   assert.equal(host.state().bots.b.sessionId, 'b')
 })
+
+test('#3384 cancelled switch cleanup retries held-back state after a failed inbox flush without an orphan', { timeout: 8000 }, async (t) => {
+  const realSetTimeout = globalThis.setTimeout
+  const waitReal = async (predicate, timeoutMs = 3_000) => {
+    const deadline = performance.now() + timeoutMs
+    while (performance.now() < deadline) {
+      if (predicate()) return true
+      await new Promise(resolve => realSetTimeout(resolve, 15))
+    }
+    return predicate()
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'], now: Date.now() })
+  t.after(() => t.mock.timers.reset())
+  const host = await start({ services })
+  t.after(host.stop)
+  await host.rt.load()
+  // Discard the startup held-back timer so only a cancellation cleanup retry can clear it.
+  t.mock.timers.reset()
+  t.mock.timers.enable({ apis: ['setTimeout'], now: Date.now() })
+  const save = host.rt.save.bind(host.rt)
+  const saveEntered = Promise.withResolvers()
+  const releaseSave = Promise.withResolvers()
+  let holdSwitchSave = true
+  host.rt.save = async (...args) => {
+    if (holdSwitchSave && host.rt.isSwitchingPart('b')) {
+      holdSwitchSave = false
+      saveEntered.resolve()
+      await releaseSave.promise
+    }
+    return save(...args)
+  }
+  host.fail.flush = 1
+  const switching = host.rt.recoverNewPart('b', 'b', { manual: true, clean: true })
+  try {
+    await saveEntered.promise
+    assert.equal(host.rt.isSwitchingPart('b'), true)
+    assert.equal(host.rt.cancelPartSwitch('b'), true)
+    releaseSave.resolve()
+    await assert.rejects(switching, /Could not start a new part right now/)
+    assert.equal(host.state().switching.b?.cancelled, true, 'the unflushed cancelled record stays journaled')
+    t.mock.timers.tick(5_000)
+    assert.equal(await waitReal(() => host.state().switching?.b === undefined), true, 'the scheduled held-back retry must clear the stranded cancelled record')
+  } finally {
+    releaseSave.resolve()
+    host.fail.flush = undefined
+    await switching.catch(() => {})
+  }
+})
+
+test('#3384 aborted pass-through pre-step returns reject when a downstream listener resolves', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  await host.rt.load()
+  const handler = host.ctx.listeners.get('agent/pre-step').find(fn => /guardTaskInputPreStep/.test(String(fn)))
+  assert.ok(handler)
+  const agent = host.agentOf('b')
+  const controller = new AbortController()
+  const message = { id: 'pass-through-input', role: 'user', content: [{ type: 'text', text: 'keep this input' }], source: { kind: 'bot', handoff: true } }
+  const readOnly = host.rt.readOnly
+  host.rt.readOnly = () => ({})
+  try {
+    const decision = await handler({ agent, messages: [message], step: 1, signal: controller.signal }, async () => {
+      controller.abort({ kind: 'user' })
+      return { kind: 'enter', messages: [message] }
+    })
+    assert.deepEqual(decision, { kind: 'reject' }, 'an aborted pass-through must not return the downstream enter decision')
+    assert.deepEqual(agent.inbox.nextTurn.map(item => item.id), [message.id])
+  } finally {
+    host.rt.readOnly = readOnly
+  }
+})

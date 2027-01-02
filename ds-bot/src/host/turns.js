@@ -3309,7 +3309,7 @@ export function install(rt) {
         try { rt.finishLateRoomExchange?.(exchangeId) }
         catch (error) { reportError(error) }
       }
-      if (stoppedMember) {
+      if (stoppedMember || (job.roomCallIds?.size ?? 0) > 0) {
         const workIds = new Set([...(job.roomCallIds ?? []), ...waiters.map(waiter => waiter.slot?.workId)])
         await rt.finishStoppedRoomMember?.(roomId, botId, workIds)
       }

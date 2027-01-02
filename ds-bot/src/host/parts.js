@@ -6343,6 +6343,9 @@ export function install(rt) {
                   } catch (error) { cleanupError('discarding stopped input', error) }
                 }
                 if (flushed && state.switching[agent.id] === owner && !orphanPending) delete state.switching[agent.id]
+                // A cancelled record kept only because its inbox flush failed must not wait
+                // for an unrelated retry trigger.
+                if (!flushed && !orphanPending && owner !== undefined && state.switching[agent.id] === owner && job.unloaded !== true) scheduleHeldBackRetry()
                 rt.dropImOrigin?.(job.resumeOrigin)
                 await rt.save()
               } finally {
@@ -7937,9 +7940,12 @@ export function install(rt) {
     const { signal } = payload
     const passThrough = async () => {
       try {
-        return await next()
-      } finally {
+        const result = await next()
+        if (signal?.aborted) return restoreAbortedStep(payload)
+        return result
+      } catch (error) {
         if (signal?.aborted) await restoreAbortedStep(payload)
+        throw error
       }
     }
     const ignoreAbort = error => {
