@@ -95,6 +95,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: provider route repair invalidation',
     'on settings/document-updated',
     'on llm/adapters-updated',
+    'effect ds-bot: automatic model refresh',
     'on tools/pre-execute (prepend)',
     'effect ds-bot: dispatched session cleanup',
     'on subagent/start',

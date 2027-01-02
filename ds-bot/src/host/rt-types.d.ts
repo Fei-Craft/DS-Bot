@@ -1226,6 +1226,18 @@ export interface HostRuntime {
   missingKeys: any
   /** @owner src/host/mobile.js */
   mobileEndpoint: any
+  /** @owner src/host/model-refresh.js */
+  modelRefreshEnabled: any
+  /** @owner src/host/model-refresh.js */
+  modelRefreshRound: any
+  /** @owner src/host/model-refresh.js */
+  modelSyncDropBaselineField: any
+  /** @owner src/host/model-refresh.js */
+  modelSyncInvalidate: any
+  /** @owner src/host/model-refresh.js */
+  modelSyncRecordManual: any
+  /** @owner src/host/model-refresh.js */
+  modelSyncVersion: any
   /** @owner src/host/turns.js */
   moveDispatchedSessions: any
   /** @owner src/host/bot-tasks.js */

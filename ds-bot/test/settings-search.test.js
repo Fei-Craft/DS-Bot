@@ -311,6 +311,7 @@ test('every settingId declared in SEARCH_ENTRIES has a matching anchor in client
 
   const sourceFiles = [
     'ds-bot/src/client/settings.js',
+    'ds-bot/src/client/providers-page.js',
     'ds-bot/src/client/settings-part.js',
     'ds-bot/src/client/worker-settings.js',
     'ds-bot/src/client/appearance-page.js',
