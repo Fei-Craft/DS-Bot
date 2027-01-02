@@ -21,6 +21,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { claimsFor } from './claims.js'
 import { isProviderGateRewritten } from './provider-gate.js'
 import {
+  ANCHOR_LINE_MAX,
   DISPATCH_FLUSH_TIMEOUT_MS,
   GROUP_LINE_READ,
   HISTORY_PAGE,
@@ -88,6 +89,103 @@ const isPrivateBot = bot => bot?.private === true || bot?.privacy === true
 const roomChainWorkId = roomId => `rw_chain:${roomId}`
 
 const SHOWN_ONLY = new Set(['working', 'approval'])
+
+const SIDE_LIST_PREVIEW_MAX = 160
+const SIDE_OVERVIEW_MAX = 10
+const SIDE_SEARCH_SNIPPET_MAX = 240
+const SIDE_READ_MAX = ANCHOR_LINE_MAX
+
+const collapseInline = text => String(text ?? '').replace(/\s+/gu, ' ').trim()
+
+const sliceOnCharBoundary = (text, rawStart, maxChars) => {
+  let start = Math.max(0, rawStart)
+  if (start > 0 && start < text.length) {
+    const code = text.charCodeAt(start)
+    if (code >= 0xdc00 && code <= 0xdfff) start += 1
+  }
+  let end = Math.min(text.length, start + maxChars)
+  if (end > start && end < text.length) {
+    const code = text.charCodeAt(end - 1)
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  }
+  return { start, end, text: text.slice(start, end) }
+}
+
+const sideStatusSummary = (entries) => {
+  const counts = { answering: 0, cancelled: 0, failed: 0 }
+  for (const entry of entries) {
+    if (entry?.status === 'answering') counts.answering += 1
+    else if (entry?.status === 'cancelled') counts.cancelled += 1
+    else if (entry?.status === 'failed') counts.failed += 1
+  }
+  const notes = []
+  if (counts.answering > 0) notes.push(`${counts.answering} answering`)
+  if (counts.failed > 0) notes.push(`${counts.failed} failed`)
+  if (counts.cancelled > 0) notes.push(`${counts.cancelled} cancelled`)
+  return notes.length > 0 ? ` (${notes.join(', ')})` : ''
+}
+
+const sideEntryStatusLabel = (entry, redact) => {
+  const status = entry?.status ?? 'done'
+  if (status === 'done') return 'done'
+  if (status === 'answering') return 'answering (IN PROGRESS — answer not finished yet)'
+  if (status === 'cancelled') return 'cancelled (stopped before completion)'
+  if (status === 'failed') {
+    const reason = collapseInline(redact(entry?.error ?? 'unknown error'))
+    return `failed (${reason})`
+  }
+  return String(status)
+}
+
+const formatSideEntry = (entry, index, clock, redact) => {
+  const stamp = clock(entry?.createdAt)
+  const label = sideEntryStatusLabel(entry, redact)
+  const question = redact(entry?.question ?? '')
+  const answer = redact(entry?.answer ?? '')
+  const status = entry?.status ?? 'done'
+  let answerLine
+  if (status === 'done') {
+    answerLine = `A: ${answer}`
+  } else if (status === 'answering') {
+    answerLine = answer !== ''
+      ? `A (partial — still answering; do not treat as final): ${answer}`
+      : 'A: (still answering; do not treat as final)'
+  } else if (status === 'cancelled') {
+    answerLine = answer !== ''
+      ? `A (cancelled before completion): ${answer}`
+      : 'A: (cancelled before completion; no final answer)'
+  } else if (status === 'failed') {
+    const reason = collapseInline(redact(entry?.error ?? 'unknown error'))
+    answerLine = answer !== ''
+      ? `A (incomplete — failed: ${reason}): ${answer}`
+      : `A: (failed: ${reason})`
+  } else {
+    answerLine = `A: ${answer}`
+  }
+  return `[#${index + 1} · ${stamp} · ${label}]\nQ: ${question}\n${answerLine}`
+}
+
+const matchSideQuery = (entries, query, redact) => {
+  const terms = [...new Set(String(query ?? '').toLowerCase().split(/\s+/u).filter(Boolean))].slice(0, 6)
+  if (terms.length === 0) return { matches: entries.map((entry, index) => ({ entry, index, hits: 0, matchedTerm: '' })), every: true }
+  const scored = []
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]
+    const haystack = `${redact(entry?.question ?? '')}\n${redact(entry?.answer ?? '')}\n${redact(entry?.error ?? '')}`.toLowerCase()
+    let hits = 0
+    let matchedTerm = ''
+    for (const term of terms) {
+      if (haystack.includes(term)) {
+        hits += 1
+        if (matchedTerm === '') matchedTerm = term
+      }
+    }
+    if (hits > 0) scored.push({ entry, index, hits, matchedTerm })
+  }
+  const allMatched = scored.filter(item => item.hits === terms.length)
+  if (allMatched.length > 0) return { matches: allMatched, every: true }
+  return { matches: scored, every: false }
+}
 // Kind rows that stay visible after a refused write (a notice carries its own kind).
 const KIND_RESIDUE = new Set(['done', 'stopped', 'cut', 'resumed', 'lookup', 'worker'])
 // Ledger lifecycle records (`round`, `anchor`, `dispatched`, `supersede`) carry `event` with
@@ -11891,22 +11989,23 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'read_own_chat',
-    description: 'Explore your own saved history archive (private chat parts, your own background tasks via `task`, or your own earlier parts in a joined group via `group`), including earlier parts and condensed messages. Supports: `view: "overview"` (catalog of all parts, counts, handoff notes, background tasks, and groups), `query` (full-text search across messages and/or tool calls via `scope`), `view: "tools"` or `tool`/`file`/`only_errors` (search past tool calls, file history, and errors to find `call_id`s), `view: "browse"` or `before_seq`/`after_seq` (sequential pagination through any part, optionally with `include_tools: true`), `around` + `offset` (read around an anchor and paginate past long messages), `part` alone (closing handoff note of that part), and `call_id` + `offset` (full saved output of any tool call). In a group chat, looking outside that group is visible to the group, so share only what the group needs.',
+    description: 'Explore your own saved history archive (private chat parts, private side chats via `view: "sides"`/`side`, background tasks via `task`, or own parts in a joined group via `group`), including earlier parts and condensed messages. Supports: `view: "overview"` (parts, counts, notes, tasks, groups, side chats), `view: "sides"` / `side` (`"latest"` or id, with status markers, `query`, `offset`, `limit`), `query` (search messages/tools via `scope`), `view: "tools"` or `tool`/`file`/`only_errors` (find `call_id`s), `view: "browse"` or `before_seq`/`after_seq` (`include_tools: true`), `around` + `offset`, `part` alone (closing note), and `call_id` + `offset`. In a group, looking outside it is visible to the group.',
     parameters: {
-      view: { type: 'string', enum: ['overview', 'browse', 'tools'], description: '"overview": catalog of parts (counts, notes), background tasks, and groups; "browse": paginate sequentially through a part; "tools": search or list past tool calls and outputs' },
+      view: { type: 'string', enum: ['overview', 'browse', 'tools', 'sides'], description: '"overview": catalog of parts, tasks, groups, and side chats; "browse": paginate a part; "tools": search tool calls; "sides": list/search private side chats' },
       query: { type: 'string', description: 'Words to look for, separated by spaces. Matches all words first, then best partial matches. Omit to read latest messages or list filtered tool calls' },
       scope: { type: 'string', enum: ['messages', 'tools', 'all'], description: 'What `query` searches: "messages" (default), "tools" (tool names, args, file paths, and outputs), or "all" (both)' },
       around: { type: 'string', description: 'An anchor from an earlier result, such as "part 2 #1234": shows that message in full and nearby messages; also pins `call_id` pagination' },
       part: { type: 'integer', description: 'Part number: alone shows that part\'s closing handoff note; combined with `query`, `view`, `before_seq`/`after_seq`, `tool`, `file`, or `only_errors` restricts the query to that part' },
       before_seq: { type: 'integer', description: 'Paginate backwards through a part: read messages before this seq (oldest first)' },
       after_seq: { type: 'integer', description: 'Paginate forwards through a part: read messages after this seq (oldest first); pass -1 to start from the beginning of a part' },
-      limit: { type: 'integer', description: 'Maximum results to return for search, browse, or tool queries (1–50, default 20)' },
+      limit: { type: 'integer', description: 'Max results for search, browse, tool, or side chat queries (1–50, default 20)' },
       include_tools: { type: 'boolean', description: 'With `view: "browse"` (or `before_seq`/`after_seq`), interleave compact tool call markers (with call_id) in chronological order' },
       tool: { type: 'string', description: 'Filter past tool calls by tool name (case-insensitive substring, e.g. "bash", "edit")' },
       file: { type: 'string', description: 'Filter past tool calls by file path or filename (e.g. "parts.js" or "src/host/"); with `scope: "all"` also searches messages' },
       only_errors: { type: 'boolean', description: 'When true, list or search only failed tool calls and their error snippets' },
       call_id: { type: 'string', description: 'Recall the full saved output of an earlier tool call by its call_id (e.g. from tool search, browse, Recent tool activity, or after pruning)' },
-      offset: { type: 'integer', description: 'Character offset for reading long messages via `around` or long tool outputs via `call_id`' },
+      offset: { type: 'integer', description: 'Character offset for long messages (`around`), tool outputs (`call_id`), or side chats (`side`)' },
+      side: { type: 'string', description: 'Private side chat id (from view "sides"/"overview") or "latest"; supports query, offset, limit' },
       group: { type: 'string', description: 'Optional group id or name you belong to: query your own conversation parts in that group instead of your private chat' },
       task: { type: 'string', description: 'Optional id of a legacy archived background task (from `view: "overview"`): query that task\'s conversation and tool history' },
     },
@@ -11933,8 +12032,16 @@ export function install(rt) {
       const afterSeq = Number.isInteger(args.after_seq) ? args.after_seq : undefined
       const limit = Number.isInteger(args.limit) && args.limit > 0 ? Math.min(50, args.limit) : undefined
       const offset = Number.isInteger(args.offset) && args.offset > 0 ? args.offset : 0
+      const sideRef = args.side !== undefined && args.side !== null ? String(args.side).trim().slice(0, 120) : ''
       const groupRef = args.group !== undefined && args.group !== null ? String(args.group).trim() : ''
       const taskRef = args.task !== undefined && args.task !== null ? String(args.task).trim() : ''
+      const wantSides = view === 'sides' || sideRef !== ''
+      if (wantSides && (groupRef !== '' || taskRef !== '')) {
+        return 'Side chats belong to your private chat only, not a group or background task. Omit group and task to read your side chats.'
+      }
+      if (wantSides && callId !== '') {
+        return 'Side chats do not execute tools, so call_id cannot be combined with side or view "sides".'
+      }
 
       let targetRoom
       if (groupRef !== '') {
@@ -11985,17 +12092,19 @@ export function install(rt) {
       const lookupRoomId = targetTask?.roomId ?? targetRoomId
       if (room !== undefined && member !== undefined && lookupRoomId !== room.id) {
         const text = callId !== '' ? `call ${callId}`
-          : view !== '' ? view
-            : query !== '' ? query
-              : around !== '' ? `around ${around}`
-                : toolFilter !== '' ? `tool ${toolFilter}`
-                  : fileFilter !== '' ? 'file'
-                    : onlyErrors ? 'errors'
-                      : targetTaskId !== undefined ? 'task'
-                        : number !== undefined ? `part ${number}` : ''
+          : sideRef !== '' ? 'side'
+            : view !== '' ? view
+              : query !== '' ? query
+                : around !== '' ? `around ${around}`
+                  : toolFilter !== '' ? `tool ${toolFilter}`
+                    : fileFilter !== '' ? 'file'
+                      : onlyErrors ? 'errors'
+                        : targetTaskId !== undefined ? 'task'
+                          : number !== undefined ? `part ${number}` : ''
         say(room, { who: member.name, botId: member.id, kind: 'lookup', text })
         saveSoon()
       }
+      const redact = text => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(String(text ?? '')) : String(text ?? ''))
       const warnSuffix = (failedParts) => (Array.isArray(failedParts) && failedParts.length > 0
         ? `\n(Warning: ${failedParts.length === 1 ? `part ${failedParts[0]}` : `parts ${failedParts.join(', ')}`} could not be read right now, so results from ${failedParts.length === 1 ? 'that part' : 'those parts'} may be incomplete.)`
         : '')
@@ -12005,6 +12114,142 @@ export function install(rt) {
         targetRoomId !== undefined ? `, group: ${JSON.stringify(targetRoom.name)}` : '',
         targetTaskId !== undefined ? `, task: ${JSON.stringify(targetTaskId)}` : '',
       ].join('')
+
+      // 0) Private side chats: read a specific/latest side chat or list/search all side chats.
+      if (wantSides) {
+        const sideChats = typeof rt.listSideChats === 'function' ? await rt.listSideChats(botId) : []
+        if (sideChats.length === 0) return 'You have no side chats.'
+
+        if (sideRef !== '') {
+          const chat = sideRef.toLowerCase() === 'latest'
+            ? (sideChats.find(item => (item.entries?.length ?? 0) > 0) ?? sideChats[0])
+            : (typeof rt.getSideChat === 'function' ? await rt.getSideChat(botId, sideRef) : sideChats.find(item => item.id === sideRef))
+          if (chat === undefined) {
+            return `No side chat with id "${sideRef}" was found. Call read_own_chat with view "sides" to list your side chats.`
+          }
+          const otherNote = sideChats.length > 1
+            ? `\n(You have ${sideChats.length} side chats total; pass view: "sides" to list or search all of them.)`
+            : ''
+          const entries = Array.isArray(chat.entries) ? chat.entries : []
+          if (entries.length === 0) {
+            return `Side chat "${chat.id}" (created ${rt.clock(chat.createdAt)}) has no questions yet.${otherNote}`
+          }
+          let selected = entries.map((entry, index) => ({ entry, index }))
+          let matchNote = ''
+          if (query !== '') {
+            const matched = matchSideQuery(entries, query, redact)
+            if (matched.matches.length === 0) {
+              return `No entries in side chat "${chat.id}" matched "${query}". Omit query to read the full side chat.${otherNote}`
+            }
+            selected = matched.matches
+            matchNote = matched.every ? ` · matched "${query}"` : ` · partial matches for "${query}"`
+          }
+          let limitNote = ''
+          if (limit !== undefined && selected.length > limit) {
+            const totalMatched = selected.length
+            selected = query === '' ? selected.slice(-limit) : selected.slice(0, limit)
+            limitNote = query === ''
+              ? `\n(Showing latest ${selected.length} of ${totalMatched} entries; omit limit to read earlier entries.)`
+              : `\n(Showing ${selected.length} of ${totalMatched} matching entries; pass a higher limit to see more.)`
+          }
+          const transcript = selected.map(({ entry, index }) => formatSideEntry(entry, index, rt.clock, redact)).join('\n\n')
+          const header = `Side chat "${chat.id}" (created ${rt.clock(chat.createdAt)}, updated ${rt.clock(chat.updatedAt ?? chat.createdAt)} · ${entries.length} Q&A${sideStatusSummary(entries)}${matchNote}):`
+          if (offset === 0 && transcript.length <= SIDE_READ_MAX) {
+            return `${header}\n\n${transcript}${limitNote}${otherNote}`
+          }
+          if (offset >= transcript.length) {
+            return `${header}\n(Offset ${offset} is past the end of this side chat transcript (${transcript.length} characters); omit offset or pass a smaller offset.)${limitNote}${otherNote}`
+          }
+          const page = sliceOnCharBoundary(transcript, offset, SIDE_READ_MAX)
+          const hasMore = page.end < transcript.length
+          const pageHint = hasMore
+            ? `\n… (showing characters ${page.start}–${page.end} of ${transcript.length}; pass side: ${JSON.stringify(chat.id)}, offset: ${page.end}${query !== '' ? `, query: ${JSON.stringify(query)}` : ''}${limit !== undefined ? `, limit: ${limit}` : ''} to read more)`
+            : `\n(end of side chat transcript: characters ${page.start}–${page.end} of ${transcript.length})`
+          return `${header}\n\n${page.text}${pageHint}${limitNote}${otherNote}`
+        }
+
+        // view: "sides" with query: search across all side chats of this Bot.
+        const maxResults = limit ?? 20
+        if (query !== '') {
+          const allHits = []
+          for (const chat of sideChats) {
+            const entries = Array.isArray(chat.entries) ? chat.entries : []
+            if (entries.length === 0) continue
+            const matched = matchSideQuery(entries, query, redact)
+            for (const item of matched.matches) {
+              allHits.push({
+                chat,
+                totalEntries: entries.length,
+                entry: item.entry,
+                index: item.index,
+                hits: item.hits,
+                matchedTerm: item.matchedTerm,
+                allTerms: matched.every,
+              })
+            }
+          }
+          if (allHits.length === 0) {
+            return `No side chat entries matched "${query}" across ${sideChats.length} side ${sideChats.length === 1 ? 'chat' : 'chats'}. Pass view: "sides" without query to list them.`
+          }
+          const exactHits = allHits.filter(item => item.allTerms)
+          const ranked = (exactHits.length > 0 ? exactHits : allHits).sort((a, b) => (
+            b.hits - a.hits
+            || (b.chat.updatedAt ?? b.chat.createdAt ?? 0) - (a.chat.updatedAt ?? a.chat.createdAt ?? 0)
+            || a.index - b.index
+          ))
+          const shown = ranked.slice(0, maxResults)
+          const heading = exactHits.length > 0
+            ? `Side chat matches for "${query}" (${shown.length}${ranked.length > shown.length ? ` of ${ranked.length}` : ''}):`
+            : `Side chat partial matches for "${query}" (${shown.length}${ranked.length > shown.length ? ` of ${ranked.length}` : ''}):`
+          const lines = [heading]
+          for (const item of shown) {
+            const status = sideEntryStatusLabel(item.entry, redact)
+            const qSnippet = excerpt(collapseInline(redact(item.entry.question ?? '')), item.matchedTerm, SIDE_SEARCH_SNIPPET_MAX)
+            const rawAnswer = collapseInline(redact(item.entry.answer ?? ''))
+            const aSnippet = item.entry.status === 'done'
+              ? excerpt(rawAnswer, item.matchedTerm, SIDE_SEARCH_SNIPPET_MAX)
+              : item.entry.status === 'answering'
+                ? (rawAnswer !== '' ? `(partial — still answering) ${excerpt(rawAnswer, item.matchedTerm, SIDE_SEARCH_SNIPPET_MAX)}` : '(still answering; do not treat as final)')
+                : item.entry.status === 'cancelled'
+                  ? (rawAnswer !== '' ? `(cancelled) ${excerpt(rawAnswer, item.matchedTerm, SIDE_SEARCH_SNIPPET_MAX)}` : '(cancelled before completion)')
+                  : (rawAnswer !== '' ? `(incomplete — failed: ${collapseInline(redact(item.entry.error ?? 'unknown error'))}) ${excerpt(rawAnswer, item.matchedTerm, SIDE_SEARCH_SNIPPET_MAX)}` : `(failed: ${collapseInline(redact(item.entry.error ?? 'unknown error'))})`)
+            lines.push(`- side "${item.chat.id}" [#${item.index + 1}/${item.totalEntries} · ${rt.clock(item.entry.createdAt)} · ${status}]`)
+            lines.push(`  Q: ${qSnippet}`)
+            lines.push(`  A: ${aSnippet}`)
+          }
+          lines.push('', '(Pass side: "<id>" to read a full side chat transcript.)')
+          return lines.join('\n')
+        }
+
+        // view: "sides" without query: list all side chats newest first.
+        const shownChats = sideChats.slice(0, maxResults)
+        const lines = [`Your side chats (${sideChats.length} total, newest first; pass side: "<id>" or side: "latest" to read in full):`]
+        for (const chat of shownChats) {
+          const entries = Array.isArray(chat.entries) ? chat.entries : []
+          const last = entries.at(-1)
+          lines.push(`- side "${chat.id}" (created ${rt.clock(chat.createdAt)}, updated ${rt.clock(chat.updatedAt ?? chat.createdAt)}) · ${entries.length} Q&A${sideStatusSummary(entries)}`)
+          if (last !== undefined) {
+            const qPreview = excerpt(collapseInline(redact(last.question ?? '')), '', SIDE_LIST_PREVIEW_MAX)
+            const status = sideEntryStatusLabel(last, redact)
+            lines.push(`  Latest Q (#${entries.length} · ${rt.clock(last.createdAt)} · ${status}): ${qPreview}`)
+            const rawAnswer = collapseInline(redact(last.answer ?? ''))
+            if (last.status === 'done') {
+              lines.push(`  Latest A: ${excerpt(rawAnswer, '', SIDE_LIST_PREVIEW_MAX)}`)
+            } else if (last.status === 'answering') {
+              lines.push(`  Latest A: ${rawAnswer !== '' ? `(partial — still answering) ${excerpt(rawAnswer, '', SIDE_LIST_PREVIEW_MAX)}` : '(still answering; do not treat as final)'}`)
+            } else if (last.status === 'cancelled') {
+              lines.push(`  Latest A: ${rawAnswer !== '' ? `(cancelled) ${excerpt(rawAnswer, '', SIDE_LIST_PREVIEW_MAX)}` : '(cancelled before completion)'}`)
+            } else if (last.status === 'failed') {
+              const reason = collapseInline(redact(last.error ?? 'unknown error'))
+              lines.push(`  Latest A: ${rawAnswer !== '' ? `(incomplete — failed: ${reason}) ${excerpt(rawAnswer, '', SIDE_LIST_PREVIEW_MAX)}` : `(failed: ${reason})`}`)
+            }
+          }
+        }
+        if (sideChats.length > shownChats.length) {
+          lines.push('', `(Showing ${shownChats.length} of ${sideChats.length} side chats; pass limit: ${Math.min(50, sideChats.length)} or query to filter.)`)
+        }
+        return lines.join('\n')
+      }
 
       // 1) Recall full saved tool output by call_id.
       if (callId !== '') {
@@ -12042,7 +12287,22 @@ export function install(rt) {
             lines.push(`- "${g.name}" (${g.parts} ${g.parts === 1 ? 'part' : 'parts'})`)
           }
         }
-        lines.push('', 'Tip: pass part N for a closing handoff note, view "browse" (with part / before_seq / after_seq / include_tools) to read sequentially, or view "tools" / scope "all" (with query / tool / file / only_errors) to search tool history.')
+        if (targetRoomId === undefined && targetTaskId === undefined && typeof rt.listSideChats === 'function') {
+          const sideChats = await rt.listSideChats(botId)
+          if (sideChats.length > 0) {
+            lines.push('', `Side chats (${sideChats.length}; pass side: "<id>" or side: "latest" to read, or view: "sides" to browse/search):`)
+            for (const chat of sideChats.slice(0, SIDE_OVERVIEW_MAX)) {
+              const entries = Array.isArray(chat.entries) ? chat.entries : []
+              const last = entries.at(-1)
+              const qPart = last !== undefined ? ` · latest Q: "${excerpt(collapseInline(redact(last.question ?? '')), '', 100)}"` : ''
+              lines.push(`- side "${chat.id}" (updated ${rt.clock(chat.updatedAt ?? chat.createdAt)}) · ${entries.length} Q&A${sideStatusSummary(entries)}${qPart}`)
+            }
+            if (sideChats.length > SIDE_OVERVIEW_MAX) {
+              lines.push(`- … and ${sideChats.length - SIDE_OVERVIEW_MAX} more; pass view: "sides" to list all`)
+            }
+          }
+        }
+        lines.push('', 'Tip: pass part N for a closing handoff note, view "browse" (with part / before_seq / after_seq / include_tools) to read sequentially, view "sides" or side "latest" for private side chats, or view "tools" / scope "all" (with query / tool / file / only_errors) to search tool history.')
         return `${lines.join('\n')}${warnSuffix(summary.failedParts)}`
       }
 

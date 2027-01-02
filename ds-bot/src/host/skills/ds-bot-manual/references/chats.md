@@ -6,7 +6,7 @@ To change a group's photo, open **Settings → Team → Group chats**, select th
 
 ## UI and tools
 
-Use **Settings → Group chats** to inspect and change groups. In a chat's **+** menu, **Reference a chat** adds another chat as context. **Set a goal** starts a staged group goal. Type /side for a side question without interrupting the main work.
+Use **Settings → Group chats** to inspect and change groups. In a chat's **+** menu, **Reference a chat** adds another chat as context. **Set a goal** starts a staged group goal. Type /side for a side question without interrupting the main work; the main chat can read its own side chats on demand with `read_own_chat` (`view: "sides"`, or `side: "latest"` / `<id>`).
 
 - `delegate_work` assigns a concrete task or question to one Bot. In a Bot chat, the work has a `W…` reference. Use `ask_back` when blocked, `answer_work` to unblock, `cancel_work` to cancel silently, and `note_bot` to share an update without waking the target. In a group, assign work to a member of that group. The member's final reply returns the result to its caller.
 - `create_group` is Main Bot only. It joins the creator as admin unless another admin is named. It takes an optional avatar for the group's photo.

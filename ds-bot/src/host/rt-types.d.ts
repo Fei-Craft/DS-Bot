@@ -750,6 +750,8 @@ export interface HostRuntime {
   forkManagedSession: any
   /** @owner src/host/memory.js */
   freshMemoryView: any
+  /** @owner src/host/side.js */
+  getSideChat: any
   /** @owner src/host/initiative.js */
   givenBy: any
   /** @owner src/host/goals.js */
@@ -1124,6 +1126,8 @@ export interface HostRuntime {
   ledger: any
   /** @owner src/host/groups.js */
   lineWriteKeysOf: any
+  /** @owner src/host/side.js */
+  listSideChats: any
   /** @owner src/host/turns.js */
   live: any
   /** @owner src/host/session-pool.js */
