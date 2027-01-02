@@ -9,10 +9,13 @@ import { isMetaToolCall } from './engines.js'
 import { lineSplitter } from './lines.js'
 
 // Claude Code tools that only read; the rest may change files or run something.
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'NotebookRead'])
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'NotebookRead'])
+// Built-in tools disallowed when Claude Code runs in read-only mode (defense-in-depth
+// alongside `--permission-mode plan` and `can_use_tool` gating).
+export const READ_ONLY_DISALLOWED_TOOLS = Object.freeze(['AskUserQuestion', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash'])
 // Built-in file-edit tools write to explicit paths and never mutate the CLI's
 // working directory, unlike shells, subagents, or custom tools (#4402).
-const CWD_PRESERVING_TOOLS = new Set([...READ_TOOLS, 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const CWD_PRESERVING_TOOLS = new Set([...READ_TOOLS, 'TodoWrite', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 // Stop reasons that end an assistant message without expecting a tool result
 // or automatic continuation (note: `max_tokens` triggers Claude Code's
 // `max_output_tokens_recovery` continuation in the same turn).
@@ -100,7 +103,7 @@ export class ClaudeEngine {
   }
 
   // A live process holds its own event queue; the adapter drains it.
-  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env, customProvider }) {
+  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, preset, mcp, model, extraDirs, env, customProvider }) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
@@ -109,7 +112,7 @@ export class ClaudeEngine {
     }
     if (customProvider !== undefined) session.customProvider = customProvider
     if (typeof cwd === 'string' && cwd !== '') session.quotaCwd = cwd
-    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs, env })
+    return session.start({ cwd, resumeId, forkSession, system, mode, preset, mcp, model, extraDirs, env })
   }
 
   prompt(session, blocks, options) {
@@ -238,7 +241,7 @@ class ClaudeSession {
     }
   }
 
-  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
+  async start({ cwd, resumeId, forkSession = false, system, mode, preset, mcp, model, extraDirs, env }) {
     if (this.child !== undefined) return this
     let bin = findEngineExecutableForLaunch(this.engine.engine, this.engine.findExecutable)
     if (bin instanceof Promise) {
@@ -294,6 +297,7 @@ class ClaudeSession {
         args.push('--append-system-prompt', system)
       }
     }
+    const readOnly = mode === 'plan' || preset === 'read-only'
     if (mode !== undefined) args.push('--permission-mode', mode)
     if (model !== undefined && model !== 'default') args.push('--model', model)
     // Print mode has no one to ask: without a prompt tool a call that needs
@@ -303,8 +307,10 @@ class ClaudeSession {
     // Print mode has no interactive TTY: hide Claude Code's built-in
     // AskUserQuestion tool so the model uses DS Bot's MCP ask_user card (or
     // plain text) instead of hitting a silent "user did not answer" failure (#3315).
+    // In read-only mode, also disallow mutating built-in tools as defense-in-depth
+    // alongside `--permission-mode plan` and `can_use_tool` gating.
     if (!this.engine.noDisallowedTools) {
-      args.push('--disallowedTools', 'AskUserQuestion')
+      args.push('--disallowedTools', readOnly ? READ_ONLY_DISALLOWED_TOOLS.join(',') : 'AskUserQuestion')
       this.usedDisallowedTools = true
     }
     this.hasMcp = mcp !== undefined
@@ -722,6 +728,7 @@ class ClaudeSession {
             break
           }
           if (requestId !== undefined) this.pendingPermissions.add(requestId)
+          const isReadTool = typeof request.tool_name === 'string' && READ_TOOLS.has(request.tool_name)
           this.emit({
             type: 'permission', id: requestId, cwd: this.cwd,
             reply: (optionId) => {
@@ -734,7 +741,7 @@ class ClaudeSession {
             },
             action: `Run ${tool}`,
             detail: JSON.stringify(request),
-            changes: !READ_TOOLS.has(tool),
+            changes: !isReadTool,
             options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
           })
         }

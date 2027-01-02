@@ -1156,13 +1156,18 @@ export class AcpEngine {
             resolve({ outcome: { outcome: 'selected', optionId } })
           }
         }
+        const strictReadOnly = session.requiredPreset?.() === 'read-only'
+        const unknownKind = !READ_ONLY_SAFE_KINDS.has(call.kind) && !CHANGE_KINDS.has(call.kind)
+        const changes = strictReadOnly ? !READ_ONLY_SAFE_KINDS.has(call.kind) : CHANGE_KINDS.has(call.kind)
         session.push({
           type: 'permission', id, reply, cwd: session.cwd,
           action,
           detail: detailText(call, action),
           evidence,
           options,
-          changes: CHANGE_KINDS.has(call.kind),
+          changes,
+          unknownKind,
+          ...(typeof call.kind === 'string' && call.kind !== '' ? { kind: call.kind } : {}),
         })
       })
     }
@@ -3500,6 +3505,8 @@ const hasAllowedTool = (allowedTools, toolName) => {
   if (Array.isArray(allowedTools)) return allowedTools.includes(toolName)
   return false
 }
+// ACP tool kinds verified to be read-only (no filesystem/process mutation).
+const READ_ONLY_SAFE_KINDS = new Set(['read', 'search', 'think', 'fetch'])
 // ACP tool kinds that change files or run something.
 const CHANGE_KINDS = new Set(['edit', 'delete', 'move', 'execute'])
 const metaServerNames = call => nonEmptyStrings(

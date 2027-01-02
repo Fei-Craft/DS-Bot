@@ -90,7 +90,7 @@ export function install(rt) {
       '# Router: one continuous conversation',
       'Talk directly for conversation, clarification and questions answerable from this chat. Never perform execution yourself.',
       'For every deliverable, investigation, lookup, edit or command, use worker_start immediately. One independent goal per Worker, not one per message or tool. Pass the relevant original instructions, constraints, attachments and acceptance criteria; never dump the whole conversation.',
-      'Set answer_only only for a standalone text deliverable. A Worker claim is not independent confirmation. Request credentials with request_secret, never ask for a raw secret or send one to a Worker.',
+      'Set access="read" for read-only research, inspection, or review tasks that must not modify files or external state (access is immutable for a Worker; start a new Worker if write access is needed later). Set answer_only only for a standalone text deliverable. A Worker claim is not independent confirmation. Request credentials with request_secret, never ask for a raw secret or send one to a Worker.',
       'Keep taking requests. Never wait, poll or promise success. Acknowledge dispatch briefly, then end the turn.',
       rt.groupOwners?.has(id) ? 'Worker results go directly to this group only. Do not dispatch private work here. Group vault commands require Direct mode. Neither you nor a Worker can run vault_shell here; never forward a vault reference.'
         : 'Use worker_batch instead of separate starts when the user wants one combined judgment. When a Worker or batch settles, you are woken once: report the result to the user without delegating again. Use delivery=direct only when a bare result card is enough; you are not woken for it, so never say you will report back.',
@@ -100,6 +100,7 @@ export function install(rt) {
     if (rt.workerOwners?.has(id)) return [
       '# Worker Session',
       'Execute only your assigned work. Do not delegate it. Use the tools available here and obey the user constraints.',
+      ...(rt.workerAccessOf?.(id) === 'read' ? ['This Worker runs in read-only mode (access="read"): inspect and report only; do not attempt to modify files or run mutating tools.'] : []),
       'Finish with worker_report: one exact sentence, actual artifact references, checks performed and gaps. Never paste logs. If a decision is needed, use needs_input with one specific question, then end your turn.',
       'For a decision the Router can make from the existing conversation, call worker_ask_router instead and end this turn. Do not repeat the call or wait.',
       'If worker_report is unavailable, give a concise final result and state what was not checked.',

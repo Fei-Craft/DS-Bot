@@ -19,7 +19,7 @@ import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HE
 import { textOf } from '../text.js'
 import { executionRoomId } from '../threads.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
-import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
+import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, readOnlyTierOf, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
 import { baseRouteOf } from './cooldown.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp, toolSignature } from './mcp.js'
@@ -408,6 +408,26 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.secretsChangedPromise = undefined
     this.pendingSyncCloses = new Set()
     this.disposed = false
+  }
+
+  isReadOnlyWorker(sessionId) {
+    if (sessionId === undefined || sessionId === null) return false
+    const id = String(sessionId)
+    return this.deps.readOnlyWorkerFor?.(id) === true
+      || this.deps.rt?.workerAccessOf?.(id) === 'read'
+      || this.deps.rt?.workerOwners?.get?.(id)?.access === 'read'
+  }
+
+  // Fail closed before creating an engine driver, LoopbackMcp server, or child
+  // process whenever a read-only Worker targets an unverified (Tier C / custom) engine.
+  assertReadOnlySupported(sessionId, route, spec) {
+    if (!this.isReadOnlyWorker(sessionId)) return
+    if (readOnlyTierOf(spec ?? route) === 'none') {
+      throw new LlmError(
+        `READ_ONLY_UNSUPPORTED: ${spec?.name ?? route} does not support verified read-only mode for read-only Workers (use Codex CLI, Claude Code, Antigravity, or a model-backed Worker).`,
+        'READ_ONLY_UNSUPPORTED',
+      )
+    }
   }
 
   isGroupSession(sessionId) {
@@ -1404,6 +1424,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
       }
+      this.assertReadOnlySupported(sessionId, route, spec)
       if (!preparedSecrets && supportsSecretEnv(spec) && this.deps.prepareSecretEnvForSession !== undefined) {
         preparedSecrets = true
         await this.deps.prepareSecretEnvForSession(sessionId, options.signal)
@@ -4919,9 +4940,18 @@ export class LocalAgentAdapter extends LlmAdapter {
           // The preset answers what it already decides, also on an agent with no
           // matching mode of its own: full access allows, read-only refuses a change.
           const preset = this.deps.presetFor(live.sessionId)
-          const answer = this.deps.reviewFor?.(live.sessionId) && preset !== 'read-only' ? undefined : presetAnswer(preset, event)
+          const strictReadOnly = preset === 'read-only' && (
+            this.deps.requiredPresetFor?.(live.sessionId) === 'read-only'
+            || this.isReadOnlyWorker(live.sessionId)
+          )
+          const effectiveEvent = strictReadOnly && event.changes !== false
+            ? { ...event, changes: true }
+            : event
+          const answer = this.deps.reviewFor?.(live.sessionId) && preset !== 'read-only'
+            ? undefined
+            : presetAnswer(preset, effectiveEvent)
           if (answer !== undefined) {
-            if (preset === 'read-only' && event.changes === true) {
+            if (preset === 'read-only' && (effectiveEvent.changes !== false || effectiveEvent.unknownKind === true)) {
               const action = String(event.action || event.detail || 'action').trim()
               const note = `▸ Blocked in read-only mode: ${action}`
               report({ type: 'activity', text: note, failed: true })
@@ -4962,7 +4992,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             // The Session may have turned read-only while this waited: a change it no longer allows is refused.
             // A refusal is null when the CLI lists no reject option; only undefined defers to the answer.
             resolve: (result) => {
-              const refusal = presetAnswer(this.deps.presetFor(live.sessionId) === 'read-only' ? 'read-only' : undefined, event)
+              const refusal = presetAnswer(this.deps.presetFor(live.sessionId) === 'read-only' ? 'read-only' : undefined, effectiveEvent)
               const decision = this.consumeApprovalDecision(live.sessionId, event.id)
               event.reply(refusal !== undefined ? refusal : pickAllowOption(event.options, result, decision))
             },
@@ -6219,6 +6249,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // during recycle, ensureMcp, or cwdFor never launches with stale policy.
       const effectivePreset = this.deps.presetFor(sessionId)
       const effectiveReview = this.deps.reviewFor?.(sessionId) === true
+      this.assertReadOnlySupported(sessionId, live.route, live.spec)
       live.preset = effectivePreset
       const openArgs = buildOpenArgs({
         mode: cliMode(live.spec.kind, effectivePreset),
@@ -6789,10 +6820,13 @@ const optionOf = (options, kind) => ((options ?? []).find(entry => entry.kind ==
   ?? (options ?? []).find(entry => (entry.kind ?? '').startsWith(kind)))?.optionId
 
 // What the preset answers without asking: an option id, null to refuse, or
-// undefined to ask the user.
+// undefined to ask the user. In read-only mode, fail closed on any mutating,
+// missing-changes, or unknown-kind tool call (never falling back to allow_always).
 function presetAnswer(preset, event) {
   if (preset === 'danger-full-access') return optionOf(event.options, 'allow')
-  if (preset === 'read-only' && event.changes === true) return optionOf(event.options, 'reject') ?? null
+  if (preset === 'read-only' && (event.changes !== false || event.unknownKind === true)) {
+    return optionOf(event.options, 'reject') ?? null
+  }
   return undefined
 }
 
