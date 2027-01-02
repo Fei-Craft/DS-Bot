@@ -1,3 +1,6 @@
+import { stripToolCallTags } from '../shared/assistant-text.js'
+import { walkCalls } from './transcript-compaction.js'
+
 // Settled and live reasoning of every loaded step in a Turn, shown once on the last
 // step that has reasoning: only steps with reasoning get a reasoning part to render
 // it. Sitting under the Turn's tool lines keeps the row directly above the reply.
@@ -15,14 +18,98 @@ export function turnActivity(steps, current) {
   return members.flatMap(stepActivity)
 }
 
+// Every activity line of a Turn, wherever it rides: the unified tool summary needs
+// the whole Turn on each cell so its model and title stay identical while it streams.
+export function turnActivities(steps, current) {
+  const members = steps.length ? steps : [current]
+  return members.flatMap(stepActivity)
+}
+
+// A step has a visible reasoning seat when its reasoning survives `<signature>`
+// stripping (matching Desktop's `splitReasoning`).
+const hasReasoningPart = step => (step?.blocks ?? []).some(block =>
+  block?.kind === 'reasoning' && visibleReasoning(block.text).trim() !== '')
+export const stepHasReasoningPart = hasReasoningPart
+
+// The one step of a Turn that carries the merged tool summary: the first loaded
+// step with visible reasoning or reply content (after stripping tool-call tags and
+// `[PASS]` sentinels), falling back deterministically to `members[0]` so every step
+// in a multi-step tool-only Turn agrees on one carrier.
+export function summaryCarrierStep(steps, current) {
+  const members = steps.length ? steps : [current]
+  return members.find(step => hasReasoningPart(step) || hasReplyPart(step)) ?? members[0] ?? current
+}
+
+// Whether this cell is the summary's single seat. Always picks one seat
+// (`'reasoning'` or `'response'`) so a carrier whose reasoning and text are
+// both filtered (e.g. `<signature>` + `[PASS]`) never renders twice across seats.
+const hasRawReasoningPart = step => (step?.blocks ?? []).some(block =>
+  block?.kind === 'reasoning' && String(block.text ?? '').trim() !== '')
+const hasRawReplyPart = step => (step?.blocks ?? []).some(block => {
+  if (block === undefined || block.kind === 'reasoning' || block.kind === 'tool-call') return false
+  return block.kind === 'text' ? String(block.text ?? '').trim() !== '' : true
+})
+function summarySeat(carrier) {
+  if (hasReasoningPart(carrier)) return 'reasoning'
+  if (hasReplyPart(carrier)) return 'response'
+  if (hasRawReplyPart(carrier)) return 'response'
+  return hasRawReasoningPart(carrier) ? 'reasoning' : 'response'
+}
+export function summaryShowsOn(steps, current, groupPart) {
+  const carrier = summaryCarrierStep(steps, current)
+  if (carrier === undefined || carrier.step !== current.step) return false
+  if (groupPart === undefined) return true
+  return groupPart === summarySeat(carrier)
+}
+
+// Flatten one Turn's native tool rows (`{ root }` from the chat snapshot's
+// `tool-call` source, or a bare call tree) into the summary's input records,
+// merging a repeated `callId` onto its first position and latest state. PTC
+// sub-calls are visited depth-first in their dispatch order.
+export function collectTurnToolCalls(entries) {
+  const records = []
+  const byCallId = new Map()
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const root = entry !== null && typeof entry === 'object' && entry.root !== undefined ? entry.root : entry
+    for (const call of walkCalls(root)) {
+      const callId = typeof call.callId === 'string' ? call.callId : ''
+      const rawName = typeof call.name === 'string' && call.name !== ''
+        ? call.name
+        : (typeof call.call?.name === 'string' ? call.call.name : '')
+      // Match Desktop's turnToolRecords fallback so nameless orphaned tool-result blocks
+      // (truncated paired tool/call after pagination) still count as generic tools.
+      const name = rawName !== ''
+        ? rawName
+        : (call.kind === 'tool-result' && call.call === null ? 'tool' : '')
+      const settled = call.kind === 'tool-result' || call.phase === 'result'
+      const failed = call.isError === true || call.failed === true
+      const existing = callId === '' ? undefined : byCallId.get(callId)
+      if (existing !== undefined) {
+        if (name !== '') existing.name = name
+        existing.settled = settled
+        existing.failed = failed
+        continue
+      }
+      const record = { callId, name, settled, failed, order: records.length }
+      records.push(record)
+      if (callId !== '') byCallId.set(callId, record)
+    }
+  }
+  return records
+}
+
 // Whether `current` opens the Turn's reply in the chat: the first step with reply text,
-// or — while the reasoning shows — the step that renders the Turn's reasoning or
-// aggregated local-agent activity, whichever comes first.
-export function opensReply(steps, current, withReasoning = true) {
+// or — while the reasoning shows — the step that renders the Turn's reasoning,
+// aggregated local-agent activity, or unified tool summary, whichever comes first.
+// A 4th arg (even undefined) means the caller uses the unified summary path, so
+// filtered raw activity lines must not be treated as the reply opener.
+export function opensReply(steps, current, withReasoning = true, summaryStep) {
   const members = steps.length ? steps : [current]
   const reasoner = withReasoning ? members.findLast(step => stepReasoning(step) !== '') : undefined
-  const actor = withReasoning ? members.findLast(step => stepActivity(step).length > 0) : undefined
-  return members.find(step => texts(step).length > 0 || step === reasoner || step === actor)?.step === current.step
+  const actor = arguments.length >= 4
+    ? undefined
+    : (withReasoning ? members.findLast(step => stepActivity(step).length > 0) : undefined)
+  return members.find(step => texts(step).length > 0 || step === reasoner || step === actor || step === summaryStep)?.step === current.step
 }
 
 // A step still streaming reasoning with no reply text yet is thinking: the row
@@ -31,17 +118,27 @@ export const thinkingStep = steps => steps.find(thinkingLive)
 
 const thinkingLive = step => step.status === 'running' && texts(step).length === 0 && step.blocks.some(block => block.kind === 'reasoning')
 
-const texts = step => step.blocks.filter(block => block.kind === 'text' && block.text.trim() !== '')
+const PASS_SENTINEL = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isVisibleAssistantText = text => {
+  const stripped = stripToolCallTags(text).trim()
+  return stripped !== '' && !PASS_SENTINEL.test(stripped)
+}
+const texts = step => (step?.blocks ?? []).filter(block => block?.kind === 'text' && isVisibleAssistantText(block.text))
+const hasReplyPart = step => (step?.blocks ?? []).some(block => {
+  if (block === undefined || block.kind === 'reasoning' || block.kind === 'tool-call') return false
+  return block.kind === 'text' ? isVisibleAssistantText(block.text) : true
+})
 
 // Reasoning can open with a `<signature>` block meant for the model, not the
 // reader; DSH's chat hides it since 0.2.1-rc.5 and the Bot chat strips it the
 // same way, keeping the raw record in the session.
-const visibleReasoning = text => {
-  if (text[0] !== '<') return text
-  if ('<signature>'.startsWith(text)) return ''
-  if (!text.startsWith('<signature>')) return text
-  const end = text.indexOf('</signature>')
-  return end === -1 ? '' : text.slice(end + '</signature>'.length).replace(/^(\r?\n)+/, '')
+export const visibleReasoning = text => {
+  const value = String(text ?? '')
+  if (value[0] !== '<') return value
+  if ('<signature>'.startsWith(value)) return ''
+  if (!value.startsWith('<signature>')) return value
+  const end = value.indexOf('</signature>')
+  return end === -1 ? '' : value.slice(end + '</signature>'.length).replace(/^(\r?\n)+/, '')
 }
 
 // A local agent's own tool calls ride its reasoning as lines that start with

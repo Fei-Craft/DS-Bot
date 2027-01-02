@@ -106,6 +106,19 @@ test('a step that aggregates the Turn\'s activity opens the reply while thinking
   assert.equal(late.findIndex(current => opensReply(late, current)), 1)
 })
 
+test('on the unified summary path, filtered raw activity never opens the reply', () => {
+  // Step 1 holds only activity that the summary filters out (a meta tool); step 2
+  // answers. With the 4th argument passed (even undefined) the opener is step 2.
+  const steps = [step(1, [think('▸ search_tool(query: schedule)')]), step(2, [{ kind: 'text', text: 'Done' }])]
+  assert.equal(steps.findIndex(current => opensReply(steps, current, true, undefined)), 1)
+  // The 3-argument legacy call still treats aggregated activity as an opener.
+  assert.equal(steps.findIndex(current => opensReply(steps, current, true)), 0)
+  // A summary carrier ahead of the text opens the reply too.
+  const carrier = step(1, [think('plan')])
+  const later = step(2, [{ kind: 'text', text: 'Done' }])
+  assert.equal([carrier, later].findIndex(current => opensReply([carrier, later], current, true, carrier)), 0)
+})
+
 test('the live activity is the trailing action line of a still-running reasoning tail', () => {
   const running = blocks => ({ turn: 1, step: 1, status: 'running', blocks })
   // Only the last line of the trailing reasoning block counts, without the "▸ " mark.

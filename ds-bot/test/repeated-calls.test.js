@@ -3,7 +3,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { Context } from '@deepseek-ai/cordis'
-import { SAME_ID_KIND, callOf, installRepeatedCallRows, sameIdKey } from '../src/client/repeated-calls.js'
+import { SAME_ID_KIND, callOf, installRepeatedCallRows, resolvedTurnToolsSource, sameIdKey } from '../src/client/repeated-calls.js'
+import { buildToolSummary } from '../src/client/tool-summary.js'
+import { collectTurnToolCalls } from '../src/client/turn-reasoning.js'
 
 // DSH's own sources, so the rows here are the ones its page has.
 const bundle = await build({
@@ -76,8 +78,8 @@ function session() {
     stepStart: (turn, step) => event('step/start', { turn, step }),
     stepEnd: (turn, step) => event('step/end', { turn, step }),
     call: (turn, step, callId, value, name = 'show_view') => event('tool/call', { turn, step, callId, name, arguments: JSON.stringify({ value }) }),
-    result: (turn, step, callId) => event('tool/result', {
-      turn, step, message: { role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId, content: [{ type: 'text', text: 'ok' }], isError: false, id: `m${seq}` },
+    result: (turn, step, callId, { isError = false } = {}) => event('tool/result', {
+      turn, step, message: { role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId, content: [{ type: 'text', text: isError ? 'err' : 'ok' }], isError, id: `m${seq}` },
     }, { surfaceOp: 'append' }),
     script: (type, data) => event(type, data),
     delta: (turn, step, id, argumentsDelta, attemptId = 'a1') => ({ type: 'transient', event: { type: 'assistant/live-chunk', seq: ++seq, time: 1_000 + seq * 10, data: { attemptId, turn, step, chunk: { type: 'tool-call-delta', id, name: 'show_view', argumentsDelta } } } }),
@@ -293,4 +295,120 @@ test('without DS Bot\'s cells, or on a DSH without these events, DSH\'s rows sta
   assert.equal(callOf({ data: { root } }), root)
   assert.equal(callOf({}), null)
   assert.equal(callOf({ data: { root } }, { kind: 'assistant-step', data: {} }), root, 'another node is not taken for the calls of an id')
+})
+
+test('resolvedTurnToolsSource isolates settled turn summaries across reused short callIds and preserves same-turn multi-step reuse', () => {
+  const s = session()
+
+  // 1. Cross-turn reuse: Turn 1 read_file settles -> Turn 2 reuses call_0 for running/failed bash
+  //    -> Turn 3 reuses call_0 for excluded message_bot. Turn 1's summary must stay settled read_file.
+  const chat = page()
+  const nodes = chat.assembler.snapshot('chat').nodes
+  const turn1Source = resolvedTurnToolsSource(nodes, 1)
+  const turn2Source = resolvedTurnToolsSource(nodes, 2)
+  const turn3Source = resolvedTurnToolsSource(nodes, 3)
+  assert.equal(resolvedTurnToolsSource(nodes, 1), turn1Source, 'source is cached per (nodes, turn)')
+
+  let turn1Events = 0
+  const off1 = turn1Source.subscribe(() => { turn1Events += 1 })
+  try {
+    chat.add(
+      s.turnStart(1), s.stepStart(1, 1), s.call(1, 1, 'call_0', 11, 'read_file'), s.result(1, 1, 'call_0'), s.stepEnd(1, 1), s.turnEnd(1),
+    )
+    const snap1Before = turn1Source.getSnapshot()
+    const sum1Before = buildToolSummary({ tools: collectTurnToolCalls(snap1Before), running: false })
+    assert.equal(sum1Before.total, 1)
+    assert.equal(sum1Before.failed, 0)
+    assert.equal(sum1Before.items[0].labelKey, 'Opening a file')
+
+    // Turn 2 opens bash with the SAME callId 'call_0' (in-flight then failed).
+    chat.add(s.turnStart(2), s.stepStart(2, 1), s.call(2, 1, 'call_0', 21, 'bash'))
+    const snap1Mid = turn1Source.getSnapshot()
+    const sum1Mid = buildToolSummary({ tools: collectTurnToolCalls(snap1Mid), running: false })
+    assert.equal(sum1Mid.total, 1, 'Turn 1 must stay isolated when Turn 2 reuses call_0')
+    assert.equal(sum1Mid.live, false, 'Turn 1 must NOT flip back to running when Turn 2 starts call_0')
+    assert.equal(sum1Mid.items[0].labelKey, 'Opening a file')
+    assert.equal(snap1Mid[0].root.callId, 'call_0@1.1')
+
+    const eventsBeforeT2Result = turn1Events
+    chat.add(s.result(2, 1, 'call_0', { isError: true }), s.stepEnd(2, 1), s.turnEnd(2))
+    assert.equal(turn1Source.getSnapshot(), snap1Mid, 'Turn 1 snapshot reference stays stable when Turn 2 updates call_0')
+    assert.equal(turn1Events, eventsBeforeT2Result, 'Turn 1 subscribers are not woken when Turn 2 settles call_0')
+
+    const sum2 = buildToolSummary({ tools: collectTurnToolCalls(turn2Source.getSnapshot()), running: false })
+    assert.equal(sum2.total, 1)
+    assert.equal(sum2.failed, 1)
+    assert.equal(sum2.items[0].labelKey, 'Running shell commands')
+
+    // Turn 3 reuses call_0 for an excluded tool (message_bot): Turn 1 must NOT disappear.
+    chat.add(s.turnStart(3), s.stepStart(3, 1), s.call(3, 1, 'call_0', 31, 'message_bot'), s.result(3, 1, 'call_0'), s.stepEnd(3, 1), s.turnEnd(3))
+    const sum1After = buildToolSummary({ tools: collectTurnToolCalls(turn1Source.getSnapshot()), running: false })
+    assert.equal(sum1After.total, 1)
+    assert.equal(sum1After.failed, 0)
+    assert.equal(sum1After.items[0].labelKey, 'Opening a file')
+    const sum3 = buildToolSummary({ tools: collectTurnToolCalls(turn3Source.getSnapshot()), running: false })
+    assert.equal(sum3.total, 0, 'excluded message_bot in Turn 3 stays excluded')
+  } finally {
+    off1()
+  }
+
+  // 2. Same-turn multi-step reuse: Step 1 fails read_file (call_0), Step 2 succeeds bash (call_0).
+  const s2 = session()
+  const sameTurnChat = page()
+  const sameTurnNodes = sameTurnChat.assembler.snapshot('chat').nodes
+  sameTurnChat.add(
+    s2.turnStart(1),
+    s2.stepStart(1, 1), s2.call(1, 1, 'call_0', 11, 'read_file'), s2.result(1, 1, 'call_0', { isError: true }), s2.stepEnd(1, 1),
+    s2.stepStart(1, 2), s2.call(1, 2, 'call_0', 12, 'bash'), s2.result(1, 2, 'call_0'), s2.stepEnd(1, 2),
+    s2.turnEnd(1),
+  )
+  const sameTurnTools = resolvedTurnToolsSource(sameTurnNodes, String(1)).getSnapshot()
+  const sameTurnRecords = collectTurnToolCalls(sameTurnTools)
+  assert.deepEqual(sameTurnRecords.map(r => [r.callId, r.name, r.failed]), [
+    ['call_0@1.1', 'read_file', true],
+    ['call_0', 'bash', false],
+  ])
+  assert.equal(resolvedTurnToolsSource(sameTurnNodes, 1), resolvedTurnToolsSource(sameTurnNodes, '1'), 'numeric and string turn keys share one cached source')
+  const sameTurnSummary = buildToolSummary({ tools: sameTurnRecords, running: false })
+  assert.equal(sameTurnSummary.total, 2, 'same-turn callId reuse keeps both steps')
+  assert.equal(sameTurnSummary.failed, 1, 'earlier step failure is preserved')
+
+  // 3. Repeated empty callId ('') resolves via sameIdKey('') so earlier step state is not overwritten.
+  const s3 = session()
+  const emptyIdChat = page()
+  const emptyIdNodes = emptyIdChat.assembler.snapshot('chat').nodes
+  emptyIdChat.add(
+    s3.turnStart(1),
+    s3.stepStart(1, 1), s3.call(1, 1, '', 11, 'read_file'), s3.result(1, 1, '', { isError: true }), s3.stepEnd(1, 1),
+    s3.stepStart(1, 2), s3.call(1, 2, '', 12, 'bash'), s3.result(1, 2, ''), s3.stepEnd(1, 2),
+    s3.turnEnd(1),
+  )
+  const emptyIdRecords = collectTurnToolCalls(resolvedTurnToolsSource(emptyIdNodes, 1).getSnapshot())
+  assert.deepEqual(emptyIdRecords.map(r => [r.name, r.failed]), [
+    ['read_file', true],
+    ['bash', false],
+  ])
+  const emptyIdSummary = buildToolSummary({ tools: emptyIdRecords, running: false })
+  assert.equal(emptyIdSummary.total, 2)
+  assert.equal(emptyIdSummary.failed, 1)
+
+  // 4. Subscribed getSnapshot() serves cached array in O(1) without rescanning nodes.values().
+  let valuesScans = 0
+  const baseValues = emptyIdNodes.values.bind(emptyIdNodes)
+  const countingNodes = Object.create(emptyIdNodes, {
+    values: { value: () => { valuesScans += 1; return baseValues() } },
+  })
+  const cachedSource = resolvedTurnToolsSource(countingNodes, 1)
+  const offCached = cachedSource.subscribe(() => {})
+  try {
+    const scansAfterSub = valuesScans
+    const first = cachedSource.getSnapshot()
+    const second = cachedSource.getSnapshot()
+    const third = cachedSource.getSnapshot()
+    assert.equal(first, second)
+    assert.equal(second, third)
+    assert.equal(valuesScans, scansAfterSub, 'repeated getSnapshot() calls while subscribed must not rescan nodes.values()')
+  } finally {
+    offCached()
+  }
 })

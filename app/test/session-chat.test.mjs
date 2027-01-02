@@ -19,7 +19,7 @@ const stubs = {
       'data-bt-message-session': sessionId, 'data-bt-message-turn': turn, 'data-bt-message-role': 'response', 'data-bt-message-id': messageId,
     } })
     export const ThinkingRow = ({ text, live, at, ms, viewKey }) => ({ type: 'thinking', props: { text, live, at, ms, viewKey, children: [text] } })
-    export const AgentActivityRow = ({ items, live, viewKey }) => ({ type: 'agent-activity', props: { items, live, viewKey, children: items ?? [] } })
+    export const AgentActivityRow = ({ items, summary, live, viewKey }) => ({ type: 'agent-activity', props: { items, summary, live, viewKey, children: summary?.items?.map(item => item.label) ?? items ?? [] } })
     export const EarlierParts = ({ sessionId }) => ({ type: 'earlier-parts', props: { sessionId, children: ['earlier-parts:' + sessionId] } })
     export const PartLine = ({ time }) => ({ type: 'part-line', props: { time, children: [] } })
     export const ReadAloudButton = () => null
@@ -469,19 +469,24 @@ test('buildSessionRows obeys real DSH PTC contract, settles interrupted calls, a
   const rows = buildSessionRows(log, { roster: { exchangeTurns: { s1: [2] } }, sessionId: 's1' })
 
   // Undispatched `never-ran` preparing call was removed on turn/end; `stuck-1` settled as Interrupted.
-  assert.deepEqual(plain(rows.map(r => r.kind)), ['compaction', 'answer', 'tool', 'tool', 'tool', 'turn-error', 'turn-tail', 'turn-error', 'turn-tail'])
+  // Pure-tool Turn 3 carries a synthetic assistant tool-summary row before its first tool row.
+  assert.deepEqual(plain(rows.map(r => r.kind)), ['compaction', 'answer', 'assistant', 'tool', 'tool', 'tool', 'turn-error', 'turn-tail', 'turn-error', 'turn-tail'])
   assert.equal(rows[0].shadowedItemCount, 4)
   assert.equal(rows[0].summary, 'Earlier summary')
   assert.equal(rows[1].data.questions[0].question, 'Pick one?')
+  assert.equal(rows[2].syntheticSummary, true)
+  assert.equal(rows[2].toolSummary.total, 5)
+  assert.equal(rows[2].toolSummary.failed, 2)
+  assert.equal(rows[2].toolSummary.live, false)
 
   // Orphan tool result keeps call: null, meta, and error flag.
-  assert.equal(rows[2].callId, 'orphan-1')
-  assert.equal(rows[2].block.call, null)
-  assert.equal(rows[2].block.isError, true)
-  assert.deepEqual(plain(rows[2].block.meta), { lines: 2 })
+  assert.equal(rows[3].callId, 'orphan-1')
+  assert.equal(rows[3].block.call, null)
+  assert.equal(rows[3].block.isError, true)
+  assert.deepEqual(plain(rows[3].block.meta), { lines: 2 })
 
   // Root PTC call holds pure ToolCallBlock[] directly in `block.subCalls` (both normal and truncated-start).
-  const root = rows[3]
+  const root = rows[4]
   assert.equal(root.callId, 'root-1')
   assert.equal(root.phase, 'result')
   assert.deepEqual(plain(root.block.meta), { exitCode: 0 })
@@ -499,13 +504,13 @@ test('buildSessionRows obeys real DSH PTC contract, settles interrupted calls, a
   assert.deepEqual(plain(root.block.subCalls[1].meta), { count: 1 })
 
   // Interrupted open `tool/call` settled to error instead of remaining Running forever.
-  assert.equal(rows[4].callId, 'stuck-1')
-  assert.equal(rows[4].phase, 'result')
-  assert.equal(rows[4].block.isError, true)
-  assert.equal(rows[4].block.error.code, 'interrupted')
+  assert.equal(rows[5].callId, 'stuck-1')
+  assert.equal(rows[5].phase, 'result')
+  assert.equal(rows[5].block.isError, true)
+  assert.equal(rows[5].block.error.code, 'interrupted')
 
-  assert.equal(rows[5].error.code, 'INTERRUPTED')
-  assert.equal(rows[7].error.code, 'ACCOUNT_SIGNED_OUT')
+  assert.equal(rows[6].error.code, 'INTERRUPTED')
+  assert.equal(rows[8].error.code, 'ACCOUNT_SIGNED_OUT')
 })
 
 test('slots support React.memo, orphan tools skip unkeyed slots, streaming PartialArguments summarizes incomplete JSON, and errors isolate with Retry', () => {

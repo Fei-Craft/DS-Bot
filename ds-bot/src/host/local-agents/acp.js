@@ -881,6 +881,7 @@ export class AcpEngine {
       thoughtGenerationsByModel: new Map(),
       toolCalls: new Map(),
       reportedToolCalls: new Set(),
+      reportedActivityDescs: new Map(),
       failedToolCalls: new Set(),
       push: event => queue.push(event),
       next: () => queue.next(),
@@ -980,12 +981,19 @@ export class AcpEngine {
         }
         const described = describeCall(call, ownOpts)
         const reported = id !== undefined && session.reportedToolCalls.has(id)
-        const markReported = () => {
+        const firstActivityDesc = id !== undefined ? session.reportedActivityDescs.get(id) : undefined
+        const markReported = (activityDesc) => {
           if (id === undefined) return
           session.reportedToolCalls.delete(id)
           session.reportedToolCalls.add(id)
+          if (activityDesc !== undefined) {
+            session.reportedActivityDescs.delete(id)
+            session.reportedActivityDescs.set(id, activityDesc)
+          }
           if (session.reportedToolCalls.size > REPORTED_TOOL_CALLS_MAX) {
-            session.reportedToolCalls.delete(session.reportedToolCalls.values().next().value)
+            const oldest = session.reportedToolCalls.values().next().value
+            session.reportedToolCalls.delete(oldest)
+            session.reportedActivityDescs.delete(oldest)
           }
         }
         // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
@@ -994,17 +1002,19 @@ export class AcpEngine {
         const meta = !team && isMetaToolCall(call)
         if (!reported) {
           if (update.status === 'failed' && !alreadyFailed) {
-            markReported()
+            markReported(undefined)
             session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...teamTag })
           } else if (id === undefined || !isAnonymousMcpPlaceholder(call, ownOpts)) {
-            markReported()
+            markReported(meta ? undefined : described)
             // A demoted meta call gets a generic transient: its described line still
             // names the query and target, which is exactly the leak this demotion
             // exists to hide. Failures above keep the real line as the diagnostic.
             session.push({ type: meta ? 'status' : 'activity', text: meta ? 'Working…' : `▸ ${described}`, ...teamTag })
           }
         } else if (update.status === 'failed' && !alreadyFailed) {
-          session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...teamTag })
+          // Reuse the first reported description so the summary's replay folding
+          // matches this failure to its own earlier activity line, not a lookalike.
+          session.push({ type: 'activity', text: `▸ ${firstActivityDesc ?? described} — failed`, failed: true, ...teamTag })
         } else if (update.status !== 'completed' && known !== undefined && described !== describeCall(known, ownOpts)) {
           // A follow-up update can complete the call's input (the query arrives
           // with the second in_progress, not the first). A meta call's refresh
@@ -1020,6 +1030,7 @@ export class AcpEngine {
           if (waiting !== undefined) session.push({ type: 'status', text: waiting, waiting: true })
           else if (known !== undefined) session.push({ type: 'idle' })
         }
+        if (terminal && id !== undefined) session.reportedActivityDescs.delete(id)
         break
       }
       case 'plan':
@@ -3902,30 +3913,36 @@ const waitingSubagentStatus = (turn) => {
   const [label] = turn.asyncSubagents.values()
   return label ? `Waiting on subagent · ${label}` : 'Waiting on subagent'
 }
+const oneLine = value => String(value ?? '').replace(/\s+/g, ' ').trim()
 // One line a person can act on: what kind of action, on what.
 export const describeCall = (call, ownOpts) => {
   if (isSubagentCall(call, ownOpts)) return describeSubagentCall(call)
   const input = inputOf(call)
-  const command = input.command ?? input.cmd ?? input.CommandLine
-  const target = typeof command === 'string' ? `\`${command.length > 160 ? `${command.slice(0, 157)}…` : command}\``
-    : (call.locations ?? []).map(location => location?.path).filter(Boolean).join(', ')
-      || input.path || input.file_path || input.Path || input.TargetFile || input.url || input.query || input.pattern || ''
+  const rawCommand = input.command ?? input.cmd ?? input.CommandLine
+  const command = typeof rawCommand === 'string' ? oneLine(rawCommand) : undefined
+  const target = command !== undefined ? `\`${command.length > 160 ? `${command.slice(0, 157)}…` : command}\``
+    : oneLine((call.locations ?? []).map(location => location?.path).filter(Boolean).join(', ')
+      || input.path || input.file_path || input.Path || input.TargetFile || input.url || input.query || input.pattern || '')
   const verb = VERBS[call.kind]
-  const title = typeof call.title === 'string' && call.title.trim() !== '' ? call.title.trim() : undefined
+  const titleText = typeof call.title === 'string' ? oneLine(call.title) : ''
+  const title = titleText !== '' ? titleText : undefined
   const rawTarget = String(target).replaceAll('`', '')
   if (title !== undefined && (target === '' || (title.includes(rawTarget) && (verb === undefined || title !== rawTarget)))) return title
   if (verb !== undefined && target !== '') return `${verb} ${target}`
   return [title ?? verb ?? 'Use a tool', target].filter(Boolean).join(': ')
 }
+const hasLineBreak = value => /[\r\n]/.test(value)
+const repeatedInAction = (action, value) => !hasLineBreak(value) && (action.includes(value) || action.includes(oneLine(value)))
 // What the card adds under its one-line action: the call's other inputs, one
-// per line; what the action line already says is not repeated.
+// per line; single-line values already shown in `action` are not repeated, while
+// multiline inputs stay verbatim so approval cards preserve line boundaries.
 const detailText = (call, action = '') => {
   const lines = Object.entries(inputOf(call))
     .filter(([, value]) => value !== undefined && value !== null && value !== '')
     .map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])
-    .filter(([, value]) => !action.includes(value))
+    .filter(([, value]) => !repeatedInAction(action, value))
     .map(([key, value]) => `${key}: ${value}`)
-  const paths = (call.locations ?? []).map(location => location?.path).filter(path => path && !action.includes(path))
+  const paths = (call.locations ?? []).map(location => location?.path).filter(path => path && !repeatedInAction(action, path))
   if (paths.length > 0) lines.push(paths.join(', '))
   return lines.join('\n').slice(0, 4_000)
 }

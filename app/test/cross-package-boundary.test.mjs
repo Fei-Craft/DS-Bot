@@ -16,6 +16,7 @@ const APP_UI_SRC = join(REPO_ROOT, 'app', 'ui', 'src')
 // shared barrel like `ui/index.js`, `team-core/index.js`, or `src/shared/`).
 const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/about.js',
+  'ds-bot/src/client/activity-row.js',
   'ds-bot/src/client/announcement-dialog.js',
   'ds-bot/src/client/agent-badge.js',
   'ds-bot/src/client/agent-new.js',
@@ -149,6 +150,7 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/theme-css.js',
   'ds-bot/src/client/themes.js',
   'ds-bot/src/client/todo-island.js',
+  'ds-bot/src/client/tool-summary.js',
   'ds-bot/src/client/transcript-compaction.js',
   'ds-bot/src/client/transcript-grouping.js',
   'ds-bot/src/client/transcript-tail.js',

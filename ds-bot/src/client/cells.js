@@ -26,7 +26,8 @@ import { InlineToolApprovals } from './approval-card.js'
 import { matchCallApprovals } from './approval-match.js'
 import { localeKey, mdLabels, t } from './i18n.js'
 import { call } from './api.js'
-import { turnReasoning, turnActivity, thinkingStep, opensReply, stepLiveActivity } from './turn-reasoning.js'
+import { turnReasoning, turnActivities, thinkingStep, opensReply, stepLiveActivity, summaryCarrierStep, summaryShowsOn, stepHasReasoningPart, collectTurnToolCalls, isVisibleAssistantText } from './turn-reasoning.js'
+import { buildToolSummary, cliActivityCategory, toolSummaryTitle, TOOL_PHRASES } from './tool-summary.js'
 import { presentedFiles } from '../shared/presented-files.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
 import { isWorkerResultSource } from '../shared/worker-source.js'
@@ -539,18 +540,44 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
       open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact' }) : null))
 }
 
-// Local-agent CLI actions for a Turn, collapsed by default under the same quiet
-// disclosure styling as ThinkingRow so raw CLI steps never flood the chat.
-export function AgentActivityRow({ lines, viewKey, dataAttrs = null }) {
-  const signature = lines.join('\n')
+// One quiet disclosure row per Turn for merged native tool calls and local-agent
+// CLI actions. `summary` is `buildToolSummary(...)`; the older `lines` shape stays
+// supported for callers that still pass prepared activity lines.
+export function AgentActivityRow({ lines, summary, viewKey, dataAttrs = null }) {
+  const legacy = summary === undefined || summary === null
+  const prepared = Array.isArray(lines) ? lines : []
+  const items = legacy ? [] : (Array.isArray(summary.items) ? summary.items : [])
+  const textOf = item => (item?.labelKey ? t(item.labelKey, item.labelParams) : item?.label ?? '')
+  const signature = legacy
+    ? prepared.join('\n')
+    : items.map(item => `${item.id}\u0000${item.labelKey ?? ''}\u0000${JSON.stringify(item.labelParams ?? '')}\u0000${textOf(item)}\u0000${item.running ? 1 : 0}${item.failed ? 1 : 0}`).join('\n')
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature)
-  const title = lines.length === 1 ? t('1 action') : t('{count} actions', { count: lines.length })
+  const title = legacy
+    ? (prepared.length === 1 ? t('1 action') : t('{count} actions', { count: prepared.length }))
+    : toolSummaryTitle(summary)
+  const preview = !legacy && summary?.activeKey ? t(summary.activeKey, summary.activeParams) : (summary?.active ?? '')
+  if (title === '') return null
   return h('details', { className: 'bt-think bt-agent-acts', open, onToggle: toggle, ...dataAttrs },
-    h('summary', null, title),
+    h('summary', null, title,
+      !legacy && !open && summary.live && preview !== ''
+        ? h('span', { className: 'bt-think-preview', title: preview }, preview)
+        : null),
     h('div', { ref: box, className: 'bt-think-text bt-agent-activity', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, onScroll: measure },
-      lines.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
-        h('span', { className: 'bt-agent-act-mark', 'aria-hidden': true }),
-        h('span', { className: 'bt-agent-act-text' }, activityParts(line))))))
+      legacy
+        ? prepared.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
+          h('span', { className: 'bt-agent-act-mark', 'aria-hidden': true }),
+          h('span', { className: 'bt-agent-act-text' }, activityParts(line))))
+        : items.map(item => {
+          const itemText = textOf(item)
+          const label = item.failed ? `${itemText} · ${t('Failed')}` : itemText
+          return h('div', {
+            key: item.id,
+            className: item.failed ? 'bt-agent-act bt-agent-act-failed' : 'bt-agent-act',
+            title: label,
+          },
+            h('span', { className: item.failed ? 'bt-agent-act-mark bt-agent-act-mark-failed' : 'bt-agent-act-mark', 'aria-hidden': true }),
+            h('span', { className: 'bt-agent-act-text' }, label))
+        })))
 }
 
 // The files a finished turn changed or delivered, linked from inline code in its
@@ -574,24 +601,35 @@ export function liveThinkingAt({ thinking, ms, turnAt }) {
   return typeof turnAt === 'number' && Number.isFinite(turnAt) && turnAt > 0 ? turnAt : undefined
 }
 
-export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, actions }) {
+export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, useTurnTools, actions }) {
   const roster = useRosterPick(useRoster, ASSISTANT_ROSTER_FIELDS)
   const data = node.data
   const steps = useTurnSteps(String(data.turn))
   const contexts = useTurnContext(String(data.turn))
+  const turnTools = useTurnTools?.(String(data.turn))
   const mentions = useFileMentions({ node, openFile, fileMentions, useTurnData })
   const hidden = Boolean(roster.roomsById[sessionId]) || isHiddenTurn(roster, sessionId, data.turn)
   const texts = groupPart === 'reasoning' ? [] : data.blocks
     .filter(block => block.kind === 'text')
     .map(block => stripToolCallTags(block.text))
-    .filter(text => text.trim() !== '')
+    .filter(text => isVisibleAssistantText(text))
   const running = data.status === 'running'
   const mentionRefs = useSessionMentions(sessionId, !running && !hidden && texts.some(text => text.includes('@')) ? data.finalNode?.seq ?? data.seq : undefined)?.assistant
   const textInteractionSource = data.status === 'settled' && data.finalNode?.messageId !== undefined
   const members = steps.length ? steps : [data]
   const shown = thinkingShown(roster.prefs)
   const reasoning = groupPart === 'response' || !shown ? '' : turnReasoning(steps, data)
-  const activity = groupPart === 'response' || !shown ? [] : turnActivity(steps, data)
+  const turnOpen = (node.location?.kind === 'turn' || node.location?.kind === 'step')
+    && node.location.turn?.status === 'open'
+  const turnRunning = running || turnOpen || members.some(step => step.status === 'running')
+  const summary = buildToolSummary({
+    tools: collectTurnToolCalls(turnTools),
+    activities: turnActivities(steps, data),
+    running: turnRunning,
+  })
+  const summaryVisible = !hidden && summary.total > 0
+  const carrier = summaryVisible ? summaryCarrierStep(steps, data) : undefined
+  const summaryShown = summaryVisible && summaryShowsOn(steps, data, groupPart)
   const liveActivity = groupPart === 'response' || !running ? undefined : stepLiveActivity(data)
   // A live step of the same Turn keeps the row ticking even when it sits on an
   // earlier step's cell.
@@ -611,14 +649,15 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   // DSH 0.2; the step that answers it shows the event line where it was read,
   // once, in the step's first cell.
   const relays = relayPart(data, groupPart) ? relaysBefore(contexts, steps, data) : []
-  if (texts.length === 0 && !reasoning && relays.length === 0 && activity.length === 0) return h(CellEmpty)
+  if (texts.length === 0 && !reasoning && relays.length === 0 && !summaryShown) return h(CellEmpty)
   const selfId = roster.byId[sessionId]?.id ?? sessionId
   // The flat layout heads a reply with who speaks, once per Turn: in the step that opens
-  // it, in that step's reasoning part when the reasoning or collapsed actions show there.
+  // it, in that step's reasoning part when the reasoning, collapsed actions, or merged
+  // tool summary show there.
   const speaker = layoutOf(roster.prefs) === 'flat' ? roster.byId[sessionId] : undefined
-  const hasLeadingThought = shown && (turnReasoning(steps, data) !== '' || turnActivity(steps, data).length > 0)
-  const head = speaker !== undefined && opensReply(steps, data, shown)
-    && (reasoning !== '' || activity.length > 0 || (texts.length > 0 && !(groupPart === 'response' && hasLeadingThought)))
+  const hasLeadingContent = (shown && turnReasoning(steps, data) !== '') || (summaryVisible && carrier !== undefined && stepHasReasoningPart(carrier))
+  const head = speaker !== undefined && opensReply(steps, data, shown, carrier)
+    && (reasoning !== '' || summaryShown || (texts.length > 0 && !(groupPart === 'response' && hasLeadingContent)))
   return h(Fragment, null,
     relays.map(relay => {
       const source = relay.source
@@ -637,7 +676,7 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
       })
     }),
     head ? h(SpeakerHead, { bot: speaker, time: data.time }) : null,
-    activity.length ? h(AgentActivityRow, { lines: activity, viewKey: `act:${sessionId}:${data.turn}` }) : null,
+    summaryShown ? h(AgentActivityRow, { summary, viewKey: `act:${sessionId}:${data.turn}` }) : null,
     reasoning ? h(ThinkingRow, {
       text: reasoning, live: thinking !== undefined, viewKey: `${sessionId}:${data.turn}`, textInteractionSource,
       // The live clock counts the settled steps too: backing `at` by the settled
@@ -2193,95 +2232,67 @@ export const PHRASES = {
   thinking: ['Thinking about it', 'Weighing the options', 'Working out a plan', 'Sorting out the details'],
   working: ['On it', 'Busy with it', 'Moving ahead', 'Taking care of it', 'Making headway'],
 }
-const TOOL_PHRASES = [
-  [/^cua(_driver_native__|_run_code|$)|^computer_/, 'Using the computer'],
-  [/web_?search|search_?web/i, 'Searching online'],
-  [/fetch|browse|browser|web/i, 'Reading a page'],
-  [/shell|bash|pwsh|powershell|exec|command|terminal/i, 'Running shell commands'],
-  [/^(read|view|cat)\b|read_/i, 'Opening a file'],
-  [/grep|glob|list_dir|^ls$|find|search/i, 'Looking through files'],
-  [/write|edit|patch|apply|replace/i, 'Writing changes'],
-  [/image|photo|draw/i, 'Working on an image'],
-]
 const GROUP_PHRASES = { create_group: 'Creating a group', update_group: 'Updating the group', delete_group: 'Deleting the group', post_to_group: 'Posting in the group' }
 function toolActivity(name, arg, findBot, self) {
+  const say = (label, state) => ({ label, state })
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
     case 'tool_search':
-    case 'capabilities': return { label: t('Preparing tools'), state: 'working' }
-    case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
-    case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
+    case 'capabilities': return say(t('Preparing tools'), 'working')
+    case 'list_secrets': return say(t('Checking the keys'), 'searching')
+    case 'ask_user_question': return say(t('Waiting for your answer'), 'alert')
     case 'group_relay': return { relay: true, state: 'orbit' }
     case 'message_bot':
     case 'delegate_work': {
       const target = findBot(arg('to'))
-      return { label: target ? t('Delegating to {name}', { name: target.name }) : t('Delegating to another Bot'), state: 'sending' }
+      return say(target ? t('Delegating to {name}', { name: target.name }) : t('Delegating to another Bot'), 'sending')
     }
-    case 'ask_back':
-      return { label: t('Asking a teammate'), state: 'sending' }
-    case 'answer_work':
-      return { label: t('Answering a teammate'), state: 'sending' }
+    case 'ask_back': return say(t('Asking a teammate'), 'sending')
+    case 'answer_work': return say(t('Answering a teammate'), 'sending')
     case 'cancel_work': {
       const target = findBot(arg('target'))
-      return { label: target ? t('Cancelling work for {name}', { name: target.name }) : t('Cancelling delegated work'), state: 'sending' }
+      return say(target ? t('Cancelling work for {name}', { name: target.name }) : t('Cancelling delegated work'), 'sending')
     }
     case 'note_bot': {
       const target = findBot(arg('to'))
-      return { label: target ? t('Leaving a note for {name}', { name: target.name }) : t('Leaving a note'), state: 'sending' }
+      return say(target ? t('Leaving a note for {name}', { name: target.name }) : t('Leaving a note'), 'sending')
     }
     case 'stop_bot': {
       const target = findBot(arg('bot'))
-      return { label: target ? t('Stopping {name}', { name: target.name }) : t('Stopping another Bot'), state: 'sending' }
+      return say(target ? t('Stopping {name}', { name: target.name }) : t('Stopping another Bot'), 'sending')
     }
-    case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
+    case 'create_bot': return say(t('Creating {name}', { name: arg('name') ?? t('a Bot') }), 'sending')
     case 'update_bot': {
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
-      return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
+      return say(t('Updating {name}', { name: target?.name ?? t('a Bot') }), 'sending')
     }
-    case 'come_back': return { label: t('Setting when to come back'), state: 'working' }
-    case 'list_bots': return { label: t('Checking the team'), state: 'searching' }
-    case 'read_group_chat': return { label: t('Reading {name}', { name: arg('group') ?? t('a group chat') }), state: 'searching' }
-    case 'read_own_chat': return { label: t('Looking back through the chat'), state: 'searching' }
+    case 'come_back': return say(t('Setting when to come back'), 'working')
+    case 'list_bots': return say(t('Checking the team'), 'searching')
+    case 'read_group_chat': return say(t('Reading {name}', { name: arg('group') ?? t('a group chat') }), 'searching')
+    case 'read_own_chat': return say(t('Looking back through the chat'), 'searching')
     case 'bot_remember':
-    case 'remember': return { label: t('Saving to memory'), state: 'working' }
+    case 'remember': return say(t('Saving to memory'), 'working')
     case 'bot_forget':
-    case 'forget': return { label: t('Updating memory'), state: 'working' }
+    case 'forget': return say(t('Updating memory'), 'working')
     case 'bot_recall':
-    case 'recall': return { label: t('Checking memory'), state: 'searching' }
+    case 'recall': return say(t('Checking memory'), 'searching')
     default:
-      if (GROUP_PHRASES[name]) return { label: t(GROUP_PHRASES[name]), state: 'sending' }
+      if (GROUP_PHRASES[name]) return say(t(GROUP_PHRASES[name]), 'sending')
       const phrase = TOOL_PHRASES.find(([pattern]) => pattern.test(name))?.[1]
-      return { label: phrase ? t(phrase) : null, state: toolState(name) }
+      return say(phrase ? t(phrase) : null, toolState(name))
   }
 }
 
 // Map a local CLI activity/status line onto the same quiet status phrases DSH tools use.
 export function localActivityNote(raw, fallbackTool) {
   const line = String(raw ?? '').replace(/^\s*▸\s*/, '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
-  if (line === '') return fallbackTool ? { label: null, state: fallbackTool === 'read' ? 'searching' : 'working' } : null
-  const head = line.split(/[\s:()[\]]+/)[0] ?? ''
+  const fallback = fallbackTool ? { label: null, state: fallbackTool === 'read' ? 'searching' : 'working' } : null
+  if (line === '') return fallback
   if (metaToolTextName(line) !== undefined) return { label: null, state: 'working' }
-  const waitMany = /^waiting on (\d+) subagents\b/i.exec(line)
-  if (waitMany) return { label: t('Waiting on {count} subagents', { count: Number(waitMany[1]) }), state: 'waiting', waiting: true }
-  const waitOne = /^waiting on subagent(?:\s*[·:]\s*(.+))?$/i.exec(line)
-  if (waitOne) {
-    const role = waitOne[1]?.trim()
-    return { label: role ? t('Waiting on subagent · {role}', { role }) : t('Waiting on subagent'), state: 'waiting', waiting: true }
-  }
-  if (/^(?:subagent|invoke_subagent|subagent_fork|spawn_(?:sub)?agent|swarm)\b/i.test(head)
-    || /^(?:run\s+)?invoke_subagent\b/i.test(line)) {
-    const roleMatch = /^subagent\s*\((.+?)\)(?:\s*:|$)/i.exec(line)
-    const role = roleMatch?.[1]?.split('·')[0]?.trim()
-    return { label: role ? t('Running subagent · {role}', { role }) : t('Running subagent'), state: 'working' }
-  }
-  if (/^(?:web_?search|search_?web)$/i.test(head)) return { label: t('Searching online'), state: 'searching' }
-  if (/^(?:fetch|web_?fetch|browse|browser)$/i.test(head)) return { label: t('Reading a page'), state: 'searching' }
-  if (/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i.test(head)) return { label: t('Running shell commands'), state: 'working' }
-  if (/^(?:read|view|cat|open|notebookread)$/i.test(head)) return { label: t('Opening a file'), state: 'searching' }
-  if (/^(?:search|grep|glob|list|ls|find|list_dir)$/i.test(head)) return { label: t('Looking through files'), state: 'searching' }
-  if (/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i.test(head)) return { label: t('Writing changes'), state: 'working' }
-  return { label: null, state: fallbackTool === 'read' ? 'searching' : 'working' }
+  const note = cliActivityCategory(line)
+  if (note === null) return fallback ?? { label: null, state: fallbackTool === 'read' ? 'searching' : 'working' }
+  return { label: t(note.labelKey, note.labelParams), state: note.state, ...(note.waiting ? { waiting: true } : {}) }
 }
 
 // What a Bot busy elsewhere is doing: what it said in the step it is on, its running
