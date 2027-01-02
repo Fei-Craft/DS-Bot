@@ -120,8 +120,8 @@ function isReadOnlyWorker(rt, sessionId) {
 export function presetOf(rt, sessionId) {
   // Read-only Workers cap below any Bot/Room permission and never widen.
   if (isReadOnlyWorker(rt, sessionId)) return 'read-only'
-  const bot = rt.botOf(rt.selfOf(sessionId))
-  const room = rt.roomOf(executionRoomId(rt, sessionId))
+  const bot = rt?.botOf?.(rt?.selfOf?.(sessionId))
+  const room = rt?.roomOf?.(executionRoomId(rt, sessionId))
   // Approval review is DS Bot's own policy, not a sandbox preset: the Session
   // runs on workspace-write while the review policy does the asking.
   const permission = room?.permission ?? bot?.permission
@@ -138,8 +138,8 @@ export function presetOf(rt, sessionId) {
 // if mode negotiation is refused or dropped mid-turn.
 export function requiredPresetOf(rt, sessionId) {
   if (isReadOnlyWorker(rt, sessionId)) return 'read-only'
-  const bot = rt.botOf(rt.selfOf(sessionId))
-  const room = rt.roomOf(executionRoomId(rt, sessionId))
+  const bot = rt?.botOf?.(rt?.selfOf?.(sessionId))
+  const room = rt?.roomOf?.(executionRoomId(rt, sessionId))
   return bot === undefined && room === undefined && presetOf(rt, sessionId) === 'read-only' ? 'read-only' : undefined
 }
 
@@ -1151,7 +1151,10 @@ export function install(rt, {
         adapter.recordApprovalDecision(sid, exec.rootCallId ?? exec.callId, 'deny')
         return JSON.stringify({ decision: 'deny' })
       }
-      const readOnly = sid !== undefined && (isReadOnlyWorker(rt, sid) || presetOf(rt, sid) === 'read-only')
+      const readOnly = sid !== undefined && (
+        isReadOnlyWorker(rt, sid)
+        || (typeof rt.selfOf === 'function' && typeof rt.botOf === 'function' && presetOf(rt, sid) === 'read-only')
+      )
       if (!readOnly && rt.isFullAccessSession?.(exec.agent)) {
         adapter.recordApprovalDecision(sid, exec.rootCallId ?? exec.callId, 'allow')
         return JSON.stringify({ decision: 'allow' })

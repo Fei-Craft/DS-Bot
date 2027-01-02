@@ -196,7 +196,13 @@ export function install(rt) {
     if (router(id, options)) return routerTools.has(name) && !(roomIdOf(id) && name === 'worker_batch')
     if (commands.has(name)) return false
     if (owners.has(id)) {
-      if (workerAccess(workerOf(id)) === 'read' && isReadOnlyBlockedTool(name)) return false
+      if (workerAccess(workerOf(id)) === 'read') {
+        if (isReadOnlyBlockedTool(name)) return false
+        if (!options?.executing && typeof name === 'string' && name.startsWith('mcp__')) {
+          const annotations = ctx.tools?.get?.(name)?.annotations
+          if (annotations?.readOnlyHint !== true || annotations?.destructiveHint === true) return false
+        }
+      }
       return !privateTools.has(name) && !TASK_HIDDEN_GLOBAL_TOOLS.includes(name)
     }
     return !workerOnly.has(name)
@@ -207,13 +213,20 @@ export function install(rt) {
     if (w && workerAccess(w) === 'read') {
       // DSH ToolDispatchExecution supplies `arguments` and `definition` (keep `args`/`tool` fallback for unit mocks).
       const callArgs = exec.arguments ?? exec.args
-      const targetName = exec.name === 'mcp_call' && typeof callArgs?.name === 'string' ? callArgs.name.trim() : undefined
+      const isMcpCall = exec.name === 'mcp_call'
+      const isDirectMcp = typeof exec.name === 'string' && exec.name.startsWith('mcp__')
+      const targetName = isMcpCall && typeof callArgs?.name === 'string' ? callArgs.name.trim() : undefined
       const annotations = targetName
         ? ctx.tools?.get?.(targetName, exec.agent)?.annotations
         : (exec.definition?.annotations ?? exec.tool?.annotations
-          ?? (exec.name?.startsWith('mcp__') ? ctx.tools?.get?.(exec.name, exec.agent)?.annotations : undefined))
+          ?? (isDirectMcp ? ctx.tools?.get?.(exec.name, exec.agent)?.annotations : undefined))
+      // Match connectors/gateway.js read-only contract: MCP tools must explicitly declare
+      // `readOnlyHint === true` (unannotated or empty annotations fail closed as mutating).
+      const mcpBlocked = (isMcpCall && !targetName)
+        || ((isMcpCall || isDirectMcp) && (annotations?.readOnlyHint !== true || annotations?.destructiveHint === true))
       if (isReadOnlyBlockedTool(exec.name)
         || (targetName && isReadOnlyBlockedTool(targetName))
+        || mcpBlocked
         || annotations?.readOnlyHint === false
         || annotations?.destructiveHint === true) {
         throw new Error(`Tool "${exec.name}" is blocked in read-only Worker mode.`)

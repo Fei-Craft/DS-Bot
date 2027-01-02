@@ -655,6 +655,30 @@ test('Layer 2 (worker-sessions.js): allowed() and guardWorkerTools block mutatin
     }),
     /blocked in read-only Worker mode/,
   )
+  // Unannotated or empty-annotation MCP tools must fail closed (matching connectors/gateway.js contract)
+  await assert.rejects(
+    () => runGuard('ws-ro', 'mcp__github__unannotated_write'),
+    /blocked in read-only Worker mode/,
+  )
+  toolAnnotations.set('mcp__github__empty_annotations', { annotations: {} })
+  await assert.rejects(
+    () => runGuard('ws-ro', 'mcp__github__empty_annotations'),
+    /blocked in read-only Worker mode/,
+  )
+  await assert.rejects(
+    () => runGuard('ws-ro', 'mcp_call', { arguments: { name: 'mcp__github__unannotated_write' } }),
+    /blocked in read-only Worker mode/,
+  )
+  await assert.rejects(
+    () => runGuard('ws-ro', 'mcp_call', { arguments: { name: 'mcp__github__empty_annotations' } }),
+    /blocked in read-only Worker mode/,
+  )
+  await assert.rejects(
+    () => runGuard('ws-ro', 'mcp_call', { arguments: {} }),
+    /blocked in read-only Worker mode/,
+  )
+  assert.equal(rt.workerToolAllowed('ws-ro', 'mcp__github__unannotated_write'), false)
+  assert.equal(rt.workerToolAllowed('ws-ro', 'mcp__github__empty_annotations'), false)
 
   // Read-only tools and Worker control tools stay allowed
   const allowedReadTools = [
@@ -670,6 +694,7 @@ test('Layer 2 (worker-sessions.js): allowed() and guardWorkerTools block mutatin
   const safeMcpRes = await runGuard('ws-ro', 'mcp__github__get_issue', { definition: { annotations: { readOnlyHint: true } } })
   assert.equal(safeMcpRes, 'ok')
   toolAnnotations.set('mcp__github__get_issue', { annotations: { readOnlyHint: true } })
+  assert.equal(rt.workerToolAllowed('ws-ro', 'mcp__github__get_issue'), true)
   const safeMcpCallRes = await runGuard('ws-ro', 'mcp_call', { arguments: { name: 'mcp__github__get_issue' } })
   assert.equal(safeMcpCallRes, 'ok')
 
