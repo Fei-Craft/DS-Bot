@@ -2838,6 +2838,29 @@ var init_zh = __esm({
       "Official": "官方",
       "Show more ({count})": "显示更多（剩余 {count} 个）",
       "Official registry": "官方收录仓库",
+      "Preview local plugin": "预览本地插件",
+      "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
+      "Schema version": "架构版本",
+      "Fingerprint": "指纹",
+      "Skipped unsupported hooks.json": "已跳过暂不支持的 hooks.json",
+      "No usable components": "没有可用组件",
+      "Missing plugin.json": "缺少 plugin.json",
+      "Missing or invalid plugin.json": "plugin.json 缺失或无效",
+      "Unsupported plugin.json schema": "不支持此 plugin.json 架构",
+      "Skipped invalid mcp.json": "已跳过无效的 mcp.json",
+      "Skipped mismatched mcp.json schema": "已跳过架构不匹配的 mcp.json",
+      "Invalid skills directory": "技能目录无效",
+      "Choose a local plugin directory": "请选择一个本地插件目录",
+      "Choose a directory without links": "请选择不包含符号链接的目录",
+      "Unsafe plugin directory": "插件目录不安全",
+      "Too many plugin entries": "插件文件数量超出上限",
+      "Invalid plugin path": "插件路径无效",
+      "Plugin links and special files are not supported": "不支持插件链接和特殊文件",
+      "Plugin size limit exceeded": "插件大小超出上限",
+      "Plugin entry changed": "预览期间插件内容发生变化",
+      "Plugin file changed size": "预览期间插件文件大小发生变化",
+      "Invalid plugin name": "插件名称无效",
+      "Preview requires a local directory": "预览需要本地目录",
       "Registry name": "仓库名称",
       "Add source": "添加来源",
       "Copied command": "已复制命令",
@@ -3948,6 +3971,11 @@ var init_zh = __esm({
       "Replay this tour anytime from About DS Bot, or use Guide on any page.": "随时可在「关于 DS Bot」重播本引导，或在任意页面点击「引导」。"
     };
     HOST_ERRORS = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "plugin.json 中的字段 $1 无效"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "已忽略 plugin.json 中的未知字段$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效技能$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效的 MCP 服务$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过不受支持的 SSE 服务$1"],
       [/^Could not connect$/, "连接失败"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "连不上 $1，请检查网络后重试。"],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 没有接受这次连接，请检查密钥后重试。"],
@@ -7768,6 +7796,29 @@ var init_ja = __esm({
       "Official": "公式",
       "Show more ({count})": "さらに表示（残り {count} 件）",
       "Official registry": "公式レジストリ",
+      "Preview local plugin": "ローカルプラグインをプレビュー",
+      "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
+      "Schema version": "スキーマのバージョン",
+      "Fingerprint": "フィンガープリント",
+      "Skipped unsupported hooks.json": "未対応の hooks.json をスキップしました",
+      "No usable components": "使用可能なコンポーネントがありません",
+      "Missing plugin.json": "plugin.json がありません",
+      "Missing or invalid plugin.json": "plugin.json がないか無効です",
+      "Unsupported plugin.json schema": "未対応の plugin.json スキーマです",
+      "Skipped invalid mcp.json": "無効な mcp.json をスキップしました",
+      "Skipped mismatched mcp.json schema": "スキーマが一致しない mcp.json をスキップしました",
+      "Invalid skills directory": "スキルディレクトリが無効です",
+      "Choose a local plugin directory": "ローカルのプラグインディレクトリを選択してください",
+      "Choose a directory without links": "リンクを含まないディレクトリを選択してください",
+      "Unsafe plugin directory": "安全でないプラグインディレクトリです",
+      "Too many plugin entries": "プラグインの項目数が上限を超えています",
+      "Invalid plugin path": "無効なプラグインパスです",
+      "Plugin links and special files are not supported": "プラグインのリンクおよび特殊ファイルはサポートされていません",
+      "Plugin size limit exceeded": "プラグインのサイズ上限を超えています",
+      "Plugin entry changed": "プレビュー中にプラグイン項目が変更されました",
+      "Plugin file changed size": "プレビュー中にプラグインファイルのサイズが変更されました",
+      "Invalid plugin name": "無効なプラグイン名です",
+      "Preview requires a local directory": "プレビューにはローカルディレクトリが必要です",
       "Registry name": "レジストリ名",
       "Add source": "ソースを追加",
       "Copied command": "コマンドをコピーしました",
@@ -9185,6 +9236,11 @@ var init_ja = __esm({
       "Replay this tour anytime from About DS Bot, or use Guide on any page.": "このガイドは「DS Bot について」からいつでも再生でき、各ページの「ガイド」も利用できます。"
     };
     HOST_ERRORS_JA = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "plugin.json のフィールド $1 が無効です"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json の不明なフィールドを無視しました$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "無効なスキルをスキップしました$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "無効な MCP サーバーをスキップしました$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "未対応の SSE サーバーをスキップしました$1"],
       [/^Could not connect$/, "接続できませんでした"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 に接続できません。ネットワークを確認して、もう一度お試しください。"],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 が接続を受け付けませんでした。キーを確認して、もう一度お試しください。"],
@@ -12972,6 +13028,29 @@ var init_ko = __esm({
       "Official": "공식",
       "Show more ({count})": "더 보기 ({count}개 남음)",
       "Official registry": "공식 레지스트리",
+      "Preview local plugin": "로컬 플러그인 미리보기",
+      "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
+      "Schema version": "스키마 버전",
+      "Fingerprint": "지문",
+      "Skipped unsupported hooks.json": "지원하지 않는 hooks.json을 건너뛰었습니다",
+      "No usable components": "사용 가능한 구성 요소가 없습니다",
+      "Missing plugin.json": "plugin.json이 없습니다",
+      "Missing or invalid plugin.json": "plugin.json이 없거나 잘못되었습니다",
+      "Unsupported plugin.json schema": "지원하지 않는 plugin.json 스키마입니다",
+      "Skipped invalid mcp.json": "잘못된 mcp.json을 건너뛰었습니다",
+      "Skipped mismatched mcp.json schema": "스키마가 일치하지 않는 mcp.json을 건너뛰었습니다",
+      "Invalid skills directory": "스킬 디렉터리가 잘못되었습니다",
+      "Choose a local plugin directory": "로컬 플러그인 디렉터리를 선택하세요",
+      "Choose a directory without links": "링크가 없는 디렉터리를 선택하세요",
+      "Unsafe plugin directory": "안전하지 않은 플러그인 디렉터리입니다",
+      "Too many plugin entries": "플러그인 항목 수가 한도를 초과했습니다",
+      "Invalid plugin path": "잘못된 플러그인 경로입니다",
+      "Plugin links and special files are not supported": "플러그인 링크 및 특수 파일은 지원되지 않습니다",
+      "Plugin size limit exceeded": "플러그인 크기 한도를 초과했습니다",
+      "Plugin entry changed": "미리보기 중 플러그인 항목이 변경되었습니다",
+      "Plugin file changed size": "미리보기 중 플러그인 파일 크기가 변경되었습니다",
+      "Invalid plugin name": "잘못된 플러그인 이름입니다",
+      "Preview requires a local directory": "미리보기에는 로컬 디렉터리가 필요합니다",
       "Registry name": "레지스트리 이름",
       "Add source": "소스 추가",
       "Copied command": "명령이 복사되었습니다",
@@ -14389,6 +14468,11 @@ var init_ko = __esm({
       "Replay this tour anytime from About DS Bot, or use Guide on any page.": "DS Bot 정보에서 언제든 이 안내를 다시 보거나 어느 페이지에서든 가이드를 여세요."
     };
     HOST_ERRORS_KO = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "잘못된 plugin.json 필드 $1"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json의 알 수 없는 필드를 무시했습니다$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 스킬을 건너뛰었습니다$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 MCP 서버를 건너뛰었습니다$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "지원되지 않는 SSE 서버를 건너뛰었습니다$1"],
       [/^Could not connect$/, "연결할 수 없습니다"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1에서 연결을 허용하지 않았습니다. 키를 확인하고 다시 시도하세요."],
@@ -18177,6 +18261,29 @@ var init_es = __esm({
       "Official": "Oficial",
       "Show more ({count})": "Mostrar más ({count})",
       "Official registry": "Registro oficial",
+      "Preview local plugin": "Vista previa del plugin local",
+      "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
+      "Schema version": "Versión del esquema",
+      "Fingerprint": "Huella digital",
+      "Skipped unsupported hooks.json": "Se omitió hooks.json porque no es compatible",
+      "No usable components": "No hay componentes utilizables",
+      "Missing plugin.json": "Falta plugin.json",
+      "Missing or invalid plugin.json": "Falta plugin.json o no es válido",
+      "Unsupported plugin.json schema": "Esquema de plugin.json no compatible",
+      "Skipped invalid mcp.json": "Se omitió el archivo mcp.json no válido",
+      "Skipped mismatched mcp.json schema": "Se omitió mcp.json por discrepancia de esquema",
+      "Invalid skills directory": "Directorio de habilidades no válido",
+      "Choose a local plugin directory": "Elige un directorio local de plugin",
+      "Choose a directory without links": "Elige un directorio sin enlaces",
+      "Unsafe plugin directory": "Directorio de plugin no seguro",
+      "Too many plugin entries": "Demasiadas entradas en el plugin",
+      "Invalid plugin path": "Ruta de plugin no válida",
+      "Plugin links and special files are not supported": "No se admiten enlaces ni archivos especiales en plugins",
+      "Plugin size limit exceeded": "Se superó el límite de tamaño del plugin",
+      "Plugin entry changed": "Una entrada del plugin cambió durante la vista previa",
+      "Plugin file changed size": "Un archivo del plugin cambió de tamaño durante la vista previa",
+      "Invalid plugin name": "Nombre de plugin no válido",
+      "Preview requires a local directory": "La vista previa requiere un directorio local",
       "Registry name": "Nombre del registro",
       "Add source": "Añadir origen",
       "Copied command": "Comando copiado",
@@ -19594,6 +19701,11 @@ var init_es = __esm({
       "Replay this tour anytime from About DS Bot, or use Guide on any page.": "Repite este recorrido cuando quieras desde Acerca de DS Bot, o usa Guía en cualquier página."
     };
     HOST_ERRORS_ES = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "Campo de plugin.json no válido: $1"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Se ignoró un campo desconocido de plugin.json$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió una habilidad no válida$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor MCP no válido$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor SSE no compatible$1"],
       [/^Could not connect$/, "No se pudo conectar"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "No se pudo conectar con $1. Revisa la red e inténtalo de nuevo."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 no aceptó la conexión. Revisa la clave e inténtalo de nuevo."],
@@ -23338,6 +23450,29 @@ var init_fr = __esm({
       "Official": "Officiel",
       "Show more ({count})": "Afficher plus ({count})",
       "Official registry": "Registre officiel",
+      "Preview local plugin": "Aperçu du plugin local",
+      "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
+      "Schema version": "Version du schéma",
+      "Fingerprint": "Empreinte",
+      "Skipped unsupported hooks.json": "Fichier hooks.json ignoré car non pris en charge",
+      "No usable components": "Aucun composant utilisable",
+      "Missing plugin.json": "Fichier plugin.json manquant",
+      "Missing or invalid plugin.json": "Fichier plugin.json manquant ou invalide",
+      "Unsupported plugin.json schema": "Schéma de plugin.json non pris en charge",
+      "Skipped invalid mcp.json": "Fichier mcp.json invalide ignoré",
+      "Skipped mismatched mcp.json schema": "Fichier mcp.json ignoré car le schéma ne correspond pas",
+      "Invalid skills directory": "Dossier de compétences invalide",
+      "Choose a local plugin directory": "Choisissez un dossier local de plugin",
+      "Choose a directory without links": "Choisissez un dossier sans liens",
+      "Unsafe plugin directory": "Dossier de plugin non sécurisé",
+      "Too many plugin entries": "Trop d’entrées dans le plugin",
+      "Invalid plugin path": "Chemin de plugin invalide",
+      "Plugin links and special files are not supported": "Les liens et fichiers spéciaux de plugin ne sont pas pris en charge",
+      "Plugin size limit exceeded": "Limite de taille du plugin dépassée",
+      "Plugin entry changed": "Une entrée du plugin a changé pendant l’aperçu",
+      "Plugin file changed size": "La taille d’un fichier du plugin a changé pendant l’aperçu",
+      "Invalid plugin name": "Nom de plugin invalide",
+      "Preview requires a local directory": "L’aperçu nécessite un dossier local",
       "Registry name": "Nom du registre",
       "Add source": "Ajouter une source",
       "Copied command": "Commande copiée",
@@ -24755,6 +24890,11 @@ var init_fr = __esm({
       "Replay this tour anytime from About DS Bot, or use Guide on any page.": "Relancez cette visite à tout moment depuis À propos de DS Bot, ou utilisez Guide sur chaque page."
     };
     HOST_ERRORS_FR = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "Champ plugin.json invalide : $1"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Champ inconnu de plugin.json ignoré$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Compétence invalide ignorée$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur MCP invalide ignoré$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur SSE non pris en charge ignoré$1"],
       [/^Could not connect$/, "Connexion impossible"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "Impossible de joindre $1. Vérifiez le réseau et réessayez."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 n’a pas accepté la connexion. Vérifiez la clé et réessayez."],
@@ -28542,6 +28682,29 @@ var init_de = __esm({
       "Official": "Offiziell",
       "Show more ({count})": "Mehr anzeigen ({count})",
       "Official registry": "Offizielles Register",
+      "Preview local plugin": "Lokales Plugin anzeigen",
+      "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
+      "Schema version": "Schemaversion",
+      "Fingerprint": "Fingerabdruck",
+      "Skipped unsupported hooks.json": "Nicht unterstützte hooks.json übersprungen",
+      "No usable components": "Keine nutzbaren Komponenten",
+      "Missing plugin.json": "plugin.json fehlt",
+      "Missing or invalid plugin.json": "plugin.json fehlt oder ist ungültig",
+      "Unsupported plugin.json schema": "Nicht unterstütztes plugin.json-Schema",
+      "Skipped invalid mcp.json": "Ungültige mcp.json übersprungen",
+      "Skipped mismatched mcp.json schema": "mcp.json wegen abweichendem Schema übersprungen",
+      "Invalid skills directory": "Ungültiges Skills-Verzeichnis",
+      "Choose a local plugin directory": "Bitte ein lokales Plugin-Verzeichnis wählen",
+      "Choose a directory without links": "Bitte ein Verzeichnis ohne Links wählen",
+      "Unsafe plugin directory": "Unsicheres Plugin-Verzeichnis",
+      "Too many plugin entries": "Zu viele Plugin-Einträge",
+      "Invalid plugin path": "Ungültiger Plugin-Pfad",
+      "Plugin links and special files are not supported": "Plugin-Links und Spezialdateien werden nicht unterstützt",
+      "Plugin size limit exceeded": "Größenlimit des Plugins überschritten",
+      "Plugin entry changed": "Plugin-Eintrag wurde während der Vorschau geändert",
+      "Plugin file changed size": "Dateigröße des Plugins wurde während der Vorschau geändert",
+      "Invalid plugin name": "Ungültiger Plugin-Name",
+      "Preview requires a local directory": "Die Vorschau erfordert ein lokales Verzeichnis",
       "Registry name": "Registername",
       "Add source": "Quelle hinzufügen",
       "Copied command": "Befehl kopiert",
@@ -29959,6 +30122,11 @@ var init_de = __esm({
       "Replay this tour anytime from About DS Bot, or use Guide on any page.": "Starte diese Tour jederzeit unter Über DS Bot neu oder nutze Anleitung auf jeder Seite."
     };
     HOST_ERRORS_DE = [
+      [/^Invalid plugin\.json field ([a-zA-Z0-9_.-]+)$/u, "Ungültiges plugin.json-Feld $1"],
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Unbekanntes plugin.json-Feld ignoriert$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen Skill übersprungen$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen MCP-Server übersprungen$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Nicht unterstützten SSE-Server übersprungen$1"],
       [/^Could not connect$/, "Verbindung fehlgeschlagen"],
       [/^Could not reach (.+)\. Check your network and try again\.$/, "$1 ist nicht erreichbar. Prüfe dein Netzwerk und versuche es erneut."],
       [/^(.+) did not accept the connection\. Check the key and try again\.$/, "$1 hat die Verbindung nicht akzeptiert. Prüfe den Schlüssel und versuche es erneut."],
@@ -43717,6 +43885,9 @@ function sectionFoldWrites() {
 }
 function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
+  const afterCall = (...args) => after(call2(...args));
+  const afterById = (route) => (id) => afterCall(route, { id });
+  const afterBody = (route) => (body) => afterCall(route, body);
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
@@ -43751,7 +43922,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const saveSection = async (payload) => {
     const { id, collapsed } = payload;
     if (typeof id !== "string" || !id || typeof collapsed !== "boolean" || Object.keys(payload).some((key) => key !== "id" && key !== "collapsed")) {
-      return after(call2("section-save", payload));
+      return afterCall("section-save", payload);
     }
     const previous = sectionSaves.get(id);
     const save = async () => {
@@ -43933,7 +44104,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeReleaseNotes: () => {
       ui.set((state) => state.releaseNotes ? { ...state, releaseNotes: null } : state);
     },
-    claimReleaseNotes: (version2) => after(call2("release-notes-claim", { version: version2 })),
+    claimReleaseNotes: (version2) => afterCall("release-notes-claim", { version: version2 }),
     openAnnouncements: () => {
       ui.set((state) => ({ ...state, announcements: { mode: "manual", token: Date.now() }, menu: null, palette: null }));
     },
@@ -43941,9 +44112,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ui.set((state) => state.announcements ? { ...state, announcements: null } : state);
     },
     announcementStatus: () => call2("announcement-status"),
-    refreshAnnouncements: (force = true) => after(call2("announcement-refresh", { force })),
-    dismissAnnouncement: (ids) => after(call2("announcement-dismiss", Array.isArray(ids) ? { ids } : { id: ids })),
-    setAnnouncementsEnabled: (enabled) => after(call2("announcement-set", { enabled })),
+    refreshAnnouncements: (force = true) => afterCall("announcement-refresh", { force }),
+    dismissAnnouncement: (ids) => afterCall("announcement-dismiss", Array.isArray(ids) ? { ids } : { id: ids }),
+    setAnnouncementsEnabled: (enabled) => afterCall("announcement-set", { enabled }),
     openMemory: (id) => {
       ui.set((state) => ({ ...state, memory: id, menu: null, palette: null }));
     },
@@ -43957,7 +44128,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openPlugins: (focus = null) => openSettings("plugins", focus),
     signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
     closeSignIn: () => ui.set((state) => ({ ...state, signIn: null })),
-    learningAnswer: (id, approve) => after(call2("learning-answer", { id, approve })),
+    learningAnswer: (id, approve) => afterCall("learning-answer", { id, approve }),
     beginAgentRename: (sessionId) => ui.set((state) => ({ ...state, renameAgent: sessionId })),
     endAgentRename: () => ui.set((state) => state.renameAgent ? { ...state, renameAgent: null } : state),
     setPanelView: (view) => {
@@ -44017,8 +44188,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeTask: () => {
       ui.set((state) => state.details && state.view === "task" ? { ...state, view: "details", task: null, tab: null } : { ...state, task: null });
     },
-    stopTask: (botId, taskId) => after(call2("bot-stop-task", { botId, taskId })),
-    sendTask: (botId, taskId, text) => after(call2("bot-task-send", { botId, taskId, text })),
+    stopTask: (botId, taskId) => afterCall("bot-stop-task", { botId, taskId }),
+    sendTask: (botId, taskId, text) => afterCall("bot-task-send", { botId, taskId, text }),
     readTask: (botId, taskId, cursor, steps = false) => call2("bot-task-read", { botId, taskId, ...cursor ? { cursor } : {}, ...steps ? { steps: true } : {} }),
     moveToBackground: (botId, sessionId, expectedTurn) => after(call2("bot-move-to-background", {
       botId,
@@ -44033,16 +44204,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // The roster is pulled before the panel opens on a new chat: a view on a chat
     // the roster does not hold yet folds back into details.
     newSideChat: async (sessionId) => {
-      const value = await after(call2("side-new", { sessionId }));
+      const value = await afterCall("side-new", { sessionId });
       openSideChat(sessionId, value?.chatId);
       return value;
     },
-    sideCall: (name, body) => after(call2(name, body)),
-    askSide: (sessionId, chatId, text) => after(call2("side-ask", { sessionId, chatId, text })),
-    cancelSide: (chatId, entryId) => after(call2("side-cancel", { chatId, entryId })),
+    sideCall: (name, body) => afterCall(name, body),
+    askSide: (sessionId, chatId, text) => afterCall("side-ask", { sessionId, chatId, text }),
+    cancelSide: (chatId, entryId) => afterCall("side-cancel", { chatId, entryId }),
     closeSideChat: (chatId) => {
       ui.set((state) => state.details && state.view === "side" && state.side === chatId ? { ...state, view: "details", side: null } : state);
-      return after(call2("side-close", { chatId }));
+      return afterCall("side-close", { chatId });
     },
     closePanel: () => {
       ui.set((state) => state.details || state.rightPanel ? { ...state, details: null, ...state.rightPanel !== void 0 ? { rightPanel: null } : {}, view: "details", renaming: false, tab: null, side: null, task: null, fileTab: null } : state);
@@ -44088,14 +44259,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       return kept.length === blocks2.length ? state : pasteState(state, sessionId, kept);
     }),
     clearQuote: (token) => ui.set((state) => state.quote?.token === token ? { ...state, quote: null } : state),
-    setFlags: (id, flags) => after(call2("set-flags", { id, ...flags })),
+    setFlags: (id, flags) => afterCall("set-flags", { id, ...flags }),
     saveSection,
-    reorderSections: (ids) => after(call2("section-order", { ids })),
-    reorderPinned: (payload) => after(call2("pin-order", payload)),
-    deleteSection: (id) => after(call2("section-delete", { id })),
+    reorderSections: (ids) => afterCall("section-order", { ids }),
+    reorderPinned: afterBody("pin-order"),
+    deleteSection: afterById("section-delete"),
     beginSectionRename: (id) => ui.set((state) => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set((state) => state.renameSection ? { ...state, renameSection: null } : state),
-    deleteRoom: (id) => after(call2("delete-room", { id })),
+    deleteRoom: afterById("delete-room"),
     openMenu: (menu) => {
       ui.set((state) => ({ ...state, menu, palette: null }));
     },
@@ -44123,17 +44294,17 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         };
       });
     },
-    createBot: (payload) => after(call2("create-bot", payload)),
+    createBot: afterBody("create-bot"),
     // The avatar library: photos the user imported once, kept by the host.
     avatarLibrary: (options = {}) => call2("avatar-library", options),
     importAvatars: (items) => call2("avatar-import", { items }),
     deleteAvatar: (id) => call2("avatar-delete", { id }),
-    createRoom: (members, options = {}) => after(call2("create-room", { members, ...options })),
-    updateBot: (id, patch) => after(call2("update-bot", { id, ...patch })),
-    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => after(call2("set-all-work-mode", { workMode, changeWorkMode })),
+    createRoom: (members, options = {}) => afterCall("create-room", { members, ...options }),
+    updateBot: (id, patch) => afterCall("update-bot", { id, ...patch }),
+    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => afterCall("set-all-work-mode", { workMode, changeWorkMode }),
     // The tab that held the order becomes the Worker it started.
     startWorker: async (sessionId, botId, order) => {
-      const worker = await after(call2("worker-start", { botId, ...order }));
+      const worker = await afterCall("worker-start", { botId, ...order });
       ui.set((state) => {
         const subject = subjectOf(roster.getSnapshot(), sessionId);
         const own = state.workerTabs?.[subject] ?? [];
@@ -44147,21 +44318,21 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       });
       return worker;
     },
-    sendWorker: (botId, workerId, message, revision, roomId) => after(call2("worker-send", { botId, workerId, roomId, message, revision, requestId: newSendRequestId() })),
-    stopWorker: (botId, workerId, revision, roomId) => after(call2("worker-stop", { botId, workerId, revision, roomId })),
+    sendWorker: (botId, workerId, message, revision, roomId) => afterCall("worker-send", { botId, workerId, roomId, message, revision, requestId: newSendRequestId() }),
+    stopWorker: (botId, workerId, revision, roomId) => afterCall("worker-stop", { botId, workerId, revision, roomId }),
     inspectWorker: (botId, workerId, roomId) => call2("worker-inspect", { botId, workerId, roomId }),
     workerPage: (botId, roomId, before, workerId) => call2("worker-page", { botId, roomId, before, workerId }),
     // Give up one wait the Bot has on a hand-off that will not come back.
-    abandonWork: (id) => after(call2("abandon-work", { id })),
-    resumeWork: (id) => after(call2("resume-work", { id })),
-    cancelWork: (id, reason) => after(call2("cancel-work", { id, ...reason ? { reason } : {} })),
-    resumeRoomPause: (roomId) => after(call2("resume-room-pause", { roomId })),
-    refreshModels: () => after(call2("models")).catch(() => {
+    abandonWork: afterById("abandon-work"),
+    resumeWork: afterById("resume-work"),
+    cancelWork: (id, reason) => afterCall("cancel-work", { id, ...reason ? { reason } : {} }),
+    resumeRoomPause: (roomId) => afterCall("resume-room-pause", { roomId }),
+    refreshModels: () => afterCall("models").catch(() => {
     }),
     // The Agent presets of the profile: the directory the Agent preset picker shows.
     presets: () => call2("presets"),
     // One local agent's models: the first look starts its CLI, later ones read what it said.
-    agentModels: (route) => after(call2("local-agent-models", { route })).catch(() => {
+    agentModels: (route) => afterCall("local-agent-models", { route }).catch(() => {
     }),
     efforts: (ref) => call2("efforts", { ref }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
@@ -44177,22 +44348,22 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     xaiPlanCancel: () => call2("xai-plan-cancel"),
     xaiPlanSignOut: () => call2("xai-plan-sign-out"),
     xaiPlanModels: () => call2("xai-plan-models"),
-    setProviderKey: (provider, value) => after(call2("provider-key", { provider, value })),
-    addProvider: (body) => after(call2("provider-add", body)),
+    setProviderKey: (provider, value) => afterCall("provider-key", { provider, value }),
+    addProvider: afterBody("provider-add"),
     providerModels: (body) => call2("provider-models", body),
     testProvider: (body) => call2("provider-test", body),
     providerDetail: (provider, options) => call2("provider-detail", { provider, ...options }),
-    saveProvider: (body) => after(call2("provider-save", body)),
-    removeProvider: (provider) => after(call2("provider-remove", { provider })),
+    saveProvider: afterBody("provider-save"),
+    removeProvider: (provider) => afterCall("provider-remove", { provider }),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
     resume: (botId, target) => {
       const sessionId = typeof target === "string" ? target : target?.sessionId;
-      return after(call2("resume", { botId, ...sessionId === void 0 ? {} : { sessionId }, ...target?.roomId === void 0 ? {} : { roomId: target.roomId } }));
+      return afterCall("resume", { botId, ...sessionId === void 0 ? {} : { sessionId }, ...target?.roomId === void 0 ? {} : { roomId: target.roomId } });
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Call off the return a Bot set for itself (`at` names the one the user saw).
-    cancelComeBack: (botId, at3) => after(call2("come-back-cancel", { botId, at: at3 })),
+    cancelComeBack: (botId, at3) => afterCall("come-back-cancel", { botId, at: at3 }),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
@@ -44221,10 +44392,10 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         window.open(target, "_blank", "noopener,noreferrer");
       }
     },
-    setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
-    deleteBot: (id) => after(call2("delete-bot", { id })),
-    releasePrivate: (id) => after(call2("private-release", { id })),
-    duplicateBot: (id) => after(call2("duplicate-bot", { id })),
+    setTeamWorkspace: (path2) => afterCall("team-workspace", { path: path2 }),
+    deleteBot: afterById("delete-bot"),
+    releasePrivate: afterById("private-release"),
+    duplicateBot: afterById("duplicate-bot"),
     setPrefs: (prefs) => after(Promise.resolve(call2("set-prefs", prefs)).then((res) => {
       if (prefs !== null && typeof prefs === "object" && ("settingsExpanded" in prefs || "enterToSend" in prefs || "memoryAutoRecall" in prefs)) {
         roster.set((state) => {
@@ -44244,12 +44415,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     planSettings: (request2, signal) => call2("settings-intent", request2, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: (image) => call2("background-add", { image }),
-    setChatBackground: (body) => after(call2("set-chat-background", body)),
-    setMain: (id, main = true, options = {}) => after(call2("set-main", { id, main, ...options })),
-    updateRoom: (id, patch) => after(call2("update-room", { id, ...patch })),
-    roomTodoCheck: (roomId, id, done) => after(call2("room-todo", { roomId, id, done })),
-    roomTodoRemove: (roomId, id) => after(call2("room-todo", { roomId, id, action: "remove" })),
-    roomTodoClear: (roomId) => after(call2("room-todo", { roomId, action: "clear" })),
+    setChatBackground: afterBody("set-chat-background"),
+    setMain: (id, main = true, options = {}) => afterCall("set-main", { id, main, ...options }),
+    updateRoom: (id, patch) => afterCall("update-room", { id, ...patch }),
+    roomTodoCheck: (roomId, id, done) => afterCall("room-todo", { roomId, id, done }),
+    roomTodoRemove: (roomId, id) => afterCall("room-todo", { roomId, id, action: "remove" }),
+    roomTodoClear: (roomId) => afterCall("room-todo", { roomId, action: "clear" }),
     send: (sessionId, text, options = {}) => {
       const explicitRequestId = typeof options.requestId === "string" && options.requestId.trim() !== "" ? options.requestId.trim() : void 0;
       const generatedFresh = options.request === void 0 && explicitRequestId === void 0;
@@ -44298,36 +44469,36 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     stageImage: (mediaType, data, name, signal) => call2("stage-image", { mediaType, data, ...name ? { name } : {} }, signal),
     stageFile: (name, data, mediaType, signal) => call2("stage-file", { name, data, ...mediaType ? { mediaType } : {} }, signal),
-    stopChat: (botId) => after(call2("stop-chat", { botId })),
-    answerQuestion: (sessionId, questionId, answer) => after(call2("answer-question", { sessionId: partFor(sessionId), questionId, answer })),
-    dismissQuestion: (sessionId) => after(call2("dismiss-question", { sessionId })),
-    answerView: (sessionId, viewId, action, values) => after(call2("view-reply", { sessionId: partFor(sessionId), viewId, action, values })),
-    dismissView: (sessionId) => after(call2("dismiss-view", { sessionId: partFor(sessionId) })),
-    deleteBtw: (sessionId, cardId) => after(call2("btw-delete", { sessionId, cardId })),
-    answerApproval: (id, choice) => after(call2("approval-answer", { id, choice })),
-    computerSetEnabled: (enabled) => after(call2("computer-set-enabled", { enabled })),
-    computerSetLevel: (botId, level) => after(call2("computer-set-level", { botId, level })),
-    computerRevokeApp: (botId, appKey) => after(call2("computer-revoke-app", { botId, appKey })),
-    computerProviderRetry: () => after(call2("computer-provider-retry", {})),
+    stopChat: (botId) => afterCall("stop-chat", { botId }),
+    answerQuestion: (sessionId, questionId, answer) => afterCall("answer-question", { sessionId: partFor(sessionId), questionId, answer }),
+    dismissQuestion: (sessionId) => afterCall("dismiss-question", { sessionId }),
+    answerView: (sessionId, viewId, action, values) => afterCall("view-reply", { sessionId: partFor(sessionId), viewId, action, values }),
+    dismissView: (sessionId) => afterCall("dismiss-view", { sessionId: partFor(sessionId) }),
+    deleteBtw: (sessionId, cardId) => afterCall("btw-delete", { sessionId, cardId }),
+    answerApproval: (id, choice) => afterCall("approval-answer", { id, choice }),
+    computerSetEnabled: (enabled) => afterCall("computer-set-enabled", { enabled }),
+    computerSetLevel: (botId, level) => afterCall("computer-set-level", { botId, level }),
+    computerRevokeApp: (botId, appKey) => afterCall("computer-revoke-app", { botId, appKey }),
+    computerProviderRetry: () => afterCall("computer-provider-retry", {}),
     computerSystemStatus: () => call2("computer-system-status", {}),
     computerPermission: (permission) => call2("computer-permission", { permission }),
-    computerStop: (botId, all = false) => after(call2("computer-stop", all ? { all: true } : { botId })),
-    computerTakeover: (botId) => after(call2("computer-takeover", { botId })),
-    computerHandback: (botId) => after(call2("computer-handback", { botId })),
+    computerStop: (botId, all = false) => afterCall("computer-stop", all ? { all: true } : { botId }),
+    computerTakeover: (botId) => afterCall("computer-takeover", { botId }),
+    computerHandback: (botId) => afterCall("computer-handback", { botId }),
     computerAllowForeground: (botId) => call2("computer-allow-foreground", { botId }),
-    computerAppAnswer: (id, answer) => after(call2("computer-app-answer", { id, answer })),
-    computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => after(call2("computer-hold-answer", { botId, ...callId !== void 0 ? { callId } : {}, ...holdId !== void 0 ? { holdId } : {}, outcome })),
+    computerAppAnswer: (id, answer) => afterCall("computer-app-answer", { id, answer }),
+    computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => afterCall("computer-hold-answer", { botId, ...callId !== void 0 ? { callId } : {}, ...holdId !== void 0 ? { holdId } : {}, outcome }),
     computerShot: (attachmentId) => call2("computer-shot", { attachmentId }),
     computerTargetIcon: (kind, target) => call2("computer-target-icon", { kind, target }),
     computerUserActive: (idleSeconds) => call2("computer-user-active", { idleSeconds }),
-    stopMemberWork: (roomId, botId) => after(call2("stop-member-work", { roomId, botId })),
-    stopRoomWork: (roomId) => after(call2("stop-room-work", { roomId })),
-    goalDraft: (roomId, text) => after(call2("goal-draft", { roomId, text })),
-    goalControl: (roomId, goalId, action, stopWork) => after(call2("goal-control", { roomId, goalId, action, ...stopWork ? { stopWork: true } : {} })),
+    stopMemberWork: (roomId, botId) => afterCall("stop-member-work", { roomId, botId }),
+    stopRoomWork: (roomId) => afterCall("stop-room-work", { roomId }),
+    goalDraft: (roomId, text) => afterCall("goal-draft", { roomId, text }),
+    goalControl: (roomId, goalId, action, stopWork) => afterCall("goal-control", { roomId, goalId, action, ...stopWork ? { stopWork: true } : {} }),
     // The group task board: the user's note is kept on the task and posted to the
     // group as a user message that calls its owner; cancelling is the panel's own.
-    taskNote: (roomId, id, text) => after(call2("task-note", { roomId, id, text })),
-    taskCancel: (roomId, id) => after(call2("task-cancel", { roomId, id })),
+    taskNote: (roomId, id, text) => afterCall("task-note", { roomId, id, text }),
+    taskCancel: (roomId, id) => afterCall("task-cancel", { roomId, id }),
     // The goal / approval island: `goalCompose` holds the room whose draft form is
     // open, `goalOpen` the room whose goal panel is open, `approvalOpen` the room
     // whose approval panel is open. Goal and approval panels stay mutually exclusive.
@@ -44351,105 +44522,106 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openApproval: (roomId) => ui.set((state) => ({ ...state, approvalOpen: roomId, goalOpen: null, goalCompose: null, taskDeck: null })),
     closeApproval: () => ui.set((state) => state.approvalOpen ? { ...state, approvalOpen: null } : state),
     // Values go out in these requests and never come back in a response.
-    secretSet: (payload) => after(call2("secret-set", payload)),
-    secretAllow: (requestId) => after(call2("secret-allow", { requestId })),
-    secretCancel: (requestId) => after(call2("secret-cancel", { requestId })),
-    secretUpdate: (name, { scope, purpose } = {}) => after(call2("secret-update", { name, scope, purpose })),
-    secretDelete: (name) => after(call2("secret-delete", { name })),
-    secretUnlock: (passphrase) => after(call2("secret-unlock", { passphrase })),
-    secretEncrypt: (passphrase) => after(call2("secret-encrypt", { passphrase })),
-    secretDecrypt: (passphrase) => after(call2("secret-decrypt", { passphrase })),
-    secretRefreshExternal: (providerId, resolve2 = false) => after(call2("secret-refresh-external", { ...providerId ? { providerId } : {}, ...resolve2 ? { resolve: true } : {} })),
+    secretSet: afterBody("secret-set"),
+    secretAllow: (requestId) => afterCall("secret-allow", { requestId }),
+    secretCancel: (requestId) => afterCall("secret-cancel", { requestId }),
+    secretUpdate: (name, { scope, purpose } = {}) => afterCall("secret-update", { name, scope, purpose }),
+    secretDelete: (name) => afterCall("secret-delete", { name }),
+    secretUnlock: (passphrase) => afterCall("secret-unlock", { passphrase }),
+    secretEncrypt: (passphrase) => afterCall("secret-encrypt", { passphrase }),
+    secretDecrypt: (passphrase) => afterCall("secret-decrypt", { passphrase }),
+    secretRefreshExternal: (providerId, resolve2 = false) => afterCall("secret-refresh-external", { ...providerId ? { providerId } : {}, ...resolve2 ? { resolve: true } : {} }),
     connectorConnect: (id, payload = {}) => call2("connector-connect", { id, ...payload }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
       throw error;
     }),
-    connectorDisconnect: (id) => after(call2("connector-disconnect", { id })),
+    connectorDisconnect: afterById("connector-disconnect"),
     connectorRetry: (id) => call2("connector-retry", { id }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
       throw error;
     }),
-    connectorSignInCode: (id, input) => after(call2("connector-sign-in-code", { id, input })),
-    connectorCancel: (id, which = {}) => after(call2("connector-cancel", { ...which, id })),
-    connectorClient: (id, clientId, clientSecret) => after(call2("connector-client", { id, clientId, clientSecret })),
-    connectorSet: (id, patch) => after(call2("connector-set", { id, ...patch })),
-    connectorAdd: (spec) => after(call2("connector-add", spec)),
-    connectorRemove: (id) => after(call2("connector-remove", { id })),
+    connectorSignInCode: (id, input) => afterCall("connector-sign-in-code", { id, input }),
+    connectorCancel: (id, which = {}) => afterCall("connector-cancel", { ...which, id }),
+    connectorClient: (id, clientId, clientSecret) => afterCall("connector-client", { id, clientId, clientSecret }),
+    connectorSet: (id, patch) => afterCall("connector-set", { id, ...patch }),
+    connectorAdd: (spec) => afterCall("connector-add", spec),
+    connectorRemove: afterById("connector-remove"),
     connectorImportScan: () => call2("connector-import-scan", {}),
-    connectorImport: (items) => after(call2("connector-import", { items })),
-    connectorRequestCancel: (requestId) => after(call2("connector-request-cancel", { requestId })),
-    mailAccountAdd: (payload) => after(call2("mail-account-add", payload)),
-    mailAccountRemove: (id) => after(call2("mail-account-remove", { id })),
-    mailRuleSet: (payload) => after(call2("mail-rule-set", payload)),
-    mailSendAnswer: (requestId, choice, extra = {}) => after(call2("mail-send-answer", { requestId, choice, ...extra })),
-    mailSignInCode: (payload) => after(call2("mail-sign-in-code", payload)),
+    connectorImport: (items) => afterCall("connector-import", { items }),
+    connectorRequestCancel: (requestId) => afterCall("connector-request-cancel", { requestId }),
+    mailAccountAdd: afterBody("mail-account-add"),
+    mailAccountRemove: afterById("mail-account-remove"),
+    mailRuleSet: afterBody("mail-rule-set"),
+    mailSendAnswer: (requestId, choice, extra = {}) => afterCall("mail-send-answer", { requestId, choice, ...extra }),
+    mailSignInCode: afterBody("mail-sign-in-code"),
     // DeepSeek's own document and speech services (api.deepseek.com/v1/tools/*), each
     // off until enabled. The status answer names the credential ref, never its value.
     deepseekServices: () => call2("deepseek-services"),
     // absent keeps a field, null resets it; the full status comes back with the roster.
-    setDeepseekServices: (patch) => after(call2("deepseek-services-config", patch)),
+    setDeepseekServices: afterBody("deepseek-services-config"),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call2("deepseek-synthesize", body, signal),
     // Unified multi-provider voice settings, TTS synthesis, and OpenAI ASR.
     voiceStatus: () => call2("voice-status", {}),
-    setVoiceConfig: (patch) => after(call2("voice-config", patch)),
+    setVoiceConfig: afterBody("voice-config"),
     synthesizeVoice: (body, signal) => call2("voice-synthesize", body, signal),
     transcribeVoice: (body, signal) => call2("voice-transcribe", body, signal),
     // Live Realtime front-end availability & ephemeral token / WS relay ticket minting (keys stay on host).
     liveRealtimeStatus: () => call2("live-realtime-status", {}),
     createRealtimeSession: (body, signal) => call2("live-realtime-session", body ?? {}, signal),
-    phoneSet: (settings) => after(call2("phone-set", settings)),
-    phonePair: () => after(call2("phone-pair")),
-    phonePairCancel: () => after(call2("phone-pair-cancel")),
-    phoneRemove: (id) => after(call2("phone-remove", { id })),
-    phoneProbe: () => after(call2("phone-probe")),
+    phoneSet: afterBody("phone-set"),
+    phonePair: () => afterCall("phone-pair"),
+    phonePairCancel: () => afterCall("phone-pair-cancel"),
+    phoneRemove: afterById("phone-remove"),
+    phoneProbe: () => afterCall("phone-probe"),
     phoneTest: (server) => call2("phone-test", server === void 0 ? {} : { server }),
-    phoneAuthStart: () => after(call2("phone-auth-start")),
-    phoneAuthCancel: () => after(call2("phone-auth-cancel")),
-    phoneAuthSignOut: () => after(call2("phone-auth-signout")),
+    phoneAuthStart: () => afterCall("phone-auth-start"),
+    phoneAuthCancel: () => afterCall("phone-auth-cancel"),
+    phoneAuthSignOut: () => afterCall("phone-auth-signout"),
     cloudAuthStatus: (refresh = false) => call2("cloud-auth-status", { refresh }),
     cloudAuthStart: (provider, opts) => after(call2("cloud-auth-start", {
       provider,
       ...opts?.remote ? { remote: true } : {},
       ...opts?.mode ? { mode: opts.mode } : {}
     })),
-    cloudAuthComplete: (callbackUrl) => after(call2("cloud-auth-complete", { callbackUrl })),
-    cloudAuthCancel: () => after(call2("cloud-auth-cancel")),
-    cloudAuthSignOut: () => after(call2("cloud-auth-signout")),
-    apiSet: (settings) => after(call2("api-set", settings)),
-    apiTokenCreate: (payload) => after(call2("api-token-create", payload)),
-    apiTokenUpdate: (keyId, patch) => after(call2("api-token-update", { keyId, ...patch })),
-    apiTokenRevoke: (keyId) => after(call2("api-token-revoke", { keyId })),
-    apiAudit: (options = {}) => after(call2("api-audit", options)),
+    cloudAuthComplete: (callbackUrl) => afterCall("cloud-auth-complete", { callbackUrl }),
+    cloudAuthCancel: () => afterCall("cloud-auth-cancel"),
+    cloudAuthSignOut: () => afterCall("cloud-auth-signout"),
+    apiSet: afterBody("api-set"),
+    apiTokenCreate: afterBody("api-token-create"),
+    apiTokenUpdate: (keyId, patch) => afterCall("api-token-update", { keyId, ...patch }),
+    apiTokenRevoke: (keyId) => afterCall("api-token-revoke", { keyId }),
+    apiAudit: (options = {}) => afterCall("api-audit", options),
     apiAuditClear: () => call2("api-audit-clear", {}),
-    imAdd: (payload) => after(call2("im-add", payload)),
-    imUpdate: (id, patch) => after(call2("im-update", { id, ...patch })),
-    imRemove: (id) => after(call2("im-remove", { id })),
-    imPair: (id, senderId, allow) => after(call2("im-pair", { id, senderId, allow })),
-    imUnpair: (id, senderId) => after(call2("im-unpair", { id, senderId })),
-    imChat: (id, body) => after(call2("im-chat", { id, ...body })),
-    imRetry: (id) => after(call2("im-retry", { id })),
+    imAdd: afterBody("im-add"),
+    imUpdate: (id, patch) => afterCall("im-update", { id, ...patch }),
+    imRemove: afterById("im-remove"),
+    imPair: (id, senderId, allow) => afterCall("im-pair", { id, senderId, allow }),
+    imUnpair: (id, senderId) => afterCall("im-unpair", { id, senderId }),
+    imChat: (id, body) => afterCall("im-chat", { id, ...body }),
+    imRetry: afterById("im-retry"),
     imLoginStart: (payload) => call2("im-login-start", payload),
     imLoginWait: (payload) => call2("im-login-wait", payload),
-    saveCapability: (capability) => after(call2("capability-save", capability)),
-    deleteCapability: (name) => after(call2("capability-delete", { name })),
-    approveCapability: (name) => after(call2("capability-approve", { name })),
-    setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
+    saveCapability: (capability) => afterCall("capability-save", capability),
+    deleteCapability: (name) => afterCall("capability-delete", { name }),
+    approveCapability: (name) => afterCall("capability-approve", { name }),
+    setBotCapability: (botId, name, attached, mode = "always") => afterCall("bot-capability", { botId, name, attached, mode }),
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
     pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
-    pluginsInstall: (body) => after(call2("plugins-install", body)),
-    pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
-    pluginsRemove: (id) => after(call2("plugins-remove", { id })),
-    pluginsUpdate: (id, version2) => after(call2("plugins-update", { id, ...version2 ? { version: version2 } : {} })),
-    pluginsConsent: (id) => after(call2("plugins-consent", { id })),
-    pluginsSlotSet: (slot, id) => after(call2("plugins-slot-set", { slot, id })),
-    pluginsBotToggle: (id, botId, enabled) => after(call2("plugins-bot-toggle", { id, botId, enabled })),
-    pluginsCustomSave: (body) => after(call2("plugins-custom-save", body)),
-    pluginsSourceSave: (body) => after(call2("plugins-source-save", body)),
-    pluginsSourceRemove: (id) => after(call2("plugins-source-remove", { id })),
-    pluginsRetry: () => after(call2("plugins-retry", {})),
+    pluginsPreview: (path2, signal) => call2("plugins-preview", { path: path2 }, signal),
+    pluginsInstall: afterBody("plugins-install"),
+    pluginsToggle: (id, enabled) => afterCall("plugins-toggle", { id, enabled }),
+    pluginsRemove: afterById("plugins-remove"),
+    pluginsUpdate: (id, version2) => afterCall("plugins-update", { id, ...version2 ? { version: version2 } : {} }),
+    pluginsConsent: afterById("plugins-consent"),
+    pluginsSlotSet: (slot, id) => afterCall("plugins-slot-set", { slot, id }),
+    pluginsBotToggle: (id, botId, enabled) => afterCall("plugins-bot-toggle", { id, botId, enabled }),
+    pluginsCustomSave: afterBody("plugins-custom-save"),
+    pluginsSourceSave: afterBody("plugins-source-save"),
+    pluginsSourceRemove: afterById("plugins-source-remove"),
+    pluginsRetry: () => afterCall("plugins-retry", {}),
     schedules: () => call2("schedules"),
     scheduleEnable: () => call2("schedule-enable"),
     scheduleCreate: (task) => call2("schedule-create", task),
@@ -44492,7 +44664,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     diagnosticsLog: () => call2("diagnostics-log"),
     diagnosticsClear: () => call2("diagnostics-clear"),
     telemetryStatus: () => call2("telemetry-status"),
-    telemetryUpdate: (patch) => after(call2("telemetry-update", patch)),
+    telemetryUpdate: afterBody("telemetry-update"),
     telemetryResetId: () => call2("telemetry-reset-id"),
     telemetryClearLog: () => call2("telemetry-clear-log"),
     telemetryClientError: (payload) => call2("telemetry-client-error", payload).catch(() => {
@@ -78626,6 +78798,7 @@ function FolderMenu({
   extraDirs = [],
   maxExtra = MAX_EXTRA_DIRS,
   group = false,
+  pickerLabel = "",
   team = false,
   multiple = false,
   actions,
@@ -78723,7 +78896,7 @@ function FolderMenu({
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, "right", handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
-  const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
+  const fallback = pickerLabel || (group ? t("Each Bot's own folder") : t("Team workspace"));
   const menuUsingDefault = !menuSel.workDir;
   const defaultChecked = multi ? menuUsingDefault || Boolean(teamPath) && menuSel.extraDirs.includes(teamPath) : menuUsingDefault;
   const menuExtraCount = menuSel.extraDirs.length;
@@ -79244,7 +79417,7 @@ function FolderMenu({
         "data-wide": wide || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
-        "aria-label": team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
+        "aria-label": pickerLabel || (team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName })),
         title: triggerTitle,
         onClick: toggle,
         disabled
@@ -79259,7 +79432,7 @@ function FolderMenu({
     ),
     shownPlace ? (0, import_react_dom9.createPortal)((0, import_react55.createElement)(
       "div",
-      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": team ? t("Team workspace") : t("Working folder"), style: shownPlace, "data-leaving": leaving || void 0 },
+      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": pickerLabel || (team ? t("Team workspace") : t("Working folder")), style: shownPlace, "data-leaving": leaving || void 0 },
       shownView,
       problem2 ? (0, import_react55.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem2) : null
     ), portalRef?.current ?? document.body) : null
@@ -107572,7 +107745,46 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
     ) : null
   );
 }
-function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
+function LocalPluginPreview({ result, onBack, Section: Section2, Row: Row4 }) {
+  const { preview, error } = result;
+  const field = (label, value) => (0, import_react104.createElement)(Row4, { label }, (0, import_react104.createElement)("code", { className: "bt-plg-code" }, value));
+  return (0, import_react104.createElement)(
+    Subview3,
+    {
+      title: t("Preview local plugin"),
+      onBack,
+      end: (0, import_react104.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onBack }, t("Cancel"))
+    },
+    error ? (0, import_react104.createElement)(StatusAlert, { error }) : !preview ? (0, import_react104.createElement)("p", { role: "status" }, t("Loading…")) : [
+      (0, import_react104.createElement)(
+        Section2,
+        { key: "plugin", title: preview.version ? t("Version {version}", { version: preview.version }) : t("Preview") },
+        field(t("Source"), preview.sourceCandidate),
+        field(t("Plugin name"), preview.name),
+        field(t("Schema version"), preview.schemaVersion),
+        field(t("Fingerprint"), preview.fingerprint)
+      ),
+      ...preview.components.map((component) => (0, import_react104.createElement)(
+        Section2,
+        {
+          key: component.type + ":" + component.id,
+          title: component.type === "skill" ? t("Skill") : t("MCP server")
+        },
+        field(t("Name"), component.id),
+        component.transport ? field(t("Transport"), component.transport) : null,
+        component.program ? field(t("Command"), component.program) : null,
+        component.target ? field(t("URL"), component.target) : null,
+        field(t("Dependencies"), component.dependencies.join(", ") || t("None"))
+      )),
+      (0, import_react104.createElement)(
+        Section2,
+        { key: "diagnostics", title: t("Diagnostics") },
+        (0, import_react104.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
+      )
+    ]
+  );
+}
+function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react104.useState)("dsh");
   const [showAdvanced, setShowAdvanced] = (0, import_react104.useState)(false);
   const [name, setName] = (0, import_react104.useState)("");
@@ -107589,15 +107801,48 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = (0, import_react104.useState)("");
   const [localError, setLocalError] = (0, import_react104.useState)("");
   const mountedRef = (0, import_react104.useRef)(true);
+  const previewAbortRef = (0, import_react104.useRef)(null);
   const specRef = (0, import_react104.useRef)(spec);
   specRef.current = spec;
   (0, import_react104.useEffect)(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
     };
   }, []);
   const disabled = readOnly || busy || !view;
+  const pickerActions = (0, import_react104.useMemo)(() => ({
+    folders: actions.folders,
+    folderList: actions.folderList,
+    folderPick: actions.folderPick
+  }), [actions.folders, actions.folderList, actions.folderPick]);
+  const [result, setResult] = (0, import_react104.useState)(null);
+  const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
+  const cancelPreview = () => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    setResult(null);
+  };
+  const previewFolder = async (path2) => {
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    const pending = { path: path2 };
+    setResult(pending);
+    try {
+      const response = await actions.pluginsPreview(path2, controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
+      setResult((current2) => current2 === pending ? response : current2);
+    } catch (error) {
+      if (controller.signal.aborted || error?.name === "AbortError" || !mountedRef.current) return;
+      setResult((current2) => current2 === pending ? showError(error) : current2);
+    } finally {
+      if (previewAbortRef.current === controller) previewAbortRef.current = null;
+    }
+  };
+  if (result) return (0, import_react104.createElement)(LocalPluginPreview, { result, onBack: cancelPreview, Section: Section2, Row: Row4 });
   const clearLocalError = () => {
     if (mountedRef.current) setLocalError("");
   };
@@ -107631,7 +107876,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
         const visiblePrefixes = showAdvanced ? prefixes : "";
         const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim());
         if (view?.managerAvailable) {
-          const result = await onInstallDirect({
+          const result2 = await onInstallDirect({
             spec: cleanSpec2,
             ...hasMeta ? {
               customMeta: {
@@ -107641,7 +107886,7 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
               }
             } : {}
           }, { onApprovedSuccess: () => resetCustomForm(cleanSpec2), onClearError: clearLocalError });
-          if (result?.pendingApproval) return;
+          if (result2?.pendingApproval) return;
         } else {
           await onSaveCustom({
             kind: "dsh",
@@ -107689,6 +107934,22 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
       { className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react104.createElement)("span", null, pluginErrorText(localError))
     ) : null,
+    actions.pluginsPreview && (0, import_react104.createElement)(
+      Section2,
+      { title: t("Preview local plugin") },
+      (0, import_react104.createElement)(
+        Row4,
+        { label: t("Folder"), hint: t("Preview only. Nothing will be installed or run.") },
+        (0, import_react104.createElement)(FolderMenu, {
+          actions: pickerActions,
+          disabled,
+          team: true,
+          pickerLabel: t("Choose a folder…"),
+          onPick: previewFolder,
+          run: (task) => task.catch((error) => setResult(showError(error)))
+        })
+      )
+    ),
     (0, import_react104.createElement)(
       Section2,
       { title: t("Package or repository") },
@@ -108271,6 +108532,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       banners,
       (0, import_react104.createElement)(AddCustomSection, {
         key: "add-custom",
+        actions,
         view,
         busy: busyId !== null,
         readOnly,

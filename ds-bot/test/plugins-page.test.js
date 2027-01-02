@@ -77,11 +77,16 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
     useLayoutEffect(fn, deps) { return React.useEffect(fn, deps) },
   }
 
+  let lastFolderMenuProps = null
   function render(node, prefix = 'r') {
     if (node === null || node === undefined || typeof node === 'boolean') return null
     if (typeof node !== 'object') return node
     if (Array.isArray(node)) return node.map((child, i) => render(child, `${prefix}.${i}`))
     if (typeof node.type === 'function') {
+      if (node.type.name === 'FolderMenu') {
+        lastFolderMenuProps = node.props
+        return { type: 'FolderMenu', props: node.props, children: [] }
+      }
       const prevPath = path
       const prevIdx = idx
       path = prefix
@@ -149,7 +154,7 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const unmount = () => {
     for (const effect of effects.values()) effect.cleanup?.()
   }
-  return { draw, unmount, calls, copied }
+  return { draw, unmount, calls, copied, getFolderMenuProps: () => lastFolderMenuProps }
 }
 
 function findAll(node, pred, out = []) {
@@ -1830,6 +1835,72 @@ test('PluginsPage clears yellow approval banner on failed Approve & install and 
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 0)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error').length, 0)
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, 'pkg-b')
+})
+
+test('PluginsPage forwards AbortSignal for local plugin preview and aborts on Cancel and unmount', async () => {
+  const { teamActions } = await import('../src/client/team-core/actions.js')
+  const forwarded = []
+  const testSignal = new AbortController().signal
+  const rpc = teamActions({
+    call: (endpoint, payload, signal) => {
+      forwarded.push({ endpoint, payload, signal })
+      return Promise.resolve({ preview: null })
+    },
+    after: p => p,
+    partFor: id => id,
+    roster: { getSnapshot: () => ({ roomsById: {}, byId: {} }), set: () => {} },
+    ui: { set: () => {} },
+  })
+  await rpc.pluginsPreview('/tmp/demo', testSignal)
+  assert.deepEqual(forwarded, [{ endpoint: 'plugins-preview', payload: { path: '/tmp/demo' }, signal: testSignal }])
+
+  const pending = []
+  const { draw, unmount, getFolderMenuProps } = mountPluginsPage({
+    actions: {
+      pluginsPreview(path, signal) {
+        return new Promise((resolve, reject) => {
+          pending.push({ path, signal, resolve, reject })
+        })
+      },
+    },
+  })
+  draw()
+  await flush()
+  let tree = draw()
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Custom')[0].props.onClick()
+  tree = draw()
+
+  const menuProps = getFolderMenuProps()
+  assert.ok(menuProps)
+  assert.equal(menuProps.pickerLabel, 'Choose a folder…')
+  assert.equal(menuProps.actions.folderMkdir, undefined)
+
+  // Start first preview and cancel before it settles: signal must abort and form must return.
+  const firstRun = menuProps.onPick('/tmp/plugin-a')
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].path, '/tmp/plugin-a')
+  assert.equal(pending[0].signal instanceof AbortSignal, true)
+  assert.equal(pending[0].signal.aborted, false)
+  tree = draw()
+  const cancelBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
+  assert.ok(cancelBtn)
+  cancelBtn.props.onClick()
+  assert.equal(pending[0].signal.aborted, true)
+  pending[0].reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+  await firstRun
+  await flush()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.type === 'form' && n.props.className === 'bt-plg-form').length, 1)
+  assert.equal(findAll(tree, n => n.props?.role === 'alert').length, 0)
+
+  // Start second preview and unmount while pending: cleanup must abort the in-flight signal.
+  const secondRun = getFolderMenuProps().onPick('/tmp/plugin-b')
+  assert.equal(pending.length, 2)
+  assert.equal(pending[1].signal.aborted, false)
+  unmount()
+  assert.equal(pending[1].signal.aborted, true)
+  pending[1].reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+  await secondRun
 })
 
 test('PluginsPage dismisses active SettingsTour when an action fails with an error banner', async () => {

@@ -15,6 +15,7 @@ import { isAccent } from '../shared/inks.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
+import { isLoopbackHost } from './net-safety.js'
 import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
@@ -112,7 +113,7 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     domain: 'plugins',
     prefix: 'plugins-',
     names: Object.freeze([
-      'list', 'catalog-refresh', 'install', 'toggle', 'remove', 'update',
+      'list', 'catalog-refresh', 'preview', 'install', 'toggle', 'remove', 'update',
       'slot-set', 'bot-toggle', 'consent', 'custom-save', 'custom-remove',
       'source-save', 'source-remove', 'retry', 'versions', 'detail', 'surface',
     ]),
@@ -1468,6 +1469,52 @@ export function install(rt) {
     return { secretShellModeChanged, secretProvidersChanged, approvalModelChanged }
   }
 
+  const isLoopbackAuthority = (raw) => {
+    if (typeof raw !== 'string') return false
+    const trimmed = raw.trim()
+    if (trimmed === '' || /[/?#@\\\s]/u.test(trimmed)) return false
+    try {
+      const parsed = new URL(`http://${trimmed}`)
+      if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '' || parsed.username !== '' || parsed.password !== '') return false
+      return isLoopbackHost(parsed.hostname)
+    } catch {
+      return false
+    }
+  }
+
+  const isSyntheticInternalOrigin = (origin) => {
+    if (typeof origin !== 'string' || origin === '') return false
+    try {
+      return new URL(origin).hostname.toLowerCase() === 'dsh.internal'
+    } catch {
+      return false
+    }
+  }
+
+  const isLoopbackOrigin = (origin) => {
+    if (typeof origin !== 'string' || origin === '') return false
+    try {
+      const { hostname } = new URL(origin)
+      if (hostname.toLowerCase() === 'dsh.internal') return false
+      return isLoopbackHost(hostname)
+    } catch {
+      return false
+    }
+  }
+
+  // Enforce local-only access for both remote phone/relay links and non-loopback
+  // or proxied HTTP sessions: require non-synthetic requestOrigin to be loopback,
+  // validate requestHost when present, and fail closed on bare dsh.internal.
+  const isRemoteChannelRequest = (remote, meta) => {
+    if (remote) return true
+    if (meta?.forwarded === true) return true
+    const syntheticInternal = meta?.requestOrigin !== undefined && isSyntheticInternalOrigin(meta.requestOrigin)
+    if (meta?.requestOrigin !== undefined && !syntheticInternal && !isLoopbackOrigin(meta.requestOrigin)) return true
+    if (meta?.requestHost !== undefined) return !isLoopbackAuthority(meta.requestHost)
+    if (syntheticInternal) return true
+    return false
+  }
+
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {
     const remote = metaOrRemote === true || metaOrRemote?.remote === true
     const meta = metaOrRemote && typeof metaOrRemote === 'object' ? metaOrRemote : undefined
@@ -1630,6 +1677,7 @@ export function install(rt) {
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
           }
           if (endpoint.startsWith('plugins-')) {
+            if (endpoint === 'plugins-preview' && isRemoteChannelRequest(remote, meta)) return fail('Preview requires a local directory', 'bot/refused')
             if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')
             return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
           }
@@ -3075,8 +3123,13 @@ export function install(rt) {
         const requestHost = request.headers?.get?.('host') ?? undefined
         let requestOrigin
         try { requestOrigin = new URL(request.url).origin } catch { requestOrigin = undefined }
+        const forwarded = Boolean(
+          request.headers?.get?.('x-forwarded-for')?.trim()
+          || request.headers?.get?.('x-forwarded-host')?.trim()
+          || request.headers?.get?.('forwarded')?.trim(),
+        )
         const endpoint = String(body?.endpoint ?? '')
-        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, requestHost })
+        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, requestHost, forwarded })
         const headers = { 'content-type': 'application/json' }
         if (endpoint === 'session-trace' || endpoint === 'session-subagents') headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })

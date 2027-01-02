@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { connect as connectTcp } from 'node:net'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -54,12 +54,75 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
     }))
     return response.json()
   }
+  const callHttp = async (url, endpoint, payload, headers = {}) => {
+    const response = await route.fetch(new Request(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return response.json()
+  }
   const stop = async () => {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, rt, call, stop, home }
+  return { ctx, rt, call, callHttp, stop, home }
 }
+
+test('local Agent Plugins preview returns a summary without accessing execution services', async t => {
+  const network = t.mock.fn(() => { throw new Error('unexpected network') })
+  const { rt, call, callHttp, stop, home } = startRuntime({ config: { pluginFetch: network } })
+  t.after(stop)
+  await rt.load()
+  const { ChildProcess } = await import('node:child_process')
+  const path = join(realpathSync(home), 'example')
+  mkdirSync(path)
+  const schemas = 'https://agent-plugins.org/schemas/1.1.0/'
+  writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'example' }))
+  writeFileSync(join(path, 'mcp.json'), JSON.stringify({
+    $schema: schemas + 'mcp.schema.json',
+    mcpServers: {
+      local: { type: 'stdio', command: 'example-cli', env: { VALUE: '$DSH_SECRET_EXAMPLE' } },
+      remote: { type: 'streamable-http', url: 'https://example.org/mcp' },
+    },
+  }))
+  writeFileSync(join(path, 'hooks.json'), 'ignored')
+  network.mock.resetCalls()
+  const forbidden = () => { throw new Error('unexpected side effect') }
+  const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden),
+    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden),
+    t.mock.method(rt, 'noteFailure', forbidden)]
+  const before = JSON.stringify(rt.state.plugins)
+  const result = await call('plugins-preview', { path })
+  assert.equal(result.ok, true, result.error?.message)
+  const { preview } = result.value
+  assert.deepEqual(preview.components.map(c => c.id), ['local', 'remote'])
+  assert.doesNotMatch(JSON.stringify(preview), /DSH_SECRET/)
+  assert.equal(JSON.stringify(rt.state.plugins), before)
+  const remote = await rt.channelCall('plugins-preview', { path }, undefined, true)
+  assert.equal(remote.error.code, 'bot/refused')
+  const bridgedLoopback = await callHttp('http://dsh.internal/api/bot', 'plugins-preview', { path }, { host: '127.0.0.1:4123' })
+  assert.equal(bridgedLoopback.ok, true, bridgedLoopback.error?.message)
+  for (const [url, headers, label] of [
+    ['https://remote.example/api/bot', {}, 'non-loopback request URL'],
+    ['https://remote.example/api/bot', { host: '127.0.0.1:4123' }, 'non-loopback request URL with loopback Host header'],
+    ['http://localhost/api/bot', { host: '192.168.1.5:4123' }, 'loopback request URL with non-loopback Host header'],
+    ['http://dsh.internal/api/bot', { host: '192.168.1.5:4123' }, 'non-loopback Host header'],
+    ['http://dsh.internal/api/bot', { host: '127.0.0.1/evil.com' }, 'malformed Host header with path'],
+    ['http://dsh.internal/api/bot', { host: '127.0.0.1?x=1' }, 'malformed Host header with query'],
+    ['http://dsh.internal/api/bot', { host: 'user@127.0.0.1:4123' }, 'malformed Host header with userinfo'],
+    ['http://dsh.internal/api/bot', {}, 'synthetic dsh.internal without Host header'],
+    ['http://localhost/api/bot', { 'x-forwarded-for': '203.0.113.5' }, 'reverse-proxied loopback request'],
+  ]) {
+    const blocked = await callHttp(url, 'plugins-preview', { path }, headers)
+    assert.equal(blocked.ok, false, label)
+    assert.equal(blocked.error.code, 'bot/refused', label)
+  }
+  const invalid = await call('plugins-preview', { path: join(path, 'missing') })
+  assert.equal(invalid.error.code, 'bot/invalid')
+  for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
+  t.mock.restoreAll()
+})
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
   const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }

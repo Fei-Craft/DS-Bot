@@ -4,6 +4,8 @@
 // mark that sits in refined grayscale when inactive and blooms into full brand
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FolderMenu } from './folder-menu.js'
+import { StatusAlert } from './ui/controls.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
 import { BotAvatar } from './mark.js'
@@ -600,7 +602,34 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
       : null)
 }
 
-function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section, Row }) {
+function LocalPluginPreview({ result, onBack, Section, Row }) {
+  const { preview, error } = result
+  const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
+  return h(Subview, {
+    title: t('Preview local plugin'), onBack,
+    end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onBack }, t('Cancel')),
+  },
+  error ? h(StatusAlert, { error }) : !preview ? h('p', { role: 'status' }, t('Loading…')) : [
+    h(Section, { key: 'plugin', title: preview.version ? t('Version {version}', { version: preview.version }) : t('Preview') },
+      field(t('Source'), preview.sourceCandidate),
+      field(t('Plugin name'), preview.name),
+      field(t('Schema version'), preview.schemaVersion),
+      field(t('Fingerprint'), preview.fingerprint)),
+    ...preview.components.map(component => h(Section, {
+      key: component.type + ':' + component.id,
+      title: component.type === 'skill' ? t('Skill') : t('MCP server'),
+    },
+    field(t('Name'), component.id),
+    component.transport ? field(t('Transport'), component.transport) : null,
+    component.program ? field(t('Command'), component.program) : null,
+    component.target ? field(t('URL'), component.target) : null,
+    field(t('Dependencies'), component.dependencies.join(', ') || t('None')))),
+    h(Section, { key: 'diagnostics', title: t('Diagnostics') },
+      h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
+  ])
+}
+
+function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section, Row }) {
   const [kind, setKind] = useState('dsh')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [name, setName] = useState('')
@@ -617,13 +646,47 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   const [sourceUrl, setSourceUrl] = useState('')
   const [localError, setLocalError] = useState('')
   const mountedRef = useRef(true)
+  const previewAbortRef = useRef(null)
   const specRef = useRef(spec)
   specRef.current = spec
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    return () => {
+      mountedRef.current = false
+      previewAbortRef.current?.abort()
+      previewAbortRef.current = null
+    }
   }, [])
   const disabled = readOnly || busy || !view
+  // Leave folder creation out: this picker only previews existing directories.
+  const pickerActions = useMemo(() => ({
+    folders: actions.folders, folderList: actions.folderList, folderPick: actions.folderPick,
+  }), [actions.folders, actions.folderList, actions.folderPick])
+  const [result, setResult] = useState(null)
+  const showError = error => ({ error: pluginErrorText(error?.message || error) || t('Failed to load') })
+  const cancelPreview = () => {
+    previewAbortRef.current?.abort()
+    previewAbortRef.current = null
+    setResult(null)
+  }
+  const previewFolder = async path => {
+    previewAbortRef.current?.abort()
+    const controller = new AbortController()
+    previewAbortRef.current = controller
+    const pending = { path }
+    setResult(pending)
+    try {
+      const response = await actions.pluginsPreview(path, controller.signal)
+      if (controller.signal.aborted || !mountedRef.current) return
+      setResult(current => current === pending ? response : current)
+    } catch (error) {
+      if (controller.signal.aborted || error?.name === 'AbortError' || !mountedRef.current) return
+      setResult(current => current === pending ? showError(error) : current)
+    } finally {
+      if (previewAbortRef.current === controller) previewAbortRef.current = null
+    }
+  }
+  if (result) return h(LocalPluginPreview, { result, onBack: cancelPreview, Section, Row })
 
   const clearLocalError = () => {
     if (mountedRef.current) setLocalError('')
@@ -714,6 +777,12 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
   return h(Subview, { title: t('Custom plugin'), onBack },
     localError ? h('div', { className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, pluginErrorText(localError))) : null,
+    actions.pluginsPreview && h(Section, { title: t('Preview local plugin') },
+      h(Row, { label: t('Folder'), hint: t('Preview only. Nothing will be installed or run.') },
+        h(FolderMenu, {
+          actions: pickerActions, disabled, team: true, pickerLabel: t('Choose a folder…'), onPick: previewFolder,
+          run: task => task.catch(error => setResult(showError(error))),
+        }))),
     h(Section, { title: t('Package or repository') },
       h('form', { className: 'bt-plg-form', onSubmit: submitCustom },
         kind === 'dsh'
@@ -1233,7 +1302,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     return h('div', { className: 'bt-plugins-page' },
       banners,
       h(AddCustomSection, {
-        key: 'add-custom',
+        key: 'add-custom', actions,
         view,
         busy: busyId !== null,
         readOnly,
