@@ -110,7 +110,7 @@ function cell({ code, message = '', turn = 3, blocked, model = models[0].ref, la
   const ops = account ? { hooks: { account: { subscribe: () => () => {}, getSnapshot: () => ({ view: account }) } } } : {}
   const actions = {
     resume: async (id) => { calls.push(['resume', id]); if (actions.failResume) throw new Error(actions.failResume) },
-    newPart: async (id, sid, options) => { calls.push(options ? ['newPart', id, sid, { ...options }] : ['newPart', id, sid]); if (actions.failNewPart) throw new Error(actions.failNewPart) },
+    newPart: async (id, sid, options) => { calls.push(options ? ['newPart', id, sid, { ...options }] : ['newPart', id, sid]); if (actions.failNewPart) throw (typeof actions.failNewPart === 'string' ? new Error(actions.failNewPart) : actions.failNewPart) },
     updateBot: async (id, patch) => { calls.push(['updateBot', id, { ...patch }]); if (actions.failUpdate) throw new Error(actions.failUpdate) },
     signIn: () => calls.push(['signIn']),
     canSignIn: () => signIn,
@@ -473,6 +473,61 @@ test('CONTEXT_WINDOW_EXCEEDED offers Start a new part as primary recovery action
   } finally {
     off()
   }
+})
+
+test('LOCAL_AGENT_ERROR offers a manual new part and a confirm-gated force path with clear error codes', async () => {
+  const normal = cell({ code: 'LOCAL_AGENT_ERROR' })
+  const tree = normal.render()
+  assert.equal(textOf(walk(tree, n => n.props?.className === 'bt-fail-text')[0]), 'The local agent ran into an error.')
+  let list = normal.buttons(tree)
+  assert.deepEqual(labels(list), ['Start a new part', 'Force a new part', 'Retry'])
+  assert.equal(list[0].primary, true)
+  assert.equal(list[1].node.props['aria-haspopup'], 'dialog')
+  assert.match(list[1].node.props['aria-label'], /Force a new part for Chief/)
+  list[0].node.props.onClick()
+  await tick()
+  assert.deepEqual(normal.calls, [['newPart', 'chief', 'chief-part', { manual: true, clean: true }]])
+
+  const forced = cell({ code: 'LOCAL_AGENT_ERROR' })
+  list = forced.buttons(forced.render())
+  list[1].node.props.onClick()
+  const dialogTree = forced.render()
+  const dialog = walk(dialogTree, n => n.props?.role === 'alertdialog')[0]
+  assert.ok(dialog, 'force must ask for confirmation first')
+  assert.match(textOf(dialog), /This stops the current turn and starts a clean part/)
+  assert.deepEqual(forced.calls, [])
+  const confirm = forced.buttons(dialogTree).find(entry => entry.label === 'Stop and start a new part')
+  assert.ok(confirm)
+  confirm.node.props.onClick()
+  await tick()
+  assert.deepEqual(forced.calls, [['newPart', 'chief', 'chief-part', { manual: true, clean: true, force: true }]])
+
+  const cancelled = cell({ code: 'LOCAL_AGENT_ERROR' })
+  cancelled.buttons(cancelled.render())[1].node.props.onClick()
+  const cancelTree = cancelled.render()
+  assert.ok(walk(cancelTree, n => n.props?.role === 'alertdialog')[0])
+  cancelled.buttons(cancelTree).find(entry => entry.label === 'Cancel').node.props.onClick()
+  assert.equal(walk(cancelled.render(), n => n.props?.role === 'alertdialog').length, 0)
+  assert.deepEqual(cancelled.calls, [])
+
+  const switchedWhileConfirming = cell({ code: 'LOCAL_AGENT_ERROR' })
+  switchedWhileConfirming.buttons(switchedWhileConfirming.render())[1].node.props.onClick()
+  const openConfirmTree = switchedWhileConfirming.render()
+  assert.ok(walk(openConfirmTree, n => n.props?.role === 'alertdialog')[0])
+  switchedWhileConfirming.buttons(openConfirmTree).find(entry => entry.label === 'Start a new part').node.props.onClick()
+  assert.equal(walk(switchedWhileConfirming.render(), n => n.props?.role === 'alertdialog').length, 0, 'regular Start a new part must dismiss the force confirmation dialog')
+  await tick()
+  assert.deepEqual(switchedWhileConfirming.calls, [['newPart', 'chief', 'chief-part', { manual: true, clean: true }]])
+
+  const failed = cell({ code: 'LOCAL_AGENT_ERROR' })
+  failed.actions.failNewPart = Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
+  failed.buttons(failed.render())[1].node.props.onClick()
+  failed.buttons(failed.render()).find(entry => entry.label === 'Stop and start a new part').node.props.onClick()
+  await tick()
+  const error = walk(failed.render(), n => n.props?.className === 'bt-fail-error')[0]
+  assert.match(textOf(error), /did not stop in time/)
+  assert.match(textOf(error), /\(bot\/stop-unconfirmed\)/)
+  assert.equal(error.props['data-error-code'], 'bot/stop-unconfirmed')
 })
 
 test('NO_ADAPTER explains the missing model service, offers Pick another model, and localizes in Chinese', () => {
@@ -1105,7 +1160,7 @@ test('removing a running local agent profile reads in Chinese on the desktop car
     assert.deepEqual(reasonOf(tree), ['Antigravity 已停止：运行中移除了本地 Agent 配置'])
     assert.ok(side.tech(tree).includes(raw), 'Technical details keeps the verbatim English host message')
     assert.deepEqual(reasonOf(cell({ code: 'LOCAL_AGENT_MISSING', message: 'Unknown local agent acp-x' }).render()), [])
-    scope = ''
+    scope = 'group-missing-zh'
     cursor = 0
     const group = expand(GroupFailureEvent({ reply: { kind: 'failed', code: 'LOCAL_AGENT_MISSING', text: raw }, bot: { id: 'chief', name: 'Chief' } }))
     assert.deepEqual(reasonOf(group), ['Antigravity 已停止：运行中移除了本地 Agent 配置'])

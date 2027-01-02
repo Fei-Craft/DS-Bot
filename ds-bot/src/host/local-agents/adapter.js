@@ -1613,6 +1613,57 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
+  // Shared refusal retirement for stream() and maintenance (compact/note). A
+  // `session/prompt` JSON-RPC refusal tombstones the ACP session in the engine;
+  // the persisted `cliSessionId` is cleared only while it still names that
+  // refused id, so an isolated maintenance prompt cannot erase a replacement.
+  async retireRefusedCliBinding(live, refusedCliSessionId, { close = true } = {}) {
+    if (live === undefined || live.closeFailure !== undefined) return
+    const refusedId = typeof refusedCliSessionId === 'string' && refusedCliSessionId !== ''
+      ? refusedCliSessionId
+      : undefined
+    if (refusedId === undefined) return
+    const liveMatches = live.cliSessionId === refusedId
+    const engineMatches = live.engineSession?.acpSessionId === refusedId
+    if (liveMatches || (live.cliSessionId === undefined && engineMatches)) {
+      live.cliSessionId = undefined
+      live.handed = undefined
+      live.promptHash = undefined
+      if (Object.hasOwn(live, 'handedBefore')) live.handedBefore = undefined
+      if (Object.hasOwn(live, 'promptHashBefore')) live.promptHashBefore = undefined
+    }
+    const stored = this.deps.record?.(live.sessionId)
+    if (stored?.cliSessionId === refusedId) {
+      const next = !live.dead && liveMatches
+        ? this.recordOf(live)
+        : { ...stored, cliSessionId: undefined, handedId: undefined, promptHash: undefined }
+      this.deps.saveRecord?.(live.sessionId, next)
+    }
+    if (close && !live.dead && (liveMatches || engineMatches)) await this.closeLive(live, { releaseMcp: true }).catch(() => {})
+  }
+
+  // Discards a persisted ACP binding whose CLI session id is already tombstoned
+  // on the engine so `stream()` computes full replay (including team instructions)
+  // rather than a delta against a dead session cursor.
+  discardRefusedBindingIfTombstoned(live, sessionId = live?.sessionId) {
+    if (live === undefined
+      || live.engineSession !== undefined
+      || typeof live.cliSessionId !== 'string' || live.cliSessionId === ''
+      || live.engine?.isRefusedSession?.(live.cliSessionId) !== true) {
+      return false
+    }
+    const refusedId = live.cliSessionId
+    live.cliSessionId = undefined
+    live.handed = undefined
+    live.promptHash = undefined
+    live.contextDirty = false
+    const stored = this.deps.record?.(sessionId)
+    if (stored?.cliSessionId === refusedId) {
+      this.deps.saveRecord?.(sessionId, this.recordOf(live))
+    }
+    return true
+  }
+
   // The CLI's own word on its context. A size it reports replaces the default
   // window; a compaction makes the last figure stale until the CLI reports again,
   // except where it reported during the compaction itself (Codex).
@@ -2931,6 +2982,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const hadWarmEngineSession = live.engineSession !== undefined
     const attachedToBusyLive = live.state !== 'idle'
+    this.discardRefusedBindingIfTombstoned(live, sessionId)
     handedAtAttemptStart = live.handed
     promptHashAtAttemptStart = live.promptHash
 
@@ -3911,6 +3963,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     } catch (error) {
       if (delegatedToRetryStream) throw error
       const llmError = live !== undefined ? toLlmError(error, live) : error
+      if (llmError?.sessionRefused === true && live !== undefined && live.closeFailure === undefined) {
+        await this.retireRefusedCliBinding(live, llmError.refusedSessionId ?? live.cliSessionId ?? live.engineSession?.acpSessionId)
+      }
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         const failedRoute = live?.route ?? effectiveRoute
         const failedModel = live?.model ?? attemptModel
@@ -6042,6 +6097,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.contextDirty = false
       this.deps.saveRecord(sessionId, this.recordOf(live))
     }
+    // Defense in depth if a late refusal tombstones the ACP session id between
+    // `stream()`'s cursor read and open: discard the refused binding before
+    // computing `resumeOnly` AND mark `resumeDropped` so the fresh CLI session
+    // still receives full history replay and team instructions.
+    const tombstoneDropped = this.discardRefusedBindingIfTombstoned(live, sessionId)
     const priorCliId = live.cliSessionId
     const freshCli = priorCliId === undefined
     let freshMemory
@@ -6064,9 +6124,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       instructions = system === '' ? undefined : system
       promptHash = system === '' ? undefined : createHash('sha256').update(system).digest('hex')
     }
-    if (refreshMemoryBeforeOpen) refreshMemory()
+    if (refreshMemoryBeforeOpen || tombstoneDropped) refreshMemory()
     const switchOnResumeLost = this.deps.switchOnResumeLost?.(sessionId) === true
-    let resumeDropped = false
+    let resumeDropped = tombstoneDropped
     while (live.engineSession === undefined || live.openingSession !== undefined) {
       if (live.openingSession !== undefined) {
         const inflight = live.openingSession
@@ -6343,6 +6403,36 @@ export class LocalAgentAdapter extends LlmAdapter {
         throw signal.reason ?? new Error('aborted')
       }
       live.engineSession = opened
+      if (live.spec.kind === 'acp' && opened !== undefined) {
+        opened.onCancelledRefusal = (refusedId) => {
+          const waitingPreDispatch = !live.dead
+            && live.closeFailure === undefined
+            && live.engineSession === opened
+            && live.state === 'running'
+            && live.dispatched !== true
+            && live.turnConfirmed !== true
+          if (waitingPreDispatch) {
+            // A follow-up turn is waiting in `waitForPrompt` for the cancelled
+            // RPC to settle. Retire the persisted binding without closing `live`
+            // with synthetic `done`; abort `preDispatchAbort` with a recoverable
+            // error so `stream()` rolls back its unread cursor, closes `live`,
+            // and reconnects once on a fresh ACP session carrying the follow-up.
+            void this.retireRefusedCliBinding(live, refusedId, { close: false })
+            const retryErr = Object.assign(
+              new LlmError(`${live.spec.name} session was refused before prompt dispatch`, 'LOCAL_AGENT_EXIT'),
+              { cancelRecovery: true },
+            )
+            const abort = live.preDispatchAbort
+            if (abort !== undefined && !abort.signal.aborted) {
+              abort.abort(retryErr)
+            } else {
+              live.push({ type: 'error', error: retryErr })
+            }
+            return
+          }
+          void this.retireRefusedCliBinding(live, refusedId)
+        }
+      }
       if (live.mcpGate !== undefined && live.mcpGate.session !== opened) {
         this.openLoopbackCalls(live)
       }
@@ -6498,6 +6588,9 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.state = 'idle'
             live.scheduleIdle?.()
             const llmError = toLlmError(event.error, live)
+            if (llmError.sessionRefused === true && live.closeFailure === undefined) {
+              await this.retireRefusedCliBinding(live, llmError.refusedSessionId ?? live.cliSessionId ?? live.engineSession?.acpSessionId)
+            }
             if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
               llmError[QUOTA_REPORTED] = true
               this.deps.onQuotaExhausted?.(live.route, {
@@ -6994,6 +7087,8 @@ function toLlmError(error, live) {
   if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
     llmError.providerRetryAfterMs = retryAfterMs
   }
+  if (error?.sessionRefused === true) llmError.sessionRefused = true
+  if (nonEmptyString(error?.refusedSessionId)) llmError.refusedSessionId = error.refusedSessionId
   if (error?.secretsStaleRetry === true) llmError.secretsStaleRetry = true
   return llmError
 }

@@ -178,6 +178,7 @@ export function workRoutes(rt, ch) {
         return await rt.recoverNewPart(botId, sessionId, {
           manual: body?.manual === true,
           clean: body?.clean === true,
+          force: body?.force === true,
         })
       },
     },

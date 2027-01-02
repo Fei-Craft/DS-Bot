@@ -1434,7 +1434,8 @@ const stableEventOpen = (row, selfId, otherId, actions) => {
 // `useUi` gives a block its reactions and its Reply tool.
 // Each row component is individually memoized with stable keys and stable props so
 // appending a new group message (or prepending an earlier page) skips unchanged rows.
-function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }) {
+function chatRow(row, key, props) {
+  const { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, chatRows, chatRowIndex } = props
   if (!row || typeof row !== 'object') return null
   const cardBoundary = (name, element) => wrapCellBoundary(element, {
     key,
@@ -1518,12 +1519,12 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const reply = row.reply
       if (!reply || typeof reply !== 'object') return null
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
-      return h(MemoRelayEvent, { key, reply, bot: speaker, roster: reply.kind === 'worker' ? roster : undefined, sessionId, actions, locale })
+      return h(MemoRelayEvent, { key, reply, bot: speaker, room: roster?.roomsById?.[sessionId], roster: reply.kind === 'worker' ? roster : undefined, sessionId, actions, locale, chatRows, chatRowIndex })
     }
     case 'event-group': {
       const items = Array.isArray(row.items) ? row.items : []
       const partSessionId = row.sessionId ?? items[0]?.sessionId ?? sessionId
-      const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
+      const innerProps = { ...props, showSpeaker, chatRows: undefined, chatRowIndex: undefined }
       return h(EventGroup, {
         key,
         groupKey: `${sessionId}:${key}`,
@@ -1675,7 +1676,8 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let newShown = false
   let prevBotRun = null
   const seenKeys = new Map()
-  return rows.flatMap((row) => {
+  const baseProps = { sessionId, selfId, roster, actions, useUi, hasUi, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
+  return rows.flatMap((row, rowIndex) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
     const baseKey = stableChatRowBaseKey(row)
     const count = seenKeys.get(baseKey) ?? 0
@@ -1685,7 +1687,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     if (row.kind === 'divider') {
       before = undefined
       prevBotRun = null
-      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })]
+      return [chatRow(row, key, { ...baseProps, claimedPostKeys, showSpeaker: true })]
     }
     const pause = clock && Number.isFinite(row.time) && (before === undefined || row.time - before >= SEPARATOR_GAP_MS)
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time
@@ -1698,7 +1700,8 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     // `claimedPostKeys` is only consulted for earlier-part rows (see reaction-key.js);
     // omitting it on current-part rows preserves `MemoGroupPostRow` memoization on appends.
     const rowClaimedKeys = row.sessionId !== undefined && row.sessionId !== sessionId ? claimedPostKeys : undefined
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })
+    const failedRelay = row.kind === 'relay' && row.reply?.kind === 'failed'
+    const shown = chatRow(row, key, { ...baseProps, claimedPostKeys: rowClaimedKeys, showSpeaker, ...(failedRelay ? { chatRows: rows, chatRowIndex: rowIndex } : null) })
     const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true
     const out = []
@@ -2398,7 +2401,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       return target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
     }
     case 'group_relay':
-      return h(GroupReplies, { sessionId, callId: call.callId, done, content: call.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS })
+      return h(GroupReplies, { sessionId, callId: call.callId, callSeq: call.callSeq, turn, done, content: call.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS })
     case 'create_group':
     case 'update_group':
     case 'delete_group':

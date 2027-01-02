@@ -39,6 +39,7 @@ function makeFakeReact() {
     useContext(c) { return c?._v },
     useEffect(fn) { effects.push(fn) },
     useLayoutEffect(fn) { effects.push(fn) },
+    useSyncExternalStore(_sub, getSnapshot) { return getSnapshot() },
   }
   return {
     React,
