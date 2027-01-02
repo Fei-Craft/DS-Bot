@@ -17,6 +17,10 @@ Instructions for AI coding agents. Policy & setup: [CONTRIBUTING.md](CONTRIBUTIN
 5. **Minimal, on-brand UI via canonical carriers only (`ds-bot/src/client/ui/index.js`).** Keep frontend/UI changes as small and focused as possible—fit existing layouts and entry points, follow [docs/design/ui-standard.md](docs/design/ui-standard.md), avoid unsolicited redesigns, redundant helper copy, or foreign styling, verify light/dark themes, and attach Before/After screenshots in UI PRs. Compose UI from `DeepView`, `DynamicIsland`, `Dialog`, `LiquidSurface`, `Slider`, `PopoverMenu`, `HoverTip`, `controls.js`, `LAYER`, and `motion.js` springs—never invent parallel cards, raw controls, or composer status docks, and never raise debt/allowlist baselines (`ui-architecture-guard`, `composer-slot-guard`, `style-debt`, `ui-standard-guards`, `PR merge guard`).
 6. **Git, PRs & scope.** Branch from `origin/dev`, target `dev` (never `main` or `dev/*`), keep human authorship only (never add AI as author or `Co-authored-by`), never edit `CHANGELOG.md` in feature PRs, fill `.github/pull_request_template.md` (`Agent:`, `Changelog`, `Fixes #`), skip `maintainer`/assigned issues, and close issues only with evidence. Read `docs/plans/` and `docs/vision.md` before changing decided behavior.
 
+## Fork review relay
+
+- Requires both relay workflows on the default branch and a successful first-attempt source run; re-running a failed source workflow does not trigger the relay. If a fork workflow is waiting for approval, cannot run, or its first attempt failed, use a regular PR comment with the review header or update labels manually.
+
 ## Verify every change
 
 - `ds-bot/`: `npm run build && npm test && npm run lint` (covers UI/style/i18n/host-cycles/`rt`-contract/docs/repo-invariant guards; add `dev/smoke.mjs` for host changes, `npm run test:browser` for browser changes, and `npm run test:windows:shard -- --shard 1/6 --retries 1 --timeout 240000` to reproduce a Windows CI shard; use `node scripts/rt-contract.mjs --write-types` when changing `rt`).

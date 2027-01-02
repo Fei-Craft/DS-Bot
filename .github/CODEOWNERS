@@ -4,6 +4,9 @@
 /.github/CODEOWNERS @Fei2411
 /.github/workflows/pr-merge-guard.yml @Fei2411
 /.github/workflows/pr-triage-labels.yml @Fei2411
+/.github/workflows/pr-fork-review-labels.yml @Fei2411
+/scripts/pr-review-labels.cjs @Fei2411
+/scripts/apply-fork-review-labels.cjs @Fei2411
 
 /scripts/check-release-milestone.mjs @Fei2411
 /scripts/check-desktop-selectors.mjs @Fei2411

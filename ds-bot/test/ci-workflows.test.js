@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import forkReviewLabels from '../../scripts/apply-fork-review-labels.cjs'
 import { extractImportSpecifiers } from '../scripts/test-changed.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -37,6 +38,7 @@ function loadYaml() {
 }
 
 const { parse: parseYaml } = loadYaml()
+const { resolveForkReview, applyForkReview } = forkReviewLabels
 
 function resolveBashExecutable() {
   if (process.platform !== 'win32') return 'bash'
@@ -210,6 +212,631 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
     rmSync(dir, { recursive: true, force: true })
   }
 }
+
+describe('Fork PR review relaying', () => {
+  function forkReviewFixture(verdict = 'approved') {
+    const sha = 'a'.repeat(40)
+    const context = {
+      repo: { owner: 'owner', repo: 'repo' },
+      payload: {
+        repository: { id: 11 },
+        workflow_run: {
+          id: 31, event: 'pull_request_review', path: '.github/workflows/pr-triage-labels.yml',
+          run_attempt: 1, conclusion: 'success', actor: { id: 21 }, created_at: '2026-12-14T05:32:37Z',
+          repository: { id: 11 }, head_repository: { id: 12 }, head_sha: sha, head_branch: 'review-branch',
+          pull_requests: [],
+        },
+      },
+    }
+    const pr = {
+      number: 1, state: 'open', head: { sha, ref: 'review-branch', repo: { id: 12 } },
+      base: { ref: 'dev', repo: { id: 11 } },
+    }
+    const review = {
+      id: 41, state: 'COMMENTED', user: { id: 21, type: 'User' }, author_association: 'COLLABORATOR',
+      commit_id: sha, submitted_at: '2026-12-14T05:32:35Z',
+      body: `Review: ${verdict}\nReviewer: Gemini App (Gemini) @ ${sha.slice(0, 8)}`,
+    }
+    const artifacts = [{ name: 'fork-pr-review-1-41', expired: false }]
+    const reviews = [review]
+    const comments = []
+    const timeline = []
+    const labels = new Set([verdict === 'approved' ? 'review/changes-requested' : 'review/approved', 'agent/devin'])
+    const writes = []
+    const github = {
+      paginate: (method, params) => method(params),
+      rest: {
+        actions: { listWorkflowRunArtifacts: async ({ run_id }) => {
+          assert.equal(run_id, 31)
+          return artifacts
+        } },
+        pulls: {
+          get: async ({ pull_number }) => ({ data: pull_number === 1 ? pr : null }),
+          getReview: async ({ pull_number, review_id }) => ({
+            data: pull_number === 1 ? (reviews.find((item) => item.id === review_id) ?? (review_id === 41 ? review : null)) : null,
+          }),
+          listReviews: async () => reviews,
+        },
+        issues: {
+          listComments: async () => comments,
+          listEventsForTimeline: async () => timeline,
+          listLabelsOnIssue: async () => ({ data: [...labels].map((name) => ({ name })) }),
+          addLabels: async ({ labels: added }) => {
+            writes.push(...added)
+            added.forEach((name) => labels.add(name))
+          },
+          removeLabel: async ({ name }) => {
+            writes.push(name)
+            labels.delete(name)
+          },
+        },
+      },
+    }
+    return { context, github, core: { info: () => {} }, pr, review, artifacts, reviews, comments, timeline, labels, writes }
+  }
+
+  for (const verdict of ['approved', 'changes-requested']) {
+    it(`applies a trusted current-head ${verdict} marker from a fork review`, async () => {
+      const fixture = forkReviewFixture(verdict)
+      const receipt = await resolveForkReview(fixture)
+      assert.deepEqual(receipt, { pullNumber: 1, reviewId: 41 })
+      assert.deepEqual(fixture.writes, [])
+      await applyForkReview({ ...fixture, ...receipt })
+      assert.deepEqual([...fixture.labels].sort(), ['agent/devin', `review/${verdict}`, 'reviewed-by/other'])
+    })
+  }
+
+  it('clears the verdict for a trusted re-review marker from an older commit', async () => {
+    const fixture = forkReviewFixture('re-review')
+    fixture.review.commit_id = 'b'.repeat(40)
+    fixture.review.body = fixture.review.body.replace('aaaaaaaa', 'bbbbbbbb')
+    fixture.labels.add('reviewed-by/devin')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/re-review'])
+  })
+
+  for (const [name, createdAt] of [
+    ['small clock skew', '2026-12-14T05:32:34Z'],
+    ['delayed dispatch', '2026-12-14T05:42:35Z'],
+  ]) {
+    it(`resolves a valid review with ${name}`, async () => {
+      const fixture = forkReviewFixture()
+      fixture.context.payload.workflow_run.created_at = createdAt
+      fixture.review.commit_id = fixture.review.commit_id.toUpperCase()
+      assert.deepEqual(await resolveForkReview(fixture), { pullNumber: 1, reviewId: 41 })
+    })
+  }
+
+  for (const [name, change] of [
+    ['untrusted contributor', ({ review }) => { review.author_association = 'CONTRIBUTOR' }],
+    ['unaffiliated user', ({ review }) => { review.author_association = 'NONE' }],
+    ['bot with a trusted association', ({ review }) => { review.user.type = 'Bot' }],
+    ['different review author than run actor', ({ review }) => { review.user.id = 22 }],
+    ['stale review commit', ({ review }) => { review.commit_id = 'b'.repeat(40) }],
+    ['verdict without a review commit', ({ review }) => { delete review.commit_id }],
+    ['stale SHA in the marker', ({ review }) => { review.body = review.body.replace('aaaaaaa', 'bbbbbbb') }],
+    ['dismissed review', ({ review }) => { review.state = 'DISMISSED' }],
+    ['same-repository review', ({ pr }) => { pr.head.repo.id = pr.base.repo.id }],
+    ['run with a different matching-PR association', ({ context }) => { context.payload.workflow_run.pull_requests = [{ number: 2 }] }],
+    ['run detached from the review submission', ({ review }) => { review.submitted_at = '2026-12-14T05:00:00Z' }],
+    ['run from an unexpected workflow', ({ context }) => { context.payload.workflow_run.path = '.github/workflows/test.yml' }],
+    ['rerun of an old review workflow', ({ context }) => { context.payload.workflow_run.run_attempt = 2 }],
+    ['artifact with ambiguous identifiers', ({ artifacts }) => { artifacts.push({ name: 'fork-pr-review-2-42' }) }],
+    ['artifact with an unsafe identifier', ({ artifacts }) => { artifacts[0].name = 'fork-pr-review-9007199254740992-41' }],
+  ]) {
+    it(`rejects ${name} before routing the write job`, async () => {
+      const fixture = forkReviewFixture()
+      change(fixture)
+      assert.equal(await resolveForkReview(fixture), null)
+      assert.deepEqual(fixture.writes, [])
+    })
+  }
+
+  for (const [name, change] of [
+    ['new PR head SHA', ({ pr }) => { pr.head.sha = 'b'.repeat(40) }],
+    ['review dismissed while waiting for the write job', ({ review }) => { review.state = 'DISMISSED' }],
+    ['later regular PR comment verdict', ({ comments, review }) => {
+      comments.push({ ...review, created_at: review.submitted_at, body: review.body.replace('approved', 'changes-requested') })
+    }],
+    ['base retarget', ({ review, timeline }) => {
+      timeline.push({ event: 'base_ref_changed', created_at: review.submitted_at })
+    }],
+    ['manual verdict label change', ({ review, timeline }) => {
+      timeline.push({ event: 'unlabeled', created_at: review.submitted_at, actor: { type: 'User' }, label: { name: 'review/approved' } })
+    }],
+    ['dismissal during the timeline lookup', ({ github, review }) => {
+      github.rest.issues.listEventsForTimeline = async () => {
+        review.state = 'DISMISSED'
+        return []
+      }
+    }],
+  ]) {
+    it(`does not write review labels after a ${name}`, async () => {
+      const fixture = forkReviewFixture()
+      const receipt = await resolveForkReview(fixture)
+      assert.ok(receipt)
+      change(fixture)
+      await applyForkReview({ ...fixture, ...receipt })
+      assert.deepEqual(fixture.writes, [])
+    })
+  }
+
+  it('adopts the newest unsuperseded trusted review on the same live head when an older job survives out-of-order eviction', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    // Simulate #41 approved -> #42 approved -> #43 changes-requested where #43 was evicted by out-of-order resolve.
+    fixture.reviews.push(
+      { ...fixture.review, id: 42, submitted_at: '2026-12-14T05:32:36Z', body: fixture.review.body },
+      { ...fixture.review, id: 43, submitted_at: '2026-12-14T05:32:37Z', body: fixture.review.body.replace('approved', 'changes-requested') },
+    )
+    fixture.labels.delete('review/changes-requested')
+    fixture.labels.add('review/approved')
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/changes-requested', 'reviewed-by/other'])
+  })
+
+  it('adopts a later trusted re-review marker from an older commit when an older job runs', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    fixture.labels.add('reviewed-by/devin')
+    fixture.reviews.push({
+      ...fixture.review, id: 42, user: { id: 22, type: 'User' },
+      commit_id: 'b'.repeat(40), submitted_at: '2026-12-14T05:32:36Z', body: 'Review: re-review',
+    })
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/re-review'])
+  })
+
+  for (const [name, mutateDuringWrite, expectedLabels] of [
+    [
+      'concurrent head push during addLabels rolls back approval to review/re-review',
+      (fixture) => { fixture.pr.head.sha = 'c'.repeat(40) },
+      ['agent/devin', 'review/re-review'],
+    ],
+    [
+      'concurrent base retarget during addLabels rolls back approval to review/re-review',
+      (fixture) => { fixture.pr.base.ref = 'main' },
+      ['agent/devin', 'review/re-review'],
+    ],
+    [
+      'concurrent review dismissal during addLabels removes the written approval labels',
+      (fixture) => { fixture.review.state = 'DISMISSED' },
+      ['agent/devin'],
+    ],
+  ]) {
+    it(`post-write TOCTOU check: ${name}`, async () => {
+      const fixture = forkReviewFixture('approved')
+      const receipt = await resolveForkReview(fixture)
+      assert.ok(receipt)
+      const origAdd = fixture.github.rest.issues.addLabels
+      let mutated = false
+      fixture.github.rest.issues.addLabels = async (params) => {
+        await origAdd(params)
+        if (!mutated) {
+          mutated = true
+          mutateDuringWrite(fixture)
+        }
+      }
+      await applyForkReview({ ...fixture, ...receipt })
+      assert.deepEqual([...fixture.labels].sort(), expectedLabels)
+    })
+  }
+
+  it('post-write TOCTOU check reconciles when the same review ID is edited from approved to changes-requested', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origAdd = fixture.github.rest.issues.addLabels
+    let edited = false
+    fixture.github.rest.issues.addLabels = async (params) => {
+      await origAdd(params)
+      if (!edited) {
+        edited = true
+        fixture.review.body = `Review: changes-requested\nReviewer: Codex @ ${fixture.pr.head.sha.slice(0, 8)}`
+      }
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/changes-requested', 'reviewed-by/codex'])
+  })
+
+  it('does not adopt another reviewer’s re-review marker once that reviewer superseded it with a native approval', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    fixture.labels.delete('review/changes-requested')
+    fixture.labels.add('review/approved')
+    fixture.reviews.push(
+      {
+        ...fixture.review,
+        id: 42,
+        user: { id: 22, type: 'User' },
+        state: 'COMMENTED',
+        commit_id: 'b'.repeat(40),
+        submitted_at: '2026-12-14T05:32:36Z',
+        body: 'Review: re-review',
+      },
+      {
+        ...fixture.review,
+        id: 43,
+        user: { id: 22, type: 'User' },
+        state: 'APPROVED',
+        commit_id: fixture.pr.head.sha,
+        submitted_at: '2026-12-14T05:32:37Z',
+        body: 'Looks good now',
+      },
+    )
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual(fixture.writes, [])
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
+  })
+
+  it('post-write rollback preserves a manual verdict label applied right before syncReviewLabels reads current labels', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let manualApplied = false
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      if (!manualApplied) {
+        manualApplied = true
+        fixture.labels.delete('review/changes-requested')
+        fixture.labels.add('review/approved')
+        fixture.timeline.push({
+          event: 'labeled',
+          created_at: '2026-12-14T05:32:36Z',
+          actor: { type: 'User' },
+          label: { name: 'review/approved' },
+        })
+      }
+      return origListLabels(params)
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
+  })
+
+  it('post-write rollback restores a different manual verdict removed by a racing relay write', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let manualApplied = false
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      if (!manualApplied) {
+        manualApplied = true
+        fixture.labels.delete('review/changes-requested')
+        fixture.labels.add('review/needs-decision')
+        fixture.timeline.push({
+          event: 'labeled',
+          created_at: '2026-12-14T05:32:36Z',
+          actor: { type: 'User' },
+          label: { name: 'review/needs-decision' },
+        })
+      }
+      return origListLabels(params)
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/needs-decision'])
+  })
+
+  it('post-write rollback removes inherited approval labels when a second relay sees the adopted review lose its marker', async () => {
+    const fixture = forkReviewFixture('changes-requested')
+    fixture.labels.delete('review/approved')
+    fixture.labels.add('review/changes-requested')
+    const review42 = {
+      ...fixture.review,
+      id: 42,
+      submitted_at: '2026-12-14T05:32:36Z',
+      body: `Review: approved\nReviewer: Codex @ ${fixture.pr.head.sha.slice(0, 8)}`,
+    }
+    fixture.reviews.push(review42)
+
+    // Run 1: relay for #41 adopts newer #42 and writes review/approved + reviewed-by/codex.
+    const receipt41 = await resolveForkReview(fixture)
+    assert.deepEqual(receipt41, { pullNumber: 1, reviewId: 41 })
+    await applyForkReview({ ...fixture, ...receipt41 })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved', 'reviewed-by/codex'])
+
+    // Run 2: relay for #42 sees both labels already present; #42 loses its Review: header during label sync.
+    fixture.artifacts[0].name = 'fork-pr-review-1-42'
+    const receipt42 = await resolveForkReview(fixture)
+    assert.deepEqual(receipt42, { pullNumber: 1, reviewId: 42 })
+    const origListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let stripped = false
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      const res = await origListLabels(params)
+      if (!stripped) {
+        stripped = true
+        review42.body = 'Withdrawn — waiting on follow-up.'
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt42 })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin'])
+  })
+
+  it('post-write rollback preserves approval backed by an independent valid review while removing unbacked reviewer label', async () => {
+    const fixture = forkReviewFixture('approved')
+    const review42 = {
+      ...fixture.review,
+      id: 42,
+      user: { id: 22, type: 'User' },
+      submitted_at: '2026-12-14T05:32:36Z',
+      body: `Review: approved\nReviewer: Codex @ ${fixture.pr.head.sha.slice(0, 8)}`,
+    }
+    fixture.reviews.push(review42)
+
+    // Run 1: relay for #41 adopts #42 and applies review/approved + reviewed-by/codex.
+    const receipt41 = await resolveForkReview(fixture)
+    await applyForkReview({ ...fixture, ...receipt41 })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved', 'reviewed-by/codex'])
+
+    // Run 2: relay for #42 runs while #42 loses its marker; independent valid #41 still backs review/approved.
+    fixture.context.payload.workflow_run.actor.id = 22
+    fixture.artifacts[0].name = 'fork-pr-review-1-42'
+    const receipt42 = await resolveForkReview(fixture)
+    assert.deepEqual(receipt42, { pullNumber: 1, reviewId: 42 })
+    const origListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let stripped = false
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      const res = await origListLabels(params)
+      if (!stripped) {
+        stripped = true
+        review42.body = 'Removed header'
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt42 })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
+  })
+
+  it('post-write rollback does not treat a pre-existing edited comment as approval backing when the fork review loses its marker', async () => {
+    const fixture = forkReviewFixture('approved')
+    fixture.comments.push({
+      id: 90,
+      user: { id: 22, type: 'User' },
+      author_association: 'COLLABORATOR',
+      created_at: '2026-12-14T05:30:00Z',
+      updated_at: '2026-12-14T05:31:00Z',
+      body: `Review: approved\nReviewer: Gemini App (Gemini) @ ${fixture.pr.head.sha.slice(0, 8)}`,
+    })
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origAdd = fixture.github.rest.issues.addLabels
+    let stripped = false
+    fixture.github.rest.issues.addLabels = async (params) => {
+      await origAdd(params)
+      if (!stripped) {
+        stripped = true
+        fixture.review.body = 'Withdrawn'
+      }
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin'])
+  })
+
+  it('post-write rollback preserves approval backed by an unedited approval comment while removing unbacked reviewer label', async () => {
+    const fixture = forkReviewFixture('approved')
+    fixture.review.body = `Review: approved\nReviewer: Codex @ ${fixture.pr.head.sha.slice(0, 8)}`
+    fixture.comments.push({
+      id: 91,
+      user: { id: 22, type: 'User' },
+      author_association: 'COLLABORATOR',
+      created_at: '2026-12-14T05:30:00Z',
+      updated_at: '2026-12-14T05:30:00Z',
+      body: `Review: approved\nReviewer: Gemini App (Gemini) @ ${fixture.pr.head.sha.slice(0, 8)}`,
+    })
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origAdd = fixture.github.rest.issues.addLabels
+    let stripped = false
+    fixture.github.rest.issues.addLabels = async (params) => {
+      await origAdd(params)
+      if (!stripped) {
+        stripped = true
+        fixture.review.body = 'Withdrawn'
+      }
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
+  })
+
+  it('does not skip labeling after a same-author inline COMMENTED reply without a Review header', async () => {
+    const fixture = forkReviewFixture()
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    fixture.reviews.push({
+      ...fixture.review,
+      id: 42,
+      state: 'COMMENTED',
+      body: '',
+      submitted_at: '2026-12-14T05:32:36Z',
+    })
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved', 'reviewed-by/other'])
+  })
+
+  for (const [name, lateEvent] of [
+    ['base retarget', { event: 'base_ref_changed' }],
+    ['manual verdict label change', { event: 'unlabeled', actor: { type: 'User' }, label: { name: 'review/approved' } }],
+  ]) {
+    it(`does not write review labels when a ${name} lands during the live review recheck`, async () => {
+      const fixture = forkReviewFixture()
+      const receipt = await resolveForkReview(fixture)
+      assert.ok(receipt)
+      const originalGet = fixture.github.rest.pulls.get
+      let calls = 0
+      fixture.github.rest.pulls.get = async (params) => {
+        calls += 1
+        const result = await originalGet(params)
+        if (calls === 2) {
+          fixture.timeline.push({ ...lateEvent, created_at: fixture.review.submitted_at })
+        }
+        return result
+      }
+      await applyForkReview({ ...fixture, ...receipt })
+      assert.deepEqual(fixture.writes, [])
+    })
+  }
+
+  it('refreshes candidate review before pre-write resolveEffectiveReview so a dismissed/edited re-review is never applied', async () => {
+    const fixture = forkReviewFixture('re-review')
+    fixture.labels.clear()
+    fixture.labels.add('review/approved')
+    fixture.labels.add('reviewed-by/codex')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const originalListReviews = fixture.github.rest.pulls.listReviews
+    let listCalls = 0
+    fixture.github.rest.pulls.listReviews = async (params) => {
+      listCalls += 1
+      if (listCalls === 2) {
+        fixture.review.state = 'DISMISSED'
+      }
+      return originalListReviews(params)
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual(fixture.writes, [])
+    assert.equal(fixture.labels.has('review/approved'), true)
+    assert.equal(fixture.labels.has('reviewed-by/codex'), true)
+  })
+
+  it('restores bot-applied backed status labels during post-write TOCTOU rollback', async () => {
+    const fixture = forkReviewFixture('approved')
+    fixture.labels.clear()
+    fixture.labels.add('review/changes-requested')
+    fixture.labels.add('reviewed-by/antigravity')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const originalAddLabels = fixture.github.rest.issues.addLabels
+    fixture.github.rest.issues.addLabels = async (params) => {
+      const res = await originalAddLabels(params)
+      if (fixture.comments.length === 0) {
+        // Concurrent maintainer PR comment applies review/changes-requested via bot while relay writes.
+        fixture.comments.push({
+          id: 99,
+          user: { id: 9, type: 'User' },
+          author_association: 'OWNER',
+          body: `Review: changes-requested\nReviewer: Antigravity @ ${fixture.pr.head.sha.slice(0, 8)}\n`,
+          created_at: '2026-12-14T05:32:45Z',
+          updated_at: '2026-12-14T05:32:45Z',
+        })
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.equal(fixture.labels.has('review/approved'), false)
+    assert.equal(fixture.labels.has('reviewed-by/gemini'), false)
+    assert.equal(fixture.labels.has('review/changes-requested'), true)
+  })
+
+  it('preserves a pre-existing push-applied review/re-review label when a concurrent fork re-review is dismissed', async () => {
+    const fixture = forkReviewFixture('re-review')
+    fixture.labels.clear()
+    fixture.labels.add('review/re-review')
+    fixture.timeline.push({
+      event: 'labeled',
+      actor: { type: 'Bot' },
+      label: { name: 'review/re-review' },
+      created_at: '2026-12-14T05:30:00Z',
+    })
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const originalListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let labelCalls = 0
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      labelCalls += 1
+      const res = await originalListLabels(params)
+      if (labelCalls === 1) {
+        fixture.review.state = 'DISMISSED'
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.equal(fixture.labels.has('review/re-review'), true)
+  })
+
+  it('restores a maintainer manual verdict set before review submission when a fork re-review is dismissed during sync', async () => {
+    const fixture = forkReviewFixture('re-review')
+    fixture.labels.clear()
+    fixture.labels.add('review/needs-decision')
+    fixture.timeline.push({
+      event: 'labeled',
+      actor: { type: 'User' },
+      label: { name: 'review/needs-decision' },
+      created_at: '2026-12-14T05:30:00Z',
+    })
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const originalAddLabels = fixture.github.rest.issues.addLabels
+    let dismissed = false
+    fixture.github.rest.issues.addLabels = async (params) => {
+      const res = await originalAddLabels(params)
+      if (!dismissed) {
+        dismissed = true
+        fixture.review.state = 'DISMISSED'
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.equal(fixture.labels.has('review/re-review'), false)
+    assert.equal(fixture.labels.has('review/needs-decision'), true)
+  })
+
+  it('adopts a newer valid fork review even when the surviving evicted review was dismissed or superseded by a head push', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    // Review #41 is dismissed and a newer head push + trusted review #42 lands before applyForkReview runs.
+    const newSha = 'b'.repeat(40)
+    fixture.pr.head.sha = newSha
+    fixture.review.state = 'DISMISSED'
+    fixture.reviews.push({
+      id: 42,
+      state: 'COMMENTED',
+      commit_id: newSha,
+      submitted_at: '2026-12-14T05:32:50Z',
+      user: { id: 8, type: 'User' },
+      author_association: 'MEMBER',
+      body: `Review: changes-requested\nReviewer: Antigravity @ ${newSha.slice(0, 8)}\n`,
+    })
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.equal(fixture.labels.has('review/changes-requested'), true)
+    assert.equal(fixture.labels.has('reviewed-by/antigravity'), true)
+  })
+
+  it('keeps the fork producer read-only and checks out only the trusted workflow revision in the relay', () => {
+    const triage = loadWorkflow('pr-triage-labels.yml')
+    const producer = triage.jobs['queue-fork-review']
+    const relay = loadWorkflow('pr-fork-review-labels.yml')
+    assert.deepEqual(producer.permissions, {})
+    assert.deepEqual(producer.steps.filter((step) => step.uses).map((step) => step.uses), ['actions/upload-artifact@v4'])
+    assert.match(producer.if, /head\.repo\.id != github\.event\.pull_request\.base\.repo\.id/)
+    assert.match(triage.jobs['sync-labels'].if, /head\.repo\.id == github\.event\.pull_request\.base\.repo\.id/)
+    assert.match(triage.jobs['sync-labels'].if, /comment\.user\.type == 'User'.*comment\.author_association/)
+    const syncCheckout = triage.jobs['sync-labels'].steps.find((step) => step.uses === 'actions/checkout@v4')
+    assert.equal(syncCheckout?.with?.ref, "${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.ref || github.sha }}")
+    const syncScript = triage.jobs['sync-labels'].steps.find((step) => step.with?.script).with.script
+    assert.match(syncScript, /existsSync\('\.\/scripts\/pr-review-labels\.cjs'\)/)
+    assert.deepEqual(relay.on, { workflow_run: { workflows: [triage.name], types: ['completed'] } })
+    assert.deepEqual(relay.permissions, {})
+    assert.deepEqual(relay.jobs.resolve.permissions, { actions: 'read', contents: 'read', 'pull-requests': 'read' })
+    assert.deepEqual(relay.jobs['apply-labels'].permissions, { contents: 'read', 'pull-requests': 'write' })
+    assert.equal(relay.jobs['apply-labels'].needs, 'resolve')
+    assert.ok(producer.if.includes('github.run_attempt == 1'), 'fork review producer must stay first-attempt only')
+    assert.ok(String(relay.jobs.resolve.if || '').includes('workflow_run.run_attempt == 1'), 'relay resolve must stay first-attempt only')
+    assert.match(String(relay.jobs['apply-labels'].concurrency?.group || ''), /pr-triage-fork-apply-/, 'relay write job must use its own concurrency lane so comment/edit runs cannot cancel it')
+    assert.equal(relay.jobs['apply-labels'].concurrency?.['cancel-in-progress'], false)
+    for (const job of Object.values(relay.jobs)) {
+      assert.deepEqual(job.steps.map((step) => step.uses), ['actions/checkout@v4', 'actions/github-script@v7'])
+      assert.equal(job.steps[0].with.ref, '${{ github.sha }}')
+      assert.equal(job.steps[0].with['persist-credentials'], false)
+    }
+  })
+})
 
 function runResultCheck({ results = {}, outputs = {} } = {}) {
   const wf = loadWorkflow('test.yml')
@@ -1265,6 +1892,7 @@ describe('CI workflow separation and path classification', () => {
     for (const file of new Set([
       '.github/workflows/package.yml',
       '.github/workflows/full-package.yml',
+      '.github/workflows/pr-fork-review-labels.yml',
       '.github/workflows/pr-triage-labels.yml',
       '.github/workflows/pr-merge-guard.yml',
       '.github/workflows/release.yml',
@@ -1276,6 +1904,8 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/issue-housekeeping.yml',
       '.agents/skills/issue-triage/scripts/snapshot.mjs',
       'app/package.json',
+      'scripts/apply-fork-review-labels.cjs',
+      'scripts/pr-review-labels.cjs',
       'scripts/scan.mjs',
       'scripts/run-node-tests.mjs',
       ...[...testedRootScripts].sort(),
@@ -1991,10 +2621,11 @@ describe('CI workflow separation and path classification', () => {
     const buildOrTestRe = /\bnpm\s+(?:ci|test|run\s+(?:lint|build))\b/u
     for (const file of workflowFiles) {
       const wf = loadWorkflow(file)
+      const expectedPermissions = file === 'pr-fork-review-labels.yml' ? {} : { contents: 'read' }
       assert.deepEqual(
         wf.permissions,
-        { contents: 'read' },
-        `${file} must declare minimal top-level permissions: { contents: read }`,
+        expectedPermissions,
+        `${file} must declare minimal top-level permissions: ${JSON.stringify(expectedPermissions)}`,
       )
 
       for (const [jobName, job] of Object.entries(wf.jobs || {})) {
@@ -2608,10 +3239,12 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
     assert.ok(jobIf, 'pr-triage-labels.yml must define sync-labels.if')
     assert.ok(groupExpr, 'pr-triage-labels.yml must define concurrency.group')
 
-    // Structural consistency: concurrency.group's active condition clause must stay identical to
-    // jobs.sync-labels.if after whitespace normalization so the two expressions never silently drift.
+    // Structural consistency: concurrency.group's active condition clauses must stay identical to
+    // jobs.sync-labels.if and jobs.queue-fork-review.if after whitespace normalization so they never silently drift.
+    const forkJobIf = wf.jobs['queue-fork-review'].if
+    assert.ok(forkJobIf, 'pr-triage-labels.yml must define queue-fork-review.if')
     const normalizedTriageGroup = normalizeGithubExpr(groupExpr)
-    const triageGroupMatch = /^(.+?) && format\('pr-triage-retarget-\{0\}', github\.event\.pull_request\.number\) \|\| \((.+)\) && format\('pr-triage-labels-\{0\}', github\.event\.pull_request\.number \|\| github\.event\.issue\.number\) \|\| format\('pr-triage-noop-\{0\}', github\.run_id\)$/u.exec(normalizedTriageGroup)
+    const triageGroupMatch = /^(.+?) && format\('pr-triage-retarget-\{0\}', github\.event\.pull_request\.number\) \|\| \((.+)\) && format\('pr-triage-labels-\{0\}', github\.event\.pull_request\.number \|\| github\.event\.issue\.number\) \|\| \((.+)\) && format\('pr-triage-fork-queue-\{0\}', github\.run_id\) \|\| format\('pr-triage-noop-\{0\}', github\.run_id\)$/u.exec(normalizedTriageGroup)
     assert.ok(triageGroupMatch, `pr-triage-labels.yml concurrency.group structure changed unexpectedly: ${normalizedTriageGroup}`)
     assert.equal(
       triageGroupMatch[1],
@@ -2623,9 +3256,15 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
       normalizeGithubExpr(jobIf),
       'pr-triage-labels.yml concurrency.group active clause must match jobs.sync-labels.if after whitespace normalization',
     )
+    assert.equal(
+      triageGroupMatch[3],
+      normalizeGithubExpr(forkJobIf),
+      'pr-triage-labels.yml concurrency.group fork-queue clause must match jobs.queue-fork-review.if after whitespace normalization',
+    )
 
     const evalCase = (github) => ({
       runs: Boolean(evalGithubExpression(jobIf, { github })),
+      runsFork: Boolean(evalGithubExpression(forkJobIf, { github })),
       group: evalGithubExpression(groupExpr, { github }),
     })
 
@@ -2709,20 +3348,22 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
     ]) {
       const res = evalCase(github)
       assert.equal(res.runs, false, `pr-triage-labels must skip: ${label}`)
+      assert.equal(res.runsFork, false, `pr-triage-labels fork queue must skip: ${label}`)
       assert.equal(res.group, `pr-triage-noop-${github.run_id}`, `pr-triage-labels must isolate skipped event in noop lane: ${label}`)
     }
 
     // Valid verdicts across all supported Review:/Review： formats and trusted associations must run in pr-triage-labels-<num>.
+    const sameRepo = { head: { repo: { id: 11 } }, base: { repo: { id: 11 } } }
     for (const [label, github, expectedGroup] of [
       ['OWNER pull_request_review with Review: approved', {
         run_id: '201',
         event_name: 'pull_request_review',
-        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Review: approved\nReviewer: Antigravity (Neon) @ abc1234', user: { type: 'User' }, author_association: 'OWNER' } },
+        event: { pull_request: { number: 42, state: 'open', ...sameRepo }, review: { body: 'Review: approved\nReviewer: Antigravity (Neon) @ abc1234', user: { type: 'User' }, author_association: 'OWNER' } },
       }, 'pr-triage-labels-42'],
       ['COLLABORATOR pull_request_review with bold Review**: changes-requested', {
         run_id: '202',
         event_name: 'pull_request_review',
-        event: { pull_request: { number: 42, state: 'open' }, review: { body: '**Review**: changes-requested\n**Reviewer**: Antigravity (Helium) @ abc1234', user: { type: 'User' }, author_association: 'COLLABORATOR' } },
+        event: { pull_request: { number: 42, state: 'open', ...sameRepo }, review: { body: '**Review**: changes-requested\n**Reviewer**: Antigravity (Helium) @ abc1234', user: { type: 'User' }, author_association: 'COLLABORATOR' } },
       }, 'pr-triage-labels-42'],
       ['MEMBER issue_comment with full-width colon Review：待复审', {
         run_id: '203',
@@ -2764,6 +3405,29 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
       assert.equal(res.runs, true, `pr-triage-labels must run: ${label}`)
       assert.equal(res.group, expectedGroup, `pr-triage-labels concurrency lane mismatch: ${label}`)
     }
+
+    // Fork PR reviews route to the dedicated per-run fork queue lane (never sync-labels),
+    // while empty fork inline reviews or reruns stay in the noop lane.
+    const forkRepo = { head: { repo: { id: 12 } }, base: { repo: { id: 11 } } }
+    const activeFork = evalCase({
+      run_id: '210',
+      run_attempt: 1,
+      event_name: 'pull_request_review',
+      event: { pull_request: { number: 42, state: 'open', ...forkRepo }, review: { body: 'Review: approved\nReviewer: Antigravity @ abc1234', user: { type: 'User' }, author_association: 'COLLABORATOR' } },
+    })
+    assert.equal(activeFork.runs, false)
+    assert.equal(activeFork.runsFork, true)
+    assert.equal(activeFork.group, 'pr-triage-fork-queue-210')
+
+    const emptyFork = evalCase({
+      run_id: '211',
+      run_attempt: 1,
+      event_name: 'pull_request_review',
+      event: { pull_request: { number: 42, state: 'open', ...forkRepo }, review: { body: '', user: { type: 'User' }, author_association: 'COLLABORATOR' } },
+    })
+    assert.equal(emptyFork.runs, false)
+    assert.equal(emptyFork.runsFork, false)
+    assert.equal(emptyFork.group, 'pr-triage-noop-211')
   })
 
   it('filters pr-merge-guard.yml non-base edits, unrelated labels, and closed PRs while keeping guard labels, milestones, synchronize, and base retargets', async () => {

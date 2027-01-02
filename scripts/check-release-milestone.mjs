@@ -53,6 +53,9 @@ export const UI_GUARD_ENFORCEMENT_FILES = Object.freeze([
   'mobile/src/ui/architecture-guard.test.ts',
   '.github/workflows/pr-merge-guard.yml',
   '.github/workflows/pr-triage-labels.yml',
+  '.github/workflows/pr-fork-review-labels.yml',
+  'scripts/pr-review-labels.cjs',
+  'scripts/apply-fork-review-labels.cjs',
   '.github/CODEOWNERS',
 ])
 export const RELEASE_BLOCKER_LABEL = 'release-blocker'
