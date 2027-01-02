@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { resolvedViewsFile } from '../src/host/resolved-views.js'
 import { baseTeam, dmEvents, openHost, readJson, seedArtifacts } from './clear-bot-history-helpers.js'
 
 function openClearingHost(t, options = {}) {
@@ -786,6 +787,42 @@ test('a resolved-views cleanup failure reports cleanupPending', async (t) => {
   for (const record of Object.values(disk.switching)) {
     assert.notEqual(record?.botCleanupDone, true, 'the failed sweep does not write the done marker')
   }
+})
+
+test('an aborted resolved-view delete reports cleanupPending', async (t) => {
+  const h = openClearingHost(t, { beforeApply: seedArtifacts })
+  const { rt } = h
+  await rt.load()
+  // readOnly flips to non-undefined between the function-level check and the
+  // per-session op: the abort precheck rolls the delete back, and the rollback
+  // must count as not-cleaned or the sweep reports a cleanup that never happened.
+  const origDrv = rt.deleteResolvedViews
+  const origReadOnly = rt.readOnly
+  rt.deleteResolvedViews = async (...args) => {
+    // readOnly: undefined at the function-level check, 'locked' from the
+    // per-session op precheck onwards — the abort precheck must count.
+    let roCalls = 0
+    rt.readOnly = () => { roCalls += 1; return roCalls >= 2 ? 'locked' : undefined }
+    try { return await origDrv.apply(rt, args) } finally { rt.readOnly = origReadOnly }
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  rt.readOnly = origReadOnly
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.cleanupPending, true, 'the aborted resolved-view cleanup is reported')
+})
+
+test('a failed resolved-view delete reports cleanupPending', async (t) => {
+  const h = openClearingHost(t, { beforeApply: seedArtifacts })
+  const { rt, home } = h
+  await rt.load()
+  // The resolved-views file for dm-2 is parked as a same-named directory: the
+  // delete's unlink hits EISDIR no matter who runs it.
+  const viewDir = join(home, 'resolved-views')
+  mkdirSync(join(viewDir, resolvedViewsFile('dm-2')), { recursive: true })
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.equal(reply.value.cleanupPending, true, 'the failed resolved-view cleanup is reported')
+  assert.equal(existsSync(join(viewDir, resolvedViewsFile('dm-2'))), true, 'the undeletable view path stays for the retry')
 })
 
 test('a heldBack replay whose scoped sweep fails retries before archiving', async (t) => {

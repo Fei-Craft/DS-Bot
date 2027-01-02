@@ -674,6 +674,7 @@ export function install(rt) {
     const seqBySid = new Map()
     const legacyBySid = new Map()
     let notified = false
+    let failed = false
     for (const sid of ids) {
       const seq = (opSeq.get(sid) ?? 0) + 1
       opSeq.set(sid, seq)
@@ -713,6 +714,7 @@ export function install(rt) {
       const legacyRef = legacyBySid.get(sid)
       if (stopped || rt.readOnly?.() !== undefined) {
         rollbackUncommitted(sid, expectedSeq)
+        failed = true
         return
       }
       // A newer setResolvedViews superseded this delete; do not unlink its file.
@@ -724,9 +726,16 @@ export function install(rt) {
           clearLegacyIfMatched(sid, legacyRef)
         }
         if ((opSeq.get(sid) ?? 0) === expectedSeq) {
-          failedDeletes.delete(sid)
-          if (result.saved) revSeq.delete(sid)
-          if (result.stamp !== null) diskStamps.set(sid, result.stamp)
+          if (result.saved) {
+            failedDeletes.delete(sid)
+            revSeq.delete(sid)
+            if (result.stamp !== null) diskStamps.set(sid, result.stamp)
+          } else {
+            // The module aborted after the precheck (saved:false): the file is
+            // still on disk, so count it like the thrown path.
+            failedDeletes.add(sid)
+            failed = true
+          }
         }
       } catch (error) {
         const isLeaseError = error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only'
@@ -734,12 +743,14 @@ export function install(rt) {
           // Unlink was rejected because the write lease was lost (delete aborted);
           // drop uncommitted negative cache/diskStamps, restore `present`/legacy, and bump revSeq.
           rollbackUncommitted(sid, expectedSeq)
+          failed = true
         } else {
           if ((opSeq.get(sid) ?? 0) === expectedSeq) failedDeletes.add(sid)
           warn?.('ds-bot: resolved views for %s could not be deleted: %s', sid, error?.code ?? error)
+          failed = true
         }
       }
-    }))).then(() => {})
+    }))).then(() => failed ? false : undefined)
   }
 
   // Migrates legacy `state.resolvedViews` entries out of `state.json` into per-session
