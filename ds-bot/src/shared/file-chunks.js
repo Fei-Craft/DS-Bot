@@ -1,6 +1,6 @@
 // A bounded response fits the encrypted link; consumers write each chunk before asking for more.
 // When `callBinary` is supplied, chunks travel as raw Uint8Array sidecars (no base64/atob) and
-// a bounded 2-chunk pipeline hides relay RTT without exceeding ~512 KiB–1 MiB in flight.
+// a bounded 2-chunk pipeline hides relay RTT without exceeding ~512 KiBâ1 MiB in flight.
 
 function decodeBase64Bytes(b64) {
   if (typeof Buffer !== 'undefined') {
