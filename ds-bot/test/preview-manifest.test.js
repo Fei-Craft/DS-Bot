@@ -131,6 +131,8 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     '{\n  author # comment\n  : Jane Doe\n}',
     '{\n  "author\n  name": Jane\n}',
     '{\n  author: Jane # comment\n    Doe\n}',
+    '{\n  author: Jane\n\tDoe\n}',
+    '{\n  author: Jane\n\n\tDoe\n}',
     '{\n  author: Example\n}#missing-space',
     deepSeq,
     deepMap,

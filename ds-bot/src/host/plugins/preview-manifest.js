@@ -100,8 +100,9 @@ function validFlowMapping(src) {
         while (j < src.length && src[j] === '\n') {
           j++
           const lineStart = j
-          while (j < src.length && (src[j] === ' ' || src[j] === '\t')) j++
+          while (j < src.length && src[j] === ' ') j++
           indent = j - lineStart
+          while (j < src.length && (src[j] === ' ' || src[j] === '\t')) j++
           if (j < src.length && src[j] === '\n') continue
           break
         }

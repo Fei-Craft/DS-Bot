@@ -43885,6 +43885,9 @@ function sectionFoldWrites() {
 }
 function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
+  const afterCall = (...args) => after(call2(...args));
+  const afterById = (route) => (id) => afterCall(route, { id });
+  const afterBody = (route) => (body) => afterCall(route, body);
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
@@ -43919,7 +43922,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const saveSection = async (payload) => {
     const { id, collapsed } = payload;
     if (typeof id !== "string" || !id || typeof collapsed !== "boolean" || Object.keys(payload).some((key) => key !== "id" && key !== "collapsed")) {
-      return after(call2("section-save", payload));
+      return afterCall("section-save", payload);
     }
     const previous = sectionSaves.get(id);
     const save = async () => {
@@ -44101,7 +44104,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeReleaseNotes: () => {
       ui.set((state) => state.releaseNotes ? { ...state, releaseNotes: null } : state);
     },
-    claimReleaseNotes: (version2) => after(call2("release-notes-claim", { version: version2 })),
+    claimReleaseNotes: (version2) => afterCall("release-notes-claim", { version: version2 }),
     openAnnouncements: () => {
       ui.set((state) => ({ ...state, announcements: { mode: "manual", token: Date.now() }, menu: null, palette: null }));
     },
@@ -44109,9 +44112,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ui.set((state) => state.announcements ? { ...state, announcements: null } : state);
     },
     announcementStatus: () => call2("announcement-status"),
-    refreshAnnouncements: (force = true) => after(call2("announcement-refresh", { force })),
-    dismissAnnouncement: (ids) => after(call2("announcement-dismiss", Array.isArray(ids) ? { ids } : { id: ids })),
-    setAnnouncementsEnabled: (enabled) => after(call2("announcement-set", { enabled })),
+    refreshAnnouncements: (force = true) => afterCall("announcement-refresh", { force }),
+    dismissAnnouncement: (ids) => afterCall("announcement-dismiss", Array.isArray(ids) ? { ids } : { id: ids }),
+    setAnnouncementsEnabled: (enabled) => afterCall("announcement-set", { enabled }),
     openMemory: (id) => {
       ui.set((state) => ({ ...state, memory: id, menu: null, palette: null }));
     },
@@ -44125,7 +44128,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openPlugins: (focus = null) => openSettings("plugins", focus),
     signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
     closeSignIn: () => ui.set((state) => ({ ...state, signIn: null })),
-    learningAnswer: (id, approve) => after(call2("learning-answer", { id, approve })),
+    learningAnswer: (id, approve) => afterCall("learning-answer", { id, approve }),
     beginAgentRename: (sessionId) => ui.set((state) => ({ ...state, renameAgent: sessionId })),
     endAgentRename: () => ui.set((state) => state.renameAgent ? { ...state, renameAgent: null } : state),
     setPanelView: (view) => {
@@ -44185,8 +44188,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeTask: () => {
       ui.set((state) => state.details && state.view === "task" ? { ...state, view: "details", task: null, tab: null } : { ...state, task: null });
     },
-    stopTask: (botId, taskId) => after(call2("bot-stop-task", { botId, taskId })),
-    sendTask: (botId, taskId, text) => after(call2("bot-task-send", { botId, taskId, text })),
+    stopTask: (botId, taskId) => afterCall("bot-stop-task", { botId, taskId }),
+    sendTask: (botId, taskId, text) => afterCall("bot-task-send", { botId, taskId, text }),
     readTask: (botId, taskId, cursor, steps = false) => call2("bot-task-read", { botId, taskId, ...cursor ? { cursor } : {}, ...steps ? { steps: true } : {} }),
     moveToBackground: (botId, sessionId, expectedTurn) => after(call2("bot-move-to-background", {
       botId,
@@ -44201,16 +44204,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // The roster is pulled before the panel opens on a new chat: a view on a chat
     // the roster does not hold yet folds back into details.
     newSideChat: async (sessionId) => {
-      const value = await after(call2("side-new", { sessionId }));
+      const value = await afterCall("side-new", { sessionId });
       openSideChat(sessionId, value?.chatId);
       return value;
     },
-    sideCall: (name, body) => after(call2(name, body)),
-    askSide: (sessionId, chatId, text) => after(call2("side-ask", { sessionId, chatId, text })),
-    cancelSide: (chatId, entryId) => after(call2("side-cancel", { chatId, entryId })),
+    sideCall: (name, body) => afterCall(name, body),
+    askSide: (sessionId, chatId, text) => afterCall("side-ask", { sessionId, chatId, text }),
+    cancelSide: (chatId, entryId) => afterCall("side-cancel", { chatId, entryId }),
     closeSideChat: (chatId) => {
       ui.set((state) => state.details && state.view === "side" && state.side === chatId ? { ...state, view: "details", side: null } : state);
-      return after(call2("side-close", { chatId }));
+      return afterCall("side-close", { chatId });
     },
     closePanel: () => {
       ui.set((state) => state.details || state.rightPanel ? { ...state, details: null, ...state.rightPanel !== void 0 ? { rightPanel: null } : {}, view: "details", renaming: false, tab: null, side: null, task: null, fileTab: null } : state);
@@ -44256,14 +44259,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       return kept.length === blocks2.length ? state : pasteState(state, sessionId, kept);
     }),
     clearQuote: (token) => ui.set((state) => state.quote?.token === token ? { ...state, quote: null } : state),
-    setFlags: (id, flags) => after(call2("set-flags", { id, ...flags })),
+    setFlags: (id, flags) => afterCall("set-flags", { id, ...flags }),
     saveSection,
-    reorderSections: (ids) => after(call2("section-order", { ids })),
-    reorderPinned: (payload) => after(call2("pin-order", payload)),
-    deleteSection: (id) => after(call2("section-delete", { id })),
+    reorderSections: (ids) => afterCall("section-order", { ids }),
+    reorderPinned: afterBody("pin-order"),
+    deleteSection: afterById("section-delete"),
     beginSectionRename: (id) => ui.set((state) => ({ ...state, renameSection: id })),
     endSectionRename: () => ui.set((state) => state.renameSection ? { ...state, renameSection: null } : state),
-    deleteRoom: (id) => after(call2("delete-room", { id })),
+    deleteRoom: afterById("delete-room"),
     openMenu: (menu) => {
       ui.set((state) => ({ ...state, menu, palette: null }));
     },
@@ -44291,17 +44294,17 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         };
       });
     },
-    createBot: (payload) => after(call2("create-bot", payload)),
+    createBot: afterBody("create-bot"),
     // The avatar library: photos the user imported once, kept by the host.
     avatarLibrary: (options = {}) => call2("avatar-library", options),
     importAvatars: (items) => call2("avatar-import", { items }),
     deleteAvatar: (id) => call2("avatar-delete", { id }),
-    createRoom: (members, options = {}) => after(call2("create-room", { members, ...options })),
-    updateBot: (id, patch) => after(call2("update-bot", { id, ...patch })),
-    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => after(call2("set-all-work-mode", { workMode, changeWorkMode })),
+    createRoom: (members, options = {}) => afterCall("create-room", { members, ...options }),
+    updateBot: (id, patch) => afterCall("update-bot", { id, ...patch }),
+    setAllWorkMode: (workMode, { changeWorkMode = true } = {}) => afterCall("set-all-work-mode", { workMode, changeWorkMode }),
     // The tab that held the order becomes the Worker it started.
     startWorker: async (sessionId, botId, order) => {
-      const worker = await after(call2("worker-start", { botId, ...order }));
+      const worker = await afterCall("worker-start", { botId, ...order });
       ui.set((state) => {
         const subject = subjectOf(roster.getSnapshot(), sessionId);
         const own = state.workerTabs?.[subject] ?? [];
@@ -44315,21 +44318,21 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       });
       return worker;
     },
-    sendWorker: (botId, workerId, message, revision, roomId) => after(call2("worker-send", { botId, workerId, roomId, message, revision, requestId: newSendRequestId() })),
-    stopWorker: (botId, workerId, revision, roomId) => after(call2("worker-stop", { botId, workerId, revision, roomId })),
+    sendWorker: (botId, workerId, message, revision, roomId) => afterCall("worker-send", { botId, workerId, roomId, message, revision, requestId: newSendRequestId() }),
+    stopWorker: (botId, workerId, revision, roomId) => afterCall("worker-stop", { botId, workerId, revision, roomId }),
     inspectWorker: (botId, workerId, roomId) => call2("worker-inspect", { botId, workerId, roomId }),
     workerPage: (botId, roomId, before, workerId) => call2("worker-page", { botId, roomId, before, workerId }),
     // Give up one wait the Bot has on a hand-off that will not come back.
-    abandonWork: (id) => after(call2("abandon-work", { id })),
-    resumeWork: (id) => after(call2("resume-work", { id })),
-    cancelWork: (id, reason) => after(call2("cancel-work", { id, ...reason ? { reason } : {} })),
-    resumeRoomPause: (roomId) => after(call2("resume-room-pause", { roomId })),
-    refreshModels: () => after(call2("models")).catch(() => {
+    abandonWork: afterById("abandon-work"),
+    resumeWork: afterById("resume-work"),
+    cancelWork: (id, reason) => afterCall("cancel-work", { id, ...reason ? { reason } : {} }),
+    resumeRoomPause: (roomId) => afterCall("resume-room-pause", { roomId }),
+    refreshModels: () => afterCall("models").catch(() => {
     }),
     // The Agent presets of the profile: the directory the Agent preset picker shows.
     presets: () => call2("presets"),
     // One local agent's models: the first look starts its CLI, later ones read what it said.
-    agentModels: (route) => after(call2("local-agent-models", { route })).catch(() => {
+    agentModels: (route) => afterCall("local-agent-models", { route }).catch(() => {
     }),
     efforts: (ref) => call2("efforts", { ref }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
@@ -44345,22 +44348,22 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     xaiPlanCancel: () => call2("xai-plan-cancel"),
     xaiPlanSignOut: () => call2("xai-plan-sign-out"),
     xaiPlanModels: () => call2("xai-plan-models"),
-    setProviderKey: (provider, value) => after(call2("provider-key", { provider, value })),
-    addProvider: (body) => after(call2("provider-add", body)),
+    setProviderKey: (provider, value) => afterCall("provider-key", { provider, value }),
+    addProvider: afterBody("provider-add"),
     providerModels: (body) => call2("provider-models", body),
     testProvider: (body) => call2("provider-test", body),
     providerDetail: (provider, options) => call2("provider-detail", { provider, ...options }),
-    saveProvider: (body) => after(call2("provider-save", body)),
-    removeProvider: (provider) => after(call2("provider-remove", { provider })),
+    saveProvider: afterBody("provider-save"),
+    removeProvider: (provider) => afterCall("provider-remove", { provider }),
     // After a failed turn: the Bot answers the user's last unanswered message, which is never sent again.
     resume: (botId, target) => {
       const sessionId = typeof target === "string" ? target : target?.sessionId;
-      return after(call2("resume", { botId, ...sessionId === void 0 ? {} : { sessionId }, ...target?.roomId === void 0 ? {} : { roomId: target.roomId } }));
+      return afterCall("resume", { botId, ...sessionId === void 0 ? {} : { sessionId }, ...target?.roomId === void 0 ? {} : { roomId: target.roomId } });
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Call off the return a Bot set for itself (`at` names the one the user saw).
-    cancelComeBack: (botId, at3) => after(call2("come-back-cancel", { botId, at: at3 })),
+    cancelComeBack: (botId, at3) => afterCall("come-back-cancel", { botId, at: at3 }),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
@@ -44389,10 +44392,10 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         window.open(target, "_blank", "noopener,noreferrer");
       }
     },
-    setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
-    deleteBot: (id) => after(call2("delete-bot", { id })),
-    releasePrivate: (id) => after(call2("private-release", { id })),
-    duplicateBot: (id) => after(call2("duplicate-bot", { id })),
+    setTeamWorkspace: (path2) => afterCall("team-workspace", { path: path2 }),
+    deleteBot: afterById("delete-bot"),
+    releasePrivate: afterById("private-release"),
+    duplicateBot: afterById("duplicate-bot"),
     setPrefs: (prefs) => after(Promise.resolve(call2("set-prefs", prefs)).then((res) => {
       if (prefs !== null && typeof prefs === "object" && ("settingsExpanded" in prefs || "enterToSend" in prefs || "memoryAutoRecall" in prefs)) {
         roster.set((state) => {
@@ -44412,12 +44415,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     planSettings: (request2, signal) => call2("settings-intent", request2, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: (image) => call2("background-add", { image }),
-    setChatBackground: (body) => after(call2("set-chat-background", body)),
-    setMain: (id, main = true, options = {}) => after(call2("set-main", { id, main, ...options })),
-    updateRoom: (id, patch) => after(call2("update-room", { id, ...patch })),
-    roomTodoCheck: (roomId, id, done) => after(call2("room-todo", { roomId, id, done })),
-    roomTodoRemove: (roomId, id) => after(call2("room-todo", { roomId, id, action: "remove" })),
-    roomTodoClear: (roomId) => after(call2("room-todo", { roomId, action: "clear" })),
+    setChatBackground: afterBody("set-chat-background"),
+    setMain: (id, main = true, options = {}) => afterCall("set-main", { id, main, ...options }),
+    updateRoom: (id, patch) => afterCall("update-room", { id, ...patch }),
+    roomTodoCheck: (roomId, id, done) => afterCall("room-todo", { roomId, id, done }),
+    roomTodoRemove: (roomId, id) => afterCall("room-todo", { roomId, id, action: "remove" }),
+    roomTodoClear: (roomId) => afterCall("room-todo", { roomId, action: "clear" }),
     send: (sessionId, text, options = {}) => {
       const explicitRequestId = typeof options.requestId === "string" && options.requestId.trim() !== "" ? options.requestId.trim() : void 0;
       const generatedFresh = options.request === void 0 && explicitRequestId === void 0;
@@ -44466,36 +44469,36 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     stageImage: (mediaType, data, name, signal) => call2("stage-image", { mediaType, data, ...name ? { name } : {} }, signal),
     stageFile: (name, data, mediaType, signal) => call2("stage-file", { name, data, ...mediaType ? { mediaType } : {} }, signal),
-    stopChat: (botId) => after(call2("stop-chat", { botId })),
-    answerQuestion: (sessionId, questionId, answer) => after(call2("answer-question", { sessionId: partFor(sessionId), questionId, answer })),
-    dismissQuestion: (sessionId) => after(call2("dismiss-question", { sessionId })),
-    answerView: (sessionId, viewId, action, values) => after(call2("view-reply", { sessionId: partFor(sessionId), viewId, action, values })),
-    dismissView: (sessionId) => after(call2("dismiss-view", { sessionId: partFor(sessionId) })),
-    deleteBtw: (sessionId, cardId) => after(call2("btw-delete", { sessionId, cardId })),
-    answerApproval: (id, choice) => after(call2("approval-answer", { id, choice })),
-    computerSetEnabled: (enabled) => after(call2("computer-set-enabled", { enabled })),
-    computerSetLevel: (botId, level) => after(call2("computer-set-level", { botId, level })),
-    computerRevokeApp: (botId, appKey) => after(call2("computer-revoke-app", { botId, appKey })),
-    computerProviderRetry: () => after(call2("computer-provider-retry", {})),
+    stopChat: (botId) => afterCall("stop-chat", { botId }),
+    answerQuestion: (sessionId, questionId, answer) => afterCall("answer-question", { sessionId: partFor(sessionId), questionId, answer }),
+    dismissQuestion: (sessionId) => afterCall("dismiss-question", { sessionId }),
+    answerView: (sessionId, viewId, action, values) => afterCall("view-reply", { sessionId: partFor(sessionId), viewId, action, values }),
+    dismissView: (sessionId) => afterCall("dismiss-view", { sessionId: partFor(sessionId) }),
+    deleteBtw: (sessionId, cardId) => afterCall("btw-delete", { sessionId, cardId }),
+    answerApproval: (id, choice) => afterCall("approval-answer", { id, choice }),
+    computerSetEnabled: (enabled) => afterCall("computer-set-enabled", { enabled }),
+    computerSetLevel: (botId, level) => afterCall("computer-set-level", { botId, level }),
+    computerRevokeApp: (botId, appKey) => afterCall("computer-revoke-app", { botId, appKey }),
+    computerProviderRetry: () => afterCall("computer-provider-retry", {}),
     computerSystemStatus: () => call2("computer-system-status", {}),
     computerPermission: (permission) => call2("computer-permission", { permission }),
-    computerStop: (botId, all = false) => after(call2("computer-stop", all ? { all: true } : { botId })),
-    computerTakeover: (botId) => after(call2("computer-takeover", { botId })),
-    computerHandback: (botId) => after(call2("computer-handback", { botId })),
+    computerStop: (botId, all = false) => afterCall("computer-stop", all ? { all: true } : { botId }),
+    computerTakeover: (botId) => afterCall("computer-takeover", { botId }),
+    computerHandback: (botId) => afterCall("computer-handback", { botId }),
     computerAllowForeground: (botId) => call2("computer-allow-foreground", { botId }),
-    computerAppAnswer: (id, answer) => after(call2("computer-app-answer", { id, answer })),
-    computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => after(call2("computer-hold-answer", { botId, ...callId !== void 0 ? { callId } : {}, ...holdId !== void 0 ? { holdId } : {}, outcome })),
+    computerAppAnswer: (id, answer) => afterCall("computer-app-answer", { id, answer }),
+    computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => afterCall("computer-hold-answer", { botId, ...callId !== void 0 ? { callId } : {}, ...holdId !== void 0 ? { holdId } : {}, outcome }),
     computerShot: (attachmentId) => call2("computer-shot", { attachmentId }),
     computerTargetIcon: (kind, target) => call2("computer-target-icon", { kind, target }),
     computerUserActive: (idleSeconds) => call2("computer-user-active", { idleSeconds }),
-    stopMemberWork: (roomId, botId) => after(call2("stop-member-work", { roomId, botId })),
-    stopRoomWork: (roomId) => after(call2("stop-room-work", { roomId })),
-    goalDraft: (roomId, text) => after(call2("goal-draft", { roomId, text })),
-    goalControl: (roomId, goalId, action, stopWork) => after(call2("goal-control", { roomId, goalId, action, ...stopWork ? { stopWork: true } : {} })),
+    stopMemberWork: (roomId, botId) => afterCall("stop-member-work", { roomId, botId }),
+    stopRoomWork: (roomId) => afterCall("stop-room-work", { roomId }),
+    goalDraft: (roomId, text) => afterCall("goal-draft", { roomId, text }),
+    goalControl: (roomId, goalId, action, stopWork) => afterCall("goal-control", { roomId, goalId, action, ...stopWork ? { stopWork: true } : {} }),
     // The group task board: the user's note is kept on the task and posted to the
     // group as a user message that calls its owner; cancelling is the panel's own.
-    taskNote: (roomId, id, text) => after(call2("task-note", { roomId, id, text })),
-    taskCancel: (roomId, id) => after(call2("task-cancel", { roomId, id })),
+    taskNote: (roomId, id, text) => afterCall("task-note", { roomId, id, text }),
+    taskCancel: (roomId, id) => afterCall("task-cancel", { roomId, id }),
     // The goal / approval island: `goalCompose` holds the room whose draft form is
     // open, `goalOpen` the room whose goal panel is open, `approvalOpen` the room
     // whose approval panel is open. Goal and approval panels stay mutually exclusive.
@@ -44519,106 +44522,106 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     openApproval: (roomId) => ui.set((state) => ({ ...state, approvalOpen: roomId, goalOpen: null, goalCompose: null, taskDeck: null })),
     closeApproval: () => ui.set((state) => state.approvalOpen ? { ...state, approvalOpen: null } : state),
     // Values go out in these requests and never come back in a response.
-    secretSet: (payload) => after(call2("secret-set", payload)),
-    secretAllow: (requestId) => after(call2("secret-allow", { requestId })),
-    secretCancel: (requestId) => after(call2("secret-cancel", { requestId })),
-    secretUpdate: (name, { scope, purpose } = {}) => after(call2("secret-update", { name, scope, purpose })),
-    secretDelete: (name) => after(call2("secret-delete", { name })),
-    secretUnlock: (passphrase) => after(call2("secret-unlock", { passphrase })),
-    secretEncrypt: (passphrase) => after(call2("secret-encrypt", { passphrase })),
-    secretDecrypt: (passphrase) => after(call2("secret-decrypt", { passphrase })),
-    secretRefreshExternal: (providerId, resolve2 = false) => after(call2("secret-refresh-external", { ...providerId ? { providerId } : {}, ...resolve2 ? { resolve: true } : {} })),
+    secretSet: afterBody("secret-set"),
+    secretAllow: (requestId) => afterCall("secret-allow", { requestId }),
+    secretCancel: (requestId) => afterCall("secret-cancel", { requestId }),
+    secretUpdate: (name, { scope, purpose } = {}) => afterCall("secret-update", { name, scope, purpose }),
+    secretDelete: (name) => afterCall("secret-delete", { name }),
+    secretUnlock: (passphrase) => afterCall("secret-unlock", { passphrase }),
+    secretEncrypt: (passphrase) => afterCall("secret-encrypt", { passphrase }),
+    secretDecrypt: (passphrase) => afterCall("secret-decrypt", { passphrase }),
+    secretRefreshExternal: (providerId, resolve2 = false) => afterCall("secret-refresh-external", { ...providerId ? { providerId } : {}, ...resolve2 ? { resolve: true } : {} }),
     connectorConnect: (id, payload = {}) => call2("connector-connect", { id, ...payload }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
       throw error;
     }),
-    connectorDisconnect: (id) => after(call2("connector-disconnect", { id })),
+    connectorDisconnect: afterById("connector-disconnect"),
     connectorRetry: (id) => call2("connector-retry", { id }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
       throw error;
     }),
-    connectorSignInCode: (id, input) => after(call2("connector-sign-in-code", { id, input })),
-    connectorCancel: (id, which = {}) => after(call2("connector-cancel", { ...which, id })),
-    connectorClient: (id, clientId, clientSecret) => after(call2("connector-client", { id, clientId, clientSecret })),
-    connectorSet: (id, patch) => after(call2("connector-set", { id, ...patch })),
-    connectorAdd: (spec) => after(call2("connector-add", spec)),
-    connectorRemove: (id) => after(call2("connector-remove", { id })),
+    connectorSignInCode: (id, input) => afterCall("connector-sign-in-code", { id, input }),
+    connectorCancel: (id, which = {}) => afterCall("connector-cancel", { ...which, id }),
+    connectorClient: (id, clientId, clientSecret) => afterCall("connector-client", { id, clientId, clientSecret }),
+    connectorSet: (id, patch) => afterCall("connector-set", { id, ...patch }),
+    connectorAdd: (spec) => afterCall("connector-add", spec),
+    connectorRemove: afterById("connector-remove"),
     connectorImportScan: () => call2("connector-import-scan", {}),
-    connectorImport: (items) => after(call2("connector-import", { items })),
-    connectorRequestCancel: (requestId) => after(call2("connector-request-cancel", { requestId })),
-    mailAccountAdd: (payload) => after(call2("mail-account-add", payload)),
-    mailAccountRemove: (id) => after(call2("mail-account-remove", { id })),
-    mailRuleSet: (payload) => after(call2("mail-rule-set", payload)),
-    mailSendAnswer: (requestId, choice, extra = {}) => after(call2("mail-send-answer", { requestId, choice, ...extra })),
-    mailSignInCode: (payload) => after(call2("mail-sign-in-code", payload)),
+    connectorImport: (items) => afterCall("connector-import", { items }),
+    connectorRequestCancel: (requestId) => afterCall("connector-request-cancel", { requestId }),
+    mailAccountAdd: afterBody("mail-account-add"),
+    mailAccountRemove: afterById("mail-account-remove"),
+    mailRuleSet: afterBody("mail-rule-set"),
+    mailSendAnswer: (requestId, choice, extra = {}) => afterCall("mail-send-answer", { requestId, choice, ...extra }),
+    mailSignInCode: afterBody("mail-sign-in-code"),
     // DeepSeek's own document and speech services (api.deepseek.com/v1/tools/*), each
     // off until enabled. The status answer names the credential ref, never its value.
     deepseekServices: () => call2("deepseek-services"),
     // absent keeps a field, null resets it; the full status comes back with the roster.
-    setDeepseekServices: (patch) => after(call2("deepseek-services-config", patch)),
+    setDeepseekServices: afterBody("deepseek-services-config"),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call2("deepseek-synthesize", body, signal),
     // Unified multi-provider voice settings, TTS synthesis, and OpenAI ASR.
     voiceStatus: () => call2("voice-status", {}),
-    setVoiceConfig: (patch) => after(call2("voice-config", patch)),
+    setVoiceConfig: afterBody("voice-config"),
     synthesizeVoice: (body, signal) => call2("voice-synthesize", body, signal),
     transcribeVoice: (body, signal) => call2("voice-transcribe", body, signal),
     // Live Realtime front-end availability & ephemeral token / WS relay ticket minting (keys stay on host).
     liveRealtimeStatus: () => call2("live-realtime-status", {}),
     createRealtimeSession: (body, signal) => call2("live-realtime-session", body ?? {}, signal),
-    phoneSet: (settings) => after(call2("phone-set", settings)),
-    phonePair: () => after(call2("phone-pair")),
-    phonePairCancel: () => after(call2("phone-pair-cancel")),
-    phoneRemove: (id) => after(call2("phone-remove", { id })),
-    phoneProbe: () => after(call2("phone-probe")),
+    phoneSet: afterBody("phone-set"),
+    phonePair: () => afterCall("phone-pair"),
+    phonePairCancel: () => afterCall("phone-pair-cancel"),
+    phoneRemove: afterById("phone-remove"),
+    phoneProbe: () => afterCall("phone-probe"),
     phoneTest: (server) => call2("phone-test", server === void 0 ? {} : { server }),
-    phoneAuthStart: () => after(call2("phone-auth-start")),
-    phoneAuthCancel: () => after(call2("phone-auth-cancel")),
-    phoneAuthSignOut: () => after(call2("phone-auth-signout")),
+    phoneAuthStart: () => afterCall("phone-auth-start"),
+    phoneAuthCancel: () => afterCall("phone-auth-cancel"),
+    phoneAuthSignOut: () => afterCall("phone-auth-signout"),
     cloudAuthStatus: (refresh = false) => call2("cloud-auth-status", { refresh }),
     cloudAuthStart: (provider, opts) => after(call2("cloud-auth-start", {
       provider,
       ...opts?.remote ? { remote: true } : {},
       ...opts?.mode ? { mode: opts.mode } : {}
     })),
-    cloudAuthComplete: (callbackUrl) => after(call2("cloud-auth-complete", { callbackUrl })),
-    cloudAuthCancel: () => after(call2("cloud-auth-cancel")),
-    cloudAuthSignOut: () => after(call2("cloud-auth-signout")),
-    apiSet: (settings) => after(call2("api-set", settings)),
-    apiTokenCreate: (payload) => after(call2("api-token-create", payload)),
-    apiTokenUpdate: (keyId, patch) => after(call2("api-token-update", { keyId, ...patch })),
-    apiTokenRevoke: (keyId) => after(call2("api-token-revoke", { keyId })),
-    apiAudit: (options = {}) => after(call2("api-audit", options)),
+    cloudAuthComplete: (callbackUrl) => afterCall("cloud-auth-complete", { callbackUrl }),
+    cloudAuthCancel: () => afterCall("cloud-auth-cancel"),
+    cloudAuthSignOut: () => afterCall("cloud-auth-signout"),
+    apiSet: afterBody("api-set"),
+    apiTokenCreate: afterBody("api-token-create"),
+    apiTokenUpdate: (keyId, patch) => afterCall("api-token-update", { keyId, ...patch }),
+    apiTokenRevoke: (keyId) => afterCall("api-token-revoke", { keyId }),
+    apiAudit: (options = {}) => afterCall("api-audit", options),
     apiAuditClear: () => call2("api-audit-clear", {}),
-    imAdd: (payload) => after(call2("im-add", payload)),
-    imUpdate: (id, patch) => after(call2("im-update", { id, ...patch })),
-    imRemove: (id) => after(call2("im-remove", { id })),
-    imPair: (id, senderId, allow) => after(call2("im-pair", { id, senderId, allow })),
-    imUnpair: (id, senderId) => after(call2("im-unpair", { id, senderId })),
-    imChat: (id, body) => after(call2("im-chat", { id, ...body })),
-    imRetry: (id) => after(call2("im-retry", { id })),
+    imAdd: afterBody("im-add"),
+    imUpdate: (id, patch) => afterCall("im-update", { id, ...patch }),
+    imRemove: afterById("im-remove"),
+    imPair: (id, senderId, allow) => afterCall("im-pair", { id, senderId, allow }),
+    imUnpair: (id, senderId) => afterCall("im-unpair", { id, senderId }),
+    imChat: (id, body) => afterCall("im-chat", { id, ...body }),
+    imRetry: afterById("im-retry"),
     imLoginStart: (payload) => call2("im-login-start", payload),
     imLoginWait: (payload) => call2("im-login-wait", payload),
-    saveCapability: (capability) => after(call2("capability-save", capability)),
-    deleteCapability: (name) => after(call2("capability-delete", { name })),
-    approveCapability: (name) => after(call2("capability-approve", { name })),
-    setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
+    saveCapability: (capability) => afterCall("capability-save", capability),
+    deleteCapability: (name) => afterCall("capability-delete", { name }),
+    approveCapability: (name) => afterCall("capability-approve", { name }),
+    setBotCapability: (botId, name, attached, mode = "always") => afterCall("bot-capability", { botId, name, attached, mode }),
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
     pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
     pluginsPreview: (path2, signal) => call2("plugins-preview", { path: path2 }, signal),
-    pluginsInstall: (body) => after(call2("plugins-install", body)),
-    pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
-    pluginsRemove: (id) => after(call2("plugins-remove", { id })),
-    pluginsUpdate: (id, version2) => after(call2("plugins-update", { id, ...version2 ? { version: version2 } : {} })),
-    pluginsConsent: (id) => after(call2("plugins-consent", { id })),
-    pluginsSlotSet: (slot, id) => after(call2("plugins-slot-set", { slot, id })),
-    pluginsBotToggle: (id, botId, enabled) => after(call2("plugins-bot-toggle", { id, botId, enabled })),
-    pluginsCustomSave: (body) => after(call2("plugins-custom-save", body)),
-    pluginsSourceSave: (body) => after(call2("plugins-source-save", body)),
-    pluginsSourceRemove: (id) => after(call2("plugins-source-remove", { id })),
-    pluginsRetry: () => after(call2("plugins-retry", {})),
+    pluginsInstall: afterBody("plugins-install"),
+    pluginsToggle: (id, enabled) => afterCall("plugins-toggle", { id, enabled }),
+    pluginsRemove: afterById("plugins-remove"),
+    pluginsUpdate: (id, version2) => afterCall("plugins-update", { id, ...version2 ? { version: version2 } : {} }),
+    pluginsConsent: afterById("plugins-consent"),
+    pluginsSlotSet: (slot, id) => afterCall("plugins-slot-set", { slot, id }),
+    pluginsBotToggle: (id, botId, enabled) => afterCall("plugins-bot-toggle", { id, botId, enabled }),
+    pluginsCustomSave: afterBody("plugins-custom-save"),
+    pluginsSourceSave: afterBody("plugins-source-save"),
+    pluginsSourceRemove: afterById("plugins-source-remove"),
+    pluginsRetry: () => afterCall("plugins-retry", {}),
     schedules: () => call2("schedules"),
     scheduleEnable: () => call2("schedule-enable"),
     scheduleCreate: (task) => call2("schedule-create", task),
@@ -44661,7 +44664,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     diagnosticsLog: () => call2("diagnostics-log"),
     diagnosticsClear: () => call2("diagnostics-clear"),
     telemetryStatus: () => call2("telemetry-status"),
-    telemetryUpdate: (patch) => after(call2("telemetry-update", patch)),
+    telemetryUpdate: afterBody("telemetry-update"),
     telemetryResetId: () => call2("telemetry-reset-id"),
     telemetryClearLog: () => call2("telemetry-clear-log"),
     telemetryClientError: (payload) => call2("telemetry-client-error", payload).catch(() => {
