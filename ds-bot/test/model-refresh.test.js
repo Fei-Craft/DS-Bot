@@ -763,6 +763,41 @@ test('deleting a model and later bare-re-adding it clears stale baseline so gate
   assert.equal(synced.models.find(m => m.id === 'b')?.contextWindow, 256_000, 'bare re-added model must receive gateway capabilities')
 })
 
+test('firstSync sanitizes invalid maxTokens in baseline so later valid gateway maxTokens still syncs', () => {
+  const first = mergeDiscovered(
+    stored(['a', { contextWindow: 128_000 }]),
+    remote(['a', { contextWindow: 128_000, maxTokens: 128_000 }]),
+    undefined,
+    { firstSync: true },
+  )
+  assert.equal(first.baseline.a.maxTokens, undefined)
+  assert.equal(first.savedBaseline.a.maxTokens, undefined)
+
+  const second = mergeDiscovered(
+    stored(['a', { contextWindow: 128_000 }]),
+    remote(['a', { contextWindow: 128_000, maxTokens: 16_384 }]),
+    { identity: 'x', baseline: first.baseline, savedBaseline: first.savedBaseline, excluded: [], added: [] },
+  )
+  assert.equal(second.models.find(m => m.id === 'a')?.maxTokens, 16_384)
+})
+
+test('recordManualModels with previousIds keeps untouched baseline candidates out of excluded', () => {
+  const first = mergeDiscovered(
+    stored(['a', { contextWindow: 100 }]),
+    remote(['a', { contextWindow: 100 }], ['cand-1', { contextWindow: 200 }], ['cand-2', { contextWindow: 300 }]),
+    undefined,
+    { firstSync: true },
+  )
+  const edited = recordManualModels(
+    { identity: 'x', baseline: first.baseline, savedBaseline: first.savedBaseline, excluded: [], added: [] },
+    ['a'],
+    ['a'],
+  )
+  assert.deepEqual(edited.excluded, [])
+  assert.ok(Object.hasOwn(edited.baseline, 'cand-1'))
+  assert.ok(Object.hasOwn(edited.baseline, 'cand-2'))
+})
+
 test('refreshOne skips writing stale sync record if credentials are invalidated while settings.mutate is in flight', async () => {
   let currentKey = 'key-a'
   let releaseMutate

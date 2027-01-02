@@ -198,6 +198,16 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
       : (contextWindowFor?.(modelId) ?? defaultContextWindow)
   )
 
+  const sanitizeBaselineFields = (id, fields, localContextWindow) => {
+    if (fields.maxTokens === undefined) return fields
+    const cleanMax = sanitizeMaxTokens(effectiveWindowOf(id, localContextWindow ?? fields.contextWindow), fields.maxTokens)
+    if (cleanMax === fields.maxTokens) return fields
+    const copy = { ...fields }
+    if (cleanMax === undefined) delete copy.maxTokens
+    else copy.maxTokens = cleanMax
+    return copy
+  }
+
   if (firstSync) {
     // No reliable record of what the user once chose: the baseline covers stored models
     // plus discovered non-stored candidates up to MAX_SYNC_MODELS, and the stored list
@@ -209,15 +219,16 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
       if (count >= MAX_SYNC_MODELS) break
       const row = rowsById.get(model.id)
       if (row !== undefined && !Object.hasOwn(firstBaseline, row.id)) {
-        firstBaseline[row.id] = row.fields
-        firstSavedBaseline[row.id] = row.fields
+        const sanitized = sanitizeBaselineFields(row.id, row.fields, model.contextWindow)
+        firstBaseline[row.id] = sanitized
+        firstSavedBaseline[row.id] = sanitized
         count += 1
       }
     }
     for (const row of candidateRows) {
       if (count >= MAX_SYNC_MODELS) break
       if (!Object.hasOwn(firstBaseline, row.id)) {
-        firstBaseline[row.id] = row.fields
+        firstBaseline[row.id] = sanitizeBaselineFields(row.id, row.fields, undefined)
         count += 1
       }
     }
@@ -316,31 +327,33 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
 // Manual edits the user makes on the provider pages keep the sync record honest:
 // - a hand-saved model list turns removals into exclusions and re-adds lift them;
 // - an endpoint or protocol change, or the route being rebuilt, invalidates the baseline.
-export function recordManualModels(record, keptIds, previousIds = [], { resetIdentity = false } = {}) {
+export function recordManualModels(record, keptIds, previousIds, { resetIdentity = false } = {}) {
   const kept = new Set(keptIds)
+  const hasPrevious = Array.isArray(previousIds)
+  const previous = new Set(hasPrevious ? previousIds : [])
   if (resetIdentity) {
     // A key-changing save moves the route to a new account: do not inherit
     // the previous account's identity, baseline, or unrelated exclusions, but
     // keep the models explicitly removed in this save excluded for the new account.
-    const excluded = [...new Set(previousIds.filter(id => !kept.has(id)))]
+    const excluded = [...new Set([...previous].filter(id => !kept.has(id)))]
     return { ...emptyRecord(), excluded }
   }
   const baseline = { ...record?.baseline }
   const savedBaseline = { ...record?.savedBaseline }
   const excluded = new Set(record?.excluded ?? [])
   const added = new Set(record?.added ?? [])
-  // Ids the route held before this save count as known even when no round has built a
-  // baseline yet: a model dropped by hand before the first refresh must stay dropped.
-  // Clear stored capability baselines for removed models so a later bare re-add
-  // establishes a fresh baseline instead of locking pre-deletion values as customized.
-  for (const id of new Set([...Object.keys(baseline), ...Object.keys(savedBaseline), ...previousIds])) {
+  // Only models that were in the route's previously stored list and explicitly dropped
+  // become exclusions; untouched non-stored discovery candidates stay in the bounded
+  // `baseline` so `excluded` never grows unboundedly on an ordinary field edit.
+  const removedCandidates = hasPrevious
+    ? previous
+    : new Set([...Object.keys(baseline), ...Object.keys(savedBaseline)])
+  for (const id of removedCandidates) {
     if (!kept.has(id)) {
       excluded.add(id)
       added.delete(id)
       delete baseline[id]
       delete savedBaseline[id]
-    } else {
-      excluded.delete(id)
     }
   }
   // An id the user keeps by hand is never excluded, whether or not the baseline
@@ -684,7 +697,7 @@ export function install(rt) {
       },
     )
   }
-  rt.modelSyncRecordManual = (provider, keptIds, previousIds = [], options = {}) => {
+  rt.modelSyncRecordManual = (provider, keptIds, previousIds, options = {}) => {
     const table = syncTable()
     const current = ownProp(table, provider)
     const next = recordManualModels(current, keptIds, previousIds, options)
