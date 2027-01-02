@@ -145589,8 +145589,9 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
     pruneClosed(false);
   });
   const closeActive = (0, import_react167.useRef)(null);
-  closeActive.current = (expectedKey) => {
+  closeActive.current = (expectedKey, expectedSubject) => {
     if (!activeTab?.closable) return false;
+    if (expectedSubject !== void 0 && subject !== expectedSubject) return false;
     if (expectedKey !== void 0 && activeTab.key !== expectedKey) return false;
     closeTab(activeTab);
     return true;
@@ -145598,7 +145599,7 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
   (0, import_react167.useLayoutEffect)(() => {
     const slot = workspace?.closeActiveRef;
     if (!slot) return void 0;
-    const run2 = (expectedKey) => closeActive.current(expectedKey);
+    const run2 = (expectedKey, expectedSubject) => closeActive.current(expectedKey, expectedSubject);
     slot.current = run2;
     return () => {
       if (slot.current === run2) slot.current = null;

@@ -5,8 +5,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
-import { runPanelAction, serializable } from './side-app-protocol.js'
-import { sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
+import { isDetachedCloseTabKey, runPanelAction, serializable } from './side-app-protocol.js'
+import { sideAppVisibleWorkspaceTab } from './side-app-tab-keys.js'
 import { setSideAppWindowOpen, sideAppWindowOpen } from './side-app-window-state.js'
 
 // Snapshots are coalesced, so a busy turn sends one at most this often.
@@ -279,10 +279,13 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
       closeActivePanelTabRef.current = null
       return undefined
     }
-    const closeRemotePanelTab = (expectedKey) => {
+    const closeRemotePanelTab = (expectedKey, subjectId) => {
       if (generation.current === null || !readyRef.current) return false
       const now = latest.current
       if (!now.pane?.id || now.pane.view === 'side') return false
+      if (!isDetachedCloseTabKey(expectedKey)) return false
+      const targetSubject = typeof subjectId === 'string' && subjectId !== '' ? subjectId : now.pane.id
+      if (targetSubject !== now.pane.id) return false
       if (now.pane.view === 'workspace' && !sideAppVisibleWorkspaceTab(now.ui?.rightPanel)) return false
       // Flush any coalesced snapshot first so the Side App window's PanelStrip runs
       // closeActiveRef against the current active tab state instead of a stale one.
@@ -291,7 +294,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
         timer.current = 0
         send()
       }
-      bridge.send({ generation: generation.current, payload: { command: 'close-panel-tab', expectedKey } })
+      bridge.send({ generation: generation.current, payload: { command: 'close-panel-tab', subjectId: targetSubject, expectedKey } })
       return true
     }
     closeActivePanelTabRef.current = closeRemotePanelTab

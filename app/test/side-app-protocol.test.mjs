@@ -1032,11 +1032,25 @@ test('SideAppCoordinator bridges close-panel-tab for detached worker tabs and ig
     const trailing = main.sent.slice(beforeClose)
     assert.ok(trailing.length >= 2, 'pending snapshot is flushed before close-panel-tab')
     assert.equal(trailing.at(-2).payload.pane.worker, 'w2')
-    assert.deepEqual(trailing.at(-1), { generation: 1, payload: { command: 'close-panel-tab', expectedKey: 'worker:w2' } })
+    assert.deepEqual(trailing.at(-1), { generation: 1, payload: { command: 'close-panel-tab', subjectId: 'b1', expectedKey: 'worker:w2' } })
+
+    // Keyless, side-chat, or mismatched-subject requests are rejected and send nothing.
+    const mark = main.sent.length
+    assert.equal(closeActivePanelTabRef.current(), false)
+    assert.equal(closeActivePanelTabRef.current('side:side-1', 'b1'), false)
+    assert.equal(closeActivePanelTabRef.current('worker:w2', 'other-bot'), false)
+    assert.equal(main.sent.length, mark)
+
+    // Detached browser tab includes explicit `browser:<tab>` and subject id.
+    now.state.ui = { ...now.state.ui, view: 'browser', worker: null }
+    await view.render({ team: now, actions: now.actions, closeActivePanelTabRef })
+    assert.equal(closeActivePanelTabRef.current('browser:t1', 'b1'), true)
+    assert.deepEqual(main.sent.at(-1), { generation: 1, payload: { command: 'close-panel-tab', subjectId: 'b1', expectedKey: 'browser:t1' } })
 
     // Detached side chats stay non-destructive and do not route through close-panel-tab.
     now.state.ui = { ...now.state.ui, view: 'side', side: 'side-1' }
     await view.render({ team: now, actions: now.actions, closeActivePanelTabRef })
+    assert.equal(closeActivePanelTabRef.current('side:side-1', 'b1'), false)
     assert.equal(closeActivePanelTabRef.current(), false)
 
     await view.unmount()
@@ -1045,4 +1059,70 @@ test('SideAppCoordinator bridges close-panel-tab for detached worker tabs and ig
     await view.unmount()
     delete globalThis.dsBotApp
   }
+})
+
+test('remote close-panel-tab receiver never deletes a still-rendered side chat when browser close races snapshot commit', async () => {
+  const { handleRemoteClosePanelTab } = await import('../ui/src/side-app-shortcuts.js')
+  const calls = []
+  const actions = {
+    closeSideChat: id => calls.push(['closeSideChat', id]),
+    browserCloseTab: (owner, tab) => calls.push(['browserCloseTab', owner, tab]),
+    closePanel: () => calls.push(['closePanel']),
+    closeWorkspaceTab: tab => calls.push(['closeWorkspaceTab', tab]),
+    closeWorker: (subject, worker) => calls.push(['closeWorker', subject, worker]),
+  }
+  // Rendered strip still shows side:s1 while the latest received snapshot already switched to browser:t1.
+  const renderedState = {
+    pane: { id: 'b1', view: 'side', side: 's1' },
+    roster: { byId: { b1: { id: 'b1' } } },
+    sources: { tabs: { b1: { active: 't1', ids: ['t1'] } } },
+  }
+  const latestState = {
+    pane: { id: 'b1', view: 'browser' },
+    roster: { byId: { b1: { id: 'b1' } } },
+    sources: { tabs: { b1: { active: 't1', ids: ['t1'] } } },
+  }
+  // Mirrors PanelStrip's closeActive when activeTab is still side:s1 (closing it deletes the chat).
+  const staleStripClose = (expectedKey, expectedSubject) => {
+    if (expectedSubject !== undefined && expectedSubject !== 'b1') return false
+    if (expectedKey !== undefined && expectedKey !== 'side:s1') return false
+    actions.closeSideChat('s1')
+    return true
+  }
+
+  // Browser close command arrives before the browser snapshot commits to the strip:
+  // strip rejects key mismatch, fallback closes browser:t1 explicitly, side chat is untouched.
+  assert.equal(handleRemoteClosePanelTab({
+    message: { command: 'close-panel-tab', subjectId: 'b1', expectedKey: 'browser:t1' },
+    latestState,
+    renderedState,
+    actions,
+    closeActivePanelTab: staleStripClose,
+  }), true)
+  assert.deepEqual(calls, [['browserCloseTab', 'b1', 't1']])
+
+  // Keyless, side:*, or mismatched-subject remote commands are ignored completely.
+  calls.length = 0
+  assert.equal(handleRemoteClosePanelTab({
+    message: { command: 'close-panel-tab', subjectId: 'b1' },
+    latestState,
+    renderedState,
+    actions,
+    closeActivePanelTab: staleStripClose,
+  }), false)
+  assert.equal(handleRemoteClosePanelTab({
+    message: { command: 'close-panel-tab', subjectId: 'b1', expectedKey: 'side:s1' },
+    latestState,
+    renderedState,
+    actions,
+    closeActivePanelTab: staleStripClose,
+  }), false)
+  assert.equal(handleRemoteClosePanelTab({
+    message: { command: 'close-panel-tab', subjectId: 'b2', expectedKey: 'browser:t1' },
+    latestState,
+    renderedState,
+    actions,
+    closeActivePanelTab: staleStripClose,
+  }), false)
+  assert.deepEqual(calls, [])
 })

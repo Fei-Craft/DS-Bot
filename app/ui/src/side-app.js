@@ -9,7 +9,7 @@ import { ChatErrorBoundary } from './error-boundary.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
 import { buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createRemoteBrowserShow, receivePanel, remoteActions } from './side-app-protocol.js'
-import { closeSideAppSurface, handleSideAppKeyDown, sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
+import { handleRemoteClosePanelTab, handleSideAppKeyDown, isDetachedCloseTabKey, sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
 import { useMentions, useTheme } from './window-appearance.js'
 import './app.css'
 import './composer-classic.css'
@@ -60,7 +60,11 @@ function SideApp({ state }) {
         state: current.state,
         actions: current.actions,
         closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
-        closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
+        closeActivePanelTab: (expectedKey, subjectId) => (
+          isDetachedCloseTabKey(expectedKey)
+            ? closeActivePanelTabRef.current?.(expectedKey, subjectId) === true
+            : false
+        ),
         triggerWorkspaceRefresh: () => setLocalRefreshNonce(n => n + 1),
         closeWindow: () => { void bridge?.close?.() },
       })
@@ -113,24 +117,26 @@ if (bridge) {
       const result = latest?.pane?.view === 'workspace' && sideAppVisibleWorkspaceTab(latest.panel) === 'terminal'
         ? closeActiveTerminalRef.current?.()
         : undefined
-      if (result !== 'closed-subtab' && closeActivePanelTabRef.current?.('ws:terminal') !== true) {
+      if (result !== 'closed-subtab' && closeActivePanelTabRef.current?.('ws:terminal', latest?.pane?.id) !== true) {
         void bridge.act('closeWorkspaceTab', ['terminal']).catch(() => {})
       }
       return
     }
     if (message?.command === 'close-panel-tab') {
-      if (closeActivePanelTabRef.current?.(message.expectedKey) === true) return
       const current = latestSideAppRef.current
-      const state = current?.state ?? latest
-      if (state?.pane) {
-        const actions = current?.actions ?? remoteActions(bridge, state.names ?? [], state.capabilities ?? {}, () => {}, () => {})
-        closeSideAppSurface({
-          state,
-          actions,
-          closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
-          closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
-        })
-      }
+      const state = latest ?? current?.state
+      const actions = current?.actions ?? (state ? remoteActions(bridge, state.names ?? [], state.capabilities ?? {}, () => {}, () => {}) : null)
+      handleRemoteClosePanelTab({
+        message,
+        latestState: latest,
+        renderedState: current?.state ?? null,
+        actions,
+        closeActivePanelTab: (expectedKey, subjectId) => (
+          isDetachedCloseTabKey(expectedKey)
+            ? closeActivePanelTabRef.current?.(expectedKey, subjectId) === true
+            : false
+        ),
+      })
       return
     }
     if (!message?.pane) return

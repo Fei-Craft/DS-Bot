@@ -1,6 +1,6 @@
 // Layered Cmd/Ctrl+W (close active overlay/tab/panel) and Cmd/Ctrl+R (refresh active panel/browser)
 // dispatcher shared by window keydown listeners and Electron's macOS File/View menu IPC.
-import { isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
+import { isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, sideAppCloseTabKey, sideAppVisibleWorkspaceTab } from './side-app-tab-keys.js'
 
 export { isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent }
 
@@ -12,26 +12,18 @@ function browserOwnerOf(uiSnap, rosterSnap, surfaceMode) {
   return rosterSnap?.byId?.[uiSnap.details]?.id ?? uiSnap.details
 }
 
-const MODAL_CLOSERS = [
-  ['shortcuts', 'closeShortcuts'],
-  ['palette', 'closePalette'],
-  ['groupSearch', 'closeGroupSearch'],
-  ['releaseNotes', 'closeReleaseNotes'],
-  ['announcements', 'closeAnnouncements'],
-  ['memory', 'closeMemory'],
-  ['settings', 'closeSettings'],
-  ['newChat', 'closeNewChat', 'closeOverlay'],
-  ['exchange', 'closeExchange', 'closeOverlay'],
-  ['signIn', 'closeSignIn'],
-  ['inbox', 'closeInbox'],
-]
+const MODAL_FLAGS = ['shortcuts', 'palette', 'groupSearch', 'releaseNotes', 'announcements', 'memory', 'settings', 'newChat', 'exchange', 'signIn', 'inbox']
 
 function closeTopUiModal(uiSnap, actions) {
   if (!uiSnap || !actions) return false
   // Mirrors z-index stacking in resolveActiveModal:
   // shortcuts > palette / groupSearch > releaseNotes > memory > settings > dialogs > inbox.
-  for (const [flag, fn, fallback] of MODAL_CLOSERS) {
-    if (uiSnap[flag]) { (actions[fn] ?? (fallback && actions[fallback]))?.(); return true }
+  for (const flag of MODAL_FLAGS) {
+    if (!uiSnap[flag]) continue
+    const fn = `close${flag[0].toUpperCase()}${flag.slice(1)}`
+    const close = actions[fn] ?? (flag === 'newChat' || flag === 'exchange' ? actions.closeOverlay : undefined)
+    close?.()
+    return true
   }
   return false
 }
@@ -69,17 +61,15 @@ export function closeActiveSurface({
       ? (fromSideApp ? sideAppVisibleWorkspaceTab(uiSnap.rightPanel) : uiSnap.rightPanel?.tab)
       : undefined
     const onTerminal = uiSnap.view === 'workspace' && wsTab === 'terminal'
-    const expectedKey = uiSnap.view === 'workspace' && wsTab
-      ? `ws:${wsTab}`
-      : uiSnap.view === 'worker' && uiSnap.worker
-        ? `worker:${uiSnap.worker}`
-        : undefined
-    if (!onTerminal && !(fromSideApp && uiSnap.view === 'side') && closeActivePanelTab?.(expectedKey) === true) return true
+    const browserOwner = uiSnap.view === 'browser' ? browserOwnerOf(uiSnap, rosterSnap, surfaceMode) : null
+    const browserTab = browserOwner ? browserTabsSnap?.[browserOwner]?.active : null
+    const expectedKey = sideAppCloseTabKey({ view: uiSnap.view, worker: uiSnap.worker, fileTab: uiSnap.fileTab, wsTab, browserTab })
+    if (!onTerminal && (!fromSideApp || expectedKey !== null) && closeActivePanelTab?.(expectedKey ?? undefined, uiSnap.details) === true) return true
     if (uiSnap.view === 'workspace') {
       const tab = wsTab
       if (tab === 'terminal') {
         const result = closeActiveTerminal?.()
-        if (result === 'closed-subtab' || closeActivePanelTab?.('ws:terminal') === true) return true
+        if (result === 'closed-subtab' || closeActivePanelTab?.('ws:terminal', uiSnap.details) === true) return true
         actions?.closeWorkspaceTab?.('terminal')
         return true
       }
@@ -101,9 +91,7 @@ export function closeActiveSurface({
       return true
     }
     if (uiSnap.view === 'browser') {
-      const ownerId = browserOwnerOf(uiSnap, rosterSnap, surfaceMode)
-      const activeTab = ownerId ? browserTabsSnap?.[ownerId]?.active : null
-      if (ownerId && activeTab) void actions?.browserCloseTab?.(ownerId, activeTab)
+      if (browserOwner && browserTab) void actions?.browserCloseTab?.(browserOwner, browserTab)
       else actions?.closePanel?.()
       return true
     }

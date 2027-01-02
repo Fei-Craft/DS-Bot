@@ -741,6 +741,40 @@ test('a detached workspace close targets the Side App window visible built-in ta
   }), true)
   assert.deepEqual(closed, [['closeWorker', 'bot-1', 'w1']])
 
+  // Detached browser tab (macOS File -> Close): always sends exact `browser:<tab>` and subject id,
+  // never a keyless strip close that could delete a still-rendered side chat.
+  closed.length = 0
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { details: 'bot-1', view: 'browser' },
+    rosterSnap: { byId: { 'bot-1': { id: 'bot-1' } } },
+    browserTabsSnap: { 'bot-1': { active: 'tab-1' } },
+    actions,
+    closeActivePanelTab: (key, subjectId) => { closed.push(['strip', key, subjectId]); return true },
+  }), true)
+  assert.deepEqual(closed, [['strip', 'browser:tab-1', 'bot-1']])
+
+  // Detached browser without an active tab, or details view: never sends a keyless strip close.
+  closed.length = 0
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { details: 'bot-1', view: 'browser' },
+    rosterSnap: { byId: { 'bot-1': { id: 'bot-1' } } },
+    browserTabsSnap: { 'bot-1': { active: null } },
+    actions,
+    closeActivePanelTab: (key, subjectId) => { closed.push(['strip', key, subjectId]); return true },
+  }), true)
+  assert.deepEqual(closed, ['panel'])
+
+  closed.length = 0
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { details: 'bot-1', view: 'details' },
+    actions,
+    closeActivePanelTab: (key, subjectId) => { closed.push(['strip', key, subjectId]); return true },
+  }), true)
+  assert.deepEqual(closed, ['panel'])
+
   // Non-Side-App close keeps using the shared rightPanel.tab directly.
   closed.length = 0
   assert.equal(closeActiveSurface({
@@ -875,11 +909,23 @@ test('Side App window handles Ctrl+W/Ctrl+R on Win/Linux while respecting xterm 
   }), true)
   assert.deepEqual(calls, [['closeWorker', 'b1', 'w1']])
 
+  // Detached browser tab: Ctrl+W passes explicit `browser:<tab>` and subject id, never keyless.
+  calls.length = 0
+  const browserStripW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(browserStripW, {
+    isMac: false, state: browserState, actions,
+    closeActivePanelTab: (key, subjectId) => { calls.push(['closeActivePanelTab', key, subjectId]); return true },
+  }), true)
+  assert.deepEqual(calls, [['closeActivePanelTab', 'browser:tab-1', 'b1']])
+
   // Detached side chat: Ctrl+W dismisses the panel non-destructively and never deletes the side chat.
   calls.length = 0
   const sideChatState = { ...baseState, pane: { id: 'b1', view: 'side', side: 'side-1' } }
   const sideW = makeEvent('w', 'KeyW')
-  assert.equal(handleSideAppKeyDown(sideW, { isMac: false, state: sideChatState, actions }), true)
+  assert.equal(handleSideAppKeyDown(sideW, {
+    isMac: false, state: sideChatState, actions,
+    closeActivePanelTab: key => { calls.push(['closeActivePanelTab', key]); return true },
+  }), true)
   assert.equal(sideW.defaultPrevented, true)
   assert.deepEqual(calls, [['closePanel']])
 

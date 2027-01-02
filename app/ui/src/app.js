@@ -688,9 +688,9 @@ export function App({ initialTeam } = {}) {
     closeActiveTerminal: () => (fromSideApp
       ? closeSideAppTerminalRef.current?.()
       : (closeActiveTerminalRef.current?.() ?? closeSideAppTerminalRef.current?.())),
-    closeActivePanelTab: expectedKey => (fromSideApp
-      ? closeSideAppPanelTabRef.current?.(expectedKey)
-      : closeActivePanelTabRef.current?.(expectedKey)),
+    closeActivePanelTab: (expectedKey, subjectId) => (fromSideApp
+      ? closeSideAppPanelTabRef.current?.(expectedKey, subjectId)
+      : closeActivePanelTabRef.current?.(expectedKey, subjectId)),
     isRecording: isShortcutRecording,
   }), [team, actions])
 

@@ -243,8 +243,9 @@ export function PanelStrip({ bot, roomSubject, subject, workers = [], worker = n
     pruneClosed(false)
   })
   const closeActive = useRef(null)
-  closeActive.current = (expectedKey) => {
+  closeActive.current = (expectedKey, expectedSubject) => {
     if (!activeTab?.closable) return false
+    if (expectedSubject !== undefined && subject !== expectedSubject) return false
     if (expectedKey !== undefined && activeTab.key !== expectedKey) return false
     closeTab(activeTab)
     return true
@@ -252,7 +253,7 @@ export function PanelStrip({ bot, roomSubject, subject, workers = [], worker = n
   useLayoutEffect(() => {
     const slot = workspace?.closeActiveRef
     if (!slot) return undefined
-    const run = expectedKey => closeActive.current(expectedKey)
+    const run = (expectedKey, expectedSubject) => closeActive.current(expectedKey, expectedSubject)
     slot.current = run
     return () => { if (slot.current === run) slot.current = null }
   }, [workspace?.closeActiveRef])

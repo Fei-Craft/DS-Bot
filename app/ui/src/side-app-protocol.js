@@ -2,6 +2,10 @@
 // itself calls may cross, every request carries the number of the window it comes
 // from so a late one is refused, and only plain data crosses the bridge.
 
+export function isDetachedCloseTabKey(key) {
+  return typeof key === 'string' && key !== '' && key !== 'details' && !key.startsWith('side:')
+}
+
 // The actions the panel and its workspace views call (ds-bot/src/client/browser-pane.js
 // and app/ui/src/right-panel.js with everything they import). A test walks that module
 // graph and fails when a name is here that nothing calls, or the other way round.
