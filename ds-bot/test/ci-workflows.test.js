@@ -1151,7 +1151,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.ds_bot, 'true')
     assert.equal(fast.ds_bot_browser, 'false')
     assert.equal(fast.ds_bot_win, 'false')
-    assert.equal(fast.node22, 'false')
+    assert.equal(fast.node26, 'false')
     assert.equal(fast.app_unit, 'true')
     assert.equal(fast.app_unit_win, 'false')
     assert.equal(fast.mobile_android_native, 'false')
@@ -1452,7 +1452,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.ds_bot, 'true')
       assert.equal(fast.ds_bot_browser, 'true')
       assert.equal(fast.ds_bot_win, 'true')
-      assert.equal(fast.node22, 'true')
+      assert.equal(fast.node26, 'true')
       assert.equal(fast.app_unit, 'true')
       assert.equal(fast.app_unit_win, 'true')
       assert.equal(fast.mobile, 'true')
@@ -1622,7 +1622,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.ds_bot_win, 'false')
     assert.equal(devTestPush.win_harness_warm, 'false')
     assert.equal(devTestPush.app_unit_win, 'false')
-    assert.equal(devTestPush.node22, 'false')
+    assert.equal(devTestPush.node26, 'false')
     assert.equal(devTestPush.plugins, 'false')
     assert.equal(devTestPush.docker, 'false')
 
@@ -2321,7 +2321,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const forced = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true', FORCE_FULL: 'true' })
     assert.equal(forced.draft_light, 'false', 'force_full must override the draft light mode')
     assert.equal(forced.full, 'true')
-    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node22', 'app_unit', 'app_unit_win', 'mobile', 'mobile_android_native', 'link', 'cloud_auth', 'plugins', 'telemetry', 'docker']) {
+    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node26', 'app_unit', 'app_unit_win', 'mobile', 'mobile_android_native', 'link', 'cloud_auth', 'plugins', 'telemetry', 'docker']) {
       assert.equal(forced[key], 'true', `force_full must run the full matrix: ${key}`)
     }
 

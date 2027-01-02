@@ -28,7 +28,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { link, mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 
@@ -392,6 +392,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   }
 
   async function registerServer({ ownerScope = null } = {}) {
+    await assertNoMigrationInProgress()
     await mkdir(serversDir, { recursive: true, mode: 0o700 })
     const markerPath = join(serversDir, `${process.pid}-${randomBytes(8).toString('hex')}.json`)
     const payload = {
@@ -401,10 +402,25 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       startedAt: Date.now(),
     }
     await writeTextAtomic(markerPath, `${JSON.stringify(payload, null, 2)}\n`)
+    try {
+      await assertNoMigrationInProgress()
+    } catch (error) {
+      await unlink(markerPath).catch(() => {})
+      throw error
+    }
     let released = false
+    const staleMs = lockOptions.staleMs ?? LOCK_STALE_MS
+    const heartbeatMs = Math.max(500, Math.floor(staleMs / 3))
+    const heartbeat = setInterval(() => {
+      if (released) return
+      const now = new Date()
+      void utimes(markerPath, now, now).catch(() => {})
+    }, heartbeatMs)
+    heartbeat.unref?.()
     const cleanupSync = () => {
       if (released) return
       released = true
+      clearInterval(heartbeat)
       try { unlinkSync(markerPath) } catch { /* already removed */ }
     }
     process.once('exit', cleanupSync)
@@ -412,6 +428,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       process.off('exit', cleanupSync)
       if (released) return
       released = true
+      clearInterval(heartbeat)
       await unlink(markerPath).catch(() => {})
     }
   }

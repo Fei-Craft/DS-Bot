@@ -27,15 +27,64 @@ import {
   tryCleanupStagedHomeOnce,
 } from '../src/host/local-agents/quota.js'
 
-function fakeCli(t, name, body) {
+const FAKE_CLI_MAX_LIFETIME_MS = 60_000
+
+function fakeCliSafetyPrelude(maxLifetimeMs = FAKE_CLI_MAX_LIFETIME_MS) {
+  const ttlMs = Math.max(50, Math.trunc(Number.isFinite(maxLifetimeMs) ? maxLifetimeMs : FAKE_CLI_MAX_LIFETIME_MS))
+  // discover.js spawns probe CLIs with detached: true, so a SIGKILLed test runner
+  // cannot clean up hanging setInterval doubles via t.after. An unref'd self-exit
+  // timer keeps normal fast doubles exiting immediately while bounding any orphan.
+  return `setTimeout(() => process.exit(0), ${ttlMs}).unref();\n`
+}
+
+function fakeCli(t, name, body, { maxLifetimeMs = FAKE_CLI_MAX_LIFETIME_MS } = {}) {
   const dir = mkdtempSync(join(tmpdir(), `dsbot-quota-${name}-`))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
   const script = join(dir, `${name}.mjs`)
-  writeFileSync(script, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 })
+  writeFileSync(script, `#!/usr/bin/env node\n${fakeCliSafetyPrelude(maxLifetimeMs)}${body}\n`, { mode: 0o755 })
   if (process.platform !== 'win32') return { dir, script, path: script }
   const path = `${script}.cmd`
   writeFileSync(path, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`)
   return { dir, script, path }
+}
+
+async function reapChild(child, timeoutMs = 2_000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.off('exit', onExit)
+      resolve()
+    }, timeoutMs)
+    const onExit = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    child.once('exit', onExit)
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      clearTimeout(timer)
+      child.off('exit', onExit)
+      resolve()
+    }
+  })
+}
+
+async function reapDetachedProcess(pid, timeoutMs = 2_000) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return
+  if (process.platform !== 'win32') {
+    try { process.kill(-pid, 'SIGKILL') } catch {}
+  }
+  try { process.kill(pid, 'SIGKILL') } catch {}
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
 }
 
 function fakeAgy(t, body) {
@@ -487,13 +536,13 @@ function agyProfileDir(t, { token = AGY_PROFILE_TOKEN, tokenName = 'antigravity-
 // An `agy` double that reports everything the staged environment must prove:
 // the forced file-storage flags, an isolated HOME that is NOT the host home,
 // and the staged token copy the CLI would read under it.
-function capturingAgy(t, body = `console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`) {
-  const cli = fakeCli(t, 'agy-prof', 'PLACEHOLDER')
+function capturingAgy(t, body = `console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`, { maxLifetimeMs = FAKE_CLI_MAX_LIFETIME_MS } = {}) {
+  const cli = fakeCli(t, 'agy-prof', 'PLACEHOLDER', { maxLifetimeMs })
   const capture = join(cli.dir, 'capture.json')
   writeFileSync(cli.script, `#!/usr/bin/env node
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-const home = (process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME ?? process.env.USERPROFILE) ?? ''
+${fakeCliSafetyPrelude(maxLifetimeMs)}const home = (process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME ?? process.env.USERPROFILE) ?? ''
 const report = {
   argv: process.argv.slice(2),
   force: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
@@ -589,16 +638,21 @@ test('Antigravity profile probe cleans the staged HOME on CLI failure and on abo
   const hanging = capturingAgy(t, 'setInterval(() => {}, 1000)')
   const controller = new AbortController()
   const probe = probeAntigravityQuota(hanging.path, { profileDir, version: 'agy 1.5.22', signal: controller.signal })
-  // Let the child write its capture (and thereby create its staged HOME) before aborting.
-  for (let i = 0; i < 100 && !existsSync(hanging.capture); i += 1) await new Promise(resolve => setTimeout(resolve, 25))
-  assert.ok(existsSync(hanging.capture), 'the hanging probe should have started and captured its staged HOME')
-  controller.abort()
-  const abortedView = await probe
-  assert.notEqual(abortedView.status, 'ok', 'an aborted probe must not report quota data')
-  const abortedCapture = readCapture(hanging)
-  await t.waitFor(() => {
-    assert.equal(lstatSync(abortedCapture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after an abort')
-  }, { timeout: 5_000 })
+  try {
+    // Let the child write its capture (and thereby create its staged HOME) before aborting.
+    for (let i = 0; i < 100 && !existsSync(hanging.capture); i += 1) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.ok(existsSync(hanging.capture), 'the hanging probe should have started and captured its staged HOME')
+    controller.abort()
+    const abortedView = await probe
+    assert.notEqual(abortedView.status, 'ok', 'an aborted probe must not report quota data')
+    const abortedCapture = readCapture(hanging)
+    await t.waitFor(() => {
+      assert.equal(lstatSync(abortedCapture.home, { throwIfNoEntry: false }), undefined, 'staged HOME must be cleaned after an abort')
+    }, { timeout: 5_000 })
+  } finally {
+    controller.abort()
+    await probe.catch(() => {})
+  }
 })
 
 test('Antigravity profile probe times out and still cleans the staged HOME', async t => {
@@ -1421,7 +1475,7 @@ test('sweepOrphanStagedAntigravityHomes reaps verified crash orphans while prese
   // even when swept through a canonicalized or unnormalized alias of stagingBaseDir, and
   // embeds the host process start tag when kernel start identity is available.
   const activeBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-active-'))
-  t.after(() => rmSync(activeBaseDir, { recursive: true, force: true }))
+  t.after(() => rmSync(activeBaseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
   const profileDir = agyProfileDir(t)
   const releaseFile = join(activeBaseDir, 'release-probe')
   const slowCli = capturingAgy(t, `import { existsSync as ex } from 'node:fs'
@@ -1430,37 +1484,50 @@ const wait = setInterval(() => {
   clearInterval(wait)
   console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))
 }, 20)`)
+  const controller = new AbortController()
+  let probeSettled = false
   const probe = probeAntigravityQuota(slowCli.path, {
     profileDir,
     version: 'agy 1.5.22',
     stagingBaseDir: activeBaseDir,
-  })
-  for (let i = 0; i < 100 && !existsSync(slowCli.capture); i += 1) await new Promise(resolve => setTimeout(resolve, 25))
-  assert.ok(existsSync(slowCli.capture), 'slow probe should have staged its HOME')
-  const activeHome = readCapture(slowCli).home
-  const selfStart = probeStagedProcessStart(process.pid)
-  if (typeof selfStart === 'string' && selfStart !== '') {
-    assert.ok(activeHome.includes(`dsb-agy-quota-${process.pid}-s${startTagOf(selfStart)}-`), 'staged HOME directory name should embed current process start tag')
+    signal: controller.signal,
+  }).finally(() => { probeSettled = true })
+  try {
+    for (let i = 0; i < 100 && !existsSync(slowCli.capture); i += 1) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.ok(existsSync(slowCli.capture), 'slow probe should have staged its HOME')
+    const activeHome = readCapture(slowCli).home
+    const selfStart = probeStagedProcessStart(process.pid)
+    if (typeof selfStart === 'string' && selfStart !== '') {
+      assert.ok(activeHome.includes(`dsb-agy-quota-${process.pid}-s${startTagOf(selfStart)}-`), 'staged HOME directory name should embed current process start tag')
+    }
+    assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: activeBaseDir, isPidAlive: () => false }), 0, 'in-flight staged HOME must not be swept')
+    assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: realpathSync(activeBaseDir), isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via realpath alias')
+    assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: `${activeBaseDir}/.`, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via unnormalized alias')
+    assert.equal(existsSync(activeHome), true, 'in-flight staged HOME remains intact until probe exits')
+    writeFileSync(releaseFile, 'go')
+    const view = await probe
+    assert.equal(view.status, 'ok')
+    assert.equal(existsSync(activeHome), false, 'staged HOME is cleaned up once the probe finishes')
+  } finally {
+    if (!probeSettled) {
+      try { writeFileSync(releaseFile, 'go') } catch {}
+      controller.abort()
+      await probe.catch(() => {})
+    }
   }
-  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: activeBaseDir, isPidAlive: () => false }), 0, 'in-flight staged HOME must not be swept')
-  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: realpathSync(activeBaseDir), isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via realpath alias')
-  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: `${activeBaseDir}/.`, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via unnormalized alias')
-  assert.equal(existsSync(activeHome), true, 'in-flight staged HOME remains intact until probe exits')
-  writeFileSync(releaseFile, 'go')
-  const view = await probe
-  assert.equal(view.status, 'ok')
-  assert.equal(existsSync(activeHome), false, 'staged HOME is cleaned up once the probe finishes')
 })
 
 test('sweepOrphanStagedAntigravityHomes preserves an aged staged HOME owned by another real live OS process until it exits', async t => {
   const baseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-twoproc-'))
-  t.after(() => rmSync(baseDir, { recursive: true, force: true }))
-  const peer = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], { stdio: 'ignore' })
-  t.after(() => {
-    if (peer.exitCode === null && peer.signalCode === null) {
-      try { peer.kill('SIGKILL') } catch {}
+  let peer
+  t.after(async () => {
+    try {
+      await reapChild(peer)
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
+  peer = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], { stdio: 'ignore' })
   assert.ok(Number.isSafeInteger(peer.pid) && peer.pid > 0 && peer.pid !== process.pid)
 
   const peerStart = probeStagedProcessStart(peer.pid)
@@ -2341,9 +2408,24 @@ test('restart orphan sweep cleans dead staged homes across XDG, fixed temp, and 
     return
   }
   const sandbox = mkdtempSync(join(tmpdir(), 'dsbot-agy-restart-sweep-'))
-  t.after(() => {
-    flushStagedHomesOnExit()
-    rmSync(sandbox, { recursive: true, force: true })
+  const readyFile = join(sandbox, 'crashed-child-ready.json')
+  let crashingChild
+  let hangingAgyPid
+  let livePeer
+  // Node's t.after hooks run FIFO: reap direct children and the detached
+  // agy-hang-crash grandchild spawned by discover.js before removing `sandbox`.
+  t.after(async () => {
+    try {
+      await reapChild(crashingChild)
+      if (hangingAgyPid === undefined && existsSync(readyFile)) {
+        try { hangingAgyPid = JSON.parse(readFileSync(readyFile, 'utf8')).pid } catch {}
+      }
+      await reapDetachedProcess(hangingAgyPid)
+      await reapChild(livePeer)
+      flushStagedHomesOnExit()
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
   })
   const uid = typeof process.geteuid === 'function' ? process.geteuid() : process.getuid()
   const profileDir = agyProfileDir(t)
@@ -2379,10 +2461,11 @@ test('restart orphan sweep cleans dead staged homes across XDG, fixed temp, and 
   mkdirSync(squattedFixedTmpRoot, { mode: 0o700 })
   chmodSync(squattedFixedTmpRoot, 0o700)
 
-  const readyFile = join(sandbox, 'crashed-child-ready.json')
   const hangingAgy = fakeCli(t, 'agy-hang-crash', `
-import { writeFileSync } from 'node:fs'
-writeFileSync(${JSON.stringify(readyFile)}, JSON.stringify({ home: process.env.HOME }))
+import { renameSync, writeFileSync } from 'node:fs'
+const tmp = ${JSON.stringify(`${readyFile}.tmp`)}
+writeFileSync(tmp, JSON.stringify({ home: process.env.HOME, pid: process.pid }))
+renameSync(tmp, ${JSON.stringify(readyFile)})
 setInterval(() => {}, 60_000)
 `)
   const quotaModuleUrl = new URL('../src/host/local-agents/quota.js', import.meta.url).href
@@ -2409,8 +2492,7 @@ await probeAntigravityQuota(${JSON.stringify(hangingAgy.path)}, {
 })
 `)
 
-  const crashingChild = spawn(process.execPath, [crashRunner], { stdio: 'ignore' })
-  t.after(() => { try { crashingChild.kill('SIGKILL') } catch {} })
+  crashingChild = spawn(process.execPath, [crashRunner], { stdio: 'ignore' })
   const deadline = Date.now() + 10_000
   while (!existsSync(readyFile)) {
     if (crashingChild.exitCode !== null || Date.now() > deadline) {
@@ -2418,7 +2500,9 @@ await probeAntigravityQuota(${JSON.stringify(hangingAgy.path)}, {
     }
     await new Promise(r => setTimeout(r, 25))
   }
-  const crashedStagedHome = JSON.parse(readFileSync(readyFile, 'utf8')).home
+  const readyData = JSON.parse(readFileSync(readyFile, 'utf8'))
+  const crashedStagedHome = readyData.home
+  hangingAgyPid = readyData.pid
   const crashedFallbackRoot = resolve(dirname(crashedStagedHome))
   assert.equal(resolve(dirname(crashedFallbackRoot)), resolve(fakeTmp))
   assert.equal(existsSync(join(crashedStagedHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')), true)
@@ -2426,12 +2510,15 @@ await probeAntigravityQuota(${JSON.stringify(hangingAgy.path)}, {
   const crashedExited = new Promise(resolveExit => crashingChild.once('exit', resolveExit))
   crashingChild.kill('SIGKILL')
   await crashedExited
+  // discover.js spawns the CLI with detached: true, so SIGKILLing crashingChild
+  // leaves hangingAgy alive as a ppid=1 orphan unless we reap its process group.
+  await reapDetachedProcess(hangingAgyPid)
+  assert.throws(() => process.kill(hangingAgyPid, 0), { code: 'ESRCH' }, 'detached agy-hang-crash grandchild must be reaped')
   assert.equal(existsSync(crashedStagedHome), true, 'SIGKILL leaves staged credential directory on disk')
   assert.equal(existsSync(crashedFallbackRoot), true, 'SIGKILL leaves private fallback root on disk')
 
   // 2. Real live peer process whose fallback roots (both populated AND empty) MUST survive.
-  const livePeer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' })
-  t.after(() => { try { livePeer.kill('SIGKILL') } catch {} })
+  livePeer = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' })
   const livePeerStart = probeStagedProcessStart(livePeer.pid)
   const livePeerTag = typeof livePeerStart === 'string' && livePeerStart !== ''
     ? createHash('sha256').update(livePeerStart).digest('hex').slice(0, 12)
@@ -2586,4 +2673,72 @@ await probeAntigravityQuota(${JSON.stringify(hangingAgy.path)}, {
   assert.equal(probeView.status, 'ok', 'default probe must succeed while pre-probe sweep runs')
   assert.equal(existsSync(priorDeadHome), false, 'pre-probe default sweep must reap dead staged HOME in prior private fallback root')
   assert.equal(existsSync(priorDeadFallback), false, 'pre-probe default sweep must remove now-empty dead private fallback root')
+})
+
+test('fakeCli and capturingAgy enforce an unrefd self-exit TTL so detached hanging doubles cannot leak forever', async t => {
+  const spawnAndWait = (scriptPath, { detached = false } = {}) => new Promise((resolveExit, reject) => {
+    const isolatedHome = dirname(scriptPath)
+    const env = {}
+    for (const [k, v] of Object.entries(process.env)) {
+      if (k.toLowerCase() === 'home' || k.toLowerCase() === 'userprofile') continue
+      env[k] = v
+    }
+    env.HOME = isolatedHome
+    env.USERPROFILE = isolatedHome
+    const child = spawn(process.execPath, [scriptPath], {
+      stdio: 'ignore',
+      detached,
+      windowsHide: true,
+      env,
+    })
+    const reapIfAlive = () => {
+      if (child.exitCode !== null || child.signalCode !== null) return
+      if (detached) return reapDetachedProcess(child.pid)
+      return reapChild(child)
+    }
+    t.after(reapIfAlive)
+    const started = Date.now()
+    const guard = setTimeout(() => {
+      void Promise.resolve(reapIfAlive()).finally(() => {
+        reject(new Error(`test double ${scriptPath} did not exit within 15000ms`))
+      })
+    }, 15_000)
+    child.once('error', (err) => {
+      clearTimeout(guard)
+      reject(err)
+    })
+    child.once('exit', (code, signal) => {
+      clearTimeout(guard)
+      resolveExit({ code, signal, elapsedMs: Date.now() - started })
+    })
+  })
+
+  // 1. Detached SIGTERM-ignoring setInterval fakeCli (starting with an IIFE to cover ASI) self-exits once maxLifetimeMs elapses.
+  const hangingFake = fakeCli(t, 'agy-ttl-fake', `(() => {
+  process.on('SIGTERM', () => {})
+  setInterval(() => {}, 1000)
+})()`, { maxLifetimeMs: 200 })
+  const fakeRes = await spawnAndWait(hangingFake.script, { detached: true })
+  assert.equal(fakeRes.code, 0)
+  assert.equal(fakeRes.signal, null)
+  assert.ok(fakeRes.elapsedMs >= 150 && fakeRes.elapsedMs < 15_000, `expected bounded self-exit, got ${fakeRes.elapsedMs}ms`)
+
+  // 2. Detached capturingAgy with ESM import + polling setInterval (like slowCli) also self-exits cleanly under isolated HOME.
+  const hangingCapturing = capturingAgy(t, `import { existsSync as ex } from 'node:fs'
+const wait = setInterval(() => {
+  if (ex('/nonexistent-dsbot-sentinel')) clearInterval(wait)
+}, 20)`, { maxLifetimeMs: 200 })
+  const capRes = await spawnAndWait(hangingCapturing.script, { detached: true })
+  assert.equal(capRes.code, 0)
+  assert.equal(capRes.signal, null)
+  assert.ok(capRes.elapsedMs >= 150 && capRes.elapsedMs < 15_000, `expected bounded capturingAgy self-exit, got ${capRes.elapsedMs}ms`)
+  const cap = readCapture(hangingCapturing)
+  assert.equal(cap.home, dirname(hangingCapturing.script), 'TTL test must run capturingAgy under an isolated HOME')
+  assert.equal(cap.token, null, 'TTL test must never read real host OAuth credentials')
+
+  // 3. Normal fast fakeCli with the default 60s TTL still exits immediately because the timer is unref'd.
+  const fastFake = fakeCli(t, 'agy-ttl-fast', 'console.log("ok")')
+  const fastRes = await spawnAndWait(fastFake.script)
+  assert.equal(fastRes.code, 0)
+  assert.ok(fastRes.elapsedMs < 15_000, `unrefd default TTL must not hold fast test doubles open, took ${fastRes.elapsedMs}ms`)
 })
