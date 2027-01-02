@@ -142,7 +142,8 @@ test('benign JSON payloads exceeding 64 brace variants are not misclassified as 
     desc: 'loading...',
     span: '1..10',
     escaped: 'line1\nline2\\sub\\"ok\\"',
-    tags: ['AI', 'quant', 'https://example.com/a', '-5%', '09:30:00', 'Note: ok'],
+    'schema:version': '1.0',
+    tags: ['AI', 'quant', '@alice', 'https://example.com/a', '-5%', '09:30:00', 'Note: ok'],
     empty: {},
     nestedSingle: { only: 1 },
   })
@@ -193,6 +194,8 @@ test('benign JSON payloads exceeding 64 brace variants are not misclassified as 
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"prices":[12.34]}]'` }, team), { ran: true })
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"unit-price":[1]}]'` }, team), { ran: true })
   assert.deepEqual(await run('pwsh', { command: `Set-Content -Path pool.json -Value '[{"a":"[12.34]"}]'` }, team), { ran: true })
+  assert.deepEqual(await run('pwsh', { command: `Set-Content -Path report.json -Value '[{"message":"[INFO] Report saved."}]'` }, team), { ran: true })
+  assert.deepEqual(await run('glob', { path: team, pattern: '[{"message":"[INFO] Report saved."}]' }, team), { ran: true })
   assert.deepEqual(await run('glob', { path: team, pattern: '[{"prices":[12.34]}]' }, team), { ran: true })
   assert.deepEqual(await run('glob', { path: team, pattern: '[{"unit-price":[1]}]' }, team), { ran: true })
   assert.deepEqual(await run('glob', { path: team, pattern: '[[:alpha:]][[:digit:]]/foo.txt' }, team), { ran: true })
@@ -235,6 +238,9 @@ test('brace-overflow escape, traversal, drive, env, tilde, Zsh BRACE_CCL, and ma
     ['glob JSON object hiding tilde path inside array value', 'glob', { path: project, pattern: `{${fields65},"x":["a","~/a?i-t?kens.json","b"]}` }, project],
     ['glob JSON object hiding Windows drive path inside array value', 'glob', { path: project, pattern: `{${fields65},"x":["a","C:/data/dsh/a?i-t?kens.json","b"]}` }, project],
     ['glob JSON object hiding PowerShell provider drive inside array value', 'glob', { path: project, pattern: `{${fields65},"x":["a","env:DSH_HOME","b"]}` }, project],
+    ['glob JSON object hiding PowerShell provider :: path inside array value', 'glob', { path: project, pattern: `{${fields65},"x":["a","FileSystem::C:/data/dsh/a?i-t?kens.json","b"]}` }, project],
+    ['glob JSON object hiding @/ file ref inside array value', 'glob', { path: project, pattern: `{${fields65},"x":["a","@${posixHome}/a?i-t?kens.json","b"]}` }, project],
+    ['glob JSON object hiding </ file ref inside array value', 'glob', { path: project, pattern: `{${fields65},"x":["a","<${posixHome}/a?i-t?kens.json","b"]}` }, project],
     ['glob JSON object hiding dot-dot glob inside array value from team', 'glob', { path: join(root, 'dsh', 'bot', 'workspace'), pattern: `{${fields65},"x":["a","[.][.]/a?i-t?kens.json","b"]}` }, join(root, 'dsh', 'bot', 'workspace')],
     ['glob JSON object hiding single-letter drive key + rooted value', 'glob', { path: project, pattern: `{${fields65},"C":"/data/dsh/bot/a?i-t?kens.json"}` }, project],
     ['glob JSON object hiding rooted path as object key', 'glob', { path: project, pattern: `{${fields65},"${posixHome}/a?i-t?kens.json":"1"}` }, project],

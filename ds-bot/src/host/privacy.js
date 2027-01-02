@@ -1931,11 +1931,12 @@ function isSafeJsonString(str, { checkLeadingEscape = false } = {}) {
     const head = (str.includes(',') ? str.slice(0, str.indexOf(',')) : str).trimStart()
     if (head !== '') {
       if (
-        /^[/\\~@<]/.test(head)
+        /^(?:[/\\~]|[@<](?:[/\\~]|[A-Za-z]:|\.\.))/.test(head)
         || /^-[A-Za-z]/.test(head)
         || /^[A-Za-z]:/.test(head)
-        || /^[A-Za-z][A-Za-z0-9_.-]*:(?!\/\/|\s|$)/.test(head)
-        || /=(?:[/\\~@<]|[A-Za-z]:)/.test(head)
+        || /^(?:env|variable|alias|function|filesystem|registry|hklm|hkcu|cert|wsman):/i.test(head)
+        || /^[A-Za-z][A-Za-z0-9_.-]*::/.test(head)
+        || /=(?:[/\\~]|[@<](?:[/\\~]|[A-Za-z]:|\.\.)|[A-Za-z]:)/.test(head)
         || head.replace(/\\/g, '/').toLowerCase().split('/').some(segCanExplicitlyMatchDotDot)
       ) {
         return false
@@ -2091,14 +2092,15 @@ function isSafeJsonArraySegment(seg) {
   if (!/^\[\s*(?:\{\s*)?"/.test(seg) || /[$`,]/.test(seg)) return false
   const firstClose = seg.indexOf(']')
   if (firstClose === -1 || firstClose === seg.length - 1) return true
-  // When `]` appears before end (e.g. `[{"prices":[12.34]}]`, `[{"unit-price":[1]}]`, or
-  // `[{"a":"]["}]`), only allow valid JSON arrays where either the tail consists purely of
-  // literal non-`.` characters (so `<class><tail>` can never match `..`), or the leading class
-  // cannot match `.` and the tail carries no glob/class/range/grouping metacharacters.
+  // When `]` appears before end (e.g. `[{"prices":[12.34]}]`, `[{"unit-price":[1]}]`,
+  // `[{"message":"[INFO] Report saved."}]`, or `[{"a":"]["}]`), only allow valid JSON arrays
+  // where either the tail is purely literal (valid JSON arrays always end with literal `]`, so
+  // `<class><literal-tail>` can never match `..`), or the leading class cannot match `.` and the
+  // tail carries no glob/class/range/grouping metacharacters.
   const head = seg.slice(0, firstClose)
   const tail = seg.slice(firstClose + 1)
-  const tailIsLiteralNonDot = !/[.[*?{#()|^~!\\]/.test(tail)
-  if (!tailIsLiteralNonDot && (/[.\\-]|\[[:.=]/.test(head) || /[#()|*?.\\!^{-]|\[[:.=]/.test(tail))) {
+  const tailIsPureLiteral = !/[[*?{#()|^~!\\]/.test(tail)
+  if (!tailIsPureLiteral && (/[.\\-]|\[[:.=]/.test(head) || /[#()|*?.\\!^{-]|\[[:.=]/.test(tail))) {
     return false
   }
   try {
