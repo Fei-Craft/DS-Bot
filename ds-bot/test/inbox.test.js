@@ -150,19 +150,31 @@ test('a blocking group failure stays in its member session through Inbox Retry a
   rt.lateRoomReply = async () => {}
   const bot = rt.botOf('writer')
   let turnNumber = 0
-  const turn = (id, reason) => {
-    const session = { id, requestHeader: () => ({ config: { provider: 'deepseek' } }) }
+  const turn = (id, reason, provider = 'local-codex-cli') => {
+    const session = { id, header: { cwd: rt.home }, requestHeader: () => ({ config: { provider } }) }
     const number = ++turnNumber
     for (const listener of ctx.listeners.get('session/event')) listener(session, { type: 'turn/start', data: { turn: number } })
     for (const listener of ctx.listeners.get('session/event')) listener(session, { type: 'turn/end', data: { turn: number, reason } })
   }
-  turn('desk-writer', { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'Agent exited unexpectedly' } })
+  const failure = { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'Agent exited unexpectedly' } }
+  // An unverified/non-local provider paired with LOCAL_AGENT_ERROR fails closed on
+  // cross-session recovery and clears only when the faulted session itself recovers.
+  turn('desk-writer', failure, 'deepseek')
+  assert.equal(bot.blocked?.code, 'LOCAL_AGENT_ERROR')
+  turn('writer', { kind: 'completed' }, 'deepseek')
+  assert.equal(bot.blocked?.code, 'LOCAL_AGENT_ERROR', 'unverified LOCAL_AGENT_* fault must not clear from another session')
+  turn('desk-writer', { kind: 'completed' }, 'deepseek')
+  assert.equal(bot.blocked, undefined)
+
+  turn('desk-writer', failure)
   assert.equal(bot.blocked?.code, 'LOCAL_AGENT_ERROR')
   assert.deepEqual([bot.blocked.roomId, bot.blocked.sessionId], ['desk', 'desk-writer'])
   const item = rt.inboxView().items.find(entry => entry.id === 'blocked:writer')
   assert.deepEqual([item.roomId, item.sessionId], ['desk', 'desk-writer'])
   turn('writer', { kind: 'completed' })
-  assert.equal(bot.blocked.roomId, 'desk', 'a DM completion must not clear a group block')
+  assert.equal(bot.blocked, undefined, 'a DM completion also recovers a Bot-wide agent fault')
+  assert.ok(!rt.inboxView().items.some(entry => entry.id === 'blocked:writer'))
+  turn('desk-writer', failure)
 
   const deliveries = []
   let checkEnqueueAfterRemoval = false

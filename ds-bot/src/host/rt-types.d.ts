@@ -182,6 +182,8 @@ export interface HostRuntime {
   beginWithdrawingRelay: any
   /** @owner src/host/turns.js */
   blockBot: any
+  /** @owner src/host/turns.js */
+  blockedFaultScope: any
   /** @owner src/host/schedules.js */
   blockedScheduleSessionIds: any
   /** @owner src/host/tasks.js */
@@ -372,6 +374,8 @@ export interface HostRuntime {
   clearActivity: any
   /** @owner src/host/parts.js */
   clearAutoSwitchChain: any
+  /** @owner src/host/turns.js */
+  clearBotFaults: any
   /** @owner src/host/session-recovery.js */
   clearCorruptSession: any
   /** @owner src/host/roster.js */
@@ -458,6 +462,8 @@ export interface HostRuntime {
   consumeFeaturePackDelta: any
   /** @owner src/host/context-runtime.js */
   contextRuntime: any
+  /** @owner src/host/turns.js */
+  conversationFaultScope: any
   /** @owner src/host/coordination-db.js */
   coordDb: any
   /** @owner src/host/coordination-db.js */
@@ -1155,6 +1161,8 @@ export interface HostRuntime {
   /** @owner src/host/local-agents/index.js */
   localAgentContext: any
   /** @owner src/host/local-agents/index.js */
+  localAgentFaultScope: any
+  /** @owner src/host/local-agents/index.js */
   localAgentLaunchPreset: any
   /** @owner src/host/local-agents/index.js */
   localAgentModels: any
@@ -1690,6 +1698,8 @@ export interface HostRuntime {
   resolveEffort: any
   /** @owner src/host/secrets.js */
   resolveExternalForBot: any
+  /** @owner src/host/turns.js */
+  resolveFaultCwd: any
   /** @owner src/host/session-pool.js */
   resolveLiveAgent: any
   /** @owner src/host/threads.js */
@@ -2254,6 +2264,8 @@ export interface HostRuntime {
   workRoomTurn: any
   /** @owner src/host/workspace-panel.js */
   workspaceEndpoint: any
+  /** @owner src/host/turns.js */
+  workspaceFaulted: any
   /** @owner src/host/workspace-panel.js */
   workspaceMediaRequest: any
   /** @owner src/host/models.js */

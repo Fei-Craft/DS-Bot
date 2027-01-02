@@ -30,6 +30,7 @@ import {
 } from './constants.js'
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
+import { assertBotCanReceiveAsync, checkGroupPostRoute, resolveBotFaultCwds } from './handoffs.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
@@ -416,14 +417,14 @@ export function install(rt) {
     if (catalog.length > 0) parts.push(`catalog: ${catalog.join(', ')}`)
     return `\n  ${parts.join('; ')}`
   }
-  const botLine = (bot, self, byName) => {
+  const botLine = (bot, self, byName, resolvedCwds) => {
     if (!canSeeBotDetails(bot, self)) return `- ${bot.name} (${[bot.role, 'private Bot, closed to other Bots'].filter(Boolean).join(', ')})`
     const model = bot.appliedModel ?? bot.model
     const section = sectionNameOf(bot.sectionId)
     const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
     const duty = bot.duty?.on === true && bot.duty.text !== '' ? `\n  takes care of by itself: ${bot.duty.text.split('\n')[0].slice(0, 200)}` : ''
-    const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
+    const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id, { viewerBotId: self, ...(resolvedCwds === undefined ? {} : { resolvedCwds }) })}`
     const caps = capabilitySummary(bot, byName)
     return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${duty}${now}${caps}`
   }
@@ -457,9 +458,15 @@ export function install(rt) {
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
       const byName = new Map((rt.capabilityLibraryView?.() ?? []).map(item => [item.name, item]))
+      const faultCwds = new Map()
+      await Promise.all(bots.map(async (bot) => {
+        if (bot.id === self || !canSeeBotDetails(bot, self)) return
+        const resolved = await resolveBotFaultCwds(rt, bot, rooms)
+        if (resolved !== undefined) faultCwds.set(bot.id, resolved)
+      }))
       const lines = [
         'Bots:',
-        ...bots.map(bot => botLine(bot, self, byName)),
+        ...bots.map(bot => botLine(bot, self, byName, faultCwds.get(bot.id))),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
@@ -527,6 +534,20 @@ export function install(rt) {
     return [...new Set([rt.workOf?.(turn?.info), taskWork, dbWork].filter(Boolean))]
   }
   const tooLong = text => `Not sent: the message has ${text.length} characters, more than ${MESSAGE_INLINE_MAX}, and this DeepSeek Harness cannot send it as a file. Write it to a file in your working folder and send its path instead.`
+
+  // Long messages can yield while an attachment is written. Recheck the
+  // current roster before the caller makes any durable coordination changes.
+  async function prepareBotMessage(target, text, filename, roomId, logicalAddress, extraRoomIds = []) {
+    const check = async () => {
+      const current = rt.botOf(target.id) ?? target
+      await assertBotCanReceiveAsync(rt, current, roomId, logicalAddress)
+      for (const extraRoomId of extraRoomIds) await assertBotCanReceiveAsync(rt, current, extraRoomId)
+    }
+    await check()
+    const long = await rt.attachLong(text, filename)
+    await check()
+    return long
+  }
 
   const groupRefusal = (room, sender, target) => {
     if (room.members.includes(target.id)) return undefined
@@ -753,8 +774,9 @@ export function install(rt) {
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
   async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
-    const status = rt.statusOf(target.id)
-    const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
+    const resolvedCwds = await resolveBotFaultCwds(rt, target)
+    const status = rt.statusOf(target.id, { viewerBotId: sender.id, ...(resolvedCwds === undefined ? {} : { resolvedCwds }) })
+    const long = await prepareBotMessage(target, text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
       if (request !== undefined) request.unsent = true
       return tooLong(text)
@@ -823,6 +845,7 @@ export function install(rt) {
             bodyPreview: oneLine(text, 400),
             payload: userPayload,
             fgWorkId: fgTarget.workId,
+            resolvedCwds,
           })
           trackedSeq = admitted?.seq
           if (admitted?.deduplicated !== true) admittedSeq = admitted?.seq
@@ -942,6 +965,7 @@ export function install(rt) {
           imOrigin,
           sessionId: targetChat,
           priority: when === 'queue' ? 'background' : 'interactive',
+          resolvedCwds,
           initialMessage: {
             dedupKey: request?.dedupKey ?? `call:${exchangeId}:request`,
             senderAddress: senderReturn,
@@ -1218,6 +1242,7 @@ export function install(rt) {
         const seen = await rt.knownRequest(request)
         if (seen !== undefined) return answer(seen)
       }
+      await assertBotCanReceiveAsync(rt, target, room?.id)
       const fromResult = (trigger?.role === 'reply' || Boolean(trigger?.resultRef)) && !trigger?.work
       const userTurn = rt.live.get(exec.agent?.id)?.userInput === true
       if (fromResult && !userTurn && resultRef !== undefined) {
@@ -1315,7 +1340,15 @@ export function install(rt) {
       const caller = rt.botOf(resolved.work.from)
       if (caller === undefined) refuse('The calling Bot is no longer on the team.')
       const body = absoluteLinks(question, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await rt.attachLong(body, `Question from ${sender.name}.txt`)
+      const call = resolved.work.callId === undefined ? undefined : rt.existingCoordDb?.()?.getCall(resolved.work.callId)
+      const callerWorkId = call?.parentWorkId ?? resolved.work.parent
+      const callerWork = callerWorkId === undefined ? undefined : rt.resolveWork?.(callerWorkId)?.work
+      // askBackWork writes into callerWork (the parent work), so its room/session is the
+      // delivery target; keep also checking the originating group session of the call.
+      const targetRoomId = callerWork?.roomId ?? callerWork?.room
+      const groupRoomId = call?.roomId ?? resolved.work.room
+      const extraRoomIds = groupRoomId !== undefined && groupRoomId !== targetRoomId ? [groupRoomId] : []
+      const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`, targetRoomId, callerWork?.logicalAddress, extraRoomIds)
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
       const outcome = rt.askBackWork?.(resolved.id, question, {
@@ -1401,7 +1434,7 @@ export function install(rt) {
       const worker = rt.botOf(resolved.work.to)
       if (worker === undefined) refuse('The assigned Bot is no longer on the team.')
       const body = absoluteLinks(answerText, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await rt.attachLong(body, `Answer from ${sender.name}.txt`)
+      const long = await prepareBotMessage(worker, body, `Answer from ${sender.name}.txt`, resolved.work.room, resolved.work.logicalAddress)
       if (long === undefined) return tooLong(body)
       const senderAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id }) ?? foregroundAddress(sender.id)
       const answerExchangeId = randomUUID()
@@ -1564,7 +1597,7 @@ export function install(rt) {
       const rawNote = String(args.note ?? '').trim()
       if (rawNote === '') return 'Write a note to leave.'
       const text = absoluteLinks(rawNote, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await rt.attachLong(text, `Note from ${sender.name}.txt`)
+      const long = await prepareBotMessage(target, text, `Note from ${sender.name}.txt`)
       if (long === undefined) return tooLong(text)
       await sendSilentNote({
         senderId: sender.id,
@@ -2174,6 +2207,19 @@ export function install(rt) {
       const groupId = rt.sessionOfRoom(room)
       const overflow = text.length > MESSAGE_INLINE_MAX
       if (overflow && rt.groupVaultUnavailable?.()) return 'Unlock the vault in Settings → Secrets before sending a long group post.'
+      const postRouting = {
+        mentions,
+        externalPost: true,
+        ...(notice ? { route: roomNote(), quiet: true } : named.length > 0 ? { route: roomRequest(named) } : {}),
+        ...(member ? { member: true } : {}),
+      }
+      if (overflow) {
+        try {
+          await checkGroupPostRoute(rt, room, { ...postRouting, botId: self, text })
+        } catch (failure) {
+          return `Could not post in "${room.name}": ${failure.message}`
+        }
+      }
       const publicText = overflow ? rt.redactGroupVault?.(groupId, text) ?? text : text
       const mentionBots = overflow ? Object.values(rt.state.bots) : undefined
       const postMentionRefs = mentionBots === undefined ? undefined : captureMentionRefs(stripToolCallTags(publicText), mentionBots)
@@ -2212,11 +2258,9 @@ export function install(rt) {
       let posted
       try {
         posted = await rt.postToRoom(room, sender, long.text, {
-          mentions,
-          externalPost: true,
+          ...postRouting,
           ...(exec.agent?.id ? { callerSessionId: exec.agent.id } : {}),
           ...(rt.forDuty?.(exec.agent?.id) === true ? { forDuty: true } : {}),
-          ...(notice ? { route: roomNote(), quiet: true } : named.length > 0 ? { route: roomRequest(named) } : {}),
           ...(claims ? { claims } : {}),
           ...(callerOrigin ? { callerOrigin } : {}),
           ...(reportBack ? {
@@ -2230,7 +2274,6 @@ export function install(rt) {
             ...callerRoom(exec),
             ...callerPart(exec),
           } : {}),
-          ...(member ? { member: true } : {}),
           ...(sub ? { sub } : {}),
           ...(long.length ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}), fullText: publicText } : {}),
           ...(postMentionRefs === undefined ? {} : { postMentionRefs }),

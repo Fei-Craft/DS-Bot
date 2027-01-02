@@ -4,7 +4,7 @@
 // Session→CLI-session map in state, and serves the Settings page.
 import { mkdtempSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
@@ -147,9 +147,9 @@ function ownPresetOf(rt, sessionId) {
   return spec.sandbox === 'danger-full-access' && spec.approval !== 'never' ? 'workspace-write' : spec.sandbox
 }
 
-const spawnEngineWithHooks = (kind, route, spec, hooks) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
-  : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable, ...hooks })
-    : new ClaudeEngine(route, spec, { findExecutable, ...hooks }))
+const spawnEngineWithHooks = (kind, route, spec, hooks, locate = findExecutable) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable: locate, ...hooks })
+  : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable: locate, ...hooks })
+    : new ClaudeEngine(route, spec, { findExecutable: locate, ...hooks }))
 
 function executableFingerprint(filePath) {
   if (typeof filePath !== 'string' || filePath === '') return null
@@ -165,7 +165,7 @@ function executableFingerprint(filePath) {
 export function install(rt, {
   probeSignIn: checkSignIn = probeSignIn,
   probeVersion: checkVersion = probeVersion,
-  findExecutable: locateExecutable = findExecutable,
+  findExecutable: locateExecutable = rt.config?.localAgents?.findExecutable ?? findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
   now = Date.now,
   platform = process.platform,
@@ -628,9 +628,8 @@ export function install(rt, {
   const unblockRouteBots = (route, { includeSignIn = false, customOnly = false, officialOnly = false, minBlockedBeforeMs } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     if (baseRouteOf(route) === null) return
-    const lifted = Object.values(state.bots ?? {}).filter((bot) => {
-      const blocked = bot?.blocked
-      if (blocked == null) return false
+    const matchesEntry = (bot, blocked) => {
+      if (blocked == null || typeof blocked !== 'object') return false
       if (blocked.code === 'LOCAL_AGENT_QUOTA' && blocked.provider === route) {
         if (typeof minBlockedBeforeMs === 'number' && typeof blocked.at === 'number' && blocked.at >= minBlockedBeforeMs) {
           return false
@@ -652,9 +651,43 @@ export function install(rt, {
       }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
       return false
-    })
-    if (lifted.length === 0) return
-    for (const bot of lifted) delete bot.blocked
+    }
+    const lifted = []
+    let anyChanged = false
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (bot == null) continue
+      if (typeof rt.clearBotFaults === 'function') {
+        const { changed } = rt.clearBotFaults(bot, entry => matchesEntry(bot, entry))
+        if (changed) {
+          anyChanged = true
+          if (bot.blocked === undefined) lifted.push(bot)
+        }
+        continue
+      }
+      let botChanged = false
+      if (bot.workspaceFaults != null && typeof bot.workspaceFaults === 'object' && !Array.isArray(bot.workspaceFaults)) {
+        for (const [wsScope, wsEntry] of Object.entries(bot.workspaceFaults)) {
+          if (matchesEntry(bot, wsEntry)) {
+            delete bot.workspaceFaults[wsScope]
+            botChanged = true
+          }
+        }
+        if (Object.keys(bot.workspaceFaults).length === 0) delete bot.workspaceFaults
+      }
+      if (matchesEntry(bot, bot.blocked)) {
+        delete bot.blocked
+        const remaining = Object.values(bot.workspaceFaults ?? {})
+          .filter(entry => entry != null && typeof entry === 'object')
+          .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0]
+        if (remaining !== undefined) bot.blocked = remaining
+        botChanged = true
+      }
+      if (botChanged) {
+        anyChanged = true
+        if (bot.blocked === undefined) lifted.push(bot)
+      }
+    }
+    if (!anyChanged) return
     void rt.save?.().catch(() => {})
     for (const bot of lifted) {
       void rt.releaseKickoff?.(bot)?.catch?.(error => rt.warn?.('ds-bot: greeting of %s not sent again: %s', bot.name, error))
@@ -732,14 +765,39 @@ export function install(rt, {
       }
     }
   }
+  let launchSeq = 0
+  const routeLaunchSeq = new Map()
+  const routeMissingFaultSeq = new Map()
+  const recordRouteLaunch = (route) => {
+    const seq = ++launchSeq
+    routeLaunchSeq.set(route, seq)
+    return seq
+  }
+  const sessionLaunchSeqOf = (live, sid) => {
+    if (live === undefined) return undefined
+    let worker = live.engine
+    const seen = new Set()
+    while (worker !== undefined && typeof worker.workerOf === 'function' && !seen.has(worker)) {
+      seen.add(worker)
+      const next = worker.workerOf(live.engineSession, sid)
+      if (next === undefined || next === worker) break
+      worker = next
+    }
+    if (worker !== undefined && worker !== live.engine) return worker.launchSeq
+    return live.engineSession?.launchSeq ?? worker?.launchSeq
+  }
   const spawnEngine = (kind, route, spec) => {
     const engineCustomProvider = isCustomRoute(spec)
-    return spawnEngineWithHooks(kind, route, spec, {
-      onQuotaUpdate: (r, payload, meta) => onQuotaUpdate(r, payload, {
-        customProvider: meta?.customProvider ?? engineCustomProvider,
-        ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
-      }),
-    })
+    const onLaunch = () => recordRouteLaunch(route)
+    return spawnEngineWithHooks(kind, route, spec, kind === 'acp'
+      ? { onLaunch }
+      : {
+          onLaunch,
+          onQuotaUpdate: (r, payload, meta) => onQuotaUpdate(r, payload, {
+            customProvider: meta?.customProvider ?? engineCustomProvider,
+            ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
+          }),
+        }, locateExecutable)
   }
 
   const adapter = new LocalAgentAdapter({
@@ -747,7 +805,7 @@ export function install(rt, {
     home: rt.home,
     customAgents,
     profiles,
-    findExecutable,
+    findExecutable: locateExecutable,
     spawnEngine,
     versionForBase: baseRoute => cachedVersionOf(found.get(baseRoute)),
     ensureVersionForBase,
@@ -2075,6 +2133,50 @@ export function install(rt, {
     localAgentCapability,
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
+    // Canonical backend/quota scope for cross-session fault recovery. Returns a scope string
+    // only when the session's active route and official-vs-custom backend are positively
+    // established; returns null when unverified so cross-session recovery fails closed and
+    // leaves the fault for same-session or quota-specific recovery.
+    localAgentFaultScope: (sessionId, route, { cwd, code, recordFault = false, forRecovery = false } = {}) => {
+      if (typeof route !== 'string' || !isLocalAgentRoute(route)) return undefined
+      const sid = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined
+      const live = sid === undefined ? undefined : adapter.live.get(sid)
+      const effectiveRoute = typeof live?.route === 'string' && live.route !== '' ? live.route : route
+      // Executable lookup is per CLI route regardless of workspace folder, so installing
+      // or restoring the missing CLI and succeeding on the same effective route in another
+      // folder proves recovery from LOCAL_AGENT_MISSING — but only when the executable
+      // resolves now AND the recovering session/route has fresh launch evidence after the
+      // fault (so a pre-existing warm worker never masks a deleted/unlaunchable CLI).
+      if (code === 'LOCAL_AGENT_MISSING') {
+        if (recordFault) routeMissingFaultSeq.set(effectiveRoute, ++launchSeq)
+        if (forRecovery) {
+          const spec = adapter.specOf(effectiveRoute)
+          if (spec === undefined) return null
+          if (supported() && !registeredRoutes.has(effectiveRoute)) return null
+          if (spec.profile === true && spec.id === 'grok-cli' && !grokSocketIsolationAvailable(cachedVersionOf(found.get(spec.baseRoute)))) {
+            return null
+          }
+          if (findEngineExecutable(spec, locateExecutable) === undefined) return null
+          const faultSeq = routeMissingFaultSeq.get(effectiveRoute) ?? 0
+          const observedSeq = live !== undefined ? sessionLaunchSeqOf(live, sid) : routeLaunchSeq.get(effectiveRoute)
+          if (typeof observedSeq !== 'number' || observedSeq <= faultSeq) return null
+        }
+        return `local-executable:${effectiveRoute}`
+      }
+      const spec = adapter.specOf(effectiveRoute)
+      if (spec === undefined) return null
+      const liveCwd = live?.cwd ?? (sid === undefined ? undefined : (adapter.sessionCwd(sid, effectiveRoute) ?? adapter.sessionCwd(sid, route)))
+      const resolvedCwd = typeof liveCwd === 'string' && liveCwd !== ''
+        ? resolve(liveCwd)
+        : (typeof cwd === 'string' && cwd !== '' ? resolve(cwd) : undefined)
+      if (resolvedCwd === undefined) return null
+      // ACP engines can resolve different providers/endpoints from workspace config; only
+      // match cross-session recovery when both sessions share the same route and folder.
+      if (spec.kind === 'acp' || spec.custom === true) return `local-acp:${effectiveRoute}:${resolvedCwd}`
+      const custom = live?.customProvider === true || isCustomRoute(effectiveRoute, { cwd: resolvedCwd })
+      if (custom) return `local-custom:${effectiveRoute}:${resolvedCwd}`
+      return `local-official:${effectiveRoute}`
+    },
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),
     syncLocalAgentRoutes: applyRoutes,

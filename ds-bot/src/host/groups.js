@@ -41,19 +41,17 @@ import { goalSkillPath } from './goal-skills.js'
 import { boundedDispatchStage, positiveTimeoutMs } from './dispatch-stage.js'
 import { warnPersistenceError } from './errors.js'
 import { searchGroupBook } from './group-search.js'
-import { extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
+import { checkGroupPostRoute, extractClaimKeys, hasWorkspaceFault, mergeDuplicateRevision, normalizeGoalKey, resolveFaultCwdsForBots, stripLeadingMentions } from './handoffs.js'
 import { parseBook } from './ledger.js'
 import {
   addressedMembers,
   buildRelayRunCode,
   classifyBotGroupSpeech,
-  explicitCallees,
   isCallRoute,
-  isInviteRoute,
-  isResultRoute,
   isVisibleRoute,
+  mentionsIn,
+  resolveOpeningCall,
   resolveUserInvite,
-  roomCall,
   roomResult,
   roomVisible,
   waitsOnMember,
@@ -69,7 +67,7 @@ import { GROUP_REF, output } from './tools.js'
 import { failureLine, PAUSED_CODES } from './turns.js'
 import { REPLY_ELISION, parseReplies, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
 import { viaIsIm, viaOf } from '../shared/im-platforms.js'
-import { captureMentionRefs, mentionSpans, referenceSpans, speakerOf } from '../shared/mentions.js'
+import { captureMentionRefs, referenceSpans, speakerOf } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 
 const ROOM_LOG_MAX = 60
@@ -178,37 +176,7 @@ export const isPass = text => text === '' || /^\s*[[【(（]\s*pass\s*[\]】)）
 // every room, so a bare seq would make two rooms share one entry in this host-wide table.
 export const lineWriteKeyOf = (roomId, seq) => `group-${roomId}:${seq}`
 
-// Who "@" names in order, using the same span rules as the chat bubbles.
-export const mentionsIn = (text, members, references = []) => {
-  const found = []
-  let all = false
-  for (const span of mentionSpans(text, members, { references: references.flatMap(reference => reference.labels) })) {
-    if (span.all) all = true
-    else if (!found.includes(span.bot)) found.push(span.bot)
-  }
-  return { all, found }
-}
-
-function mentionsOf(opener, everyone) {
-  if (opener.route) {
-    if (isVisibleRoute(opener.route)) return { all: false, found: [] }
-    if (isCallRoute(opener.route) && !opener.mentions) {
-      return { all: false, found: explicitCallees(opener.route, everyone, opener.botId) }
-    }
-    if (isResultRoute(opener.route) || isInviteRoute(opener.route)) {
-      return { all: false, found: addressedMembers(opener.route, everyone, opener.botId) }
-    }
-  }
-  const saved = opener?.mentions
-  if (saved === undefined || !Array.isArray(saved.ids)) return undefined
-  const byId = new Map(everyone.map(bot => [bot.id, bot]))
-  const found = []
-  for (const id of saved.ids) {
-    const bot = byId.get(id)
-    if (bot !== undefined && !found.includes(bot)) found.push(bot)
-  }
-  return { all: saved.all === true, found }
-}
+export { mentionsIn }
 
 export const referenceNote = references => (references?.length
   ? `Conversations the user referenced in this round:\n\n${references.map(reference => reference.text).join('\n\n')}`
@@ -6107,7 +6075,7 @@ export function install(rt) {
     return false
   }
 
-  const openRoomCall = (room, callerBotId, callees, { parentWorkId, callerExchangeId, follows, returnAddress, goalText, dedupExcludeExchangeId } = {}) => {
+  const openRoomCall = (room, callerBotId, callees, { parentWorkId, callerExchangeId, follows, returnAddress, goalText, dedupExcludeExchangeId, resolvedCwds } = {}) => {
     const handle = writableDb()
     if (handle === null || !callerBotId || callees.length === 0) return undefined
     const callerBot = rt.botOf(callerBotId)
@@ -6176,6 +6144,7 @@ export function install(rt) {
           if (existing === undefined || existing.roomId === room.id) continue
           if (typeof goalText !== 'string' || goalText.trim() === '') continue
           const merge = mergeDuplicateRevision(handle, {
+            rt,
             existing,
             callerBotId,
             roomId: room.id,
@@ -6185,6 +6154,7 @@ export function install(rt) {
             senderAddress: `room:${room.id}:${callerBotId}`,
             senderBotId: callerBotId,
             senderName: callerBot?.name ?? 'teammate',
+            resolvedCwds,
             extraPayload: { imOrigin: mergeOrigin ?? null },
           })
           dup.merged = merge.merged === true
@@ -6296,6 +6266,7 @@ export function install(rt) {
         if (existing === undefined || existing.roomId === room.id) continue
         if (typeof goalText !== 'string' || goalText.trim() === '') continue
         const merge = mergeDuplicateRevision(handle, {
+          rt,
           existing,
           callerBotId,
           roomId: room.id,
@@ -6305,6 +6276,7 @@ export function install(rt) {
           senderAddress: `room:${room.id}:${callerBotId}`,
           senderBotId: callerBotId,
           senderName: callerBot?.name ?? 'teammate',
+          resolvedCwds,
           extraPayload: { imOrigin: mergeOrigin ?? null },
         })
         dup.merged = merge.merged === true
@@ -6336,7 +6308,7 @@ export function install(rt) {
   // never into a paused work, never across caller/room boundaries, nothing merged for a
   // duplicate inside the same room where the post already stands in the room log).
   const dedupeInviteSpeakers = (room, callerBotId, speakers, goalText, opts = {}) => {
-    const { priorDuplicates, excludeExchangeId, fullText, files, postOrigin } = opts
+    const { priorDuplicates, excludeExchangeId, fullText, files, postOrigin, resolvedCwds } = opts
     const hasPostOrigin = Object.hasOwn(opts, 'postOrigin')
     // A post already deduped at admission (a queued cold-round post) never scans or merges
     // again: the admission-time outcome is the single point of decision, so the input is
@@ -6383,6 +6355,7 @@ export function install(rt) {
         if (existing === undefined || existing.roomId === room.id) continue
         if (typeof goalText !== 'string' || goalText.trim() === '') continue
         const merge = mergeDuplicateRevision(handle, {
+          rt,
           existing,
           callerBotId,
           roomId: room.id,
@@ -6392,6 +6365,7 @@ export function install(rt) {
           senderAddress: `room:${room.id}:${callerBotId}`,
           senderBotId: callerBotId,
           senderName: callerBot?.name ?? 'teammate',
+          resolvedCwds,
           extraPayload: {
             imOrigin: mergeOrigin ?? null,
             ...(Array.isArray(files) && files.length > 0 ? { files } : {}),
@@ -9208,6 +9182,7 @@ export function install(rt) {
     via,
     trust,
     ledgerDispatchSeq,
+    resolvedCwds,
   } = {}) {
     if (Number.isInteger(ledgerDispatchSeq)) {
       const book = bookOf(round.roomId)
@@ -9237,7 +9212,7 @@ export function install(rt) {
     let childWorkByBot = existingChildren
     let duplicates = []
     if (by !== undefined && !resultOnly && resumeWorkId === undefined && childWorkByBot === undefined && room !== undefined) {
-      const opened = openRoomCall(room, by, callees, { parentWorkId, callerExchangeId, follows, returnAddress, goalText, dedupExcludeExchangeId })
+      const opened = openRoomCall(room, by, callees, { parentWorkId, callerExchangeId, follows, returnAddress, goalText, dedupExcludeExchangeId, resolvedCwds })
       if (opened?.cycle === true) {
         return { cycle: true, target: opened.target }
       }
@@ -10382,60 +10357,10 @@ export function install(rt) {
   // - Explicit Bot `call`/`request` -> `call`
   // - Settled `result` -> wakes fixed caller ONLY
   // - `visible`/`note` / `quiet` / plain Bot message without explicit call -> `[]` (0 wakes)
-  function openingCall(room, opener) {
-    const everyone = room.members.map(rt.botOf).filter(Boolean)
-    const members = everyone.filter(bot => bot.id !== opener.botId)
-    const admin = members.find(bot => rt.isAdminOf(room, bot.id))
-    const at = (speakers, kind = 'invite', ordered = false) => ({ speakers, kind, ordered })
-    if (opener.kickoff) return at(admin ? [admin] : [], 'invite')
-    if (opener.quiet) return at([], 'visible')
-    if (opener.route) {
-      if (isVisibleRoute(opener.route)) return at([], 'visible')
-      if (isResultRoute(opener.route)) return at(addressedMembers(opener.route, everyone, opener.botId), 'result')
-      if (isCallRoute(opener.route)) return at(explicitCallees(opener.route, everyone, opener.botId), opener.externalPost ? 'invite' : 'call', opener.route.ordered === true)
-      if (isInviteRoute(opener.route)) return at(addressedMembers(opener.route, everyone, opener.botId), 'invite', opener.route.ordered === true)
-    }
-    if (opener.done || opener.stopped || opener.failed) {
-      return at(members.filter(bot => bot.id === opener.askedBy), 'result')
-    }
-    if (opener.goal !== undefined) return at(admin ? [admin] : [], 'invite')
-
-    // Bot-authored post without an explicit `call` or `result` envelope:
-    // Only `post_to_group` carrying explicit `mentions` (non-notice request) can open work;
-    // ordinary Bot replies / progress / late posts never parse body `@Name` into new wakes.
-    if (opener.botId !== undefined) {
-      if (opener.late || opener.progress) {
-        return at(opener.askedBy ? members.filter(bot => bot.id === opener.askedBy) : [], opener.askedBy ? 'result' : 'visible')
-      }
-      const saved = mentionsOf(opener, everyone)
-      if (saved !== undefined) {
-        const postKind = opener.externalPost ? 'invite' : 'call'
-        const found = saved.found.filter(bot => bot.id !== opener.botId)
-        if (found.length > 0 && !saved.all) return at(found, postKind)
-        if (saved.all && !opener.member) return at(members, postKind)
-        if (opener.member) return at(found, postKind)
-        if (room.mode === 'admin' && admin) return at([admin], postKind)
-        const ordered = admin ? [admin, ...members.filter(bot => bot !== admin)] : members
-        return at(ordered, postKind, ordered.length > 1)
-      }
-      return at([], 'visible')
-    }
-
-    // Watch event delivered to a group: never treat as a user message, never parse
-    // untrusted `@Name` mentions in event body, and wake only the group admin (or first
-    // member if no admin) so one coordinator triages the event safely.
-    if (opener.eventSource === true) {
-      return at(admin ? [admin] : (everyone.length > 0 ? [everyone[0]] : []), 'invite')
-    }
-
-    // User message -> `invite`.
-    const mentions = mentionsIn(opener.text ?? '', everyone, opener.references)
-    const invite = resolveUserInvite({ members: everyone, adminId: room.admin, mode: room.mode, mentions })
-    return at(addressedMembers(invite, everyone), 'invite', invite.ordered === true)
-  }
+  const openingCall = (room, opener) => resolveOpeningCall(rt, room, opener)
   const openingSpeakers = (room, opener) => openingCall(room, opener).speakers
 
-  function callPost(room, round, sender, text, extra) {
+  function callPost(room, round, sender, text, extra, { resolvedCwds } = {}) {
     if (round === undefined || round.closed || round.abort?.signal.aborted) {
       rt.warn?.('ds-bot: group %s callPost skipped for closed/aborted round (kind=%s)', room?.id, extra?.route?.kind ?? 'none')
       return 'closed'
@@ -10510,6 +10435,7 @@ export function install(rt) {
         goalText: text,
         activitySeq: extra.logged,
         dedupExcludeExchangeId: extra.exchangeId,
+        ...(resolvedCwds === undefined ? {} : { resolvedCwds }),
         ...(postTrust ? { trust: postTrust } : {}),
       })
       // The relay resolved — after `callIn`'s transaction committed any real children, so
@@ -10535,7 +10461,7 @@ export function install(rt) {
     // single outcome instead of scanning and merging again.
     const deduped = admissionDuplicateIds !== undefined
       ? { speakers, duplicates: [] }
-      : dedupeInviteSpeakers(room, sender.id, speakers, text, { excludeExchangeId: extra.exchangeId, fullText: extra.fullText, files: extra.files })
+      : dedupeInviteSpeakers(room, sender.id, speakers, text, { excludeExchangeId: extra.exchangeId, fullText: extra.fullText, files: extra.files, resolvedCwds })
     const admittedSpeakers = deduped.speakers
     if (admittedSpeakers.length === 0) {
       return deduped.duplicates.length > 0 ? 'duplicate' : true
@@ -11482,177 +11408,221 @@ export function install(rt) {
       const droppedRelayParent = post.parentWorkId ?? post.parentBatchKey
       if (droppedRelayParent !== undefined) clearPendingChildRelay(droppedRelayParent, post.exchangeId)
     }
+    const abortOpeningLoop = () => {
+      for (const item of posts) {
+        const droppedParent = item?.parentWorkId ?? item?.parentBatchKey
+        if (droppedParent !== undefined) clearPendingChildRelay(droppedParent, item.exchangeId)
+      }
+      dropRoundInvites(round)
+      for (const slot of round.slots) finishExternalInvites(room.id, slot, 'stopped')
+    }
     const multiPost = actionable.length > 1
-    for (const post of actionable) {
-      // The pipeline below decides this post synchronously end to end (no `await` inside
-      // the loop): clearing it from the in-flight lane first can never open a visibility
-      // gap, and every `continue` inside the loop still drops it exactly once.
-      clearDequeuedPost(holder, room.id, post)
-      const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
-      if (post.resumedPause === true || resumedIds !== undefined) {
-        for (const wId of resumedIds ?? []) {
-          const work = getRoomWork(wId)
-          const peer = work ? rt.botOf(work.botId) : undefined
-          if (peer && room.members.includes(peer.id)) {
-            callIn(round, [peer], 'the user continued after a pause', work.meta?.callerBotId, {
-              existingChildren: new Map([[peer.id, work.workId]]),
-              userOriginated: true,
-            })
-          }
-        }
-        continue
-      }
-      const poster = post.botId === undefined ? undefined : rt.botOf(post.botId)
-      const opened = openingCall(room, post)
-      const afterSeq = post._afterSeq ?? (typeof post.logged === 'number' ? post.logged + 1 : startSeq)
-      const { kind, ordered } = opened
-      const externalInvite = kind === 'invite' && namedExternalPost(post)
-      if (externalInvite) {
-        await lineWrites.get(lineWriteKey(room, afterSeq - 1))?.catch(() => {})
-        if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
-          for (const slot of round.slots) finishExternalInvites(room.id, slot, 'stopped')
-          return
-        }
-      }
-      // A post deduped at admission carries its final speaker outcome: its deduped members
-      // are never woken, however long the post queued, and nothing is scanned or merged
-      // a second time (the admission-time merge is the single one).
-      const admissionDuplicateIds = post.dedupAdmitted === true ? new Set((post.dedupDuplicateIds ?? []).filter(Boolean)) : undefined
-      const doneBotsForPost = Number.isInteger(post.ledgerDispatchSeq)
-        ? dispatchedState?.dispatchedBots?.get(post.ledgerDispatchSeq)
-        : undefined
-      const skipSpeakerIds = doneBotsForPost === undefined || doneBotsForPost.size === 0
-        ? post.skipSpeakerIds
-        : new Set([...(post.skipSpeakerIds ?? []), ...doneBotsForPost])
-      const speakers = (admissionDuplicateIds === undefined
-        ? opened.speakers
-        : opened.speakers.filter(peer => !admissionDuplicateIds.has(peer.id)))
-        .filter(peer => !(skipSpeakerIds?.has?.(peer.id)))
-      let admittedSpeakersForPost
-      // The queued-relay marker clears whether or not any speaker survived: a post whose
-      // every target was deduplicated (at admission or in `openRoomCall` below) opens NO
-      // child work, and the parent must not keep waiting on a relay that resolved to
-      // nothing. Clearing happens AFTER `callIn` — its transaction registers real children
-      // first — so the orphan re-check never beats the child creation.
-      const relayParentId = kind === 'call' && poster !== undefined ? (post.parentWorkId ?? post.parentBatchKey) : undefined
-      if (speakers.length > 0) {
-        const postNote = post.kickoff ? 'the group was just created'
-          : post.eventSource === true ? 'a Watch event arrived in the group'
-          : post.goal === 'draft' ? 'the user wants to set a goal for this group'
-          : post.goal === 'nudge' ? 'goal check'
-          : post.goal === 'resume' ? 'the user resumed the goal'
-          : post.done ? `${post.name ?? 'a member'} finished the work you asked for`
-          : undefined
-        const postTrust = roomPostTrust(post)
-        if (kind === 'result') {
-          const resultWorkId = post.parentWorkId ?? post.batch ?? post.route?.callId ?? post.route?.batch
-          const resultWork = resultWorkId ? db()?.getWork(resultWorkId) : undefined
-          const isNested = post.resumeWorkId !== undefined || isCallWork(resultWork)
-          if (!isNested && resultWorkId !== undefined && hasDeliveredResultWake(resultWorkId)) {
+    try {
+      for (const post of actionable) {
+        // Keep `post` visible in the in-flight dequeued lane across any `await` in this
+        // iteration (line-write drain, async workspace-fault cwd resolution) so concurrent
+        // private/group admission dedup sees it until `callIn` / `dedupeInviteSpeakers`
+        // decides it synchronously. Clearing right before the synchronous decision avoids
+        // self-matching even when `exchangeId` is absent with zero `await` gap, and
+        // `finally` guarantees cleanup on every `continue`, abort `return`, or error.
+        try {
+          const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
+          if (post.resumedPause === true || resumedIds !== undefined) {
+            for (const wId of resumedIds ?? []) {
+              const work = getRoomWork(wId)
+              const peer = work ? rt.botOf(work.botId) : undefined
+              if (peer && room.members.includes(peer.id)) {
+                callIn(round, [peer], 'the user continued after a pause', work.meta?.callerBotId, {
+                  existingChildren: new Map([[peer.id, work.workId]]),
+                  userOriginated: true,
+                })
+              }
+            }
             continue
           }
-          const resumeWorkId = post.resumeWorkId ?? (isNested ? resultWorkId : undefined)
-          const resumeBy = post.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
-          const wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
-          const note = wake ? finishedNote(wake.names) : postNote
-          const resTrust = wakeResultTrust(room, wake, post)
-          for (const member of speakers) {
-            callIn(round, [member], note, undefined, resumeWorkId !== undefined
-              ? { ordered, resumeWorkId, resumeBy, ...(resTrust ? { trust: resTrust } : {}) }
-              : { ordered, resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
-            if (wake !== undefined) giveResults(round, member.id, wake, resumeWorkId, post.throughSeq)
-            attachResultWake(round, member.id, {
-              resultWorkId: !isNested ? resultWorkId : undefined,
-              workId: resumeWorkId,
-              pendingPost: {
-                ...post,
-                ...(resTrust ? { trust: resTrust } : {}),
-                askedBy: member.id,
-                route: roomResult(member.id, resultWorkId),
-                ...(typeof post.logged === 'number'
-                  ? { logged: post.logged }
-                  : typeof post._afterSeq === 'number'
-                    ? { logged: post._afterSeq - 1 }
-                    : {}),
-              },
-            })
+          const poster = post.botId === undefined ? undefined : rt.botOf(post.botId)
+          const opened = openingCall(room, post)
+          const afterSeq = post._afterSeq ?? (typeof post.logged === 'number' ? post.logged + 1 : startSeq)
+          const { kind, ordered } = opened
+          const externalInvite = kind === 'invite' && namedExternalPost(post)
+          if (externalInvite) {
+            await lineWrites.get(lineWriteKey(room, afterSeq - 1))?.catch(() => {})
+            if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+              abortOpeningLoop()
+              return
+            }
+            if (isPostStoppedByRoomGen(room, post)) continue
           }
-        } else if (kind === 'call' && poster !== undefined) {
-          const callParentId = post.parentWorkId ?? post.parentBatchKey
-          const callResult = callIn(round, speakers, postNote ?? `${poster.name} delegated a task to you`, poster.id, {
-            ordered,
-            parentWorkId: callParentId,
-            callerExchangeId: post.callerExchangeId,
-            follows: post.route?.follows,
-            returnAddress: post.returnAddress,
-            goalText: post.text,
-            activitySeq: afterSeq - 1,
-            dedupExcludeExchangeId: post.exchangeId,
-            ...(postTrust ? { trust: postTrust } : {}),
-          })
-          if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
-          // Only actually-admitted peers count for goal accounting and scoped reports:
-          // a duplicate peer's execution lives elsewhere and was never scheduled here.
-          const duplicateIds = new Set((callResult?.duplicates ?? []).map(item => item.peer?.id).filter(Boolean))
-          admittedSpeakersForPost = duplicateIds.size === 0 ? speakers : speakers.filter(member => !duplicateIds.has(member.id))
-          if (rt.isAdminOf(room, poster.id)) for (const member of admittedSpeakersForPost) rt.goalTaskWorking?.(room.id, member.id)
-          expandScopedReports(room.id, poster.id, admittedSpeakersForPost)
-        } else if (poster !== undefined && admissionDuplicateIds === undefined) {
-          // A Bot-authored invite inside a round: dedupe before anyone is woken, exactly as
-          // `callPost` does — a post that queued for a cold round carries its admission-time
-          // outcome (`dedupAdmitted`), so its speakers are already final and nothing merges twice.
-          const deduped = dedupeInviteSpeakers(room, poster.id, speakers, post.text ?? '', { excludeExchangeId: post.exchangeId, fullText: post.fullText, files: post.files })
-          // The speakers this invite arms execute the post's task with no work row of their
-          // own: register the invite's input (text + poster) so private-DM admission dedup
-          // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
-          // here, and without registration a repeat private delegation re-ran the task.
-          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, activitySeq: afterSeq - 1, externalInvite, ...(postTrust ? { trust: postTrust } : {}) })
-          if (rt.isAdminOf(room, poster.id)) {
-            for (const member of deduped.speakers) rt.goalTaskWorking?.(room.id, member.id)
-          }
-          expandScopedReports(room.id, poster.id, deduped.speakers)
-        } else {
-          // The speakers this invite arms — including every SURVIVOR of a partially deduped
-          // cold-round post (`dedupAdmitted` arrived here without passing through
-          // `dedupeInviteSpeakers` again) — execute the post's task with no work row of
-          // their own: register the invite with its poster identity so the original
-          // poster's private-DM admission dedup sees the execution while it runs.
-          const userMentions = userPost(post) ? mentionsIn(post.text ?? '', everyone, post.references) : undefined
-          const fallbackNote = userMentions !== undefined
-            ? (userMentions.all || userMentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user')
-            : 'new message in the group'
-          const postRpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
-          const postInboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
-          const pendingNativeLedger = !Number.isInteger(post.ledgerDispatchSeq) && userPost(post) && (postRpcId !== undefined || postInboxId !== undefined)
-            ? findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: postInboxId, rpcId: postRpcId })
+          // A post deduped at admission carries its final speaker outcome: its deduped members
+          // are never woken, however long the post queued, and nothing is scanned or merged
+          // a second time (the admission-time merge is the single one).
+          const admissionDuplicateIds = post.dedupAdmitted === true ? new Set((post.dedupDuplicateIds ?? []).filter(Boolean)) : undefined
+          const doneBotsForPost = Number.isInteger(post.ledgerDispatchSeq)
+            ? dispatchedState?.dispatchedBots?.get(post.ledgerDispatchSeq)
             : undefined
-          const effectiveLedgerSeq = Number.isInteger(post.ledgerDispatchSeq) ? post.ledgerDispatchSeq : pendingNativeLedger?.seq
-          callIn(round, speakers, postNote ?? fallbackNote, undefined, {
-            ordered,
-            inviteText: post.fullText ?? post.text ?? '',
-            activitySeq: afterSeq - 1,
-            externalInvite,
-            ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
-            ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
-            ...(post.schedule === true ? { schedule: true } : {}),
-            ...(externalViaOf(post) !== undefined ? { via: externalViaOf(post) } : {}),
-            ...(postTrust ? { trust: postTrust } : {}),
-            ...(Number.isInteger(effectiveLedgerSeq) ? { ledgerDispatchSeq: effectiveLedgerSeq } : {}),
-          })
-          if (poster !== undefined && rt.isAdminOf(room, poster.id)) {
-            for (const member of speakers) rt.goalTaskWorking?.(room.id, member.id)
+          const skipSpeakerIds = doneBotsForPost === undefined || doneBotsForPost.size === 0
+            ? post.skipSpeakerIds
+            : new Set([...(post.skipSpeakerIds ?? []), ...doneBotsForPost])
+          const speakers = (admissionDuplicateIds === undefined
+            ? opened.speakers
+            : opened.speakers.filter(peer => !admissionDuplicateIds.has(peer.id)))
+            .filter(peer => !(skipSpeakerIds?.has?.(peer.id)))
+          let admittedSpeakersForPost
+          // The queued-relay marker clears whether or not any speaker survived: a post whose
+          // every target was deduplicated (at admission or in `openRoomCall` below) opens NO
+          // child work, and the parent must not keep waiting on a relay that resolved to
+          // nothing. Clearing happens AFTER `callIn` — its transaction registers real children
+          // first — so the orphan re-check never beats the child creation.
+          const relayParentId = kind === 'call' && poster !== undefined ? (post.parentWorkId ?? post.parentBatchKey) : undefined
+          if (speakers.length > 0) {
+            const postNote = post.kickoff ? 'the group was just created'
+              : post.eventSource === true ? 'a Watch event arrived in the group'
+              : post.goal === 'draft' ? 'the user wants to set a goal for this group'
+              : post.goal === 'nudge' ? 'goal check'
+              : post.goal === 'resume' ? 'the user resumed the goal'
+              : post.done ? `${post.name ?? 'a member'} finished the work you asked for`
+              : undefined
+            const postTrust = roomPostTrust(post)
+            if (kind === 'result') {
+              const resultWorkId = post.parentWorkId ?? post.batch ?? post.route?.callId ?? post.route?.batch
+              const resultWork = resultWorkId ? db()?.getWork(resultWorkId) : undefined
+              const isNested = post.resumeWorkId !== undefined || isCallWork(resultWork)
+              if (!isNested && resultWorkId !== undefined && hasDeliveredResultWake(resultWorkId)) {
+                continue
+              }
+              const resumeWorkId = post.resumeWorkId ?? (isNested ? resultWorkId : undefined)
+              const resumeBy = post.resumeBy ?? (isNested ? resultWork?.meta?.callerBotId : undefined)
+              const wake = post.wakeSnapshot ?? wakeSnapshotOfParent(resultWorkId)
+              const note = wake ? finishedNote(wake.names) : postNote
+              const resTrust = wakeResultTrust(room, wake, post)
+              for (const member of speakers) {
+                callIn(round, [member], note, undefined, resumeWorkId !== undefined
+                  ? { ordered, resumeWorkId, resumeBy, ...(resTrust ? { trust: resTrust } : {}) }
+                  : { ordered, resultOnly: true, ...(resTrust ? { trust: resTrust } : {}) })
+                if (wake !== undefined) giveResults(round, member.id, wake, resumeWorkId, post.throughSeq)
+                attachResultWake(round, member.id, {
+                  resultWorkId: !isNested ? resultWorkId : undefined,
+                  workId: resumeWorkId,
+                  pendingPost: {
+                    ...post,
+                    ...(resTrust ? { trust: resTrust } : {}),
+                    askedBy: member.id,
+                    route: roomResult(member.id, resultWorkId),
+                    ...(typeof post.logged === 'number'
+                      ? { logged: post.logged }
+                      : typeof post._afterSeq === 'number'
+                        ? { logged: post._afterSeq - 1 }
+                        : {}),
+                  },
+                })
+              }
+            } else if (kind === 'call' && poster !== undefined) {
+              let mergeResolvedCwds
+              if (speakers.some(peer => hasWorkspaceFault(rt, peer))) {
+                mergeResolvedCwds = await resolveFaultCwdsForBots(rt, speakers)
+                if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+                  abortOpeningLoop()
+                  return
+                }
+                if (isPostStoppedByRoomGen(room, post)) {
+                  if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
+                  continue
+                }
+              }
+              clearDequeuedPost(holder, room.id, post)
+              const callParentId = post.parentWorkId ?? post.parentBatchKey
+              const callResult = callIn(round, speakers, postNote ?? `${poster.name} delegated a task to you`, poster.id, {
+                ordered,
+                parentWorkId: callParentId,
+                callerExchangeId: post.callerExchangeId,
+                follows: post.route?.follows,
+                returnAddress: post.returnAddress,
+                goalText: post.text,
+                activitySeq: afterSeq - 1,
+                dedupExcludeExchangeId: post.exchangeId,
+                ...(mergeResolvedCwds === undefined ? {} : { resolvedCwds: mergeResolvedCwds }),
+                ...(postTrust ? { trust: postTrust } : {}),
+              })
+              if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, post.exchangeId)
+              // Only actually-admitted peers count for goal accounting and scoped reports:
+              // a duplicate peer's execution lives elsewhere and was never scheduled here.
+              const duplicateIds = new Set((callResult?.duplicates ?? []).map(item => item.peer?.id).filter(Boolean))
+              admittedSpeakersForPost = duplicateIds.size === 0 ? speakers : speakers.filter(member => !duplicateIds.has(member.id))
+              if (rt.isAdminOf(room, poster.id)) for (const member of admittedSpeakersForPost) rt.goalTaskWorking?.(room.id, member.id)
+              expandScopedReports(room.id, poster.id, admittedSpeakersForPost)
+            } else if (poster !== undefined && admissionDuplicateIds === undefined) {
+              // A Bot-authored invite inside a round: dedupe before anyone is woken, exactly as
+              // `callPost` does — a post that queued for a cold round carries its admission-time
+              // outcome (`dedupAdmitted`), so its speakers are already final and nothing merges twice.
+              let mergeResolvedCwds
+              if (speakers.some(peer => hasWorkspaceFault(rt, peer))) {
+                mergeResolvedCwds = await resolveFaultCwdsForBots(rt, speakers)
+                if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+                  abortOpeningLoop()
+                  return
+                }
+                if (isPostStoppedByRoomGen(room, post)) continue
+              }
+              clearDequeuedPost(holder, room.id, post)
+              const deduped = dedupeInviteSpeakers(room, poster.id, speakers, post.text ?? '', { excludeExchangeId: post.exchangeId, fullText: post.fullText, files: post.files, resolvedCwds: mergeResolvedCwds })
+              // The speakers this invite arms execute the post's task with no work row of their
+              // own: register the invite's input (text + poster) so private-DM admission dedup
+              // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
+              // here, and without registration a repeat private delegation re-ran the task.
+              callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, activitySeq: afterSeq - 1, externalInvite, ...(postTrust ? { trust: postTrust } : {}) })
+              if (rt.isAdminOf(room, poster.id)) {
+                for (const member of deduped.speakers) rt.goalTaskWorking?.(room.id, member.id)
+              }
+              expandScopedReports(room.id, poster.id, deduped.speakers)
+            } else {
+              // The speakers this invite arms — including every SURVIVOR of a partially deduped
+              // cold-round post (`dedupAdmitted` arrived here without passing through
+              // `dedupeInviteSpeakers` again) — execute the post's task with no work row of
+              // their own: register the invite with its poster identity so the original
+              // poster's private-DM admission dedup sees the execution while it runs.
+              const userMentions = userPost(post) ? mentionsIn(post.text ?? '', everyone, post.references) : undefined
+              const fallbackNote = userMentions !== undefined
+                ? (userMentions.all || userMentions.found.length > 0 ? 'the user mentioned you' : 'new message from the user')
+                : 'new message in the group'
+              const postRpcId = typeof post.rpcId === 'string' && post.rpcId.trim() !== '' ? post.rpcId.trim() : undefined
+              const postInboxId = typeof post.messageId === 'string' && post.messageId.trim() !== '' ? post.messageId.trim() : undefined
+              const pendingNativeLedger = !Number.isInteger(post.ledgerDispatchSeq) && userPost(post) && (postRpcId !== undefined || postInboxId !== undefined)
+                ? findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: postInboxId, rpcId: postRpcId })
+                : undefined
+              const effectiveLedgerSeq = Number.isInteger(post.ledgerDispatchSeq) ? post.ledgerDispatchSeq : pendingNativeLedger?.seq
+              callIn(round, speakers, postNote ?? fallbackNote, undefined, {
+                ordered,
+                inviteText: post.fullText ?? post.text ?? '',
+                activitySeq: afterSeq - 1,
+                externalInvite,
+                ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
+                ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
+                ...(post.schedule === true ? { schedule: true } : {}),
+                ...(externalViaOf(post) !== undefined ? { via: externalViaOf(post) } : {}),
+                ...(postTrust ? { trust: postTrust } : {}),
+                ...(Number.isInteger(effectiveLedgerSeq) ? { ledgerDispatchSeq: effectiveLedgerSeq } : {}),
+              })
+              if (poster !== undefined && rt.isAdminOf(room, poster.id)) {
+                for (const member of speakers) rt.goalTaskWorking?.(room.id, member.id)
+              }
+              if (poster !== undefined) expandScopedReports(room.id, poster.id, speakers)
+            }
+          } else if (Number.isInteger(post.ledgerDispatchSeq) && (skipSpeakerIds === undefined || skipSpeakerIds.size === 0)) {
+            markRoomLedgerDispatched(room, post.ledgerDispatchSeq, { all: true })
           }
-          if (poster !== undefined) expandScopedReports(room.id, poster.id, speakers)
+          if (relayParentId !== undefined && speakers.length === 0) clearPendingChildRelay(relayParentId, post.exchangeId)
+          if (post.reportBack && poster !== undefined) {
+            if (multiPost) trackScopedReport(room, poster, post, (admittedSpeakersForPost ?? speakers).map(member => member.id), afterSeq)
+            else trackRoundReport(room, post, afterSeq)
+          }
+          admittedSpeakersForPost = undefined
+        } finally {
+          clearDequeuedPost(holder, room.id, post)
         }
-      } else if (Number.isInteger(post.ledgerDispatchSeq) && (skipSpeakerIds === undefined || skipSpeakerIds.size === 0)) {
-        markRoomLedgerDispatched(room, post.ledgerDispatchSeq, { all: true })
       }
-      if (relayParentId !== undefined && speakers.length === 0) clearPendingChildRelay(relayParentId, post.exchangeId)
-      if (post.reportBack && poster !== undefined) {
-        if (multiPost) trackScopedReport(room, poster, post, (admittedSpeakersForPost ?? speakers).map(member => member.id), afterSeq)
-        else trackRoundReport(room, post, afterSeq)
-      }
-      admittedSpeakersForPost = undefined
+    } catch (error) {
+      abortOpeningLoop()
+      throw error
     }
 
     if (hasUserPost) resumePausedRoomWorks(room, round, { reason: 'user_message' })
@@ -12385,16 +12355,9 @@ export function install(rt) {
     const presented = presentedFiles(postExtra.presented)
     if (presented.length > 0) postExtra.presented = presented
     else delete postExtra.presented
-    if (!postExtra.route && (postExtra.done || postExtra.stopped || postExtra.failed || postExtra.resumed)) {
-      postExtra.route = postExtra.askedBy && !postExtra.quiet ? roomResult(postExtra.askedBy, postExtra.parentWorkId) : roomVisible()
-    }
-    if (!postExtra.route && postExtra.mentions && postExtra.quiet !== true) {
-      const { speakers, ordered } = openingCall(room, { ...postExtra, botId: sender.id, text })
-      postExtra.route = speakers.length
-        ? { ...roomCall(speakers.map(bot => bot.id)), ...(ordered ? { ordered: true } : {}) }
-        : roomVisible()
-    }
-    if (!postExtra.route) postExtra.route = roomVisible()
+    const resolvedCwds = new Map()
+    postExtra.route = await checkGroupPostRoute(rt, room, { ...postExtra, botId: sender.id, text }, { resolvedCwds })
+    const mergeResolvedCwds = resolvedCwds.size > 0 ? resolvedCwds : undefined
 
     const postOrigin = imOrigin ?? callerOrigin
     const noticeOnly = postExtra.resumed === true || (postExtra.stopped === true && !postExtra.askedBy) || (postExtra.failed !== undefined && !postExtra.askedBy)
@@ -12504,7 +12467,7 @@ export function install(rt) {
             return externalInviteReply ? { seq: record.seq } : undefined
           }
         }
-        callOutcome = callPost(room, running, sender, text, typeof loggedSeq === 'number' ? { ...postExtra, logged: loggedSeq } : postExtra)
+        callOutcome = callPost(room, running, sender, text, typeof loggedSeq === 'number' ? { ...postExtra, logged: loggedSeq } : postExtra, { resolvedCwds: mergeResolvedCwds })
         if (callOutcome === 'closed' && !isVisibleRoute(postExtra.route)) {
           const aborted = running.abort?.signal.aborted === true || runningRound(room.id)?.abort?.signal.aborted === true
           if (aborted) {
@@ -12644,7 +12607,7 @@ export function install(rt) {
         const coldMergeOrigin = (originUpdate.tainted || taintedIm || postExtra.proactiveOrigin === true)
           ? { mixed: true }
           : postOrigin
-        const deduped = dedupeInviteSpeakers(room, sender.id, opening.speakers, text, { excludeExchangeId: exchangeId, fullText: postExtra.fullText, files, postOrigin: coldMergeOrigin })
+        const deduped = dedupeInviteSpeakers(room, sender.id, opening.speakers, text, { excludeExchangeId: exchangeId, fullText: postExtra.fullText, files, postOrigin: coldMergeOrigin, resolvedCwds: mergeResolvedCwds })
         if (deduped.duplicates.length > 0) {
           postExtra.dedupAdmitted = true
           postExtra.dedupDuplicateIds = deduped.duplicates.map(item => item.peer?.id).filter(Boolean)

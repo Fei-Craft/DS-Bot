@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
@@ -12,7 +13,7 @@ import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { install as installParts } from '../src/host/parts.js'
-import { HANDOFF_ACK, SOURCE_KIND } from '../src/host/constants.js'
+import { HANDOFF_ACK, MESSAGE_INLINE_MAX, SOURCE_KIND } from '../src/host/constants.js'
 import { estimateTokens } from '../src/host/text.js'
 
 let rt
@@ -38,11 +39,13 @@ function team({ group = false } = {}) {
 
 // Services for a full apply(): resolveAgent returns a per-Session agent that
 // records followup/steer/inject/cancel calls.
-async function start(seed) {
+async function start(seed, config = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-messages-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
   const ctx = fakeContext()
   const agents = new Map()
+  let registeredAdapter
+  const registeredRoutes = new Set()
   const agentOf = (sessionId) => {
     if (!agents.has(sessionId)) {
       const calls = []
@@ -74,7 +77,27 @@ async function start(seed) {
     return agents.get(sessionId)
   }
   Object.assign(ctx, {
-    llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+    llm: {
+      listProviders: () => [...registeredRoutes].map(id => ({ id })),
+      listModels: async () => [],
+      resolveModelInfo: async () => ({}),
+      ...(config.registerLocalAgents ? {
+        registerAdapter: (routes, adapter) => {
+          registeredAdapter = adapter
+          registeredRoutes.clear()
+          for (const r of routes) registeredRoutes.add(r)
+          return {
+            replace(next) {
+              registeredRoutes.clear()
+              for (const r of next) registeredRoutes.add(r)
+            },
+            dispose() {
+              registeredRoutes.clear()
+            },
+          }
+        },
+      } : {}),
+    },
     workspaceRegistry: {
       get: () => undefined,
       resolveByPath: async () => undefined,
@@ -96,7 +119,8 @@ async function start(seed) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home })
+  const { registerLocalAgents: _reg, ...rtConfig } = config
+  rt = createRuntime(ctx, { home, ...rtConfig })
   let seq = 0
   const emit = (id, type, data, extra) => {
     if (type === 'turn/start') agentOf(id).status = 'running'
@@ -129,10 +153,1416 @@ async function start(seed) {
   }
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await tool('list_bots', {}, 'a')
-  return { rt, ctx, agents, agentOf, emit, fire, tool, call, exchanges, home, openRawDb, stop }
+  return { rt, ctx, agents, agentOf, emit, fire, tool, call, exchanges, home, getLocalAdapter: () => registeredAdapter, openRawDb, stop }
 }
 
 const textOf = content => content.map(block => block.text ?? '').join('\n')
+
+test('a model or ACP fault refuses new messages until recovery and keeps request receipts replayable', async (t) => {
+  const { rt, emit, agentOf, tool, exchanges, stop } = await start(team())
+  t.after(stop)
+  const request = { to: 'Writer', goal: 'write the report', request_id: 'report', deliver_to: 'me' }
+  const fail = (turn, code) => {
+    emit('b', 'turn/start', { turn })
+    emit('b', 'turn/end', { turn, reason: { kind: 'error', error: { code, message: 'private diagnostic' } } })
+  }
+  fail(1, 'AUTH')
+  const roster = await tool('list_bots', { bot: 'Writer' }, 'a')
+  assert.match(roster, /now: faulted/)
+  assert.doesNotMatch(roster, /private diagnostic|AUTH|now: idle/)
+  const refused = /^Error: Not sent: Writer is faulted/
+  await assert.rejects(tool('delegate_work', request, 'a'), refused)
+  await assert.rejects(tool('delegate_work', { ...request, when: 'queue', deliver_to: 'user' }, 'a'), refused)
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'read later' }, 'a'), refused)
+  assert.equal(rt.coordDb.listCalls({}).length, 0)
+  assert.equal(rt.coordDb.peekReady({ botId: 'b' }).length, 0)
+  assert.deepEqual(await exchanges(), [])
+  assert.deepEqual(agentOf('b').calls, [])
+
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.statusOf('b'), 'idle')
+  rt.botOf('b').sessionMissing = 'b'
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'check' }, 'a'), refused)
+  rt.botOf('b').sessionMissing = 'previous-part'
+  assert.equal(rt.statusOf('b'), 'idle')
+  delete rt.botOf('b').sessionMissing
+  fail(3, 'LOCAL_AGENT_EXIT')
+  await assert.rejects(tool('delegate_work', request, 'a'), refused)
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  fail(5, 'SERVER')
+  const receipt = await tool('delegate_work', request, 'a')
+  assert.match(receipt, /^Delegated work/)
+  rt.blockBot('b', undefined, { code: 'LOCAL_AGENT_SIGNIN' })
+  assert.equal(await tool('delegate_work', request, 'a'), receipt)
+  assert.equal(agentOf('b').calls.length, 1)
+})
+
+test('a fault while preparing a message leaves the request id available after repair', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  const request = { to: 'Writer', goal: 'check this', request_id: 'check', deliver_to: 'me' }
+  const attach = rt.attachLong
+  rt.attachLong = async (...args) => {
+    rt.blockBot('b', undefined, { code: 'LOCAL_AGENT_ERROR' })
+    return attach(...args)
+  }
+  await assert.rejects(tool('delegate_work', request, 'a'), /Writer is faulted/)
+  assert.equal(rt.coordDb.listCalls({}).length, 0)
+  rt.attachLong = attach
+  await rt.dismissBlocked('b')
+  assert.match(await tool('delegate_work', request, 'a'), /^Delegated work/)
+})
+
+test('group calls reject faulted recipients before posting, including implicit and mixed targets', async (t) => {
+  const seed = team({ group: true })
+  seed.bots.c = { id: 'c', name: 'Editor', sessionId: 'c', createdAt: 3 }
+  seed.rooms.r1.members.push('c')
+  seed.rooms.r1.sessions.a = 'ga'
+  seed.rooms.r1.admin = 'b'
+  seed.bots.b.blocked = { code: 'LOCAL_AGENT_ERROR', roomId: 'r1', sessionId: 'gb', at: 1 }
+  const { rt, tool, agentOf, stop } = await start(seed)
+  t.after(stop)
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'draft' }, 'ga'), /Writer is faulted/)
+  for (const message of ['draft', '@Writer draft', '@Editor @Writer draft', '@all draft']) {
+    assert.match(await tool('post_to_group', { group: 'Ops', message, intent: 'request' }, 'a'), /Writer is faulted/)
+  }
+  assert.deepEqual(agentOf('r1').calls, [])
+  assert.equal(rt.coordDb.listCalls({}).length, 0)
+  assert.equal(rt.roomOf('r1').log?.length ?? 0, 0)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer FYI', intent: 'notice' }, 'a'), /as a notice/)
+  assert.equal(agentOf('r1').calls.length, 1)
+})
+
+const teamWithTwoGroups = () => {
+  const seed = team({ group: true })
+  seed.rooms.r1.sessions.a = 'ga'
+  seed.rooms.r2 = { ...seed.rooms.r1, id: 'r2', name: 'Planning', sessions: { a: 'pa', b: 'pb' } }
+  return seed
+}
+
+test('a missing private session does not fault a healthy group session', async (t) => {
+  const { rt, tool, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+  rt.botOf('b').sessionMissing = 'b'
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'Private note' }, 'a'), /Writer is faulted/)
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Review the plan' }, 'ga'), /Called Writer in "Ops"/)
+  assert.equal(rt.botOf('b').sessionMissing, 'b')
+})
+
+test('a stalled background rollover blocks its own task but not healthy private chat', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.botOf('b').tasks = [{
+    id: 'review', sessionId: 'task-current', status: 'running', segments: [{ sessionId: 'task-earlier' }],
+  }]
+  rt.state.switching['task-earlier'] = { botId: 'b', next: 'task-current', stalled: true }
+  assert.equal(rt.blockBot('b', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'Private note' }, 'a'), /^Left a silent note/)
+  assert.equal(rt.botOf('b').blocked?.code, 'PART_SWITCH_FAILED')
+
+  const { workId } = rt.openCall({ callerBotId: 'a', calleeBotId: 'b', title: 'Review the plan', sessionId: 'task-current' })
+  assert.equal(rt.askBackWork(workId, 'Which plan?').status, 'asked')
+  await assert.rejects(tool('answer_work', { work_id: workId, answer: 'The roadmap' }, 'a'), /Writer is faulted/)
+  assert.equal(rt.resolveWork(workId).work.state, 'need_input')
+
+  rt.state.switching.b = { botId: 'b', stalled: true }
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'Second private note' }, 'a'), /Writer is faulted/)
+})
+
+test('a healthy in-progress rollover is not faulted by another thread PART_SWITCH_FAILED', async (t) => {
+  const { rt, emit, tool, stop } = await start(team())
+  t.after(stop)
+  rt.botOf('b').tasks = [{
+    id: 'review', sessionId: 'task-current', title: 'Review', status: 'running', segments: [{ sessionId: 'task-earlier' }],
+  }]
+  rt.state.switching['task-earlier'] = { botId: 'b', next: 'task-current', stalled: true }
+  assert.equal(rt.blockBot('b', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+
+  // Healthy private chat rollover is running concurrently with the stalled task switch.
+  rt.state.switching['b-earlier'] = { botId: 'b', next: 'b' }
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'Healthy private rollover' }, 'a'), /^Left a silent note/)
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Healthy private work', deliver_to: 'me' }, 'a'), /^Delegated work/)
+
+  // Unrelated task with a stalled switch keeps bot.blocked until no stalled switch remains,
+  // even while the healthy private rollover is still in state.switching.
+  delete rt.state.switching['task-earlier']
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+})
+
+test('list_bots reports the exact faulted scope matching message admission', async (t) => {
+  const { rt, tool, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+
+  // Private chat sessionMissing: list_bots scopes fault to own chat; group delegation still works.
+  rt.botOf('b').sessionMissing = 'b'
+  const privateMissing = await tool('list_bots', { bot: 'Writer' }, 'a')
+  assert.match(privateMissing, /now: faulted in its own chat/)
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Review the plan' }, 'ga'), /Called Writer in "Ops"/)
+
+  delete rt.botOf('b').sessionMissing
+  assert.equal(rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+  const groupFaulted = await tool('list_bots', { bot: 'Writer' }, 'a')
+  assert.match(groupFaulted, /now: faulted in group "Ops"/)
+  assert.doesNotMatch(groupFaulted, /now: faulted, cannot receive messages from other Bots until repaired/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+})
+
+for (const code of ['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'PART_SWITCH_FAILED']) {
+  test(`a group ${code} never faults other conversations or clears on a DM turn`, async (t) => {
+    const { rt, emit, tool, stop } = await start(teamWithTwoGroups())
+    t.after(stop)
+    assert.equal(rt.blockBot('gb', undefined, { code }), true)
+    if (code === 'PART_SWITCH_FAILED') assert.match(rt.statusOf('b'), /^faulted in group "Ops"/)
+    else assert.equal(rt.statusOf('b'), 'idle')
+    assert.match(await tool('note_bot', { to: 'Writer', note: 'read later' }, 'a'), /^Left a silent note/)
+    emit('b', 'turn/start', { turn: 1 })
+    emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    assert.equal(rt.botOf('b').blocked?.code, code)
+
+    const post = group => tool('post_to_group', { group, message: '@Writer plan', intent: 'request', report_back: false }, 'a')
+    if (code === 'PART_SWITCH_FAILED') {
+      await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'draft' }, 'ga'), /Writer is faulted/)
+      assert.match(await post('Ops'), /Writer is faulted/)
+    } else {
+      assert.match(await post('Ops'), /^Posted in "Ops"/)
+    }
+    assert.match(await post('Planning'), /^Posted in "Planning"/)
+    assert.equal(rt.botOf('b').blocked?.code, code)
+  })
+}
+
+test('a group model or ACP fault blocks every conversation until a successful turn in another chat with matching scope', async (t) => {
+  const sharedDir = mkdtempSync(join(tmpdir(), 'ds-bot-shared-scope-'))
+  const codexHome = mkdtempSync(join(tmpdir(), 'ds-bot-codex-home-'))
+  const savedCodexHome = process.env.CODEX_HOME
+  const savedOpenAiBaseUrl = process.env.OPENAI_BASE_URL
+  process.env.CODEX_HOME = codexHome
+  delete process.env.OPENAI_BASE_URL
+  t.after(() => {
+    if (savedCodexHome === undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME = savedCodexHome
+    if (savedOpenAiBaseUrl === undefined) delete process.env.OPENAI_BASE_URL
+    else process.env.OPENAI_BASE_URL = savedOpenAiBaseUrl
+    rmSync(sharedDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(codexHome, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'deepseek/deepseek-chat'
+  seed.bots.b.workDir = sharedDir
+  seed.rooms.r1.workDir = sharedDir
+  seed.rooms.r2.workDir = sharedDir
+  const { rt, emit, tool, stop } = await start(seed)
+  t.after(stop)
+  const note = () => tool('note_bot', { to: 'Writer', note: 'read later' }, 'a')
+  const post = () => tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a')
+  for (const [code, session, model] of [
+    ['LOCAL_AGENT_EXIT', 'b', 'local-codex-cli/gpt-5.4'],
+    ['QUOTA', 'pb', 'deepseek/deepseek-chat'],
+  ]) {
+    rt.botOf('b').appliedModel = model
+    assert.equal(rt.blockBot('gb', undefined, { code }), true)
+    assert.match(rt.statusOf('b'), /^faulted/)
+    await assert.rejects(note(), /Writer is faulted/)
+    assert.match(await post(), /Writer is faulted/)
+    emit(session, 'turn/start', { turn: 1 })
+    emit(session, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    assert.equal(rt.botOf('b').blocked, undefined)
+    assert.match(await note(), /^Left a silent note/)
+  }
+  assert.match(await post(), /^Posted in "Planning"/)
+})
+
+test('a stale pre-fault turn completing in another session never clears a newer model or ACP fault', async (t) => {
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'deepseek/deepseek-chat'
+  const { rt, emit, tool, stop } = await start(seed)
+  t.after(stop)
+  // Turn 1 in DM starts BEFORE the group fault happens.
+  emit('b', 'turn/start', { turn: 1 })
+  assert.equal(rt.blockBot('gb', undefined, { code: 'AUTH' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'AUTH')
+
+  // Completing the older pre-fault DM turn must NOT clear the newer AUTH fault.
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'AUTH')
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'Still faulted' }, 'a'), /Writer is faulted/)
+
+  // A new turn started AFTER the fault completing DOES prove recovery and clears it.
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'Now healthy' }, 'a'), /^Left a silent note/)
+})
+
+test('cross-session completion on a custom API backend, failover route, or unverified scope never clears a group quota fault', async (t) => {
+  const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-ops-official-'))
+  const dmCustomDir = mkdtempSync(join(tmpdir(), 'ds-bot-dm-custom-'))
+  const claudeCfgDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-cfg-'))
+  const savedEnv = {
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+    ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+  }
+  process.env.CLAUDE_CONFIG_DIR = claudeCfgDir
+  delete process.env.ANTHROPIC_BASE_URL
+  delete process.env.ANTHROPIC_AUTH_TOKEN
+  delete process.env.ANTHROPIC_API_KEY
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(dmCustomDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(claudeCfgDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  // Configure a project-level custom API backend in the DM workspace while Ops stays on official subscription.
+  mkdirSync(join(dmCustomDir, '.claude'), { recursive: true })
+  writeFileSync(join(dmCustomDir, '.claude', 'settings.json'), JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: 'https://custom-proxy.example.test' },
+  }))
+
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'local-claude-code/claude-sonnet-4-6'
+  seed.bots.b.workDir = dmCustomDir
+  seed.rooms.r1.workDir = opsDir
+  seed.rooms.r2.workDir = opsDir
+  const { rt, emit, tool, stop } = await start(seed)
+  t.after(stop)
+
+  // Verify real localAgentFaultScope separates official subscription vs custom API workspace vs missing cwd.
+  assert.equal(rt.localAgentFaultScope('gb', 'local-claude-code', { cwd: opsDir }), 'local-official:local-claude-code')
+  assert.equal(rt.localAgentFaultScope('b', 'local-claude-code', { cwd: dmCustomDir }), `local-custom:local-claude-code:${dmCustomDir}`)
+  assert.equal(rt.localAgentFaultScope('gb', 'local-claude-code', {}), null)
+
+  // 1. Ops exhausts official subscription quota.
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
+
+  // 2. DM turn succeeds on its custom API backend — must NOT clear the Ops official quota fault.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer handle Ops', intent: 'request', report_back: false }, 'a'),
+    /Writer is faulted/,
+  )
+
+  // 3. Another group (Planning, sharing the same verified official subscription scope) succeeding DOES clear it.
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+
+  // 3b. A custom-API workspace fault in DM (`local-custom:...`) faults DM only while official-subscription Ops stays open.
+  assert.equal(rt.blockBot('b', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  assert.match(rt.statusOf('b'), /^faulted in its own chat/)
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'DM custom backend faulted' }, 'a'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer official Ops stays open', intent: 'request', report_back: false }, 'a'), /^Posted in "Ops"/)
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+
+  // 4. When scope cannot be verified (e.g. unverified ACP/missing scope), cross-session never clears; same-session does.
+  const origScope = rt.localAgentFaultScope
+  rt.localAgentFaultScope = () => null
+  t.after(() => { rt.localAgentFaultScope = origScope })
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  emit('pb', 'turn/start', { turn: 2 })
+  emit('pb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
+  emit('gb', 'turn/start', { turn: 2 })
+  emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+})
+
+test('LOCAL_AGENT_MISSING requires fresh CLI launch evidence across sessions so a warm ACP worker cannot mask a deleted binary', async (t) => {
+  const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-acp-ops-'))
+  const teamDir = mkdtempSync(join(tmpdir(), 'ds-bot-acp-team-'))
+  const binDir = mkdtempSync(join(tmpdir(), 'ds-bot-acp-bin-'))
+  const fakeAcpPath = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
+  const fakeAgyBin = join(binDir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+  if (process.platform === 'win32') {
+    writeFileSync(fakeAgyBin, `@echo off\r\nif "%~1"=="acp" (\r\n  "${process.execPath}" "${fakeAcpPath}"\r\n  exit /b %ERRORLEVEL%\r\n)\r\necho 1.6.0\r\n`)
+  } else {
+    writeFileSync(fakeAgyBin, `#!/bin/sh\nif [ "$1" = "acp" ]; then\n  exec "${process.execPath}" "${fakeAcpPath}"\nfi\necho 1.6.0\n`)
+    chmodSync(fakeAgyBin, 0o755)
+  }
+
+  let exePresent = true
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'local-antigravity/default'
+  seed.bots.b.workDir = teamDir
+  seed.rooms.r1.workDir = opsDir
+  seed.rooms.r2.workDir = teamDir
+  const { rt, emit, tool, getLocalAdapter, stop } = await start(seed, {
+    registerLocalAgents: true,
+    localAgents: {
+      findExecutable: name => (exePresent && name === 'agy' ? fakeAgyBin : undefined),
+    },
+  })
+  const adapter = getLocalAdapter()
+  t.after(async () => {
+    await adapter?.dispose?.()
+    await stop()
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(binDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  assert.ok(adapter, 'local-agents adapter must be registered')
+  const runAcpTurn = async (sessionId, text) => {
+    const events = []
+    for await (const ev of adapter.stream({
+      sessionId,
+      session: { id: sessionId },
+      provider: 'local-antigravity',
+      model: 'default',
+      messages: [{ id: `m-${sessionId}-${Date.now()}`, role: 'user', content: [{ type: 'text', text }] }],
+      tools: [],
+      signal: new AbortController().signal,
+    })) {
+      events.push(ev)
+    }
+    return events
+  }
+
+  assert.equal(
+    rt.localAgentFaultScope('gb', 'local-antigravity', { code: 'LOCAL_AGENT_MISSING' }),
+    'local-executable:local-antigravity',
+  )
+  assert.equal(
+    rt.localAgentFaultScope('gb', 'local-antigravity', { cwd: opsDir, code: 'LOCAL_AGENT_QUOTA' }),
+    `local-acp:local-antigravity:${opsDir}`,
+  )
+
+  // 1. Private chat 'b' starts a warm per-session Antigravity worker while the CLI is present.
+  await runAcpTurn('b', 'warm up private worker')
+  assert.ok(adapter.live.has('b'), 'private chat worker must remain warm')
+
+  // 2. Remove the CLI executable without stopping 'b's running worker; cold group Ops ('gb') fails to launch.
+  exePresent = false
+  await assert.rejects(
+    runAcpTurn('gb', 'cold group turn'),
+    err => err?.code === 'LOCAL_AGENT_MISSING',
+  )
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_MISSING' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'blocked while missing' }, 'a'), /Writer is faulted/)
+
+  // 3. Private chat 'b' completes a turn on its pre-existing warm worker while CLI is still gone:
+  //    MUST NOT clear the group's LOCAL_AGENT_MISSING fault.
+  await runAcpTurn('b', 'turn on existing warm worker while CLI missing')
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'still blocked after warm worker turn' }, 'a'), /Writer is faulted/)
+
+  // 4. Restore the CLI executable; reusing the pre-fault warm worker 'b' still has no fresh launch evidence.
+  exePresent = true
+  await runAcpTurn('b', 'reused pre-fault warm worker after restore')
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+
+  // 5. A cold session in another folder (Planning 'pb' in teamDir, different from Ops's opsDir)
+  //    performs a fresh launch of the restored CLI and completes: CLEARS the LOCAL_AGENT_MISSING fault.
+  await runAcpTurn('pb', 'fresh cold launch after restore')
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'recovered after fresh launch' }, 'a'), /^Left a silent note/)
+
+  // 5b. A nested ACP recovery worker under a pre-fault warm outer worker DOES provide
+  //     fresh launch evidence even while `engineSession._worker` still points to the warm parent.
+  const liveB = adapter.live.get('b')
+  const outerWorker = liveB.engine.workerOf(liveB.engineSession, 'b')
+  assert.ok(outerWorker !== undefined, 'private chat must have a pre-fault outer ACP worker')
+  exePresent = false
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_MISSING' }), true)
+  exePresent = true
+  // Warm outer worker alone still fails recovery.
+  emit('b', 'turn/start', { turn: 3 })
+  emit('b', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+  // Opening a recovery worker inside `outerWorker` records a post-fault launchSeq on the leaf worker.
+  const recoveredSession = await outerWorker.openInRecoveryWorker('b', { cwd: teamDir, resumeId: undefined })
+  recoveredSession._worker = outerWorker
+  liveB.engineSession = recoveredSession
+  assert.equal(
+    rt.localAgentFaultScope('b', 'local-antigravity', { code: 'LOCAL_AGENT_MISSING', forRecovery: true }),
+    'local-executable:local-antigravity',
+    'nested leaf recovery worker launchSeq must satisfy fresh-launch check',
+  )
+  emit('b', 'turn/start', { turn: 4 })
+  emit('b', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined, 'completion on nested recovery worker must clear LOCAL_AGENT_MISSING')
+
+  // 6. By contrast, a workspace-scoped ACP fault (LOCAL_AGENT_QUOTA) in Ops does NOT clear from a turn in teamDir,
+  //    AND only conversations in Ops's workspace folder are faulted (healthy DM & Planning in teamDir stay open).
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  assert.match(rt.statusOf('b'), /^faulted in group "Ops"/)
+  assert.equal(rt.statusOf('b', { viewerBotId: 'outsider' }), 'idle', 'non-members must not see faulted unjoined group name')
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer handle Ops', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'healthy DM folder stays open' }, 'a'), /^Left a silent note/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer plan in healthy folder', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+  emit('pb', 'turn/start', { turn: 2 })
+  emit('pb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
+  emit('gb', 'turn/start', { turn: 2 })
+  emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+})
+
+test('scoped PART_SWITCH_FAILED, group pauses, and workspace faults do not overwrite an active global fault, and retired blocks drop order metadata', async (t) => {
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'deepseek/deepseek-chat'
+  const { rt, emit, tool, stop } = await start(seed)
+  t.after(stop)
+
+  assert.equal(rt.blockBot('b', undefined, { code: 'AUTH' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'AUTH')
+  // Neither PART_SWITCH_FAILED nor a group pause may overwrite an active global AUTH fault.
+  assert.equal(rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' }), false)
+  assert.equal(rt.blockBot('gb', undefined, { code: 'TURN_PAUSED_LOOP' }), false)
+  assert.equal(rt.botOf('b').blocked?.code, 'AUTH')
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'still globally faulted' }, 'a'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // WeakMap lifecycle: deleting bot.blocked directly and installing a new block with the
+  // exact same `at` timestamp must not inherit the retired block's causal order.
+  const firstAt = rt.botOf('b').blocked.at
+  emit('pb', 'turn/start', { turn: 1 })
+  delete rt.botOf('b').blocked
+  rt.botOf('b').blocked = { code: 'QUOTA', provider: 'deepseek', sessionId: 'gb', roomId: 'r1', at: firstAt }
+  // Turn 1 started AFTER firstAt (since >= firstAt), so a newly injected block with no
+  // WeakMap entry uses timestamp comparison rather than the retired entry's higher order.
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+})
+
+test('admitUserDelegation rejects a revisable foreground duplicate when the callee is faulted', async (t) => {
+  const seed = team()
+  seed.bots.b.appliedModel = 'deepseek/deepseek-chat'
+  const { rt, stop } = await start(seed)
+  t.after(stop)
+
+  const fg = rt.ensureForegroundWorkForBot('b')
+  rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'seed-user-goal',
+    senderAddress: 'bot:a:fg',
+    senderBotId: 'a',
+    bodyPreview: 'Ship the release notes',
+    payload: { goalKey: 'ship the release notes' },
+    priority: 'foreground',
+    wake: false,
+  })
+  assert.equal(rt.blockBot('b', undefined, { code: 'AUTH' }), true)
+  assert.throws(
+    () => rt.admitUserDelegation({
+      callerBotId: 'a',
+      calleeBotId: 'b',
+      title: 'Ship the release notes',
+      dedupKey: 'dup-user-goal',
+      senderAddress: 'bot:a:fg',
+      senderBotId: 'a',
+      senderName: 'Chief',
+      text: 'Ship the release notes',
+      bodyPreview: 'Ship the release notes',
+      payload: {},
+      fgWorkId: fg.workId,
+    }),
+    err => /Writer is faulted/.test(err.message) && err.requestOutcome === 'unsent',
+  )
+})
+
+test('list_bots hides group fault names from non-Main callers outside that group', async (t) => {
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { id: 'c', name: 'Editor', role: 'Edit', sessionId: 'c', createdAt: 3 }
+  seed.rooms.r2.members = [...seed.rooms.r2.members, 'c']
+  seed.rooms.r2.sessions.c = 'pc'
+  const { rt, tool, stop } = await start(seed)
+  t.after(stop)
+
+  rt.state.switching['gb-earlier'] = { botId: 'b', roomId: 'r1', stalled: true }
+  assert.equal(rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+
+  // Non-Main Editor is only in Planning, not Ops: Ops name and fault must not leak.
+  const outsideView = await tool('list_bots', { bot: 'Writer' }, 'c')
+  assert.doesNotMatch(outsideView, /Ops/)
+  assert.match(outsideView, /now: idle/)
+
+  // Main Bot Chief (and Ops members) still see the scoped group fault.
+  const mainView = await tool('list_bots', { bot: 'Writer' }, 'a')
+  assert.match(mainView, /now: faulted in group "Ops"/)
+})
+
+test('healthy private chat stays unblocked when a stalled background rollover fails its manual retry', async (t) => {
+  const { rt, ctx, tool, stop } = await start(team())
+  t.after(stop)
+  rt.botOf('b').tasks = [{
+    id: 'review', sessionId: 'task-current', title: 'Review', status: 'running', segments: [{ sessionId: 'task-earlier' }],
+  }]
+  rt.state.switching['task-earlier'] = { botId: 'b', next: 'task-current', stalled: true }
+  assert.equal(rt.blockBot('b', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    if (sessionId === 'task-earlier') throw new Error('temporary storage glitch')
+    return origResolve(sessionId)
+  }
+
+  // Manual retry clears `stalled`, fails moving held input on attempt 1, and preserves `repairPending`.
+  const retry = await rt.retryStalledPartSwitches({ botId: 'b', sessionId: 'b' })
+  assert.equal(retry.attempted, true)
+  assert.equal(retry.recovered, false)
+  assert.equal(rt.state.switching['task-earlier'].stalled, undefined)
+  assert.equal(rt.state.switching['task-earlier'].repairPending, true)
+
+  // Healthy private DM must still accept notes and delegations while the broken task stays faulted.
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'Private note after failed retry' }, 'a'), /^Left a silent note/)
+  const { workId } = rt.openCall({ callerBotId: 'a', calleeBotId: 'b', title: 'Review the plan', sessionId: 'task-current' })
+  assert.equal(rt.askBackWork(workId, 'Which plan?').status, 'asked')
+  await assert.rejects(tool('answer_work', { work_id: workId, answer: 'The roadmap' }, 'a'), /Writer is faulted/)
+  assert.equal(rt.botOf('b').blocked?.code, 'PART_SWITCH_FAILED')
+})
+
+test('recoverMissingSession clears PART_SWITCH_FAILED instead of leaving a zombie block for healthy concurrent switches', async (t) => {
+  const { rt, ctx, stop } = await start(team())
+  t.after(stop)
+  rt.state.switching['b-earlier'] = { botId: 'b', next: 'b' }
+  rt.botOf('b').blocked = { code: 'PART_SWITCH_FAILED', sessionId: 'b', at: 1 }
+
+  const missingErr = () => Object.assign(new Error('session "b" not found'), {
+    name: 'SessionPersistenceNotFoundError',
+    code: 'SESSION_QUERY_SESSION_NOT_FOUND',
+  })
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    if (sessionId === 'b') throw missingErr()
+    return origResolve(sessionId)
+  }
+  ctx.sessionController.events = async ({ address }) => {
+    if (address?.sessionId === 'b') throw missingErr()
+    return []
+  }
+  const recovered = await rt.recoverMissingSession('b')
+  assert.equal(recovered.recovered, true)
+  assert.equal(rt.botOf('b').blocked, undefined, 'healthy in-progress switch must not retain a zombie PART_SWITCH_FAILED block')
+})
+
+test('single-slot bot.blocked overwritten by another room never masks a stalled PART_SWITCH_FAILED', async (t) => {
+  const { rt, tool, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+  rt.state.switching['gb-earlier'] = { botId: 'b', roomId: 'r1', stalled: true }
+  assert.equal(rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+  // Planning hits a loop pause, overwriting the single `bot.blocked` slot.
+  assert.equal(rt.blockBot('pb', undefined, { code: 'TURN_PAUSED_LOOP' }), true)
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+
+  // Ops still has a stalled rollover and must reject calls while Planning and DM stay open.
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'draft in Ops' }, 'ga'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer draft', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'DM stays healthy' }, 'a'), /^Left a silent note/)
+})
+
+test('group request repeating active private work rejects when the private session is missing while distinct group work succeeds', async (t) => {
+  const { rt, tool, agentOf, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+
+  // Chief starts active private work on Writer's foreground chat.
+  const delegated = await tool('delegate_work', { to: 'Writer', goal: 'Review the Q4 budget', deliver_to: 'me' }, 'a')
+  assert.match(delegated, /^Delegated work/)
+  const privateWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 20 })
+    .find(work => work.roomId == null)
+  assert.ok(privateWork, 'expected active private work for Writer')
+  const inboxBefore = rt.coordDb.listInbox(privateWork.workId, { limit: 50 }).length
+
+  // Writer's private chat becomes missing while Ops group session remains healthy.
+  rt.botOf('b').sessionMissing = 'b'
+
+  // Repeating the private request in Ops would redirect as a revision into the missing private chat -> must reject before posting.
+  const repeatedPost = await tool('post_to_group', { group: 'Ops', message: '@Writer Review the Q4 budget', intent: 'request', report_back: false }, 'a')
+  assert.match(repeatedPost, /Writer is faulted/)
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'Review the Q4 budget' }, 'ga'), /Writer is faulted/)
+  assert.equal(agentOf('r1').calls.length, 0)
+  assert.equal(rt.coordDb.listInbox(privateWork.workId, { limit: 50 }).length, inboxBefore, 'no revision may be written into a missing private session')
+
+  // Distinct group request in Ops does NOT collide with private work -> must succeed.
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Check deployment metrics' }, 'ga'), /Called Writer in "Ops"/)
+})
+
+test('long group requests check implicit and explicit recipients before saving an attachment and recheck after saving', async (t) => {
+  const seed = team({ group: true })
+  seed.rooms.r1.admin = 'b'
+  const { rt, ctx, tool, agentOf, stop } = await start(seed)
+  t.after(stop)
+  const store = fakeAttachments()
+  const originalGet = ctx.get.bind(ctx)
+  ctx.get = name => name === 'attachments' ? store : originalGet(name)
+  const post = (prefix, intent = 'request') => tool('post_to_group', {
+    group: 'Ops', message: prefix + 'draft '.repeat(MESSAGE_INLINE_MAX), intent,
+  }, 'a')
+  rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' })
+  for (const prefix of ['', '@Writer ', '@all ']) assert.match(await post(prefix), /Writer is faulted/)
+  assert.equal(store.files.size, 0)
+  assert.deepEqual(agentOf('r1').calls, [])
+  assert.match(await post('@Writer ', 'notice'), /as a notice/)
+  assert.equal(store.files.size, 1)
+  await rt.dismissBlocked('b')
+  const saveFile = store.saveFile
+  store.saveFile = async (file) => {
+    const ref = await saveFile(file)
+    rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' })
+    return ref
+  }
+  assert.match(await post('@Writer '), /Writer is faulted/)
+  assert.equal(store.files.size, 2)
+  assert.equal(agentOf('r1').calls.length, 1)
+})
+
+test('workspace-scoped ACP faults survive a second workspace fault or global fault clear until repaired', async (t) => {
+  const seed = teamWithTwoGroups()
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-fault-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-fault-wsb-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+  })
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = wsA
+  seed.rooms.r2.workDir = wsB
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Workspace A (Ops) faults first.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsA down' } } })
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer work in wsA', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer work in wsB', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+
+  // Workspace B (Planning) also faults; single bot.blocked moves to r2, but r1 MUST remain faulted.
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsB down' } } })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer still down in wsA', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer down in wsB', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // Recovering Planning (wsB) unblocks Planning and promotes Ops (wsA) back to bot.blocked.
+  emit('pb', 'turn/start', { turn: 2 })
+  emit('pb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1')
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer wsB ok again', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer wsA still faulted', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // A subsequent global AUTH fault overwrites bot.blocked; lifting AUTH via unblockBots must still leave wsA faulted.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'AUTH', message: 'auth err' } } })
+  rt.unblockBots({ ref: 'local-devin-cli' })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1')
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer wsA still faulted after auth lift', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // Recovering Ops (wsA) finally clears both bot.workspaceFaults and bot.blocked.
+  emit('gb', 'turn/start', { turn: 2 })
+  emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+  assert.equal(rt.botOf('b').workspaceFaults, undefined)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer wsA recovered', intent: 'request', report_back: false }, 'a'), /^Posted in "Ops"/)
+})
+
+test('moving a faulted group to a new folder unblocks healthy turns and limits fallback to the original session', async (t) => {
+  const seed = teamWithTwoGroups()
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-move-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-move-wsb-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+  })
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = wsA
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  let resolveScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+  rt.localAgentFaultScope = (...args) => resolveScope(...args)
+
+  // Writer faults in Ops while Ops works in wsA.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsA down' } } })
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer in wsA', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // Ops moves to wsB and Writer gets a fresh session in wsB (simulating followFolder part switch).
+  await rt.updateRoom('r1', { workDir: wsB })
+  rt.roomOf('r1').sessions.b = 'gb-wsb'
+  rt.groupOwners.set('gb-wsb', { botId: 'b', roomId: 'r1' })
+  // Even while the old wsA fault record stays in workspaceFaults, Ops in wsB is NOT blocked.
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer in wsB', intent: 'request', report_back: false }, 'a'), /^Posted in "Ops"/)
+
+  // When scope resolution returns null, fallback matches ONLY the original session ('gb'), never 'gb-wsb'.
+  resolveScope = () => null
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1'), true)
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb-wsb', 'r1'), false)
+})
+
+test('removing a Bot from or deleting its latest faulted group promotes remaining workspace faults, and failed delete restores them', async (t) => {
+  const seed = teamWithTwoGroups()
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-promo-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-promo-wsb-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+  })
+  seed.bots.c = { ...seed.bots.b, id: 'c', name: 'Helper', sessionId: 'c' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = wsA
+  seed.rooms.r2.workDir = wsB
+  seed.rooms.r2.members = ['a', 'b', 'c']
+  seed.rooms.r2.sessions.c = 'pc'
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Fault Ops (wsA) first, then Planning (wsB) so Planning owns primary bot.blocked.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsA down' } } })
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsB down' } } })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+
+  // 1. Failed deletion of Ops (r1, whose workspace fault is NOT primary) must restore its workspaceFaults entry.
+  const origSave = rt.save
+  rt.save = async (opts = {}) => {
+    const revert = opts.stage?.()
+    revert?.()
+    throw new Error('simulated disk failure')
+  }
+  await assert.rejects(() => rt.deleteRoom('r1'), /simulated disk failure/)
+  rt.save = origSave
+  assert.ok(rt.roomOf('r1'), 'Ops remains intact after failed delete')
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2', 'primary fault remains Planning')
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1'), true, 'non-primary Ops workspace fault survives failed delete')
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer still blocked', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+
+  // 2. Removing Writer from Planning (latest faulted group) promotes Ops fault into primary bot.blocked.
+  await rt.updateRoom('r2', { members: ['a', 'c'] })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1', 'removing Bot from latest faulted group must promote remaining workspace fault')
+
+  // 3. Re-add Writer to Planning, fault Planning again, then delete Planning -> promotes Ops fault into bot.blocked.
+  await rt.updateRoom('r2', { members: ['a', 'b', 'c'] })
+  rt.roomOf('r2').sessions.b = 'pb2'
+  rt.groupOwners.set('pb2', { botId: 'b', roomId: 'r2' })
+  emit('pb2', 'turn/start', { turn: 1 })
+  emit('pb2', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsB down again' } } })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+  await rt.deleteRoom('r2')
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1', 'deleting latest faulted group must promote remaining workspace fault')
+  assert.equal(Object.keys(rt.botOf('b').workspaceFaults ?? {}).length, 1)
+})
+
+test('clearBotFaults clears matching ACP sign-in workspace faults and promotes unrelated remaining faults', async (t) => {
+  const seed = teamWithTwoGroups()
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-signin-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-signin-wsb-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+  })
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = wsA
+  seed.rooms.r2.workDir = wsB
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Ops faults with LOCAL_AGENT_ERROR, Planning faults with LOCAL_AGENT_SIGNIN.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'wsA error' } } })
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_SIGNIN', message: 'sign in' } } })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+
+  // Clearing LOCAL_AGENT_SIGNIN clears Planning's workspace fault AND promotes Ops's unrelated fault.
+  const res = rt.clearBotFaults(rt.botOf('b'), entry => entry.code === 'LOCAL_AGENT_SIGNIN' && entry.provider === 'local-devin-cli')
+  assert.equal(res.changed, true)
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1')
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer signed in', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer still errored', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+})
+
+test('promoted workspace fault keeps its original workspace key across restart and does not block a moved group', async (t) => {
+  const wsA = mkdtempSync(join(tmpdir(), 'dsb-restart-wsa-'))
+  const wsB = mkdtempSync(join(tmpdir(), 'dsb-restart-wsb-'))
+  const wsC = mkdtempSync(join(tmpdir(), 'dsb-restart-wsc-'))
+  t.after(() => {
+    rmSync(wsA, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsB, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(wsC, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const scopeA = `local-acp:local-devin-cli:${wsA}`
+  const scopeB = `local-acp:local-devin-cli:${wsB}`
+  const faultA = { code: 'LOCAL_AGENT_ERROR', provider: 'local-devin-cli', sessionId: 'gb', roomId: 'r1', at: 1000 }
+  const faultB = { code: 'LOCAL_AGENT_ERROR', provider: 'local-devin-cli', sessionId: 'pb', roomId: 'r2', at: 2000 }
+
+  // Simulate state reloaded after a restart where Ops already moved from wsA to healthy wsC
+  // and `blockedOrder` is empty, with cloned objects (no shared object identity).
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { ...seed.bots.b, id: 'c', name: 'Helper', sessionId: 'c' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.bots.b.blocked = { ...faultB }
+  seed.bots.b.workspaceFaults = { [scopeA]: { ...faultA }, [scopeB]: { ...faultB } }
+  seed.rooms.r1.workDir = wsC
+  seed.rooms.r2.workDir = wsB
+  seed.rooms.r2.members = ['a', 'b', 'c']
+  seed.rooms.r2.sessions.c = 'pc'
+
+  const { rt, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Removing Writer from Planning promotes Ops's saved fault (wsA) into bot.blocked.
+  await rt.updateRoom('r2', { members: ['a', 'c'] })
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r1')
+  assert.equal(rt.blockedFaultScope(rt.botOf('b')), scopeA, 'promoted fault must preserve original wsA scope key')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer in healthy wsC', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Ops"/,
+  )
+
+  // Even after another JSON clone (save + reload with broken object identity), wsA scope is still preserved.
+  rt.botOf('b').blocked = structuredClone(rt.botOf('b').blocked)
+  rt.botOf('b').workspaceFaults = structuredClone(rt.botOf('b').workspaceFaults)
+  assert.equal(rt.blockedFaultScope(rt.botOf('b')), scopeA)
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer still healthy in wsC after reload', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Ops"/,
+  )
+})
+
+test('cold ACP session with unavailable configured folder checks fallback workspace fault scope and unblocks when restored', async (t) => {
+  const wsHealthy = mkdtempSync(join(tmpdir(), 'dsb-cold-healthy-'))
+  const fallbackDir = mkdtempSync(join(tmpdir(), 'dsb-cold-team-'))
+  const missingDir = join(wsHealthy, 'does-not-exist-drive')
+  t.after(() => {
+    rmSync(wsHealthy, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(fallbackDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const seed = teamWithTwoGroups()
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = missingDir
+  seed.rooms.r2.workDir = wsHealthy
+
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => fallbackDir
+  let liveCwd = fallbackDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (sid, route, { cwd }) => {
+    const active = sid === 'gb' && liveCwd !== undefined ? liveCwd : cwd
+    return active ? `local-acp:${route}:${active}` : null
+  }
+
+  // Warm worker ran in fallbackDir (because missingDir is unavailable) and faulted there.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'fallback down' } } })
+  assert.ok(Object.hasOwn(rt.botOf('b').workspaceFaults ?? {}, `local-acp:local-devin-cli:${fallbackDir}`))
+
+  // Idle cleanup closes the ACP worker so Ops ('gb') is now cold.
+  liveCwd = undefined
+  const resolvedFallback = await rt.resolveFaultCwd(rt.botOf('b'), 'gb', 'r1')
+  assert.equal(resolvedFallback, fallbackDir, 'cold session must asynchronously resolve fallback folder')
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1', { cwd: resolvedFallback }), true)
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer cold fallback still faulted', intent: 'request', report_back: false }, 'a'),
+    /Writer is faulted/,
+  )
+  assert.match(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Ops"/)
+  // Planning in a distinct existing folder stays open.
+  assert.match(
+    await tool('post_to_group', { group: 'Planning', message: '@Writer healthy folder stays open', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Planning"/,
+  )
+  // Restoring the original configured folder WITHOUT editing room settings unblocks Ops immediately.
+  mkdirSync(missingDir, { recursive: true })
+  const resolvedRestored = await rt.resolveFaultCwd(rt.botOf('b'), 'gb', 'r1')
+  assert.equal(resolvedRestored, missingDir, 'restored folder must be preferred again without editing room settings')
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1', { cwd: resolvedRestored }), false)
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer original folder restored', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Ops"/,
+  )
+  assert.doesNotMatch(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Ops"/)
+})
+
+test('workspace fault recorded directly in fallback folder blocks a cold group with an unavailable configured folder', async (t) => {
+  const teamDir = mkdtempSync(join(tmpdir(), 'dsb-shared-fallback-team-'))
+  const parentDir = mkdtempSync(join(tmpdir(), 'dsb-shared-fallback-parent-'))
+  const unmountedDir = join(parentDir, 'unmounted-planning-drive')
+  t.after(() => {
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(parentDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const seed = teamWithTwoGroups()
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = teamDir
+  seed.rooms.r2.workDir = unmountedDir
+
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => teamDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Ops runs directly in teamDir and records an ACP workspace fault there.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'teamDir faulted' } } })
+  assert.ok(Object.hasOwn(rt.botOf('b').workspaceFaults ?? {}, `local-acp:local-devin-cli:${teamDir}`))
+
+  // Cold Planning whose configured folder is unmounted would fall back to teamDir -> must be blocked!
+  assert.equal(await rt.resolveFaultCwd(rt.botOf('b'), 'pb', 'r2'), teamDir)
+  assert.match(
+    await tool('post_to_group', { group: 'Planning', message: '@Writer via unmounted drive', intent: 'request', report_back: false }, 'a'),
+    /Writer is faulted/,
+  )
+  assert.match(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Planning"/)
+
+  // Once Planning's configured folder becomes available, Planning starts in its own folder and is unblocked.
+  mkdirSync(unmountedDir, { recursive: true })
+  assert.equal(await rt.resolveFaultCwd(rt.botOf('b'), 'pb', 'r2'), unmountedDir)
+  assert.match(
+    await tool('post_to_group', { group: 'Planning', message: '@Writer drive mounted', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Planning"/,
+  )
+  assert.doesNotMatch(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Planning"/)
+})
+
+test('group duplicate revision merges honor pre-resolved cold fallback cwd in cold and active rounds', async (t) => {
+  const teamDir = mkdtempSync(join(tmpdir(), 'dsb-dup-merge-team-'))
+  const opsDir = mkdtempSync(join(tmpdir(), 'dsb-dup-merge-ops-'))
+  const parentDir = mkdtempSync(join(tmpdir(), 'dsb-dup-merge-parent-'))
+  const faultedDrive = join(parentDir, 'faulted-drive')
+  mkdirSync(faultedDrive, { recursive: true })
+  t.after(() => {
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(parentDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { id: 'c', name: 'Reviewer', model: 'deepseek/deepseek-chat', main: false, sessions: ['c'], current: 0 }
+  seed.rooms.r1.members = ['a', 'b', 'c']
+  seed.rooms.r1.sessions = { a: 'ga', b: 'gb', c: 'gc' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.bots.b.workDir = faultedDrive
+  seed.rooms.r1.workDir = opsDir
+
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => teamDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // 1. Writer starts a private assignment for #4396, then its configured drive faults and unmounts.
+  const delegated = await tool('delegate_work', { to: 'Writer', goal: 'Investigate issue #4396', deliver_to: 'me' }, 'a')
+  assert.match(delegated, /^Delegated work/)
+  const activeWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).find(w => w.roomId == null)
+  assert.ok(activeWork !== undefined, 'expected an active private work for Writer')
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'drive faulted' } } })
+  assert.ok(Object.hasOwn(rt.botOf('b').workspaceFaults ?? {}, `local-acp:local-devin-cli:${faultedDrive}`))
+
+  // Unmount the faulted drive so Writer's cold private chat falls back to healthy teamDir.
+  rmSync(faultedDrive, { recursive: true, force: true })
+  assert.equal(await rt.resolveFaultCwd(rt.botOf('b'), 'b', undefined), teamDir)
+
+  // 2. Cold-round duplicate post in healthy Ops must accept AND merge the revision into Writer's private work.
+  const beforeCold = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise').length
+  const coldPosted = await tool('post_to_group', {
+    group: 'Ops',
+    message: '@Writer extra context for issue #4396',
+    intent: 'request',
+    report_back: false,
+  }, 'a')
+  assert.match(coldPosted, /^Posted in "Ops"/)
+  const afterCold = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise')
+  assert.equal(afterCold.length, beforeCold + 1, 'cold-round dedupeInviteSpeakers must merge revision using pre-resolved fallback cwd')
+  assert.match(afterCold.at(-1).bodyPreview, /extra context for issue #4396/)
+
+  // 3. Active-round callPost -> openRoomCall (all-duplicate AND mixed fan-out) must also merge revisions.
+  const liveRound = {
+    roomId: 'r1',
+    slots: [],
+    nudge: () => {},
+    closed: false,
+    abort: new AbortController(),
+    passed: [],
+    failed: [],
+    started: [],
+  }
+  rt.roomProgress.set('live-r1-dup-merge', liveRound)
+  t.after(() => rt.roomProgress.delete('live-r1-dup-merge'))
+
+  const room = rt.roomOf('r1')
+  const chief = rt.botOf('a')
+  const allDupRes = await rt.postToRoom(room, chief, '@Writer active all-dup revision for issue #4396', {
+    route: { kind: 'call', to: ['b'], expectsResult: true },
+  })
+  assert.equal(allDupRes?.duplicate, true, 'all-duplicate active-round call should resolve as duplicate')
+  const afterAllDup = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise')
+  assert.equal(afterAllDup.length, afterCold.length + 1, 'active-round all-duplicate openRoomCall must merge revision using pre-resolved fallback cwd')
+  assert.match(afterAllDup.at(-1).bodyPreview, /active all-dup revision for issue #4396/)
+
+  await rt.postToRoom(room, chief, '@Writer @Reviewer active mixed fan-out for issue #4396', {
+    route: { kind: 'call', to: ['b', 'c'], expectsResult: true },
+  })
+  const afterMixed = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise')
+  assert.equal(afterMixed.length, afterAllDup.length + 1, 'active-round mixed fan-out openRoomCall must merge revision using pre-resolved fallback cwd')
+  assert.match(afterMixed.at(-1).bodyPreview, /active mixed fan-out for issue #4396/)
+
+  const activeInviteRes = await rt.postToRoom(room, chief, '@Writer active external invite for issue #4396', {
+    route: { kind: 'call', to: ['b'], expectsResult: true },
+    externalPost: true,
+  })
+  assert.equal(activeInviteRes?.duplicate, true, 'active-round duplicate external invite should resolve as duplicate')
+  const afterActiveInvite = rt.coordDb.listInbox(activeWork.workId, { limit: 50 }).filter(m => m.kind === 'revise')
+  assert.equal(afterActiveInvite.length, afterMixed.length + 1, 'active-round dedupeInviteSpeakers must merge revision using pre-resolved fallback cwd')
+  assert.match(afterActiveInvite.at(-1).bodyPreview, /active external invite for issue #4396/)
+})
+
+test('queued group delegation stays visible to private duplicate admission while resolveFaultCwdsForBots is pending', async (t) => {
+  const teamDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-race-team-'))
+  const opsDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-race-ops-'))
+  const parentDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-race-parent-'))
+  const faultedDrive = join(parentDir, 'faulted-drive')
+  mkdirSync(faultedDrive, { recursive: true })
+  t.after(() => {
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(parentDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { id: 'c', name: 'Reviewer', model: 'deepseek/deepseek-chat', main: false, sessions: ['c'], current: 0 }
+  seed.rooms.r1.members = ['a', 'b', 'c']
+  seed.rooms.r1.sessions = { a: 'ga', b: 'gb', c: 'gc' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.bots.b.workDir = faultedDrive
+  seed.rooms.r1.workDir = opsDir
+
+  const { rt, agentOf, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => teamDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Writer has a workspace fault on its configured drive, then the drive unmounts so its
+  // cold private chat falls back to healthy teamDir (while Ops runs in healthy opsDir).
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'drive faulted' } } })
+  assert.ok(Object.hasOwn(rt.botOf('b').workspaceFaults ?? {}, `local-acp:local-devin-cli:${faultedDrive}`))
+  rmSync(faultedDrive, { recursive: true, force: true })
+
+  // Chief queues a cold group call to Writer in Ops for #4396.
+  const groupReceipt = await tool('delegate_work', { to: 'Writer', goal: 'Investigate issue #4396', deliver_to: 'me' }, 'ga')
+  assert.match(groupReceipt, /Called Writer in "Ops"\. Its result returns in the group\./)
+  const relayCall = agentOf('r1').calls.find(([kind, msg]) => kind === 'followup' && msg?.source?.role === 'post')
+  assert.ok(relayCall !== undefined, 'expected queued group call post on room session r1')
+  const queuedMsg = relayCall[1]
+
+  // Hold runRoundFrom's async resolveFaultCwdsForBots lookup open so we can race an
+  // overlapping private delegate_work from Reviewer while the post is dequeued.
+  const origResolveFaultCwd = rt.resolveFaultCwd
+  let gateArmed = true
+  let markEntered
+  const enteredLookup = new Promise((resolve) => { markEntered = resolve })
+  let releaseLookup
+  const holdLookup = new Promise((resolve) => { releaseLookup = resolve })
+  rt.resolveFaultCwd = async (...args) => {
+    if (gateArmed) {
+      gateArmed = false
+      markEntered()
+      await holdLookup
+    }
+    return origResolveFaultCwd(...args)
+  }
+  t.after(() => {
+    releaseLookup?.()
+    rt.resolveFaultCwd = origResolveFaultCwd
+  })
+
+  // Start the group round that dequeues Chief's queued call post.
+  emit('r1', 'user/message', { content: queuedMsg.content, source: queuedMsg.source })
+  const roundAbort = new AbortController()
+  const relayTool = rt.teamTools.find(d => d.name === 'group_relay')
+  const roundPromise = relayTool.execute({}, { agent: { id: 'r1' }, callId: 'c-4396-race', signal: roundAbort.signal })
+  t.after(async () => {
+    roundAbort.abort()
+    rt.stopRoomRound('r1')
+    await roundPromise.catch(() => {})
+  })
+
+  await enteredLookup
+
+  // While runRoundFrom awaits resolveFaultCwdsForBots, Reviewer privately delegates
+  // overlapping #4396 work to Writer. Duplicate admission must still see the dequeued
+  // group call and block Reviewer from stealing precedence.
+  await assert.rejects(
+    tool('delegate_work', { to: 'Writer', goal: 'Investigate issue #4396', deliver_to: 'me' }, 'c'),
+    /Not sent: Writer is already executing this exact task in the group/,
+    'overlapping private delegate_work must see the dequeued group call during resolveFaultCwdsForBots',
+  )
+  const privateWorks = rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).filter(w => w.roomId == null)
+  assert.equal(privateWorks.length, 0, 'overlapping private delegate_work must not open a competing private work')
+
+  // Release workspace lookup and verify Chief's group call opens its child work for Writer.
+  releaseLookup()
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline && rt.coordDb.listWorks({ botId: 'b', kind: 'room_work', roomId: 'r1', activeOnly: true }).length === 0) {
+    await delay(10)
+  }
+  const groupWorks = rt.coordDb.listWorks({ botId: 'b', kind: 'room_work', roomId: 'r1', activeOnly: true })
+  assert.equal(groupWorks.length, 1, 'Chief group call must open Writer child work once workspace lookup completes')
+  assert.ok(agentOf('gb').calls.length >= 1, 'Writer group session must be woken for Chief group call')
+})
+
+test('aborting runRoundFrom during resolveFaultCwdsForBots clears dequeued lane and pending child relay', async (t) => {
+  const teamDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-abort-team-'))
+  const opsDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-abort-ops-'))
+  const parentDir = mkdtempSync(join(tmpdir(), 'dsb-dequeued-abort-parent-'))
+  const faultedDrive = join(parentDir, 'faulted-drive')
+  mkdirSync(faultedDrive, { recursive: true })
+  t.after(() => {
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(parentDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { id: 'c', name: 'Reviewer', model: 'deepseek/deepseek-chat', main: false, sessions: ['c'], current: 0 }
+  seed.rooms.r1.members = ['a', 'b', 'c']
+  seed.rooms.r1.sessions = { a: 'ga', b: 'gb', c: 'gc' }
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.bots.b.workDir = faultedDrive
+  seed.rooms.r1.workDir = opsDir
+
+  const { rt, agentOf, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => teamDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'drive faulted' } } })
+  rmSync(faultedDrive, { recursive: true, force: true })
+
+  // Chief queues a cold group call to Writer in Ops with an explicit parent work so
+  // notePendingChildRelay tracks the queued relay.
+  const parentWork = rt.coordDb.createWork({
+    workId: 'w-parent-abort-4396',
+    botId: 'a',
+    kind: 'room_work',
+    roomId: 'r1',
+    originKind: 'group',
+    logicalAddress: 'room:r1:a',
+    status: 'waiting',
+    title: 'Chief parent task',
+  }).work
+  const posted = await rt.postToRoom(rt.roomOf('r1'), rt.botOf('a'), '@Writer investigate issue #4396', {
+    progress: true,
+    explicitDelegate: true,
+    parentWorkId: parentWork.workId,
+    route: { kind: 'request', to: ['b'], expectsResult: true },
+  })
+  assert.notEqual(posted?.duplicate, true)
+  assert.equal(rt.hasPendingRoomChildWork(parentWork.workId), true, 'queued cold call must register pending child relay')
+  const relayCall = agentOf('r1').calls.find(([kind, msg]) => kind === 'followup' && msg?.source?.role === 'post')
+  assert.ok(relayCall !== undefined)
+  const queuedMsg = relayCall[1]
+
+  const origResolveFaultCwd = rt.resolveFaultCwd
+  let gateArmed = true
+  let markEntered
+  const enteredLookup = new Promise((resolve) => { markEntered = resolve })
+  let releaseLookup
+  const holdLookup = new Promise((resolve) => { releaseLookup = resolve })
+  rt.resolveFaultCwd = async (...args) => {
+    if (gateArmed) {
+      gateArmed = false
+      markEntered()
+      await holdLookup
+    }
+    return origResolveFaultCwd(...args)
+  }
+  t.after(() => {
+    releaseLookup?.()
+    rt.resolveFaultCwd = origResolveFaultCwd
+  })
+
+  emit('r1', 'user/message', { content: queuedMsg.content, source: queuedMsg.source })
+  const roundAbort = new AbortController()
+  const relayTool = rt.teamTools.find(d => d.name === 'group_relay')
+  await relayTool.execute({}, { agent: { id: 'r1' }, callId: 'c-4396-abort', signal: roundAbort.signal })
+
+  await enteredLookup
+  // Abort the round while resolveFaultCwdsForBots is pending, then release the lookup.
+  roundAbort.abort()
+  rt.stopRoomRound('r1')
+  releaseLookup()
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline && rt.roomProgress.has('c-4396-abort')) {
+    await delay(10)
+  }
+  assert.equal(rt.roomProgress.has('c-4396-abort'), false, 'aborted round should finish unwinding')
+
+  // Dequeued lane entry and pending child relay must both be cleaned up on abort.
+  assert.equal(rt.hasPendingRoomChildWork(parentWork.workId), false, 'aborted round must clear pending child relay on parent work')
+  assert.deepEqual(rt.scanGroupInvites('b'), [], 'aborted round must not leak dequeued post in scanGroupInvites')
+  const next = await tool('delegate_work', { to: 'Writer', goal: 'Investigate issue #4396', deliver_to: 'me' }, 'c')
+  assert.match(next, /^Delegated work/, 'subsequent private delegate_work must succeed after aborted workspace lookup')
+})
+
+test('Claude cross-conversation LOCAL_AGENT_MISSING recovery advances shared route launchSeq via ClaudeEngine.onLaunch', async (t) => {
+  const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-ops-'))
+  const teamDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-team-'))
+  const binDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-bin-'))
+  const fakeClaudePath = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))
+  const fakeClaudeBin = join(binDir, process.platform === 'win32' ? 'claude.cmd' : 'claude')
+  if (process.platform === 'win32') {
+    writeFileSync(fakeClaudeBin, `@echo off\r\nif "%~1"=="--version" (\r\n  echo 2.1.0\r\n  exit /b 0\r\n)\r\n"${process.execPath}" "${fakeClaudePath}" %*\r\n`)
+  } else {
+    writeFileSync(fakeClaudeBin, `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo 2.1.0\n  exit 0\nfi\nexec "${process.execPath}" "${fakeClaudePath}" "$@"\n`)
+    chmodSync(fakeClaudeBin, 0o755)
+  }
+
+  let exePresent = true
+  const seed = teamWithTwoGroups()
+  seed.bots.b.model = 'local-claude-code/default'
+  seed.bots.b.appliedModel = 'local-claude-code/default'
+  seed.bots.b.workDir = teamDir
+  seed.rooms.r1.workDir = opsDir
+  seed.rooms.r2.workDir = teamDir
+  const { rt, emit, tool, getLocalAdapter, stop } = await start(seed, {
+    registerLocalAgents: true,
+    localAgents: {
+      findExecutable: name => (exePresent && name === 'claude' ? fakeClaudeBin : undefined),
+    },
+  })
+  const adapter = getLocalAdapter()
+  t.after(async () => {
+    await adapter?.dispose?.()
+    await stop()
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(binDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  const runClaudeTurn = async (sessionId, text) => {
+    const events = []
+    for await (const ev of adapter.stream({
+      sessionId,
+      session: { id: sessionId },
+      provider: 'local-claude-code',
+      model: 'default',
+      messages: [{ id: `m-${sessionId}-${Date.now()}`, role: 'user', content: [{ type: 'text', text }] }],
+      tools: [],
+      signal: new AbortController().signal,
+    })) {
+      events.push(ev)
+    }
+    return events
+  }
+
+  // 1. Launch an initial Claude session in Ops ('gb') so the shared route launchSeq advances past 1.
+  await runClaudeTurn('gb', 'initial launch')
+  const initialSeq = adapter.live.get('gb')?.engineSession?.launchSeq
+  assert.ok(typeof initialSeq === 'number' && initialSeq >= 1, `expected route launchSeq >= 1, got ${initialSeq}`)
+
+  // 2. Remove the Claude binary and record LOCAL_AGENT_MISSING on Ops ('gb').
+  //    routeMissingFaultSeq is now strictly > 1 (at least 2), so a session-local counter of 1 would fail recovery!
+  exePresent = false
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_MISSING' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer blocked while claude missing', intent: 'request', report_back: false }, 'a'),
+    /Writer is faulted/,
+  )
+
+  // 3. Restore Claude binary and start a fresh process in a DIFFERENT conversation (private chat 'b').
+  exePresent = true
+  await runClaudeTurn('b', 'fresh recovery launch in private chat')
+  const recoveredSeq = adapter.live.get('b')?.engineSession?.launchSeq
+  assert.ok(
+    typeof recoveredSeq === 'number' && recoveredSeq > initialSeq + 1,
+    `fresh ClaudeSession must advance shared route launchSeq via engine.onLaunch (initial=${initialSeq}, recovered=${recoveredSeq})`,
+  )
+  assert.equal(
+    rt.localAgentFaultScope('b', 'local-claude-code', { code: 'LOCAL_AGENT_MISSING', forRecovery: true }),
+    'local-executable:local-claude-code',
+  )
+
+  // 4. Completing the turn in private chat 'b' clears Ops's LOCAL_AGENT_MISSING fault and unblocks Ops.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined, 'fresh Claude launch in another conversation must clear LOCAL_AGENT_MISSING')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer recovered after fresh claude launch', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Ops"/,
+  )
+})
+
+test('LOCAL_AGENT_MISSING fault scope bypasses workspace cwd resolution entirely', async (t) => {
+  const seed = teamWithTwoGroups()
+  seed.bots.b.model = 'local-claude-code/default'
+  seed.bots.b.appliedModel = 'local-claude-code/default'
+  const { rt, emit, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  let workDirCalls = 0
+  let teamFolderCalls = 0
+  const origWorkDirOf = rt.workDirOf
+  const origTeamFolder = rt.teamFolder
+  rt.workDirOf = (...args) => { workDirCalls += 1; return origWorkDirOf(...args) }
+  rt.teamFolder = (...args) => { teamFolderCalls += 1; return origTeamFolder(...args) }
+  rt.isLocalAgentRoute = route => route === 'local-claude-code'
+  let seenCwd = 'unset'
+  rt.localAgentFaultScope = (_sid, route, { cwd, code }) => {
+    seenCwd = cwd
+    return code === 'LOCAL_AGENT_MISSING' ? `local-executable:${route}` : null
+  }
+
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_MISSING', message: 'missing claude' } } })
+  assert.equal(seenCwd, undefined, 'LOCAL_AGENT_MISSING blockBot must not resolve or pass a workspace cwd')
+  workDirCalls = 0
+  teamFolderCalls = 0
+  seenCwd = 'unset'
+  assert.equal(rt.blockedFaultScope(rt.botOf('b')), 'local-executable:local-claude-code')
+  assert.equal(rt.conversationFaultScope(rt.botOf('b'), 'gb', 'r1', 'LOCAL_AGENT_MISSING', 'local-claude-code'), 'local-executable:local-claude-code')
+  assert.equal(seenCwd, undefined, 'LOCAL_AGENT_MISSING scope lookup must not resolve or pass a workspace cwd')
+  assert.equal(workDirCalls, 0, 'LOCAL_AGENT_MISSING must not read workDirOf')
+  assert.equal(teamFolderCalls, 0, 'LOCAL_AGENT_MISSING must not read teamFolder')
+})
 
 test('delegate_work(deliver_to:user) recovers an abandoned running foreground and delivers earlier unread input (#4867)', async (t) => {
   const { rt, agentOf, tool, stop } = await start(team())

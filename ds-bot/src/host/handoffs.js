@@ -12,10 +12,13 @@ import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { CoordinationError } from './coordination-db.js'
 import { replaceFile, replaceFileSync, syncDir, syncDirSync, writeFileFlushed, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
+import { isCallRoute, resolveOpeningCall, roomCall, roomResult, roomVisible } from './room-message.js'
 import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
 import { mentionSpans } from '../shared/mentions.js'
 import {
+  activeTasksOf,
+  currentSession,
   foregroundAddress,
   install as installThreads,
   ownChatSessions,
@@ -23,8 +26,190 @@ import {
   roomMemberAddress,
   taskAddress,
 } from './threads.js'
+import { HOST_BLOCKING_CODES, PAUSED_CODES, isWorkspaceFaultScope } from './turn-failure-codes.js'
 
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
+
+const faultCwdKey = (botId, sessionId, roomId) => `${botId ?? ''}\0${roomId ?? ''}\0${sessionId ?? ''}`
+
+const lookupResolvedCwd = (options, bot, sessionId, roomId) => {
+  if (typeof options?.cwd === 'string' && options.cwd !== '') return options.cwd
+  return options?.resolvedCwds?.get?.(faultCwdKey(bot?.id, sessionId, roomId))
+}
+
+// Share the repair card's lifetime across model and local-agent Bots. A transient
+// turn failure alone (e.g. an overloaded provider) does not close the inbox.
+export function botFaulted(rt, bot, roomId, logicalAddress, options) {
+  if (bot === undefined) return false
+  const chat = currentSession(bot)
+  const sessionId = roomId === undefined ? (rt.resolveLogicalSession?.(logicalAddress) ?? chat) : undefined
+  if (roomId === undefined && bot.sessionMissing != null && bot.sessionMissing === chat && sessionId === chat) return true
+  // Per-scope unresolved rollover repairs in `state.switching` remain authoritative even if
+  // another conversation overwrites the single `bot.blocked` repair-card slot, or while a
+  // manual retry clears `stalled` before recovery finishes.
+  if (rt.hasPendingPartSwitch?.(bot.id, roomId, {
+    ...(roomId === undefined ? { targetSessionId: sessionId } : {}),
+    repairOnly: true,
+  })) {
+    return true
+  }
+  const targetSessionId = roomId === undefined ? sessionId : rt.roomOf?.(roomId)?.sessions?.[bot.id]
+  const resolvedCwd = lookupResolvedCwd(options, bot, targetSessionId, roomId)
+  const cwdOpts = resolvedCwd === undefined ? undefined : { cwd: resolvedCwd }
+  if (rt.workspaceFaulted?.(bot, targetSessionId, roomId, cwdOpts) === true) return true
+  const blocked = bot.blocked
+  if (blocked == null || PAUSED_CODES.has(blocked.code)) return false
+  if (!HOST_BLOCKING_CODES.has(blocked.code)) {
+    const faultScope = rt.blockedFaultScope?.(bot)
+    if (!isWorkspaceFaultScope(faultScope)) return true
+    const destScope = rt.conversationFaultScope?.(bot, targetSessionId, roomId, blocked.code, blocked.provider, cwdOpts)
+    if (typeof destScope === 'string' && destScope !== '') return destScope === faultScope
+    return blocked.roomId === roomId && blocked.sessionId !== undefined && blocked.sessionId === targetSessionId
+  }
+  if (blocked.roomId !== roomId) return false
+  // Background rollover repairs are displayed in the private chat, not necessarily owned by it.
+  // If any unresolved rollover repair exists in this scope, it either matched above or belongs
+  // to another thread/task and must not fall back to `blocked.sessionId`.
+  if (rt.hasPendingPartSwitch?.(bot.id, roomId, { repairOnly: true })) return false
+  if (roomId !== undefined) return true
+  return blocked.sessionId === sessionId
+}
+
+export function hasWorkspaceFault(rt, bot) {
+  if (bot === undefined) return false
+  const wsMap = bot.workspaceFaults
+  if (wsMap != null && typeof wsMap === 'object' && Object.keys(wsMap).some(isWorkspaceFaultScope)) return true
+  return isWorkspaceFaultScope(rt.blockedFaultScope?.(bot))
+}
+
+export async function botFaultedAsync(rt, bot, roomId, logicalAddress, options) {
+  if (bot === undefined) return false
+  const resolvedCwds = options?.resolvedCwds
+  if (!hasWorkspaceFault(rt, bot) || typeof rt.resolveFaultCwd !== 'function') {
+    return botFaulted(rt, bot, roomId, logicalAddress, resolvedCwds === undefined ? undefined : { resolvedCwds })
+  }
+  const chat = currentSession(bot)
+  const sessionId = roomId === undefined ? (rt.resolveLogicalSession?.(logicalAddress) ?? chat) : undefined
+  const targetSessionId = roomId === undefined ? sessionId : rt.roomOf?.(roomId)?.sessions?.[bot.id]
+  let cwd = lookupResolvedCwd(options, bot, targetSessionId, roomId)
+  if (cwd === undefined) {
+    cwd = await rt.resolveFaultCwd(bot, targetSessionId, roomId)
+    if (typeof cwd === 'string' && cwd !== '' && resolvedCwds instanceof Map) {
+      resolvedCwds.set(faultCwdKey(bot.id, targetSessionId, roomId), cwd)
+    }
+  }
+  return botFaulted(rt, bot, roomId, logicalAddress, cwd === undefined ? undefined : { cwd })
+}
+
+export async function resolveBotFaultCwds(rt, bot, rooms = Object.values(rt.state?.rooms ?? {})) {
+  if (bot === undefined || typeof rt.resolveFaultCwd !== 'function') return undefined
+  if (!hasWorkspaceFault(rt, bot)) return undefined
+  const entries = []
+  const chat = currentSession(bot)
+  entries.push([chat, undefined])
+  for (const room of rooms) {
+    if (room?.members?.includes(bot.id)) entries.push([room.sessions?.[bot.id], room.id])
+  }
+  for (const task of activeTasksOf(bot)) {
+    const taskSid = rt.resolveLogicalSession?.(taskAddress(task.id)) ?? chat
+    entries.push([taskSid, undefined])
+  }
+  const resolved = new Map()
+  await Promise.all(entries.map(async ([sid, rid]) => {
+    const key = faultCwdKey(bot.id, sid, rid)
+    if (resolved.has(key)) return
+    const cwd = await rt.resolveFaultCwd(bot, sid, rid)
+    if (typeof cwd === 'string' && cwd !== '') resolved.set(key, cwd)
+  }))
+  return resolved
+}
+
+export async function resolveFaultCwdsForBots(rt, bots, rooms = Object.values(rt.state?.rooms ?? {})) {
+  if (!Array.isArray(bots) || bots.length === 0 || typeof rt.resolveFaultCwd !== 'function') return undefined
+  const faulted = bots.filter(bot => hasWorkspaceFault(rt, bot))
+  if (faulted.length === 0) return undefined
+  const merged = new Map()
+  await Promise.all(faulted.map(async (bot) => {
+    const resolved = await resolveBotFaultCwds(rt, bot, rooms)
+    if (resolved === undefined) return
+    for (const [key, cwd] of resolved) merged.set(key, cwd)
+  }))
+  return merged.size > 0 ? merged : undefined
+}
+
+export async function checkGroupPostRoute(rt, room, opener, options) {
+  let route = opener.route
+  if (!route && (opener.done || opener.stopped || opener.failed || opener.resumed)) {
+    route = opener.askedBy && !opener.quiet ? roomResult(opener.askedBy, opener.parentWorkId) : roomVisible()
+  }
+  if (!route && opener.mentions && opener.quiet !== true) {
+    const { speakers, ordered } = resolveOpeningCall(rt, room, opener)
+    route = speakers.length
+      ? { ...roomCall(speakers.map(bot => bot.id)), ...(ordered ? { ordered: true } : {}) }
+      : roomVisible()
+  }
+  if (isCallRoute(route)) {
+    const resolvedCwds = options?.resolvedCwds
+    const db = typeof rt.existingCoordDb === 'function'
+      ? rt.existingCoordDb()
+      : (rt.coordDb != null && !rt.coordDb.isClosed?.() ? rt.coordDb : null)
+    const keySource = typeof opener.fullText === 'string' && opener.fullText.trim() !== ''
+      ? opener.fullText
+      : String(opener.text ?? '')
+    const roster = Object.values(rt.state?.bots ?? {})
+    const goalKey = keySource.trim() !== '' ? normalizeGoalKey(stripLeadingMentions(keySource, roster)) : undefined
+    const claimKeys = keySource.trim() !== '' ? extractClaimKeys(keySource) : []
+    const canCheckDuplicate = db !== null
+      && typeof opener.botId === 'string' && opener.botId !== ''
+      && typeof rt.scanDuplicateAdmission === 'function'
+      && (goalKey !== undefined || claimKeys.length > 0)
+    const checkOpts = resolvedCwds === undefined ? undefined : { resolvedCwds }
+    for (const target of resolveOpeningCall(rt, room, { ...opener, route }).speakers) {
+      const needsAsyncCwd = hasWorkspaceFault(rt, target) && typeof rt.resolveFaultCwd === 'function'
+      if (needsAsyncCwd) await assertBotCanReceiveAsync(rt, target, room.id, undefined, checkOpts)
+      else assertBotCanReceive(rt, target, room.id)
+      // When a group request duplicates active work outside this group (such as a private chat
+      // or background task), duplicate admission merges it into that work instead of running in
+      // the group; validate that destination before posting or writing any revisions.
+      if (canCheckDuplicate) {
+        const scan = rt.scanDuplicateAdmission(db, {
+          calleeBotId: target.id,
+          goalKey,
+          claimKeys,
+          callerBotId: opener.botId,
+          excludeExchangeId: opener.exchangeId,
+          ensureForeground: false,
+        })
+        const existing = scan?.collision?.work
+        if (existing !== undefined
+          && existing.roomId !== room.id
+          && !isRoomLogWork(existing)
+          && !REVISE_HELD_STATUSES.has(existing.status)
+          && reviseAuthorized(db, existing, { callerBotId: opener.botId, roomId: room.id })) {
+          const destRoomId = existing.roomId ?? undefined
+          const destAddr = destRoomId === undefined ? existing.logicalAddress : undefined
+          if (needsAsyncCwd) await assertBotCanReceiveAsync(rt, target, destRoomId, destAddr, checkOpts)
+          else assertBotCanReceive(rt, target, destRoomId, destAddr)
+        }
+      }
+    }
+  }
+  return route ?? roomVisible()
+}
+
+export function assertBotCanReceive(rt, bot, roomId, logicalAddress, options) {
+  if (!botFaulted(rt, bot, roomId, logicalAddress, options)) return
+  const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
+  error.requestOutcome = 'unsent'
+  throw error
+}
+
+export async function assertBotCanReceiveAsync(rt, bot, roomId, logicalAddress, options) {
+  if (!(await botFaultedAsync(rt, bot, roomId, logicalAddress, options))) return
+  const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
+  error.requestOutcome = 'unsent'
+  throw error
+}
 
 // --- Admission dedup (#2551): goal-level keys and external-reference claim keys.
 // The key is the explicit delegation goal, never the display title: titles are labels
@@ -161,6 +346,7 @@ export const reviseAuthorized = (db, existing, { callerBotId, roomId } = {}) => 
 // happened. Never throws for expected refusals, never writes into a group `room_work`, never
 // pretends a paused work consumed input, and never merges across caller/room boundaries.
 export function mergeDuplicateRevision(db, {
+  rt,
   existing,
   callerBotId,
   roomId,
@@ -171,11 +357,19 @@ export function mergeDuplicateRevision(db, {
   senderBotId,
   senderName,
   extraPayload,
+  resolvedCwds,
 }) {
   if (existing === undefined) return { merged: false, skipped: 'no_work' }
   if (isRoomLogWork(existing)) return { merged: false, skipped: 'room_log' }
   if (REVISE_HELD_STATUSES.has(existing.status)) return { merged: false, skipped: 'held' }
   if (!reviseAuthorized(db, existing, { callerBotId, roomId })) return { merged: false, skipped: 'unauthorized' }
+  if (rt !== undefined) {
+    const targetBot = rt.botOf?.(existing.botId)
+    const destRoomId = existing.roomId ?? undefined
+    if (targetBot !== undefined && botFaulted(rt, targetBot, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined, resolvedCwds === undefined ? undefined : { resolvedCwds })) {
+      return { merged: false, skipped: 'faulted' }
+    }
+  }
   const body = String(text ?? '').trim()
   if (body === '') return { merged: false, skipped: 'empty' }
   const tag = existing.workRef !== undefined && existing.workRef !== null ? ` #${existing.workRef}` : ''
@@ -1243,7 +1437,7 @@ export function install(rt) {
   // unread / in-flight `request`/`revise` inbox message — a background delegation for the
   // same task would parallelize exactly that execution, so it collides and merges into the
   // foreground inbox instead.
-  function scanDuplicateAdmission(db, { calleeBotId, goalKey, claimKeys = [], excludeWorkId, callerBotId, excludeExchangeId } = {}) {
+  function scanDuplicateAdmission(db, { calleeBotId, goalKey, claimKeys = [], excludeWorkId, callerBotId, excludeExchangeId, ensureForeground = true } = {}) {
     const keys = [...new Set(claimKeys.filter(key => typeof key === 'string' && key !== ''))]
     if (goalKey === undefined && keys.length === 0) return { collision: undefined }
     const works = db.listWorks({ botId: calleeBotId, activeOnly: true, limit: 1000 })
@@ -1273,7 +1467,9 @@ export function install(rt) {
       for (const text of foregroundInputTexts(calleeBotId)) {
         const hit = scanText(text)
         if (hit !== undefined) {
-          const ensured = activeFg ?? ensureForegroundWorkForBot(calleeBotId)
+          const ensured = activeFg ?? (ensureForeground
+            ? ensureForegroundWorkForBot(calleeBotId)
+            : { workId: `fg:${calleeBotId}`, botId: calleeBotId, kind: 'foreground', logicalAddress: foregroundAddress(calleeBotId), roomId: null, status: 'running' })
           if (ensured !== undefined) {
             const room = ensured.roomId !== undefined && ensured.roomId !== null ? rt.roomOf?.(ensured.roomId) : undefined
             return { collision: { work: ensured, via: hit.via, overlap: hit.overlap, foregroundInput: true, callerSees: callerSeesWork(ensured, room, callerBotId) } }
@@ -1439,6 +1635,7 @@ export function install(rt) {
     sessionId,
     deferSessionBind = false,
     assignRef = true,
+    resolvedCwds,
   }) {
     if (!writableCoordDb()) {
       throw new CoordinationError('coordination/readonly', 'Coordination database is not writable')
@@ -1474,6 +1671,13 @@ export function install(rt) {
       const scan = scanDuplicateAdmission(rt.coordDb, { calleeBotId, goalKey, claimKeys, excludeWorkId: id, callerBotId })
       if (scan.collision !== undefined) {
         const collisionWork = scan.collision.work
+        if (collisionWork !== undefined
+          && !isRoomLogWork(collisionWork)
+          && !REVISE_HELD_STATUSES.has(collisionWork.status)
+          && reviseAuthorized(rt.coordDb, collisionWork, { callerBotId, roomId })) {
+          const destRoomId = collisionWork.roomId ?? undefined
+          assertBotCanReceive(rt, calleeBot, destRoomId, destRoomId === undefined ? collisionWork.logicalAddress : undefined, resolvedCwds === undefined ? undefined : { resolvedCwds })
+        }
         const initPayload = initialMessage?.payload ?? {}
         const initText = typeof initPayload.text === 'string' ? initPayload.text : (initialMessage?.bodyPreview ?? '')
         const cleanReviseText = stripLeadingMentions(initText, roster).trim()
@@ -1481,6 +1685,7 @@ export function install(rt) {
         const merge = initialMessage === undefined
           ? { merged: false, skipped: 'no_message' }
           : mergeDuplicateRevision(rt.coordDb, {
+              rt,
               existing: collisionWork,
               callerBotId,
               roomId,
@@ -1489,6 +1694,7 @@ export function install(rt) {
               senderAddress: initialMessage.senderAddress ?? parent.logicalAddress ?? foregroundAddress(callerBotId),
               senderBotId: initialMessage.senderBotId ?? callerBotId,
               senderName: callerBot?.name ?? 'a teammate',
+              resolvedCwds,
               extraPayload: {
                 source: initPayload.source ?? {},
                 imOrigin: incomingMergeOrigin ?? null,
@@ -2585,14 +2791,19 @@ export function install(rt) {
   }
 
   // What a Bot is doing, in one line for the Bots that work with it.
-  function statusOf(botId) {
+  function statusOf(botId, { viewerBotId, resolvedCwds } = {}) {
     const chat = rt.chatOf(botId)
     const bot = rt.botOf(botId)
     const own = bot === undefined ? [chat] : ownChatSessions(bot)
     const sessions = [...new Set([...own, ...(rt.groupSessionsOf?.(botId) ?? [])])]
+    const canSeeRoom = (room) => {
+      if (room == null) return false
+      if (typeof viewerBotId !== 'string' || viewerBotId === '') return true
+      return rt.isMain?.(viewerBotId) === true || room.members?.includes(viewerBotId) === true
+    }
     const place = (sessionId) => {
       const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId)
-      if (room) return `in group "${room.name}"`
+      if (room) return canSeeRoom(room) ? `in group "${room.name}"` : 'in a group'
       const task = rt.taskBySession?.(sessionId)?.task
       if (task !== undefined) return `in background task "${task.title}"`
       return 'in its own chat'
@@ -2614,11 +2825,43 @@ export function install(rt) {
       return what.said ? `: "${what.said.slice(0, 100)}"` : ''
     }
     const lines = []
+    // Report the destinations that actually refuse Bot-to-Bot messages, not one global flag:
+    // model/ACP failures block every conversation, while sessionMissing and PART_SWITCH_FAILED
+    // are scoped to their private chat, group, or background task.
+    const blocked = bot?.blocked
+    const globalFault = blocked != null
+      && !PAUSED_CODES.has(blocked.code)
+      && !HOST_BLOCKING_CODES.has(blocked.code)
+      && !isWorkspaceFaultScope(rt.blockedFaultScope?.(bot))
+    const faultOpts = resolvedCwds === undefined ? undefined : { resolvedCwds }
+    if (globalFault) {
+      lines.push('faulted, cannot receive messages from other Bots until repaired')
+    } else if (bot !== undefined) {
+      if (botFaulted(rt, bot, undefined, undefined, faultOpts)) {
+        lines.push('faulted in its own chat, cannot receive private messages from other Bots until repaired')
+      }
+      for (const room of Object.values(state.rooms ?? {})) {
+        if (room?.members?.includes(botId) && canSeeRoom(room) && botFaulted(rt, bot, room.id, undefined, faultOpts)) {
+          lines.push(`faulted in group "${room.name}", cannot receive messages from other Bots in this group until repaired`)
+        }
+      }
+      for (const task of activeTasksOf(bot)) {
+        if (botFaulted(rt, bot, undefined, taskAddress(task.id), faultOpts)) {
+          lines.push(`faulted in background task "${task.title}", cannot receive messages from other Bots on this task until repaired`)
+        }
+      }
+    }
     const approval = (rt.approvalsView?.() ?? []).find(entry => entry.botId === botId)
     const switching = [...(rt.switchJobs?.() ?? [])].find(job => job.botId === botId)
     const running = sessions.filter(sessionId => rt.live.get(sessionId)?.turn !== undefined)
     if (approval !== undefined) lines.push(`waiting for the user's approval to run ${approval.tool || 'a tool'} ${place(approval.sessionId)} (${minutes(approval.at)})`)
-    else if (switching !== undefined) lines.push(`moving on to a fresh part of its ${switching.roomId ? `conversation in group "${rt.roomOf(switching.roomId)?.name ?? '?'}"` : 'own chat'}`)
+    else if (switching !== undefined) {
+      const switchRoom = switching.roomId ? rt.roomOf(switching.roomId) : undefined
+      const switchWhere = switching.roomId
+        ? (canSeeRoom(switchRoom) ? `conversation in group "${switchRoom?.name ?? '?'}"` : 'conversation in a group')
+        : 'own chat'
+      lines.push(`moving on to a fresh part of its ${switchWhere}`)
+    }
     for (const sessionId of approval === undefined && switching === undefined ? running : []) {
       const entry = rt.live.get(sessionId)
       lines.push(`working ${place(sessionId)} ${minutes(entry.since ?? Date.now())}${forWhom(sessionId, entry.info)}${doing(entry)}`)
@@ -3079,6 +3322,7 @@ export function install(rt) {
       payload,
       bodyPreview,
       fgWorkId,
+      resolvedCwds,
     }) {
       if (!writableCoordDb()) {
         throw new CoordinationError('coordination/readonly', 'Coordination database is not writable')
@@ -3107,9 +3351,18 @@ export function install(rt) {
               },
             }
           }
+          const calleeBot = rt.botOf(calleeBotId)
+          if (calleeBot !== undefined
+            && !isRoomLogWork(existing)
+            && !REVISE_HELD_STATUSES.has(existing.status)
+            && reviseAuthorized(rt.coordDb, existing, { callerBotId })) {
+            const destRoomId = existing.roomId ?? undefined
+            assertBotCanReceive(rt, calleeBot, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined, resolvedCwds === undefined ? undefined : { resolvedCwds })
+          }
           const cleanReviseText = stripLeadingMentions(String(text ?? ''), roster).trim()
           const reviseExchangeId = payload?.pairExchange?.id ?? (dedupKey !== undefined ? `revise:${dedupKey}` : `revise:${randomUUID()}`)
           const merge = mergeDuplicateRevision(rt.coordDb, {
+            rt,
             existing,
             callerBotId,
             text: cleanReviseText,
@@ -3117,6 +3370,7 @@ export function install(rt) {
             senderAddress,
             senderBotId: senderBotId ?? callerBotId,
             senderName,
+            resolvedCwds,
             extraPayload: {
               source: payload?.source ?? {},
               imOrigin: payload?.imOrigin ?? null,
