@@ -48255,6 +48255,27 @@ body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt
 body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#334272;--bt-user-ink:#f2f2f2;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-tour-scrim:rgba(0,0,0,.54);--bt-tour-spot-rim:color-mix(in srgb,var(--bt-accent) 56%,rgba(255,255,255,.16));--bt-tour-spot-glow:color-mix(in srgb,var(--bt-accent) 26%,transparent);--bt-tour-card-bg:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-card));--bt-tour-card-shadow:0 0 0 .5px rgba(255,255,255,.11),inset 0 .5px 0 rgba(255,255,255,.07),0 16px 36px -8px rgba(0,0,0,.56),0 4px 10px -2px rgba(0,0,0,.28);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-green:#57cb8d;--bt-star:#f1b047;--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
 `;
 var MOTION_TOKENS = `--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")};--bt-spring-tap:${SPRING_TAP.duration}ms ${SPRING_TAP.easing};--bt-spring-slide:${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing};--bt-spring-shape:${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing};--bt-press-icon:.9;--bt-press:.96;--bt-press-wide:.988`;
+var SEGMENTED_TRACK_CSS = `.bt-seg{position:relative;display:inline-flex;gap:2px;padding:2px;min-width:0;max-width:100%;border-radius:10px;background:var(--bt-seg-track);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box}`;
+var SEGMENTED_OPTIONS_CSS = `.bt-seg button{position:relative;z-index:1;flex:1 0 auto;min-height:30px;padding:0 12px;border:0;border-radius:8px;background:none;font:inherit;font-size:13px;line-height:30px;white-space:nowrap;text-align:center;color:var(--bt-ink-2);cursor:pointer;transition:background-color .15s ease,color .15s ease,box-shadow .15s ease,${spring(SPRING_TAP, "scale")}}
+.bt-seg button:hover:not(:disabled):not([aria-pressed=true]){color:var(--bt-ink)}
+.bt-seg button[aria-pressed=true]{background:var(--bt-seg-thumb);color:var(--bt-ink);box-shadow:var(--bt-seg-shadow)}
+.bt-seg button:disabled{opacity:.4;cursor:default}
+.bt-seg button:active:not(:disabled){scale:.96}
+.bt-seg>.bt-thumb{border-radius:8px;background:var(--bt-seg-thumb);box-shadow:var(--bt-seg-shadow)}
+.bt-seg[data-glide] button[aria-pressed=true]{background:transparent;box-shadow:none}
+.bt-seg[data-layout]{width:100%;min-width:0;align-self:stretch}
+.bt-seg[data-layout=grid-2]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.bt-seg[data-layout=grid-3]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.bt-seg[data-layout=stack]{display:grid;grid-template-columns:minmax(0,1fr)}
+.bt-seg[data-layout=wrap]{display:flex;flex-wrap:wrap}
+.bt-seg[data-layout] button{flex:1 1 auto;min-width:0;height:auto;min-height:30px;padding:5px 8px;line-height:18px;white-space:normal;display:inline-flex;align-items:center;justify-content:safe center;text-align:center}
+.bt-seg[data-layout=stack] button{overflow-wrap:anywhere}`;
+var THUMB_CSS = `.bt-thumb{position:absolute;left:0;top:0;z-index:0;pointer-events:none;transition:opacity .14s ease}
+.bt-thumb[data-hidden]{opacity:0}`;
+var MIDDLE_ELLIPSIS_CSS = `.bt-mid-ellipsis{display:inline-flex;align-items:baseline;max-width:100%;min-width:0;vertical-align:bottom}
+.bt-mid-head{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-mid-tail{flex:none;white-space:pre}`;
+var CARD_CONTROLS_CSS = SEGMENTED_TRACK_CSS + SEGMENTED_OPTIONS_CSS + THUMB_CSS + MIDDLE_ELLIPSIS_CSS;
 var SHELL_CSS = `${BOT_BASE_TOKENS}
 body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;${MOTION_TOKENS}}
 /* Form controls do not inherit the interface font by themselves. */
@@ -49729,7 +49750,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-group-role{margin-left:6px;font-size:11px;line-height:14px;padding:1px 5px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);vertical-align:1px}
 .bt-mini{flex:none;border:0;background:none;border-radius:6px;padding:2px 6px;font:inherit;font-size:12px;line-height:18px;color:var(--bt-ink-2);cursor:pointer;white-space:nowrap}
 .bt-mini:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-seg{position:relative;display:inline-flex;gap:2px;padding:2px;min-width:0;max-width:100%;border-radius:10px;background:var(--bt-seg-track);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box}
+${SEGMENTED_TRACK_CSS}
 .bt-motion-seg,.bt-look-seg{width:auto;min-width:216px;max-width:100%}
 /* A range input: the track fills with the accent up to the thumb (--bt-fill). */
 .bt-range{display:flex;align-items:center;gap:10px;width:216px;max-width:100%}
@@ -49741,20 +49762,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-range input:active::-webkit-slider-thumb{scale:1.15}
 .bt-range input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:999px}
 .bt-range output{flex:none;width:38px;text-align:right;font-size:13px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-seg button{position:relative;z-index:1;flex:1 0 auto;min-height:30px;padding:0 12px;border:0;border-radius:8px;background:none;font:inherit;font-size:13px;line-height:30px;white-space:nowrap;text-align:center;color:var(--bt-ink-2);cursor:pointer;transition:background-color .15s ease,color .15s ease,box-shadow .15s ease,${spring(SPRING_TAP, "scale")}}
-.bt-seg button:hover:not(:disabled):not([aria-pressed=true]){color:var(--bt-ink)}
-.bt-seg button[aria-pressed=true]{background:var(--bt-seg-thumb);color:var(--bt-ink);box-shadow:var(--bt-seg-shadow)}
-.bt-seg button:disabled{opacity:.4;cursor:default}
-.bt-seg button:active:not(:disabled){scale:.96}
-.bt-seg>.bt-thumb{border-radius:8px;background:var(--bt-seg-thumb);box-shadow:var(--bt-seg-shadow)}
-.bt-seg[data-glide] button[aria-pressed=true]{background:transparent;box-shadow:none}
-.bt-seg[data-layout]{width:100%;min-width:0;align-self:stretch}
-.bt-seg[data-layout=grid-2]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-.bt-seg[data-layout=grid-3]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
-.bt-seg[data-layout=stack]{display:grid;grid-template-columns:minmax(0,1fr)}
-.bt-seg[data-layout=wrap]{display:flex;flex-wrap:wrap}
-.bt-seg[data-layout] button{flex:1 1 auto;min-width:0;height:auto;min-height:30px;padding:5px 8px;line-height:18px;white-space:normal;display:inline-flex;align-items:center;justify-content:safe center;text-align:center}
-.bt-seg[data-layout=stack] button{overflow-wrap:anywhere}
+${SEGMENTED_OPTIONS_CSS}
 @keyframes bt-rise{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
 
 /* Memory dialog: a summary of every entry, the entries behind the menu, "Ask or update" below. */
@@ -49858,8 +49866,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 @media (max-width:640px){.bt-mem{width:100vw;height:100%;border-radius:0;border:0}:is(html[data-windows-titlebar],html[data-platform=darwin]):not([data-fullscreen]) .bt-mem{padding-top:var(--bt-modal-drag-h,0px);box-sizing:border-box}:is(html[data-windows-titlebar],html[data-platform=darwin]):not([data-fullscreen]) .bt-mem::before{content:"";position:absolute;inset:0 0 auto;height:var(--bt-modal-drag-h,0px);z-index:1;-webkit-app-region:drag;app-region:drag}:is(html[data-windows-titlebar],html[data-platform=darwin]):not([data-fullscreen]) .bt-ui-dialog-mask[data-variant="console"][data-leaving] .bt-mem::before{-webkit-app-region:initial;app-region:initial}.bt-mem-body{padding:18px 18px 20px}.bt-mem-foot{padding:8px 12px 12px}}
 @media (prefers-reduced-motion:reduce){.bt-mem,.bt-mem-summary>*,.bt-mem-empty,.bt-mem-reply,.bt-mem-skel-block span,.bt-mem-entries,.bt-mem-send>*,.bt-mem-changes li svg{animation:none}}
 
-.bt-thumb{position:absolute;left:0;top:0;z-index:0;pointer-events:none;transition:opacity .14s ease}
-.bt-thumb[data-hidden]{opacity:0}
+${THUMB_CSS}
 [data-morph]{overflow:hidden!important;overflow-anchor:none}
 .bt-veil{animation:bt-veil-in .22s ease-out}
 .bt-with-icon{display:inline-flex;align-items:center;gap:4px}
@@ -50051,9 +50058,7 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 @keyframes bt-tip-in-down{from{opacity:0;translate:0 -3px;scale:.95}}
 @keyframes bt-tip-out{to{opacity:0;scale:.96}}
 @media (prefers-reduced-motion:reduce){.bt-hover-tip,.bt-hover-tip[data-side=bottom]{animation:bt-fade .08s ease-out}.bt-hover-tip[data-leaving]{animation:none;opacity:0}}
-.bt-mid-ellipsis{display:inline-flex;align-items:baseline;max-width:100%;min-width:0;vertical-align:bottom}
-.bt-mid-head{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-mid-tail{flex:none;white-space:pre}
+${MIDDLE_ELLIPSIS_CSS}
 /* Hover bridge over the exact 6px gap (+1px subpixel overlap) between a local-agent row and its floating quota card. */
 .bt-la-q-pop::before{content:"";position:absolute;left:0;right:0;top:-7px;height:7px}
 .bt-la-q-pop[data-side=top]::before{top:auto;bottom:-7px}
@@ -138789,7 +138794,7 @@ var PLUGIN_REQUEST_KINDS = defineRequestKinds([
     kind: "request_secret",
     order: TAIL_ORDER.REQUEST_SECRET,
     scope: "dm",
-    render: (ctx) => (0, import_react149.createElement)(SecretTail, { ctx })
+    render: (ctx) => ctx.isClassic && ctx.readOnly ? null : (0, import_react149.createElement)(SecretTail, { ctx })
   },
   {
     kind: "request_connector",
@@ -138834,7 +138839,7 @@ var PLUGIN_REQUEST_KINDS = defineRequestKinds([
     render: (ctx) => (0, import_react149.createElement)(LearningTail, { ctx })
   }
 ]);
-var CLASSIC_REQUEST_KINDS = PLUGIN_REQUEST_KINDS.filter((entry) => entry.kind === "ask_user");
+var CLASSIC_REQUEST_KINDS = PLUGIN_REQUEST_KINDS.filter((entry) => entry.kind === "ask_user" || entry.kind === "request_secret");
 var DSH_COLUMN_SELECTORS = Object.freeze({
   center: '[data-bt-center], [data-conversation-content], [class*="_centerCol"], .dshDesktopConversationSurface',
   flow: "[data-bt-flow], [data-chat-flow]",
@@ -151312,7 +151317,7 @@ ${rules.join("\n")}` : rules.join("\n");
       const snapshot = surface.getSnapshot();
       groups.reconcile(groupsFor(snapshot));
       if (snapshot.mode === "agent") {
-        offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS, "classic-cards");
+        offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + CARD_CONTROLS_CSS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS + SECRET_CSS, "classic-cards");
       } else {
         offClassicCards?.();
         offClassicCards = void 0;

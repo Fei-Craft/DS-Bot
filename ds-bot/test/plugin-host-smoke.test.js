@@ -1008,6 +1008,62 @@ test('Classic Agent mode keeps Bot questions answerable without taking over the 
   }
 })
 
+test('Classic Agent shows a masked pending secret only in the requesting Bot DM (#5021)', async (t) => {
+  const statePayload = sampleRosterPayload()
+  const request = { id: 'private', kind: 'fill', name: 'DEMO_KEY', status: 'pending' }
+  statePayload.secretRequests = { 'bot-main': [
+    request,
+    { ...request, id: 'group', name: 'GROUP_KEY', roomId: 'room-1' },
+    { ...request, id: 'done', name: 'OLD_KEY', status: 'filled' },
+  ] }
+  statePayload.connectorRequests = { 'bot-main': [{ id: 'other', name: 'Demo app', status: 'pending' }] }
+  const { window, document, apiCalls, dispose } = installDomGlobals(t, { statePayload })
+  window.localStorage.setItem('ds-bot:surface', 'agent')
+  const host = await createStrictClientHost(t)
+  const built = loadBuiltClientBundle(window)
+  const fiber = await host.root.plugin({ name: 'ds-bot', inject: built.inject, apply: built.apply })
+  const center = document.createElement('main')
+  center.setAttribute('data-conversation-content', '')
+  center.innerHTML = '<div data-chat-flow></div><div data-composer-seat><div id="input-dock"></div></div>'
+  document.body.append(center)
+  const flow = center.querySelector('[data-chat-flow]')
+  const root = createRoot(center.querySelector('#input-dock'))
+  try {
+    const tail = host.slots.entries('conversation.input.dock').find(entry => entry.options.id === 'bot-tail')
+    const { actions, hooks } = tail.options.inject()
+    await t.waitFor(() => assert.ok(hooks.roster.getSnapshot().ready))
+    const render = sessionId => act(() => root.render(h(tail.component, buildSlotProps(host, tail, { sessionId }).props)))
+    for (const sessionId of ['ordinary-session', 'room-1', 'bot-helper']) {
+      render(sessionId)
+      assert.equal(flow.querySelector('.bt-secret'), null, sessionId)
+    }
+    render('bot-main')
+    assert.equal(flow.querySelectorAll('.bt-secret').length, 1)
+    const field = flow.querySelector('textarea[data-masked][aria-label="Value of DEMO_KEY"]')
+    assert.ok(field)
+    assert.equal(window.getComputedStyle(field).color, 'rgba(0, 0, 0, 0)', 'JSDOM uses the masking fallback')
+    assert.ok(document.head.textContent.includes('-webkit-text-security:disc'), 'Chromium masking is installed')
+    assert.equal(window.getComputedStyle(flow.querySelector('.bt-secret-scope-compact')).display, 'inline-flex')
+    assert.doesNotMatch(flow.textContent, /Demo app/)
+    await act(async () => actions.noteCards('bot-main', [request.id], 1))
+    assert.equal(flow.querySelector('.bt-secret'), null, 'already drawn inline')
+    await act(async () => actions.noteCards('bot-main', [request.id], -1))
+    assert.ok(flow.querySelector('.bt-secret'), 'the tail resumes when the inline card disappears')
+    act(() => hooks.roster.set(roster => ({ ...roster, readOnly: 'Another window owns the team' })))
+    assert.equal(flow.querySelector('.bt-secret'), null, 'read-only windows cannot answer')
+    act(() => hooks.roster.set(roster => ({ ...roster, readOnly: null })))
+    await act(async () => { flow.querySelector('[aria-label="Cancel the request"]').click() })
+    assert.deepEqual(apiCalls.find(call => call.endpoint === 'secret-cancel')?.payload, { requestId: request.id })
+    act(() => actions.setSurface('bot'))
+    assert.match(flow.textContent, /Demo app/, 'Bot mode still shows other request kinds')
+    assert.deepEqual(host.calls.fiberErrors, [])
+  } finally {
+    act(() => root.unmount())
+    await fiber.dispose()
+    dispose()
+  }
+})
+
 test('built client.js mounts cleanly on strict split-service DSH host (#2383/#2384), exercises all slots and renders key UI', async (t) => {
   const domEnv = installDomGlobals(t)
   const { window, document } = domEnv
