@@ -12306,7 +12306,7 @@ export function install(rt) {
     const presented = presentedFiles(postExtra.presented)
     if (presented.length > 0) postExtra.presented = presented
     else delete postExtra.presented
-    postExtra.route = checkGroupPostRoute(rt, room, { ...postExtra, botId: sender.id, text })
+    postExtra.route = await checkGroupPostRoute(rt, room, { ...postExtra, botId: sender.id, text })
 
     const postOrigin = imOrigin ?? callerOrigin
     const noticeOnly = postExtra.resumed === true || (postExtra.stopped === true && !postExtra.askedBy) || (postExtra.failed !== undefined && !postExtra.askedBy)

@@ -1055,7 +1055,7 @@ test('promoted workspace fault keeps its original workspace key across restart a
   )
 })
 
-test('cold ACP session with unavailable configured folder checks fallback workspace fault scope', async (t) => {
+test('cold ACP session with unavailable configured folder checks fallback workspace fault scope and unblocks when restored', async (t) => {
   const wsHealthy = mkdtempSync(join(tmpdir(), 'dsb-cold-healthy-'))
   const fallbackDir = mkdtempSync(join(tmpdir(), 'dsb-cold-team-'))
   const missingDir = join(wsHealthy, 'does-not-exist-drive')
@@ -1086,21 +1086,159 @@ test('cold ACP session with unavailable configured folder checks fallback worksp
 
   // Idle cleanup closes the ACP worker so Ops ('gb') is now cold.
   liveCwd = undefined
-  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1'), true, 'cold session must resolve fallback folder and stay faulted')
+  const resolvedFallback = await rt.resolveFaultCwd(rt.botOf('b'), 'gb', 'r1')
+  assert.equal(resolvedFallback, fallbackDir, 'cold session must asynchronously resolve fallback folder')
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1', { cwd: resolvedFallback }), true)
   assert.match(
     await tool('post_to_group', { group: 'Ops', message: '@Writer cold fallback still faulted', intent: 'request', report_back: false }, 'a'),
     /Writer is faulted/,
   )
+  assert.match(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Ops"/)
   // Planning in a distinct existing folder stays open.
   assert.match(
     await tool('post_to_group', { group: 'Planning', message: '@Writer healthy folder stays open', intent: 'request', report_back: false }, 'a'),
     /^Posted in "Planning"/,
   )
-  // Moving Ops from the unavailable folder to a healthy folder clears the match without touching disk.
-  await rt.updateRoom('r1', { workDir: wsHealthy })
-  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1'), false)
+  // Restoring the original configured folder WITHOUT editing room settings unblocks Ops immediately.
+  mkdirSync(missingDir, { recursive: true })
+  const resolvedRestored = await rt.resolveFaultCwd(rt.botOf('b'), 'gb', 'r1')
+  assert.equal(resolvedRestored, missingDir, 'restored folder must be preferred again without editing room settings')
+  assert.equal(rt.workspaceFaulted(rt.botOf('b'), 'gb', 'r1', { cwd: resolvedRestored }), false)
   assert.match(
-    await tool('post_to_group', { group: 'Ops', message: '@Writer moved off missing folder', intent: 'request', report_back: false }, 'a'),
+    await tool('post_to_group', { group: 'Ops', message: '@Writer original folder restored', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Ops"/,
+  )
+  assert.doesNotMatch(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Ops"/)
+})
+
+test('workspace fault recorded directly in fallback folder blocks a cold group with an unavailable configured folder', async (t) => {
+  const teamDir = mkdtempSync(join(tmpdir(), 'dsb-shared-fallback-team-'))
+  const parentDir = mkdtempSync(join(tmpdir(), 'dsb-shared-fallback-parent-'))
+  const unmountedDir = join(parentDir, 'unmounted-planning-drive')
+  t.after(() => {
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(parentDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const seed = teamWithTwoGroups()
+  seed.bots.b.model = 'local-devin-cli/default'
+  seed.bots.b.appliedModel = 'local-devin-cli/default'
+  seed.rooms.r1.workDir = teamDir
+  seed.rooms.r2.workDir = unmountedDir
+
+  const { rt, emit, tool, stop } = await start(seed, { registerLocalAgents: false })
+  t.after(stop)
+  rt.teamFolder = () => teamDir
+  rt.isLocalAgentRoute = route => route === 'local-devin-cli'
+  rt.localAgentFaultScope = (_sid, route, { cwd }) => (cwd ? `local-acp:${route}:${cwd}` : null)
+
+  // Ops runs directly in teamDir and records an ACP workspace fault there.
+  emit('gb', 'turn/start', { turn: 1 })
+  emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'LOCAL_AGENT_ERROR', message: 'teamDir faulted' } } })
+  assert.ok(Object.hasOwn(rt.botOf('b').workspaceFaults ?? {}, `local-acp:local-devin-cli:${teamDir}`))
+
+  // Cold Planning whose configured folder is unmounted would fall back to teamDir -> must be blocked!
+  assert.equal(await rt.resolveFaultCwd(rt.botOf('b'), 'pb', 'r2'), teamDir)
+  assert.match(
+    await tool('post_to_group', { group: 'Planning', message: '@Writer via unmounted drive', intent: 'request', report_back: false }, 'a'),
+    /Writer is faulted/,
+  )
+  assert.match(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Planning"/)
+
+  // Once Planning's configured folder becomes available, Planning starts in its own folder and is unblocked.
+  mkdirSync(unmountedDir, { recursive: true })
+  assert.equal(await rt.resolveFaultCwd(rt.botOf('b'), 'pb', 'r2'), unmountedDir)
+  assert.match(
+    await tool('post_to_group', { group: 'Planning', message: '@Writer drive mounted', intent: 'request', report_back: false }, 'a'),
+    /^Posted in "Planning"/,
+  )
+  assert.doesNotMatch(await tool('list_bots', { bot: 'Writer' }, 'a'), /faulted in group "Planning"/)
+})
+
+test('Claude cross-conversation LOCAL_AGENT_MISSING recovery advances shared route launchSeq via ClaudeEngine.onLaunch', async (t) => {
+  const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-ops-'))
+  const teamDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-team-'))
+  const binDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-bin-'))
+  const fakeClaudePath = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))
+  const fakeClaudeBin = join(binDir, process.platform === 'win32' ? 'claude.cmd' : 'claude')
+  if (process.platform === 'win32') {
+    writeFileSync(fakeClaudeBin, `@echo off\r\nif "%~1"=="--version" (\r\n  echo 2.1.0\r\n  exit /b 0\r\n)\r\n"${process.execPath}" "${fakeClaudePath}" %*\r\n`)
+  } else {
+    writeFileSync(fakeClaudeBin, `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo 2.1.0\n  exit 0\nfi\nexec "${process.execPath}" "${fakeClaudePath}" "$@"\n`)
+    chmodSync(fakeClaudeBin, 0o755)
+  }
+
+  let exePresent = true
+  const seed = teamWithTwoGroups()
+  seed.bots.b.model = 'local-claude-code/default'
+  seed.bots.b.appliedModel = 'local-claude-code/default'
+  seed.bots.b.workDir = teamDir
+  seed.rooms.r1.workDir = opsDir
+  seed.rooms.r2.workDir = teamDir
+  const { rt, emit, tool, getLocalAdapter, stop } = await start(seed, {
+    registerLocalAgents: true,
+    localAgents: {
+      findExecutable: name => (exePresent && name === 'claude' ? fakeClaudeBin : undefined),
+    },
+  })
+  const adapter = getLocalAdapter()
+  t.after(async () => {
+    await adapter?.dispose?.()
+    await stop()
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(binDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  const runClaudeTurn = async (sessionId, text) => {
+    const events = []
+    for await (const ev of adapter.stream({
+      sessionId,
+      session: { id: sessionId },
+      provider: 'local-claude-code',
+      model: 'default',
+      messages: [{ id: `m-${sessionId}-${Date.now()}`, role: 'user', content: [{ type: 'text', text }] }],
+      tools: [],
+      signal: new AbortController().signal,
+    })) {
+      events.push(ev)
+    }
+    return events
+  }
+
+  // 1. Launch an initial Claude session in Ops ('gb') so the shared route launchSeq advances past 1.
+  await runClaudeTurn('gb', 'initial launch')
+  const initialSeq = adapter.live.get('gb')?.engineSession?.launchSeq
+  assert.ok(typeof initialSeq === 'number' && initialSeq >= 1, `expected route launchSeq >= 1, got ${initialSeq}`)
+
+  // 2. Remove the Claude binary and record LOCAL_AGENT_MISSING on Ops ('gb').
+  //    routeMissingFaultSeq is now strictly > 1 (at least 2), so a session-local counter of 1 would fail recovery!
+  exePresent = false
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_MISSING' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer blocked while claude missing', intent: 'request', report_back: false }, 'a'),
+    /Writer is faulted/,
+  )
+
+  // 3. Restore Claude binary and start a fresh process in a DIFFERENT conversation (private chat 'b').
+  exePresent = true
+  await runClaudeTurn('b', 'fresh recovery launch in private chat')
+  const recoveredSeq = adapter.live.get('b')?.engineSession?.launchSeq
+  assert.ok(
+    typeof recoveredSeq === 'number' && recoveredSeq > initialSeq + 1,
+    `fresh ClaudeSession must advance shared route launchSeq via engine.onLaunch (initial=${initialSeq}, recovered=${recoveredSeq})`,
+  )
+  assert.equal(
+    rt.localAgentFaultScope('b', 'local-claude-code', { code: 'LOCAL_AGENT_MISSING', forRecovery: true }),
+    'local-executable:local-claude-code',
+  )
+
+  // 4. Completing the turn in private chat 'b' clears Ops's LOCAL_AGENT_MISSING fault and unblocks Ops.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined, 'fresh Claude launch in another conversation must clear LOCAL_AGENT_MISSING')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer recovered after fresh claude launch', intent: 'request', report_back: false }, 'a'),
     /^Posted in "Ops"/,
   )
 })

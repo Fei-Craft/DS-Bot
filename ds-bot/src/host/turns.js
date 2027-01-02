@@ -1,7 +1,7 @@
 // Turns: live Session activity & mascot views, group round waiters/inboxes, failure
 // diagnostics, and normalized turn lifecycle forwarding to `dsh-adapter.js` (`coordDb`).
 import { createHash, randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
@@ -14,7 +14,7 @@ import { BLOCKING_CODES, HOST_BLOCKING_CODES, PAUSED_CODES, isWorkspaceFaultScop
 import { viaOf } from '../shared/im-platforms.js'
 import { isWorkerResultSource } from '../shared/worker-source.js'
 import { presentedFiles } from '../shared/group-replies.js'
-import { localTeamCall } from './local-agents/engines.js'
+import { firstExistingFolder, localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk, usageTotal } from './usage.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
@@ -3578,12 +3578,6 @@ export function install(rt) {
     const teamDir = typeof rt.teamFolder === 'function' ? rt.teamFolder() : undefined
     return configured ?? session?.header?.cwd ?? teamDir
   }
-  const workspaceScopePrefix = (scope) => {
-    if (!isWorkspaceFaultScope(scope)) return undefined
-    const first = scope.indexOf(':')
-    const second = first >= 0 ? scope.indexOf(':', first + 1) : -1
-    return second > first ? scope.slice(0, second + 1) : undefined
-  }
   const faultScopeOf = (bot, sessionId, session, roomId, provider, code, options = {}) => {
     const resolvedProvider = provider ?? session?.requestHeader?.()?.config?.provider ?? splitRef(bot?.appliedModel ?? bot?.model)?.provider
     const isLocal = (resolvedProvider !== undefined && rt.isLocalAgentRoute?.(resolvedProvider) === true)
@@ -3591,15 +3585,18 @@ export function install(rt) {
       || (typeof code === 'string' && code.startsWith('LOCAL_AGENT_'))
     if (isLocal) {
       if (resolvedProvider === undefined || typeof rt.localAgentFaultScope !== 'function') return null
+      const { cwd: overrideCwd, ...scopeOptions } = options
       // Route-level executable faults never depend on workspace cwd.
       if (code === 'LOCAL_AGENT_MISSING') {
-        return rt.localAgentFaultScope(sessionId, resolvedProvider, { code, ...options }) ?? null
+        return rt.localAgentFaultScope(sessionId, resolvedProvider, { code, ...scopeOptions }) ?? null
       }
       const liveCwd = sessionId !== undefined ? rt.localAgentSessionCwd?.(sessionId, resolvedProvider) : undefined
       const cwd = (typeof liveCwd === 'string' && liveCwd !== '')
         ? liveCwd
-        : configuredLocalCwd(bot, sessionId, session, roomId)
-      return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd, code, ...options }) ?? null
+        : (typeof overrideCwd === 'string' && overrideCwd !== ''
+            ? overrideCwd
+            : configuredLocalCwd(bot, sessionId, session, roomId))
+      return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd, code, ...scopeOptions }) ?? null
     }
     if (typeof resolvedProvider === 'string' && resolvedProvider !== '') {
       return `provider:${resolvedProvider}`
@@ -3621,7 +3618,6 @@ export function install(rt) {
       && a.at === b.at
       && a.status === b.status
       && a.requestId === b.requestId
-      && a.fallbackFrom === b.fallbackFrom
     )
   )
   const workspaceFaultScopeOf = (bot, entry) => {
@@ -3647,9 +3643,9 @@ export function install(rt) {
     if (savedScope !== undefined) return savedScope
     return faultScopeOf(bot, blocked.sessionId, undefined, blocked.roomId, blocked.provider, blocked.code)
   }
-  const conversationFaultScope = (bot, sessionId, roomId, code, fallbackProvider) => {
+  const conversationFaultScope = (bot, sessionId, roomId, code, fallbackProvider, options = {}) => {
     const provider = splitRef(bot?.appliedModel ?? bot?.model)?.provider ?? fallbackProvider
-    return faultScopeOf(bot, sessionId, undefined, roomId, provider, code)
+    return faultScopeOf(bot, sessionId, undefined, roomId, provider, code, options)
   }
   const recordWorkspaceFault = (bot, scope, entry, order) => {
     if (!isWorkspaceFaultScope(scope)) return
@@ -3721,38 +3717,55 @@ export function install(rt) {
     }
     return { changed, primaryCleared }
   }
-  const matchesWorkspaceFault = (bot, entry, wsScope, sessionId, roomId) => {
+  const matchesWorkspaceFault = (bot, entry, wsScope, sessionId, roomId, options = {}) => {
     if (!isWorkspaceFaultScope(wsScope) || entry == null || typeof entry !== 'object') return false
-    const destScope = conversationFaultScope(bot, sessionId, roomId, entry.code, entry.provider)
-    if (typeof destScope === 'string' && destScope !== '') {
-      if (destScope === wsScope) return true
-      // When a cold session previously ran and faulted in a fallback folder because its
-      // configured folder was unavailable, keep matching while it remains cold on that
-      // same unavailable folder without running synchronous filesystem probes.
-      if (typeof entry.fallbackFrom === 'string' && entry.fallbackFrom !== ''
-        && workspaceScopePrefix(destScope) === workspaceScopePrefix(wsScope)) {
-        const destProvider = splitRef(bot?.appliedModel ?? bot?.model)?.provider ?? entry.provider
-        const liveCwd = sessionId !== undefined && destProvider !== undefined
-          ? rt.localAgentSessionCwd?.(sessionId, destProvider)
-          : undefined
-        if (typeof liveCwd !== 'string' || liveCwd === '') {
-          const destConfigured = configuredLocalCwd(bot, sessionId, undefined, roomId)
-          if (typeof destConfigured === 'string' && destConfigured !== '' && resolve(destConfigured) === entry.fallbackFrom) {
-            return true
-          }
-        }
-      }
-      return false
-    }
+    const destScope = conversationFaultScope(bot, sessionId, roomId, entry.code, entry.provider, options)
+    if (typeof destScope === 'string' && destScope !== '') return destScope === wsScope
     return entry.roomId === roomId && entry.sessionId !== undefined && entry.sessionId === sessionId
   }
-  const workspaceFaulted = (bot, sessionId, roomId) => {
+  const workspaceFaulted = (bot, sessionId, roomId, options = {}) => {
     const map = workspaceFaultsMap(bot)
     if (map === undefined) return false
     for (const [wsScope, entry] of Object.entries(map)) {
-      if (matchesWorkspaceFault(bot, entry, wsScope, sessionId, roomId)) return true
+      if (matchesWorkspaceFault(bot, entry, wsScope, sessionId, roomId, options)) return true
     }
     return false
+  }
+  const hasWorkspaceFault = (bot) => {
+    if (bot == null) return false
+    const wsMap = workspaceFaultsMap(bot)
+    if (wsMap !== undefined && Object.keys(wsMap).some(isWorkspaceFaultScope)) return true
+    return isWorkspaceFaultScope(blockedFaultScope(bot))
+  }
+  // Resolve the effective startup folder for a cold local-agent destination using the
+  // same asynchronous rules as `cliStartFolder` / `cwdFor`, without synchronous stats on
+  // the event loop. Only runs when the Bot actually carries a workspace-scoped fault.
+  const resolveFaultCwd = async (bot, sessionId, roomId) => {
+    if (!hasWorkspaceFault(bot)) return undefined
+    const wsMap = workspaceFaultsMap(bot)
+    const wsProvider = wsMap === undefined
+      ? undefined
+      : Object.values(wsMap).find(entry => typeof entry?.provider === 'string' && entry.provider !== '')?.provider
+    const provider = splitRef(bot?.appliedModel ?? bot?.model)?.provider ?? bot?.blocked?.provider ?? wsProvider
+    const isLocal = (provider !== undefined && rt.isLocalAgentRoute?.(provider) === true)
+      || rt.isLocalAgentSession?.(sessionId) === true
+    if (!isLocal || provider === undefined) return undefined
+    const liveCwd = sessionId !== undefined ? rt.localAgentSessionCwd?.(sessionId, provider) : undefined
+    if (typeof liveCwd === 'string' && liveCwd !== '') return liveCwd
+    const workerDir = sessionId !== undefined ? rt.workerOwners?.get(sessionId)?.workDir : undefined
+    if (typeof workerDir === 'string' && workerDir !== '') return workerDir
+    const taskEntry = sessionId !== undefined ? rt.taskBySession?.(sessionId)?.task : undefined
+    const configured = taskEntry?.workDir !== undefined
+      ? taskEntry.workDir
+      : (typeof rt.workDirOf === 'function' ? rt.workDirOf({ botId: bot?.id, roomId }) : undefined)
+    const teamDir = typeof rt.teamFolder === 'function' ? rt.teamFolder() : undefined
+    const primary = configured ?? teamDir
+    const header = sessionId !== undefined && typeof rt.readSessionHeader === 'function'
+      ? await rt.readSessionHeader(sessionId).catch(() => undefined)
+      : undefined
+    return (await firstExistingFolder([primary, header?.cwd, teamDir, tmpdir()], rt.isFolder))
+      ?? teamDir
+      ?? tmpdir()
   }
   const blockBot = (id, session, failure) => {
     const bot = rt.botOf(rt.selfOf(id))
@@ -3778,23 +3791,12 @@ export function install(rt) {
     if (!incomingBlocking && existingBlocking) return false
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel ?? bot.model)?.provider
     const scope = faultScopeOf(bot, id, session, roomId, provider, failure.code, { recordFault: true })
-    let fallbackFrom
-    if (incomingBlocking && isWorkspaceFaultScope(scope) && provider !== undefined && typeof rt.localAgentFaultScope === 'function') {
-      const configured = configuredLocalCwd(bot, id, session, roomId)
-      if (typeof configured === 'string' && configured !== '') {
-        const configuredScope = rt.localAgentFaultScope(undefined, provider, { cwd: configured, code: failure.code })
-        if (configuredScope !== scope && workspaceScopePrefix(configuredScope) === workspaceScopePrefix(scope)) {
-          fallbackFrom = resolve(configured)
-        }
-      }
-    }
     const order = ++faultOrder
     const blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
       ...(provider ? { provider } : {}),
-      ...(fallbackFrom === undefined ? {} : { fallbackFrom }),
       sessionId: id,
       ...(roomId === undefined ? {} : { roomId }),
       at: Date.now(),
@@ -6645,5 +6647,5 @@ export function install(rt) {
   const callStep = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.step
   const callTime = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.since
 
-  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, blockedFaultScope, conversationFaultScope, workspaceFaulted, clearBotFaults, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, userInTurn, userSaidIn, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, callTurn, callStep, callTime, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, blockedFaultScope, conversationFaultScope, workspaceFaulted, resolveFaultCwd, clearBotFaults, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, hasDispatchedSessions, dispatchedSessionsForWork, stopDispatchedSessions, moveDispatchedSessions, hydrateDispatchedSessions, configureDispatchedSessions, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

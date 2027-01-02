@@ -30,7 +30,7 @@ import {
 } from './constants.js'
 import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
-import { assertBotCanReceive, checkGroupPostRoute } from './handoffs.js'
+import { assertBotCanReceiveAsync, checkGroupPostRoute, resolveBotFaultCwds } from './handoffs.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
@@ -417,14 +417,14 @@ export function install(rt) {
     if (catalog.length > 0) parts.push(`catalog: ${catalog.join(', ')}`)
     return `\n  ${parts.join('; ')}`
   }
-  const botLine = (bot, self, byName) => {
+  const botLine = (bot, self, byName, resolvedCwds) => {
     if (!canSeeBotDetails(bot, self)) return `- ${bot.name} (${[bot.role, 'private Bot, closed to other Bots'].filter(Boolean).join(', ')})`
     const model = bot.appliedModel ?? bot.model
     const section = sectionNameOf(bot.sectionId)
     const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
     const duty = bot.duty?.on === true && bot.duty.text !== '' ? `\n  takes care of by itself: ${bot.duty.text.split('\n')[0].slice(0, 200)}` : ''
-    const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id, { viewerBotId: self })}`
+    const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id, { viewerBotId: self, ...(resolvedCwds === undefined ? {} : { resolvedCwds }) })}`
     const caps = capabilitySummary(bot, byName)
     return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${duty}${now}${caps}`
   }
@@ -458,9 +458,15 @@ export function install(rt) {
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
       const byName = new Map((rt.capabilityLibraryView?.() ?? []).map(item => [item.name, item]))
+      const faultCwds = new Map()
+      await Promise.all(bots.map(async (bot) => {
+        if (bot.id === self || !canSeeBotDetails(bot, self)) return
+        const resolved = await resolveBotFaultCwds(rt, bot, rooms)
+        if (resolved !== undefined) faultCwds.set(bot.id, resolved)
+      }))
       const lines = [
         'Bots:',
-        ...bots.map(bot => botLine(bot, self, byName)),
+        ...bots.map(bot => botLine(bot, self, byName, faultCwds.get(bot.id))),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
@@ -532,14 +538,14 @@ export function install(rt) {
   // Long messages can yield while an attachment is written. Recheck the
   // current roster before the caller makes any durable coordination changes.
   async function prepareBotMessage(target, text, filename, roomId, logicalAddress, extraRoomIds = []) {
-    const check = () => {
+    const check = async () => {
       const current = rt.botOf(target.id) ?? target
-      assertBotCanReceive(rt, current, roomId, logicalAddress)
-      for (const extraRoomId of extraRoomIds) assertBotCanReceive(rt, current, extraRoomId)
+      await assertBotCanReceiveAsync(rt, current, roomId, logicalAddress)
+      for (const extraRoomId of extraRoomIds) await assertBotCanReceiveAsync(rt, current, extraRoomId)
     }
-    check()
+    await check()
     const long = await rt.attachLong(text, filename)
-    check()
+    await check()
     return long
   }
 
@@ -768,7 +774,8 @@ export function install(rt) {
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
   async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
-    const status = rt.statusOf(target.id, { viewerBotId: sender.id })
+    const resolvedCwds = await resolveBotFaultCwds(rt, target)
+    const status = rt.statusOf(target.id, { viewerBotId: sender.id, ...(resolvedCwds === undefined ? {} : { resolvedCwds }) })
     const long = await prepareBotMessage(target, text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
       if (request !== undefined) request.unsent = true
@@ -838,6 +845,7 @@ export function install(rt) {
             bodyPreview: oneLine(text, 400),
             payload: userPayload,
             fgWorkId: fgTarget.workId,
+            resolvedCwds,
           })
           trackedSeq = admitted?.seq
           if (admitted?.deduplicated !== true) admittedSeq = admitted?.seq
@@ -957,6 +965,7 @@ export function install(rt) {
           imOrigin,
           sessionId: targetChat,
           priority: when === 'queue' ? 'background' : 'interactive',
+          resolvedCwds,
           initialMessage: {
             dedupKey: request?.dedupKey ?? `call:${exchangeId}:request`,
             senderAddress: senderReturn,
@@ -1233,7 +1242,7 @@ export function install(rt) {
         const seen = await rt.knownRequest(request)
         if (seen !== undefined) return answer(seen)
       }
-      assertBotCanReceive(rt, target, room?.id)
+      await assertBotCanReceiveAsync(rt, target, room?.id)
       const fromResult = (trigger?.role === 'reply' || Boolean(trigger?.resultRef)) && !trigger?.work
       const userTurn = rt.live.get(exec.agent?.id)?.userInput === true
       if (fromResult && !userTurn && resultRef !== undefined) {
@@ -2206,7 +2215,7 @@ export function install(rt) {
       }
       if (overflow) {
         try {
-          checkGroupPostRoute(rt, room, { ...postRouting, botId: self, text })
+          await checkGroupPostRoute(rt, room, { ...postRouting, botId: self, text })
         } catch (failure) {
           return `Could not post in "${room.name}": ${failure.message}`
         }

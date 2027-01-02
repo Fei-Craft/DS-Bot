@@ -1698,6 +1698,8 @@ export interface HostRuntime {
   resolveEffort: any
   /** @owner src/host/secrets.js */
   resolveExternalForBot: any
+  /** @owner src/host/turns.js */
+  resolveFaultCwd: any
   /** @owner src/host/session-pool.js */
   resolveLiveAgent: any
   /** @owner src/host/threads.js */

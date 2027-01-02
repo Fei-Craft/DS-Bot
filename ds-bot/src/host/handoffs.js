@@ -30,9 +30,16 @@ import { HOST_BLOCKING_CODES, PAUSED_CODES, isWorkspaceFaultScope } from './turn
 
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
 
+const faultCwdKey = (botId, sessionId, roomId) => `${botId ?? ''}\0${roomId ?? ''}\0${sessionId ?? ''}`
+
+const lookupResolvedCwd = (options, bot, sessionId, roomId) => {
+  if (typeof options?.cwd === 'string' && options.cwd !== '') return options.cwd
+  return options?.resolvedCwds?.get?.(faultCwdKey(bot?.id, sessionId, roomId))
+}
+
 // Share the repair card's lifetime across model and local-agent Bots. A transient
 // turn failure alone (e.g. an overloaded provider) does not close the inbox.
-export function botFaulted(rt, bot, roomId, logicalAddress) {
+export function botFaulted(rt, bot, roomId, logicalAddress, options) {
   if (bot === undefined) return false
   const chat = currentSession(bot)
   const sessionId = roomId === undefined ? (rt.resolveLogicalSession?.(logicalAddress) ?? chat) : undefined
@@ -47,13 +54,15 @@ export function botFaulted(rt, bot, roomId, logicalAddress) {
     return true
   }
   const targetSessionId = roomId === undefined ? sessionId : rt.roomOf?.(roomId)?.sessions?.[bot.id]
-  if (rt.workspaceFaulted?.(bot, targetSessionId, roomId) === true) return true
+  const resolvedCwd = lookupResolvedCwd(options, bot, targetSessionId, roomId)
+  const cwdOpts = resolvedCwd === undefined ? undefined : { cwd: resolvedCwd }
+  if (rt.workspaceFaulted?.(bot, targetSessionId, roomId, cwdOpts) === true) return true
   const blocked = bot.blocked
   if (blocked == null || PAUSED_CODES.has(blocked.code)) return false
   if (!HOST_BLOCKING_CODES.has(blocked.code)) {
     const faultScope = rt.blockedFaultScope?.(bot)
     if (!isWorkspaceFaultScope(faultScope)) return true
-    const destScope = rt.conversationFaultScope?.(bot, targetSessionId, roomId, blocked.code, blocked.provider)
+    const destScope = rt.conversationFaultScope?.(bot, targetSessionId, roomId, blocked.code, blocked.provider, cwdOpts)
     if (typeof destScope === 'string' && destScope !== '') return destScope === faultScope
     return blocked.roomId === roomId && blocked.sessionId !== undefined && blocked.sessionId === targetSessionId
   }
@@ -66,7 +75,42 @@ export function botFaulted(rt, bot, roomId, logicalAddress) {
   return blocked.sessionId === sessionId
 }
 
-export function checkGroupPostRoute(rt, room, opener) {
+export async function botFaultedAsync(rt, bot, roomId, logicalAddress) {
+  if (bot === undefined) return false
+  const chat = currentSession(bot)
+  const sessionId = roomId === undefined ? (rt.resolveLogicalSession?.(logicalAddress) ?? chat) : undefined
+  const targetSessionId = roomId === undefined ? sessionId : rt.roomOf?.(roomId)?.sessions?.[bot.id]
+  const cwd = await rt.resolveFaultCwd?.(bot, targetSessionId, roomId)
+  return botFaulted(rt, bot, roomId, logicalAddress, cwd === undefined ? undefined : { cwd })
+}
+
+export async function resolveBotFaultCwds(rt, bot, rooms = Object.values(rt.state?.rooms ?? {})) {
+  if (bot === undefined || typeof rt.resolveFaultCwd !== 'function') return undefined
+  const wsMap = bot.workspaceFaults
+  const hasWs = (wsMap != null && typeof wsMap === 'object' && Object.keys(wsMap).some(isWorkspaceFaultScope))
+    || isWorkspaceFaultScope(rt.blockedFaultScope?.(bot))
+  if (!hasWs) return undefined
+  const entries = []
+  const chat = currentSession(bot)
+  entries.push([chat, undefined])
+  for (const room of rooms) {
+    if (room?.members?.includes(bot.id)) entries.push([room.sessions?.[bot.id], room.id])
+  }
+  for (const task of activeTasksOf(bot)) {
+    const taskSid = rt.resolveLogicalSession?.(taskAddress(task.id)) ?? chat
+    entries.push([taskSid, undefined])
+  }
+  const resolved = new Map()
+  await Promise.all(entries.map(async ([sid, rid]) => {
+    const key = faultCwdKey(bot.id, sid, rid)
+    if (resolved.has(key)) return
+    const cwd = await rt.resolveFaultCwd(bot, sid, rid)
+    if (typeof cwd === 'string' && cwd !== '') resolved.set(key, cwd)
+  }))
+  return resolved
+}
+
+export async function checkGroupPostRoute(rt, room, opener) {
   let route = opener.route
   if (!route && (opener.done || opener.stopped || opener.failed || opener.resumed)) {
     route = opener.askedBy && !opener.quiet ? roomResult(opener.askedBy, opener.parentWorkId) : roomVisible()
@@ -92,7 +136,7 @@ export function checkGroupPostRoute(rt, room, opener) {
       && typeof rt.scanDuplicateAdmission === 'function'
       && (goalKey !== undefined || claimKeys.length > 0)
     for (const target of resolveOpeningCall(rt, room, { ...opener, route }).speakers) {
-      assertBotCanReceive(rt, target, room.id)
+      await assertBotCanReceiveAsync(rt, target, room.id)
       // When a group request duplicates active work outside this group (such as a private chat
       // or background task), duplicate admission merges it into that work instead of running in
       // the group; validate that destination before posting or writing any revisions.
@@ -112,7 +156,7 @@ export function checkGroupPostRoute(rt, room, opener) {
           && !REVISE_HELD_STATUSES.has(existing.status)
           && reviseAuthorized(db, existing, { callerBotId: opener.botId, roomId: room.id })) {
           const destRoomId = existing.roomId ?? undefined
-          assertBotCanReceive(rt, target, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined)
+          await assertBotCanReceiveAsync(rt, target, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined)
         }
       }
     }
@@ -120,8 +164,15 @@ export function checkGroupPostRoute(rt, room, opener) {
   return route ?? roomVisible()
 }
 
-export function assertBotCanReceive(rt, bot, roomId, logicalAddress) {
-  if (!botFaulted(rt, bot, roomId, logicalAddress)) return
+export function assertBotCanReceive(rt, bot, roomId, logicalAddress, options) {
+  if (!botFaulted(rt, bot, roomId, logicalAddress, options)) return
+  const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
+  error.requestOutcome = 'unsent'
+  throw error
+}
+
+export async function assertBotCanReceiveAsync(rt, bot, roomId, logicalAddress) {
+  if (!(await botFaultedAsync(rt, bot, roomId, logicalAddress))) return
   const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
   error.requestOutcome = 'unsent'
   throw error
@@ -273,6 +324,7 @@ export function mergeDuplicateRevision(db, {
   senderBotId,
   senderName,
   extraPayload,
+  resolvedCwds,
 }) {
   if (existing === undefined) return { merged: false, skipped: 'no_work' }
   if (isRoomLogWork(existing)) return { merged: false, skipped: 'room_log' }
@@ -281,7 +333,7 @@ export function mergeDuplicateRevision(db, {
   if (rt !== undefined) {
     const targetBot = rt.botOf?.(existing.botId)
     const destRoomId = existing.roomId ?? undefined
-    if (targetBot !== undefined && botFaulted(rt, targetBot, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined)) {
+    if (targetBot !== undefined && botFaulted(rt, targetBot, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined, resolvedCwds === undefined ? undefined : { resolvedCwds })) {
       return { merged: false, skipped: 'faulted' }
     }
   }
@@ -1550,6 +1602,7 @@ export function install(rt) {
     sessionId,
     deferSessionBind = false,
     assignRef = true,
+    resolvedCwds,
   }) {
     if (!writableCoordDb()) {
       throw new CoordinationError('coordination/readonly', 'Coordination database is not writable')
@@ -1590,7 +1643,7 @@ export function install(rt) {
           && !REVISE_HELD_STATUSES.has(collisionWork.status)
           && reviseAuthorized(rt.coordDb, collisionWork, { callerBotId, roomId })) {
           const destRoomId = collisionWork.roomId ?? undefined
-          assertBotCanReceive(rt, calleeBot, destRoomId, destRoomId === undefined ? collisionWork.logicalAddress : undefined)
+          assertBotCanReceive(rt, calleeBot, destRoomId, destRoomId === undefined ? collisionWork.logicalAddress : undefined, resolvedCwds === undefined ? undefined : { resolvedCwds })
         }
         const initPayload = initialMessage?.payload ?? {}
         const initText = typeof initPayload.text === 'string' ? initPayload.text : (initialMessage?.bodyPreview ?? '')
@@ -1608,6 +1661,7 @@ export function install(rt) {
               senderAddress: initialMessage.senderAddress ?? parent.logicalAddress ?? foregroundAddress(callerBotId),
               senderBotId: initialMessage.senderBotId ?? callerBotId,
               senderName: callerBot?.name ?? 'a teammate',
+              resolvedCwds,
               extraPayload: {
                 source: initPayload.source ?? {},
                 imOrigin: incomingMergeOrigin ?? null,
@@ -2704,7 +2758,7 @@ export function install(rt) {
   }
 
   // What a Bot is doing, in one line for the Bots that work with it.
-  function statusOf(botId, { viewerBotId } = {}) {
+  function statusOf(botId, { viewerBotId, resolvedCwds } = {}) {
     const chat = rt.chatOf(botId)
     const bot = rt.botOf(botId)
     const own = bot === undefined ? [chat] : ownChatSessions(bot)
@@ -2746,19 +2800,20 @@ export function install(rt) {
       && !PAUSED_CODES.has(blocked.code)
       && !HOST_BLOCKING_CODES.has(blocked.code)
       && !isWorkspaceFaultScope(rt.blockedFaultScope?.(bot))
+    const faultOpts = resolvedCwds === undefined ? undefined : { resolvedCwds }
     if (globalFault) {
       lines.push('faulted, cannot receive messages from other Bots until repaired')
     } else if (bot !== undefined) {
-      if (botFaulted(rt, bot, undefined, undefined)) {
+      if (botFaulted(rt, bot, undefined, undefined, faultOpts)) {
         lines.push('faulted in its own chat, cannot receive private messages from other Bots until repaired')
       }
       for (const room of Object.values(state.rooms ?? {})) {
-        if (room?.members?.includes(botId) && canSeeRoom(room) && botFaulted(rt, bot, room.id)) {
+        if (room?.members?.includes(botId) && canSeeRoom(room) && botFaulted(rt, bot, room.id, undefined, faultOpts)) {
           lines.push(`faulted in group "${room.name}", cannot receive messages from other Bots in this group until repaired`)
         }
       }
       for (const task of activeTasksOf(bot)) {
-        if (botFaulted(rt, bot, undefined, taskAddress(task.id))) {
+        if (botFaulted(rt, bot, undefined, taskAddress(task.id), faultOpts)) {
           lines.push(`faulted in background task "${task.title}", cannot receive messages from other Bots on this task until repaired`)
         }
       }
@@ -3234,6 +3289,7 @@ export function install(rt) {
       payload,
       bodyPreview,
       fgWorkId,
+      resolvedCwds,
     }) {
       if (!writableCoordDb()) {
         throw new CoordinationError('coordination/readonly', 'Coordination database is not writable')
@@ -3268,7 +3324,7 @@ export function install(rt) {
             && !REVISE_HELD_STATUSES.has(existing.status)
             && reviseAuthorized(rt.coordDb, existing, { callerBotId })) {
             const destRoomId = existing.roomId ?? undefined
-            assertBotCanReceive(rt, calleeBot, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined)
+            assertBotCanReceive(rt, calleeBot, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined, resolvedCwds === undefined ? undefined : { resolvedCwds })
           }
           const cleanReviseText = stripLeadingMentions(String(text ?? ''), roster).trim()
           const reviseExchangeId = payload?.pairExchange?.id ?? (dedupKey !== undefined ? `revise:${dedupKey}` : `revise:${randomUUID()}`)
@@ -3281,6 +3337,7 @@ export function install(rt) {
             senderAddress,
             senderBotId: senderBotId ?? callerBotId,
             senderName,
+            resolvedCwds,
             extraPayload: {
               source: payload?.source ?? {},
               imOrigin: payload?.imOrigin ?? null,
