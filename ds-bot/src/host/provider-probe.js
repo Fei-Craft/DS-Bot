@@ -140,14 +140,18 @@ function extractApiError(text, { requireErrorKey = false } = {}) {
 }
 
 // A status alone cannot distinguish a missing model from a missing API route.
-function identifiesMissingModel(status, detail, code, type, param) {
+function identifiesMissingModel(status, detail, code, type, parameterError) {
   if (status !== undefined && status !== 400 && status !== 404) return false
   if (/^(?:model_not_found|unknown_model|no_such_model)$/i.test(code)) return true
-  if (param === 'model' && /^(?:invalid_value|not_found|invalid_model)$/i.test(code)) return true
+  if (parameterError?.param === 'model' && /^(?:invalid_value|not_found|invalid_model)$/i.test(code)) return true
   const message = String(detail ?? '').trim()
   if (String(type ?? '').toLowerCase() === 'not_found_error' && /^model:\s+\S+/i.test(message)) return true
   // In "endpoint for this model is not found", the missing resource is the route.
   if (/(?<![\w-])(?:endpoints?|routes?|paths?|urls?|methods?)(?![\w-])[^\r\n.!?]{0,80}\bmodels?\b/i.test(message)) return false
+  // Some providers return only a parameter and a generic error type on 404.
+  // Keep these together: a gateway can wrap an unrelated parameter error.
+  if (status === 404 && parameterError?.param === 'model' &&
+    [parameterError.type, parameterError.code].some(value => /^(?:not_found_error|invalid_request_error)$/i.test(value))) return true
   if (/^(?:invalid model:\s*\S|no such model\b)|\bmodel\s+[\w./:-]+\s+is unknown\b/i.test(message)) return true
   return /^\s*unknown model(?:\s*[:.]\s*|\s*$)|\bmodel_not_found\b|\bmodel(?:\s+['"\x60][^'"\x60\r\n]{1,200}['"\x60])?\s+(?:does not exist|not exist|(?:(?:is|was)\s+)?not found)\b|(?<![\w/-])models\/[\w./:-]+\s+(?:is\s+)?not found\b/i.test(message)
 }
@@ -187,7 +191,7 @@ function modelMissingFromBody(status, text, rawCode, rawType) {
     }
   }
   const first = key => fields.find(field => field[key] != null)?.[key]
-  return identifiesMissingModel(status, detail, first('code') ?? rawCode, first('type') ?? rawType, first('param'))
+  return identifiesMissingModel(status, detail, first('code') ?? rawCode, first('type') ?? rawType, fields.find(field => field.param != null))
 }
 
 function modelMissingFromStream(status, failure) {

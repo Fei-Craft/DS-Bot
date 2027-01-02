@@ -8,6 +8,15 @@ import { probeHttpModel, probeStreamModel, statusFromError } from '../src/host/p
 
 const model = { id: 'manual' }
 const cases = [
+  ['model parameter without a message', 404, { error: { type: 'invalid_request_error', param: 'model' } }, true],
+  ['missing model parameter', 404, { error: { type: 'not_found_error', param: 'model' } }, true],
+  ['model parameter with a generic message', 404, { error: { type: 'invalid_request_error', param: 'model', message: 'model is required' } }, true],
+  ['model parameter in a gateway detail', 404, { detail: { code: 'not_found_error', param: 'model' } }, true],
+  ['other parameter missing', 404, { error: { type: 'not_found_error', param: 'input' } }, false],
+  ['bad request without a model id', 400, { error: { type: 'invalid_request_error', param: 'model' } }, false],
+  ['route failure with a model parameter', 404, { error: { type: 'not_found_error', param: 'model', message: 'The endpoint for this model was not found' } }, false],
+  ['model parameter on a denied request', 403, { error: { type: 'not_found_error', param: 'model' } }, false, 'AUTH'],
+  ['model parameter with an unrelated outer type', 404, { type: 'not_found_error', error: { param: 'model' } }, false],
   ['bare SDK denial', 403, { error: { message: "403 Model 'manual' does not exist" } }, false],
   ['wrapped model name', 404, { error: { type: 'not_found_error', message: '404 model: manual' } }, true],
   ['wrapped invalid model', 400, { error: { message: '400 Invalid model: manual' } }, true],
