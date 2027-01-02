@@ -28,6 +28,7 @@ import {
   grokSocketIsolationAvailable,
   isLocalAgentRoute,
   isValidProfileId,
+  localTeamCall,
   MIN_GROK_SOCKET_VERSION,
   MODES,
   profileRoute,
@@ -147,7 +148,7 @@ function ownPresetOf(rt, sessionId) {
   return spec.sandbox === 'danger-full-access' && spec.approval !== 'never' ? 'workspace-write' : spec.sandbox
 }
 
-const spawnEngineWithHooks = (kind, route, spec, hooks) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
+const spawnEngineWithHooks = (kind, route, spec, hooks) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable, onToolRecord: hooks?.onToolRecord })
   : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable, ...hooks })
     : new ClaudeEngine(route, spec, { findExecutable, ...hooks }))
 
@@ -732,6 +733,17 @@ export function install(rt, {
       }
     }
   }
+  // Drivers synchronously report unfinished calls as they close.
+  let archiveClosed = false
+  const onToolRecord = (sessionId, record) => {
+    if (archiveClosed || typeof sessionId !== 'string' || sessionId === '' || sessionId.startsWith('dsbot-side-') || record == null) return
+    const name = String(record.name ?? '').trim()
+    const rawId = typeof record.callId === 'string' ? record.callId.trim() : ''
+    const isTeam = record.team === true
+      || rawId.startsWith('dsbot-')
+      || (record.team !== false && name !== '' && localTeamCall(name))
+    if (!isTeam && name !== '') rt.recordLocalAgentTool?.(sessionId, record)
+  }
   const spawnEngine = (kind, route, spec) => {
     const engineCustomProvider = isCustomRoute(spec)
     return spawnEngineWithHooks(kind, route, spec, {
@@ -739,6 +751,7 @@ export function install(rt, {
         customProvider: meta?.customProvider ?? engineCustomProvider,
         ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
       }),
+      onToolRecord,
     })
   }
 
@@ -1019,7 +1032,7 @@ export function install(rt, {
     // completion first — the failure is reported after everything settleable
     // has settled (Hiro round-3 P1).
     disposePromise = (async () => {
-      const [scanResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose(), registrationDisposal])
+      const [scanResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose().finally(() => { archiveClosed = true }), registrationDisposal])
       for (const result of [scanResult, quotaResult, adapterResult, registrationResult]) {
         if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
       }

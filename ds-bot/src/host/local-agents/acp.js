@@ -102,6 +102,8 @@ const EFFORT_NAMES = { off: 'Off', none: 'None', minimal: 'Minimal', low: 'Low',
 const configStamps = new WeakMap()
 const replyMcpAttached = new WeakMap()
 const TOOL_CALL_CACHE_MAX = 100
+const NATIVE_TEAM = Symbol('nativeTeam')
+const NATIVE_EXTERNAL = Symbol('nativeExternal')
 const REPORTED_TOOL_CALLS_MAX = 1_000
 
 // Events a driver reports, normalized for the adapter:
@@ -114,7 +116,7 @@ const modeRefused = (name, preset) => Object.assign(new Error(`${name} did not s
 const openingClosed = name => Object.assign(new Error(`${name} session closed while opening`), { code: 'LOCAL_AGENT_EXIT' })
 
 export class AcpEngine {
-  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, catalog, secretEnv, secretIsolated = false, mcpServerNameForSession } = {}) {
+  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, onToolRecord, catalog, secretEnv, secretIsolated = false, mcpServerNameForSession } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
@@ -127,6 +129,7 @@ export class AcpEngine {
     this.unloadWaitTimeoutMs = unloadWaitTimeoutMs
     this.catalogRetryDelaysMs = normalizeCatalogRetryDelays(catalogRetryDelaysMs, catalogRetryDelayMs)
     this.onListedUpdate = onListedUpdate
+    this.onToolRecord = onToolRecord
     this.child = undefined
     this.peer = undefined
     this.starting = undefined
@@ -668,6 +671,7 @@ export class AcpEngine {
         closeTimeoutMs: this.closeTimeoutMs,
         unloadWaitTimeoutMs: this.unloadWaitTimeoutMs,
         ...(catalog !== undefined ? {} : { onListedUpdate: (update, configSeq, extra) => this.remember(update, { ...(configSeq === undefined ? {} : { configSeq }), ...extra }) }),
+        ...(this.onToolRecord === undefined ? {} : { onToolRecord: this.onToolRecord }),
         ...(isolated ? {} : { catalog: catalog ?? this.catalog }),
         ...(secretEnv !== undefined ? { secretEnv } : {}),
         ...(secretIsolated ? { secretIsolated: true } : {}),
@@ -796,6 +800,7 @@ export class AcpEngine {
       const runningWithoutPendingPrompt = []
       for (const session of this.sessions.values()) {
         session.dead = true
+        this.flushPendingNativeTools(session, { failed: true, reason: error?.message || `${this.engine.name} exited` })
         if (session.running && session.pendingPrompt === undefined) runningWithoutPendingPrompt.push(session)
       }
       peer.close(error)
@@ -881,6 +886,7 @@ export class AcpEngine {
       thoughtGenerationsByModel: new Map(),
       toolCalls: new Map(),
       reportedToolCalls: new Set(),
+      completedToolCalls: new Set(),
       failedToolCalls: new Set(),
       push: event => queue.push(event),
       next: () => queue.next(),
@@ -896,6 +902,43 @@ export class AcpEngine {
     return session
   }
 
+  reportNativeToolRecord(session, call, update) {
+    if (typeof this.onToolRecord !== 'function' || typeof session?.dshSessionId !== 'string' || session.dshSessionId === '') return
+    try {
+      const ownOpts = this.ownToolOptions(session)
+      // A late update can reveal team identity after a placeholder finished; never archive own tools.
+      if (call?.[NATIVE_TEAM] || ownToolCall(call, ownOpts)) return
+      const record = buildNativeToolRecord(call, update)
+      const anchor = nativeToolAnchorOf(session, record.callId)
+      if (anchor !== undefined) record.anchor = anchor
+      if (call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, ownOpts)) record.team = false
+      this.onToolRecord(session.dshSessionId, record)
+    } catch {
+      // A malformed optional archive record must not suppress the turn's terminal event.
+    }
+  }
+
+  flushPendingNativeTools(session, { failed = false, reason = '' } = {}) {
+    if (session?.toolCalls === undefined) return
+    const pending = [...(session.overflowTools?.values() ?? []), ...session.toolCalls.values()]
+    session.overflowTools?.clear()
+    session.toolCalls.clear()
+    const ownOpts = this.ownToolOptions(session)
+    for (const pendingCall of pending) {
+      if (pendingCall[NATIVE_TEAM] || ownToolCall(pendingCall, ownOpts) || isAnonymousMcpPlaceholder(pendingCall, ownOpts)) continue
+      if (failed) {
+        const callWithReason = {
+          ...pendingCall,
+          status: 'failed',
+          ...(reason !== '' && pendingCall?.error == null ? { error: reason } : {}),
+        }
+        this.reportNativeToolRecord(session, callWithReason, { status: 'failed' })
+      } else {
+        this.reportNativeToolRecord(session, { ...pendingCall, error: pendingCall.error ?? 'Turn ended before tool completion' }, { status: 'failed' })
+      }
+    }
+  }
+
   onNotice(method, params, peer = this.peer) {
     // Devin lists a session's commands before it answers session/new, so they are
     // kept by the agent's session id rather than on a session not known yet.
@@ -907,7 +950,24 @@ export class AcpEngine {
     const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId && (peer === undefined || entry._peer === undefined || entry._peer === peer))
     if (session === undefined) return
     this.noteMode(session, method, params?.update)
-    if (session.promptTurn?.cancelled) return
+    if (session.promptTurn?.cancelled ?? session.cancelledBeforePrompt) {
+      // Only finish known calls while cancellation is in flight. Never restart
+      // activity or accept a new call from the stopped prompt.
+      const update = params?.update
+      if (method !== 'session/update' || update?.sessionUpdate !== 'tool_call_update'
+        || !['completed', 'failed', 'cancelled'].includes(update.status)) return
+      const id = update.toolCallId
+      const known = session.toolCalls.get(id) ?? session.overflowTools?.get(id)
+      if (!known) return
+      session.toolCalls.delete(id)
+      session.overflowTools?.delete(id)
+      const call = mergeCall(known, update)
+      const opts = this.ownToolOptions(session)
+      if (!known[NATIVE_TEAM] && !ownToolCall(call, opts) && !isAnonymousMcpPlaceholder(call, opts)) {
+        this.reportNativeToolRecord(session, call, update)
+      }
+      return
+    }
     // Devin CLI 3000.12 reports its compaction this way, not as compaction_update.
     if (method === '_cognition.ai/compaction') {
       if (session.running) session.promptTurn?.onProgress?.()
@@ -932,10 +992,32 @@ export class AcpEngine {
         // A permission request names the call only by id; its title, kind and
         // input came with the call's own updates, so they are kept here.
         const id = update.toolCallId
-        const known = id === undefined ? undefined : session.toolCalls.get(id)
+        if (update.sessionUpdate === 'tool_call') {
+          session.finishedTools?.delete(id)
+          session.completedToolCalls.delete(id)
+          session.failedToolCalls.delete(id)
+        }
+        // Some CLIs stream content after the terminal status. Append it without
+        // making a completed tool active again or reclassifying a team tool.
+        const finished = session.finishedTools?.get(id)
+        if (finished !== undefined) {
+          if (finished !== null && (update.content != null || update.rawOutput != null || update.output != null || update.error != null)) {
+            const merged = mergeCall(finished, update)
+            const finishedOpts = this.ownToolOptions(session)
+            if (ownToolCall(merged, finishedOpts)) {
+              session.finishedTools.set(id, null)
+              break
+            }
+            if (isAnonymousMcpPlaceholder(merged, finishedOpts)) break
+            this.reportNativeToolRecord(session, merged, update)
+          }
+          break
+        }
+        const known = id === undefined ? undefined : session.toolCalls.get(id) ?? session.overflowTools?.get(id)
+        session.overflowTools?.delete(id)
         const call = mergeCall(known, update)
         const alreadyFailed = id !== undefined && (known?.status === 'failed' || session.failedToolCalls.has(id))
-        const terminal = update.status === 'completed' || update.status === 'failed'
+        const terminal = update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled'
         if (id !== undefined && session.promptTurn !== undefined) {
           if (terminal) {
             session.promptTurn.openToolCalls.delete(id)
@@ -951,18 +1033,35 @@ export class AcpEngine {
               if (session.failedToolCalls.size > REPORTED_TOOL_CALLS_MAX) {
                 session.failedToolCalls.delete(session.failedToolCalls.values().next().value)
               }
+            } else {
+              session.completedToolCalls.delete(id)
+              session.completedToolCalls.add(id)
+              if (session.completedToolCalls.size > REPORTED_TOOL_CALLS_MAX) {
+                session.completedToolCalls.delete(session.completedToolCalls.values().next().value)
+              }
             }
           } else {
-            session.toolCalls.delete(id)
-            session.toolCalls.set(id, call)
-            if (session.toolCalls.size > TOOL_CALL_CACHE_MAX) {
-              session.toolCalls.delete(session.toolCalls.keys().next().value)
+            const alreadyTerminalInTurn = session.promptTurn?.closedToolCalls?.has(id) === true
+              || (update.sessionUpdate === 'tool_call_update' && (session.completedToolCalls.has(id) || session.failedToolCalls.has(id)))
+            if (!alreadyTerminalInTurn) {
+              session.toolCalls.delete(id)
+              session.toolCalls.set(id, call)
+              if (session.toolCalls.size > TOOL_CALL_CACHE_MAX) {
+                const oldest = session.toolCalls.keys().next().value
+                const evicted = session.toolCalls.get(oldest)
+                session.toolCalls.delete(oldest)
+                if (this.onToolRecord) {
+                  session.overflowTools ??= new Map()
+                  // Drop large inputs and output chunks, retain identity for the eventual result.
+                  session.overflowTools.set(oldest, nativeIdentity(evicted, this.ownToolOptions(session)))
+                }
+              }
             }
           }
         }
         if (call.status !== 'pending') this.invalidateCwd(session, call)
         const ownOpts = this.ownToolOptions(session)
-        const team = ownToolCall(call, ownOpts)
+        const team = known?.[NATIVE_TEAM] === true || ownToolCall(call, ownOpts)
         const nonTeamMarked = !team && hasExplicitExternalServer(call, ownOpts)
         const teamTag = team ? { team: true } : nonTeamMarked ? { team: false } : {}
         const asyncSubagent = !team && isAsyncSubagentCall(call, ownOpts)
@@ -1015,7 +1114,15 @@ export class AcpEngine {
         // last tracked call ends, the live indicator must stop naming that call.
         // Only an async subagent launch that just completed transitions to a
         // waiting status; unrelated later tools return to idle normally.
-        if (terminal && session.toolCalls.size === 0) {
+        if (terminal && id !== undefined && this.onToolRecord) {
+          session.finishedTools ??= new Map()
+          session.finishedTools.set(id, team ? null : nativeIdentity(call, ownOpts))
+          if (session.finishedTools.size > REPORTED_TOOL_CALLS_MAX) session.finishedTools.delete(session.finishedTools.keys().next().value)
+        }
+        if (terminal && !team && !isAnonymousMcpPlaceholder(call, ownOpts)) {
+          this.reportNativeToolRecord(session, call, update)
+        }
+        if (terminal && session.toolCalls.size === 0 && !session.overflowTools?.size) {
           const waiting = asyncSubagent && update.status !== 'failed' ? waitingSubagentStatus(session.promptTurn) : undefined
           if (waiting !== undefined) session.push({ type: 'status', text: waiting, waiting: true })
           else if (known !== undefined) session.push({ type: 'idle' })
@@ -1135,29 +1242,59 @@ export class AcpEngine {
     if (method === 'session/request_permission') {
       const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId && (peer === undefined || entry._peer === undefined || entry._peer === peer))
       if (session === undefined) return Promise.reject({ code: -32603, message: 'unknown session' })
-      if (session.promptTurn?.cancelled === true) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+      if (session.promptTurn?.cancelled ?? session.cancelledBeforePrompt) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
       if (session.running) session.promptTurn?.onProgress?.()
       const options = (params?.options ?? []).map(option => ({ optionId: option.optionId, name: option.name, kind: option.kind }))
       const call = callOf(session, params?.toolCall)
       const ownOpts = this.ownToolOptions(session)
+      const team = ownToolCall(call, ownOpts)
       // Cursor, Devin and Antigravity ask before MCP tool calls. A call to DS Bot's
       // own server is approved once here: toolsFor() already narrowed what the Bot
       // may call. Other tools, and an agent that offers no one-time allow, still ask.
-      const once = ownToolCall(call, ownOpts) ? options.find(option => option.kind === 'allow_once') : undefined
+      const once = team ? options.find(option => option.kind === 'allow_once') : undefined
       if (once !== undefined) return Promise.resolve({ outcome: { outcome: 'selected', optionId: once.optionId } })
       const action = describeCall(call, ownOpts)
       const evidence = JSON.stringify(call)
+      const toolCallId = typeof call?.toolCallId === 'string' && call.toolCallId.trim() !== ''
+        ? call.toolCallId.trim()
+        : (typeof params?.toolCall?.toolCallId === 'string' && params.toolCall.toolCallId.trim() !== ''
+            ? params.toolCall.toolCallId.trim()
+            : undefined)
+      const toolName = nativeToolNameOf(call)
+      const nativeAnchor = nativeToolAnchorOf(session, toolCallId)
       return new Promise((resolve) => {
         const id = `perm-${Math.random().toString(36).slice(2)}`
-        const reply = (optionId) => {
+        const turn = session.promptTurn
+        const reply = async (optionId) => {
+          const allowed = options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))
+          if (!allowed && !team && toolCallId !== undefined) {
+            // The terminal notice still needs the original identity for subagent
+            // status. Preserve it even when the CLI never sends that notice.
+            const pending = session.toolCalls.get(toolCallId) ?? session.overflowTools?.get(toolCallId)
+            // The adapter drains its permission queue immediately before cancel().
+            // Let that synchronous stop finish before classifying a null answer.
+            if (optionId === null && turn?.cancelled === false) await Promise.resolve()
+            const cancelled = optionId === null && (turn?.cancelled ?? session.cancelledBeforePrompt)
+            if (pending) {
+              if (!cancelled) pending.error = 'Permission denied'
+            } else {
+              const error = cancelled ? 'Cancelled before completion' : 'Permission denied'
+              this.reportNativeToolRecord(session, { ...call, error }, { status: 'failed' })
+            }
+          }
           if (optionId === null) resolve({ outcome: { outcome: 'cancelled' } })
           else {
-            if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))) this.invalidateCwd(session, call)
+            if (allowed) this.invalidateCwd(session, call)
             resolve({ outcome: { outcome: 'selected', optionId } })
           }
         }
         session.push({
           type: 'permission', id, reply, cwd: session.cwd,
+          ...(toolCallId !== undefined ? { toolCallId } : {}),
+          ...(nativeAnchor !== undefined ? { nativeAnchor } : {}),
+          toolName,
+          archiveArguments: callInputOf(call),
+          team,
           action,
           detail: detailText(call, action),
           evidence,
@@ -1839,6 +1976,7 @@ export class AcpEngine {
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
     beforeDispatch?.(true)
+    session.finishedTools?.clear()
     const turn = session.promptTurn = {
       cancelled: false,
       controller: new AbortController(),
@@ -1870,15 +2008,27 @@ export class AcpEngine {
     )
     reply.then(
       (result) => {
-        if (turn.cancelled) return
+        const stopReason = result?.stopReason ?? 'end_turn'
+        const cancelled = turn.cancelled === true || stopReason === 'cancelled'
+        if (cancelled) {
+          this.flushPendingNativeTools(session, { failed: true, reason: 'Cancelled before completion' })
+          if (turn.cancelled) return
+        }
         const calls = positiveInt(result?.usage?.calls)
           ?? positiveInt(result?.numTurns)
           ?? positiveInt(result?.num_turns)
           ?? (turn.steps > 0 ? turn.steps : undefined)
         const usage = usageOf(result?.usage, calls)
-        session.push({ type: 'done', reason: result?.stopReason ?? 'end_turn', ...(usage ? { usage } : {}) })
+        if (!cancelled) {
+          this.flushPendingNativeTools(session, { failed: false })
+        }
+        session.push({ type: 'done', reason: stopReason, ...(usage ? { usage } : {}) })
       },
       error => {
+        const reason = turn.cancelled
+          ? 'Cancelled before completion'
+          : (String(error?.message ?? error ?? '').trim() || 'Interrupted before completion')
+        this.flushPendingNativeTools(session, { failed: true, reason })
         if (!turn.cancelled) {
           const rawMsg = String(error?.message ?? error ?? '')
           const detail = (this.peer !== peer || /^(?:internal error|request failed)$/i.test(rawMsg.trim()))
@@ -1988,6 +2138,7 @@ export class AcpEngine {
     if (worker !== undefined && worker !== this) { worker.abortSession(session); return }
     if (session !== undefined) {
       session._aborted = true
+      this.flushPendingNativeTools(session, { failed: true, reason: 'Cancelled before completion' })
       session._mcp = undefined
       session._mcpAliases = undefined
     }
@@ -2002,9 +2153,12 @@ export class AcpEngine {
     const worker = this.workerOf(session)
     if (worker !== undefined && worker !== this) { worker.cancel(session); return }
     if (session?.promptTurn !== undefined) session.promptTurn.cancelled = true
+    else if (session) session.cancelledBeforePrompt = true
     for (const event of session?.drainQueue?.() ?? []) {
       if (event?.type === 'permission') event.reply?.(null)
     }
+    // A pending prompt owns the final flush, including on rejection or teardown.
+    if (!session?.pendingPrompt) this.flushPendingNativeTools(session, { failed: true, reason: 'Cancelled before completion' })
     if (session?.acpSessionId !== undefined && this.isSessionPeerCurrent(session)) {
       this.peer.notify('session/cancel', { sessionId: session.acpSessionId })
     }
@@ -2078,6 +2232,7 @@ export class AcpEngine {
     }
     if (session !== undefined) {
       session._aborted = true
+      this.flushPendingNativeTools(session, { failed: true, reason: 'Interrupted before completion' })
       session._mcp = undefined
       session._mcpAliases = undefined
     }
@@ -2469,6 +2624,7 @@ export class AcpEngine {
     this.secretWorkers.clear()
     this.sessionWorkers.clear()
     for (const session of this.sessions.values()) {
+      this.flushPendingNativeTools(session, { failed: true, reason: `${this.engine.name} closed` })
       if (session?.acpSessionId !== undefined && (session._peer === undefined || session._peer === this.peer)) this.sessionEfforts.delete(session.acpSessionId)
     }
     this.sessions.clear()
@@ -3829,6 +3985,10 @@ const mergeCall = (known, update) => ({
     : {}),
 })
 const callOf = (session, toolCall) => mergeCall(toolCall?.toolCallId === undefined ? undefined : session.toolCalls.get(toolCall.toolCallId), toolCall ?? {})
+const nativeToolAnchorOf = (session, callId) => {
+  if (typeof callId !== 'string' || callId === '') return undefined
+  return `acp:${session?.dshSessionId ?? ''}:${session?.promptSeq ?? 0}:${callId}`
+}
 const VERBS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Run', think: 'Think', fetch: 'Fetch' }
 const inputOf = call => (call?.rawInput !== null && typeof call?.rawInput === 'object' ? call.rawInput : {})
 const callInputOf = (call) => {
@@ -3837,6 +3997,138 @@ const callInputOf = (call) => {
   return call?.args !== null && typeof call?.args === 'object' ? call.args : {}
 }
 const toolNameOf = call => String(call?.name ?? call?.toolName ?? call?._meta?.['cognition.ai/toolName'] ?? '').trim()
+
+function nativeToolNameOf(call) {
+  const input = callInputOf(call)
+  const raw = toolNameOf(call)
+  if (raw === 'call_mcp_tool') {
+    const server = firstText(input.ServerName, input.serverName, call?.args?.ServerName)
+    const tool = firstText(input.ToolName, input.toolName, call?.args?.ToolName)
+    if (server !== undefined && tool !== undefined) return `${server}/${tool}`
+    if (tool !== undefined) return tool
+  }
+  if (raw !== '') return raw
+  const title = firstText(call?.title)
+  if (title !== undefined) return title
+  const kind = firstText(call?.kind)
+  return kind ?? 'tool'
+}
+
+function nativeIdentity(call, opts) {
+  // Keep the provisional title out of name so a later toolName can resolve it.
+  if (isAnonymousMcpPlaceholder(call, opts)) return { toolCallId: call.toolCallId, title: call.title, status: call.status }
+  return {
+    toolCallId: call.toolCallId, name: nativeToolNameOf(call), status: call.status,
+    ...(call.error === 'Permission denied' ? { error: call.error } : {}),
+    [NATIVE_TEAM]: call[NATIVE_TEAM] || ownToolCall(call, opts),
+    [NATIVE_EXTERNAL]: call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, opts),
+  }
+}
+
+function nativeToolFilesOf(call) {
+  const files = []
+  const seen = new Set()
+  const add = (value) => {
+    if (typeof value !== 'string') return
+    const clean = value.trim()
+    if (clean === '' || seen.has(clean)) return
+    seen.add(clean)
+    files.push(clean)
+  }
+  for (const loc of Array.isArray(call?.locations) ? call.locations : []) add(loc?.path)
+  if (Array.isArray(call?.content)) {
+    for (const item of call.content) {
+      if (item?.type === 'diff') add(item.path)
+    }
+  }
+  return files
+}
+
+function extractAcpContentText(content) {
+  if (typeof content === 'string') return content
+  if (content === null || content === undefined) return ''
+  const list = Array.isArray(content) ? content : [content]
+  const parts = []
+  for (const item of list) {
+    if (typeof item === 'string') {
+      if (item.trim() !== '') parts.push(item)
+      continue
+    }
+    if (item === null || typeof item !== 'object') continue
+    if (item.type === 'text' && typeof item.text === 'string') {
+      parts.push(item.text)
+    } else if (item.type === 'content' && item.content !== undefined) {
+      const nested = extractAcpContentText(item.content)
+      if (nested !== '') parts.push(nested)
+    } else if (item.type === 'diff') {
+      parts.push(item.path ? `diff ${item.path}` : 'diff')
+    } else if (typeof item.text === 'string') {
+      parts.push(item.text)
+    }
+  }
+  return parts.join('\n').trim()
+}
+
+function nativeToolOutputOf(call) {
+  const parts = []
+  const push = (value) => {
+    if (typeof value !== 'string') return
+    const clean = value.trim()
+    if (clean !== '' && !parts.includes(clean)) parts.push(clean)
+  }
+  const rawOut = call?.rawOutput
+  if (typeof rawOut === 'string') {
+    push(rawOut)
+  } else if (rawOut !== null && typeof rawOut === 'object') {
+    const code = rawOut.exitCode ?? rawOut.exit_code
+    if (typeof code === 'number' && code !== 0) push(`exit code ${code}`)
+    if (typeof rawOut.stdout === 'string') push(rawOut.stdout)
+    if (typeof rawOut.stderr === 'string') push(rawOut.stderr)
+    if (typeof rawOut.output === 'string') push(rawOut.output)
+    if (typeof rawOut.message === 'string') push(rawOut.message)
+    if (typeof rawOut.error === 'string') push(rawOut.error)
+    else if (rawOut.error && typeof rawOut.error === 'object' && typeof rawOut.error.message === 'string') push(rawOut.error.message)
+  }
+  push(extractAcpContentText(call?.content))
+  if (typeof call?.error === 'string') push(call.error)
+  else if (call?.error && typeof call.error === 'object' && typeof call.error.message === 'string') push(call.error.message)
+  if (typeof call?.output === 'string') push(call.output)
+  if (!parts.length && rawOut && typeof rawOut === 'object') return rawOut
+  return parts.join('\n')
+}
+
+function nativeToolFailed(call, update) {
+  const rawOut = call?.rawOutput
+  return update?.status === 'failed'
+    || update?.status === 'cancelled'
+    || call?.status === 'failed'
+    || call?.status === 'cancelled'
+    || call?.isError === true
+    || (rawOut !== null && typeof rawOut === 'object' && (
+      rawOut.isError === true
+      || (typeof rawOut.exitCode === 'number' && rawOut.exitCode !== 0)
+      || (typeof rawOut.exit_code === 'number' && rawOut.exit_code !== 0)
+    ))
+    || call?.error != null
+}
+
+function buildNativeToolRecord(call, update) {
+  const input = callInputOf(call)
+  const rawName = toolNameOf(call)
+  const args = rawName === 'call_mcp_tool' && input.Arguments !== null && typeof input.Arguments === 'object'
+    ? input.Arguments
+    : input
+  const failed = nativeToolFailed(call, update)
+  const output = nativeToolOutputOf(call)
+  return {
+    callId: typeof call?.toolCallId === 'string' && call.toolCallId !== '' ? call.toolCallId : undefined,
+    name: nativeToolNameOf(call),
+    arguments: args,
+    files: nativeToolFilesOf(call),
+    ok: !failed,
+    output: output !== '' ? output : (failed ? 'Tool failed' : ''),
+  }
+}
 const firstText = (...values) => values.find(value => typeof value === 'string' && value.trim() !== '')?.trim()
 const clipText = (text, max = 120) => {
   const oneLine = String(text ?? '').replace(/\s+/g, ' ').trim()
@@ -3908,7 +4200,7 @@ export const describeCall = (call, ownOpts) => {
   const input = inputOf(call)
   const command = input.command ?? input.cmd ?? input.CommandLine
   const target = typeof command === 'string' ? `\`${command.length > 160 ? `${command.slice(0, 157)}…` : command}\``
-    : (call.locations ?? []).map(location => location?.path).filter(Boolean).join(', ')
+    : (Array.isArray(call.locations) ? call.locations : []).map(location => location?.path).filter(Boolean).join(', ')
       || input.path || input.file_path || input.Path || input.TargetFile || input.url || input.query || input.pattern || ''
   const verb = VERBS[call.kind]
   const title = typeof call.title === 'string' && call.title.trim() !== '' ? call.title.trim() : undefined
@@ -3925,7 +4217,7 @@ const detailText = (call, action = '') => {
     .map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])
     .filter(([, value]) => !action.includes(value))
     .map(([key, value]) => `${key}: ${value}`)
-  const paths = (call.locations ?? []).map(location => location?.path).filter(path => path && !action.includes(path))
+  const paths = (Array.isArray(call.locations) ? call.locations : []).map(location => location?.path).filter(path => path && !action.includes(path))
   if (paths.length > 0) lines.push(paths.join(', '))
   return lines.join('\n').slice(0, 4_000)
 }

@@ -9,7 +9,8 @@
 // The index is derived from the Session logs: a part catches up when it is read, an
 // ended part is sealed once it is complete, and deleting the file only costs a rebuild.
 // Without SQLite, read_own_chat falls back to scanning the logs directly.
-import { statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, fstatSync, mkdirSync, openSync, readSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ANCHOR_LINE_MAX, HISTORY_PAGE, HISTORY_PAGES_MAX, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, OWN_CHAT_BRIEF, OWN_CHAT_LINE_MAX, OWN_CHAT_READ, OWN_CHAT_SEARCH, VAULT_SHELL_TOOL } from './constants.js'
@@ -19,7 +20,20 @@ import { excerpt, textOf } from './text.js'
 import { isMissingSessionError } from './threads.js'
 import { readSessionEventsPage } from './services.js'
 
-const INDEX_VERSION = 8
+const INDEX_VERSION = 10
+const NATIVE_TOOLS_DIR = 'local-agent-tools'
+const NATIVE_TOOL_TEXT_MAX = 64_000
+const NATIVE_TOOL_REDACT_SLACK = 1_024
+const NATIVE_TOOL_PRE_REDACT_MAX = NATIVE_TOOL_TEXT_MAX + NATIVE_TOOL_REDACT_SLACK
+const NATIVE_TOOL_HEAD_HASH_MAX = 256
+const NATIVE_TOOL_FALLBACK_MAX_BYTES = 4 * 1024 * 1024
+// Sentinel stored in SQLite/replay for native tool records written without a known
+// session seq (e.g., disconnect flush): strictly greater than any throughSeq snapshot
+// bound so post-branch calls never leak, yet strictly less than Number.MAX_SAFE_INTEGER
+// so unbounded views still list them at the tail.
+const UNANCHORED_NATIVE_SEQ = Number.MAX_SAFE_INTEGER - 1
+const SAFE_SIDECAR_ID = /^[a-z0-9_-]{1,120}$/
+const WIN_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const VIA_SCANS_MAX = 100
 const ARCHIVE_LOOKUP_TOOL = 'read_own_chat'
 const vaultTool = name => name === VAULT_SHELL_TOOL || name === 'request_secret'
@@ -85,10 +99,14 @@ const FILE_ARG_KEYS = [
   'path', 'file_path', 'file', 'files', 'target', 'target_path',
   'source', 'src', 'dest', 'destination', 'dir', 'cwd', 'workdir',
   'work_dir', 'extra_dirs', 'notebook_path', 'document', 'output',
+  'Path', 'TargetFile', 'AbsolutePath', 'DirectoryPath', 'SearchPath',
+  'filePath', 'targetFile', 'absolutePath', 'directoryPath', 'searchPath',
 ]
 const SUMMARY_ARG_KEYS = [
   'path', 'file_path', 'file', 'target', 'command', 'cmd', 'query',
   'pattern', 'url', 'to', 'task', 'topic', 'dir', 'cwd', 'title', 'group',
+  'Path', 'TargetFile', 'CommandLine', 'Query', 'Url', 'SearchPath',
+  'DirectoryPath', 'ToolName', 'ServerName', 'filePath', 'commandLine',
 ]
 
 const likeOf = term => `%${term.replace(/[\\%_]/g, char => `\\${char}`)}%`
@@ -162,6 +180,222 @@ const normalizeSingleLine = (value, max, redact) => {
   return clean.length <= max ? clean : `${clean.slice(0, max)}…`
 }
 
+function mergeFileLists(existing, incoming) {
+  const out = []
+  const seen = new Set()
+  for (const source of [existing, incoming]) {
+    if (typeof source !== 'string' || source === '') continue
+    for (const entry of source.split('\n')) {
+      const clean = entry.trim()
+      if (clean === '' || seen.has(clean)) continue
+      seen.add(clean)
+      out.push(clean)
+    }
+  }
+  const joined = out.join('\n')
+  return joined.length <= TOOL_FILES_MAX ? joined : joined.slice(0, TOOL_FILES_MAX)
+}
+
+function mergeToolText(existing, incoming) {
+  const a = String(existing ?? '').trim()
+  const b = String(incoming ?? '').trim()
+  if (a === '') return b
+  if (b === '' || a === b || a.includes(b)) return a
+  if (b.includes(a)) return b
+  const combined = `${a}\n${b}`
+  if (combined.length <= NATIVE_TOOL_TEXT_MAX) return combined
+  if (b.length >= NATIVE_TOOL_TEXT_MAX) return b.slice(0, NATIVE_TOOL_TEXT_MAX)
+  const headBudget = NATIVE_TOOL_TEXT_MAX - b.length - 1
+  if (headBudget <= 0) return b
+  return `${a.slice(0, headBudget)}\n${b}`
+}
+
+function appendJsonlLine(filePath, line) {
+  const fd = openSync(filePath, 'a+')
+  try {
+    const size = fstatSync(fd).size
+    let prefixNewline = false
+    if (size > 0) {
+      const last = Buffer.alloc(1)
+      const n = readSync(fd, last, 0, 1, size - 1)
+      prefixNewline = n === 1 && last[0] !== 0x0a
+    }
+    const buf = Buffer.from(`${prefixNewline ? '\n' : ''}${line}`, 'utf8')
+    let written = 0
+    while (written < buf.length) {
+      written += writeSync(fd, buf, written, buf.length - written)
+    }
+  } finally {
+    try { closeSync(fd) } catch {}
+  }
+}
+
+function readNativeToolHeadHash(fd, byteLen) {
+  const len = Math.max(0, Math.min(byteLen, NATIVE_TOOL_HEAD_HASH_MAX))
+  if (len === 0) return null
+  const buf = Buffer.allocUnsafe(len)
+  let got = 0
+  while (got < len) {
+    const n = readSync(fd, buf, got, len - got, got)
+    if (n <= 0) break
+    got += n
+  }
+  if (got === 0) return null
+  return `${got}:${createHash('sha256').update(buf.subarray(0, got)).digest('hex')}`
+}
+
+const compareBrowseEntries = (a, b) => (
+  (a.seq - b.seq)
+  || (a.kind === b.kind ? 0 : a.kind === 'message' ? -1 : 1)
+  || ((a.time ?? a.row?.time ?? 0) - (b.time ?? b.row?.time ?? 0))
+  || ((a.id ?? a.row?.id ?? 0) - (b.id ?? b.row?.id ?? 0))
+  || String(a.callId ?? a.row?.call_id ?? '').localeCompare(String(b.callId ?? b.row?.call_id ?? ''))
+)
+
+function nativeToolSidecarFile(sessionId) {
+  const id = String(sessionId ?? '')
+  if (SAFE_SIDECAR_ID.test(id) && !WIN_RESERVED.test(id)) return `${id}.jsonl`
+  return `h.${createHash('sha256').update(id).digest('hex')}.jsonl`
+}
+
+const isAnchoredNativeSeq = seq => Number.isInteger(seq) && seq >= 0 && seq < UNANCHORED_NATIVE_SEQ
+
+function boundedTextOf(blocks, maxChars) {
+  let out = ''
+  for (const block of blocks) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue
+    const piece = block.text
+    if (out === '') {
+      const trimmedStart = piece.trimStart()
+      if (trimmedStart === '') continue
+      out = trimmedStart.length <= maxChars ? trimmedStart : trimmedStart.slice(0, maxChars)
+    } else {
+      const rem = maxChars - out.length
+      if (rem <= 0) break
+      if (rem === 1) {
+        out += '\n'
+        break
+      }
+      out += `\n${piece.length <= rem - 1 ? piece : piece.slice(0, rem - 1)}`
+    }
+    if (out.length >= maxChars) break
+  }
+  return out.trimEnd()
+}
+
+function stringifyBounded(value, maxChars, mask) {
+  if (typeof value === 'string') return value.length <= maxChars ? value : value.slice(0, maxChars)
+  if (value === null || value === undefined) return ''
+  const parts = []
+  let len = 0
+  const seen = new WeakSet()
+  const push = (str) => {
+    if (len >= maxChars || str === '') return
+    const rem = maxChars - len
+    if (str.length <= rem) {
+      parts.push(str)
+      len += str.length
+    } else {
+      parts.push(str.slice(0, rem))
+      len = maxChars
+    }
+  }
+  const write = (val, depth) => {
+    if (len >= maxChars) return
+    if (val === null) { push('null'); return }
+    const kind = typeof val
+    if (kind === 'string') {
+      const rem = maxChars - len
+      const clipped = val.length > rem ? val.slice(0, rem) : val
+      push(JSON.stringify(mask(clipped, val.length > rem)))
+      return
+    }
+    if (kind === 'number') { push(Number.isFinite(val) ? String(val) : 'null'); return }
+    if (kind === 'boolean') { push(val ? 'true' : 'false'); return }
+    if (kind === 'bigint') { push(JSON.stringify(String(val))); return }
+    if (kind !== 'object') { push('null'); return }
+    if (depth >= 32) { push('"[MaxDepth]"'); return }
+    if (seen.has(val)) { push('"[Circular]"'); return }
+    let target = val
+    if (typeof target.toJSON === 'function') {
+      try {
+        const converted = target.toJSON()
+        if (converted !== target) {
+          seen.add(target)
+          try { write(converted, depth + 1) } finally { seen.delete(target) }
+          return
+        }
+      } catch {
+        push('"[Unserializable]"')
+        return
+      }
+    }
+    seen.add(target)
+    try {
+      if (Array.isArray(target)) {
+        push('[')
+        for (let i = 0; i < target.length && len < maxChars; i += 1) {
+          if (i > 0) push(',')
+          const elem = target[i]
+          if (elem === undefined || typeof elem === 'function' || typeof elem === 'symbol') push('null')
+          else write(elem, depth + 1)
+        }
+        push(']')
+        return
+      }
+      push('{')
+      let first = true
+      for (const key of Object.keys(target)) {
+        if (len >= maxChars) break
+        let prop
+        try { prop = target[key] } catch { continue }
+        if (prop === undefined || typeof prop === 'function' || typeof prop === 'symbol') continue
+        if (!first) push(',')
+        first = false
+        const rem = maxChars - len
+        const clippedKey = key.length > rem ? key.slice(0, rem) : key
+        push(JSON.stringify(mask(clippedKey, key.length > rem)))
+        push(':')
+        write(prop, depth + 1)
+      }
+      push('}')
+    } finally {
+      seen.delete(target)
+    }
+  }
+  try {
+    write(value, 0)
+    return parts.join('')
+  } catch {
+    const fallback = String(value ?? '')
+    return fallback.length <= maxChars ? fallback : fallback.slice(0, maxChars)
+  }
+}
+
+function boundedToolOutputText(output, maxChars, mask) {
+  if (typeof output === 'string') return output.length <= maxChars ? output : output.slice(0, maxChars)
+  if (output === null || output === undefined) return ''
+  if (Array.isArray(output)) {
+    const text = boundedTextOf(output, maxChars)
+    if (text !== '') return text
+  }
+  return stringifyBounded(output, maxChars, mask)
+}
+
+function normalizeNativeName(rawName, redact) {
+  return redact(rawName).replaceAll('\0', '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120)
+}
+
+function normalizeNativeCallId(rawCallId, fallback, redact) {
+  const clean = String(rawCallId ?? '').replaceAll('\0', '').replace(/[\r\n\t]+/g, ' ').trim()
+  if (clean === '') return fallback
+  if (clean.startsWith('dsbot-')) return null
+  const id = clean.startsWith('cli-') ? clean : `cli-${clean}`
+  // Keep ordinary IDs readable. Never clip a sensitive ID into a public lookup key.
+  if (id.length <= 120 && redact(String(rawCallId)) === String(rawCallId) && redact(id) === id) return id
+  return 'cli-' + createHash('sha256').update(String(rawCallId)).digest('hex')
+}
+
 // Extracts redacted argument summary and normalized file paths from a tool/call payload.
 export function extractToolCallMeta(rawArgs, redact = value => String(value ?? '')) {
   let parsed = rawArgs
@@ -214,7 +448,7 @@ export function extractToolCallMeta(rawArgs, redact = value => String(value ?? '
         break
       }
       if (typeof value === 'number' || typeof value === 'boolean') {
-        summaryParts.push({ key, value: String(value) })
+        summaryParts.push({ key, value: normalizeSingleLine(value, 160, redact) })
         break
       }
     }
@@ -458,31 +692,34 @@ export function install(rt) {
         db.exec('BEGIN IMMEDIATE')
         try {
           const currentVersion = db.prepare('PRAGMA user_version').get().user_version
-          if (currentVersion === 5 || currentVersion === 6 || currentVersion === 7) {
+          if (currentVersion >= 5 && currentVersion <= 9) {
             // Preserve message rows in place. v8 adds `via` to messages and rebuilds only
-            // the FTS shadow table; v5/v6 additionally rebuild the tool index tables.
-            const messageColumns = db.prepare('PRAGMA table_info(messages)').all().map(column => column.name)
-            if (!messageColumns.includes('via')) db.exec('ALTER TABLE messages ADD COLUMN via TEXT')
-            db.exec(`
-              CREATE INDEX IF NOT EXISTS messages_session_time ON messages (session, time DESC);
-              DROP TABLE IF EXISTS lines;
-              CREATE VIRTUAL TABLE lines USING fts5(text, via, session UNINDEXED, seq UNINDEXED, time UNINDEXED, who UNINDEXED, content = 'messages', content_rowid = 'id', tokenize = 'trigram');
-              INSERT INTO lines (rowid, text, via, session, seq, time, who)
-                SELECT id, text, COALESCE(via, ''), session, seq, time, who FROM messages;`)
-            if (currentVersion === 5 || currentVersion === 6) {
+            // the FTS shadow table; v5 through v9 rebuild only the tool tables for v10
+            // (`UNIQUE (session, seq, call_id)` + `native_tool_marks`).
+            if (currentVersion <= 7) {
+              const messageColumns = db.prepare('PRAGMA table_info(messages)').all().map(column => column.name)
+              if (!messageColumns.includes('via')) db.exec('ALTER TABLE messages ADD COLUMN via TEXT')
               db.exec(`
-                DROP TABLE IF EXISTS tool_lines;
-                DROP TABLE IF EXISTS tool_calls;
-                DROP TABLE IF EXISTS tool_outputs;
-                DROP TABLE IF EXISTS tool_marks;
-                CREATE TABLE tool_calls (session TEXT NOT NULL, call_id TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', PRIMARY KEY (session, call_id));
-                CREATE TABLE tool_outputs (id INTEGER PRIMARY KEY, session TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, time INTEGER NOT NULL, name TEXT NOT NULL, ok INTEGER NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, UNIQUE (session, seq));
-                CREATE INDEX tool_outputs_call_lookup ON tool_outputs (call_id, session, seq DESC);
-                CREATE INDEX tool_outputs_session_seq ON tool_outputs (session, seq);
-                CREATE INDEX tool_outputs_session_ok ON tool_outputs (session, ok, seq DESC);
-                CREATE VIRTUAL TABLE tool_lines USING fts5(name, args, files, text, session UNINDEXED, seq UNINDEXED, call_id UNINDEXED, time UNINDEXED, ok UNINDEXED, content = 'tool_outputs', content_rowid = 'id', tokenize = 'trigram');
-                CREATE TABLE tool_marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, sealed INTEGER NOT NULL);`)
+                CREATE INDEX IF NOT EXISTS messages_session_time ON messages (session, time DESC);
+                DROP TABLE IF EXISTS lines;
+                CREATE VIRTUAL TABLE lines USING fts5(text, via, session UNINDEXED, seq UNINDEXED, time UNINDEXED, who UNINDEXED, content = 'messages', content_rowid = 'id', tokenize = 'trigram');
+                INSERT INTO lines (rowid, text, via, session, seq, time, who)
+                  SELECT id, text, COALESCE(via, ''), session, seq, time, who FROM messages;`)
             }
+            db.exec(`
+              DROP TABLE IF EXISTS tool_lines;
+              DROP TABLE IF EXISTS tool_calls;
+              DROP TABLE IF EXISTS tool_outputs;
+              DROP TABLE IF EXISTS tool_marks;
+              DROP TABLE IF EXISTS native_tool_marks;
+              CREATE TABLE tool_calls (session TEXT NOT NULL, call_id TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', PRIMARY KEY (session, call_id));
+              CREATE TABLE tool_outputs (id INTEGER PRIMARY KEY, session TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, time INTEGER NOT NULL, name TEXT NOT NULL, ok INTEGER NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, native INTEGER NOT NULL DEFAULT 0, UNIQUE (session, seq, call_id));
+              CREATE INDEX tool_outputs_call_lookup ON tool_outputs (call_id, session, seq DESC);
+              CREATE INDEX tool_outputs_session_seq ON tool_outputs (session, seq);
+              CREATE INDEX tool_outputs_session_ok ON tool_outputs (session, ok, seq DESC);
+              CREATE VIRTUAL TABLE tool_lines USING fts5(name, args, files, text, session UNINDEXED, seq UNINDEXED, call_id UNINDEXED, time UNINDEXED, ok UNINDEXED, content = 'tool_outputs', content_rowid = 'id', tokenize = 'trigram');
+              CREATE TABLE tool_marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, sealed INTEGER NOT NULL);
+              CREATE TABLE native_tool_marks (session TEXT PRIMARY KEY, offset INTEGER NOT NULL, dev TEXT, ino TEXT, head_hash TEXT);`)
             db.exec(`PRAGMA user_version = ${INDEX_VERSION};`)
           } else if (currentVersion !== INDEX_VERSION) {
             db.exec(`
@@ -490,6 +727,7 @@ export function install(rt) {
               DROP TABLE IF EXISTS tool_calls;
               DROP TABLE IF EXISTS tool_outputs;
               DROP TABLE IF EXISTS tool_marks;
+              DROP TABLE IF EXISTS native_tool_marks;
               DROP TABLE IF EXISTS lines;
               DROP TABLE IF EXISTS messages;
               DROP TABLE IF EXISTS marks;
@@ -498,12 +736,13 @@ export function install(rt) {
               CREATE INDEX messages_session_time ON messages (session, time DESC);
               CREATE VIRTUAL TABLE lines USING fts5(text, via, session UNINDEXED, seq UNINDEXED, time UNINDEXED, who UNINDEXED, content = 'messages', content_rowid = 'id', tokenize = 'trigram');
               CREATE TABLE tool_calls (session TEXT NOT NULL, call_id TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', PRIMARY KEY (session, call_id));
-              CREATE TABLE tool_outputs (id INTEGER PRIMARY KEY, session TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, time INTEGER NOT NULL, name TEXT NOT NULL, ok INTEGER NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, UNIQUE (session, seq));
+              CREATE TABLE tool_outputs (id INTEGER PRIMARY KEY, session TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, time INTEGER NOT NULL, name TEXT NOT NULL, ok INTEGER NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, native INTEGER NOT NULL DEFAULT 0, UNIQUE (session, seq, call_id));
               CREATE INDEX tool_outputs_call_lookup ON tool_outputs (call_id, session, seq DESC);
               CREATE INDEX tool_outputs_session_seq ON tool_outputs (session, seq);
               CREATE INDEX tool_outputs_session_ok ON tool_outputs (session, ok, seq DESC);
               CREATE VIRTUAL TABLE tool_lines USING fts5(name, args, files, text, session UNINDEXED, seq UNINDEXED, call_id UNINDEXED, time UNINDEXED, ok UNINDEXED, content = 'tool_outputs', content_rowid = 'id', tokenize = 'trigram');
               CREATE TABLE tool_marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, sealed INTEGER NOT NULL);
+              CREATE TABLE native_tool_marks (session TEXT PRIMARY KEY, offset INTEGER NOT NULL, dev TEXT, ino TEXT, head_hash TEXT);
               CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, keep INTEGER NOT NULL, sealed INTEGER NOT NULL, turn INTEGER NOT NULL);
               PRAGMA user_version = ${INDEX_VERSION};`)
           }
@@ -518,10 +757,14 @@ export function install(rt) {
       const deleteLine = db.prepare("INSERT INTO lines (lines, rowid, text, via, session, seq, time, who) VALUES ('delete', ?, ?, ?, ?, ?, ?, ?)")
       const upsertToolCall = db.prepare('INSERT OR REPLACE INTO tool_calls (session, call_id, name, args, files) VALUES (?, ?, ?, ?, ?)')
       const getToolCall = db.prepare('SELECT name, args, files FROM tool_calls WHERE session = ? AND call_id = ?')
-      // Keyed by (session, seq): pruned surfaceOp replacements are skipped before insert,
-      // while short call_ids reused across later turns (e.g. `call_0`) keep every turn's output.
-      const insertToolOutput = db.prepare('INSERT OR IGNORE INTO tool_outputs (call_id, session, seq, time, name, ok, args, files, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      // Keyed by (session, seq, call_id): pruned surfaceOp replacements are skipped before insert,
+      // short call_ids reused across later turns keep every turn's output, and multiple native CLI
+      // tools anchored to the same DSH step seq coexist without colliding.
+      const insertToolOutput = db.prepare('INSERT OR IGNORE INTO tool_outputs (call_id, session, seq, time, name, ok, args, files, text, native) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      const getToolOutputByKey = db.prepare('SELECT id, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq = ? AND call_id = ? LIMIT 1')
+      const updateToolOutput = db.prepare('UPDATE tool_outputs SET time = ?, name = ?, ok = ?, args = ?, files = ?, text = ? WHERE id = ?')
       const insertToolLine = db.prepare('INSERT INTO tool_lines (rowid, name, args, files, text, session, seq, call_id, time, ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      const deleteOneToolLine = db.prepare("INSERT INTO tool_lines (tool_lines, rowid, name, args, files, text, session, seq, call_id, time, ok) VALUES ('delete', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       const deleteSessionToolLines = db.prepare("INSERT INTO tool_lines (tool_lines, rowid, name, args, files, text, session, seq, call_id, time, ok) SELECT 'delete', id, name, args, files, text, session, seq, call_id, time, ok FROM tool_outputs WHERE session = ?")
       checkpointWal(db, { walPath: `${indexPath}-wal` })
       lastCheckpointAt = Date.now()
@@ -531,6 +774,10 @@ export function install(rt) {
         setMark: db.prepare('INSERT OR REPLACE INTO marks (session, through, keep, sealed, turn) VALUES (?, ?, ?, ?, ?)'),
         toolMark: db.prepare('SELECT through, sealed FROM tool_marks WHERE session = ?'),
         setToolMark: db.prepare('INSERT OR REPLACE INTO tool_marks (session, through, sealed) VALUES (?, ?, ?)'),
+        deleteNativeLines: db.prepare("INSERT INTO tool_lines (tool_lines, rowid, name, args, files, text, session, seq, call_id, time, ok) SELECT 'delete', id, name, args, files, text, session, seq, call_id, time, ok FROM tool_outputs WHERE session = ? AND native = 1"),
+        deleteNativeRows: db.prepare('DELETE FROM tool_outputs WHERE session = ? AND native = 1'),
+        nativeToolMark: db.prepare('SELECT offset, dev, ino, head_hash FROM native_tool_marks WHERE session = ?'),
+        setNativeToolMark: db.prepare('INSERT OR REPLACE INTO native_tool_marks (session, offset, dev, ino, head_hash) VALUES (?, ?, ?, ?, ?)'),
         insert: (text, session, seq, time, who, via = '') => {
           const { lastInsertRowid } = insertMessage.run(text, session, seq, time, who, via)
           insertLine.run(lastInsertRowid, text, via, session, seq, time, who)
@@ -543,22 +790,54 @@ export function install(rt) {
         upsertToolCall: (...values) => upsertToolCall.run(...values),
         getToolCall: (session, callId) => getToolCall.get(session, callId),
         insertToolOutput: (callId, session, seq, time, name, ok, args, files, text) => {
-          const res = insertToolOutput.run(callId, session, seq, time, name, ok, args, files, text)
+          const res = insertToolOutput.run(callId, session, seq, time, name, ok, args, files, text, 0)
           if (res.changes > 0) insertToolLine.run(res.lastInsertRowid, name, args, files, text, session, seq, callId, time, ok)
+        },
+        upsertToolOutput: (callId, session, seq, time, name, ok, args, files, text, { native = false } = {}) => {
+          const existing = getToolOutputByKey.get(session, seq, callId)
+          if (existing === undefined) {
+            const res = insertToolOutput.run(callId, session, seq, time, name, ok, args, files, text, native ? 1 : 0)
+            if (res.changes > 0) insertToolLine.run(res.lastInsertRowid, name, args, files, text, session, seq, callId, time, ok)
+            return
+          }
+          const targetSeq = existing.seq
+          const nextTime = Math.max(existing.time ?? 0, time ?? 0)
+          const nextName = (name && name !== 'tool' && name !== 'permission') ? name : (existing.name || name || 'tool')
+          const nextOk = existing.ok === 0 || ok === 0 ? 0 : 1
+          const nextArgs = args && args.length >= (existing.args?.length ?? 0) ? args : (existing.args ?? '')
+          const nextFiles = mergeFileLists(existing.files, files)
+          const nextText = mergeToolText(existing.text, text)
+          if (
+            nextTime === existing.time
+            && nextName === existing.name
+            && nextOk === existing.ok
+            && nextArgs === existing.args
+            && nextFiles === existing.files
+            && nextText === existing.text
+          ) return
+          deleteOneToolLine.run(existing.id, existing.name, existing.args, existing.files, existing.text, session, targetSeq, callId, existing.time, existing.ok)
+          updateToolOutput.run(nextTime, nextName, nextOk, nextArgs, nextFiles, nextText, existing.id)
+          insertToolLine.run(existing.id, nextName, nextArgs, nextFiles, nextText, session, targetSeq, callId, nextTime, nextOk)
         },
         deleteSessionToolLines,
         deleteToolCalls: db.prepare('DELETE FROM tool_calls WHERE session = ?'),
         deleteToolOutputs: db.prepare('DELETE FROM tool_outputs WHERE session = ?'),
         deleteToolMarks: db.prepare('DELETE FROM tool_marks WHERE session = ?'),
-        before: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?'),
-        from: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? ORDER BY seq LIMIT ?'),
-        between: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? AND seq <= ? ORDER BY seq LIMIT ?'),
-        after: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq > ? ORDER BY seq LIMIT ?'),
-        afterBounded: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?'),
+        deleteNativeToolMarks: db.prepare('DELETE FROM native_tool_marks WHERE session = ?'),
+        messagesOfSession: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ?'),
+        deleteMessages: db.prepare('DELETE FROM messages WHERE session = ?'),
+        deleteMark: db.prepare('DELETE FROM marks WHERE session = ?'),
+        before: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq < ? ORDER BY seq DESC, id DESC LIMIT ?'),
+        from: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? ORDER BY seq, id LIMIT ?'),
+        between: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? AND seq <= ? ORDER BY seq, id LIMIT ?'),
+        after: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq > ? ORDER BY seq, id LIMIT ?'),
+        afterBounded: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq > ? AND seq <= ? ORDER BY seq, id LIMIT ?'),
+        messagesAtSeq: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq = ? ORDER BY time ASC, id ASC'),
         exact: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq = ? LIMIT 1'),
-        toolsBefore: db.prepare(`SELECT call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq < ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq DESC LIMIT ?`),
-        toolsAfter: db.prepare(`SELECT call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq > ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq LIMIT ?`),
-        toolsAfterBounded: db.prepare(`SELECT call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq > ? AND seq <= ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq LIMIT ?`),
+        toolsBefore: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq < ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq DESC, time DESC, id DESC LIMIT ?`),
+        toolsAfter: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq > ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq ASC, time ASC, id ASC LIMIT ?`),
+        toolsAfterBounded: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq > ? AND seq <= ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq ASC, time ASC, id ASC LIMIT ?`),
+        toolsAtSeq: db.prepare(`SELECT id, call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq = ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY time ASC, id ASC`),
         countMessages: db.prepare('SELECT count(*) AS n FROM messages WHERE session = ? AND seq <= ?'),
         countTools: db.prepare(`SELECT count(*) AS total, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS errors FROM tool_outputs WHERE session = ? AND seq <= ? AND name != '${ARCHIVE_LOOKUP_TOOL}'`),
       }
@@ -587,6 +866,13 @@ export function install(rt) {
   }, 'ds-bot: chat index')
 
   const redactText = text => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(String(text ?? '')) : String(text ?? ''))
+  const pendingAtFor = (redact) => {
+    if (typeof redact?.pendingAt === 'function') return text => redact.pendingAt(text)
+    if (redact === redactText && typeof rt.redactSecrets?.pendingAt === 'function') {
+      return text => rt.redactSecrets.pendingAt(text)
+    }
+    return undefined
+  }
   const stringifyPayload = (value) => {
     if (typeof value === 'string') return value
     try { return JSON.stringify(value) ?? '' } catch { return String(value ?? '') }
@@ -595,6 +881,254 @@ export function install(rt) {
   // Unified decoder for direct (`tool/call` + `tool/result`) and programmatic `run_code`
   // (`tool/ptc-dispatch-start` + `tool/ptc-dispatch`, keyed by `subCallId`) tool events.
   const redactForSession = sessionId => rt.groupVaultMask?.(sessionId) ?? redactText
+  // A locked group vault only exposes a total-mask placeholder; indexing those masked
+  // rows would overwrite the real sidecar records and advance native_tool_marks to EOF.
+  const groupVaultLocked = sessionId => {
+    if (typeof rt.groupVaultMask !== 'function') return false
+    if (rt.groupVaultMask(sessionId) === undefined) return false
+    if (typeof rt.groupVaultUnavailable === 'function' && rt.groupVaultUnavailable(sessionId) === true) return true
+    return rt.groupVaultMask(sessionId, undefined, undefined, { storage: true }) === undefined
+  }
+  let nativeRecordSeq = 0
+  const nativeCallSeqs = new Map()
+  const nativeSeqKeyOf = (sessionId, callId, anchor) => {
+    if ((typeof anchor === 'string' && anchor !== '') || (typeof anchor === 'number' && Number.isFinite(anchor))) {
+      return `${sessionId}\0a:${String(anchor)}`
+    }
+    return `${sessionId}\0c:${callId}`
+  }
+  const rememberNativeSeq = (key, seq) => {
+    nativeCallSeqs.delete(key)
+    nativeCallSeqs.set(key, seq)
+    while (nativeCallSeqs.size > 2048) nativeCallSeqs.delete(nativeCallSeqs.keys().next().value)
+  }
+  const forgetNativeSeqSession = (sessionId) => {
+    const prefix = `${sessionId}\0`
+    for (const key of [...nativeCallSeqs.keys()]) if (key.startsWith(prefix)) nativeCallSeqs.delete(key)
+  }
+  const nativeToolLogPath = (sessionId) => {
+    if (typeof rt.home !== 'string' || rt.home === '' || typeof sessionId !== 'string' || sessionId === '') return undefined
+    return join(rt.home, NATIVE_TOOLS_DIR, nativeToolSidecarFile(sessionId))
+  }
+
+  // Persists a redacted native local-agent CLI tool execution to a per-session JSONL sidecar
+  // outside DSH's session log so `read_own_chat` indexes native CLI calls/errors without
+  // mutating the LLM surface or violating DSH V4 event vocabularies.
+  function recordLocalAgentTool(sessionId, record) {
+    if (disposed || rt.readOnly?.() !== undefined || typeof sessionId !== 'string' || sessionId === '') return
+    if (groupVaultLocked(sessionId)) return
+    if (record === null || typeof record !== 'object') return
+    const redact = redactForSession(sessionId)
+    const rawName = String(record.name ?? '')
+    const name = normalizeNativeName(rawName, redact)
+    if (name === '') return
+    const time = typeof record.time === 'number' && Number.isFinite(record.time) ? Math.trunc(record.time) : Date.now()
+    const callId = normalizeNativeCallId(record.callId, `cli-${time}-${++nativeRecordSeq}`, redact)
+    if (callId === null) return
+    const filePath = nativeToolLogPath(sessionId)
+    if (filePath === undefined) return
+    const liveSeq = rt.ctx?.get?.('agents')?.get?.(sessionId)?.session?.seq ?? rt.ctx?.get?.('sessions')?.get?.(sessionId)?.seq
+    const explicitSeq = Number.isInteger(record.seq) && record.seq >= 0 && record.seq < UNANCHORED_NATIVE_SEQ
+    const anchor = record.anchor
+    const seqKey = nativeSeqKeyOf(sessionId, callId, anchor)
+    let seq
+    if (explicitSeq) {
+      seq = record.seq
+      if ((typeof anchor === 'string' && anchor !== '') || (typeof anchor === 'number' && Number.isFinite(anchor))) rememberNativeSeq(seqKey, seq)
+    } else if (nativeCallSeqs.has(seqKey)) {
+      seq = nativeCallSeqs.get(seqKey)
+    } else {
+      seq = Number.isInteger(liveSeq) && liveSeq > 0 ? liveSeq - 1 : null
+      rememberNativeSeq(seqKey, seq)
+    }
+    const isVault = vaultTool(rawName) || vaultTool(name)
+    const meta = isVault ? { args: '', files: '' } : extractToolCallMeta(record.arguments, redact)
+    let files = name === ARCHIVE_LOOKUP_TOOL || isVault ? '' : meta.files
+    if (!isVault && name !== ARCHIVE_LOOKUP_TOOL && Array.isArray(record.files) && record.files.length > 0) {
+      const explicit = record.files
+        .filter(item => typeof item === 'string' && item.trim() !== '')
+        .map(item => redact(item).replace(/\\/g, '/').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join('\n')
+      files = mergeFileLists(files, explicit)
+    }
+    const pendingAt = pendingAtFor(redact)
+    const maskLeaf = (value, partial) => {
+      const clipped = value.slice(0, NATIVE_TOOL_PRE_REDACT_MAX)
+      const incomplete = partial || value.length > clipped.length
+      return redact(incomplete && pendingAt ? clipped.slice(0, pendingAt(clipped)) : clipped)
+    }
+    const bounded = boundedToolOutputText(record.output, NATIVE_TOOL_PRE_REDACT_MAX + 1, maskLeaf)
+    const truncated = bounded.length > NATIVE_TOOL_PRE_REDACT_MAX
+    const candidate = truncated ? bounded.slice(0, NATIVE_TOOL_PRE_REDACT_MAX) : bounded
+    // Withhold any incomplete secret prefix straddling the truncation boundary when the
+    // redactor exposes pendingAt (true for production rt.redactSecrets and groupVaultMask).
+    const safeInput = truncated && pendingAt !== undefined
+      ? candidate.slice(0, Math.max(0, Math.min(candidate.length, pendingAt(candidate))))
+      : candidate
+    const redactedText = redact(safeInput)
+    const text = redactedText.length <= NATIVE_TOOL_TEXT_MAX ? redactedText : redactedText.slice(0, NATIVE_TOOL_TEXT_MAX)
+    const ok = record.ok === false || record.isError === true ? 0 : 1
+    const entry = { callId, seq, time, name, ok, args: meta.args, files, text }
+    try {
+      mkdirSync(join(rt.home, NATIVE_TOOLS_DIR), { recursive: true })
+      appendJsonlLine(filePath, `${JSON.stringify(entry)}\n`)
+    } catch (error) {
+      rt.warn?.('ds-bot: writing local-agent tool record for %s failed: %s', sessionId, error)
+    }
+  }
+
+  function readNativeToolRecords(sessionId, { fromOffset = 0, savedMeta, throughSeq, coalesce = false, maxBytes } = {}) {
+    const filePath = nativeToolLogPath(sessionId)
+    if (filePath === undefined) return { records: [], nextOffset: fromOffset, meta: savedMeta, rewound: false, capped: false }
+    let fd
+    try {
+      fd = openSync(filePath, 'r')
+      const st = fstatSync(fd)
+      const size = st.size
+      const dev = String(st.dev)
+      const ino = String(st.ino)
+      let start = Number.isInteger(fromOffset) && fromOffset > 0 ? fromOffset : 0
+      let rewound = false
+      if (start > size) {
+        start = 0
+        rewound = true
+      } else if (start > 0) {
+        const identityChanged = (savedMeta?.dev != null && String(savedMeta.dev) !== dev)
+          || (savedMeta?.ino != null && String(savedMeta.ino) !== ino)
+        if (identityChanged) {
+          start = 0
+          rewound = true
+        } else if (typeof savedMeta?.headHash === 'string' && savedMeta.headHash.includes(':')) {
+          const sep = savedMeta.headHash.indexOf(':')
+          const headLen = Number(savedMeta.headHash.slice(0, sep))
+          if (Number.isInteger(headLen) && headLen > 0) {
+            if (size < headLen || readNativeToolHeadHash(fd, headLen) !== savedMeta.headHash) {
+              start = 0
+              rewound = true
+            }
+          }
+        }
+        if (start > 0) {
+          const prev = Buffer.alloc(1)
+          const n = readSync(fd, prev, 0, 1, start - 1)
+          if (n !== 1 || prev[0] !== 0x0a) {
+            start = 0
+            rewound = true
+          }
+        }
+      }
+      const headHash = readNativeToolHeadHash(fd, size)
+      const meta = { dev, ino, headHash }
+      if (size <= start) return { records: [], nextOffset: start, meta, rewound, capped: false }
+      const effectiveMaxBytes = maxBytes !== undefined ? maxBytes : (coalesce ? NATIVE_TOOL_FALLBACK_MAX_BYTES : undefined)
+      let readStart = start
+      let capped = false
+      if (Number.isInteger(effectiveMaxBytes) && effectiveMaxBytes > 0 && size - start > effectiveMaxBytes) {
+        capped = true
+        readStart = size - effectiveMaxBytes
+      }
+      const buf = Buffer.allocUnsafe(size - readStart)
+      let bytesRead = 0
+      while (bytesRead < buf.length) {
+        const n = readSync(fd, buf, bytesRead, buf.length - bytesRead, readStart + bytesRead)
+        if (n <= 0) break
+        bytesRead += n
+      }
+      let chunk = buf.subarray(0, bytesRead)
+      let alignedOffset = readStart
+      const prevByte = Buffer.alloc(1)
+      if (capped && (readSync(fd, prevByte, 0, 1, readStart - 1) !== 1 || prevByte[0] !== 0x0a)) {
+        const firstNewline = chunk.indexOf(0x0a)
+        if (firstNewline < 0) return { records: [], nextOffset: start, meta, rewound, capped: true }
+        chunk = chunk.subarray(firstNewline + 1)
+        alignedOffset = readStart + firstNewline + 1
+      }
+      const lastNewline = chunk.lastIndexOf(0x0a)
+      if (lastNewline < 0) return { records: [], nextOffset: start, meta, rewound, capped }
+      const complete = chunk.subarray(0, lastNewline + 1)
+      const nextOffset = alignedOffset + complete.length
+      // A v9 sidecar can predate metadata masking. Recheck it before replay
+      // into either FTS or the direct log fallback, without rewriting history.
+      const redact = redactForSession(sessionId)
+      const parsed = []
+      for (const line of complete.toString('utf8').split('\n')) {
+        const trimmed = line.trim()
+        if (trimmed === '') continue
+        try {
+          const item = JSON.parse(trimmed)
+          if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+          if (typeof item.callId !== 'string' || typeof item.name !== 'string') continue
+          const callId = normalizeNativeCallId(item.callId, null, redact)
+          const name = normalizeNativeName(item.name, redact)
+          const hasSeq = Number.isInteger(item.seq) && item.seq >= 0 && item.seq < UNANCHORED_NATIVE_SEQ
+          if (callId === null || name === '') continue
+          if (Number.isInteger(throughSeq) && (!hasSeq || item.seq > throughSeq)) continue
+          const seq = hasSeq ? item.seq : UNANCHORED_NATIVE_SEQ
+          const isVault = vaultTool(item.name) || vaultTool(name)
+          parsed.push({
+            callId,
+            seq,
+            time: typeof item.time === 'number' && Number.isFinite(item.time) ? Math.trunc(item.time) : 0,
+            name,
+            ok: item.ok === 0 || item.ok === false ? 0 : 1,
+            args: !isVault && typeof item.args === 'string' ? redact(item.args) : '',
+            files: !isVault && item.name !== ARCHIVE_LOOKUP_TOOL && name !== ARCHIVE_LOOKUP_TOOL && typeof item.files === 'string' ? redact(item.files) : '',
+            text: typeof item.text === 'string' ? redact(item.text) : '',
+          })
+        } catch {}
+      }
+      if (!coalesce) return { records: parsed, nextOffset, meta, rewound, capped }
+      const byKey = new Map()
+      for (const rec of parsed) {
+        const key = `${rec.seq}:${rec.callId}`
+        const prev = byKey.get(key)
+        if (prev === undefined) {
+          byKey.set(key, { ...rec })
+        } else {
+          prev.time = Math.max(prev.time, rec.time)
+          if (rec.name && rec.name !== 'tool' && rec.name !== 'permission') prev.name = rec.name
+          if (rec.ok === 0) prev.ok = 0
+          if (rec.args.length >= prev.args.length) prev.args = rec.args
+          prev.files = mergeFileLists(prev.files, rec.files)
+          prev.text = mergeToolText(prev.text, rec.text)
+        }
+      }
+      return { records: [...byKey.values()], nextOffset, meta, rewound, capped }
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { records: [], nextOffset: 0, rewound: fromOffset > 0, capped: false }
+      if (!coalesce) throw error
+      rt.warn?.('ds-bot: reading local-agent tool records for %s failed: %s', sessionId, error)
+      return { records: [], nextOffset: fromOffset, meta: savedMeta, rewound: false, capped: false, failed: true }
+    } finally {
+      if (fd !== undefined) {
+        try { closeSync(fd) } catch {}
+      }
+    }
+  }
+
+  function syncNativeToolsInTx(index, sessionId) {
+    if (groupVaultLocked(sessionId)) return false
+    const nativeMark = index.nativeToolMark.get(sessionId)
+    const fromOffset = nativeMark?.offset ?? 0
+    const savedMeta = nativeMark === undefined ? undefined : { dev: nativeMark.dev, ino: nativeMark.ino, headHash: nativeMark.head_hash }
+    const { records, nextOffset, meta, rewound } = readNativeToolRecords(sessionId, { fromOffset, savedMeta })
+    const metaChanged = meta !== undefined && (
+      meta.dev !== (savedMeta?.dev ?? undefined)
+      || meta.ino !== (savedMeta?.ino ?? undefined)
+      || meta.headHash !== (savedMeta?.headHash ?? null)
+    )
+    if (records.length === 0 && nextOffset === fromOffset && !rewound && !metaChanged) return false
+    if (rewound) {
+      index.deleteNativeLines.run(sessionId)
+      index.deleteNativeRows.run(sessionId)
+    }
+    for (const rec of records) {
+      index.upsertToolOutput(rec.callId, sessionId, rec.seq, rec.time, rec.name, rec.ok, rec.args, rec.files, rec.text, { native: true })
+    }
+    index.setNativeToolMark.run(sessionId, nextOffset, meta?.dev ?? null, meta?.ino ?? null, meta?.headHash ?? null)
+    return true
+  }
 
   function unpackMcpCall(name, rawArgs) {
     if (name !== 'mcp_call') return { name, rawArgs }
@@ -767,7 +1301,10 @@ export function install(rt) {
           if (entry.text !== '') index.insert(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.who, via)
         }
         index.setMark.run(part.sessionId, last, keep ? 1 : 0, seal ? 1 : 0, turn)
-        if (syncTools) index.setToolMark.run(part.sessionId, last, seal ? 1 : 0)
+        if (syncTools) {
+          syncNativeToolsInTx(index, part.sessionId)
+          index.setToolMark.run(part.sessionId, last, seal ? 1 : 0)
+        }
         index.db.exec('COMMIT')
         commitsSinceCheckpoint += 1
         maybeCheckpoint(index)
@@ -783,26 +1320,58 @@ export function install(rt) {
   // Independent backfill for `tool_outputs` / `tool_lines` so parts whose tool rows
   // were cleared on archive (forgetChatIndexSession) or upgraded from v5 rebuild cleanly on demand.
   const catchingUpTools = new Map()
-  function catchUpToolOutputs(index, part) {
-    if (disposed || index !== chatIndex) return Promise.resolve()
+  async function catchUpToolOutputs(index, part, attempt = 0) {
+    if (disposed || index !== chatIndex) return
+    const entryGen = forgetGen.get(part.sessionId) ?? 0
     const running = catchingUpTools.get(part.sessionId)
-    if (running) return running
-    const job = withSessionLock(part.sessionId, async () => {
+    if (running) {
+      const outcome = await running
       if (disposed || index !== chatIndex) return
+      if ((outcome?.rolledBack === true || (forgetGen.get(part.sessionId) ?? 0) !== entryGen) && attempt < 2) {
+        return catchUpToolOutputs(index, part, attempt + 1)
+      }
+      return
+    }
+    const job = withSessionLock(part.sessionId, async () => {
+      if (disposed || index !== chatIndex) return { rolledBack: false }
       const mark = index.toolMark.get(part.sessionId)
-      if (mark?.sealed) return
       const gen = forgetGen.get(part.sessionId) ?? 0
+      if (mark?.sealed) {
+        if (groupVaultLocked(part.sessionId)) return { rolledBack: false }
+        const nativeMark = index.nativeToolMark.get(part.sessionId)
+        const savedMeta = nativeMark === undefined ? undefined : { dev: nativeMark.dev, ino: nativeMark.ino, headHash: nativeMark.head_hash }
+        const { records, nextOffset, rewound } = readNativeToolRecords(part.sessionId, { fromOffset: nativeMark?.offset ?? 0, savedMeta })
+        if (records.length === 0 && nextOffset === (nativeMark?.offset ?? 0) && !rewound) return { rolledBack: false }
+        index.db.exec('BEGIN IMMEDIATE')
+        try {
+          if ((forgetGen.get(part.sessionId) ?? 0) !== gen) {
+            index.db.exec('ROLLBACK')
+            return { rolledBack: true }
+          }
+          if (syncNativeToolsInTx(index, part.sessionId)) {
+            index.db.exec('COMMIT')
+            commitsSinceCheckpoint += 1
+            maybeCheckpoint(index)
+          } else {
+            index.db.exec('ROLLBACK')
+          }
+        } catch (error) {
+          try { index.db.exec('ROLLBACK') } catch {}
+          throw error
+        }
+        return { rolledBack: false }
+      }
       const through = mark?.through ?? -1
       const events = []
       for await (const event of eventsBackwards(part.sessionId, AbortSignal.timeout(INDEX_TIMEOUT_MS), Infinity)) {
-        if (disposed || index !== chatIndex) return
+        if (disposed || index !== chatIndex) return { rolledBack: false }
         if (event.seq <= through) break
         events.push(event)
       }
-      if (disposed || index !== chatIndex) return
+      if (disposed || index !== chatIndex) return { rolledBack: false }
       if (events.length > 0 && events.at(-1).seq !== through + 1) throw new Error(`the history of ${part.sessionId} came back with a gap`)
       events.reverse()
-      if (disposed || index !== chatIndex) return
+      if (disposed || index !== chatIndex) return { rolledBack: false }
       const seal = part.endedAt !== undefined
         && !Number.isInteger(part.throughSeq)
         && rt.isBotSession?.(part.sessionId) !== true
@@ -814,13 +1383,14 @@ export function install(rt) {
         const liveMark = index.toolMark.get(part.sessionId)
         if ((forgetGen.get(part.sessionId) ?? 0) !== gen || (liveMark?.through ?? -1) !== through) {
           index.db.exec('ROLLBACK')
-          return
+          return { rolledBack: true }
         }
         let last = through
         for (const event of events) {
           last = event.seq
           indexToolEvent(index, part.sessionId, event, callMeta)
         }
+        syncNativeToolsInTx(index, part.sessionId)
         index.setToolMark.run(part.sessionId, last, seal ? 1 : 0)
         index.db.exec('COMMIT')
         commitsSinceCheckpoint += 1
@@ -829,15 +1399,27 @@ export function install(rt) {
         try { index.db.exec('ROLLBACK') } catch {}
         throw error
       }
-    }).finally(() => catchingUpTools.delete(part.sessionId))
+      return { rolledBack: false }
+    })
     catchingUpTools.set(part.sessionId, job)
-    return job
+    const clearJob = () => {
+      if (catchingUpTools.get(part.sessionId) === job) catchingUpTools.delete(part.sessionId)
+    }
+    job.then(clearJob, clearJob)
+    const outcome = await job
+    if (disposed || index !== chatIndex) return
+    if (outcome?.rolledBack === true && attempt < 2) {
+      return catchUpToolOutputs(index, part, attempt + 1)
+    }
   }
 
   // A message's anchor: its part (once there are several) and its seq in that part.
   const anchorOf = (parts, row) => {
     const part = parts.find(item => item.sessionId === row.session)
-    return `${parts.length > 1 ? `part ${part?.number ?? '?'} ` : ''}#${row.seq}`
+    const prefix = parts.length > 1 ? `part ${part?.number ?? '?'} ` : ''
+    return Number.isInteger(row.seq) && row.seq >= 0 && row.seq < UNANCHORED_NATIVE_SEQ
+      ? `${prefix}#${row.seq}`
+      : `${prefix}unanchored`
   }
   // Older v7 rows carry no `via` column value. Scan their Session events once per
   // part and fill both the content table and FTS shadow row, so history that already
@@ -1205,7 +1787,7 @@ export function install(rt) {
             : index.toolsAfterBounded.all(part.sessionId, afterSeq, effectiveMaxSeq, cappedLimit + 1)
           for (const toolRow of fetchedTools) entries.push({ seq: toolRow.seq, kind: 'tool', row: toolRow })
         }
-        entries.sort((a, b) => a.seq - b.seq)
+        entries.sort(compareBrowseEntries)
       }
     } else {
       const ceiling = effectiveMaxSeq === Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : effectiveMaxSeq + 1
@@ -1216,11 +1798,37 @@ export function install(rt) {
           const fetchedTools = index.toolsBefore.all(part.sessionId, ceiling, cappedLimit + 1)
           for (const toolRow of fetchedTools) entries.push({ seq: toolRow.seq, kind: 'tool', row: toolRow })
         }
-        entries.sort((a, b) => a.seq - b.seq)
+        entries.sort(compareBrowseEntries)
       }
     }
 
-    await backfillImVia(index, entries.filter(item => item.kind === 'message').map(item => item.row))
+    let page = Number.isInteger(afterSeq) ? entries.slice(0, cappedLimit) : entries.slice(-cappedLimit)
+    // Never split a same-seq cluster across strict before_seq/after_seq cursors: expand the
+    // boundary seq so all native CLI tools anchored to that turn stay reachable in order.
+    if (page.length > 0 && entries.length > cappedLimit) {
+      const forward = Number.isInteger(afterSeq)
+      const boundarySeq = forward ? page.at(-1)?.seq : page[0]?.seq
+      const spilled = forward
+        ? entries[cappedLimit]?.seq === boundarySeq
+        : entries[entries.length - cappedLimit - 1]?.seq === boundarySeq
+      if (spilled && Number.isInteger(boundarySeq)) {
+        const cluster = []
+        for (const row of index.messagesAtSeq.all(part.sessionId, boundarySeq)) {
+          cluster.push({ seq: row.seq, kind: 'message', row })
+        }
+        if (includeTools) {
+          for (const toolRow of index.toolsAtSeq.all(part.sessionId, boundarySeq)) {
+            cluster.push({ seq: toolRow.seq, kind: 'tool', row: toolRow })
+          }
+        }
+        cluster.sort(compareBrowseEntries)
+        page = forward
+          ? [...page.filter(item => item.seq < boundarySeq), ...cluster]
+          : [...cluster, ...page.filter(item => item.seq > boundarySeq)]
+      }
+    }
+
+    await backfillImVia(index, page.filter(item => item.kind === 'message').map(item => item.row))
     if (disposed || index !== chatIndex) {
       return {
         part,
@@ -1233,7 +1841,6 @@ export function install(rt) {
         failedParts,
       }
     }
-    const page = Number.isInteger(afterSeq) ? entries.slice(0, cappedLimit) : entries.slice(-cappedLimit)
     const firstSeq = page[0]?.seq
     const lastSeq = page.at(-1)?.seq
     const anyBefore = (seq) => seq > 0 && (
@@ -1258,12 +1865,25 @@ export function install(rt) {
       : Number.isInteger(beforeSeq)
         ? anyAfter(beforeSeq - 1)
         : false
+    const anchoredFirst = page.find(item => isAnchoredNativeSeq(item.seq))?.seq
+    const tailUnanchored = page.length > 0 && !isAnchoredNativeSeq(page.at(-1)?.seq)
+    let beforeCursor = anchoredFirst
+    if (beforeCursor === undefined && page.length > 0 && hasEarlier) {
+      // A page made only of unanchored tools needs a cursor that excludes the
+      // sentinel and lands on the newest anchored entry, or navigation repeats it.
+      const latestMessage = index.before.all(part.sessionId, UNANCHORED_NATIVE_SEQ, 1)[0]
+      const latestTool = includeTools ? index.toolsBefore.all(part.sessionId, UNANCHORED_NATIVE_SEQ, 1)[0] : undefined
+      let highest
+      if (latestMessage !== undefined) highest = latestMessage.seq
+      if (latestTool !== undefined && (highest === undefined || latestTool.seq > highest)) highest = latestTool.seq
+      beforeCursor = highest === undefined ? UNANCHORED_NATIVE_SEQ : highest + 1
+    }
     return {
       part,
       totalParts: parts.length,
       lines: page.map(item => item.kind === 'message' ? rowLine(parts, item.row) : toolLine(parts, item.row, [], { inline: true })),
-      firstSeq,
-      lastSeq,
+      firstSeq: beforeCursor,
+      lastSeq: tailUnanchored ? undefined : page.at(-1)?.seq,
       hasEarlier,
       hasLater,
       failedParts,
@@ -1274,6 +1894,7 @@ export function install(rt) {
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
     const allEntries = []
     let failed = false
+    let dshNotFound = false
     const knownThroughSeq = maxSeq === Number.MAX_SAFE_INTEGER ? part.throughSeq : maxSeq
     let scanThroughSeq = knownThroughSeq
     let realCursor
@@ -1311,25 +1932,27 @@ export function install(rt) {
         }
       } catch (error) {
         if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
-          return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater: false, capped: false, failed: false }
+          dshNotFound = true
+        } else {
+          failed = true
+          rt.warn('ds-bot: probing %s without index failed: %s', part.sessionId, error)
         }
-        failed = true
-        rt.warn('ds-bot: probing %s without index failed: %s', part.sessionId, error)
       }
     }
     const msgRead = {}
     const toolRead = {}
-    if (!failed) {
+    let nativeCapped = false
+    if (!failed && !dshNotFound) {
       try {
         for await (const line of rt.partLines(part.sessionId, signal, { group, pages: HISTORY_SCAN_PAGES, read: msgRead, throughSeq: scanThroughSeq })) {
-          allEntries.push({ seq: line.seq, line: `[${parts.length > 1 ? `part ${part.number} ` : ''}#${line.seq} · ${rt.clock(line.time)}] ${excerpt(line.text, '', OWN_CHAT_LINE_MAX)}` })
+          allEntries.push({ seq: line.seq, kind: 'message', time: line.time ?? 0, line: `[${parts.length > 1 ? `part ${part.number} ` : ''}#${line.seq} · ${rt.clock(line.time)}] ${excerpt(line.text, '', OWN_CHAT_LINE_MAX)}` })
         }
       } catch (error) {
         failed = true
         rt.warn('ds-bot: browsing %s without index failed: %s', part.sessionId, error)
       }
     }
-    if (includeTools && !failed) {
+    if (includeTools && !failed && !dshNotFound) {
       const events = []
       try {
         for await (const event of eventsBackwards(part.sessionId, signal, HISTORY_SCAN_PAGES, toolRead, scanThroughSeq)) {
@@ -1350,6 +1973,9 @@ export function install(rt) {
             if (name === ARCHIVE_LOOKUP_TOOL) continue
             allEntries.push({
               seq: event.seq,
+              kind: 'tool',
+              time: event.time ?? 0,
+              callId: ended.callId,
               line: toolLine(parts, {
                 call_id: ended.callId,
                 session: part.sessionId,
@@ -1367,30 +1993,96 @@ export function install(rt) {
         rt.warn('ds-bot: scanning tool activity for %s failed: %s', part.sessionId, error)
       }
     }
-    allEntries.sort((a, b) => a.seq - b.seq)
+    // Always read the sidecar independently so DSH log failures or session/not-found do not hide
+    // intact native CLI tool records.
+    if (includeTools) {
+      const { records: nativeRecords, capped: sidecarCapped, failed: sidecarFailed } = readNativeToolRecords(part.sessionId, { throughSeq: scanThroughSeq, coalesce: true })
+      if (sidecarCapped) nativeCapped = true
+      if (sidecarFailed) failed = true
+      for (const rec of nativeRecords) {
+        if (rec.name === ARCHIVE_LOOKUP_TOOL) continue
+        allEntries.push({
+          seq: rec.seq,
+          kind: 'tool',
+          time: rec.time,
+          callId: rec.callId,
+          line: toolLine(parts, {
+            call_id: rec.callId,
+            session: part.sessionId,
+            seq: rec.seq,
+            time: rec.time,
+            name: rec.name,
+            args: rec.args,
+            ok: rec.ok,
+          }, [], { inline: true }),
+        })
+      }
+    }
+    allEntries.sort(compareBrowseEntries)
     const inRange = allEntries.filter(item =>
       (!Number.isInteger(beforeSeq) || item.seq < beforeSeq)
       && (!Number.isInteger(afterSeq) || item.seq > afterSeq))
-    const page = Number.isInteger(afterSeq) ? inRange.slice(0, limit) : inRange.slice(-limit)
+    let page = Number.isInteger(afterSeq) ? inRange.slice(0, limit) : inRange.slice(-limit)
+    if (page.length > 0 && inRange.length > limit) {
+      const forward = Number.isInteger(afterSeq)
+      const boundarySeq = forward ? page.at(-1)?.seq : page[0]?.seq
+      const spilled = forward
+        ? inRange[limit]?.seq === boundarySeq
+        : inRange[inRange.length - limit - 1]?.seq === boundarySeq
+      if (spilled && Number.isInteger(boundarySeq)) {
+        const cluster = inRange.filter(item => item.seq === boundarySeq)
+        page = forward
+          ? [...page.filter(item => item.seq < boundarySeq), ...cluster]
+          : [...cluster, ...page.filter(item => item.seq > boundarySeq)]
+      }
+    }
     const firstSeq = page[0]?.seq
     const lastSeq = page.at(-1)?.seq
-    const capped = (msgRead.capped === true && msgRead.complete !== true)
+    const logCapped = (msgRead.capped === true && msgRead.complete !== true)
       || (includeTools && toolRead.capped === true && toolRead.complete !== true)
-    const hasEarlier = capped || (firstSeq !== undefined
+    const hasEarlier = logCapped || (firstSeq !== undefined
       ? allEntries.some(item => item.seq < firstSeq)
       : allEntries.some(item => Number.isInteger(afterSeq) && item.seq <= afterSeq))
     const clippedBelowTail = Number.isInteger(beforeSeq) && realCursor !== undefined && beforeSeq < realCursor
     const hasLater = lastSeq !== undefined
       ? (allEntries.some(item => item.seq > lastSeq && item.seq <= maxSeq) || clippedBelowTail)
       : (allEntries.some(item => Number.isInteger(beforeSeq) && item.seq >= beforeSeq && item.seq <= maxSeq) || clippedBelowTail)
+    const anchoredFirst = page.find(item => isAnchoredNativeSeq(item.seq))?.seq
+    const tailUnanchored = page.length > 0 && !isAnchoredNativeSeq(lastSeq)
+    let beforeCursor = anchoredFirst
+    if (beforeCursor === undefined && page.length > 0 && hasEarlier) {
+      let highest
+      for (const item of allEntries) {
+        if (isAnchoredNativeSeq(item.seq) && (highest === undefined || item.seq > highest)) highest = item.seq
+      }
+      if (highest !== undefined) {
+        beforeCursor = highest + 1
+      } else {
+        let cursor = realCursor
+        if (!Number.isInteger(cursor)) {
+          try {
+            const probe = await readSessionEventsPage(ctx.sessionController, {
+              address: { kind: 'session', sessionId: part.sessionId },
+              ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
+              maxMessages: 1,
+            }, signal)
+            const probed = Number.isInteger(probe.cursor) ? probe.cursor : probe.records.at(-1)?.event?.seq
+            if (Number.isInteger(probed)) cursor = knownThroughSeq === undefined ? probed : Math.min(knownThroughSeq, probed)
+          } catch {}
+        }
+        beforeCursor = Number.isInteger(cursor) ? cursor + 1 : UNANCHORED_NATIVE_SEQ
+      }
+    }
     return {
       part,
       lines: page.map(item => item.line),
-      firstSeq,
-      lastSeq,
+      firstSeq: beforeCursor,
+      lastSeq: tailUnanchored ? undefined : lastSeq,
       hasEarlier,
       hasLater,
-      capped,
+      capped: logCapped || nativeCapped,
+      logCapped,
+      nativeCapped,
       failed,
     }
   }
@@ -1482,7 +2174,7 @@ export function install(rt) {
     const { index, parts, failedParts } = await indexedParts(botId, askingId, { roomId, taskId, includeTools: true, partNumber })
     if (index === null || disposed || index !== chatIndex) {
       const scanned = await scanToolCalls(botId, { query, tool, file, onlyErrors, partNumber, askingId, limit: cappedLimit, roomId, taskId })
-      return { lines: scanned.lines, every: scanned.every, failedParts: [...new Set([...failedParts, ...scanned.failedParts])] }
+      return { ...scanned, failedParts: [...new Set([...failedParts, ...scanned.failedParts])] }
     }
     if (parts.length === 0) return { lines: [], every: true, failedParts }
     const scopedParts = Number.isInteger(partNumber) ? parts.filter(part => part.number === partNumber) : parts
@@ -1505,7 +2197,7 @@ export function install(rt) {
         const lenBonus = [...term].length >= 3 ? 1.5 : 1.0
         const rarity = lenBonus / Math.log2(matched.length + 1.5)
         for (const row of matched) {
-          const key = `${row.session}#${row.seq}`
+          const key = `${row.session}#${row.seq}#${row.call_id}`
           const hit = found.get(key) ?? { row, count: 0, score: 0 }
           hit.count += 1
           hit.score += rarity
@@ -1554,41 +2246,60 @@ export function install(rt) {
     const allowArchiveTool = toolNeedle === ARCHIVE_LOOKUP_TOOL
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
     const candidates = []
+    let nativeCapped = false
     const failedParts = []
     const sessions = scoped.map(part => part.sessionId)
     for (const part of [...scoped].reverse()) {
       const events = []
+      let dshFailed = false
       try {
         for await (const event of eventsBackwards(part.sessionId, signal, HISTORY_SCAN_PAGES, undefined, part.throughSeq)) {
           events.push(event)
         }
       } catch (error) {
+        dshFailed = true
         rt.warn('ds-bot: scanning tool calls for %s failed: %s', part.sessionId, error)
         failedParts.push(part.number)
-        continue
       }
-      events.reverse()
-      const callMeta = new Map()
-      for (const event of events) {
-        const started = decodeToolStart(event, part.sessionId)
-        if (started !== undefined) {
-          callMeta.set(started.callId, { name: started.name, args: started.args, files: started.files })
-          continue
+      if (!dshFailed) {
+        events.reverse()
+        const callMeta = new Map()
+        for (const event of events) {
+          const started = decodeToolStart(event, part.sessionId)
+          if (started !== undefined) {
+            callMeta.set(started.callId, { name: started.name, args: started.args, files: started.files })
+            continue
+          }
+          const ended = decodeToolEnd(event, part.sessionId)
+          if (ended !== undefined) {
+            const meta = callMeta.get(ended.callId)
+            const name = String(meta?.name ?? ended.fallbackName ?? 'tool')
+            if (!allowArchiveTool && name === ARCHIVE_LOOKUP_TOOL) continue
+            const args = String(meta?.args || ended.fallbackArgs || '')
+            const files = name === ARCHIVE_LOOKUP_TOOL ? '' : String(meta?.files || ended.fallbackFiles || '')
+            if (onlyErrors && ended.ok !== 0) continue
+            if (toolNeedle !== '' && !name.toLowerCase().includes(toolNeedle)) continue
+            if (fileNeedle !== '' && !files.replace(/\\/g, '/').toLowerCase().includes(fileNeedle) && !args.replace(/\\/g, '/').toLowerCase().includes(fileNeedle)) continue
+            const text = ended.body
+            const haystack = `${name}\n${args}\n${files}\n${text}`.toLowerCase()
+            candidates.push({ call_id: ended.callId, session: part.sessionId, seq: event.seq, time: event.time ?? 0, name, ok: ended.ok, args, files, text, haystack })
+          }
         }
-        const ended = decodeToolEnd(event, part.sessionId)
-        if (ended !== undefined) {
-          const meta = callMeta.get(ended.callId)
-          const name = String(meta?.name ?? ended.fallbackName ?? 'tool')
-          if (!allowArchiveTool && name === ARCHIVE_LOOKUP_TOOL) continue
-          const args = String(meta?.args || ended.fallbackArgs || '')
-          const files = name === ARCHIVE_LOOKUP_TOOL ? '' : String(meta?.files || ended.fallbackFiles || '')
-          if (onlyErrors && ended.ok !== 0) continue
-          if (toolNeedle !== '' && !name.toLowerCase().includes(toolNeedle)) continue
-          if (fileNeedle !== '' && !files.replace(/\\/g, '/').toLowerCase().includes(fileNeedle) && !args.replace(/\\/g, '/').toLowerCase().includes(fileNeedle)) continue
-          const text = ended.body
-          const haystack = `${name}\n${args}\n${files}\n${text}`.toLowerCase()
-          candidates.push({ call_id: ended.callId, session: part.sessionId, seq: event.seq, time: event.time ?? 0, name, ok: ended.ok, args, files, text, haystack })
-        }
+      }
+      const redact = redactForSession(part.sessionId)
+      const { records: nativeRecords, failed, capped } = readNativeToolRecords(part.sessionId, { throughSeq: part.throughSeq, coalesce: true })
+      if (failed) failedParts.push(part.number)
+      nativeCapped ||= capped
+      for (const rec of nativeRecords) {
+        if (!allowArchiveTool && rec.name === ARCHIVE_LOOKUP_TOOL) continue
+        if (onlyErrors && rec.ok !== 0) continue
+        if (toolNeedle !== '' && !rec.name.toLowerCase().includes(toolNeedle)) continue
+        const args = vaultTool(rec.name) ? '' : redact(rec.args)
+        const files = rec.name === ARCHIVE_LOOKUP_TOOL || vaultTool(rec.name) ? '' : redact(rec.files)
+        if (fileNeedle !== '' && !files.replace(/\\/g, '/').toLowerCase().includes(fileNeedle) && !args.replace(/\\/g, '/').toLowerCase().includes(fileNeedle)) continue
+        const text = redact(rec.text)
+        const haystack = `${rec.name}\n${args}\n${files}\n${text}`.toLowerCase()
+        candidates.push({ call_id: rec.callId, session: part.sessionId, seq: rec.seq, time: rec.time, name: rec.name, ok: rec.ok, args, files, text, haystack })
       }
     }
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
@@ -1633,7 +2344,7 @@ export function install(rt) {
       }
     }
     const highlight = [...highlightTerms, ...(fileNeedle ? [fileNeedle] : [])]
-    return { lines: rows.sort(byTime).map(row => toolLine(parts, row, highlight)), every, failedParts }
+    return { lines: rows.sort(byTime).map(row => toolLine(parts, row, highlight)), every, nativeCapped, failedParts }
   }
 
   // The latest messages across all parts, oldest first.
@@ -1746,7 +2457,10 @@ export function install(rt) {
     const formatHit = (parts, row) => {
       const part = parts.find(item => item.sessionId === row.session)
       const partNumber = part?.number ?? 1
-      const anchor = `part ${partNumber} #${row.seq}`
+      const anchored = Number.isInteger(row.seq) && row.seq >= 0 && row.seq < UNANCHORED_NATIVE_SEQ
+      const publicSeq = anchored ? row.seq : null
+      const anchor = `${parts.length > 1 ? `part ${partNumber} ` : ''}${anchored ? `#${row.seq}` : 'unanchored'}`
+      const aroundHint = `, around: ${JSON.stringify(anchored ? `part ${partNumber} #${row.seq}` : `part ${partNumber} unanchored`)}`
       const redact = redactForSession(row.session)
       const raw = redact(String(row.text ?? ''))
       const args = vaultTool(row.name) ? '' : redact(row.args ?? '')
@@ -1756,7 +2470,8 @@ export function install(rt) {
           callId: row.call_id,
           session: row.session,
           partNumber,
-          seq: row.seq,
+          seq: publicSeq,
+          anchor,
           time: row.time,
           name: row.name,
           args,
@@ -1771,7 +2486,7 @@ export function install(rt) {
       const end = start + slice.length
       const hasMore = end < raw.length
       const text = hasMore
-        ? `${slice}\n… (showing characters ${start}–${end} of ${raw.length}; pass call_id: ${JSON.stringify(row.call_id)}, around: ${JSON.stringify(anchor)}, offset: ${end}${hintSuffix} to read more)`
+        ? `${slice}\n… (showing characters ${start}–${end} of ${raw.length}; pass call_id: ${JSON.stringify(row.call_id)}${aroundHint}, offset: ${end}${hintSuffix} to read more)`
         : start > 0
           ? `${slice}\n… (showing characters ${start}–${end} of ${raw.length})`
           : slice
@@ -1780,7 +2495,8 @@ export function install(rt) {
         callId: row.call_id,
         session: row.session,
         partNumber,
-        seq: row.seq,
+        seq: publicSeq,
+        anchor,
         time: row.time,
         name: row.name,
         args,
@@ -1798,9 +2514,12 @@ export function install(rt) {
     const anchorText = String(around ?? '').trim()
     if (anchorText !== '') {
       const match = /(?:part\s*)?(\d+)?\s*#\s*(\d+)/i.exec(anchorText)
-      if (match === null) return { found: false, failedParts: [] }
-      pinnedNumber = match[1] === undefined ? previewParts.length : Number(match[1])
-      pinnedSeq = Number(match[2])
+      const unanchoredMatch = match === null ? /^(?:part\s*(\d+)\s+)?#?\s*unanchored$/i.exec(anchorText) : null
+      if (match === null && unanchoredMatch === null) return { found: false, failedParts: [] }
+      pinnedNumber = match !== null
+        ? (match[1] === undefined ? previewParts.length : Number(match[1]))
+        : (unanchoredMatch[1] === undefined ? previewParts.length : Number(unanchoredMatch[1]))
+      pinnedSeq = match !== null ? Number(match[2]) : UNANCHORED_NATIVE_SEQ
       const previewPinned = previewParts[pinnedNumber - 1]
       if (previewPinned === undefined) return { found: false, failedParts: [] }
       if (Number.isInteger(previewPinned.throughSeq) && pinnedSeq > previewPinned.throughSeq) return { found: false, failedParts: [] }
@@ -1842,6 +2561,7 @@ export function install(rt) {
     // skipping pruned surfaceOp replacement events so original full tool outputs are recovered.
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
     const scanParts = pinnedPart !== undefined ? [pinnedPart] : [...parts].reverse()
+    let nativeCapped = false
     const mergedFailedParts = [...failedParts]
     for (const part of scanParts) {
       let matchedResult
@@ -1866,7 +2586,6 @@ export function install(rt) {
       } catch (error) {
         rt.warn('ds-bot: scanning tool output %s in %s failed: %s', id, part.sessionId, error)
         if (!mergedFailedParts.includes(part.number)) mergedFailedParts.push(part.number)
-        continue
       }
       if (matchedResult !== undefined) {
         return {
@@ -1880,11 +2599,32 @@ export function install(rt) {
             ok: matchedResult.ended.ok,
             text: matchedResult.ended.body,
           }),
-          failedParts: mergedFailedParts,
+          nativeCapped, failedParts: mergedFailedParts,
+        }
+      }
+      const { records: nativeRecords, failed, capped } = readNativeToolRecords(part.sessionId, { throughSeq: part.throughSeq, coalesce: true })
+      if (failed && !mergedFailedParts.includes(part.number)) mergedFailedParts.push(part.number)
+      nativeCapped ||= capped
+      const nativeHit = [...nativeRecords]
+        .reverse()
+        .find(rec => rec.callId === id && (pinnedSeq === undefined || rec.seq === pinnedSeq))
+      if (nativeHit !== undefined) {
+        return {
+          ...formatHit(parts, {
+            call_id: nativeHit.callId,
+            session: part.sessionId,
+            seq: nativeHit.seq,
+            time: nativeHit.time,
+            name: nativeHit.name,
+            args: nativeHit.args,
+            ok: nativeHit.ok,
+            text: nativeHit.text,
+          }),
+          nativeCapped, failedParts: mergedFailedParts,
         }
       }
     }
-    return { found: false, failedParts: mergedFailedParts }
+    return { found: false, nativeCapped, failedParts: mergedFailedParts }
   }
 
   // Without the index: what the user, other Bots, and the Bot itself said, across all
@@ -1926,23 +2666,45 @@ export function install(rt) {
     return formatOwnChatBrief(lines)
   }
 
-  function forgetChatIndexSession(sessionId) {
+  // Clears tool rows for archives (rebuilt from the logs on demand). A permanent
+  // deletion also removes this session's messages and canonical sidecar file.
+  function forgetChatIndexSession(sessionId, { permanent = false } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     if (sessionOps.has(sessionId)) {
       forgetGen.set(sessionId, (forgetGen.get(sessionId) ?? 0) + 1)
     }
-    if (disposed || !chatIndex) return
-    const index = chatIndex
-    try {
-      index.db.exec('BEGIN IMMEDIATE')
-      index.deleteSessionToolLines.run(sessionId)
-      index.deleteToolOutputs.run(sessionId)
-      index.deleteToolCalls.run(sessionId)
-      index.deleteToolMarks.run(sessionId)
-      index.db.exec('COMMIT')
-    } catch (error) {
-      try { index.db.exec('ROLLBACK') } catch {}
-      rt.warn?.('ds-bot: clearing chat index tool rows for %s failed: %s', sessionId, error)
+    forgetNativeSeqSession(sessionId)
+    if (!disposed && chatIndex) {
+      const index = chatIndex
+      try {
+        index.db.exec('BEGIN IMMEDIATE')
+        index.deleteSessionToolLines.run(sessionId)
+        index.deleteToolOutputs.run(sessionId)
+        index.deleteToolCalls.run(sessionId)
+        index.deleteToolMarks.run(sessionId)
+        index.deleteNativeToolMarks.run(sessionId)
+        if (permanent) {
+          for (const row of index.messagesOfSession.all(sessionId)) {
+            index.deleteLine.run(row.id, row.text, row.via ?? '', row.session, row.seq, row.time, row.who)
+          }
+          index.deleteMessages.run(sessionId)
+          index.deleteMark.run(sessionId)
+        }
+        index.db.exec('COMMIT')
+      } catch (error) {
+        try { index.db.exec('ROLLBACK') } catch {}
+        rt.warn?.('ds-bot: clearing chat index tool rows for %s failed: %s', sessionId, error)
+      }
+    }
+    if (permanent) {
+      const filePath = nativeToolLogPath(sessionId)
+      if (filePath !== undefined) {
+        try {
+          unlinkSync(filePath)
+        } catch (error) {
+          if (error?.code !== 'ENOENT') rt.warn?.('ds-bot: removing local-agent tool records for %s failed: %s', sessionId, error)
+        }
+      }
     }
   }
 
@@ -1958,6 +2720,7 @@ export function install(rt) {
     latestOwnChat,
     aroundOwnChat,
     recallToolOutput,
+    recordLocalAgentTool,
     forgetChatIndexSession,
     checkpointChatIndex,
     chatIndexStats,

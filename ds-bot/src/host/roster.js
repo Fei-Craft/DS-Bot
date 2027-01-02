@@ -2440,6 +2440,14 @@ export function install(rt) {
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
       const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts])
+      const privateSessions = bot.private === true
+        ? new Set([
+            ...parts,
+            ...rt.groupSessionsOf(id),
+            ...retiredTaskSessionIds(bot),
+            ...Object.values(state.rooms).flatMap(room => [room.sessions?.[id], ...(room.segments?.[id] ?? []).map(segment => segment?.sessionId)]),
+          ].filter(sessionId => typeof sessionId === 'string' && sessionId !== ''))
+        : undefined
       // `archiving` stands until the archive's path is known: the memory may already be
       // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {
@@ -2472,10 +2480,15 @@ export function install(rt) {
           delete state.exchangeTurns[part]
           delete state.switching[part]
           rt.forgetSessionChanges?.(part)
-          rt.forgetSessionParts?.(part, { keepLocalAgentBinding: bot.private !== true })
+          rt.forgetSessionParts?.(part, { keepLocalAgentBinding: bot.private !== true, permanent: bot.private === true })
           rt.forgetSessionTurn?.(part)
           rt.forgetHeldSteps?.(part)
           rt.forgetSessionModel?.(part)
+        }
+        if (privateSessions !== undefined) {
+          for (const sessionId of privateSessions) {
+            if (!parts.has(sessionId)) rt.forgetChatIndexSession?.(sessionId, { permanent: true })
+          }
         }
         const touched = []
         for (const room of Object.values(state.rooms)) {

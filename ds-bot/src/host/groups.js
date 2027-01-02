@@ -11996,6 +11996,7 @@ export function install(rt) {
         say(room, { who: member.name, botId: member.id, kind: 'lookup', text })
         saveSoon()
       }
+      const nativeLimit = result => result?.nativeCapped ? '\n(Only the last 4 MiB of native tool history were available. Older calls may be missing.)' : ''
       const warnSuffix = (failedParts) => (Array.isArray(failedParts) && failedParts.length > 0
         ? `\n(Warning: ${failedParts.length === 1 ? `part ${failedParts[0]}` : `parts ${failedParts.join(', ')}`} could not be read right now, so results from ${failedParts.length === 1 ? 'that part' : 'those parts'} may be incomplete.)`
         : '')
@@ -12009,11 +12010,12 @@ export function install(rt) {
       // 1) Recall full saved tool output by call_id.
       if (callId !== '') {
         const recalled = await rt.recallToolOutput?.(botId, callId, { ...scopeOpts, around, offset })
-        const warn = warnSuffix(recalled?.failedParts)
+        const warn = warnSuffix(recalled?.failedParts) + nativeLimit(recalled)
         if (!recalled?.found) return `No saved tool output with call_id "${callId}" was found in ${scopeLabel.toLowerCase()}.${warn}${partsNote}`
         const status = recalled.ok ? 'ok' : 'error'
         const argNote = recalled.args ? ` · ${recalled.args}` : ''
-        return `Tool output [${parts.length > 1 ? `part ${recalled.partNumber} ` : ''}#${recalled.seq} · ${rt.clock(recalled.time)}] ${recalled.name} (${recalled.callId}, ${status})${argNote}:\n${recalled.text}${warn}${partsNote}`
+        const recalledAnchor = recalled.anchor ?? `${parts.length > 1 ? `part ${recalled.partNumber} ` : ''}#${recalled.seq}`
+        return `Tool output [${recalledAnchor} · ${rt.clock(recalled.time)}] ${recalled.name} (${recalled.callId}, ${status})${argNote}:\n${recalled.text}${warn}${partsNote}`
       }
 
       // 2) Structured catalog overview of parts, tasks, and joined groups.
@@ -12068,7 +12070,7 @@ export function install(rt) {
         } else if (partNum < totalParts) {
           nav.push(`part: ${partNum + 1}, after_seq: -1 (next part)`)
         }
-        const capHint = browsed.capped ? '\n(Older entries in this part were outside the log-only scan window; pass before_seq to continue scanning earlier.)' : ''
+        const capHint = nativeLimit(browsed) + ((browsed.logCapped ?? browsed.capped) ? '\n(Older entries in this part were outside the log-only scan window; pass before_seq to continue scanning earlier.)' : '')
         const footer = nav.length > 0 ? `\n(Next page: pass ${nav.join(' or ')}${includeTools ? ', include_tools: true' : ''}${extraHint})` : ''
         if (browsed.lines.length === 0) {
           return `No messages in ${scopeLabel.toLowerCase()} part ${partNum} for that range.${capHint}${footer}${warn}${partsNote}`
@@ -12094,7 +12096,7 @@ export function install(rt) {
         const res = await rt.searchToolsOwnChat(botId, {
           ...scopeOpts, query, tool: toolFilter, file: fileFilter, onlyErrors, partNumber: number, limit,
         })
-        const warn = warnSuffix(res.failedParts)
+        const warn = warnSuffix(res.failedParts) + nativeLimit(res)
         if (res.error) return `${res.error}${warn}${partsNote}`
         if (res.lines.length === 0) {
           const desc = [query ? `"${query}"` : '', toolFilter ? `tool "${toolFilter}"` : '', fileFilter ? `file "${fileFilter}"` : '', onlyErrors ? 'errors' : ''].filter(Boolean).join(', ')
@@ -12110,7 +12112,7 @@ export function install(rt) {
           effectiveQuery !== '' ? rt.searchOwnChat(botId, effectiveQuery, { ...scopeOpts, partNumber: number, limit: totalLimit }) : Promise.resolve({ lines: [], every: true, failedParts: [] }),
           rt.searchToolsOwnChat(botId, { ...scopeOpts, query, tool: toolFilter, file: fileFilter, onlyErrors, partNumber: number, limit: totalLimit }),
         ])
-        const warn = warnSuffix([...new Set([...(msgRes.failedParts ?? []), ...(toolRes.failedParts ?? [])])])
+        const warn = warnSuffix([...new Set([...(msgRes.failedParts ?? []), ...(toolRes.failedParts ?? [])])]) + nativeLimit(toolRes)
         if (msgRes.error || toolRes.error) return `${msgRes.error ?? toolRes.error}${warn}${partsNote}`
         const desc = [effectiveQuery ? `"${effectiveQuery}"` : '', toolFilter ? `tool "${toolFilter}"` : '', onlyErrors ? 'errors' : ''].filter(Boolean).join(', ')
         const CAP_NOTICE = '(Older messages were not searched.)'
