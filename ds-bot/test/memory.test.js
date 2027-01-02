@@ -64,9 +64,48 @@ test('keys are refused, while paths, names, and links are kept', () => {
 
 test('the memory review writes entries in the language of the user\'s lines', () => {
   assert.equal(writtenIn(['帮我写个函数。我们项目用 TypeScript，包管理只用 pnpm，别给我 npm 命令。'], 'x'), 'Chinese (简体中文)')
+  assert.equal(writtenIn(['幫我寫個函式，我們專案用 TypeScript，只用 pnpm'], 'Traditional Chinese (繁體中文)'), 'Traditional Chinese (繁體中文)')
+  assert.equal(writtenIn(['今日はいい天気ですね'], 'Japanese (日本語)'), 'Japanese (日本語)')
+  assert.equal(writtenIn(['今日はいい天気ですね'], 'English'), 'Japanese (日本語)')
+  assert.equal(writtenIn(['TypeScript のビルド設定を pnpm に変更して'], 'Japanese (日本語)'), 'Japanese (日本語)')
+  assert.equal(writtenIn(['日本語のサーバー設定'], 'English'), 'Japanese (日本語)')
+  assert.equal(writtenIn(['設定確認'], 'Japanese (日本語)'), 'Japanese (日本語)')
+  assert.equal(writtenIn(['帮我删掉这个文档里的の符号，其他地方都保持简体中文'], 'Chinese (简体中文)'), 'Chinese (简体中文)')
+  assert.equal(writtenIn(['TypeScript 프로젝트에서는 npm 말고 pnpm만 써줘'], 'English'), 'Korean (한국어)')
   assert.equal(writtenIn(['Use pnpm, not npm'], 'x'), 'English')
+  assert.equal(writtenIn(['Use pnpm, not npm'], 'Japanese (日本語)'), 'English')
+  assert.equal(writtenIn(['Utilise pnpm, pas npm'], 'French (Français)'), 'French (Français)')
+  assert.equal(writtenIn(['Usa pnpm, no npm'], 'Spanish (Español)'), 'Spanish (Español)')
+  assert.equal(writtenIn(['Nutze pnpm, nicht npm'], 'German (Deutsch)'), 'German (Deutsch)')
+  assert.equal(writtenIn(['Используй TypeScript и pnpm'], 'Russian'), 'Russian')
   assert.equal(writtenIn(['Rename it to 订单 service please, the old one is wrong'], 'x'), 'x')
+  assert.equal(writtenIn(['Rename it to ありがとう button please, the old one is wrong'], 'x'), 'x')
   assert.equal(writtenIn(['👍'], 'x'), 'x')
+  const JA = 'Japanese (日本語)'
+  const TW = 'Traditional Chinese (繁體中文)'
+  const ZH = 'Chinese (简体中文)'
+  // Simplified Chinese stays Chinese under a Japanese or Traditional Chinese interface.
+  for (const ui of [JA, TW]) {
+    assert.equal(writtenIn(['我喜欢简短的回答，别用长篇解释。'], ui), ZH)
+    assert.equal(writtenIn(['请把の改成的'], ui), ZH)
+  }
+  // Japanese and Traditional Chinese share no character with the Simplified-only set.
+  for (const line of ['会議の資料を確認して、体裁と点数を直してください', '国会図書館で学習計画を写真に撮る', '東京駅前開発問題対応']) {
+    assert.equal(writtenIn([line], JA), JA, line)
+  }
+  assert.equal(writtenIn(['請幫我檢查會議記錄，謝謝你們'], TW), TW)
+  assert.equal(writtenIn(['「谢谢你们」の意味を教えて'], JA), JA)
+  // A quoted Korean word does not change the language; Korean prose with Hanja stays Korean.
+  assert.equal(writtenIn(['把「감사」翻译成中文'], ZH), ZH)
+  assert.equal(writtenIn(['「감사합니다」を日本語に訳して'], JA), JA)
+  assert.equal(writtenIn(['이 문서를 漢字 없이 다시 정리해 주세요'], 'English'), 'Korean (한국어)')
+  const KO = 'Korean (한국어)'
+  for (const line of ['大韓民國憲法全文 요약해 줘', '「となりのトトロの感想文」 번역해 줘']) assert.equal(writtenIn([line], KO), KO, line)
+  assert.equal(writtenIn(['把「감사」翻译成中文'], KO), ZH)
+  // One symbol does not turn English prose into another language; Cyrillic prose still falls back.
+  for (const ui of [JA, ZH]) assert.equal(writtenIn(['Always use θ for angles in my notes.'], ui), 'English')
+  assert.equal(writtenIn(['Запусти npm run build в ds-bot'], 'x'), 'x')
+  assert.equal(writtenIn(['👍'], undefined), undefined)
 })
 
 test('the memory panel reads JSON from the model, in a fence or not', () => {

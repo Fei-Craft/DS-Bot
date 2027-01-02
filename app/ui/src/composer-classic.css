@@ -56,7 +56,7 @@
 .dsb-plan-chip-x svg{width:12px;height:12px}
 
 /* Risk confirmation modal for elevated permission presets (dark-safe scrim + standard rise/sink motion). */
-.dsb-risk-dialog{width:min(420px,100%);display:flex;flex-direction:column;gap:12px;padding:18px 20px;border-radius:16px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-dialog-shadow);color:var(--bt-ink);box-sizing:border-box;animation:bt-dialog-rise .24s ease-out,bt-veil-in .2s ease-out}
+.dsb-risk-dialog{width:min(420px,100%);display:flex;flex-direction:column;gap:12px;padding:18px 20px;border-radius:16px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-dialog-shadow);color:var(--bt-ink);box-sizing:border-box;animation:bt-dialog-rise var(--bt-spring-shape,.24s ease-out),bt-veil-in .2s ease-out}
 .bt-ui-dialog-mask[data-leaving]>.dsb-risk-dialog{animation:bt-dialog-sink .16s ease forwards}
 .dsb-risk-head{display:flex;align-items:center;gap:10px}
 .dsb-risk-ico{flex:none;width:30px;height:30px;border-radius:10px;display:inline-grid;place-items:center;background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent)}
@@ -137,9 +137,9 @@
 .dsb-composer-notice-x svg{width:12px;height:12px}
 
 /* Section headings & directory breadcrumb in `/` and `@` composer menus (Commands, Skills, Files). */
-.dsb-cmenu-sec{padding:6px 10px 3px;font-size:11px;line-height:15px;font-weight:600;color:var(--bt-ink-3);letter-spacing:.01em;user-select:none}
-.dsb-cmenu-sec:not(:first-child){margin-top:4px;padding-top:7px;border-top:.5px solid var(--bt-line)}
-.dsb-cmenu-crumb{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:.5px solid var(--bt-line);font-size:12px;line-height:16px;color:var(--bt-ink-2);user-select:none}
+.dsb-cmenu-sec{flex-shrink:0;padding:6px 10px 3px;font-size:11px;line-height:15px;font-weight:600;color:var(--bt-ink-3);letter-spacing:.01em;user-select:none}
+.dsb-cmenu-row+.dsb-cmenu-sec{margin-top:4px;padding-top:7px;border-top:.5px solid var(--bt-line)}
+.dsb-cmenu-crumb{flex-shrink:0;display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:.5px solid var(--bt-line);font-size:12px;line-height:16px;color:var(--bt-ink-2);user-select:none}
 .dsb-cmenu-crumb svg{width:13px;height:13px;flex:none;color:var(--bt-ink-3)}
 .dsb-cmenu-crumb-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--bt-mono)}
 

@@ -222,7 +222,7 @@ export function CloudAccountPage({ roster, actions, Section, Row }) {
   )
 
   return h('div', { className: 'bt-cloud-account' },
-    h(Section, { title: t('DS Bot'), settingId: 'cloud-sign-in' },
+    h(Section, { title: t('DS Bot'), tour: 'account-cloud', settingId: 'cloud-sign-in' },
       signedIn
         ? h('div', { className: 'bt-set-row bt-cloud-profile' },
           h('div', { className: 'bt-cloud-identity' },
