@@ -3310,3 +3310,59 @@ test('inner pipeline overrides outer group stdin redirection so piped nested she
   const localOverridesPipe = classifyCommand("(echo 'rm secret.txt' | bash <<< 'echo ok') <<< 'rm other.txt'", { tool: 'bash' })
   assert.equal(localOverridesPipe.action, 'passthrough', 'command local <<< echo ok overrides inner pipe and outer group')
 })
+
+test('PowerShell comma-separated path arrays split into distinct paths while quoted commas stay literal and boolean = flags are refused', () => {
+  const commaPair = classifyCommand('Remove-Item a.txt,b.txt', { tool: 'pwsh' })
+  assert.equal(commaPair.action, 'trash')
+  assert.deepEqual(commaPair.ops[0].paths, ['a.txt', 'b.txt'])
+
+  const commaSpaced = classifyCommand('Remove-Item -Path a.txt, b.txt -Force', { tool: 'pwsh' })
+  assert.equal(commaSpaced.action, 'trash')
+  assert.deepEqual(commaSpaced.ops[0].paths, ['a.txt', 'b.txt'])
+  assert.equal(commaSpaced.ops[0].force, true)
+
+  const commaNamed = classifyCommand('Remove-Item -Path:a.txt,b.txt', { tool: 'pwsh' })
+  assert.equal(commaNamed.action, 'trash')
+  assert.deepEqual(commaNamed.ops[0].paths, ['a.txt', 'b.txt'])
+
+  const quotedLiteral = classifyCommand("Remove-Item 'a,b'", { tool: 'pwsh' })
+  assert.equal(quotedLiteral.action, 'trash')
+  assert.deepEqual(quotedLiteral.ops[0].paths, ['a,b'])
+
+  assert.equal(classifyCommand('Remove-Item "a","b"', { tool: 'pwsh' }).action, 'refuse')
+  assert.equal(classifyCommand('Remove-Item a,', { tool: 'pwsh' }).action, 'refuse')
+  assert.equal(classifyCommand('Remove-Item ,a', { tool: 'pwsh' }).action, 'refuse')
+
+  // Unix boolean long options must not accept `=false`/`=no` as enabled.
+  assert.equal(classifyCommand('rm --recursive=false dir', { tool: 'bash' }).action, 'refuse')
+  assert.equal(classifyCommand('rm --force=no file.txt', { tool: 'bash' }).action, 'refuse')
+})
+
+test('multi-target shell delete reports already-moved trash paths when a later target fails', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const p1 = join(env.workspace, 'notes.txt')
+  const p2 = join(env.workspace, 'data.big')
+  writeFileSync(p1, 'keep')
+  writeFileSync(p2, 'big')
+  const origRename = fs.rename
+  let calls = 0
+  const rename = t.mock.method(fs, 'rename', async (from, to) => {
+    calls += 1
+    if (calls === 2) throw Object.assign(new Error('copy ran out of space'), { code: 'ENOSPC' })
+    return origRename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt data.big' }), async () => assert.fail('delegated'))
+    assert.equal(result.isError, true)
+    assert.match(result.error.message, /moved some paths before failing/i)
+    assert.doesNotMatch(result.error.message, /this delete was not run/i)
+    assert.match(result.error.message, /notes\.txt → /)
+    assert.equal(existsSync(p1), false)
+    assert.equal(existsSync(p2), true)
+  } finally {
+    rename.mock.restore()
+    syncBuiltinESMExports()
+  }
+})

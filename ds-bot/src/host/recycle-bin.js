@@ -130,13 +130,13 @@ function parseUnix(verb, rest) {
       }
       if (value.startsWith('--')) {
         const flag = value.split('=')[0]
-        if (flag === '--recursive') recursive = true
-        else if (flag === '--force') force = true
+        if (value === '--recursive') recursive = true
+        else if (value === '--force') force = true
         else if (value === '--dir' && verb === 'rm') allowEmptyDir = true
         else if (flag === '--interactive') return refuse(`unsupported interactive option ${flag}`)
-        else if (flag === '--verbose' || flag === '--ignore-fail-on-non-empty') {
-          if (flag === '--ignore-fail-on-non-empty') ignoreNonEmpty = true
-        } else return refuse(`unsupported option ${flag}`)
+        else if (value === '--verbose' || value === '--ignore-fail-on-non-empty') {
+          if (value === '--ignore-fail-on-non-empty') ignoreNonEmpty = true
+        } else return refuse(`unsupported option ${value}`)
         continue
       }
       if (/[iI]/.test(value.slice(1))) return refuse(`unsupported interactive option ${value}`)
@@ -188,6 +188,38 @@ function parsePowerShell(rest) {
   let recursive = false
   let force = false
   const paths = []
+  const takePsPathToken = (index, rawOverride) => {
+    const token = rest[index]
+    const value = rawOverride ?? token.text
+    if (token.unquotedComma !== true) {
+      const problem = takePath(paths, value)
+      return problem ? { error: problem } : { nextIndex: index }
+    }
+    if (token.quoted === true || token.escaped === true) {
+      return { error: 'comma-separated PowerShell path arrays with quoting or escapes are not supported; pass one explicit path at a time' }
+    }
+    const parts = value.split(',')
+    let trailingComma = false
+    if (parts[parts.length - 1] === '') {
+      trailingComma = true
+      parts.pop()
+    }
+    if (parts.length === 0 || parts.some(part => part === '')) {
+      return { error: 'a delete is missing a path' }
+    }
+    for (const part of parts) {
+      const problem = takePath(paths, part)
+      if (problem) return { error: problem }
+    }
+    if (trailingComma) {
+      const nextToken = rest[index + 1]
+      if (nextToken === undefined || (!nextToken.quoted && !nextToken.escaped && nextToken.text.startsWith('-'))) {
+        return { error: 'a delete is missing a path' }
+      }
+      return takePsPathToken(index + 1)
+    }
+    return { nextIndex: index }
+  }
   for (let i = 0; i < rest.length; i += 1) {
     const value = rest[i].text
     const lower = value.toLowerCase()
@@ -196,17 +228,17 @@ function parsePowerShell(rest) {
     if (lower === '-whatif' || lower === '-confirm' || lower === '-wi' || lower === '-cf') return refuse('an interactive delete was not run')
     if (lower === '-include' || lower === '-exclude' || lower === '-filter') return refuse('wildcards are not moved; pass one explicit path at a time')
     if (lower === '-path' || lower === '-literalpath' || lower === '-lp') {
-      const next = rest[i + 1]
-      if (next === undefined) return refuse('a delete is missing a path')
-      i += 1
-      const problem = takePath(paths, next.text)
-      if (problem) return refuse(problem)
+      if (rest[i + 1] === undefined) return refuse('a delete is missing a path')
+      const res = takePsPathToken(i + 1)
+      if (res.error) return refuse(res.error)
+      i = res.nextIndex
       continue
     }
     const named = /^-(?:path|literalpath):(.*)$/i.exec(value)
     if (named) {
-      const problem = takePath(paths, named[1])
-      if (problem) return refuse(problem)
+      const res = takePsPathToken(i, named[1])
+      if (res.error) return refuse(res.error)
+      i = res.nextIndex
       continue
     }
     // -Verbose/-Debug are switches. They do not take the next path as a value.
@@ -219,8 +251,9 @@ function parsePowerShell(rest) {
       }
       return refuse(`unsupported option ${value}`)
     }
-    const problem = takePath(paths, value)
-    if (problem) return refuse(problem)
+    const res = takePsPathToken(i)
+    if (res.error) return refuse(res.error)
+    i = res.nextIndex
   }
   return { action: 'trash', ops: [{ paths, recursive, force, dirOnly: false }] }
 }
@@ -641,6 +674,7 @@ function scanCommand(command, tool = 'bash') {
     if (tokenProcess) built.process = true
     if (!windows && token.startsWith('~')) built.homePrefix = tokenBraceText.startsWith('~/') || (token === '~' && tokenBraceText === '~')
     if (hasGlob(tokenBraceText)) built.activeGlob = true
+    if (tokenBraceText.includes(',')) built.unquotedComma = true
     if (!windows && /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(tokenBraceText)) built.braceExpansion = true
     resetToken()
     if (redirecting) {
@@ -3327,6 +3361,14 @@ async function commitTargets(targets, context) {
           const kept = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
           throw new Error(`${detail}; ${kept}`, { cause: error })
         }
+      } else {
+        const alreadyMoved = moved.filter(item => item.to !== undefined)
+        if (alreadyMoved.length > 0) {
+          const detail = error instanceof Error ? error.message : String(error)
+          const partial = new Error(`The recycle bin moved some paths before failing: ${detail}\n${reportMoved(alreadyMoved)}`, { cause: error })
+          partial.partialRecycleBinDelete = true
+          throw partial
+        }
       }
       throw error
     }
@@ -3793,7 +3835,10 @@ export function install(rt, { platform = process.platform } = {}) {
         return await commitDelete(rt, exec, decision.ops, trashRoot(), platform)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, {
+        const text = error?.partialRecycleBinDelete === true
+          ? message
+          : `The recycle bin is on, so this delete was not run. ${message}`
+        return resultOf(text, {
           error: true,
           tool: name,
         })
