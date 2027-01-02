@@ -139,7 +139,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
   })
   const readOnly = Boolean(roster?.readOnly)
   const apply = (ref, effort, expectedEpoch) => {
-    if (readOnly || !ref) return undefined
+    if (readOnly || !ref) return Promise.resolve(false)
     const runState = { cancelled: false }
     batch.runs.add(runState)
     // A group chat's own Session is not a Bot, so update-bot cannot change its model. The

@@ -2422,7 +2422,7 @@ export function install(rt) {
     const modelScope = await sessionModelScope(sessionId, { cwd: live().workDir }, modelRef)
     live()
     const level = effort === undefined ? undefined
-      : effort === null || effort === '' ? null
+      : effort === null || (typeof effort === 'string' && effort.trim() === '') ? null
       : await resolveEffort(modelRef, effort, modelScope)
     const inheritedEffort = level === undefined && live().effort !== undefined
       ? ((await reasoningOf(modelRef, modelScope))?.efforts?.some(item => item.id === live().effort) ? live().effort : undefined)
