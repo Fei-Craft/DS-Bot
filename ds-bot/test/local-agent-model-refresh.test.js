@@ -2030,10 +2030,17 @@ test('manual refresh: true inside TTL revalidates CLI version and selectSessionM
   assert.ok(versionCalls > callsBeforeManual, 'manual refresh: true inside TTL must revalidate CLI version')
 
   // After dropModelCache (identityInvalidated + empty modelCache), selecting an existing Bot's
-  // named model without opening a model menu must probe the route and succeed.
+  // named model without opening a model menu must probe the route and succeed — both with
+  // undefined modelScope and with the production `{ cwd }` modelScope object.
   adapterInstance.dropModelCache(route)
   assert.equal((await llm.listModels(route)).some(m => m.id === 'm-v1'), false)
   const result = await rt.selectSessionModel('sess-1', { provider: route, model: 'm-v1' })
   assert.equal(result?.selected?.model, 'm-v1', 'selectSessionModel must probe invalidated route instead of throwing model-unavailable')
+  assert.equal(selected.at(-1)?.model, 'm-v1')
+
+  adapterInstance.dropModelCache(route)
+  assert.equal((await llm.listModels(route)).some(m => m.id === 'm-v1'), false)
+  const scopedResult = await rt.selectSessionModel('sess-2', { provider: route, model: 'm-v1' }, { modelScope: { cwd: tmpdir() } })
+  assert.equal(scopedResult?.selected?.model, 'm-v1', 'selectSessionModel with { cwd } modelScope must probe invalidated non-OpenCode route')
   assert.equal(selected.at(-1)?.model, 'm-v1')
 })

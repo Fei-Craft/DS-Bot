@@ -1260,6 +1260,8 @@ test('channel run-stats replaces distorted cumulative DSH contextPressure with C
     contextWindow: 200_000,
   })
   const rendered = runStatsOf(res.value)
+  assert.equal(rendered.find(item => item.key === 'turns'), undefined)
+  assert.equal(rendered.find(item => item.key === 'speed'), undefined)
   const ctxItem = rendered.find(item => item.key === 'context')
   assert.equal(ctxItem?.text, 'Context 21%')
   assert.equal(ctxItem?.title, '42.0K of 200.0K tokens of context in use')

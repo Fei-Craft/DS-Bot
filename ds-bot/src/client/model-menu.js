@@ -328,6 +328,7 @@ export function useAgentModels(actions) {
   const [readingRoutes, setReadingRoutes] = useState({})
   const [readErrors, setReadErrors] = useState({})
   const [revisions, setRevisions] = useState({})
+  const [refreshSettled, setRefreshSettled] = useState(0)
   const [workspaceModels, setWorkspaceModels] = useState({})
   const tokensRef = useRef({})
   const refreshingRef = useRef(new Set())
@@ -349,12 +350,14 @@ export function useAgentModels(actions) {
       setRevisions(previous => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }))
     }
     setReadingRoutes(previous => ({ ...previous, [route]: token }))
-    setReadErrors((previous) => {
-      if (!(route in previous)) return previous
-      const next = { ...previous }
-      delete next[route]
-      return next
-    })
+    if (options.syncWorkspace !== true) {
+      setReadErrors((previous) => {
+        if (!(route in previous)) return previous
+        const next = { ...previous }
+        delete next[route]
+        return next
+      })
+    }
     // Told once the read really goes out, so a caller can record what it asked
     // for only when it asked at all.
     if (options.onDispatch !== undefined) options.onDispatch()
@@ -417,14 +420,17 @@ export function useAgentModels(actions) {
           delete next[route]
           return next
         })
-        if (refresh) setReadErrors(previous => ({ ...previous, [route]: error?.message || t('Could not refresh models.') }))
+        if (refresh) {
+          setReadErrors(previous => ({ ...previous, [route]: error?.message || t('Could not refresh models.') }))
+          setRefreshSettled(value => value + 1)
+        }
         return undefined
       },
     )
   }
   const reading = Object.keys(readingRoutes).length > 0
   const clearErrors = () => setReadErrors(previous => (Object.keys(previous).length === 0 ? previous : {}))
-  return [reading, read, readingRoutes, readErrors, revisions, clearErrors, workspaceModels]
+  return [reading, read, readingRoutes, readErrors, revisions, clearErrors, workspaceModels, refreshSettled]
 }
 
 export { engineSwitchPatch }
@@ -432,8 +438,8 @@ export { engineSwitchPatch }
 const UNSEEDED_WORKSPACE_SCOPE = Symbol('unseeded-workspace-scope')
 
 // What the model picker reads from the Bot and the roster; the popup and the inline form share it.
-function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
-  const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions)
+function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir, presets }) {
+  const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels, refreshSettled] = useAgentModels(actions)
   const scopedRoute = route => workDir !== undefined && (splitProfileRoute(route)?.baseRoute ?? route) === 'local-opencode'
   const modelsKey = roster?.modelsKey
   const workspaceKeysRef = useRef({})
@@ -548,7 +554,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
       }
     }).catch(() => {})
     return () => { live = false }
-  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded])
+  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey, workspaceSeeded, refreshSettled])
   // Built-in routes re-trigger useEfforts via clearEffortCache()'s globalVersion and
   // non-scoped local routes via useAgentModels' revisions[route]; only scoped routes
   // (or mounts without agentModels) need `opening` in effortVersion to avoid double
@@ -572,7 +578,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const activeTab = allowEngineSwitch ? tab : (local ? 'local' : 'model')
   const manageLocal = actions?.openSettings ? () => actions.openSettings('local-agents') : undefined
   return {
-    bot, roster, actions, shown, current, currentEngine, inherited, local, reasoning, picked, effortLabel, models, localModels, opening, query, setQuery,
+    bot, roster, actions, presets, shown, current, currentEngine, inherited, local, reasoning, picked, effortLabel, models, localModels, opening, query, setQuery,
     reading, readingRoutes, readErrors, readModels, withEfforts, allowEngineSwitch, tab: activeTab, localAgents,
     manage: allowEngineSwitch
       ? (activeTab === 'local' ? manageLocal : manageModels(actions))
@@ -612,22 +618,23 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
 }
 
 const modelTrigger = (picker, { wide, compact, disabled, button, isOpen, onClick, unsetLabel }) => {
-  const { shown, models, withEfforts, effortLabel, inherited, local, current } = picker
+  const { shown, models, withEfforts, effortLabel, inherited, local, current, presets } = picker
   const emptyLabel = unsetLabel ?? t('Choose a model')
   const accessibleName = unsetLabel !== undefined ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t('Model: {model}', { model: shown?.name ?? t('none') })
   if (compact) {
     const sub = withEfforts && effortLabel !== undefined ? effortLabel : null
+    const name = presets?.list.find(({ id }) => id === presets.current)?.name ?? (local && current.endsWith('/default') ? shown?.provider : shown?.name) ?? emptyLabel
     return h('button', {
       ref: button, type: 'button', className: 'bt-model-trigger bt-model-trigger-compact',
       disabled,
       'aria-haspopup': 'menu', 'aria-expanded': isOpen,
-      'aria-label': accessibleName,
-      title: shown ? (sub ? `${shown.name} · ${sub}` : shown.name) : emptyLabel,
+      'aria-label': [`${picker.presets ? picker.bot.name : t('Model')}: ${name}`, sub].filter(Boolean).join(' · '),
+      title: [name, sub].filter(Boolean).join(' · '),
       'data-missing': shown !== undefined && !shown.served && models.length > 0 ? '' : undefined,
       'data-empty': !shown || undefined,
       onClick,
     },
-    h('span', { className: 'bt-model-name' }, shown?.name ?? emptyLabel),
+    h('span', { className: 'bt-model-name' }, name),
     sub ? h('span', { className: 'bt-model-compact-effort' }, sub) : null,
     h(Caret))
   }
@@ -693,7 +700,8 @@ const modelSearch = ({ models, localModels, query, setQuery, allowEngineSwitch, 
 }
 
 const modelScroll = (picker, pick, unsetLabel, close) => {
-  const { roster, models, localModels, current, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
+  const { roster, models, localModels, presets, currentEngine, local, readingRoutes, readErrors, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker
+  const current = presets?.current ? undefined : picker.current
   if (allowEngineSwitch && tab === 'local') {
     return h('div', { className: 'bt-model-scroll' },
       h(LocalAgentMenuList, {
@@ -720,6 +728,11 @@ const modelScroll = (picker, pick, unsetLabel, close) => {
     unsetLabel !== undefined ? h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': current === undefined, onClick: () => pick(null) },
       h('span', { className: 'bt-menu-label' }, unsetLabel),
       h('span', { className: 'bt-model-tick', 'aria-hidden': true }, current === undefined ? h(CheckIcon) : null)) : null,
+    presets?.list.length > 0 && !query.trim() ? h(Fragment, null,
+      h('div', { className: 'bt-model-group', role: 'presentation' }, presets.label),
+      presets.list.map(({ id, name }) => h('button', { key: id, type: 'button', role: 'menuitemradio', 'aria-checked': id === presets.current, onClick: () => { close(); presets.pick(id) } },
+        h('span', { className: 'bt-menu-label' }, name),
+        h('span', { className: 'bt-model-tick', 'aria-hidden': true }, id === presets.current ? h(CheckIcon) : null)))) : null,
     models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
       : local && !allowEngineSwitch ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
     reading && !cached && !allowEngineSwitch ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null,
@@ -736,6 +749,7 @@ const modelMenuLabel = bot => t('Model for {name}', { name: bot.name })
 // instead and keeps the Thinking slider under it, for a place with room for both.
 // `onPick`/`onPickEffort` replace saving to the Bot, for a Bot that does not exist yet.
 // `withEfforts: false` keeps the Thinking level out, for a pick that has no level of its own.
+// `presets` ({label, list, current, pick}) lists named choices that carry their own model above the models.
 // `allowEngineSwitch: true` unifies built-in models and local CLIs in one picker with an
 // inline confirmation whenever a pick crosses engines.
 export function ModelMenu(props) {
@@ -743,9 +757,10 @@ export function ModelMenu(props) {
 }
 
 // A Thinking section at the foot of the menu lists the levels of the shown model when it has them.
-function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, workDir }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align)
-  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, workDir })
+// It takes its height from the models, so such a menu asks for more room.
+function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, workDir, presets }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : (wide ? 260 : 240), align, undefined, withEfforts ? 400 : undefined)
+  const picker = useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen, workDir, presets })
   const { manage, hasEfforts } = picker
   const hasModels = picker.models.length > 0
   useEffect(() => {
@@ -794,7 +809,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
       modelSearch(picker, menu),
       modelScroll(picker, pick, unsetLabel, close),
       hasEfforts || manage ? h('div', { className: 'bt-model-foot' },
-        hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
+        hasEfforts ? h(EffortBar, { key: picker.current ?? '', reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
         hasEfforts && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
         manage ? manageButton(manage, close, isLocalTab) : null) : null), portalRef?.current ?? document.body) : null)
 }
@@ -865,7 +880,7 @@ function InlineModelMenu({ bot, roster, actions, run, wide = false, disabled = f
             })) : null)]
       : []),
     h(Collapse, { open: hasEfforts },
-      hasEfforts ? h('div', { className: 'bt-model-effort' }, h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null))
+      hasEfforts ? h('div', { className: 'bt-model-effort' }, h(EffortBar, { key: picker.current ?? '', reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null))
 }
 
 // The card a Bot's chat opens on while the Bot has no model, or has one that is no

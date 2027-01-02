@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createMacUpdater, MAC_SWAP_SCRIPT, parseSha256Sums, resolveMacAppBundle } from '../src/mac-updater.mjs'
-import { isNewer, parseVersion, watchUpdates } from '../src/updates.mjs'
+import { isNewer, parseVersion, RELEASES_URL, watchUpdates } from '../src/updates.mjs'
+import { GITHUB_LATEST_RELEASE_WEB_URL, GITHUB_RELEASES_ATOM_URL } from '../src/update-feed-helpers.mjs'
 
 const quietLog = () => {
   const lines = []
@@ -1770,5 +1771,297 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     assert.equal(checkSignal?.aborted, false, 'invalid rollback target must not abort an in-flight forward check')
     finishCheck()
     await checkPromise
+  })
+
+  test('mac-updater falls back to releases.atom + /releases/latest + SHA256SUMS.txt on GitHub API 403 rate limit and stages verified bundle', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-atom-fallback-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const zipBytes = Buffer.from('alpha-zip-payload-verified')
+    const zipHash = sha256Hex(zipBytes)
+    const { execFile } = makeFakeExecFile({
+      plist: { CFBundleIdentifier: 'io.github.fei2411.dsbot', CFBundleShortVersionString: '0.5.0-alpha.3', CFBundleExecutable: 'DS Bot' },
+    })
+    const atomXml = [
+      '<feed xmlns="http://www.w3.org/2005/Atom">',
+      '<entry><title>v0.5.0-alpha.3 (Alpha)</title><link rel="alternate" href="https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.5.0-alpha.3"/><content type="html">&lt;ul&gt;&lt;li&gt;Alpha highlights&lt;/li&gt;&lt;/ul&gt;</content></entry>',
+      '<entry><title>v0.5.0-alpha.2 (Alpha)</title><link rel="alternate" href="https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.5.0-alpha.2"/><content type="html">&lt;p&gt;Earlier&lt;/p&gt;</content></entry>',
+      '</feed>',
+    ].join('')
+
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'alpha',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging'),
+      execFile,
+      spawn: () => ({ unref() {} }),
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) {
+          return makeResponse('{"message":"API rate limit exceeded"}', {
+            status: 403,
+            url,
+            headers: { 'x-ratelimit-remaining': '0' },
+          })
+        }
+        if (url === GITHUB_RELEASES_ATOM_URL) return makeResponse(atomXml, { url })
+        if (url === GITHUB_LATEST_RELEASE_WEB_URL) return makeResponse({ tag_name: 'v0.4.15' }, { url })
+        if (url === 'https://github.com/Fei-Craft/DS-Bot/releases/download/v0.5.0-alpha.3/SHA256SUMS.txt') {
+          return makeResponse(`${zipHash}  DS-Bot-0.5.0-alpha.3-mac-arm64.zip\n`, { url })
+        }
+        if (url === 'https://github.com/Fei-Craft/DS-Bot/releases/download/v0.5.0-alpha.3/DS-Bot-0.5.0-alpha.3-mac-arm64.zip') {
+          return makeResponse(zipBytes, { url })
+        }
+        return makeResponse('not found', { status: 404, url })
+      },
+    })
+
+    const updates = watchUpdates({ updater, current: '0.4.15', channel: 'alpha', beforeInstall: async () => {}, log: quietLog() })
+    t.after(updates.stop)
+    const latest = await updates.latest()
+    assert.equal(latest?.version, '0.5.0-alpha.3')
+    assert.equal(await latest?.downloaded, true)
+    assert.equal(updates.state().phase, 'downloaded')
+    assert.equal(updates.state().version, '0.5.0-alpha.3')
+    assert.equal(updates.state().notes, '• Alpha highlights')
+  })
+
+  test('mac-updater caches ETag (304 Not Modified), invalidates on setFeedURL, and reports failedStage/errorKind on check vs download failures', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-etag-err-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const rel = makeRelease('0.5.0-alpha.3', { prerelease: true })
+    const etagsSent = []
+    const { execFile } = makeFakeExecFile({
+      plist: { CFBundleIdentifier: 'io.github.fei2411.dsbot', CFBundleShortVersionString: '0.5.0-alpha.3', CFBundleExecutable: 'DS Bot' },
+    })
+
+    const updater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        etagsSent.push(init?.headers?.['if-none-match'] ?? null)
+        if (init?.headers?.['if-none-match'] === '"mac-etag-1"') {
+          return makeResponse('', { status: 304, url, headers: { etag: '"mac-etag-1"' } })
+        }
+        return makeResponse([rel], { url, headers: { etag: '"mac-etag-1"' } })
+      },
+    })
+    updater.autoDownload = false
+
+    const res1 = await updater.checkForUpdates()
+    assert.equal(res1.isUpdateAvailable, false)
+    assert.equal(etagsSent[0], null)
+
+    updater.setChannel('alpha')
+    const res2 = await updater.checkForUpdates()
+    assert.equal(res2.isUpdateAvailable, true)
+    assert.equal(res2.updateInfo.version, '0.5.0-alpha.3')
+    assert.equal(etagsSent[1], '"mac-etag-1"')
+
+    updater.setFeedURL('https://custom.example/releases.json')
+    await updater.checkForUpdates()
+    assert.equal(etagsSent[2], null, 'setFeedURL must clear prior ETag cache')
+
+    // 200 OK without ETag clears stale ETag cache; setFeedURL during in-flight check aborts it cleanly.
+    const noEtagSent = []
+    let noEtagCall = 0
+    const noEtagUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging-noetag'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        noEtagCall += 1
+        noEtagSent.push({ url, inm: init?.headers?.['if-none-match'] ?? null })
+        if (noEtagCall === 1) return makeResponse([], { url, headers: { etag: '"e-one"' } })
+        return makeResponse([], { url })
+      },
+    })
+    noEtagUpdater.autoDownload = false
+    await noEtagUpdater.checkForUpdates()
+    await noEtagUpdater.checkForUpdates()
+    await noEtagUpdater.checkForUpdates()
+    assert.equal(noEtagSent[0].inm, null)
+    assert.equal(noEtagSent[1].inm, '"e-one"')
+    assert.equal(noEtagSent[2].inm, null, '200 OK without ETag must clear cached validator')
+
+    let resolveInFlight
+    let inFlightSignal = null
+    let startedResolve
+    const started = new Promise(resolve => { startedResolve = resolve })
+    const raceSent = []
+    const raceUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging-race'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        raceSent.push({ url, inm: init?.headers?.['if-none-match'] ?? null })
+        if (raceSent.length === 1) {
+          inFlightSignal = init?.signal ?? null
+          startedResolve()
+          return await new Promise(resolve => { resolveInFlight = () => resolve(makeResponse([], { url, headers: { etag: '"old-feed-etag"' } })) })
+        }
+        return makeResponse([], { url })
+      },
+    })
+    raceUpdater.autoDownload = false
+    const firstCheck = raceUpdater.checkForUpdates()
+    await started
+    raceUpdater.setFeedURL('https://other.example/releases.json')
+    assert.equal(inFlightSignal?.aborted, true, 'setFeedURL must abort an in-flight check')
+    resolveInFlight()
+    await firstCheck
+    await raceUpdater.checkForUpdates()
+    assert.equal(raceSent[1].url, 'https://other.example/releases.json')
+    assert.equal(raceSent[1].inm, null, 'aborted in-flight check must not poison new feed ETag cache')
+
+    // Missing checksum entry in SHA256SUMS.txt surfaces failedStage:'download' & errorKind:'verify'.
+    const missingChecksumUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging-missing-sum'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return makeResponse([makeRelease('0.5.0')], { url })
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${'0'.repeat(64)}  DS-Bot-0.5.0-win-x64.exe\n`, { url })
+        return makeResponse(Buffer.from('zip'), { url })
+      },
+    })
+    const missingSumWatch = watchUpdates({ updater: missingChecksumUpdater, current: '0.4.15', beforeInstall: async () => {}, log: quietLog() })
+    t.after(missingSumWatch.stop)
+    const missingSumLatest = await missingSumWatch.latest()
+    assert.equal(await missingSumLatest?.downloaded, false)
+    assert.equal(missingSumWatch.state().phase, 'failed')
+    assert.equal(missingSumWatch.state().failedStage, 'download')
+    assert.equal(missingSumWatch.state().errorKind, 'verify')
+
+    // HTTP 403 rate limit while downloading SHA256SUMS.txt surfaces failedStage:'download' & errorKind:'rate-limit'.
+    const sumsRateLimitUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging-sums-rl'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return makeResponse([makeRelease('0.5.0')], { url })
+        return makeResponse('{"message":"API rate limit exceeded"}', {
+          status: 403,
+          url,
+          headers: { 'x-ratelimit-remaining': '0' },
+        })
+      },
+    })
+    const sumsRlWatch = watchUpdates({ updater: sumsRateLimitUpdater, current: '0.4.15', beforeInstall: async () => {}, log: quietLog() })
+    t.after(sumsRlWatch.stop)
+    const sumsRlLatest = await sumsRlWatch.latest()
+    assert.equal(await sumsRlLatest?.downloaded, false)
+    assert.equal(sumsRlWatch.state().phase, 'failed')
+    assert.equal(sumsRlWatch.state().failedStage, 'download')
+    assert.equal(sumsRlWatch.state().errorKind, 'rate-limit')
+
+    // Download verification failure surfaces failedStage:'download' & errorKind:'verify'.
+    const badVerifyUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging-bad'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) return makeResponse([makeRelease('0.5.0')], { url })
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${'0'.repeat(64)}  DS-Bot-0.5.0-mac-arm64.zip\n`, { url })
+        return makeResponse(Buffer.from('corrupt-zip'), { url })
+      },
+    })
+    const verifyWatch = watchUpdates({ updater: badVerifyUpdater, current: '0.4.15', beforeInstall: async () => {}, log: quietLog() })
+    t.after(verifyWatch.stop)
+    const verifyLatest = await verifyWatch.latest()
+    assert.equal(await verifyLatest?.downloaded, false)
+    assert.equal(verifyWatch.state().phase, 'failed')
+    assert.equal(verifyWatch.state().failedStage, 'download')
+    assert.equal(verifyWatch.state().errorKind, 'verify')
+
+    // Check failure when both API (403 rate limit) and web endpoints fail surfaces failedStage:'check' & errorKind:'rate-limit'.
+    const rateLimitedUpdater = createMacUpdater({
+      current: '0.4.15',
+      arch: 'arm64',
+      channel: 'alpha',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging-rl'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url) => {
+        if (url === RELEASES_URL) {
+          return makeResponse('{"message":"API rate limit exceeded"}', { status: 403, url, headers: { 'x-ratelimit-remaining': '0' } })
+        }
+        return makeResponse('down', { status: 503, url })
+      },
+    })
+    const rlWatch = watchUpdates({ updater: rateLimitedUpdater, current: '0.4.15', channel: 'alpha', beforeInstall: async () => {}, log: quietLog() })
+    t.after(rlWatch.stop)
+    await rlWatch.latest()
+    assert.equal(rlWatch.state().phase, 'failed')
+    assert.equal(rlWatch.state().failedStage, 'check')
+    assert.equal(rlWatch.state().errorKind, 'rate-limit')
+
+    // 304 ETag hit on full 100-alpha page + secondary /releases/latest 403 rate limit falls back to web, and fails closed if web also fails.
+    const hundredAlphas = Array.from({ length: 100 }, (_, i) => makeRelease(`0.5.0-alpha.${String(100 - i)}`, { prerelease: true }))
+    const zipHash = sha256Hex(Buffer.from('stable-0415'))
+    let step = 1
+    const secondaryFallbackUpdater = createMacUpdater({
+      current: '0.4.14',
+      arch: 'arm64',
+      channel: 'stable',
+      appPath: '/Applications/DS Bot.app',
+      stagingRoot: join(root, 'staging-sec-fb'),
+      execFile,
+      log: quietLog(),
+      fetch: async (url, init) => {
+        if (url === RELEASES_URL) {
+          if (init?.headers?.['if-none-match'] === '"p1-mac-etag"') {
+            return makeResponse('', { status: 304, url, headers: { etag: '"p1-mac-etag"' } })
+          }
+          return makeResponse(hundredAlphas, { url, headers: { etag: '"p1-mac-etag"' } })
+        }
+        if (url === 'https://api.github.com/repos/Fei-Craft/DS-Bot/releases/latest') {
+          if (step === 1) return makeResponse(makeRelease('0.4.14'), { url })
+          return makeResponse('{"message":"API rate limit exceeded"}', { status: 403, url, headers: { 'x-ratelimit-remaining': '0' } })
+        }
+        if (step === 2) {
+          if (url === GITHUB_RELEASES_ATOM_URL) return makeResponse('<feed xmlns="http://www.w3.org/2005/Atom"></feed>', { url })
+          if (url === GITHUB_LATEST_RELEASE_WEB_URL) return makeResponse({ tag_name: 'v0.4.15' }, { url })
+          if (url.endsWith('/v0.4.15/SHA256SUMS.txt')) return makeResponse(`${zipHash}  DS-Bot-0.4.15-mac-arm64.zip\n`, { url })
+        }
+        return makeResponse('down', { status: 503, url })
+      },
+    })
+    secondaryFallbackUpdater.autoDownload = false
+    const sec1 = await secondaryFallbackUpdater.checkForUpdates()
+    assert.equal(sec1.isUpdateAvailable, false)
+
+    step = 2
+    const sec2 = await secondaryFallbackUpdater.checkForUpdates()
+    assert.equal(sec2.isUpdateAvailable, true)
+    assert.equal(sec2.updateInfo.version, '0.4.15')
+
+    step = 3
+    const secErrors = []
+    secondaryFallbackUpdater.on('error', (err) => secErrors.push(err))
+    await assert.rejects(() => secondaryFallbackUpdater.checkForUpdates(), (err) => err?.code === 'ERR_UPDATE_RATE_LIMIT')
+    assert.equal(secErrors.length, 1)
   })
 })
