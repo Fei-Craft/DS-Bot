@@ -11,6 +11,7 @@ import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
 import { executionRoomId } from '../threads.js'
 import { activeWorker, waitingWorker } from '../worker-journal.js'
+import { pathsOverlap, sameCanonicalPath } from '../worker-worktree.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
@@ -890,10 +891,17 @@ export function install(rt, {
     },
     switchOnResumeLost: sessionId => rt.isBotSession?.(sessionId) === true && !rt.workerOwners?.has(sessionId) && rt.readOnly?.() === undefined,
     cwdFor: async (sessionId, session) => {
-      const dir = rt.workerOwners?.get(sessionId)?.workDir
+      const owner = rt.workerOwners?.get(sessionId)
+      const dir = owner?.workDir
       if (dir) {
         if (!await rt.isFolder(dir)) throw new Error('Worker folder is unavailable')
-        return dir
+        const real = typeof rt.real === 'function' ? await rt.real(dir) : dir
+        if (!sameCanonicalPath(real, dir)
+          || (typeof rt.guarded === 'function' && await rt.guarded(real))
+          || (typeof rt.privateClash === 'function' && await rt.privateClash(real, owner.roomId ? {} : { except: owner.botId }))) {
+          throw new Error('Worker folder is unavailable')
+        }
+        return real
       }
       // A configured folder can be gone (deleted, or a drive that is not mounted); the CLI then
       // cannot start there, so fall back to where this Session really is, then to the team folder.
@@ -912,7 +920,12 @@ export function install(rt, {
         return rt.teamFolder?.() ?? tmpdir()
       }
     },
-    extraDirsFor: sessionId => rt.extraDirsOfSession?.(sessionId) ?? [],
+    extraDirsFor: (sessionId) => {
+      const dirs = rt.extraDirsOfSession?.(sessionId) ?? []
+      const repoRoot = rt.workerOwners?.get(sessionId)?.worktree?.repoRoot
+      if (!repoRoot || dirs.length === 0) return dirs
+      return dirs.filter(dir => typeof dir === 'string' && dir !== '' && !pathsOverlap(dir, repoRoot))
+    },
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     ptcRuntime: () => serviceOf(ctx, 'ptcRuntime') ?? ctx.get?.('ptcRuntime'),
     toolsFor: (options, sessionId = options?.sessionId) => {

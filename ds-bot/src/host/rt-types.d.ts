@@ -366,6 +366,8 @@ export interface HostRuntime {
   cleanRoomPermission: any
   /** @owner src/host/im/index.js */
   cleanRoomReportOrigin: any
+  /** @owner src/host/worker-sessions.js */
+  cleanupWorkerWorktree: any
   /** @owner src/host/folders.js */
   cleanWorkDir: any
   /** @owner src/host/turns.js */
@@ -952,6 +954,8 @@ export interface HostRuntime {
   inspectSession: any
   /** @owner src/host/worker-sessions.js */
   inspectWorker: any
+  /** @owner src/host/worker-sessions.js */
+  inspectWorkerWorktree: any
   /** @owner index.js */
   installed: any
   /** @owner index.js */

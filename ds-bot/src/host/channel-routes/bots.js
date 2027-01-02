@@ -20,6 +20,7 @@ export function botRoutes(rt, ch) {
           agentPreset: body.agentPreset,
           workMode: body.workMode,
           workerModel: body.workerModel,
+          worktreeRoot: body.worktreeRoot,
           section: body.section,
           sectionId: body.sectionId,
         })

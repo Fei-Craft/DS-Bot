@@ -118,6 +118,8 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // On-demand lookup of resolved show_view snapshots for local desktop and plugin cells;
   // paired phones and browsers receive pre-projected views through chat/room-chat/earlier/feed.
   'resolved-views',
+  // Removes a retained managed Git worktree directory and branch on this computer's filesystem.
+  'worker-worktree-cleanup',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

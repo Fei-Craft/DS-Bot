@@ -27,10 +27,15 @@ export function normalizeWorkerConfig(raw) {
       ...(text(p.agentPreset) ? { agentPreset: text(p.agentPreset) } : {}),
     }
   })
+  if (raw.worktreeRoot !== undefined && raw.worktreeRoot !== null && typeof raw.worktreeRoot !== 'string') {
+    throw new Error('Invalid Worker routing configuration')
+  }
+  const worktreeRoot = text(raw.worktreeRoot)
   return {
     ...(raw.defaultModel ? { defaultModel: modelRef(raw.defaultModel) } : {}),
     ...(text(raw.defaultEffort) ? { defaultEffort: text(raw.defaultEffort) } : {}),
     ...(text(raw.defaultPreset) ? { defaultPreset: text(raw.defaultPreset) } : {}),
+    ...(worktreeRoot ? { worktreeRoot } : {}),
     profiles,
   }
 }
@@ -39,6 +44,13 @@ export function normalizeWorkerConfig(raw) {
 // never write back what the other one changed.
 export function changeWorkerConfig(config = {}, change) {
   const profiles = config.profiles ?? []
+  if (change?.worktreeRoot !== undefined) {
+    if (change.worktreeRoot !== null && typeof change.worktreeRoot !== 'string') {
+      throw new Error('Invalid Worker routing configuration')
+    }
+    const nextRoot = text(change.worktreeRoot) || undefined
+    return normalizeWorkerConfig({ ...config, worktreeRoot: nextRoot })
+  }
   if (change?.model !== undefined && change.effort !== undefined) {
     // A level belongs to the model it was picked for, which may be gone by now.
     return change.model === config.defaultModel ? normalizeWorkerConfig({ ...config, defaultEffort: change.effort }) : config

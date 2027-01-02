@@ -10,6 +10,7 @@ import { serviceOf } from './services.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
+import { validateWorktreeRoot } from './worker-worktree.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -654,7 +655,7 @@ export function install(rt) {
   // greeting waits until a model is chosen. So does a Bot made when no model it can
   // run on is served.
   async function createBot(options, actorId) {
-    if (actorId !== undefined && (options.workMode !== undefined || options.workerModel !== undefined)) {
+    if (actorId !== undefined && (options.workMode !== undefined || options.workerModel !== undefined || options.worktreeRoot !== undefined)) {
       throw new Error('Only the user can configure Worker execution')
     }
     if (actorId === API_ACTOR) options = { ...options, createdBy: 'api:external', main: false }
@@ -665,8 +666,12 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, workMode, workerModel, extraDirs, copyOf, duty, forDuty, pickModel = false, section, sectionId, fallbackModels }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, workMode, workerModel, worktreeRoot, extraDirs, copyOf, duty, forDuty, pickModel = false, section, sectionId, fallbackModels }) {
     if (workMode !== undefined && !['direct', 'router'].includes(workMode)) throw new Error('Unknown Bot work mode')
+    let resolvedWorktreeRoot
+    if (worktreeRoot !== undefined && worktreeRoot !== null && !(typeof worktreeRoot === 'string' && worktreeRoot.trim() === '')) {
+      resolvedWorktreeRoot = (await validateWorktreeRoot(rt, worktreeRoot, { fromAgent: false })).path
+    }
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
     // default, null) takes the user's preset for new Bots.
@@ -737,6 +742,7 @@ export function install(rt) {
         ...(modelRef ? { model: modelRef } : {}),
         ...(resolvedWorkMode === 'router' ? { workMode: 'router' } : {}),
         ...(executor ? { workerModel: executor } : {}),
+        ...(resolvedWorktreeRoot ? { worktreeRoot: resolvedWorktreeRoot } : {}),
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
         ...(extras.length > 0 ? { extraDirs: extras } : {}),
@@ -908,6 +914,10 @@ export function install(rt) {
     // A folder that went away since leaves the copy in the team workspace.
     const workDir = bot.workDir !== undefined && await rt.isFolder(bot.workDir) ? bot.workDir : undefined
     const extraDirs = (await Promise.all((bot.extraDirs ?? []).map(async dir => (await rt.isFolder(dir) ? dir : undefined)))).filter(Boolean)
+    let worktreeRoot
+    if (bot.worktreeRoot !== undefined) {
+      try { worktreeRoot = (await validateWorktreeRoot(rt, bot.worktreeRoot, { fromAgent: false })).path } catch { worktreeRoot = undefined }
+    }
     let avatar
     try {
       avatar = cleanAvatar(bot.avatar, { engine: rt.localAgentBadge?.(model) })
@@ -933,6 +943,7 @@ export function install(rt) {
       // A copy keeps the source Bot's work mode rather than inheriting the default for new Bots.
       workMode: bot.workMode ?? 'direct',
       workerModel: bot.workerModel,
+      ...(worktreeRoot ? { worktreeRoot } : {}),
       // Two Bots would do the same work, so the copy starts with it switched off.
       duty: bot.duty?.text ? { text: bot.duty.text, on: false } : undefined,
       workDir,
@@ -1031,7 +1042,7 @@ export function install(rt) {
       else rt.checkBotSettingsAccess?.(bot, actorId)
     }
     if (patch.permission !== undefined && actorId !== undefined) throw new Error('Only the user can change approval and sandbox settings')
-    if ((patch.workMode !== undefined || patch.workerModel !== undefined) && actorId !== undefined) throw new Error('Only the user can configure Worker execution')
+    if ((patch.workMode !== undefined || patch.workerModel !== undefined || patch.worktreeRoot !== undefined) && actorId !== undefined) throw new Error('Only the user can configure Worker execution')
     if (patch.workMode !== undefined && !['direct', 'router'].includes(patch.workMode)) throw new Error('Unknown Bot work mode')
     const changeMode = patch.workMode !== undefined && patch.workMode !== (bot.workMode ?? 'direct')
     if (changeMode && patch.changeWorkMode !== true) throw new Error('Confirm the work mode change in Bot settings')
@@ -1077,6 +1088,14 @@ export function install(rt) {
     const moving = patch.workDir !== undefined
     const workDir = moving ? await rt.cleanWorkDir(patch.workDir ?? '') : undefined
     const extraDirs = patch.extraDirs === undefined ? undefined : await rt.cleanExtraDirs(patch.extraDirs ?? [])
+    let worktreeRoot
+    if (patch.worktreeRoot !== undefined) {
+      if (patch.worktreeRoot === null || (typeof patch.worktreeRoot === 'string' && patch.worktreeRoot.trim() === '')) {
+        worktreeRoot = null
+      } else {
+        worktreeRoot = (await validateWorktreeRoot(rt, patch.worktreeRoot, { botId: id, fromAgent: false })).path
+      }
+    }
     const flag = patch.private === undefined ? undefined : patch.private === true
     const checkPrivacy = defer => rt.checkPrivacyChange(bot, { flag, moving, workDir, extraDirs, defer })
     await checkPrivacy()
@@ -1283,6 +1302,10 @@ export function install(rt) {
     if (patch.workerModel !== undefined) {
       if (workerModel) bot.workerModel = workerModel
       else delete bot.workerModel
+    }
+    if (patch.worktreeRoot !== undefined) {
+      if (worktreeRoot) bot.worktreeRoot = worktreeRoot
+      else delete bot.worktreeRoot
     }
     if (changeMode) {
       const sessions = [rt.chatOf(id), ...rt.groupSessionsOf(id)]

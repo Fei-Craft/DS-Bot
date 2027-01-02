@@ -727,12 +727,21 @@ test('Layer 2 (worker-sessions.js): allowed() and guardWorkerTools block mutatin
   const safeMcpCallRes = await runGuard('ws-ro', 'mcp_call', { arguments: { name: 'mcp__github__get_issue' } })
   assert.equal(safeMcpCallRes, 'ok')
 
-  // Write Worker retains write tools (schedule_create is private/Router-only for all Workers)
-  for (const name of ['bash', 'write', 'edit', 'working_directory', 'mail_send', 'worker_report']) {
+  // Write Worker retains write tools (schedule_create and working_directory are blocked for all Workers)
+  for (const name of ['bash', 'write', 'edit', 'mail_send', 'worker_report']) {
     assert.equal(rt.workerToolAllowed('ws-rw', name), true, `write Worker must keep ${name}`)
     const res = await runGuard('ws-rw', name)
     assert.equal(res, 'ok')
   }
+  assert.equal(rt.workerToolAllowed('ws-rw', 'working_directory'), false, 'write Worker must not get working_directory')
+  await assert.rejects(
+    () => runGuard('ws-rw', 'working_directory'),
+    /not available in Worker sessions/,
+  )
+  await assert.rejects(
+    () => runGuard('ws-rw', 'mcp_call', { arguments: { name: 'working_directory' } }),
+    /not available in Worker sessions/,
+  )
 })
 
 // --- 3. Local CLI 24-engine tier matrix & Tier C fail-closed ---
