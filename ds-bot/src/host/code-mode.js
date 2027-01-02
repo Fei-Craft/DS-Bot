@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry, ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline'
 
 import { parseScriptCall, ScriptCallError } from './code-mode/parser.js'
@@ -158,6 +158,13 @@ function formatFailureMessage(err, statementAt, directTools = null, scriptCode =
     }
   }
   return message
+}
+
+function freezeBindingSchema(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== 'object' || seen.has(value)) return value
+  seen.add(value)
+  for (const child of Object.values(value)) freezeBindingSchema(child, seen)
+  return Object.freeze(value)
 }
 
 function cloneToolArgs(args) {
@@ -850,10 +857,13 @@ export class CodeModeRegistry extends NativeToolRegistry {
         }
         let snapshot
         try {
-        const admittedMap = self.bindings(exec.agent, exec.toolStep)
-        const admittedSchemas = [...admittedMap.values()]
-        const schemaByName = new Map(admittedSchemas.map(s => [s.name, s]))
-        const bindings = buildBindings(admittedSchemas)
+        const admittedDefs = [...self.bindings(exec.agent, exec.toolStep).values()]
+        // Preflight and auto-review share a detached input schema. The catalog
+        // needs the full definitions because projection drops the return type.
+        const schemaByName = new Map(admittedDefs.map(def => [
+          def.name, freezeBindingSchema(projectToolSchema(def, true)),
+        ]))
+        const bindings = buildBindings(admittedDefs)
         const unloadedPacks = self.getUnloadedPacks(sessionId)
 
         // 3. Single-pass TypeScript erasure + zero-side-effect static preflight + taint-tracking dry-run oracle.
@@ -878,7 +888,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
         if (!check.ok) {
           throw new Error(check.message)
         }
-        const catalog = buildToolCatalog(admittedSchemas, { bindings })
+        const catalog = buildToolCatalog(admittedDefs, { bindings })
         const allTools = buildAllToolsList(catalog)
         const toolDocs = self.#buildToolDocsMap(catalog)
         const searchTexts = buildToolSearchTexts(catalog)
@@ -994,6 +1004,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
             parent: { token: exec.token, host: exec.host },
             rootCallId,
             name: toolName,
+            schema: schemaByName.get(toolName),
             arguments: nestedArgs,
             ...(agent === undefined ? {} : { agent }),
             toolStep: exec.toolStep,
