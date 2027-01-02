@@ -184,14 +184,14 @@ function parseCmd(verb, rest) {
   return { action: 'trash', ops: [{ paths, recursive, force, dirOnly: verb === 'rd' }] }
 }
 
-function parsePowerShell(rest) {
+function parsePowerShell(rest, { powershell = false } = {}) {
   let recursive = false
   let force = false
   const paths = []
   const takePsPathToken = (index, rawOverride) => {
     const token = rest[index]
     const value = rawOverride ?? token.text
-    if (token.unquotedComma !== true) {
+    if (!powershell || token.unquotedComma !== true) {
       const problem = takePath(paths, value)
       return problem ? { error: problem } : { nextIndex: index }
     }
@@ -674,7 +674,7 @@ function scanCommand(command, tool = 'bash') {
     if (tokenProcess) built.process = true
     if (!windows && token.startsWith('~')) built.homePrefix = tokenBraceText.startsWith('~/') || (token === '~' && tokenBraceText === '~')
     if (hasGlob(tokenBraceText)) built.activeGlob = true
-    if (tokenBraceText.includes(',')) built.unquotedComma = true
+    if (powershell && tokenBraceText.includes(',')) built.unquotedComma = true
     if (!windows && /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(tokenBraceText)) built.braceExpansion = true
     resetToken()
     if (redirecting) {
@@ -2448,7 +2448,7 @@ function classifySegment(segment, tool, depth, inheritedStdin) {
   if (peeled.token?.braceExpansion) return refuse('brace expansions are not moved; pass one explicit path at a time')
   if (!DELETE_VERBS.has(name)) return passthrough()
   const style = shellStyle(tool, name)
-  if (style === 'ps') return parsePowerShell(rest)
+  if (style === 'ps') return parsePowerShell(rest, { powershell: tool === 'pwsh' || tool === 'powershell' })
   if (style === 'cmd') return parseCmd(name, rest)
   if (rest.some(token => token.braceExpansion)) return refuse('brace expansions are not moved; pass one explicit path at a time')
   return parseUnix(name, rest)
@@ -3359,7 +3359,9 @@ async function commitTargets(targets, context) {
         } catch (rollbackError) {
           const detail = error instanceof Error ? error.message : String(error)
           const kept = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-          throw new Error(`${detail}; ${kept}`, { cause: error })
+          const partial = new Error(`${detail}; ${kept}`, { cause: error })
+          partial.partialRecycleBinDelete = true
+          throw partial
         }
       } else {
         const alreadyMoved = moved.filter(item => item.to !== undefined)

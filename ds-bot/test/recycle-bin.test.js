@@ -3366,3 +3366,60 @@ test('multi-target shell delete reports already-moved trash paths when a later t
     syncBuiltinESMExports()
   }
 })
+
+test('POSIX and non-PowerShell remove-item keeps comma-containing filenames literal while nested pwsh still splits', () => {
+  const bashLiteral = classifyCommand('remove-item a,b', { tool: 'bash' })
+  assert.equal(bashLiteral.action, 'trash')
+  assert.deepEqual(bashLiteral.ops[0].paths, ['a,b'])
+
+  const bashTrailing = classifyCommand('remove-item a,', { tool: 'bash' })
+  assert.equal(bashTrailing.action, 'trash')
+  assert.deepEqual(bashTrailing.ops[0].paths, ['a,'])
+
+  const cmdLiteral = classifyCommand('remove-item a,b', { tool: 'cmd' })
+  assert.equal(cmdLiteral.action, 'trash')
+  assert.deepEqual(cmdLiteral.ops[0].paths, ['a,b'])
+
+  const nestedPwsh = classifyCommand('pwsh -Command "Remove-Item a.txt,b.txt"', { tool: 'bash' })
+  assert.equal(nestedPwsh.action, 'trash')
+  assert.deepEqual(nestedPwsh.ops[0].paths, ['a.txt', 'b.txt'])
+})
+
+test('apply_patch rollback failure omits misleading "this delete was not run" prefix', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const sub = join(env.workspace, 'sub')
+  mkdirSync(sub)
+  const aPath = join(sub, 'a.txt')
+  const bPath = join(sub, 'b.txt')
+  writeFileSync(aPath, 'alpha')
+  writeFileSync(bPath, 'beta')
+  const realRename = fs.rename
+  let renameCount = 0
+  const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
+    renameCount += 1
+    if (renameCount === 2) {
+      // Simulate another writer recreating a.txt before rollback, then fail b.txt move.
+      writeFileSync(aPath, 'replacement')
+      throw Object.assign(new Error('copy ran out of space'), { code: 'ENOSPC' })
+    }
+    return realRename(src, dest)
+  })
+  syncBuiltinESMExports()
+  try {
+    const input = '*** Begin Patch\n*** Delete File: sub/a.txt\n*** Delete File: sub/b.txt\n*** End Patch'
+    const result = await env.run(execOf('apply_patch', env.workspace, { input }), async () => assert.fail('delegated'))
+    assert.equal(result.isError, true)
+    assert.doesNotMatch(result.error.message, /this delete was not run/i)
+    assert.match(result.error.message, /preserved recycle bin payloads at/)
+    assert.equal(readFileSync(aPath, 'utf8'), 'replacement')
+    assert.equal(existsSync(bPath), true)
+    const payloads = trashPayloads(env.home)
+    assert.equal(payloads.length, 1)
+    assert.equal(readFileSync(payloads[0].path, 'utf8'), 'alpha')
+    assert.ok(result.error.message.includes(payloads[0].path), result.error.message)
+  } finally {
+    renameMock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
