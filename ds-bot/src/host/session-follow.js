@@ -502,7 +502,11 @@ export function install(rt) {
   const oversizePlaceholder = (record, bytes) => {
     const note = placeholderNote(bytes)
     const event = { ...record?.event, data: trimHugeStrings(record?.event?.data ?? {}, note) }
-    if (Buffer.byteLength(JSON.stringify(event)) > 64 * 1024) event.data = { content: [{ type: 'text', text: note }] }
+    if (Buffer.byteLength(JSON.stringify(event)) > 64 * 1024) {
+      event.data = record?.event?.type === 'assistant/message'
+        ? { message: { content: [{ type: 'text', text: note }] } }
+        : { content: [{ type: 'text', text: note }] }
+    }
     return { ...record, event }
   }
   const budgetSnapshot = value => {
@@ -521,10 +525,15 @@ export function install(rt) {
       }
       if (bytes > SNAPSHOT_MAX_BYTES - empty) {
         const placeholder = oversizePlaceholder(record, bytes - 1)
-        kept.push(placeholder)
-        used += Buffer.byteLength(JSON.stringify(placeholder)) + 1
-        dropped += 1
-        continue
+        const placeholderBytes = Buffer.byteLength(JSON.stringify(placeholder)) + 1
+        if (used + placeholderBytes <= SNAPSHOT_MAX_BYTES) {
+          kept.push(placeholder)
+          used += placeholderBytes
+          dropped += 1
+          continue
+        }
+        dropped += i + 1
+        break
       }
       dropped += i + 1
       break
