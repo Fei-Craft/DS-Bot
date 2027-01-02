@@ -4,6 +4,26 @@
 // adapters publish, so an older DSH (or one without a schema) still gets a usable page.
 
 export const PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages']
+// DSH's provider directory marks catalog routes but does not expose each
+// model's API. Only infer a wire protocol when the catalog agrees across models.
+const RESPONSES_PROVIDERS = new Set(['openai', 'xai', 'meta'])
+const ANTHROPIC_PROVIDERS = new Set(['anthropic', 'minimax', 'minimax-cn'])
+const GEMINI_PROVIDERS = new Set(['google'])
+const COMPLETIONS_PROVIDERS = new Set([
+  'ant-ling', 'baseten', 'cerebras', 'cloudflare-workers-ai', 'deepseek', 'groq',
+  'huggingface', 'kimi-coding', 'moonshotai', 'moonshotai-cn', 'nvidia',
+  'qwen-token-plan', 'qwen-token-plan-cn', 'qwen-token-plan-individual', 'qwen-token-plan-individual-cn', 'together',
+  'xiaomi', 'xiaomi-token-plan-ams', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp',
+  'zai', 'zai-coding-cn',
+])
+export const sharedCatalogProtocol = id => (
+  RESPONSES_PROVIDERS.has(id) ? 'openai-responses'
+    : ANTHROPIC_PROVIDERS.has(id) ? 'anthropic-messages'
+      : GEMINI_PROVIDERS.has(id) ? 'google-generative-ai'
+        : COMPLETIONS_PROVIDERS.has(id) ? 'openai-completions'
+          : undefined
+)
+
 export const COMPACTION_HEADROOM_TOKENS = 65_536
 export const COMPACTION_THRESHOLD_RATIO = 0.8
 export const COMPACTION_RETAIN_RATIO = 0.16

@@ -1197,11 +1197,22 @@ test('the real DSH loop normalizes connector parameters after tool assembly', as
 })
 
 test('direct cua declarations use an object root only for OpenAI-compatible Bot requests (#4999)', async t => {
+  const catalog = {
+    openai: { baseURL: 'https://gateway.example/v1' },
+    moonshotai: {},
+    deepseek: {},
+    openrouter: {},
+    'github-copilot': {},
+    xai: { api: 'anthropic-messages' },
+    anthropic: {},
+    unknown: {},
+  }
   const providers = {
+    ...catalog,
     gateway: { api: 'openai-completions' },
     responses: { api: 'openai-responses' },
     other: { api: 'anthropic-messages' },
-    catalog: {},
+    unconfigured: {},
   }
   const host = start(TEAM, {
     settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers } }] },
@@ -1209,7 +1220,7 @@ test('direct cua declarations use an object root only for OpenAI-compatible Bot 
       listProviders: () => Object.keys(providers).map(id => ({ id, name: id })),
       listModels: async () => [],
       listConfigurableProviders: () => Object.keys(providers).map(provider => ({
-        provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider],
+        provider, declared: !Object.hasOwn(catalog, provider), settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider],
       })),
       imageRequestTarget: fakePiAiImageRequestTarget(Object.keys(providers)),
     },
@@ -1233,13 +1244,17 @@ test('direct cua declarations use an object root only for OpenAI-compatible Bot 
   assert.deepEqual(schema.properties.params.anyOf.map(({ title, ...params }) => [title, params]),
     native.oneOf.map(b => [b.properties.method.const, b.properties.params]))
   assert.deepEqual(send('responses'), schema)
-  assert.deepEqual(send('other'), native)
-  assert.deepEqual(send('catalog'), native)
+  for (const id of ['openai', 'moonshotai', 'deepseek']) assert.deepEqual(send(id), schema, id)
+  for (const id of ['other', 'openrouter', 'github-copilot', 'xai', 'anthropic', 'unknown', 'unconfigured']) {
+    assert.deepEqual(send(id), native, id)
+  }
   assert.deepEqual(send('gateway', 'classic'), native)
   assert.deepEqual(send('gateway', 'b', 'another_tool'), native)
   providers.gateway.api = 'anthropic-messages'
+  catalog.openrouter.api = 'openai-completions'
   for (const fn of host.ctx.listeners.get('settings/document-updated')) fn('llm-pi-ai', 2)
   assert.deepEqual(send('gateway'), native)
+  assert.deepEqual(send('openrouter'), schema)
   assert.deepEqual(parameters, original)
   assert.equal(CuaSystemInputRequest.safeParse({ method: 'listApps', params: {} }).success, true)
   assert.equal(CuaSystemInputRequest.safeParse({ method: 'screenshot', params: {} }).success, false)

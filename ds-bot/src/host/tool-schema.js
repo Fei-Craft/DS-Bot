@@ -297,10 +297,20 @@ export function inlineToolSchemaRefs(parameters) {
   return inlineRefs(parameters, parameters, new Set(['#']), new WeakSet(), 0, { remaining: MAX_REF_EXPANSIONS })
 }
 
+// DSH's pointer methods (e.g. click) alternate between object shapes for
+// element targets and coordinates without declaring an outer params type.
+function hasObjectParams(schema) {
+  if (!isSchemaObject(schema)) return false
+  if (schema.type !== undefined) return schema.type === 'object'
+  const variants = schema.anyOf ?? schema.oneOf
+  return Array.isArray(variants) && variants.length > 0 && variants.every(item => item?.type === 'object')
+}
+
 // OpenAI-compatible gateways reject a union at the function root (#4999).
 // Several methods accept identical params, so use anyOf here. DSH still
 // validates the method/params pair against the original discriminated union.
 export function openAiCuaSchema(parameters) {
+  if (!isSchemaObject(parameters)) return parameters
   const { oneOf, anyOf, ...root } = parameters
   const branches = oneOf ?? anyOf
   if (oneOf && anyOf || root.properties || root.required) return parameters
@@ -310,7 +320,7 @@ export function openAiCuaSchema(parameters) {
   for (const branch of branches) {
     const props = branch?.properties
     const method = props?.method?.const
-    if (branch?.type !== 'object' || typeof method !== 'string' || !isSchemaObject(props.params)) return parameters
+    if (branch?.type !== 'object' || typeof method !== 'string' || !hasObjectParams(props.params)) return parameters
     const { required } = branch
     if (Object.keys(props).length !== 2 || !Array.isArray(required)
       || !required.includes('method') || !required.includes('params')) return parameters

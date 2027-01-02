@@ -3,6 +3,7 @@ import { serviceOf, unwrapService } from './services.js'
 import { isIssuedCacheKey, stableCacheKey } from './cache-key.js'
 import { isPrefixReusableCompaction } from './cache-prefix.js'
 import { isProviderGateRewritten, providerGateOriginalOf } from './provider-gate.js'
+import { sharedCatalogProtocol } from './provider-schema.js'
 
 export const CHATGPT_PROVIDER = 'openai-chatgpt'
 const KEY_REF = 'OPENAI_CHATGPT_API_KEY'
@@ -157,7 +158,9 @@ function computePiAiProvidersForContext(ctx) {
           const profile = providersMap[entry.provider]
           if (profile === null || typeof profile !== 'object') continue
           if (!matchesRegisteredProvider(entry, nonEmptyString(profile.displayName))) continue
-          active.set(entry.provider, profile.api)
+          // Declared routes need an explicit API. Catalog routes can inherit
+          // one even when the profile only changes the endpoint or credential.
+          active.set(entry.provider, profile.api ?? (entry.declared === false ? sharedCatalogProtocol(entry.provider) : undefined))
         }
       }
     } else {
@@ -277,8 +280,6 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   const isPiAiProvider = (provider, apis) => {
     if (typeof provider !== 'string' || provider === '') return false
     if (rt.isLocalAgentRoute?.(provider) === true) return false
-    // Catalog models can choose different APIs under one provider. Only match
-    // a specific protocol when the verified route declares it explicitly.
     const matches = providers => apis === undefined ? providers.has(provider) : apis.has(providers.get(provider))
     // Unwrap Cordis traceable service proxies so memoization hits across calls.
     const settings = unwrapService(serviceOf(rt.ctx, 'settings'))
