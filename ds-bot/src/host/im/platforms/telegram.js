@@ -74,6 +74,21 @@ const realReplyOf = (message) => {
   return reply
 }
 
+const quotedMediaLabel = (reply) => {
+  if (!reply || typeof reply !== 'object') return ''
+  if (Array.isArray(reply.photo) && reply.photo.length > 0) return '[Photo]'
+  if (reply.document) {
+    const fileName = inlineUntrusted(reply.document.file_name, 80)
+    return fileName ? `[File: ${fileName}]` : '[File]'
+  }
+  if (reply.video) return '[Video]'
+  if (reply.animation) return '[Animation]'
+  if (reply.voice) return '[Voice message]'
+  if (reply.audio) return '[Audio]'
+  if (reply.sticker) return '[Sticker]'
+  return ''
+}
+
 // Preserves sender attribution, selected quote excerpts, and full text/caption
 // without downloading quoted media. Group quotes replace `@` with fullwidth `＠`
 // so historical mentions inside a quoted message cannot wake other room Bots.
@@ -83,12 +98,13 @@ const quoteOf = (message, reply, kind) => {
   const selected = typeof message.quote?.text === 'string' ? message.quote.text.trim() : ''
   if (!reply && selected === '') return undefined
   const ids = reply?.message_id === undefined || reply?.message_id === null ? [] : [String(reply.message_id)]
-  if (full === '' && selected === '') return { ids, text: '' }
   const sender = inlineUntrusted(reply?.sender_chat?.title, 100) || inlineUntrusted(nameOf(reply?.from), 100)
+  if (full === '' && selected === '' && sender === '') return { ids, text: '' }
+  const fallbackMedia = full === '' && selected === '' ? quotedMediaLabel(reply) : ''
   const text = [
     sender,
     selected !== '' && full !== selected ? `Selected excerpt: ${selected}` : '',
-    full,
+    full || fallbackMedia,
   ].filter(Boolean).join('\n')
   const sanitize = value => (kind === 'group' ? value.replaceAll('@', '＠') : value)
   return {

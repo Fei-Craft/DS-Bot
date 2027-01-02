@@ -1638,3 +1638,106 @@ test('Telegram delivers presented files alongside Markdown imageLinks with dedup
   assert.equal(warnings.filter(([format]) => format.startsWith('ds-bot: IM reply withheld:')).length, 1)
 })
 
+test('Telegram review fixes: group quote sanitization/dedupe, quoted numeric card reply, canonical presented dedupe, and DM >8MB Markdown image (#4948)', { timeout: 15_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-im-4948-'))
+  const home = join(root, 'home')
+  const workspace = join(root, 'workspace')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(join(workspace, 'sub'), { recursive: true })
+  const docPath = join(workspace, 'brief.pdf')
+  const aliasPath = join(workspace, 'sub', '..', 'brief.pdf')
+  const nineMbPng = join(workspace, 'big-9mb.png')
+  writeFileSync(docPath, '%PDF-1.4 brief')
+  writeFileSync(nineMbPng, Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex'))
+  truncateSync(nineMbPng, 9 * 1024 * 1024)
+
+  const seed = TEAM()
+  seed.bots.a.workDir = workspace
+  seed.bots.b.workDir = workspace
+  seed.rooms.r1.workDir = workspace
+  const s = await start({
+    home,
+    seed,
+    adapter: fakeAdapter({
+      buttons: false,
+      quote: true,
+      imageMaxBytes: 10 * 1024 * 1024,
+      fileMaxBytes: 50 * 1024 * 1024,
+    }),
+  })
+  t.after(async () => {
+    await s.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+
+  const prevMobileEndpoint = s.rt.mobileEndpoint
+  s.rt.mobileEndpoint = async (name, ...rest) => {
+    if (name === 'markdown-image') throw new Error('Image too large')
+    return prevMobileEndpoint(name, ...rest)
+  }
+  const present = (...paths) => s.emitEvent('a', 'deliverables/presented', { files: paths.map(path => ({ path })) })
+
+  // 1. Canonical path dedupe within one sendPresented call AND across two calls in the same turn.
+  await dm(s, 'u1', 'present same file twice')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  const firstDoc = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.file?.name === 'brief.pdf')
+  present(docPath, aliasPath)
+  present(docPath)
+  await firstDoc
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.file?.name === 'brief.pdf').length, 1, 'canonical path aliases and repeat presents upload once')
+  endTurn(s, 1)
+
+  // 2. DM Markdown image between 8 MiB and 10 MiB succeeds without [Image unavailable] and deduplicates with subsequent present.
+  await dm(s, 'u1', 'show big chart')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  const bigSent = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.image?.name === 'big-9mb.png')
+  s.emitEvent('a', 'assistant/message', { content: [{ type: 'text', text: 'Here: ![chart](./big-9mb.png)' }] })
+  present(nineMbPng)
+  await bigSent
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.image?.name === 'big-9mb.png').length, 1, '9MB Markdown image + present sends once')
+  assert.equal(s.fake.sent.some(job => job.text?.includes('Image unavailable')), false, 'must not emit Image unavailable for <=10MB Telegram image')
+  endTurn(s, 2)
+
+  // 3. Quoted numeric reply to an open question card answers the card; quoting an unrelated message does not.
+  await dm(s, 'u1', 'ask me')
+  s.imTurn('a')
+  const cardSent = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.text?.includes('Pick options'))
+  s.rt.state.questions.a = {
+    id: 'q-tg-1',
+    question: 'Pick options',
+    multiSelect: true,
+    options: [{ label: 'Alpha' }, { label: 'Beta' }],
+  }
+  await s.rt.save()
+  const cardMsg = await cardSent
+  await dm(s, 'u1', '1', { quote: { ids: ['unrelated-999'], text: 'old note' } })
+  assert.ok(s.rt.state.questions.a !== undefined, 'quoting an unrelated message must not answer the open card')
+  await dm(s, 'u1', '1 2', { quote: { ids: [cardMsg.messageId], text: 'Pick options' } })
+  assert.equal(s.rt.state.questions.a, undefined, 'quoting the card message answers multi-select by number')
+  endTurn(s, 3)
+
+  // 4. Group quote hitting data.sent with `@OtherBot` sanitizes `@` -> `＠` AND avoids duplicating full excerpt.
+  await gm(s, 'u1', 'seed group')
+  s.imTurn('r1')
+  const groupSent = s.fake.waitForSend(job => job.chat.key === 'g1' && job.text === '**Writer**: ping @Chief now')
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: 'ping @Chief now' })
+  const groupMsg = await groupSent
+  await gm(s, 'u1', 'check this', {
+    quote: {
+      ids: [groupMsg.messageId],
+      text: '**Writer**: ping ＠Chief now',
+      excerpt: '**Writer**: ping ＠Chief now',
+    },
+  })
+  const promptText = s.prompts.at(-1).content[0].text
+  assert.ok(!promptText.includes('@Chief'), 'group quote from data.sent must sanitize @ to fullwidth ＠')
+  assert.ok(!promptText.includes('Selected excerpt:'), 'identical sanitized excerpt must not duplicate full body')
+})
+

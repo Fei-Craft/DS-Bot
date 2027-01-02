@@ -1229,8 +1229,9 @@ export function install(rt) {
   // this chat sent, else the text the platform kept of that message. An id only
   // ever matches a message this connection actually sent there, so a wrong one
   // cannot pull in another chat's text.
-  const quotedText = async (conn, chatKey, quote) => {
-    const excerpt = typeof quote?.excerpt === 'string' ? quote.excerpt.trim() : ''
+  const quotedText = async (conn, chatKey, quote, { sanitizeGroupMentions = false } = {}) => {
+    const norm = value => (sanitizeGroupMentions ? value.replaceAll('@', '＠') : value)
+    const excerpt = typeof quote?.excerpt === 'string' ? norm(quote.excerpt.trim()) : ''
     const ids = (Array.isArray(quote?.ids) ? quote.ids : [])
       .map(value => String(value ?? '').trim()).filter(value => value !== '')
     if (ids.length > 0) {
@@ -1239,14 +1240,15 @@ export function install(rt) {
       for (const id of ids) {
         const found = entries.find(entry => entry.ids.includes(id))
         if (found !== undefined) {
-          if (excerpt !== '' && found.text.trim() !== excerpt) {
-            return `Selected excerpt: ${excerpt}\n${found.text}`
+          const foundText = norm(found.text)
+          if (excerpt !== '' && foundText.trim() !== excerpt) {
+            return `Selected excerpt: ${excerpt}\n${foundText}`
           }
-          return found.text
+          return foundText
         }
       }
     }
-    return typeof quote?.text === 'string' ? quote.text.trim() : ''
+    return typeof quote?.text === 'string' ? norm(quote.text.trim()) : ''
   }
   // Several answers in a row look alike; the quoted message is what tells the
   // Bot which one the user means. Shown as a Markdown quote ahead of the reply.
@@ -3323,12 +3325,29 @@ export function install(rt) {
         }
       }
       const acceptedMedia = []
+      const imageMaxBytes = adapters[conn.platform]?.imageMaxBytes
       const prepared = await prepareOutboundReply(body, {
-        maxBytes: adapters[conn.platform]?.imageMaxBytes,
-        resolveImage: canImages ? (path) => rt.mobileEndpoint('markdown-image', {
-          sessionId,
-          path,
-        }, { allowAgentArtifacts: true, trustedAuthorId: botId }) : undefined,
+        maxBytes: imageMaxBytes,
+        resolveImage: canImages ? async (path) => {
+          try {
+            return await rt.mobileEndpoint('markdown-image', {
+              sessionId,
+              path,
+            }, { allowAgentArtifacts: true, trustedAuthorId: botId })
+          } catch (error) {
+            if (!/too large/i.test(String(error?.message ?? error)) || !(typeof imageMaxBytes === 'number' && imageMaxBytes > 0)) {
+              throw error
+            }
+            const got = await resolveOutboundFile(rt, {
+              sessionId,
+              path,
+              trustedAuthorId: botId,
+              maxBytes: imageMaxBytes,
+            })
+            if (!PRESENTED_RASTER_MIMES.has(got.mime)) throw error
+            return { mime: got.mime, data: got.bytes, realPath: got.realPath }
+          }
+        } : undefined,
         maxFileBytes: adapters[conn.platform]?.fileMaxBytes,
         resolveFile: canFiles ? (path) => resolveOutboundFile(rt, {
           sessionId,
@@ -3589,12 +3608,26 @@ export function install(rt) {
         enqueue(liveConn, chatKey, { chat: where, ...job })
       }
       const replyMedia = turnMedia === undefined ? undefined : mediaKeySet(turnMedia.replyMedia, stageKey)
+      const presentedMedia = turnMedia === undefined ? new Set() : (mediaKeySet(turnMedia.presented, stageKey) ?? new Set())
+      const alreadySent = (paths) => paths.some(p => typeof p === 'string' && p !== '' && (replyMedia?.has(p) || presentedMedia.has(p)))
+      const markPresented = (paths) => {
+        for (const p of paths) if (typeof p === 'string' && p !== '') presentedMedia.add(p)
+        if (turnMedia !== undefined) recordMediaPaths(turnMedia.presented, stageKey, paths)
+      }
       for (const entry of unique.slice(0, MAX_OUTBOUND_FILES)) {
         if (originStillValid(conn.id, chatKey, runner, senderId, binding) === undefined) return
         const rawPath = entry.path
         const alt = typeof entry.description === 'string' ? entry.description.trim() : ''
         if (!canFiles && !isPresentedImagePath(rawPath)) {
           rt.warn('ds-bot: im presented file %s skipped: Platform does not support file uploads', rawPath)
+          continue
+        }
+        const resolvedRaw = isAbsolute(rawPath) && !isUncPath(rawPath) ? resolve(rawPath) : ''
+        const realHint = resolvedRaw !== '' && typeof rt.real === 'function'
+          ? await rt.real(rawPath).catch(() => undefined)
+          : undefined
+        if (alreadySent([rawPath, resolvedRaw, realHint])) {
+          markPresented([rawPath, resolvedRaw, realHint])
           continue
         }
         const sourceId = entry.sessionId
@@ -3613,12 +3646,12 @@ export function install(rt) {
             presented: true,
           })
           if (file.size === 0) throw new Error('Empty file')
-          if (replyMedia !== undefined && (replyMedia.has(file.realPath) || replyMedia.has(rawPath))) {
-            if (turnMedia !== undefined) recordMediaPaths(turnMedia.presented, stageKey, [rawPath, file.realPath])
+          if (alreadySent([rawPath, resolvedRaw, file.realPath])) {
+            markPresented([rawPath, resolvedRaw, file.realPath])
             continue
           }
           remaining -= file.size
-          if (turnMedia !== undefined) recordMediaPaths(turnMedia.presented, stageKey, [rawPath, file.realPath])
+          markPresented([rawPath, resolvedRaw, file.realPath])
           const asImage = canImages
             && PRESENTED_RASTER_MIMES.has(file.mime)
             && (maxImageBytes === undefined || file.size <= maxImageBytes)
@@ -4224,6 +4257,43 @@ export function install(rt) {
     return foundLocal ? 'local' : null
   }
 
+  const openCardForQuote = (conn, chatKey, quote) => {
+    const ids = (Array.isArray(quote?.ids) ? quote.ids : [])
+      .map(value => String(value ?? '').trim()).filter(value => value !== '')
+    if (ids.length === 0) return { held: undefined, localOnlyKind: null }
+    const data = runtimes.get(conn.id)?.data
+    if (data === undefined) return { held: undefined, localOnlyKind: null }
+    const matchesMessage = entry => {
+      const mid = entry?.messageId === undefined || entry?.messageId === null ? '' : String(entry.messageId)
+      return mid !== '' && ids.includes(mid)
+    }
+    for (const cardKey of Object.keys(data.cards).reverse()) {
+      if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
+      if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) continue
+      const entry = openCard(conn, chatKey, cardKey, { requireDelivered: true })?.entry
+      if (entry === undefined || !matchesMessage(entry)) continue
+      if (entry.numbered ?? !cardKey.startsWith('v:')) return { held: { cardKey, entry }, localOnlyKind: null }
+    }
+    const binding = bindingOf(conn, chatKey)
+    if (binding !== undefined) {
+      let foundLocal = false
+      for (const [cardKey, entries] of Object.entries(data.cards)) {
+        if (!cardKey.startsWith('p:') && !cardKey.startsWith('a:')) continue
+        const id = cardKey.slice(2)
+        const isPrivacy = isPrivacyApprovalId(id)
+        const isLocalOnly = isPrivacy || isLocalOnlyApprovalId(id)
+        if (!isLocalOnly) continue
+        if (entries?.some(item => item.chatKey === chatKey && item.answer === undefined
+          && (item.binding ?? legacyCardBinding(cardKey)) === binding && matchesMessage(item))) {
+          if (isPrivacy) return { held: undefined, localOnlyKind: 'privacy' }
+          foundLocal = true
+        }
+      }
+      if (foundLocal) return { held: undefined, localOnlyKind: 'local' }
+    }
+    return { held: undefined, localOnlyKind: null }
+  }
+
   // In-flight inbound deliveries by key, separate from the durably-seen store:
   // a redelivery that arrives while the first attempt is still being processed
   // must await that attempt and inherit its failure instead of being treated as
@@ -4573,11 +4643,12 @@ export function install(rt) {
         effectiveBody = slash.arg
         explicitPromptMode = 'steer'
       }
-      if (NUMBERS.test(body) && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
+      if (NUMBERS.test(body) && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0) {
         const picked = body.trim().split(/\s+/).map(Number)
-        const held = newestOpenCard(conn, msg.chat.key)
+        const quotedCard = msg.quote === undefined ? undefined : openCardForQuote(conn, msg.chat.key, msg.quote)
+        const held = msg.quote === undefined ? newestOpenCard(conn, msg.chat.key) : quotedCard?.held
         const localOnlyKind = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
-          ? openLocalOnlyCardKind(conn, msg.chat.key)
+          ? (msg.quote === undefined ? openLocalOnlyCardKind(conn, msg.chat.key) : quotedCard?.localOnlyKind ?? null)
           : null
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
@@ -4659,9 +4730,10 @@ export function install(rt) {
         // A quoted reply goes in as the quoted message, then what the user said:
         // commands above are read from the reply alone. Replace `@` in group quotes
         // so mentions inside an earlier quoted message never wake other room Bots.
-        const quoted = msg.quote === undefined ? undefined : await quotedText(liveConnNow, msg.chat.key, msg.quote)
+        const sanitizeGroupMentions = msg.chat.kind === 'group' || liveTarget.roomId !== undefined
+        const quoted = msg.quote === undefined ? undefined : await quotedText(liveConnNow, msg.chat.key, msg.quote, { sanitizeGroupMentions })
         if (msg.quote !== undefined) assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-        const safeQuoted = quoted !== undefined && liveTarget.roomId !== undefined ? quoted.replaceAll('@', '＠') : quoted
+        const safeQuoted = quoted !== undefined && sanitizeGroupMentions ? quoted.replaceAll('@', '＠') : quoted
         const said = safeQuoted === undefined ? effectiveBody : composeQuoted(effectiveBody, safeQuoted)
         if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
@@ -8477,6 +8549,7 @@ export function install(rt) {
       flushText()
     }
     const proactive = origin === undefined ? proactiveTurns.get(session.id) : undefined
+    const batchPresented = outboundItems.filter(item => item.kind === 'deliverables').flatMap(item => item.files ?? [])
     for (let itemIndex = 0; itemIndex < outboundItems.length; itemIndex += 1) {
       const item = outboundItems[itemIndex]
       if (item.kind === 'deliverables') {
@@ -8503,7 +8576,7 @@ export function install(rt) {
       }
       const said = stripReasoning(body)
       if (item.kind === 'bot' && (shouldHideSilentText(said, silentBotTurn) || (liveEntry?.userInput !== true && isTakenBack(said, liveInfo?.role)))) continue
-      sendReply(origin, body, { sessionId: session.id, botId })
+      sendReply(origin, body, { sessionId: session.id, botId, ...(batchPresented.length > 0 ? { deferPresented: batchPresented } : {}) })
     }
   })
 
