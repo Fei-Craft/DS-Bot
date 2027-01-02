@@ -1756,35 +1756,50 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     if (event?.type !== 'compaction') return
     live.acpUsage = undefined
+    const eventCompactionId = typeof event.compactionId === 'string' && event.compactionId !== '' ? event.compactionId : undefined
     if (event.status === 'started') {
       const sameIdAsInferred = live.pendingInferredCompaction?.compactionId !== undefined
-        && typeof event.compactionId === 'string' && event.compactionId !== ''
-        && live.pendingInferredCompaction.compactionId === event.compactionId
+        && eventCompactionId !== undefined
+        && live.pendingInferredCompaction.compactionId === eventCompactionId
       // Explicit started begins a distinct compaction (e.g. /compact right after
       // a silent drop), unless it carries the same compactionId as the already-counted
       // silent drop.
       if (!sameIdAsInferred) live.pendingInferredCompaction = undefined
-      live.compacting = { session: live.engineSession, before: live.context, alreadyCounted: sameIdAsInferred }
+      live.compacting = {
+        session: live.engineSession,
+        before: live.context,
+        alreadyCounted: sameIdAsInferred,
+        ...(eventCompactionId === undefined ? {} : { compactionId: eventCompactionId }),
+      }
       live.context = { ...live.context, stale: true }
       return
     }
     const during = activeCompacting(live)
-    live.compacting = undefined
+    const duringIdMismatch = during?.compactionId !== undefined
+      && eventCompactionId !== undefined
+      && during.compactionId !== eventCompactionId
     if (event.status !== 'completed') {
       // Non-completed notices (e.g. failed or malformed status) must not consume
       // a pending silent-compaction dedupe slot meant for a trailing completed notice.
-      if (during !== undefined && live.context?.stale === true) live.context = during.before
+      if (!duringIdMismatch) {
+        live.compacting = undefined
+        if (during !== undefined && live.context?.stale === true) live.context = during.before
+      }
+      return
+    }
+    if (!duringIdMismatch) live.compacting = undefined
+    if (during?.alreadyCounted === true && !duringIdMismatch) {
+      live.pendingInferredCompaction = undefined
       return
     }
     const pendingInferred = live.pendingInferredCompaction
-    live.pendingInferredCompaction = undefined
-    if (during?.alreadyCounted === true) return
     const idMismatch = pendingInferred?.compactionId !== undefined
-      && typeof event.compactionId === 'string' && event.compactionId !== ''
-      && pendingInferred.compactionId !== event.compactionId
+      && eventCompactionId !== undefined
+      && pendingInferred.compactionId !== eventCompactionId
+    if (!idMismatch) live.pendingInferredCompaction = undefined
     if (during === undefined && pendingInferred !== undefined && !idMismatch
       && sameAcpUsageBaseline(pendingInferred, acpUsageBaseline(live, live.context?.size, event.acpModel, { allowDead: true }))) return
-    if (during === undefined) live.context = { ...live.context, stale: true }
+    if (during === undefined || duringIdMismatch) live.context = { ...live.context, stale: true }
     this.recordCompletedCompaction(live)
   }
 

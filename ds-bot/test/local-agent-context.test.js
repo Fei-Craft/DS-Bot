@@ -2165,7 +2165,7 @@ test('recordCompletedCompaction scrubs pre-compaction memory and promptHash from
       promptHash: 'old-hash',
       delivery: { id: 'd2', promptHash: 'old-hash' },
     },
-    pendingInferredCompaction: { compactionId: 'cmp-42', session: null, model: 'm1', size: 262_000, postUsage: 30_000 },
+    pendingInferredCompaction: { compactionId: 'cmp-42', session: null, model: 'm1', size: 262_000, used: 30_000 },
   }
   adapter.recordCompletedCompaction(live)
   assert.equal(live.compactions, 1)
@@ -2184,4 +2184,46 @@ test('recordCompletedCompaction scrubs pre-compaction memory and promptHash from
   adapter.observe(live, { type: 'compaction', status: 'started', compactionId: 'cmp-42' })
   adapter.observe(live, { type: 'compaction', status: 'completed', compactionId: 'cmp-42' })
   assert.equal(live.compactions, 1, 'same-compactionId delayed started+completed must not double count')
+})
+
+test('delayed started for inferred op-a does not swallow distinct op-b completed and still deduplicates op-a completed', async () => {
+  const events = []
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    record: () => ({}),
+    saveRecord: () => {},
+    onCompaction: (id, info) => events.push([id, info]),
+  })
+  const engineSession = { id: 'es-2' }
+  const live = {
+    sessionId: 's-interleaved',
+    route: 'local-acp-test',
+    spec: { kind: 'acp' },
+    engineSession,
+    model: 'm1',
+    context: { used: 30_000, size: 262_000 },
+    compactions: 1,
+    promptHash: 'after-op-a-hash',
+    pendingInferredCompaction: { compactionId: 'op-a', session: engineSession, model: 'm1', size: 262_000, used: 30_000 },
+  }
+
+  // Delayed start arrives for already-inferred op-a.
+  adapter.observe(live, { type: 'compaction', status: 'started', compactionId: 'op-a' })
+  assert.equal(live.compacting?.alreadyCounted, true)
+  assert.equal(live.compacting?.compactionId, 'op-a')
+
+  // Distinct completion-only notice for op-b arrives before op-a finishes -> must be counted and refresh prompt/memory.
+  adapter.observe(live, { type: 'compaction', status: 'completed', compactionId: 'op-b' })
+  assert.equal(live.compactions, 2, 'distinct op-b completion must be counted')
+  assert.equal(live.promptHash, undefined, 'distinct op-b completion must invalidate promptHash')
+  assert.equal(events.length, 1)
+  assert.equal(live.compacting?.compactionId, 'op-a', 'op-a correlation must remain intact for its matching completion')
+  assert.equal(live.pendingInferredCompaction?.compactionId, 'op-a')
+
+  // Matching delayed completion for op-a arrives -> still deduplicated and clears state cleanly.
+  adapter.observe(live, { type: 'compaction', status: 'completed', compactionId: 'op-a' })
+  assert.equal(live.compactions, 2, 'delayed op-a completion must still be deduplicated')
+  assert.equal(events.length, 1)
+  assert.equal(live.compacting, undefined)
+  assert.equal(live.pendingInferredCompaction, undefined)
 })
