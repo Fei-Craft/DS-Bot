@@ -1278,7 +1278,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null
     observer?.observe(node)
     return () => { observer?.disconnect(); chatRoom.setWorkbenchLeft(null) }
-  }, [placement, leaving, covers, pane.id, fixedColumn])
+  }, [placement, leaving, covers, pane.id, fixedColumn, dragging])
   const opener = useRef(null)
   useLayoutEffect(() => {
     opener.current = openerBeforeOpen({ panel: root.current, active: typeof document === 'undefined' ? null : document.activeElement })
@@ -1516,6 +1516,12 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   useLayoutEffect(() => { if (instant || leaving) flight.finish() }, [instant, leaving])
   useEffect(() => flight.finish, [])
 
+  const resizeState = useRef({ placement, covers, leaving })
+  resizeState.current = { placement, covers, leaving }
+  useLayoutEffect(() => {
+    if (leaving || covers || placement === 'fullscreen' || placement === 'window') dragCleanup.current?.()
+  }, [leaving, covers, placement])
+
   // A drag writes the width into the panel's and the column's own inline styles each
   // frame (each restyles one element) and renders once, on release.
   const startResize = (event) => {
@@ -1524,8 +1530,9 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     const panel = root.current
     const grip = event.currentTarget
     grip.setPointerCapture?.(event.pointerId)
-    const workbench = placement === 'workbench'
-    const drawer = placement === 'drawer'
+    const startPlacement = placement
+    const workbench = startPlacement === 'workbench'
+    const drawer = startPlacement === 'drawer'
     const range = workbench
       // The conversation keeps whatever the panel's own minimum leaves it.
       ? [WORKBENCH_CHAT.min, Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, window.innerWidth - panel.getBoundingClientRect().left - panelMinWidthOf(view)))]
@@ -1537,7 +1544,27 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     chatRoom.hold(true)
     const columns = workbench || drawer ? [] : chatRoom.columns()
     for (const column of columns) chatRoom.setColumnTransition(column, 'none')
+    const dragInvalid = () => {
+      const cur = resizeState.current
+      return cur.leaving || cur.covers || cur.placement !== startPlacement
+    }
+    const ends = ['pointerup', 'pointercancel', 'lostpointercapture']
+    const cleanup = () => {
+      dragCleanup.current = null
+      grip.removeEventListener('pointermove', onMove)
+      for (const name of ends) grip.removeEventListener(name, onEnd)
+      for (const column of columns) column.style.removeProperty('margin-right')
+      chatRoom.clearColumnTransitions(columns)
+      panel?.style.removeProperty('width')
+    }
+    const cancelDrag = () => {
+      cleanup()
+      if (workbench) chatRoom.setWorkbenchLeft(null)
+      chatRoom.hold(false)
+      setDragging(false)
+    }
     const onMove = (move) => {
+      if (dragInvalid()) { cancelDrag(); return }
       // The workbench's divider sits between the panel and the conversation: moving it
       // right hands the conversation less room, left more.
       next = workbench
@@ -1553,17 +1580,10 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
       if (columns.length === 0) chatRoom.setRight(next)
       for (const column of columns) column.style.setProperty('margin-right', `${next}px`, 'important')
     }
-    const ends = ['pointerup', 'pointercancel', 'lostpointercapture']
-    const cleanup = () => {
-      dragCleanup.current = null
-      grip.removeEventListener('pointermove', onMove)
-      for (const name of ends) grip.removeEventListener(name, onEnd)
-      for (const column of columns) column.style.removeProperty('margin-right')
-      chatRoom.clearColumnTransitions(columns)
-      panel?.style.removeProperty('width')
-    }
     const onEnd = (end) => {
+      if (dragInvalid()) { cancelDrag(); return }
       if (end.type === 'pointerup') onMove(end)
+      if (dragInvalid()) { cancelDrag(); return }
       cleanup()
       // Hand the width back to the rule and the panel's variable in the same frame.
       if (!workbench) {
@@ -1577,7 +1597,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
       setWidth(next)
       try { localStorage.setItem(WIDTH_KEY, String(next)) } catch { /* storage unavailable */ }
     }
-    dragCleanup.current = cleanup
+    dragCleanup.current = cancelDrag
     grip.addEventListener('pointermove', onMove)
     for (const name of ends) grip.addEventListener(name, onEnd)
   }

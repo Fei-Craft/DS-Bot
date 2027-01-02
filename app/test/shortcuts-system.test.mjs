@@ -774,6 +774,7 @@ test('Side App window handles Ctrl+W/Ctrl+R on Win/Linux while respecting xterm 
   const actions = {
     closeWorkspaceTab: tab => calls.push(['closeWorkspaceTab', tab]),
     closeSideChat: side => calls.push(['closeSideChat', side]),
+    closeWorker: (id, workerId) => calls.push(['closeWorker', id, workerId]),
     browserCloseTab: (owner, tab) => calls.push(['browserCloseTab', owner, tab]),
     browserCommand: (tab, cmd) => calls.push(['browserCommand', tab, cmd]),
     closePanel: () => calls.push(['closePanel']),
@@ -833,6 +834,25 @@ test('Side App window handles Ctrl+W/Ctrl+R on Win/Linux while respecting xterm 
   assert.equal(handleSideAppKeyDown(brR, { isMac: false, state: browserState, actions }), true)
   assert.deepEqual(calls, [['browserCommand', 'tab-1', 'reload']])
 
+  // Detached worker session: Ctrl+W closes the Worker tab (via strip callback first, else closeWorker), not the whole panel.
+  calls.length = 0
+  actions.closeWorker = (id, workerId) => calls.push(['closeWorker', id, workerId])
+  const workerState = { ...baseState, pane: { id: 'b1', view: 'worker', worker: 'w1' } }
+  const workerStripW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(workerStripW, {
+    isMac: false, state: workerState, actions,
+    closeActivePanelTab: key => { calls.push(['closeActivePanelTab', key]); return true },
+  }), true)
+  assert.deepEqual(calls, [['closeActivePanelTab', 'worker:w1']])
+
+  calls.length = 0
+  const workerFallbackW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(workerFallbackW, {
+    isMac: false, state: workerState, actions,
+    closeActivePanelTab: () => false,
+  }), true)
+  assert.deepEqual(calls, [['closeWorker', 'b1', 'w1']])
+
   // Detached side chat: Ctrl+W dismisses the panel non-destructively and never deletes the side chat.
   calls.length = 0
   const sideChatState = { ...baseState, pane: { id: 'b1', view: 'side', side: 'side-1' } }
@@ -862,6 +882,7 @@ test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, bro
   const actions = {
     closeWorkspaceTab: tab => calls.push(['closeWorkspaceTab', tab]),
     closeSideChat: side => calls.push(['closeSideChat', side]),
+    closeWorker: (id, workerId) => calls.push(['closeWorker', id, workerId]),
     browserCloseTab: (owner, tab) => calls.push(['browserCloseTab', owner, tab]),
     browserCommand: (tab, cmd) => calls.push(['browserCommand', tab, cmd]),
     closePanel: () => calls.push(['closePanel']),

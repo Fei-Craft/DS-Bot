@@ -93994,7 +93994,7 @@ function BootFailed({ actions }) {
     typeof actions.setSurface === "function" ? (0, import_react80.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
   );
 }
-var SIDEBAR_ROSTER_FIELDS = "ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth".split(" ");
+var SIDEBAR_ROSTER_FIELDS = "ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth prefs".split(" ");
 function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react80.useRef)(null);
@@ -143502,15 +143502,29 @@ function replaceTab(subject, oldKey, newKey) {
   if (next !== order) saveOrder(subject, next);
 }
 var orders = null;
+var ordersRaw = void 0;
 var readOrders = () => {
-  if (orders !== null) return orders;
-  orders = /* @__PURE__ */ Object.create(null);
+  let raw;
+  let readable = false;
   try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(STORAGE.panelTabs) ?? "null");
-    for (const [subject, keys] of Object.entries(saved ?? {})) {
-      if (Array.isArray(keys)) orders[subject] = keys.filter((key) => typeof key === "string");
+    const store = globalThis.localStorage;
+    if (typeof store?.getItem === "function") {
+      raw = store.getItem(STORAGE.panelTabs);
+      readable = true;
     }
   } catch {
+  }
+  if (orders !== null && (!readable || raw === ordersRaw)) return orders;
+  orders = /* @__PURE__ */ Object.create(null);
+  if (readable) {
+    ordersRaw = raw;
+    try {
+      const saved = JSON.parse(raw ?? "null");
+      for (const [subject, keys] of Object.entries(saved ?? {})) {
+        if (Array.isArray(keys)) orders[subject] = keys.filter((key) => typeof key === "string");
+      }
+    } catch {
+    }
   }
   return orders;
 };
@@ -143525,8 +143539,10 @@ function saveOrder(subject, order) {
   map[subject] = bounded2;
   const keys = Object.keys(map);
   while (keys.length > MAX_STORED_SUBJECTS) delete map[keys.shift()];
+  const serialized = JSON.stringify(map);
   try {
-    globalThis.localStorage?.setItem(STORAGE.panelTabs, JSON.stringify(map));
+    globalThis.localStorage?.setItem(STORAGE.panelTabs, serialized);
+    ordersRaw = serialized;
   } catch {
   }
 }
@@ -146704,7 +146720,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       observer2?.disconnect();
       chatRoom.setWorkbenchLeft(null);
     };
-  }, [placement, leaving, covers, pane.id, fixedColumn]);
+  }, [placement, leaving, covers, pane.id, fixedColumn, dragging]);
   const opener2 = (0, import_react167.useRef)(null);
   (0, import_react167.useLayoutEffect)(() => {
     opener2.current = openerBeforeOpen({ panel: root.current, active: typeof document === "undefined" ? null : document.activeElement });
@@ -146955,14 +146971,20 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
     if (instant || leaving) flight.finish();
   }, [instant, leaving]);
   (0, import_react167.useEffect)(() => flight.finish, []);
+  const resizeState = (0, import_react167.useRef)({ placement, covers, leaving });
+  resizeState.current = { placement, covers, leaving };
+  (0, import_react167.useLayoutEffect)(() => {
+    if (leaving || covers || placement === "fullscreen" || placement === "window") dragCleanup.current?.();
+  }, [leaving, covers, placement]);
   const startResize = (event) => {
     if (event.button !== 0 || leaving || covers || placement === "fullscreen" || placement === "window") return;
     event.preventDefault();
     const panel = root.current;
     const grip = event.currentTarget;
     grip.setPointerCapture?.(event.pointerId);
-    const workbench = placement === "workbench";
-    const drawer = placement === "drawer";
+    const startPlacement = placement;
+    const workbench = startPlacement === "workbench";
+    const drawer = startPlacement === "drawer";
     const range = workbench ? [WORKBENCH_CHAT.min, Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, window.innerWidth - panel.getBoundingClientRect().left - panelMinWidthOf(view)))] : drawer ? coverRangeOf(view, room2) : widthRange(view, room2);
     const from = { x: event.clientX, width: workbench ? chatWidth : panelWidth };
     let next = from.width;
@@ -146971,7 +146993,30 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
     chatRoom.hold(true);
     const columns2 = workbench || drawer ? [] : chatRoom.columns();
     for (const column of columns2) chatRoom.setColumnTransition(column, "none");
+    const dragInvalid = () => {
+      const cur = resizeState.current;
+      return cur.leaving || cur.covers || cur.placement !== startPlacement;
+    };
+    const ends = ["pointerup", "pointercancel", "lostpointercapture"];
+    const cleanup = () => {
+      dragCleanup.current = null;
+      grip.removeEventListener("pointermove", onMove);
+      for (const name of ends) grip.removeEventListener(name, onEnd);
+      for (const column of columns2) column.style.removeProperty("margin-right");
+      chatRoom.clearColumnTransitions(columns2);
+      panel?.style.removeProperty("width");
+    };
+    const cancelDrag = () => {
+      cleanup();
+      if (workbench) chatRoom.setWorkbenchLeft(null);
+      chatRoom.hold(false);
+      setDragging(false);
+    };
     const onMove = (move) => {
+      if (dragInvalid()) {
+        cancelDrag();
+        return;
+      }
       next = workbench ? fitWidth(from.width - (move.clientX - from.x), range) : fitWidth(from.width + from.x - move.clientX, range);
       if (workbench) {
         panel.style.setProperty("--bt-workbench-chat", `${next}px`);
@@ -146983,17 +147028,16 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       if (columns2.length === 0) chatRoom.setRight(next);
       for (const column of columns2) column.style.setProperty("margin-right", `${next}px`, "important");
     };
-    const ends = ["pointerup", "pointercancel", "lostpointercapture"];
-    const cleanup = () => {
-      dragCleanup.current = null;
-      grip.removeEventListener("pointermove", onMove);
-      for (const name of ends) grip.removeEventListener(name, onEnd);
-      for (const column of columns2) column.style.removeProperty("margin-right");
-      chatRoom.clearColumnTransitions(columns2);
-      panel?.style.removeProperty("width");
-    };
     const onEnd = (end) => {
+      if (dragInvalid()) {
+        cancelDrag();
+        return;
+      }
       if (end.type === "pointerup") onMove(end);
+      if (dragInvalid()) {
+        cancelDrag();
+        return;
+      }
       cleanup();
       if (!workbench) {
         if (!drawer) chatRoom.setRight(next);
@@ -147017,7 +147061,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       } catch {
       }
     };
-    dragCleanup.current = cleanup;
+    dragCleanup.current = cancelDrag;
     grip.addEventListener("pointermove", onMove);
     for (const name of ends) grip.addEventListener(name, onEnd);
   };

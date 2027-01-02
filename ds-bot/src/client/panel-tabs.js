@@ -142,15 +142,28 @@ export function replaceTab(subject, oldKey, newKey) {
 }
 
 let orders = null
+let ordersRaw = undefined
 const readOrders = () => {
-  if (orders !== null) return orders
-  orders = Object.create(null)
+  let raw
+  let readable = false
   try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(STORAGE.panelTabs) ?? 'null')
-    for (const [subject, keys] of Object.entries(saved ?? {})) {
-      if (Array.isArray(keys)) orders[subject] = keys.filter(key => typeof key === 'string')
+    const store = globalThis.localStorage
+    if (typeof store?.getItem === 'function') {
+      raw = store.getItem(STORAGE.panelTabs)
+      readable = true
     }
-  } catch { /* storage unavailable or damaged: tabs fall back to opening order */ }
+  } catch { /* storage unavailable or damaged: tabs fall back to in-memory/opening order */ }
+  if (orders !== null && (!readable || raw === ordersRaw)) return orders
+  orders = Object.create(null)
+  if (readable) {
+    ordersRaw = raw
+    try {
+      const saved = JSON.parse(raw ?? 'null')
+      for (const [subject, keys] of Object.entries(saved ?? {})) {
+        if (Array.isArray(keys)) orders[subject] = keys.filter(key => typeof key === 'string')
+      }
+    } catch { /* damaged storage falls back to opening order */ }
+  }
   return orders
 }
 const NO_ORDER = Object.freeze([])
@@ -164,5 +177,9 @@ export function saveOrder(subject, order) {
   map[subject] = bounded
   const keys = Object.keys(map)
   while (keys.length > MAX_STORED_SUBJECTS) delete map[keys.shift()]
-  try { globalThis.localStorage?.setItem(STORAGE.panelTabs, JSON.stringify(map)) } catch { /* storage unavailable */ }
+  const serialized = JSON.stringify(map)
+  try {
+    globalThis.localStorage?.setItem(STORAGE.panelTabs, serialized)
+    ordersRaw = serialized
+  } catch { /* storage unavailable */ }
 }

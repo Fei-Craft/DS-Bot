@@ -30,6 +30,7 @@ const feed = {
   },
 }
 const closeActiveTerminalRef = { current: null }
+const closeActivePanelTabRef = { current: null }
 const isMacPlatform = () => (typeof navigator !== 'undefined'
   && /mac|iphone|ipad|ipod/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? ''))
 // The hooks the panel reads: each answers from the latest snapshot.
@@ -57,6 +58,7 @@ function SideApp({ state }) {
         state: current.state,
         actions: current.actions,
         closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
+        closeActivePanelTab: expectedKey => closeActivePanelTabRef.current?.(expectedKey),
         triggerWorkspaceRefresh: () => setLocalRefreshNonce(n => n + 1),
         closeWindow: () => { void bridge?.close?.() },
       })
@@ -80,6 +82,7 @@ function SideApp({ state }) {
       useBrowserTabs: select(sources.tabs ?? EMPTY_TABS), useBrowserPages: select(sources.pages), useBrowserHolds: select(sources.holds),
       workspace: {
         tabs, active, menuItems: [], browserId: state.browserId,
+        closeActiveRef: closeActivePanelTabRef,
         onSelect: actions.setRightPanelTab, onCloseTab: actions.closeWorkspaceTab,
         render: (_, visible) => h(Suspense, { fallback: null }, h(Workspace, {
           sessionId: state.sessionId, panel, team, visible, readOnly: Boolean(roster.readOnly),

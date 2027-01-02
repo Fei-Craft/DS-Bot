@@ -50,18 +50,19 @@ function sideAppBrowserOwner(state) {
   return state.roster?.byId?.[state.pane.id]?.id ?? state.pane.id
 }
 
-export function closeSideAppSurface({ state, actions, closeActiveTerminal } = {}) {
+export function closeSideAppSurface({ state, actions, closeActiveTerminal, closeActivePanelTab } = {}) {
   const pane = state?.pane
   if (!pane?.id) return false
   if (pane.view === 'workspace') {
     const tab = sideAppVisibleWorkspaceTab(state.panel)
     if (tab === 'terminal') {
       const result = closeActiveTerminal?.()
-      if (result === 'closed-subtab') return true
+      if (result === 'closed-subtab' || closeActivePanelTab?.('ws:terminal') === true) return true
       actions?.closeWorkspaceTab?.('terminal')
       return true
     }
     if (tab) {
+      if (closeActivePanelTab?.(`ws:${tab}`) === true) return true
       actions?.closeWorkspaceTab?.(tab)
       return true
     }
@@ -73,6 +74,14 @@ export function closeSideAppSurface({ state, actions, closeActiveTerminal } = {}
     actions?.closePanel?.()
     return true
   }
+  if (pane.view === 'worker') {
+    const expectedKey = pane.worker ? `worker:${pane.worker}` : undefined
+    if (closeActivePanelTab?.(expectedKey) === true) return true
+    if (pane.worker && typeof actions?.closeWorker === 'function') actions.closeWorker(pane.id, pane.worker)
+    else actions?.closePanel?.()
+    return true
+  }
+  if (closeActivePanelTab?.() === true) return true
   if (pane.view === 'browser') {
     const ownerId = sideAppBrowserOwner(state)
     const activeTab = ownerId ? state.sources?.tabs?.[ownerId]?.active : null
@@ -103,14 +112,14 @@ export function reloadSideAppSurface({ state, actions, triggerWorkspaceRefresh }
   return false
 }
 
-export function handleSideAppKeyDown(event, { isMac, state, actions, closeActiveTerminal, triggerWorkspaceRefresh, closeWindow } = {}) {
+export function handleSideAppKeyDown(event, { isMac, state, actions, closeActiveTerminal, closeActivePanelTab, triggerWorkspaceRefresh, closeWindow } = {}) {
   const focusEl = (typeof document !== 'undefined' ? document.activeElement : null) || event?.target
   const inTerminal = Boolean(focusEl && typeof focusEl.closest === 'function' && focusEl.closest('.xterm'))
   if (isSurfaceCloseKeyEvent(event, isMac)) {
     if (!isMac && inTerminal) return false
     event.preventDefault?.()
     event.stopPropagation?.()
-    if (!closeSideAppSurface({ state, actions, closeActiveTerminal })) closeWindow?.()
+    if (!closeSideAppSurface({ state, actions, closeActiveTerminal, closeActivePanelTab })) closeWindow?.()
     return true
   }
   if (isSurfaceReloadKeyEvent(event, isMac)) {
