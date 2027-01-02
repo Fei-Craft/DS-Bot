@@ -20,7 +20,7 @@ const execFileP = promisify(execFile)
 // exact case, so a lowercase handshake gets a 404. And like the real gateway it
 // refuses an aibot_send_msg without a non-empty string chatid: the conversation
 // id travels in `chatid` for group and direct chats alike, never in `userid`.
-async function fakeWecom({ rejectStatus, subscribeReply, respondReply } = {}) {
+async function fakeWecom({ rejectStatus, subscribeReply, respondReply, ackDelayMs } = {}) {
   const packets = []
   const upgrades = []
   const wss = await fakeWsServer({
@@ -41,10 +41,12 @@ async function fakeWecom({ rejectStatus, subscribeReply, respondReply } = {}) {
         if (packet.cmd === 'aibot_subscribe') {
           ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...(subscribeReply ?? { errcode: 0, errmsg: 'ok' }) }))
         }
-        if (packet.cmd === 'aibot_respond_msg') {
+        if (packet.cmd === 'aibot_respond_msg' || packet.cmd === 'aibot_respond_update_msg') {
           const reply = typeof respondReply === 'function' ? respondReply(packet) : (respondReply ?? { errcode: 0, errmsg: 'ok' })
           if (reply !== undefined) {
-            ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply }))
+            const frame = JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply })
+            if (ackDelayMs) setTimeout(() => ws.send(frame), ackDelayMs)
+            else ws.send(frame)
           }
         }
         if (packet.cmd === 'aibot_send_msg') {
@@ -158,6 +160,178 @@ test('a single chat is direct, a template-card event reports the action', async 
   assert.equal(messages[0].chat.kind, 'direct')
   assert.equal(messages[0].chat.key, 'u1')
   assert.equal(actions[0].data, 'q:q1:0')
+})
+
+// A question with buttons rides a vote_interaction card: text_notice renders no
+// interactive fields on smart robots (button_selection is silently dropped), so
+// the checkbox card with a submit button is the only shape that answers.
+test('a question with buttons sends a vote_interaction checkbox card', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which card?\n1. 910\n2. 910B',
+    buttons: [{ data: 'q:q1:0', label: '910' }, { data: 'q:q1:1', label: '910B' }],
+  })
+  const sent = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.ok(sent, 'the card went out')
+  assert.equal(sent.body.chatid, 'u1')
+  assert.equal(sent.body.msgtype, 'template_card', 'the card must ride a template_card frame, not markdown')
+  const card = sent.body.template_card
+  assert.equal(card.card_type, 'vote_interaction')
+  assert.equal(card.main_title.title, 'Chief asks')
+  assert.equal(card.main_title.desc, 'Which card?')
+  assert.equal(card.checkbox.question_key, 'choice')
+  assert.equal(card.checkbox.mode, 0)
+  assert.deepEqual(card.checkbox.option_list, [{ id: 'q:q1:0', text: '910' }, { id: 'q:q1:1', text: '910B' }])
+  assert.deepEqual(card.submit_button, { text: '提交', key: 'submit' })
+  assert.equal(card.button_selection, undefined)
+})
+
+// A multi-select question renders the mode-1 checkbox card, and the official
+// "<=11 chars" per option is a soft suggestion: labels reach the client whole
+// (the client ellipsizes what a line cannot hold) instead of being sliced
+// mid-word before WeCom ever sees them.
+test('a multi-select question sends a mode-1 card and keeps long labels whole', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const longLabel = 'DeepSeek-V4，旗舰 MoE 架构，生产级高并发推理首选'
+  const buttons = [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: longLabel }]
+  buttons.multiSelect = true
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons,
+  })
+  const sent = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(sent.body.msgtype, 'template_card')
+  const card = sent.body.template_card
+  assert.equal(card.checkbox.mode, 1)
+  assert.equal(card.checkbox.option_list[1].text, longLabel)
+  assert.ok(card.checkbox.option_list[1].text.length > 11)
+})
+
+// WeCom renders each checkbox option on a single line and never wraps, so a
+// question whose options outgrow the card is preceded by a plain markdown
+// message holding the full text while the card stays interactive.
+test('a question with long options is preceded by a full-text markdown message', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const longLabel = 'DeepSeek-V4，旗舰 MoE 架构，生产级高并发推理首选，资源成本较高'
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: `Chief asks: Which model?\n1. ${longLabel}`,
+    buttons: [{ data: 'q:q1:0', label: longLabel }],
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown !== undefined))
+  assert.ok(detail.body.markdown.content.includes(longLabel), 'the full text reached the chat as markdown')
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  assert.equal(card.body.template_card.card_type, 'vote_interaction', 'the card still went out after the detail')
+  assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the detail preceded the card')
+})
+
+// A checkbox vote answers with selected_items whose option ids are the button
+// data payloads, and the fields arrive FLAT on body.event under "eventtype".
+// The submit event greys the card out through the same req_id AFTER the core
+// accepted the action — update_template_card must land inside WeCom's
+// 5-second window — with the pick highlighted, and the core receives the picks
+// as one comma-composed "q:<qid>:i1,i2" action for a multi-select vote.
+test('a vote event greys the card out and reports the composed multi-pick', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: Object.assign([{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }], { multiSelect: true }),
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-vote' },
+    body: {
+      msgid: 'm-vote', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0', 'q:q1:1'] } }] },
+      },
+    },
+  })
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  assert.ok(update, 'the grey-out update went out')
+  assert.equal(update.headers.req_id, 'req-vote', 'the update rides the event req_id')
+  const grey = update.body.template_card
+  assert.equal(grey.card_type, 'vote_interaction')
+  assert.equal(update.body.msgtype, undefined, 'the grey-out rides update_template_card, no msgtype')
+  assert.equal(grey.task_id, taskId)
+  assert.equal(grey.checkbox.disable, true)
+  assert.equal(grey.checkbox.mode, 1)
+  assert.deepEqual(grey.checkbox.option_list.map(o => o.is_checked), [true, true], 'the pick stays visible')
+  assert.equal(await until(() => actions.length === 1) && actions[0].data, 'q:q1:0,1', 'the multi-pick composes into one action')
+})
+
+// The core owns authorization: when it rejects the action (an unpaired group
+// member, a stale card), the card must stay untouched — greying it out
+// unconditionally let a stranger disable the card for everyone in a group.
+test('a rejected action never greys the card out', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async () => false, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const taskId = card.body.template_card.task_id
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-vote' },
+    body: {
+      msgid: 'm-vote', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: taskId,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  })
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'the rejected action left the card interactive')
+})
+
+// The gateway limits option text to 128 UTF-8 bytes: a pure-CJK label at 60
+// chars is 180 bytes and would be refused. The truncation walks code points,
+// so it never splits a surrogate pair either.
+test('an option label is truncated on a UTF-8 byte budget without splitting code points', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const cjk = '深'.repeat(45) // 45 chars = 135 UTF-8 bytes
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: cjk }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const text = card.body.template_card.checkbox.option_list[0].text
+  assert.ok(Buffer.byteLength(text, 'utf8') <= 120, `the label fits the byte budget (got ${Buffer.byteLength(text, 'utf8')})`)
+  assert.ok(text.endsWith('深'), 'the cut lands on a code point boundary')
+  assert.ok(text.length < 45, 'the label was actually shortened')
 })
 
 // The official contract: 用户在群聊中@机器人或向机器人发送单聊消息时推送回调 —
@@ -1571,6 +1745,801 @@ test('a send started synchronously inside onMessage does not deadlock', async (t
   assert.equal(respond.headers.req_id, 'req-sync')
 })
 
+// ---- Re-review round (2026-12-07): P2 findings ----
+
+// End to end in a group: an unpaired member's submit is rejected by the core,
+// and a rejected action must leave the card interactive for the paired ones —
+// the grey-out frame carries no userids in groups, so sending it anyway would
+// lock the whole group out of the card.
+test("an unpaired group member's rejected submit never greys the group card out", async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return false }, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'g1', kind: 'group' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-group' },
+    body: {
+      msgid: 'm-group', chattype: 'group', chatid: 'g1', from: { userid: 'stranger' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:1'] } }] },
+      },
+    },
+  })
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'the rejected group action left the card interactive')
+  assert.equal(actions.length, 1, 'the action still reached the core for its authorization decision')
+  assert.equal(actions[0].chat.kind, 'group')
+})
+
+// The registry entry dies with the restart or the 30-minute budget, but the
+// core's acceptance stands: grey the card out from what the event itself
+// carries instead of leaving an answered card clickable.
+test('a submit for a card without a registry entry still greys the card out from the event', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const warns = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), log: { warn: (...args) => warns.push(args.join(' ')) } }, { onMessage: () => {}, onAction: async () => true, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-stale' },
+    body: {
+      msgid: 'm-stale', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: 'dsbot_q_gone',
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q9:0'] } }] },
+      },
+    },
+  })
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  assert.equal(update.body.template_card.checkbox.disable, true, 'the stale card still gets greyed out')
+  assert.deepEqual(update.body.template_card.checkbox.option_list.map(o => o.is_checked), [true], 'the pick stays visible')
+  assert.equal(update.body.template_card.main_title.title, '已提交')
+  assert.ok(warns.some(line => line.includes('dsbot_q_gone')), 'the missing registry entry is logged')
+})
+
+// A submit with nothing selected has no answer for the core: answer the user
+// on the event's own passive channel instead of forwarding a bare 'submit'.
+test('an empty submit asks the user to pick first and never reaches the core', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-empty' },
+    body: {
+      msgid: 'm-empty', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: 'dsbot_q_x', event_key: 'submit' },
+    },
+  })
+  const hint = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg'))
+  assert.equal(hint.headers.req_id, 'req-empty', 'the hint rides the event req_id')
+  assert.equal(hint.body.msgtype, 'markdown', 'the hint carries a wire msgtype')
+  assert.ok(hint.body.markdown.content.includes('未选择任何选项'), 'the hint names the problem')
+  assert.equal(actions.length, 0, 'the empty submit never reached the core')
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'nothing was greyed out')
+})
+
+// The gateway replays card events: the same msgid must run the action once and
+// grey the card out once, whatever the transport retries.
+test('a replayed card event runs the action once', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async action => { actions.push(action); return true }, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: 'Chief asks: Which model?',
+    buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }],
+  })
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const event = {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-vote' },
+    body: {
+      msgid: 'm-vote-replay', chattype: 'single', from: { userid: 'u1' },
+      event: {
+        eventtype: 'template_card_event',
+        task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] },
+      },
+    },
+  }
+  fake.push(ws, event)
+  const update = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_update_msg'))
+  fake.push(ws, { ...event, headers: { req_id: 'req-vote-2' } })
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(actions.length, 1, 'the replayed msgid did not run the action again')
+  assert.equal(fake.packets.filter(packet => packet.cmd === 'aibot_respond_update_msg').length, 1, 'the grey-out went out once')
+  assert.equal(update.headers.req_id, 'req-vote')
+})
+
+// A long approval must stay readable before it is approved: the full text goes
+// out as a plain markdown detail ahead of the card, and the shortened primary
+// argument rides the card desc through buttons.approvalPath.
+test('a long approval sends the full text as detail before the card and shows the short path on it', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const longCommand = 'sh -c "cat ' + 'deep/'.repeat(30) + 'nested/config.yaml"'
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: `审批请求：写入文件 — 修改生产配置\n${longCommand}\n${'详细说明。'.repeat(40)}`,
+    buttons: Object.assign([{ data: 'a:a1:allow', label: '允许' }, { data: 'a:a1:reject', label: '拒绝' }], { approvalPath: 'prod/config.yaml' }),
+  })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail.body.markdown.content.includes(longCommand), 'the full command is readable in the plain detail')
+  const card = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.template_card !== undefined))
+  const detailIndex = fake.packets.indexOf(detail)
+  const cardIndex = fake.packets.indexOf(card)
+  assert.ok(detailIndex < cardIndex, 'the detail precedes the card')
+  assert.ok(card.body.template_card.main_title.desc.startsWith('prod/config.yaml ｜ 写入文件'), 'the desc opens with the short path')
+  assert.ok(card.body.template_card.main_title.desc.endsWith('…'), 'the desc stays inside the card budget')
+})
+
+// ---- Real-time typing (the core streams text-delta through the feed) ----
+
+const cardShapeOf = (packet) => {
+  const { task_id, ...card } = packet.body.template_card
+  return JSON.stringify({ msgtype: packet.body.msgtype, card })
+}
+
+// The hard acceptance rule: typing must not change what the existing card and
+// approval paths put on the wire. The same reply is sent twice over two fresh
+// connections — once straight (typing off), once after feeding typing frames —
+// and the card frames must be byte-identical apart from the random task_id.
+test('a card answer produces the identical card frame with typing on and off', async (t) => {
+  const message = { text: ' Chief asks: Which model?', buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }] }
+  const run = async () => {
+    const fake = await fakeWecom()
+    const statuses = []
+    const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => { handle.stop(); fake.close() })
+    await until(() => fake.sockets[0])
+    await until(() => statuses.some(status => status.state === 'ready'))
+    await handle.send({ key: 'u1', kind: 'direct' }, message)
+    await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
+    return fake.packets.filter(packet => packet.body?.template_card !== undefined)
+  }
+  const plainCards = await run()
+  assert.equal(plainCards.length, 1)
+  const typedCards = await (async () => {
+    const fake = await fakeWecom()
+    const statuses = []
+    const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => { handle.stop(); fake.close() })
+    const ws = await until(() => fake.sockets[0])
+    await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
+    handle.onReplyStream('u1', ' Chief asks: Which', 'chunk')
+    const opened = await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.msgtype === 'stream'))
+    assert.ok(opened, 'the typing stream actually opened')
+    await handle.send({ key: 'u1', kind: 'direct' }, { ...message, replyOfSession: 'sess-t' })
+    await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
+    await new Promise(done => setTimeout(done, 150))
+    return fake.packets.filter(packet => packet.body?.template_card !== undefined)
+  })()
+  assert.equal(typedCards.length, 1)
+  assert.equal(cardShapeOf(typedCards[0]), cardShapeOf(plainCards[0]), 'the card frame is byte-identical with typing on and off')
+})
+
+// Same comparison for an approval card: the escalated-tool card must survive
+// typing with its facts (short path, tool, reason) untouched.
+test('an approval card produces the identical card frame with typing on and off', async (t) => {
+  const message = {
+    text: '审批请求：写入文件 — 修改生产配置\n内容',
+    buttons: Object.assign([{ data: 'a:a1:allow', label: '允许' }, { data: 'a:a1:reject', label: '拒绝' }], { approvalPath: 'prod/config.yaml' }),
+  }
+  const run = async (typing) => {
+    const fake = await fakeWecom()
+    const statuses = []
+    const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => { handle.stop(); fake.close() })
+    const ws = await until(() => fake.sockets[0])
+    await until(() => statuses.some(status => status.state === 'ready'))
+    if (typing) {
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+      await new Promise(done => setTimeout(done, 120))
+      handle.onReplyStream('u1', '审批请求：写入文件 — 修改', 'chunk')
+      const opened = await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+      assert.ok(opened, 'the typing stream actually opened')
+    }
+    await handle.send({ key: 'u1', kind: 'direct' }, { ...message, replyOfSession: 'sess-t' })
+    await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
+    await new Promise(done => setTimeout(done, 150))
+    return fake.packets.filter(packet => packet.body?.template_card !== undefined)
+  }
+  const plainCards = await run(false)
+  const typedCards = await run(true)
+  assert.equal(cardShapeOf(typedCards[0]), cardShapeOf(plainCards[0]), 'the approval card frame is byte-identical with typing on and off')
+  const desc = JSON.parse(cardShapeOf(typedCards[0])).card.main_title.desc
+  assert.ok(desc.startsWith('prod/config.yaml'), 'the short path still opens the desc under typing')
+})
+
+// Typing frames are throttled: a burst of deltas inside one window puts at
+// most one frame on the wire, and each frame carries the accumulated text.
+test('typing frames are throttled per chat and carry the accumulated text', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 400 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
+  handle.onReplyStream('u1', 'A', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'A'))
+  handle.onReplyStream('u1', 'A very much longer beginning', 'chunk')
+  handle.onReplyStream('u1', 'A very much longer beginning of the answer that keeps growing', 'chunk')
+  await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length === 2)
+  await new Promise(done => setTimeout(done, 150))
+  const frames = fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)
+  assert.equal(frames.length, 2, 'the first frame goes out at once, the window lands one accumulated frame')
+  assert.equal(frames[0].body.stream.content, 'A', 'the first frame is immediate')
+  assert.ok(frames[1].body.stream.content.startsWith('A very much longer'), 'the accumulated frame carries the latest text')
+  // After the throttle window a new delta goes out as its own frame.
+  await new Promise(done => setTimeout(done, 450))
+  handle.onReplyStream('u1', `${'A very much longer beginning of the answer that keeps growing'} — and here the tail arrives in force`, 'chunk')
+  const later = await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length === 3)
+  assert.ok(later, 'the next window emits its own frame')
+})
+
+// The finish frame closes the stream with the real answer: no markdown chunk
+// duplicates it, and the ordinary loop still runs when typing never started.
+test('a reply during typing finishes the stream with the full text', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120)) // the callback frame crosses the fake socket asynchronously
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-a' })
+  await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
+  const finish = fake.packets.find(packet => packet.body?.stream?.finish === true)
+  assert.equal(finish.body.stream.content, 'The complete final answer', 'the finish carries the real answer')
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'markdown'), false, 'no markdown chunk duplicates the streamed text')
+  assert.equal(fake.packets.find(packet => packet.body?.msgtype === 'stream').body.stream.finish, false, 'the stream opened unfinished')
+})
+
+// Degradation: without a passive req_id (no callback yet) typing stays silent,
+// and a gateway rate limit stops the typing for that chat at once while the
+// reply keeps its ordinary path.
+test('typing degrades silently without a passive channel or under rate limiting', async (t) => {
+  const fake = await fakeWecom({ respondReply: undefined })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // A chat that never sent an inbound message has no callback req_id: typing
+  // must stay completely silent (an active send cannot open a stream).
+  handle.onReplyStream('u-ghost', 'nobody asked for this', 'chunk')
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_msg' || packet.cmd === 'aibot_send_msg'), false, 'no wire traffic for a chat without a callback')
+  // Rate-limited typing stops for the chat; the stream id stays consistent.
+  // Only the typing frames (stream, finish:false) are rate-limited; the
+  // reply's own frames must go through, proving the fallback keeps working.
+  const limited = await fakeWecom({ respondReply: packet => (packet.body?.msgtype === 'stream' && packet.body?.stream?.finish === false ? { errcode: 45011, errmsg: 'rate limited' } : { errcode: 0, errmsg: 'ok' }) })
+  const statuses2 = []
+  const handle2 = wecom.connect(FIELDS, { ...env(limited), config: { ...env(limited).config, streamThrottleMs: 30 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses2.push(s) })
+  t.after(() => { handle2.stop(); limited.close() })
+  const ws2 = await until(() => limited.sockets[0])
+  await until(() => statuses2.some(status => status.state === 'ready'))
+  limited.push(ws2, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-rl' }, body: { msgid: 'm-rl', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle2.onReplyStream('u1', 'first burst', 'chunk')
+  await until(() => limited.packets.some(packet => packet.cmd === 'aibot_respond_msg'))
+  await new Promise(done => setTimeout(done, 400)) // let the 45011 receipt land and stop typing
+  const attempts = limited.packets.filter(packet => packet.cmd === 'aibot_respond_msg').length
+  handle2.onReplyStream('u1', `${'first burst'} plus a large tail that would normally be sent`, 'chunk')
+  await new Promise(done => setTimeout(done, 250))
+  assert.equal(limited.packets.filter(packet => packet.cmd === 'aibot_respond_msg').length, attempts, 'rate-limited typing stops for the chat')
+  // The reply itself still goes out through the ordinary loop.
+  await handle2.send({ key: 'u1', kind: 'direct' }, { text: 'The reliable answer' })
+  assert.ok(await until(() => limited.packets.some(packet => packet.body?.msgtype === 'markdown')), 'the reply survived the rate limit')
+})
+
+// W17 regression: WeCom pushes ONLY the group messages that @-ed the bot and
+// puts no reliable mention flag on the wire (the official SDK types define
+// none). The adapter must therefore mark every pushed group message as
+// mentioned — the guessed `mention_robot` field never existed, and the core
+// silently dropped every group mention.
+test('a pushed group message is always treated as mentioned and answered by its chatid', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: async m => { messages.push(m) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g-msg' }, body: { msgid: 'm-g', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1', name: 'U1' }, text: { content: '介绍一下你' } } })
+  const msg = await until(() => messages.find(m => m.chat.key === 'g1'))
+  assert.ok(msg, 'the group message reached the core')
+  assert.equal(msg.mentioned, true, 'a pushed group message is always mentioned (no reliable wire flag exists)')
+  assert.equal(msg.chat.kind, 'group')
+  await handle.send({ key: 'g1', kind: 'group' }, { text: '群聊回复正常' })
+  // The group callback remembers its passive req_id, so the reply rides the
+  // callback channel (aibot_respond_msg) rather than an active aibot_send_msg.
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_msg' && packet.headers?.req_id === 'req-g-msg' && packet.body?.markdown?.content === '群聊回复正常')), 'the group reply went out through the callback passive channel')
+})
+
+// ---- Review round on 0dfbae1f (P1-1 / P1-2 / P2-3) ----
+
+// P1-1 regression, with asynchronous gateway acks: while a typing frame is in
+// flight (unacked for 150 ms) the reply's finish frame must queue behind it on
+// the same per-req_id queue — never overtake it — and no stale typing frame
+// may follow the finish on the wire.
+test('the finish frame queues behind an in-flight typing frame and nothing follows it', async (t) => {
+  const fake = await fakeWecom({ ackDelayMs: 150 })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'Answer so far'))
+  // A second delta while the first frame is still unacked: its flush sits
+  // QUEUED on the per-req_id lock. send() must let the queued frame go first.
+  handle.onReplyStream('u1', 'Answer so far, still typing', 'chunk')
+  // The typing frame is still unacked here (150 ms delay). send() must queue
+  // the finish behind it, not transmit it directly.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-a' })
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true))
+  await new Promise(done => setTimeout(done, 400)) // let any queued-but-stale typing frame surface
+  const streamPackets = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
+  const finishAt = streamPackets.findIndex(packet => packet.body.stream.finish === true)
+  assert.ok(finishAt !== -1, 'the finish frame went out')
+  assert.equal(streamPackets[finishAt].body.stream.content, 'The complete final answer', 'the finish carries the full answer')
+  assert.equal(streamPackets.slice(finishAt + 1).length, 0, 'no typing frame follows the finish on the wire')
+  assert.equal(streamPackets[0].body.stream.content, 'Answer so far', 'the typing frame preceded the finish')
+})
+
+// P1-2 regression: the finish frame and the whole streamed reply are recorded
+// in the delivered ledger, so a core retry of the same message object is a
+// no-op instead of duplicating the reply.
+test('a core retry of a streamed reply is a no-op', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  const message = { text: 'The complete final answer', replyOfSession: 'sess-a' }
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
+  const afterFirst = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.length, afterFirst, 'the retry put nothing new on the wire')
+})
+
+// P1-2, ambiguous variant: when the finish frame left but no receipt came
+// back, the reply counts as delivered — a retry must not re-send the text on
+// top of the possibly delivered stream.
+test('an ambiguous finish counts as delivered and a retry does not duplicate', async (t) => {
+  const fake = await fakeWecom({ respondReply: packet => (packet.body?.stream?.finish === true ? undefined : { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }) })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, sendTimeoutMs: 150 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  const message = { text: 'The complete final answer', replyOfSession: 'sess-a' }
+  // Same unknown-delivery semantics as a timed-out chunk: the core drops
+  // rather than retries, so the possibly delivered reply is not duplicated.
+  await assert.rejects(() => handle.send({ key: 'u1', kind: 'direct' }, message), (error) => error?.unknown === true)
+  await new Promise(done => setTimeout(done, 400)) // the finish times out ambiguously
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'markdown'), false, 'no markdown chunks duplicated the stream')
+  const afterFirst = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.length, afterFirst, 'the retry put nothing new on the wire')
+})
+
+// Current contract (v3.1): a send on the chat closes the active typing stream
+// with the text that send delivers — detail markdown, the ask_user question
+// itself, cards and the final answer are all legitimate closures of the turn's
+// stream. A later turn must not resurrect a closed stream.
+test('a card send mid-stream closes the typing stream with the draft, and later sends never resurrect it', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'draft explanation', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'draft explanation'))
+  // Same-turn send: the card legitimately closes the turn's stream (the draft
+  // went out inside it) and fires no separate markdown duplicate.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: '先选一个', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined))
+  const finish = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true)
+  assert.ok(finish, 'the same-turn card closed the typing stream')
+  assert.equal(finish.body.stream.content, '先选一个', 'the closure carries the actual sent text (v3.1 semantics: finish = what the send delivers)')
+  const finishAt = fake.packets.indexOf(finish)
+  assert.equal(fake.packets.slice(finishAt + 1).some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false), false, 'no stale typing frame follows the closure')
+  // A LATER turn (a new inbound message already moved the passive req_id)
+  // must not resurrect or touch the closed stream: its reply takes the
+  // ordinary loop.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-turn2' }, body: { msgid: 'm-turn2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'next question' } } })
+  await new Promise(done => setTimeout(done, 150))
+  const beforeTurn2 = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'second turn answer' })
+  await until(() => fake.packets.length > beforeTurn2)
+  await new Promise(done => setTimeout(done, 200))
+  const streamFrames = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
+  assert.equal(streamFrames.length, 2, 'exactly placeholder and one closure — no resurrected stream')
+})
+
+
+// ---- Pi second round (comment 7481543948): P2-1 / P2-2 / P2-3 / P2-4 ----
+
+// P2-1: a burst of deltas during the first RTT must never send stale
+// content — frames are serialized and each carries the LATEST accumulated
+// text at transmission time (re-read under the lock), so the content is
+// monotonic and the last frame matches the final accumulation.
+test('a delta burst during the first RTT lands as one frame with the latest text', async (t) => {
+  const fake = await fakeWecom({ ackDelayMs: 200 })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'first', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  handle.onReplyStream('u1', 'first ' + 'plus second '.repeat(4), 'chunk')
+  handle.onReplyStream('u1', 'first ' + 'plus second '.repeat(4) + 'plus third and more text here', 'chunk')
+  await new Promise(done => setTimeout(done, 450)) // ack lands mid-window
+  await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'stream').length >= 2)
+  await new Promise(done => setTimeout(done, 300))
+  const frames = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
+  const contents = frames.map(packet => packet.body.stream.content)
+  assert.equal(contents[0], 'first', 'the first frame went out immediately')
+  assert.equal(contents.at(-1), 'first ' + 'plus second '.repeat(4) + 'plus third and more text here', 'the last frame carries the latest accumulation')
+  contents.forEach((text, i) => { if (i > 0) assert.ok(text.length >= contents[i - 1].length, 'frame content is monotonic') })
+})
+
+// P2-2: after a tool call the accumulator restarts from zero — the throttle
+// bookkeeping must restart with it or the stream stalls.
+test('an attempt reset restarts the throttle bookkeeping', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  // Long first attempt...
+  handle.onReplyStream('u1', 'A'.repeat(300), 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && (packet.body.stream?.content?.length ?? 0) >= 300))
+  // ...then the attempt resets and short text streams again immediately.
+  handle.onReplyStream('u1', 'B'.repeat(45), 'chunk')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'B'.repeat(45)), 40), 'the post-reset short delta was not stalled by the old lastLen')
+})
+
+// P2-3: an over-cap reply closes the open bubble with a safely truncated
+// prefix before the chunked re-send, leaving no dangling bubble.
+test('an over-cap reply closes the bubble with a truncated prefix before the chunks', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'partial streamed answer', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'partial streamed answer'))
+  const big = '很'.repeat(12000) // 36000 UTF-8 bytes > 20480 cap
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: big, replyOfSession: 'sess-a' })
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'markdown'))
+  await until(() => fake.packets.filter(packet => packet.body?.msgtype === 'markdown').length >= 2)
+  const closure = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true)
+  assert.ok(closure, 'the open bubble was closed with a truncated prefix')
+  assert.ok(Buffer.byteLength(closure.body.stream.content, 'utf8') <= 20480, 'the prefix fits the cap')
+  const chunked = fake.packets.filter(packet => packet.body?.msgtype === 'markdown').map(packet => packet.body.markdown.content).join('')
+  assert.equal(chunked, big, 'the full reply follows as chunks')
+})
+
+// P2-4: a transient card failure must not be swallowed by the ledger — the
+// retry re-sends the card instead of short-circuiting.
+test('a transient card failure after the finish is re-sent by the retry', async (t) => {
+  let cardRefusals = 0
+  const fake = await fakeWecom({ respondReply: packet => (packet.body?.template_card !== undefined && cardRefusals++ === 0 ? { errcode: 45011, errmsg: 'rate limited' } : { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }) })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'Answer so far', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream'))
+  const message = { text: 'The complete final answer', buttons: [{ data: 'q:q1:0', label: 'A' }], replyOfSession: 'sess-a' }
+  // The transient card refusal propagates out of send() — exactly what the
+  // core's retry loop sees.
+  await assert.rejects(() => handle.send({ key: 'u1', kind: 'direct' }, message), /rate limited/)
+  await new Promise(done => setTimeout(done, 200))
+  // 45011 is transient: the core retries the same message object, and the
+  // card (previously dropped by the ledger short-circuit) must go out now.
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.template_card !== undefined)), 'the retried card went out instead of being dropped')
+})
+
+
+// ---- W34/S5: a card submission opens a typing stream for the answer ----
+
+test('an accepted card submission opens a typing stream and the answer closes it', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async a => { actions.push(a); return true }, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // Question card out first (plain send), then the user submits it.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which model?', buttons: [{ data: 'q:q1:0', label: 'Qwen' }, { data: 'q:q1:1', label: 'DeepSeek' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-submit' },
+    body: { msgid: 'm-submit', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:1'] } }] } } },
+  })
+  // Accepted: grey-out + a placeholder stream on the event's req_id.
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'))
+  const placeholder = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
+  assert.ok(placeholder, 'placeholder frame exists')
+  assert.equal(placeholder.body.stream.id.startsWith('dsbot_s_'), true)
+  // The answer the core generates streams on the SAME stream id, over the
+  // event's req_id, and send() closes that same bubble with the full text.
+  handle.onReplyStream('u1', 'The answer is DeepSeek', 'chunk')
+  const typing = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.stream?.finish === false && packet.body.stream?.content === 'The answer is DeepSeek'))
+  assert.ok(typing, 'the reply streams on the event-opened stream')
+  assert.equal(typing.headers.req_id, 'req-submit', 'the typing frame rides the event req_id')
+  assert.equal(typing.body.stream.id, placeholder.body.stream.id, 'the same stream id grows')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The answer is DeepSeek', replyOfSession: 'sess-submit' })
+  const finish = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg' && packet.body?.stream?.finish === true))
+  assert.ok(finish, 'the answer closes the stream')
+  assert.equal(finish.headers.req_id, 'req-submit', 'the finish rides the event req_id')
+  assert.equal(finish.body.stream.id, placeholder.body.stream.id, 'the same stream id is closed')
+  assert.equal(finish.body.stream.content, 'The answer is DeepSeek')
+})
+
+// Replay guard: the same event msgid must not open a second stream.
+test('a replayed card event does not open a second stream', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async a => { actions.push(a); return true }, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which model?', buttons: [{ data: 'q:q1:0', label: 'Qwen' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  const event = {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-ev' },
+    body: { msgid: 'm-ev-replay', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  }
+  fake.push(ws, event)
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'))
+  fake.push(ws, { ...event, headers: { req_id: 'req-ev-2' } })
+  await new Promise(done => setTimeout(done, 250))
+  assert.equal(actions.length, 1, 'the replayed event ran the action once')
+  const streams = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
+  assert.equal(streams.length, 1, 'the replayed event did not stack a second stream')
+})
+
+// ---- W38: cross-turn typing ledger reset ----
+
+// The typing ledger (lastAt/lastLen) must reset at the turn boundary: after a
+// long answer the held lastLen equals the previous reply's length, and a new
+// turn's short deltas would sit under the min-delta gate until the new text
+// outgrew the old residue — the user saw "first question not streaming,
+// second one streaming" exactly because of this.
+test('a new turn after a shorter answer streams its longer answer on the new req_id', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 300 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first question' } } })
+  await new Promise(done => setTimeout(done, 120))
+  // Turn 1: a 30-char answer streams its length into the ledger.
+  const short1 = 'A'.repeat(30)
+  handle.onReplyStream('u1', short1, 'chunk')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-t1' && packet.body?.stream?.content === short1))
+  // Turn boundary: a NEW inbound message closes turn 1's stream (finish with
+  // the tail) and resets the ledger.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t2' }, body: { msgid: 'm-t2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'longer follow-up' } } })
+  await new Promise(done => setTimeout(done, 150))
+  // P-A fix: no tail finish is sent — the bubble stays at its partial state
+  // instead of showing a truncated mid-sentence answer.
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true && packet.body.stream?.content === short1), false, 'no tail finish truncates the visible answer')
+  // Turn 2 is LONGER than turn 1 (45 > 30): only the turn-boundary removal
+  // makes it stream immediately, and it must ride the NEW callback's req_id
+  // rather than the previous turn's.
+  const long2 = 'B'.repeat(45)
+  handle.onReplyStream('u1', long2, 'chunk')
+  const frame = await until(() => fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === long2))
+  assert.ok(frame, 'the longer answer streamed immediately after the reset')
+  assert.equal(frame.headers.req_id, 'req-t2', 'the new turn streams on its own callback req_id')
+})
+
+// ---- W40: lifecycle state machine (per design docs/plans/2026-12-09) ----
+
+// Stream lifecycle: the first frame opens the stream unfinished, and the
+// closing frame finishes it with the final answer. WeCom's stream protocol has
+// no `state` field, so wire frames must omit it.
+test('stream lifecycle: first frame opens unfinished and the finish frame closes with the final answer', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-sm' }, body: { msgid: 'm-sm', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'first chunk', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
+  const open = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)
+  assert.equal(open.body.stream.finish, false, 'the first frame opens unfinished')
+  assert.equal(Object.hasOwn(open.body.stream, 'state'), false, 'wire stream frames omit the undefined state field')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-sm' })
+  await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true))
+  const fin = fake.packets.find(packet => packet.body?.stream?.finish === true)
+  assert.equal(fin.body.stream.finish, true, 'the closing frame finishes the stream')
+  assert.equal(Object.hasOwn(fin.body.stream, 'state'), false, 'wire stream frames omit the undefined state field')
+})
+
+// C1/C3: a new inbound message closes the previous turn's stream and resets
+// the ledger — the next turn's short answer streams immediately.
+test('stream state machine: turn boundary resets the ledger for the next turn', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 300 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first question' } } })
+  await new Promise(done => setTimeout(done, 120))
+  const short1 = 'A'.repeat(30)
+  handle.onReplyStream('u1', short1, 'chunk')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-t1' && packet.body?.stream?.content === short1))
+  // Turn boundary: a new inbound message closes the previous stream.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t2' }, body: { msgid: 'm-t2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'follow-up' } } })
+  await new Promise(done => setTimeout(done, 150))
+  // Turn 2 is LONGER than turn 1: only the boundary removal makes it stream
+  // immediately, and it must be on the NEW callback's req_id.
+  const long2 = 'B'.repeat(45)
+  handle.onReplyStream('u1', long2, 'chunk')
+  const frame = await until(() => fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.content === long2))
+  assert.ok(frame, 'the longer answer streamed immediately after the boundary reset')
+  assert.equal(frame.headers.req_id, 'req-t2', 'the next turn streams on the new callback req_id')
+})
+
+// Adapter-level check of the closure hook the core calls on turn/end / session
+// release: onReplyStreamEnd finishes the open bubble and nothing re-opens it.
+test('the adapter onReplyStreamEnd hook finishes the open bubble and nothing re-opens it', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // Simulate: a send completed (reopen placeholder created) then turn ends.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing' }, body: { msgid: 'm-typing', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 120))
+  handle.onReplyStream('u1', 'interim answer', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
+  handle.onReplyStreamEnd('u1', 'interim answer')
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.finish === true), true, 'the turn/end closure finished the bubble')
+  // No further typing frames after the closure.
+  const afterClose = fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false).length, afterClose, 'no reopen after closure')
+})
+
+// C8: msgid replay at the state machine entrance is deduped — the state does
+// not change on a replayed trigger.
+test('stream state machine: replayed msgid does not transition', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async () => true, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which model?', buttons: [{ data: 'q:q1:0', label: 'Qwen' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  const event = {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-s5' },
+    body: { msgid: 'm-s5', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  }
+  fake.push(ws, event)
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg')), 'the first event greyed the card out')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)), 'the first event opened the placeholder stream')
+  const before = fake.packets.length
+  fake.push(ws, { ...event, headers: { req_id: 'req-s5-2' } })
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.length, before, 'the replayed msgid put nothing new on the wire')
+})
+
+// ---- W43: consecutive-message truncation fix ----
+
+// P-A regression: a follow-up message arriving while the bot is still
+// generating must NOT truncate the visible answer mid-sentence — the
+// bubble stays at its partial state (no tail finish) and the follow-up
+// turn's reply arrives as a separate complete message.
+test('a follow-up message does not truncate the previous answer mid-sentence', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first question' } } })
+  await new Promise(done => setTimeout(done, 120))
+  const long1 = 'A'.repeat(300)
+  handle.onReplyStream('u1', long1, 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === long1))
+  // Follow-up message while turn 1 is still generating.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t2' }, body: { msgid: 'm-t2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'follow-up' } } })
+  await new Promise(done => setTimeout(done, 150))
+  // The tail finish must NOT be sent (it would truncate the visible answer).
+  const tailFinish = fake.packets.find(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true && packet.body.stream?.content === long1)
+  assert.equal(tailFinish, undefined, 'no tail finish truncates the visible answer')
+  // The follow-up turn's reply arrives as a complete message via the chunk loop.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Follow-up answer complete', replyOfSession: 'sess-t2' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'markdown' && packet.body.markdown?.content === 'Follow-up answer complete')), 'the follow-up reply arrived as a complete separate message')
+})
+
 test('WeCom check() rejects immediately when the socket closes before answering subscribe', async (t) => {
   const wss = await fakeWsServer({
     checkUpgrade: () => undefined,
@@ -1840,6 +2809,334 @@ test('WeCom preserves previousMessageId when passive receipt omits msgid and sco
   )
 })
 
+test('a timed-out typing frame retires its req_id so the final reply cannot reuse it', async (t) => {
+  const sentPackets = []
+  const wss = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws) {
+      ws.on('message', (raw) => {
+        const packet = JSON.parse(raw)
+        sentPackets.push(packet)
+        const ack = (body) => ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok', ...(body ? { body } : {}) }))
+        if (packet.cmd === 'aibot_subscribe') { ack(); return }
+        if (packet.cmd === 'aibot_respond_msg') {
+          if (packet.body?.msgtype === 'stream') return // withhold the typing frame's ack
+          ack({ msgid: 'm-passive' })
+          return
+        }
+        if (packet.cmd === 'aibot_send_msg') ack({ msgid: 'm-active' })
+      })
+    },
+  })
+  const statuses = []
+  const messages = []
+  const baseEnv = env({ url: wss.url, close: () => wss.close() })
+  const handle = wecom.connect(FIELDS, { ...baseEnv, config: { ...baseEnv.config, sendTimeoutMs: 100 } }, {
+    onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s),
+  })
+  t.after(() => { handle.stop(); wss.close() })
+  const ws = await until(() => wss.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  ws.send(JSON.stringify({ cmd: 'aibot_msg_callback', headers: { req_id: 'req-typing-timeout' }, body: { msgid: 'm-typing-timeout', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } }))
+  await until(() => messages.length === 1)
+  handle.onReplyStream('u1', 'partial typing', 'chunk')
+  await until(() => sentPackets.some(p => p.cmd === 'aibot_respond_msg' && p.body?.msgtype === 'stream'))
+  await new Promise(done => setTimeout(done, 350)) // the typing frame times out ambiguously
+  const sent = await handle.send({ key: 'u1', kind: 'direct' }, { text: 'final answer' })
+  assert.equal(sent.messageId, 'm-active', 'the final reply fell back to an active send')
+  assert.equal(
+    sentPackets.filter(p => p.cmd === 'aibot_respond_msg' && p.headers?.req_id === 'req-typing-timeout').length,
+    1,
+    'the timed-out typing req_id is retired and never reused by the final reply',
+  )
+  assert.equal(sentPackets.some(p => p.cmd === 'aibot_send_msg' && p.body?.chatid === 'u1'), true)
+})
+
+test('a card send failure after an ambiguous finish rejects so the core retries only the card', async (t) => {
+  const sentPackets = []
+  let cardAttempts = 0
+  const wss = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws) {
+      ws.on('message', (raw) => {
+        const packet = JSON.parse(raw)
+        sentPackets.push(packet)
+        const send = (reply) => ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, ...reply }))
+        if (packet.cmd === 'aibot_subscribe') { send({ errcode: 0, errmsg: 'ok' }); return }
+        if (packet.cmd === 'aibot_respond_msg') {
+          if (packet.body?.msgtype === 'stream') {
+            if (packet.body.stream?.finish === true) return // ambiguous finish: no receipt
+            send({ errcode: 0, errmsg: 'ok', body: { msgid: 'm-stream' } })
+            return
+          }
+          send({ errcode: 0, errmsg: 'ok', body: { msgid: 'm-passive' } })
+          return
+        }
+        if (packet.cmd === 'aibot_send_msg') {
+          if (packet.body?.msgtype === 'template_card') {
+            cardAttempts += 1
+            if (cardAttempts === 1) { send({ errcode: 45009, errmsg: 'api freq out of limit' }); return }
+            send({ errcode: 0, errmsg: 'ok', body: { msgid: 'm-card' } })
+            return
+          }
+          send({ errcode: 0, errmsg: 'ok', body: { msgid: 'm-active' } })
+        }
+      })
+    },
+  })
+  const statuses = []
+  const messages = []
+  const baseEnv = env({ url: wss.url, close: () => wss.close() })
+  const handle = wecom.connect(FIELDS, { ...baseEnv, config: { ...baseEnv.config, sendTimeoutMs: 100 } }, {
+    onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s),
+  })
+  t.after(() => { handle.stop(); wss.close() })
+  const ws = await until(() => wss.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+  ws.send(JSON.stringify({ cmd: 'aibot_msg_callback', headers: { req_id: 'req-card-stream' }, body: { msgid: 'm-card-stream', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } }))
+  await until(() => messages.length === 1)
+  handle.onReplyStream('u1', 'partial draft', 'chunk')
+  await until(() => sentPackets.some(p => p.cmd === 'aibot_respond_msg' && p.body?.msgtype === 'stream'))
+  const message = { text: 'Complete answer', buttons: [{ data: 'q:q1:0', label: 'A' }] }
+  await assert.rejects(() => handle.send({ key: 'u1', kind: 'direct' }, message), /api freq out of limit/)
+  await handle.send({ key: 'u1', kind: 'direct' }, message)
+  assert.equal(cardAttempts, 2, 'the retry sends the card again')
+  assert.equal(sentPackets.some(p => p.body?.msgtype === 'markdown'), false, 'the retry does not duplicate the streamed text')
+})
+
+// ---- Review round on 4c2afe8 ----
+
+// P1: a superseded stream's in-flight frame must neither throttle the chat nor
+// delete the newer turn's entry, and must not re-arm itself after resolving.
+test('a superseded stream frame neither throttles nor deletes the next turn', async (t) => {
+  const fake = await fakeWecom({
+    ackDelayMs: 100,
+    respondReply: packet => (packet.body?.msgtype === 'stream' && packet.body.stream?.content === 'turn one'
+      ? { errcode: 45011, errmsg: 'rate limited' }
+      : { errcode: 0, errmsg: 'ok' }),
+  })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first' } } })
+  await new Promise(done => setTimeout(done, 60))
+  handle.onReplyStream('u1', 'turn one', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'turn one'))
+  // A new message arrives while turn one's frame is still unacknowledged: it
+  // closes turn one's stream, then turn two opens its own on the new req_id.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t2' }, body: { msgid: 'm-t2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'second' } } })
+  await new Promise(done => setTimeout(done, 40))
+  handle.onReplyStream('u1', 'turn two', 'chunk')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-t2' && packet.body?.stream?.content === 'turn two'))
+  await new Promise(done => setTimeout(done, 250)) // turn one's refusal lands after the switch
+  const grown = 'turn two keeps growing with a lot more text added now'
+  handle.onReplyStream('u1', grown, 'chunk')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-t2' && packet.body?.stream?.content === grown)), 'the next turn still streams after the superseded frame is refused')
+  assert.equal(fake.packets.filter(packet => packet.body?.stream?.content === 'turn one').length, 1, 'no stale frame from the superseded stream was re-sent')
+})
+
+// P1: a stream frame that resolves after a newer turn took the chat must not
+// schedule a stale typing frame on its old req_id.
+test('a superseded stream frame that resolves late does not re-arm a timer', async (t) => {
+  const fake = await fakeWecom({ ackDelayMs: 120 })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t1' }, body: { msgid: 'm-t1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first' } } })
+  await new Promise(done => setTimeout(done, 60))
+  handle.onReplyStream('u1', 'turn one', 'chunk', 'sess-one')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'turn one'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-t2' }, body: { msgid: 'm-t2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'second' } } })
+  await new Promise(done => setTimeout(done, 40))
+  handle.onReplyStream('u1', 'turn two', 'chunk', 'sess-two')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-t2' && packet.body?.stream?.content === 'turn two')), 'the new turn opened its own stream')
+  // More text for the OLD session arrives after the switch — longer than the
+  // current text by more than the 30-char delta gate, so only the owner filter
+  // can keep it out: it must be ignored, not written into the new bubble.
+  handle.onReplyStream('u1', 'turn one extended with stale text and even more words here', 'chunk', 'sess-one')
+  await new Promise(done => setTimeout(done, 350))
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.content === 'turn one extended with stale text and even more words here'), false, 'no stale typing frame was scheduled')
+  const turnTwo = fake.packets.filter(packet => packet.headers?.req_id === 'req-t2' && packet.body?.msgtype === 'stream').at(-1)
+  assert.equal(turnTwo.body.stream.content, 'turn two', 'the new bubble kept its own text')
+})
+
+// P1: an event whose action threw is not marked seen — the gateway replay runs
+// the action again (and greys the card out once accepted).
+test('an event whose action threw is not marked seen and a replay runs it again', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  let calls = 0
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async () => { calls += 1; if (calls === 1) throw new Error('transient failure'); return true }, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which model?', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  const event = {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-retry' },
+    body: { msgid: 'm-ev-retry', chattype: 'single', from: { userid: 'u1' }, event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id, selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  }
+  fake.push(ws, event)
+  await until(() => calls === 1)
+  await new Promise(done => setTimeout(done, 80))
+  assert.equal(fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg'), false, 'the failed action did not grey the card out')
+  fake.push(ws, { ...event, headers: { req_id: 'req-retry-2' } })
+  assert.ok(await until(() => calls === 2), 'the replay ran the action again')
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg' && packet.headers?.req_id === 'req-retry-2')), 'the accepted replay greyed the card out')
+})
+
+// P1: a grey-out that was not acknowledged is not marked seen — the replay
+// retries the grey-out and opens the stream only after it lands.
+test('a failed grey-out is retried on replay and opens the stream once acknowledged', async (t) => {
+  let greyAttempts = 0
+  const fake = await fakeWecom({ respondReply: packet => {
+    if (packet.cmd === 'aibot_respond_update_msg') {
+      greyAttempts += 1
+      return greyAttempts === 1 ? { errcode: 45011, errmsg: 'rate limited' } : { errcode: 0, errmsg: 'ok' }
+    }
+    return { errcode: 0, errmsg: 'ok' }
+  } })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async () => true, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which model?', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  const event = {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-grey' },
+    body: { msgid: 'm-ev-grey', chattype: 'single', from: { userid: 'u1' }, event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id, selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  }
+  fake.push(ws, event)
+  await until(() => greyAttempts === 1)
+  await new Promise(done => setTimeout(done, 80))
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'stream'), false, 'no stream opened before the grey-out landed')
+  fake.push(ws, { ...event, headers: { req_id: 'req-grey-2' } })
+  assert.ok(await until(() => greyAttempts === 2), 'the replay retried the grey-out')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)), 'the stream opened after the grey-out was acknowledged')
+})
+
+// P2: a second session streaming into the same chat (another Bot in a group)
+// does not overwrite the owner's bubble, and its send() does not close it.
+test('a second session in the same chat does not overwrite or close the owned stream', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-g' }, body: { msgid: 'm-g', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1' }, text: { content: '@bot hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('g1', 'first bot answer', 'chunk', 'sess-a')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-g' && packet.body?.stream?.content === 'first bot answer'))
+  // Longer by more than STREAM_MIN_DELTA and past the 30ms throttle: only the
+  // owner filter can keep this foreign delta out of the bubble.
+  const second = 'second bot answer with a lot more extra words to pass the delta gate'
+  handle.onReplyStream('g1', second, 'chunk', 'sess-b')
+  await new Promise(done => setTimeout(done, 220))
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.content === second), false, 'the second session did not overwrite the owned bubble')
+  const last = fake.packets.filter(packet => packet.headers?.req_id === 'req-g' && packet.body?.msgtype === 'stream').at(-1)
+  assert.equal(last.body.stream.content, 'first bot answer', 'the owner text stayed in the bubble')
+  // The second session's reply goes out as ordinary markdown and leaves the bubble open.
+  await handle.send({ key: 'g1', kind: 'group' }, { text: 'second reply', replyOfSession: 'sess-b' })
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.finish === true), false, 'the foreign reply did not close the bubble')
+  assert.ok(fake.packets.some(packet => packet.body?.msgtype === 'markdown' && packet.body.markdown?.content === 'second reply'), 'the foreign reply went out as markdown')
+  // The owner's turn ending closes it.
+  handle.onReplyStreamEnd('g1', 'first bot answer', 'sess-a')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true)), 'the owner closed the bubble')
+})
+
+// P2: an approval whose command contains shell operators keeps the untouched
+// text in the detail message; a shown short path is not repeated in the desc.
+test('an approval with shell operators sends the raw detail; a short path is not duplicated', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const command = 'rm -rf /tmp/a > /tmp/b | tee log'
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: `审批请求：执行命令 — 清理临时文件\n${command}`, buttons: [{ data: 'a:a1:allow', label: '允许' }, { data: 'a:a1:reject', label: '拒绝' }] })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail.body.markdown.content.includes(command), 'the raw command with shell operators is in the detail message')
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the detail precedes the card')
+  // With a shortened path, the untouched full path still goes out in the
+  // detail message so the approver can see the real parent directory; the
+  // desc opens with the short path and never drops a longer path that merely
+  // shares its tail.
+  const detailsBefore = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown').length
+  const cardsBefore = fake.packets.filter(packet => packet.body?.template_card !== undefined).length
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: '审批请求：写入文件 — 修改配置\n/srv/a/b/c.txt', buttons: Object.assign([{ data: 'a:a2:allow', label: '允许' }, { data: 'a:a2:reject', label: '拒绝' }], { approvalPath: 'b/c.txt' }) })
+  const detail2 = await until(() => { const list = fake.packets.filter(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'); return list.length > detailsBefore ? list.at(-1) : undefined })
+  assert.ok(detail2 && detail2.body.markdown.content.includes('/srv/a/b/c.txt'), 'the shortened path forces a detail with the untouched full path')
+  const second = await until(() => { const list = fake.packets.filter(packet => packet.body?.template_card !== undefined); return list.length > cardsBefore ? list.at(-1) : undefined })
+  const desc = second.body.template_card.main_title.desc
+  assert.ok(desc.startsWith('b/c.txt'), 'the desc opens with the short path')
+  assert.ok(desc.includes('/srv/a/b/c.txt'), 'the full path is kept in the desc rather than silently dropped')
+})
+
+// Review round on cdd95fc: two different paths sharing a tail must both stay
+// visible; a shortened path forces the raw detail message before the card.
+test('an approval with two paths sharing a tail keeps both and sends the raw detail', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const text = 'Bot: bash — cp /tmp/safe/run.sh /root/safe/run.sh — deploy'
+  await handle.send({ key: 'u1', kind: 'direct' }, { text, buttons: Object.assign([{ data: 'a:a3:allow', label: '允许' }, { data: 'a:a3:reject', label: '拒绝' }], { approvalPath: 'safe/run.sh' }) })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail && detail.body.markdown.content.includes('/tmp/safe/run.sh') && detail.body.markdown.content.includes('/root/safe/run.sh'), 'both full paths are readable in the detail')
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  const desc = card.body.template_card.main_title.desc
+  assert.ok(desc.includes('/tmp/safe/run.sh'), 'a longer path sharing the tail is not silently dropped from the desc')
+  assert.ok(fake.packets.indexOf(detail) < fake.packets.indexOf(card), 'the detail precedes the card')
+})
+
+// Review round on cdd95fc: an in-flight frame from the previous attempt must
+// not write its length/time over the reset ledger of a new attempt.
+test('an in-flight ack from a previous attempt does not stall the new attempt', async (t) => {
+  const fake = await fakeWecom({ ackDelayMs: 180 })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-gen' }, body: { msgid: 'm-gen', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hello' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'A'.repeat(200), 'chunk', 'sess-gen')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'A'.repeat(200)))
+  // Tool call resets the attempt while the old frame is still unacknowledged.
+  const next = 'B'.repeat(60)
+  handle.onReplyStream('u1', next, 'chunk', 'sess-gen')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.stream?.content === next)), 'the new attempt streams without waiting for the old length')
+})
+
+// Review round on cdd95fc: a card send without replyOfSession (another Bot's
+// question card, a background approval) must not close the owned typing bubble.
+test('a card without replyOfSession leaves an owned typing stream open', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-card-foreign' }, body: { msgid: 'm-card-foreign', msgtype: 'text', chattype: 'group', chatid: 'g1', from: { userid: 'u1' }, text: { content: '@bot hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('g1', 'first bot answer', 'chunk', 'sess-a')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'first bot answer'))
+  await handle.send({ key: 'g1', kind: 'group' }, { text: 'another session asks', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  await new Promise(done => setTimeout(done, 100))
+  assert.equal(fake.packets.some(packet => packet.body?.stream?.finish === true), false, 'the card did not close the owned bubble')
+  assert.ok(fake.packets.some(packet => packet.body?.template_card !== undefined), 'the card still went out')
+  handle.onReplyStreamEnd('g1', 'first bot answer', 'sess-a')
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.stream?.finish === true)), 'the owner still closes its bubble')
+})
+
 test('WeCom blocks untrusted media SSRF and redirects, allows trusted redirects/CDNs, and aborts stalled body reads on stop()', async (t) => {
   const key = randomBytes(32)
   const aeskey = key.toString('base64')
@@ -1967,4 +3264,512 @@ test('WeCom blocks untrusted media SSRF and redirects, allows trusted redirects/
   handle.stop()
   assert.equal(await until(() => stalledCancelled, 30), true, 'stop() must cancel stalled media body stream via readCappedBytes signal')
   assert.ok(Date.now() - stopAt < 2_000, 'stalled body read aborted promptly')
+})
+
+// ---- 2026-12-31 review round: Auto-Review + Margo ----
+
+// A refused placeholder stream must not produce a phantom finish:true "Done."
+// frame (and must not leave the stream armed for a later accidental close).
+test('a refused placeholder stream never sends a phantom Done. frame', async (t) => {
+  let placeholderAttempts = 0
+  const fake = await fakeWecom({ respondReply: packet => {
+    if (packet.cmd === 'aibot_respond_msg' && packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false) {
+      placeholderAttempts += 1
+      return { errcode: 45011, errmsg: 'rate limited' }
+    }
+    return { errcode: 0, errmsg: 'ok' }
+  } })
+  const statuses = []
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {}, onAction: async a => { actions.push(a); a.sessionId = 'sess-submit'; return true }, onStatus: s => statuses.push(s),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which?', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-refused' },
+    body: { msgid: 'm-refused', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  })
+  assert.ok(await until(() => placeholderAttempts >= 1), 'the placeholder frame was attempted')
+  await new Promise(done => setTimeout(done, 250))
+  assert.equal(actions.length, 1, 'the action ran once')
+  const streams = fake.packets.filter(packet => packet.body?.msgtype === 'stream')
+  assert.equal(streams.length, 1, 'only the refused placeholder attempt, no phantom finish follows')
+  assert.equal(streams.some(packet => packet.body.stream.finish === true), false)
+  // The answer still reaches the user through the active send fallback.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Final answer', replyOfSession: 'sess-submit' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown' && packet.body.markdown?.content === 'Final answer')), 'the answer went out actively')
+})
+
+// Windows backslash paths and quoted tokens are normalised before the
+// shortened-path detection and the desc dedupe.
+test('Windows and quoted approval paths normalise for shortening detection and dedupe', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // A shortened Windows path: the forward-slash shortPath is detected in the
+  // backslash chunk, forcing the raw detail and keeping the full path visible.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: '审批请求：写入文件 — 修改配置\nC:\\data\\prod\\config.yaml', buttons: Object.assign([{ data: 'a:a1:allow', label: '允许' }, { data: 'a:a1:reject', label: '拒绝' }], { approvalPath: 'prod/config.yaml' }) })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail && detail.body.markdown.content.includes('C:\\data\\prod\\config.yaml'), 'the untouched Windows path is in the detail')
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  const desc = card.body.template_card.main_title.desc
+  assert.ok(desc.startsWith('prod/config.yaml'), 'the short path leads the desc')
+  assert.ok(desc.includes('C:\\data\\prod\\config.yaml'), 'the full Windows path is not silently dropped from the desc')
+  // A quoted backslash token exactly equal to the short path is deduped.
+  const before = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: '审批请求：写入文件 — 修改配置\n"prod\\config.yaml"', buttons: Object.assign([{ data: 'a:a2:allow', label: '允许' }, { data: 'a:a2:reject', label: '拒绝' }], { approvalPath: 'prod/config.yaml' }) })
+  const second = await until(() => fake.packets.slice(before).filter(packet => packet.body?.template_card !== undefined).at(-1))
+  const desc2 = second.body.template_card.main_title.desc
+  assert.equal(desc2.includes('prod\\config.yaml'), false, 'the quoted backslash duplicate is gone from the desc')
+  assert.equal(desc2.split('prod/config.yaml').length - 1, 1, 'the short path appears exactly once')
+})
+
+// A whole command line is shown once as the desc prefix (not duplicated in
+// its markdown-cleaned form), including shell operators and extra whitespace.
+test('an approval command with shell operators or extra whitespace appears once in the card desc', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(status => status.state === 'ready'))
+  const command = 'rm -rf /tmp/a > /tmp/b | tee log'
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: `审批请求：bash — 清理临时文件\n${command}`, buttons: Object.assign([{ data: 'a:a1:allow', label: '允许' }, { data: 'a:a1:reject', label: '拒绝' }], { approvalPath: command }) })
+  const detail = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail.body.markdown.content.includes(command), 'the raw command with operators is in the detail message')
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  const desc = card.body.template_card.main_title.desc
+  assert.equal(desc.split(command).length - 1, 1, 'the raw command appears exactly once in the desc')
+  assert.ok(desc.includes('bash'), 'the tool stays visible')
+  assert.ok(desc.includes('清理临时文件'), 'the reason stays visible')
+  assert.equal(desc.includes('/tmp/a /tmp/b tee log'), false, 'the markdown-cleaned duplicate of the command is gone')
+  // Extra whitespace/newline commands still force the raw detail and appear once.
+  const spaced = 'bash -c "echo   hello"\nnext-line'
+  const before = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: `审批请求：bash — 多重空白\n${spaced}`, buttons: Object.assign([{ data: 'a:a2:allow', label: '允许' }, { data: 'a:a2:reject', label: '拒绝' }], { approvalPath: spaced }) })
+  const detail2 = await until(() => fake.packets.slice(before).find(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown'))
+  assert.ok(detail2 && detail2.body.markdown.content.includes(spaced), 'the raw whitespace command is in the detail')
+  const card2 = await until(() => fake.packets.slice(before).filter(packet => packet.body?.template_card !== undefined).at(-1))
+  const desc2 = card2.body.template_card.main_title.desc
+  assert.equal(desc2.split(spaced).length - 1, 1, 'the raw whitespace command appears once')
+  assert.ok(desc2.includes('多重空白'), 'the reason stays visible for a whitespace command')
+})
+
+// A placeholder whose submitting session the core named resists foreign sends
+// and foreign turn/end closures until the owner streams/finishes it.
+test('a card placeholder bound to the submitting session resists foreign sends and turn ends', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async a => { a.sessionId = 'sess-submit'; return true }, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which?', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-owned' },
+    body: { msgid: 'm-owned', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  })
+  const placeholder = await until(() => fake.packets.find(packet => packet.headers?.req_id === 'req-owned' && packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false))
+  assert.ok(placeholder, 'the placeholder opened on the event req_id')
+  // Another session's reply must not close the placeholder (goes out as markdown).
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'foreign reply', replyOfSession: 'sess-other' })
+  await new Promise(done => setTimeout(done, 120))
+  assert.equal(fake.packets.some(packet => packet.headers?.req_id === 'req-owned' && packet.body?.stream?.finish === true), false, 'a foreign reply did not close the placeholder')
+  handle.onReplyStreamEnd('u1', 'foreign end', 'sess-other')
+  await new Promise(done => setTimeout(done, 80))
+  assert.equal(fake.packets.some(packet => packet.headers?.req_id === 'req-owned' && packet.body?.stream?.finish === true), false, 'a foreign turn/end did not close the placeholder')
+  // A session-less notice/card must not close the placeholder either.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'background notice' })
+  await new Promise(done => setTimeout(done, 120))
+  assert.equal(fake.packets.some(packet => packet.headers?.req_id === 'req-owned' && packet.body?.stream?.finish === true), false, 'a session-less notice did not close the placeholder')
+  // The owning session streams into the same bubble and closes it.
+  handle.onReplyStream('u1', 'The answer is A', 'chunk', 'sess-submit')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-owned' && packet.body?.stream?.content === 'The answer is A')), 'the owning session streamed on the event req_id')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The answer is A', replyOfSession: 'sess-submit' })
+  const finish = await until(() => fake.packets.find(packet => packet.headers?.req_id === 'req-owned' && packet.body?.stream?.finish === true))
+  assert.ok(finish, 'the owner closed the placeholder')
+  assert.equal(finish.body.stream.id, placeholder.body.stream.id)
+})
+
+// Old thread PRRT_kwDOU_vYVs7KJb3O: an unowned OPEN placeholder still must not
+// be closed by a session-less notice before the submitting session claims it.
+test('an unowned OPEN placeholder is not closed by a session-less notice', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async () => true, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which?', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-anon' },
+    body: { msgid: 'm-anon', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  })
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-anon' && packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)), 'placeholder opened')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'background notice' })
+  await new Promise(done => setTimeout(done, 120))
+  assert.equal(fake.packets.some(packet => packet.headers?.req_id === 'req-anon' && packet.body?.stream?.finish === true), false, 'the session-less notice left the unowned placeholder open')
+  handle.onReplyStream('u1', 'answer from the submitter', 'chunk', 'sess-submit')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-anon' && packet.body?.stream?.content === 'answer from the submitter')), 'the submitter claimed the placeholder')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'answer from the submitter', replyOfSession: 'sess-submit' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-anon' && packet.body?.stream?.finish === true)), 'the submitter closed it')
+})
+
+// Flat group card events must queue on body.event.chatid like handleCardEvent reads it.
+test('flat group card events queue behind each other by body.event.chatid', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const gate = Promise.withResolvers()
+  const actions = []
+  const handle = wecom.connect(FIELDS, env(fake), {
+    onMessage: () => {},
+    onAction: async a => { actions.push(a); if (actions.length === 1) await gate.promise; return true },
+    onStatus: s => statuses.push(s),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-flat-1' },
+    body: { msgid: 'm-flat-1', chattype: 'group', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', chatid: 'g1', task_id: 't1',
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  })
+  assert.ok(await until(() => actions.length === 1), 'the first flat group event reached onAction')
+  fake.push(ws, {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-flat-2' },
+    body: { msgid: 'm-flat-2', chattype: 'group', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', chatid: 'g1', task_id: 't2',
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:1'] } }] } } },
+  })
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(actions.length, 1, 'a second flat event in the same group waited on the inbound queue')
+  gate.resolve()
+  assert.ok(await until(() => actions.length === 2), 'the queued flat group event ran after the first settled')
+})
+
+// A long turn past the passive reply window must not finish on the forgotten
+// req_id: the full answer falls back to aibot_send_msg.
+test('a long turn past the passive reply window falls back to an active send with the full answer', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const fake = await fakeWecom()
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-long' }, body: { msgid: 'm-long', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await until(() => messages.length === 1)
+  handle.onReplyStream('u1', 'partial answer', 'chunk', 'sess-long')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-long' && packet.body?.stream?.content === 'partial answer' && packet.body.stream?.finish === false))
+  t.mock.timers.setTime(1_000_000 + 6 * 60_000)
+  // A further delta past the window stops typing instead of sending on the dead req_id.
+  handle.onReplyStream('u1', 'partial answer that got much longer after the window closed', 'chunk', 'sess-long')
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(fake.packets.filter(packet => packet.headers?.req_id === 'req-long' && packet.body?.msgtype === 'stream').length, 1, 'no typing frame was sent after the window expired')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The complete final answer', replyOfSession: 'sess-long' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.msgtype === 'markdown' && packet.body.markdown?.content === 'The complete final answer')), 'the full answer arrived via aibot_send_msg')
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true), false, 'no finish frame was sent on the expired req_id')
+})
+
+// A reconnect clears the callback req_id: the finish must fall back to an active send.
+test('a reconnect clears the typing req id and the final answer falls back to an active send', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-old' }, body: { msgid: 'm-old', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await until(() => messages.length === 1)
+  handle.onReplyStream('u1', 'partial before reconnect', 'chunk', 'sess-r')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-old' && packet.body?.stream?.content === 'partial before reconnect'))
+  ws.close()
+  assert.ok(await until(() => fake.sockets[1]), 'the adapter reconnected')
+  await until(() => statuses.filter(status => status.state === 'ready').length >= 2)
+  const before = fake.packets.length
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'answer after reconnect', replyOfSession: 'sess-r' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown?.content === 'answer after reconnect')), 'the answer fell back to aibot_send_msg')
+  assert.equal(fake.packets.slice(before).some(packet => packet.cmd === 'aibot_respond_msg'), false, 'no dead req_id was reused after the reconnect')
+})
+
+// An event-opened placeholder's req_id dies with its socket session too: the
+// closure and the final answer must not be sent on the dead event req_id.
+test('an event-opened placeholder is not finished on a dead req id after reconnect', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: async a => { a.sessionId = 'sess-submit'; return true }, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which?', buttons: [{ data: 'q:q1:0', label: 'A' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  fake.push(ws, {
+    cmd: 'aibot_event_callback', headers: { req_id: 'req-event-old' },
+    body: { msgid: 'm-event-old', chattype: 'single', from: { userid: 'u1' },
+      event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id,
+        selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } },
+  })
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-event-old' && packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)), 'placeholder opened')
+  ws.close()
+  assert.ok(await until(() => fake.sockets[1]), 'the adapter reconnected')
+  await until(() => statuses.filter(status => status.state === 'ready').length >= 2)
+  const before = fake.packets.length
+  handle.onReplyStreamEnd('u1', '', 'sess-submit')
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'final after reconnect', replyOfSession: 'sess-submit' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown?.content === 'final after reconnect')), 'the answer fell back to aibot_send_msg')
+  await new Promise(done => setTimeout(done, 120))
+  assert.equal(fake.packets.slice(before).some(packet => packet.cmd === 'aibot_respond_msg'), false, 'nothing was sent on the dead event req_id')
+})
+
+// A replayed inbound msgid (same message re-pushed by the gateway) must not
+// trigger the turn boundary or drop the live bubble; a genuinely new msgid still does.
+test('a replayed inbound msgid does not cross the turn boundary or drop the live bubble', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-dup1' }, body: { msgid: 'm-dup', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await until(() => messages.length === 1)
+  handle.onReplyStream('u1', 'first partial', 'chunk', 'sess-a')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-dup1' && packet.body?.stream?.content === 'first partial'))
+  // Same msgid re-pushed with a new callback req_id.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-dup2' }, body: { msgid: 'm-dup', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await new Promise(done => setTimeout(done, 150))
+  assert.equal(messages.length, 1, 'the replayed message reached the core only once')
+  handle.onReplyStream('u1', 'first partial extended with much more text here', 'chunk', 'sess-a')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-dup1' && packet.body?.stream?.content?.startsWith('first partial extended'))), 'the existing bubble kept streaming on its original req id')
+  assert.equal(fake.packets.some(packet => packet.headers?.req_id === 'req-dup2'), false, 'the replay callback req id was never used')
+  // A genuinely new msgid is still a turn boundary and opens the next turn's bubble.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-new' }, body: { msgid: 'm-new', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'next' } } })
+  await until(() => messages.length === 2)
+  handle.onReplyStream('u1', 'second answer', 'chunk', 'sess-b')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-new' && packet.body?.stream?.content === 'second answer')), 'the new msgid opened the next turn on its own req id')
+})
+
+// D1: residual chunks of the closed turn must not open a bubble on the new
+// callback's req_id (even when the next turn reuses the same session/turnKey).
+test('old-turn residual chunks after a new-message boundary do not open a new bubble', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-o1' }, body: { msgid: 'm-o1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first' } } })
+  await until(() => messages.length === 1)
+  const old = 'A'.repeat(40)
+  handle.onReplyStream('u1', old, 'chunk', 'sess-shared')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-o1' && packet.body?.stream?.content === old))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-o2' }, body: { msgid: 'm-o2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'second' } } })
+  await until(() => messages.length === 2)
+  await new Promise(done => setTimeout(done, 60))
+  handle.onReplyStream('u1', `${old} stale tail that keeps streaming`, 'chunk', 'sess-shared')
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(fake.packets.some(packet => packet.headers?.req_id === 'req-o2' && packet.body?.msgtype === 'stream'), false, 'the stale residual did not open a bubble on the new req id')
+  handle.onReplyStream('u1', 'fresh new answer from the next turn', 'chunk', 'sess-shared')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-o2' && packet.body?.stream?.content === 'fresh new answer from the next turn')), 'the new turn streamed on the new req id')
+  handle.onReplyStream('u1', `${old} stale tail that keeps streaming even further`, 'chunk', 'sess-shared')
+  await new Promise(done => setTimeout(done, 200))
+  const lastFrame = fake.packets.filter(packet => packet.headers?.req_id === 'req-o2' && packet.body?.msgtype === 'stream').at(-1)
+  assert.equal(lastFrame.body.stream.content, 'fresh new answer from the next turn', 'a later stale residual did not overwrite the new bubble')
+})
+
+// D2: a transiently refused finish gets one best-effort closure on the same
+// req_id; if it lands the chunk loop is skipped (no duplicate markdown).
+test('a transiently refused finish gets one best-effort closure and skips duplicate chunks', async (t) => {
+  let finishAttempts = 0
+  const fake = await fakeWecom({ respondReply: packet => {
+    if (packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true) {
+      finishAttempts += 1
+      return finishAttempts === 1 ? { errcode: -1, errmsg: 'system busy' } : { errcode: 0, errmsg: 'ok' }
+    }
+    return { errcode: 0, errmsg: 'ok' }
+  } })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-finish' }, body: { msgid: 'm-finish', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'partial answer', 'chunk', 'sess-a')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'partial answer'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The full final answer', replyOfSession: 'sess-a' })
+  const finishes = await until(() => {
+    const list = fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true)
+    return list.length === 2 ? list : undefined
+  })
+  assert.ok(finishes, 'the refused finish was retried once')
+  assert.equal(finishAttempts, 2, 'exactly one best-effort retry')
+  assert.equal(finishes.at(-1).body.stream.content, 'The full final answer', 'the best-effort finish carried the whole answer')
+  assert.equal(fake.packets.some(packet => packet.body?.msgtype === 'markdown'), false, 'no full markdown duplicate followed the successful closure')
+})
+
+// A6: streamThrottleMs is bounded; an oversized value must not overflow
+// setTimeout into an immediate frame.
+test('streamThrottleMs is bounded: an oversized value falls back to the default window', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const baseEnv = env(fake)
+  const handle = wecom.connect(FIELDS, { ...baseEnv, config: { ...baseEnv.config, streamThrottleMs: 2_147_483_648 } }, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-throttle' }, body: { msgid: 'm-throttle', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'A', 'chunk')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'A' && packet.body.stream?.finish === false))
+  handle.onReplyStream('u1', 'A'.repeat(80), 'chunk')
+  await new Promise(done => setTimeout(done, 250))
+  const frames = fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === false)
+  assert.equal(frames.length, 1, 'the oversized throttle fell back to the default window, not a 1ms overflow')
+})
+
+// ---- 2027-01-01 review round ----
+
+// A 45011 rate-limited finish must NOT be retried at once on the passive req_id
+// (it only burns the reply quota): skip the best-effort finish and let the normal
+// chunk loop deliver the whole answer.
+test('a rate-limited finish skips the best-effort retry and falls back to the chunk loop', async (t) => {
+  let finishAttempts = 0
+  const fake = await fakeWecom({ respondReply: packet => {
+    if (packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true) {
+      finishAttempts += 1
+      return { errcode: 45011, errmsg: 'rate limited' }
+    }
+    return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+  } })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-rate-finish' }, body: { msgid: 'm-rate-finish', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'partial answer', 'chunk', 'sess-a')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'partial answer'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The full final answer', replyOfSession: 'sess-a' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.body?.msgtype === 'markdown' && packet.body.markdown?.content === 'The full final answer')), 'the reply fell back to the chunk loop')
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(finishAttempts, 1, 'exactly one finish attempt (no immediate best-effort retry after 45011)')
+  assert.equal(fake.packets.filter(packet => packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true).length, 1, 'no second finish frame was sent')
+})
+
+// A permanently refused finish likewise skips the best-effort retry and falls
+// back to the active send path.
+test('a permanently refused finish skips the best-effort retry and falls back to the active send', async (t) => {
+  let finishAttempts = 0
+  const fake = await fakeWecom({ respondReply: packet => {
+    if (packet.body?.msgtype === 'stream' && packet.body.stream?.finish === true) {
+      finishAttempts += 1
+      return { errcode: 40001, errmsg: 'invalid credential' }
+    }
+    if (packet.cmd === 'aibot_respond_msg' && packet.body?.msgtype === 'markdown') return { errcode: 40001, errmsg: 'invalid credential' }
+    return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+  } })
+  const statuses = []
+  const handle = wecom.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-perm-finish' }, body: { msgid: 'm-perm-finish', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await new Promise(done => setTimeout(done, 100))
+  handle.onReplyStream('u1', 'partial answer', 'chunk', 'sess-p')
+  await until(() => fake.packets.some(packet => packet.body?.stream?.content === 'partial answer'))
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'The full final answer', replyOfSession: 'sess-p' })
+  assert.ok(await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown?.content === 'The full final answer')), 'the reply fell back to the active send after the permanent refusal')
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(finishAttempts, 1, 'no immediate best-effort retry after a permanent refusal')
+})
+
+// The detached marker is bound to the per-attempt id: a new turn on the SAME
+// session/turnKey whose reply starts with the old prefix still streams, while a
+// residual chunk from the detached attempt is still suppressed.
+test('detached typing is per attempt: the next turn with the same prefix still streams', async (t) => {
+  const fake = await fakeWecom()
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-a1' }, body: { msgid: 'm-a1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'first' } } })
+  await until(() => messages.length === 1)
+  const prefix = 'OK '
+  handle.onReplyStream('u1', prefix, 'chunk', 'sess-shared', 'att-1')
+  await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-a1' && packet.body?.stream?.content === prefix))
+  // New inbound message: turn 1's bubble is detached (attribute it to attempt att-1).
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-a2' }, body: { msgid: 'm-a2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'second' } } })
+  await until(() => messages.length === 2)
+  await new Promise(done => setTimeout(done, 60))
+  // Residual chunk from the detached attempt is still suppressed...
+  handle.onReplyStream('u1', `${prefix}stale tail from the old attempt`, 'chunk', 'sess-shared', 'att-1')
+  await new Promise(done => setTimeout(done, 120))
+  assert.equal(fake.packets.some(packet => packet.headers?.req_id === 'req-a2' && packet.body?.stream?.content === `${prefix}stale tail from the old attempt`), false, 'the detached attempt residual did not open a bubble')
+  // ...but the new attempt on the same session whose reply starts with the SAME
+  // prefix streams normally.
+  const fresh = `${prefix}fresh new answer from the next turn`
+  handle.onReplyStream('u1', fresh, 'chunk', 'sess-shared', 'att-2')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-a2' && packet.body?.stream?.content === fresh)), 'the new attempt streamed even though it starts with the old prefix')
+})
+
+// A fast reply that supersedes the card-submission placeholder before the
+// placeholder frame lands must not throttle the chat: the next stream frame
+// for that turn still goes out.
+test('a placeholder superseded before its frame lands does not throttle the fast reply stream', async (t) => {
+  const fake = await fakeWecom({ respondReply: packet => {
+    // A permanent refusal on req-bad's passive markdown retires that req_id.
+    if (packet.cmd === 'aibot_respond_msg' && packet.headers?.req_id === 'req-bad' && packet.body?.msgtype === 'markdown') {
+      return { errcode: 40001, errmsg: 'invalid credential' }
+    }
+    return { errcode: 0, errmsg: 'ok', body: { msgid: 'w1' } }
+  } })
+  const statuses = []
+  const messages = []
+  const handle = wecom.connect(FIELDS, { ...env(fake), config: { ...env(fake).config, streamThrottleMs: 30 } }, { onMessage: async msg => { messages.push(msg) }, onAction: async () => true, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  // Chat callback on req-bad, then a send permanently refused on that req_id →
+  // req-bad is retired and the send falls back to aibot_send_msg.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-bad' }, body: { msgid: 'm-bad', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } } })
+  await until(() => messages.length === 1)
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'warmup' })
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_send_msg' && packet.body?.markdown?.content === 'warmup'))
+  // A newer callback gives the chat a healthy passive req_id.
+  fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-good' }, body: { msgid: 'm-good', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'again' } } })
+  await until(() => messages.length === 2)
+  // Send the question card the submission event will select.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'Which?', buttons: [{ data: 'q:q1:0', label: 'Yes' }] })
+  const card = await until(() => fake.packets.find(packet => packet.body?.template_card !== undefined))
+  // The submission arrives on the RETIRED req_id: accepted (grey-out lands),
+  // then the placeholder frame is refused as superseded before it is sent.
+  fake.push(ws, { cmd: 'aibot_event_callback', headers: { req_id: 'req-bad' }, body: { msgid: 'm-ev-fast', chattype: 'single', from: { userid: 'u1' }, event: { eventtype: 'template_card_event', task_id: card.body.template_card.task_id, selected_items: { selected_item: [{ option_ids: { option_id: ['q:q1:0'] } }] } } } })
+  await until(() => fake.packets.some(packet => packet.cmd === 'aibot_respond_update_msg' && packet.headers?.req_id === 'req-bad'))
+  await new Promise(done => setTimeout(done, 80))
+  // The fast reply streams on the chat's healthy req_id: a superseded placeholder
+  // must not have set typingThrottled for the chat.
+  const fast = 'The fast reply from the accepted action'
+  handle.onReplyStream('u1', fast, 'chunk', 'sess-fast', 'att-fast')
+  assert.ok(await until(() => fake.packets.some(packet => packet.headers?.req_id === 'req-good' && packet.body?.stream?.content === fast)), 'the fast reply streamed after the superseded placeholder')
 })

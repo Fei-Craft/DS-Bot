@@ -21,6 +21,7 @@ import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FIL
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
+import { approvalDetailPath } from './approval-path.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
 import { turnFailure } from '../turns.js'
@@ -100,6 +101,21 @@ export function capSentStore(sent) {
 }
 
 const secretField = key => key.replace(/[A-Z]/g, char => `_${char}`).toUpperCase()
+
+// Insert/refresh one reply-stream ledger entry and bound the ledger. Re-setting
+// an existing key refreshes its LRU position so an active session's attempt
+// restart cannot evict itself; an overflow evicts the oldest other entry and
+// lets the caller finish that bubble before the entry is forgotten.
+export function recordStreamTyping(streamTyping, sessionId, entry, { max = 200, onEvict } = {}) {
+  streamTyping.delete(sessionId)
+  streamTyping.set(sessionId, entry)
+  while (streamTyping.size > max) {
+    const victimId = streamTyping.keys().next().value
+    const victim = streamTyping.get(victimId)
+    streamTyping.delete(victimId)
+    try { onEvict?.(victimId, victim) } catch { /* isolate eviction closure */ }
+  }
+}
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -2445,6 +2461,120 @@ export function install(rt) {
     if (entry.binding === undefined || bindingOf(conn, entry.chatKey) !== entry.binding) return undefined
     return { conn, chatKey: entry.chatKey, chat, senderId: entry.senderId, binding: entry.binding }
   }
+
+  // Real-time typing: the core streams text-delta through the feed as
+  // agent/assistant-stream events; a session that started from an IM chat (the
+  // origins table holds it) forwards the accumulated text to the platform
+  // adapter's onReplyStream, so the chat watches the reply grow instead of
+  // waiting in silence. Non-IM turns have no origin and are skipped; platforms
+  // without onReplyStream are skipped; every send/retry failure inside the
+  // adapter is the adapter's to degrade from — this tap only forwards. Purely
+  // additive: nothing here touches the reply path when the platform has no
+  // onReplyStream.
+  const streamTyping = new Map() // sessionId → { attemptId, text, connId?, chatKey? }
+  const STREAM_TYPING_MAX = 200
+  const finishPendingTyping = (held, sessionId, { blank = false } = {}) => {
+    if (held === undefined || held.connId === undefined || held.chatKey === undefined) return
+    // If a later attempt produced no text, close with the last non-empty text this
+    // turn actually streamed instead of blanking the bubble with an empty string.
+    // blank=true is for an origin that no longer owns the chat: close the bubble
+    // without leaking the buffered reply text into it.
+    const text = blank ? '' : (held.text !== '' ? held.text : (held.closedText ?? ''))
+    try { runners.get(held.connId)?.handle?.onReplyStreamEnd?.(held.chatKey, text, sessionId) } catch { /* isolate adapter faults */ }
+  }
+  const closeTypingStream = (sessionId) => {
+    const held = streamTyping.get(sessionId)
+    if (held === undefined) return
+    streamTyping.delete(sessionId)
+    // Pairing revoked, chat rebound or connection gone: the buffered text must
+    // not reach a chat that no longer owns it, but the bubble this session
+    // already opened still has to be finished (empty text closes it without
+    // leaking the buffered reply). The origin snapshot names the old chat.
+    if (originOf(sessionId) === undefined) {
+      finishPendingTyping(held, sessionId, { blank: true })
+      return
+    }
+    finishPendingTyping(held, sessionId)
+  }
+  // An origin only earns a typing ledger when its adapter actually exposes
+  // onReplyStream: other IM platforms must not occupy the 200-entry cap.
+  const streamingOriginOf = (sessionId) => {
+    const origin = originOf(sessionId)
+    if (origin === undefined) return undefined
+    return typeof runners.get(origin.conn.id)?.handle?.onReplyStream === 'function' ? origin : undefined
+  }
+  const replyStreamTap = (event, data) => {
+    if (event !== 'stream' || data === undefined) return
+    const { sessionId, attemptId, phase } = data
+    if (sessionId === undefined) return
+    // Accumulate only for sessions that actually started from a streaming IM
+    // chat: a desktop/API turn with the same bot streams nothing, and capturing
+    // it would only fill the ledger.
+    const origin = streamingOriginOf(sessionId)
+    if (origin === undefined) {
+      if (phase === 'start') streamTyping.delete(sessionId)
+      return
+    }
+    if (phase !== undefined) {
+      // attempt ends do not close the typing stream: tool calls produce
+      // several start/end pairs for one reply, and only send() finishes it.
+      if (phase === 'start') {
+        const previous = streamTyping.get(sessionId)
+        // Keep the last streamed text and the origin snapshot across a tool-call
+        // attempt restart: a cancelled/errored later attempt must still be able to
+        // close the bubble that an earlier attempt opened.
+        const entry = {
+          attemptId,
+          text: '',
+          closedText: previous?.text || previous?.closedText || '',
+          connId: origin.conn.id,
+          chatKey: origin.chatKey,
+        }
+        // Refresh insertion order before re-setting so an active session's
+        // attempt restart cannot evict itself as the oldest key. Evicting a
+        // still-active bubble finishes it first: dropping the entry silently
+        // would leave the chat's bubble hanging forever.
+        recordStreamTyping(streamTyping, sessionId, entry, {
+          max: STREAM_TYPING_MAX,
+          onEvict: (victimId, victim) => {
+            if (originOf(victimId) !== undefined) finishPendingTyping(victim, victimId)
+          },
+        })
+      }
+      return
+    }
+    const held = streamTyping.get(sessionId)
+    if (held === undefined) return
+    if (attemptId !== undefined && held.attemptId !== attemptId) {
+      if (held.text !== '') held.closedText = held.text
+      held.attemptId = attemptId
+      held.text = ''
+    }
+    held.text += String(data.text ?? '')
+    // Snapshot the origin while it is valid: by turn/end the origins table may
+    // already be cleared, and the closure needs the chat to finish the bubble.
+    held.connId = origin.conn.id
+    held.chatKey = origin.chatKey
+    try { runners.get(origin.conn.id)?.handle?.onReplyStream?.(origin.chatKey, held.text, 'chunk', sessionId, held.attemptId) } catch { /* isolate adapter faults */ }
+  }
+  // The feed tap exists only while a running adapter can actually stream
+  // replies and subscribes to stream events only: it must not make
+  // feed.listening() permanently true or drag every session/event through the
+  // displayItems hot path when no SSE client is watching.
+  let offReplyStream
+  const syncReplyStreamTap = () => {
+    const needed = [...runners.values()].some(runner => typeof runner.handle?.onReplyStream === 'function')
+    if (needed && offReplyStream === undefined) {
+      offReplyStream = rt.subscribeFeed?.(replyStreamTap, { streamsOnly: true })
+    } else if (!needed && offReplyStream !== undefined) {
+      offReplyStream()
+      offReplyStream = undefined
+    }
+  }
+  // A released session (turn cancelled, bot deleted, conversation reset) will
+  // never see its closing send(): close the bubble with what was generated and
+  // drop the accumulator so the entry does not linger until the LRU evicts it.
+  const offSessionReleased = rt.onSessionReleased?.((id) => { closeTypingStream(id) })
   const untaintCoordReport = (workId) => {
     if (typeof workId === 'string' && workId !== '') taintedCoordWorks.delete(workId)
   }
@@ -3195,6 +3325,11 @@ export function install(rt) {
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
+    // The reply owns closing the live typing bubble: the adapter's send()
+    // finishes it when the reply goes out. Hand it over now so turn/end does
+    // not close with partial text while an async media stage is preparing it.
+    const pendingTyping = sessionId === undefined ? undefined : streamTyping.get(sessionId)
+    if (sessionId !== undefined) streamTyping.delete(sessionId)
     const imageLinks = extractLocalMarkdownImages(body)
     const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
     const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
@@ -3203,7 +3338,7 @@ export function install(rt) {
       && imageLinks.length > 0
     const maybeFiles = filesPossible && fileLinks.length > 0
     if (!maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
-      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}` })
+      enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId })
       return
     }
     afterStage(conn, chatKey, async () => {
@@ -3211,11 +3346,17 @@ export function install(rt) {
         await runner.ready
       }
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (before === undefined) return
+      // Revoked (unpaired / rebound / stale lease): drop the pending typing text
+      // rather than finishing the bubble on a chat that no longer owns it, but do
+      // close the bubble the session already opened (blank: no buffered text leaks).
+      if (before === undefined) {
+        finishPendingTyping(pendingTyping, sessionId, { blank: true })
+        return
+      }
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
-        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}` })
+        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}`, replyOfSession: sessionId })
         return
       }
       const prepared = await prepareOutboundReply(body, {
@@ -3236,10 +3377,14 @@ export function install(rt) {
         rt.warn('ds-bot: im outbound %s %s skipped: %s', failure.kind ?? 'image', failure.path, failure.reason)
       }
       const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (liveConn === undefined) return
+      if (liveConn === undefined) {
+        finishPendingTyping(pendingTyping, sessionId, { blank: true })
+        return
+      }
       const mediaCount = prepared.images.length + prepared.files.length
       const fullText = prepared.text !== '' ? `${prefix}${prepared.text}` : (mediaCount > 0 && prefix !== '' ? prefix.trimEnd() : '')
-      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
+      if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText, replyOfSession: sessionId })
+      else finishPendingTyping(pendingTyping, sessionId)
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
@@ -4691,13 +4836,15 @@ export function install(rt) {
   // Actions answered through this connection, by their platform id: telegram
   // redelivers a callback_query when the batch retries, and the second delivery
   // must resolve as a no-op instead of appending the same card answer twice.
-  const seenActionIds = new Set()
+  // Remember the acceptance boolean too, so a redelivery with action.id gets the
+  // same answer an id-less adapter would receive from processAction.
+  const seenActionIds = new Map()
   const actionInFlight = new Map()
   const MAX_SEEN_ACTION_IDS = 1000
-  const markActionSeen = (key) => {
-    seenActionIds.add(key)
+  const markActionSeen = (key, accepted) => {
+    seenActionIds.set(key, accepted)
     while (seenActionIds.size > MAX_SEEN_ACTION_IDS) {
-      seenActionIds.delete(seenActionIds.values().next().value)
+      seenActionIds.delete(seenActionIds.keys().next().value)
     }
   }
 
@@ -4706,18 +4853,20 @@ export function install(rt) {
     if (actionId === '') return processAction(conn, action, actionId, accountPin, expectedRunner)
     const accountKey = accountKeyOf(conn, accountPin)
     const actionKey = `${conn.id}:${accountKey}:${actionId}`
-    if (seenActionIds.has(actionKey)) return Promise.resolve()
+    if (seenActionIds.has(actionKey)) return Promise.resolve(seenActionIds.get(actionKey) === true)
     const inFlight = actionInFlight.get(actionKey)
     if (inFlight !== undefined) return inFlight
     const delivery = (async () => {
+      let accepted = false
       try {
-        await processAction(conn, action, actionId, accountPin, expectedRunner)
+        accepted = await processAction(conn, action, actionId, accountPin, expectedRunner)
         // Only a completed handling earns the durable dedupe mark; a failure
         // releases it so the redelivery is processed for real.
-        markActionSeen(actionKey)
+        markActionSeen(actionKey, accepted === true)
       } finally {
         if (actionInFlight.get(actionKey) === delivery) actionInFlight.delete(actionKey)
       }
+      return accepted === true
     })()
     actionInFlight.set(actionKey, delivery)
     return delivery
@@ -4737,25 +4886,45 @@ export function install(rt) {
     const choice = data.slice(cut + 1)
     if (data.startsWith('q:') && cut > 2) {
       const found = questionById(cardKey.slice(2))
-      const label = found?.question.options?.[Number(choice)]?.label
-      if (label === undefined) {
+      // choice is one option index, or comma-separated indices for a
+      // multi-select vote pick (the WeCom checkbox card composes them). Parts
+      // are validated strictly: an empty or non-numeric part would coerce
+      // Number('') === 0 and silently pick the first option.
+      const labels = [...new Set(choice.split(',').filter(part => /^\d+$/.test(part)))]
+        .map(part => found?.question.options?.[Number(part)]?.label).filter(l => l !== undefined)
+      if (labels.length === 0) {
         // The question (or this button index) is gone. Never dismiss a
         // deterministic action as stale before its own receipt was checked:
         // the question can be gone because this very action answered it, and
         // an answer that was never durably confirmed must keep the cursor
         // back instead of being acked as consumed.
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
+        const proofRef = {}
+        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, proofRef, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
-        return
+        // Same acceptance semantics as answerQuestionCard: a durably consumed
+        // answer is accepted even if the question itself has already left state.
+        if (consumed === 'answered') {
+          // As in the normal branch: name the owning session so the accepted
+          // action's answer can stream into the right chat. When the question is
+          // already gone, the confirmed receipt's proof still names the session.
+          const proven = proofRef.proof?.sessionId
+          const ownerSession = typeof found?.sessionId === 'string'
+            ? found.sessionId
+            : (typeof proven === 'string' && proven !== '' ? proven : undefined)
+          if (ownerSession !== undefined) action.sessionId = ownerSession
+          return true
+        }
+        return false
       }
-      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
+      const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return
+      if (answered !== false && answered !== 'stale' && typeof found?.sessionId === 'string') action.sessionId = found.sessionId
+      return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('v:') && cut > 2) {
       const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
@@ -4764,25 +4933,39 @@ export function install(rt) {
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
-      return
+      if (answered !== false && answered !== 'stale') {
+        const viewFound = viewById(cardKey.slice(2))
+        if (typeof viewFound?.sessionId === 'string') action.sessionId = viewFound.sessionId
+      }
+      return answered !== false && answered !== 'stale'
     }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
         const entry = rt.approvalsView?.().find(item => `a:${item.id}` === cardKey)
         const answered = await answerApprovalCard(conn, chat, cardKey, choice, actionEpoch, actionRunner)
-        if (answered === 'answered' && shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
+        if (answered === 'answered') {
+          if (typeof entry?.sessionId === 'string') action.sessionId = entry.sessionId
+          if (shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
+        }
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
+        return answered === 'answered'
       }
-      return
+      return false
     }
     if (data.startsWith('p:') && cut > 2 && (choice === 'allow' || choice === 'reject')) {
       const id = cardKey.slice(2)
       if (isLocalOnlyApprovalId(id)) await sendCardReply(conn, chat, refusedApprovalText(id))
       else await sendCardReply(conn, chat, text('stale'))
     }
+    return false
   }
 
   // ------------------------------------------------------------------ cards
+  // Card text stays complete here: detail.text and detail.code ride the card
+  // body whole, because every platform panel can render them and shortening
+  // them here would leak beyond the WeCom card scope (its compact summary —
+  // short path in the card desc, full text as a readable plain detail — is the
+  // WeCom adapter's job, driven by the `approvalPath` field on the buttons).
   const cardText = {
     question: (bot, question) => {
       const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}`).join('\n')
@@ -4794,8 +4977,22 @@ export function install(rt) {
       : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
   }
   const cardButtons = {
-    question: (question) => (question.multiSelect === true ? undefined : (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))),
-    approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
+    question: (question) => {
+      const buttons = (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))
+      // Multi-select questions vote too: the WeCom adapter reads the flag off
+      // the array and renders a mode-1 checkbox card (multi-pick + submit);
+      // the number-reply path keeps working everywhere.
+      if (question.multiSelect === true) buttons.multiSelect = true
+      return buttons
+    },
+    approval: (id, detailPath) => {
+      const buttons = [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }]
+      // A shortened primary argument for card budgets (pure paths only — see
+      // approval-path.js); the WeCom adapter reads it off the array, every
+      // other platform ignores it.
+      if (typeof detailPath === 'string' && detailPath !== '') buttons.approvalPath = detailPath
+      return buttons
+    },
   }
 
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
@@ -4969,7 +5166,13 @@ export function install(rt) {
         if (origin === undefined || origin.conn.id !== conn.id) continue
         sentQuestions.add(question.id)
         withheldQuestions.delete(question.id)
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
+        // Multi-select questions vote only where the button card can carry a
+        // multi-pick + submit (WeCom's checkbox card); everywhere else they keep
+        // the number-reply path, whose in-range check already accepts several picks.
+        // Keyed off the platform id on the host side so the shared UI descriptor
+        // stays identical to dev (it is part of the desktop eager bundle budget).
+        const questionPlatform = imPlatform(conn.platform)
+        const buttons = questionPlatform?.buttons === true && (question.multiSelect !== true || questionPlatform?.id === 'wecom') ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
@@ -4987,7 +5190,7 @@ export function install(rt) {
           continue
         }
         const cardKey = `a:${entry.id}`
-        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
+        const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id, approvalDetailPath(entry)) : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
       // Secret requests: text only — the key is typed on the computer or phone.
@@ -5481,6 +5684,7 @@ export function install(rt) {
       if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || envEpoch === undefined || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
+        syncReplyStreamTap()
         return
       }
       runner.epoch = envEpoch
@@ -5556,10 +5760,12 @@ export function install(rt) {
       if (runners.get(conn.id) !== runner || runner.stopped === true || canStartConnection(conn.id) !== conn || runtimes.get(conn.id) !== envHeld || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
+        syncReplyStreamTap()
         void Promise.resolve(handle?.stop?.()).catch(() => {})
         return
       }
       runner.handle = handle
+      syncReplyStreamTap()
       runner.resolveReady()
       for (const chatKey of runner.queues.keys()) void drain(conn, chatKey)
       if (typeof runner.handle?.typing === 'function') {
@@ -5586,6 +5792,7 @@ export function install(rt) {
       runner.handle = undefined
       if (handle !== undefined) void Promise.resolve(handle.stop?.()).catch(() => {})
       if (runners.get(conn.id) === runner) runners.delete(conn.id)
+      syncReplyStreamTap()
       setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
     } finally {
       runner.resolveReady()
@@ -5595,6 +5802,7 @@ export function install(rt) {
     const forceDrop = opts?.forceDrop === true
     const runner = runners.get(id)
     runners.delete(id)
+    syncReplyStreamTap()
     for (const key of typingInFlight) if (key.startsWith(`${id}\0`)) typingInFlight.delete(key)
     if (runner === undefined) {
       sendStatuses.delete(id)
@@ -6185,7 +6393,7 @@ export function install(rt) {
                 phase3Committed = true
                 applyPhase3Fields()
                 for (const key of seenInboundIds) if (key.startsWith(`${conn.id}:`)) seenInboundIds.delete(key)
-                for (const key of seenActionIds) if (key.startsWith(`${conn.id}:`)) seenActionIds.delete(key)
+                for (const key of seenActionIds.keys()) if (key.startsWith(`${conn.id}:`)) seenActionIds.delete(key)
               },
               syncRename: true,
               requireDurable: true,
@@ -8178,6 +8386,9 @@ export function install(rt) {
       }
     }
     if (event.type === 'turn/end') {
+      // A turn that ends without a closing send (cancelled, errored, or a
+      // tool-only turn) still has to finish the bubble the chat is watching.
+      closeTypingStream(session.id)
       const sig = turnSignals.get(session.id)
       turnSignals.delete(session.id)
       const reason = event.data?.reason
@@ -8483,7 +8694,7 @@ export function install(rt) {
           await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }
-        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
+        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id, approvalDetailPath(data)) : undefined
         await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.approval(bot?.name ?? '?', data), buttons, true)
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return
@@ -8687,6 +8898,10 @@ export function install(rt) {
     proactiveTainted.clear()
     proactiveSentKeys.clear()
     typingInFlight.clear()
+    streamTyping.clear()
+    offReplyStream?.()
+    offReplyStream = undefined
+    offSessionReleased?.()
     for (const store of platformLoginStores.values()) store.clear()
     platformLoginStores.clear()
     disposePromise = Promise.all([...runners.keys()].map(id => stop(id))).then(async () => {

@@ -17,7 +17,7 @@ import * as toolJobs from '@deepseek-ai/dsh-tool-jobs'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { capSentStore } from '../src/host/im/index.js'
+import { capSentStore, recordStreamTyping } from '../src/host/im/index.js'
 import { adapters } from '../src/host/im/platforms/index.js'
 import { answerSender } from '../src/host/turns.js'
 
@@ -25,7 +25,7 @@ import { answerSender } from '../src/host/turns.js'
 // messages, actions and statuses. `fail` makes send throw once per call queued.
 // `quote` says the platform hands back quoted replies, so the host keeps what it
 // sent; it is off by default, like most platforms.
-const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
+const fakeAdapter = ({ buttons = true, quote = false, media = false, streaming = true } = {}) => {
   const sent = []
   const sends = new EventEmitter()
   const edited = []
@@ -71,6 +71,18 @@ const fakeAdapter = ({ buttons = true, quote = false } = {}) => {
         },
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
+        ...(media ? {
+          sendImage: async () => ({ messageId: String(++nextMessage) }),
+          sendFile: async () => ({ messageId: String(++nextMessage) }),
+        } : {}),
+        ...(streaming ? {
+          onReplyStream: (chatKey, text, phase) => {
+            adapter.streams = [...(adapter.streams ?? []), { chatKey, text, phase }]
+          },
+          onReplyStreamEnd: (chatKey, text) => {
+            adapter.streamEnds = [...(adapter.streamEnds ?? []), { chatKey, text }]
+          },
+        } : {}),
         stop: () => { adapter.stopped = (adapter.stopped ?? 0) + 1 },
       }
     },
@@ -960,6 +972,32 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   await s.rt.save()
   await s.rt.imWhenIdle()
   assert.equal(s.fake.edited.length, 2)
+})
+
+test('question card: a comma-separated multi-pick answers with every picked option', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which models?', options: [{ label: 'Qwen' }, { label: 'DeepSeek' }, { label: 'GLM' }], multiSelect: true }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  // The WeCom checkbox vote composes the picked option indices into one action.
+  // Empty or non-numeric parts must be dropped, not coerced: Number('') === 0
+  // would silently pick the first option.
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:,,x', messageId: 1 })
+  assert.ok(s.rt.state.questions.a !== undefined, 'a pick of only invalid parts answers nothing')
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,2', messageId: 1 })
+  assert.ok(s.rt.state.questions.a === undefined, 'the multi-pick answers the card')
+  const answer = s.agentOf('a')?.lastFollowup
+  assert.ok(answer, 'the answer reached the Bot')
+  const payload = JSON.parse(String(answer.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['Qwen', 'GLM'], 'exactly the picked options answer')
 })
 
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
@@ -7351,6 +7389,80 @@ test('#3337: Telegram bound group reply survives workspace instruction load/refr
   assert.equal(s.fake.sent.length, beforeRebind, 'rebound group must still not receive the old room reply')
 })
 
+
+// The live-typing bridge: feed stream events for a turn that started from an
+// IM chat must reach that chat's adapter through the origin lookup, with the
+// accumulated text; sessions without an IM origin never get there.
+test('feed stream events reach the IM adapter through the origin lookup', async t => {
+  const s = await start()
+  t.after(() => s.stop())
+  await add(s) // connect the fake adapter (its handlers attach on connect)
+  const conn = Object.values(s.rt.state.im.connections)[0]
+  conn.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await s.flush()
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId) // turn start + the origin claim rides the echoed prompt
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'plain reply' }] } })
+  await waitFor(() => s.fake.sent.some(item => item.replyOfSession !== undefined), { label: 'the plain-text reply carried replyOfSession' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'streamed reply' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'the adapter saw the typing frame' })
+  assert.equal(s.fake.streams.at(-1).chatKey, 'dm-u1')
+  assert.equal(s.fake.streams.at(-1).text, 'streamed reply')
+  // P1-1: the plain-text fast path of sendReply must carry the ownership mark
+  assert.equal(s.fake.sent.find(item => item.replyOfSession !== undefined).replyOfSession, sessionId)
+  // A session with no IM origin (desktop/API turn) never reaches the adapter.
+  s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId: 'session-desktop', attemptId: 'at2', text: 'desktop text' })
+  await new Promise(done => setTimeout(done, 60))
+  assert.ok(s.fake.streams.every(stream => stream.chatKey !== undefined && stream.text !== 'desktop text'), 'non-IM sessions are skipped')
+  // A turn that ends without a closing send (cancel, error, tool-only) closes
+  // the open bubble through the adapter's onReplyStreamEnd hook.
+  s.emitEvent(sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => (s.fake.streamEnds ?? []).some(end => end.chatKey === 'dm-u1' && end.text === 'streamed reply'), { label: 'turn/end closed the typing bubble' })
+})
+
+// A reply that already took over the stream (sendReply hands the bubble to the
+// adapter's send) must not be closed again by turn/end with partial text.
+test('turn/end does not close a stream the reply already took over', async t => {
+  const s = await start()
+  t.after(() => s.stop())
+  await add(s)
+  const conn = Object.values(s.rt.state.im.connections)[0]
+  conn.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await s.flush()
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId)
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'streamed reply' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'the streaming started' })
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'final answer' }] } })
+  await waitFor(() => s.fake.sent.some(item => item.text === 'final answer'), { label: 'the reply went out' })
+  s.emitEvent(sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await new Promise(done => setTimeout(done, 60))
+  assert.equal((s.fake.streamEnds ?? []).length, 0, 'turn/end did not close a stream the reply already took over')
+})
+
+test('an unpaired user goes through the requested flow', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired = []
+  await s.rt.save()
+  dm(s, 'uNew2', 'hello there')
+  await waitFor(() => (one.requests ?? []).some(r => r.id === 'uNew2'), { label: 'the pairing request was parked' })
+  assert.equal((one.paired ?? []).some(p => p.id === 'uNew2'), false, 'the user was not paired')
+  await waitFor(() => s.fake.sent.length > 0, { label: 'the requested notice went out' })
+  assert.ok(s.fake.sent.length > 0, 'the requested notice went out')
+})
+
 test('P1-05: zero-wake visible post_to_group never leaks to stale IM group origin and preserves same-IM / in-round progress delivery', async (t) => {
   const s = await start()
   t.after(s.stop)
@@ -12536,4 +12648,215 @@ test('R35: 2-hop proactive fan-out batches stay untainted when triggerKind match
   )
   s.rt.coordDb.settleWork({ workId: wC.workId, outcome: 'done', force: true, summary: 'done', notifyParents: false })
   s.rt.coordDb.settleWork({ workId: wP.workId, outcome: 'done', force: true, summary: 'done', notifyParents: false })
+})
+
+// P1-4: an origin revoked while a reply is still in its async media stage must
+// not receive the buffered typing text through onReplyStreamEnd.
+test('a revoked origin does not finish a staged reply bubble with buffered typing text', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ media: true }) })
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  const gate = Promise.withResolvers()
+  let gateStarted = false
+  s.rt.mobileEndpoint = () => { gateStarted = true; return gate.promise }
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId)
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'buffered partial' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'typing started' })
+  const sentBefore = s.fake.sent.length
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'See ![pic](C:/tmp/pic.png)' }] } })
+  await waitFor(() => gateStarted, { label: 'the staged reply reached image resolution' })
+  // The sender is unpaired while async staging is still preparing the reply.
+  one.paired = []
+  await s.rt.save()
+  gate.resolve({ data: 'Zm9v', mediaType: 'image/png' })
+  await new Promise(done => setTimeout(done, 150))
+  assert.ok((s.fake.streamEnds ?? []).some(end => end.chatKey === 'dm-u1' && end.text === ''), 'the revoked origin closed its bubble blank instead of leaving it hanging')
+  assert.equal((s.fake.streamEnds ?? []).some(end => end.text.includes('buffered')), false, 'the revoked origin did not receive buffered typing text')
+  assert.equal(s.fake.sent.length, sentBefore, 'nothing was sent to the revoked chat')
+})
+
+// 2027-01-01 review round: the same blank closure when the chat is REBOUND
+// while the staged reply prepares its media.
+test('a chat rebound during a staged reply closes the bubble blank without leaking text', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ media: true }) })
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  const gate = Promise.withResolvers()
+  let gateStarted = false
+  s.rt.mobileEndpoint = () => { gateStarted = true; return gate.promise }
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId)
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'buffered partial' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'typing started' })
+  const sentBefore = s.fake.sent.length
+  s.emitEvent(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text: 'See ![pic](C:/tmp/pic.png)' }] } })
+  await waitFor(() => gateStarted, { label: 'the staged reply reached image resolution' })
+  // The chat is rebound to another Bot while async staging is still preparing.
+  await s.rt.imEndpoint('im-chat', { id: one.id, chatKey: 'dm-u1', target: { botId: 'b' } })
+  gate.resolve({ data: 'Zm9v', mediaType: 'image/png' })
+  await new Promise(done => setTimeout(done, 150))
+  assert.ok((s.fake.streamEnds ?? []).some(end => end.chatKey === 'dm-u1' && end.text === ''), 'the rebound chat closed its bubble blank instead of leaving it hanging')
+  assert.equal((s.fake.streamEnds ?? []).some(end => end.text.includes('buffered')), false, 'the rebound chat did not receive buffered typing text')
+  assert.equal(s.fake.sent.length, sentBefore, 'nothing was sent to the rebound chat')
+})
+
+// P1-1: id-bearing actions expose (and cache) processAction's acceptance boolean.
+test('id-bearing card actions return and cache the core acceptance boolean', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const action = { id: 'evt-1', chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 }
+  assert.equal(await s.fake.handlers.onAction(action), true, 'an accepted id-bearing action resolves true')
+  assert.equal(await s.fake.handlers.onAction(action), true, 'a replay returns the cached acceptance')
+  assert.equal(s.agents.get('a')?.followed, 1, 'the replay did not answer twice')
+  const rejected = { ...action, id: 'evt-2', chat: { key: 'dm-u2', kind: 'direct', title: 'U2' }, sender: { id: 'stranger', name: 'Stranger' } }
+  assert.equal(await s.fake.handlers.onAction(rejected), false, 'a rejected id-bearing action resolves false')
+})
+
+// 2026-12-31 review round: an origin revoked mid-stream must still close the
+// bubble the session opened, but without sending the buffered reply text to a
+// chat that no longer owns it.
+test('a revoked origin closes the live typing bubble without leaking buffered text', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  dm(s, 'u1', 'hi')
+  await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+  const sessionId = s.prompts.at(-1).sessionId
+  s.imTurn(sessionId)
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+  s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'secret buffered partial' })
+  await waitFor(() => (s.fake.streams ?? []).length > 0, { label: 'typing started' })
+  // Pairing is revoked while the turn is streaming.
+  one.paired = []
+  await s.rt.save()
+  s.emitEvent(sessionId, 'turn/end', { turn: 1, reason: { kind: 'cancelled' } })
+  await waitFor(() => (s.fake.streamEnds ?? []).some(end => end.chatKey === 'dm-u1'), { label: 'the bubble was closed' })
+  const end = s.fake.streamEnds.find(item => item.chatKey === 'dm-u1')
+  assert.equal(end.text, '', 'the revoked origin closed the bubble with no buffered text')
+  assert.equal(end.text.includes('secret'), false)
+})
+
+// A card action that the core accepts carries the answering session id so the
+// WeCom adapter can bind its placeholder stream to that session at creation.
+test('an accepted card action tells the adapter which session answers it', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const action = { id: 'evt-session', chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 }
+  assert.equal(await s.fake.handlers.onAction(action), true)
+  assert.equal(action.sessionId, 'a', 'the accepted action names the session that answers it')
+})
+
+// A6: an action whose question left state but whose deterministic receipt
+// proves the answer already landed is accepted (true), matching
+// answerQuestionCard's 'answered' semantics instead of returning false.
+test('a consumed question-card action still resolves accepted after the dedupe cache is evicted', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const action = { id: 'evt-consumed', chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 }
+  assert.equal(await s.fake.handlers.onAction(action), true, 'the first answer is accepted')
+  assert.equal(s.agents.get('a')?.followed, 1, 'the question was answered once')
+  // Evict seenActionIds (bound 1000) with cheap no-op actions so the redelivery
+  // reaches processAction again after the question has left state.
+  for (let i = 0; i < 1001; i += 1) {
+    await s.fake.handlers.onAction({ id: `evict-${i}`, chat: action.chat, sender: action.sender, data: 'x', messageId: i + 2 })
+  }
+  const replay = { id: 'evt-consumed', chat: { ...action.chat }, sender: { ...action.sender }, data: 'q:q1:0', messageId: 1 }
+  assert.equal(await s.fake.handlers.onAction(replay), true, 'the already-consumed action is accepted, not reported stale/false')
+  assert.equal(replay.sessionId, 'a', 'the consumed replay still names the answering session (receipt proof) even though the question left state')
+  assert.equal(s.agents.get('a')?.followed, 1, 'the redelivery did not answer a second time')
+})
+
+// B3: the reply-stream ledger is bounded and refreshes LRU order on re-set;
+// only the oldest OTHER session is evicted, with a closure callback first.
+test('recordStreamTyping refreshes order and evicts the oldest entry with a closure callback', () => {
+  const ledger = new Map()
+  const evicted = []
+  const onEvict = (id, entry) => { evicted.push([id, entry.text]) }
+  for (let i = 0; i < 200; i += 1) recordStreamTyping(ledger, `s${i}`, { attemptId: 'a', text: String(i) }, { max: 200, onEvict })
+  assert.equal(ledger.size, 200, 'the ledger is capped at 200 entries')
+  recordStreamTyping(ledger, 's0', { attemptId: 'a', text: 'refreshed' }, { max: 200, onEvict })
+  assert.equal(ledger.size, 200)
+  assert.equal(ledger.get('s0').text, 'refreshed')
+  assert.equal(evicted.length, 0, 're-setting the oldest session refreshed it instead of evicting itself')
+  recordStreamTyping(ledger, 's200', { attemptId: 'a', text: '200' }, { max: 200, onEvict })
+  assert.deepEqual(evicted, [['s1', '1']], 'the next new entry evicted the now-oldest s1')
+  assert.equal(ledger.has('s0'), true, 'the refreshed active entry survived')
+  assert.equal(ledger.size, 200, 'the cap stays at 200')
+})
+
+// B3: only an adapter that exposes onReplyStream earns a feed stream
+// subscription; another IM platform must not mount the tap at all.
+test('an IM adapter without onReplyStream does not mount the reply stream tap', async (t) => {
+  const s = await start({ adapter: fakeAdapter({ streaming: false }) })
+  t.after(s.stop)
+  let subscribes = 0
+  const original = s.rt.subscribeFeed
+  s.rt.subscribeFeed = (...args) => {
+    subscribes += 1
+    return original?.(...args)
+  }
+  try {
+    await add(s)
+    const conn = Object.values(s.rt.state.im.connections)[0]
+    conn.paired.push({ id: 'u1', name: 'U1', at: 1 })
+    await s.rt.save()
+    await s.flush()
+    dm(s, 'u1', 'hi')
+    await waitFor(() => s.prompts.length > 0, { label: 'the turn session was created' })
+    const sessionId = s.prompts.at(-1).sessionId
+    s.imTurn(sessionId)
+    s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', phase: 'start' })
+    s.rt.publishFeed('stream', { botId: 'a', sessionId, attemptId: 'at1', text: 'no adapter hook' })
+    await new Promise(done => setTimeout(done, 60))
+    assert.equal(subscribes, 0, 'no stream tap was mounted for an adapter without onReplyStream')
+    assert.equal(s.fake.streams, undefined)
+  } finally {
+    s.rt.subscribeFeed = original
+  }
 })
