@@ -686,6 +686,8 @@ export interface HostRuntime {
   finishLateRoomExchange: any
   /** @owner src/host/session-lifecycle.js */
   flushDeferredSessionRelease: any
+  /** @owner src/host/groups.js */
+  flushOrphanedHandoffExchanges: any
   /** @owner src/host/tools.js */
   flushPendingToolMasks: any
   /** @owner src/host/im/index.js */
@@ -1260,6 +1262,8 @@ export interface HostRuntime {
   noteLocalAgentEvent: any
   /** @owner src/host/im/index.js */
   noteMemberDelegation: any
+  /** @owner src/host/groups.js */
+  noteOrphanedHandoffExchange: any
   /** @owner src/host/resume.js */
   notePendingDelivery: any
   /** @owner src/host/models.js */
@@ -1690,6 +1694,8 @@ export interface HostRuntime {
   resolveEffort: any
   /** @owner src/host/secrets.js */
   resolveExternalForBot: any
+  /** @owner src/host/groups.js */
+  resolveGroupMemberOwner: any
   /** @owner src/host/session-pool.js */
   resolveLiveAgent: any
   /** @owner src/host/threads.js */

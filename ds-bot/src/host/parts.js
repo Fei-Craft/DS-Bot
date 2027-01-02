@@ -4311,6 +4311,11 @@ export function install(rt) {
 
   function clearPartSwitchBlock(owner) {
     if (owner?.botId === undefined) return
+    // Both normal forwarding and held-back recovery clear the switch here.
+    if (owner.roomId !== undefined) {
+      void rt.flushOrphanedHandoffExchanges?.(owner.roomId, owner.botId)
+        .catch(error => rt.warn('ds-bot: orphan cleanup after part switch failed: %s', error))
+    }
     const bot = rt.botOf(owner.botId)
     if (bot?.blocked?.code !== PART_SWITCH_FAILED_CODE) return
     if (owner.roomId !== undefined ? bot.blocked.roomId !== owner.roomId : bot.blocked.roomId !== undefined) return
@@ -7323,6 +7328,7 @@ export function install(rt) {
       await rt.reconcileWedgedRoomWorks?.(room.id, bot.id, { ignoreSessionSwitch: agent.id })?.catch?.(() => {})
     }
     const carry = []
+    let forwardedMessages = []
     let folder
     let budgeted = carried
     try {
@@ -7400,6 +7406,7 @@ export function install(rt) {
         ? unreadRequestsForRuntimeLost(session, agent.id, job, { markOriginSent: true })
         : []
       const toForward = [...runtimeLostUnread, ...carry, ...held]
+      forwardedMessages = toForward
       if (job.toolHistoryRepair === true) {
         registerToolHistoryRecoveryMessages(freshId, toForward)
       }
@@ -7421,6 +7428,7 @@ export function install(rt) {
     const drainedRefs = new Set(held)
     removeForMove(agent, held)
     job.carriedIds.clear()
+    const lateForwarded = []
     const remainingAfterMoveOnHeld = pendingForwardableInbox(agent)
     const unremovableMoveOnHeld = held.filter(m => m?.id === undefined && isForwardableInboxMessage(m) && remainingAfterMoveOnHeld.includes(m))
     if (unremovableMoveOnHeld.length > 0) {
@@ -7449,6 +7457,7 @@ export function install(rt) {
         try { restore(agent, [...carried, ...job.carry.splice(0)]) } catch {}
         throw error
       })
+      lateForwarded.push(...late)
       removeForMove(agent, queued)
       for (const message of late) {
         drainedRefs.add(message)
@@ -7460,6 +7469,13 @@ export function install(rt) {
         for (const m of unremovableMoveOnLate) forwardedIdlessRefs.add(m)
         job.kept = true
         break
+      }
+    }
+    if (hasRuntimeLostUnread && job.info?.exchangeId && job.kept !== true && room !== undefined && bot !== undefined) {
+      const forwardedHasExchange = forwardedMessages.some(m => m?.source?.exchangeId === job.info.exchangeId)
+        || lateForwarded.some(m => m?.source?.exchangeId === job.info.exchangeId)
+      if (!forwardedHasExchange) {
+        rt.noteOrphanedHandoffExchange?.(freshId, { ...job.info, role: 'handoff', handoff: true, handoffFrom: agent.id, roomId: room.id })
       }
     }
     if (job.manualClean) {
