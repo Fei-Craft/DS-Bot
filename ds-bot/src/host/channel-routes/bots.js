@@ -18,6 +18,8 @@ export function botRoutes(rt, ch) {
           workDir: body.workDir,
           extraDirs: body.extraDirs,
           agentPreset: body.agentPreset,
+          workMode: body.workMode,
+          workerModel: body.workerModel,
           section: body.section,
           sectionId: body.sectionId,
         })
@@ -27,6 +29,12 @@ export function botRoutes(rt, ch) {
       handler: async ({ body }) => {
         await rt.load()
         return await rt.updateBot(body.id, body)
+      },
+    },
+    'set-all-work-mode': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return await rt.setAllWorkMode(body.workMode, { changeWorkMode: body.changeWorkMode === true })
       },
     },
     'duplicate-bot': {

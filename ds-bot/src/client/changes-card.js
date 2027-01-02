@@ -29,7 +29,7 @@ function ChangesFilePath({ path }) {
     h(MiddleEllipsis, { text: raw, kind: 'path', minLength: 20, title: null }))
 }
 
-export function ChangesCard({ changes, actions }) {
+export function ChangesCard({ changes, actions, dataAttrs = null }) {
   if (changes === null || typeof changes !== 'object') return null
   const files = Array.isArray(changes.files) ? changes.files : []
   if (files.length === 0) return null
@@ -40,6 +40,7 @@ export function ChangesCard({ changes, actions }) {
   const rest = Math.max(0, total - shown.length)
   return h(DeepViewRow, {
     className: 'bt-changes-row',
+    dataAttrs,
     headClassName: 'bt-changes',
     headDataAttrs: { 'data-bt-changes': '' },
     headTitle: t('Review these changes'),
@@ -64,7 +65,7 @@ export function ChangesCard({ changes, actions }) {
       index: Number.isInteger(file.index) ? file.index : index,
       path: file.path,
       name: h(ChangesFilePath, { path: file.path }),
-      rawPath: file.rawPath ?? file.path,
+      rawPath: file.rawPath || file.path,
     })),
     onOpen: (file) => actions.openChanges?.({
       ...changes,

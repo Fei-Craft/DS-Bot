@@ -6,7 +6,7 @@ import { inkFill } from '../shared/inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, mainViewSessionOf, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
-import { orderedTeamEntries, teamActivityStampsJson } from './sidebar-order.js'
+import { orderedTeamEntries, primaryMainBotId, teamActivityStampsJson } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
@@ -14,7 +14,7 @@ export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
@@ -123,8 +123,9 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const unread = pendingInteraction || completionUnread || (marked && !active)
   const finished = completionUnread && !active
   useMarkedUnread(id, active, marked, actions)
-  const main = isMainOf(roster, id)
-  const tile = roster.mainBotId === id
+  const mainId = primaryMainBotId(roster)
+  const main = isMainOf(roster, id) || mainId === id
+  const tile = mainId === id
   // What stops this chat (an approval, a card, a hand-off) overrides what it is doing;
   // a background task's approval, a proposal or a fix shows only while it is idle.
   const asks = waitsOf(roster, { botId: id })
@@ -702,13 +703,7 @@ function useListGlide(listRef, layout, key) {
             const localDelta = delta - parentDelta
             if (isSec && Math.abs(delta) > 0.5) secDeltas.set(row, delta)
             if (Math.abs(localDelta) > 0.5) {
-              for (const running of row.getAnimations?.() ?? []) {
-                if (running.id === 'bt-list-glide') running.cancel()
-              }
-              row.animate?.(
-                [{ transform: `translateY(${localDelta}px)` }, { transform: 'none' }],
-                { duration: SPRING_GLIDE.duration, easing: SPRING_GLIDE.easing, id: 'bt-list-glide' },
-              )
+              if (row.animate) glideHome(row, localDelta, SPRING_GLIDE, y => ({ transform: `translateY(${y}px)` }), { id: 'bt-list-glide' })
             }
           }
         }
@@ -874,7 +869,8 @@ export function TeamSidebar(props) {
     }
     return map
   }, [order, sectionSet])
-  const main = roster.byId[roster.mainBotId]
+  const mainId = primaryMainBotId(roster)
+  const main = mainId ? (roster.byId?.[mainId] ?? (roster.bots ?? []).find(bot => bot.id === mainId)) : undefined
   // In wide mode, section expand/collapse animates via CSS grid-template-rows; only
   // reorder/membership changes (and rail fold switches, which mount/unmount rows) glide.
   const glideKey = useMemo(
@@ -1656,6 +1652,7 @@ export function TeamSidebar(props) {
   const content = h('div', { className: wideContent ? 'bt-side' : 'bt-side bt-rail', onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
+    wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
       onScroll: onListScroll,
@@ -1669,7 +1666,6 @@ export function TeamSidebar(props) {
       },
     },
       props.renderPluginRows?.(wideContent),
-      wideContent ? (main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…'))) : null,
       sections.length > 0 && wideContent
         ? h('div', {
             className: 'bt-sec-ungrouped',
@@ -2008,7 +2004,7 @@ function useReportReady(drawn, roster) {
       let place
       try { place = mainAvatarPlace(roster) } catch { place = undefined }
       if (place === undefined) return app.ready()
-      const mainId = roster.mainBotId
+      const mainId = primaryMainBotId(roster)
       app.onHandoff?.((from) => { try { glideOnto(mainMarkOf(mainId), from) } catch (error) { quietly('handoff')(error) } })
       return app.ready(place)
     }).catch(quietly('app ready'))
@@ -2024,7 +2020,8 @@ function mainMarkOf(id) {
 // The Main Bot's avatar in the team column, in CSS px of the page, with the page's size.
 // Only the default look: a photo or another character would not match the start window's whale.
 function mainAvatarPlace(roster) {
-  const main = roster?.byId?.[roster.mainBotId]
+  const mainId = primaryMainBotId(roster)
+  const main = mainId ? (roster?.byId?.[mainId] ?? (roster?.bots ?? []).find(bot => bot.id === mainId)) : undefined
   if (main === undefined || main.avatar?.image || typeof document === 'undefined') return undefined
   const look = lookOf(main)
   if (look.shape !== MAIN_LOOK.shape || look.color !== MAIN_LOOK.color) return undefined
@@ -2095,7 +2092,8 @@ function glideOnto(mark, from) {
 // view. Returning a primitive key lets `useLandOnMainBot` depend on the actual landing
 // target instead of re-firing on every unrelated roster poll.
 export function landingPlan({ mainView, roster, isAgentSession, last }) {
-  if (!roster.ready || !roster.mainBotId) return { kind: 'wait', key: 'wait', nextLast: last }
+  const mainId = primaryMainBotId(roster)
+  if (!roster.ready || !mainId) return { kind: 'wait', key: 'wait', nextLast: last }
   const [id, blank] = mainView.split('|')
   const bot = id === '' ? undefined : roster.byId[id]
   if (bot !== undefined) {
@@ -2121,10 +2119,10 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
   const lastTarget = lastOwner === undefined ? '' : (last.kind === 'room' ? (lastOwner.sessionId ?? lastOwner.id) : currentPart(lastOwner))
   return {
     kind: 'home',
-    id: roster.mainBotId,
+    id: mainId,
     last,
     delay: last ? 0 : 400,
-    key: `home:${roster.mainBotId}:${last?.id ?? ''}:${last?.sessionId ?? ''}:${lastTarget}`,
+    key: `home:${mainId}:${last?.id ?? ''}:${last?.sessionId ?? ''}:${lastTarget}`,
     nextLast: last,
   }
 }
@@ -2154,7 +2152,8 @@ function useLandOnMainBot(roster, useSessions, actions) {
       return undefined
     }
     if (current.kind === 'follow-room') {
-      actionsRef.current?.openSession?.(current.id)
+      if (typeof actionsRef.current?.landOn === 'function') actionsRef.current.landOn(current.id)
+      else actionsRef.current?.openSession?.(current.id)
       return undefined
     }
     if (current.kind !== 'home') return undefined
@@ -2197,9 +2196,10 @@ export function BotReturn({ wide, useSurface, useRoster, actions }) {
 
 // Agent mode has none of the shell-group styles, so the return button carries its own.
 export const RETURN_CSS = `
-.bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease}
+.bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease,var(--bt-tap-scale-transition)}
 .bt-return:hover{background:var(--bt-return-fill-hover)}
-.bt-return:active{transform:scale(.96)}
+.bt-return:active{scale:var(--bt-press)}
+@media (prefers-reduced-motion:reduce){.bt-return{transition:none}}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2251,9 +2251,9 @@ export const SIDEBAR_CSS = `
 .bt-update-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px}
 .bt-update-notes{margin-right:auto;font-size:12px;color:var(--bt-ink-2);text-decoration:none}
 .bt-update-notes:hover{color:var(--bt-ink);text-decoration:underline}
-.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
+.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,var(--bt-tap-scale-transition)}
 .bt-update-go:hover:not(:disabled){opacity:.9}
-.bt-update-go:active:not(:disabled){transform:scale(.96)}
+.bt-update-go:active:not(:disabled){scale:var(--bt-press)}
 .bt-update-go:disabled{opacity:.6;cursor:default}
 .bt-update-dsh:not(:first-child){margin-top:12px;padding-top:12px;border-top:.5px solid var(--bt-line-2)}
 @media (prefers-reduced-motion:reduce){.bt-round.bt-update,.bt-update-pop,.bt-update .bt-cloud-arrow{animation:none}}

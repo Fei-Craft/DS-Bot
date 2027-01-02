@@ -212,11 +212,18 @@ test('searchHits finds real granular settings across pages in both Chinese and E
     ['恢复默认外观', 'restore-appearance', 'appearance', 'restore-appearance'],
     ['语言', 'language', 'general', 'language'],
     ['审批模型', 'approval-model', 'general', 'approval-model'],
+    ['Worker 路由配置', 'worker-routing', 'general', 'worker-routing'],
+    ['工作模式', 'default-work-mode', 'general', 'default-work-mode'],
+    ['执行模型', 'worker-routing', 'general', 'worker-routing'],
     ['总工作区', 'team-workspace', 'general', 'team-workspace'],
     ['数据位置', 'data-location', 'general', 'data-location'],
     ['群记忆上限', 'memory-limit-group', 'general', 'memory-limit-group'],
     ['朗读回复', 'svc-tts', 'deepseek-services', 'svc-tts'],
     ['语音识别', 'svc-asr', 'deepseek-services', 'svc-asr'],
+    ['语音', 'voice', 'voice', undefined],
+    ['麦克风测试', 'voice-mic-test', 'voice', 'voice-mic-test'],
+    ['语速', 'voice-tts-rate', 'voice', 'voice-tts-rate'],
+    ['按住说话', 'voice-live-input', 'voice', 'voice-live-input'],
     ['导入 Cookie', 'browser-cookies', 'browser', 'browser-cookies'],
     ['搜索提供方', 'ws-search-provider', 'web-search', 'ws-search-provider'],
     ['抓取提供方', 'ws-fetch-provider', 'web-search', 'ws-fetch-provider'],
@@ -305,8 +312,10 @@ test('every settingId declared in SEARCH_ENTRIES has a matching anchor in client
   const sourceFiles = [
     'ds-bot/src/client/settings.js',
     'ds-bot/src/client/settings-part.js',
+    'ds-bot/src/client/worker-settings.js',
     'ds-bot/src/client/appearance-page.js',
     'ds-bot/src/client/shortcuts-page.js',
+    'ds-bot/src/client/voice-settings.js',
     'ds-bot/src/client/services-settings.js',
     'ds-bot/src/client/computer.js',
     'ds-bot/src/client/browser-settings.js',
@@ -481,7 +490,8 @@ test('SettingsDialog scrolls to exact data-setting anchor, expands collapsed sec
   tree = draw()
   tree = draw()
   assert.equal(currentPage, 'general')
-  const advBtn = findAll(tree, n => n.type === 'button' && n.props?.['data-tour'] === 'advanced')[0]
+  const advSection = findAll(tree, n => n.type === 'section' && n.props?.['data-tour'] === 'advanced')[0]
+  const advBtn = advSection ? findAll(advSection, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-set-collapse'))[0] : null
   assert.equal(advBtn?.props?.['aria-expanded'], true, 'General Advanced auto-expanded when picking Group memory size')
   assert.ok(focusedAttrs.some(entry => entry.top === 780), 'memory-limit-group anchor received data-search-focus highlight')
 

@@ -13,30 +13,17 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test as nodeTest } from 'node:test'
+import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as codeMode from '../code-mode.js'
 import { isCoreMutablePromptSection } from '../src/host/cache-prefix.js'
 import { projectMessagesFromScriptRuns } from '../src/host/code-mode/projection.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
-
-// Code Mode needs packages an older DSH host does not have; code-mode.test.js covers that case.
-const missing = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery'].filter(name => {
-  try {
-    import.meta.resolve(name)
-    return false
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
-    return true
-  }
-})
-const skip = missing.length > 0 && `code-mode requires DSH >= 0.2.2-rc.1; host lacks ${missing.join(', ')}`
-const test = (name, fn) => nodeTest(name, { skip }, fn)
-const { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
-const codeMode = skip ? {} : await import('../code-mode.js')
 
 async function bootLayered(t, config = {}, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-cm-v3-'))
@@ -69,7 +56,6 @@ async function bootLayered(t, config = {}, options = {}) {
       const agentScope = createScope(child, agent)
       agent.ctx = agentScope.ctx
       executor = codeMode.apply(agentScope.ctx, {
-        mode: 'layered',
         foregroundWaitMs: 30_000,
         ...config,
       }, { logDir, ...options })
@@ -82,8 +68,9 @@ async function bootLayered(t, config = {}, options = {}) {
   })
 
   const register = def => root.tools.register(defineTool(def))
+  const assemble = () => root.systemPrompt.assemble({ agent, scope: agent })
   const runCall = async (name, args, callId = `call-${Math.random().toString(36).slice(2, 8)}`) => {
-    const res = await executor.execute({
+    const res = await root.tools.execute({
       agent,
       log: { turn: 1, step: 1 },
       calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args ?? {}) }],
@@ -96,16 +83,17 @@ async function bootLayered(t, config = {}, options = {}) {
     }
   }
 
-  return { root, agent, session, executor, register, runCall }
+  return { root, agent, session, executor, register, assemble, runCall }
 }
 
-test('cordis.patch.yml enables Code Mode v3 layered mode by default', () => {
+test('cordis.patch.yml enables single-architecture Code Mode by default with no multi-mode field', () => {
   const patchText = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
-  assert.match(patchText, /codeMode:\s*\n\s+enabled:\s*true\s*\n\s+mode:\s*layered/)
+  assert.match(patchText, /codeMode:\s*\n\s+enabled:\s*true/)
+  assert.doesNotMatch(patchText, /codeMode:\s*\n(?:\s+\w+:[^\n]*\n)*\s+mode:/)
 })
 
 test('layered mode splits 3 tiers, locks prefix across late MCP registration, and unlocks via tool_search', async (t) => {
-  const { root, agent, executor, register, runCall } = await bootLayered(t)
+  const { executor, register, assemble, runCall } = await bootLayered(t)
 
   register({
     name: 'read',
@@ -128,29 +116,58 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute(args) { return `sent to ${args.bot}` },
   })
-  register({
+  const githubDef = {
     name: 'mcp__github__list_issues',
     description: 'List GitHub repository issues.',
     parameters: { repo: { type: 'string', required: true } },
     output: { schema: { type: 'array', items: { type: 'object', additionalProperties: true } }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
     async execute(args) { return [{ number: 42, title: `Bug in ${args.repo}`, state: 'open' }] },
-  })
+  }
+  let disposeGithub = register(githubDef)
 
-  const defsBefore = root.tools.definitions(agent)
-  const descBefore = executor.describe(defsBefore)
-  const topNamesBefore = descBefore.schemas.map(s => s.name).sort()
+  const sdkOf = prompt => prompt.sections.find(s => s.name === 'tools:code-mode')?.text ?? ''
+  const addedOf = prompt => prompt.sections.find(s => s.name === 'mcp:__dsbot_added_tools__')?.text ?? ''
+
+  const promptBefore = await assemble()
+  const topNamesBefore = promptBefore.tools.map(s => s.name).sort()
   assert.deepEqual(topNamesBefore, ['delegate_work', 'run_code', 'tool_search', 'wait_for_script'])
 
-  const sdkBefore = executor.sections[0].text(defsBefore)
+  const sdkBefore = sdkOf(promptBefore)
+  assert.match(sdkBefore, /Call control-plane tools \(`delegate_work`, `tool_search`\) directly\./, 'guidance must surface real visible control-plane tools')
+  assert.deepEqual(executor.catalogLock.get('section')?.topLevelNames, ['delegate_work', 'run_code', 'tool_search', 'wait_for_script'])
   assert.match(sdkBefore, /\bread\(/, 'hot data tool in static SDK')
   assert.match(sdkBefore, /\bjob_output\(/, 'background polling tool sunk into static SDK')
   assert.doesNotMatch(sdkBefore, /list_issues\(input/, 'long-tail MCP schema NOT dumped into static SDK')
   assert.match(sdkBefore, /mcp\.github/, 'compact namespace index present')
 
-  const addedNote = defs => executor.sections[1].text(defs)
-  assert.equal(addedNote(defsBefore), '', 'nothing to announce when the prompt is first locked')
+  assert.equal(addedOf(promptBefore), '', 'nothing to announce when the prompt is first locked')
 
   // Late-arriving MCP server must NOT mutate locked top-level schemas or static SDK prefix.
+  const disposeSentry = register({
+    name: 'mcp__sentry__list_errors',
+    description: 'List unresolved Sentry error groups.',
+    parameters: { project: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'ok' },
+  })
+
+  const promptAfter = await assemble()
+  const sdkAfter = sdkOf(promptAfter)
+  assert.deepEqual(promptAfter.tools.map(s => s.name).sort(), topNamesBefore, 'top-level schemas stay prefix-stable on late MCP arrival')
+  assert.equal(sdkAfter, sdkBefore, 'static SDK prefix stays byte-for-byte identical on late MCP arrival')
+  assert.match(addedOf(promptAfter), /mcp\.sentry \(1 tool\): list_errors/, 'the Bot hears of the late server')
+  assert.doesNotMatch(addedOf(promptAfter), /mcp\.github/, 'and of nothing it already knew')
+  assert.equal(isCoreMutablePromptSection('mcp:__dsbot_added_tools__'), false, 'the pinner sends it after the history instead of changing the cached prompt')
+
+  // An MCP server that is gone leaves the locked prompt alone too, and the Bot is told.
+  disposeSentry()
+  disposeGithub()
+  const promptRemoved = await assemble()
+  assert.equal(sdkOf(promptRemoved), sdkBefore, 'nor when a server is lost')
+  assert.equal(addedOf(promptRemoved), 'These tools are not available at the moment, so do not call them:\n- mcp.github: all of them')
+  disposeGithub = register(githubDef)
+  const promptRestored = await assemble()
+  assert.equal(addedOf(promptRestored), '', 'and nothing is left to say once it is back')
   register({
     name: 'mcp__sentry__list_errors',
     description: 'List unresolved Sentry error groups.',
@@ -159,22 +176,26 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
     async execute() { return 'ok' },
   })
 
-  const defsAfter = root.tools.definitions(agent)
-  const descAfter = executor.describe(defsAfter)
-  const sdkAfter = executor.sections[0].text(defsAfter)
-  assert.deepEqual(descAfter.schemas.map(s => s.name).sort(), topNamesBefore, 'top-level schemas stay prefix-stable on late MCP arrival')
-  assert.equal(sdkAfter, sdkBefore, 'static SDK prefix stays byte-for-byte identical on late MCP arrival')
-  assert.match(addedNote(defsAfter), /mcp\.sentry \(1 tool\): list_errors/, 'the Bot hears of the late server')
-  assert.doesNotMatch(addedNote(defsAfter), /mcp\.github/, 'and of nothing it already knew')
-  assert.equal(isCoreMutablePromptSection(executor.sections[1].name), false, 'the pinner sends it after the history instead of changing the cached prompt')
+  // Top-level tool_search discovers late-arriving Sentry MCP without mutating the locked prefix!
+  const promptWithLateMcp = await assemble()
+  const sdkBeforeSearch = sdkOf(promptWithLateMcp)
+  assert.equal(sdkBeforeSearch, sdkBefore, 'late Sentry MCP stays out of the locked SDK prefix')
+  assert.match(addedOf(promptWithLateMcp), /mcp\.sentry/, 'late Sentry MCP is announced in the trailing delta section')
+  const searchRes = await runCall('tool_search', { query: 'sentry', unlock: true })
+  assert.equal(searchRes.isError, false)
+  const searchText = searchRes.content.map(b => b.text).join('\n')
+  assert.match(searchText, /mcp\.sentry\.list_errors/)
+  assert.match(searchText, /list_errors\(/)
+  assert.equal(sdkOf(await assemble()), sdkBeforeSearch, 'tool_search does NOT bust cached prefix')
 
-  // An MCP server that is gone leaves the locked prompt alone too, and the Bot is told.
-  const without = name => defsBefore.filter(tool => tool.name !== name)
-  assert.equal(executor.sections[0].text(without('mcp__github__list_issues')), sdkBefore, 'nor when a server is lost')
-  assert.equal(addedNote(without('mcp__github__list_issues')), 'These tools are not available at the moment, so do not call them:\n- mcp.github: all of them')
-  assert.equal(addedNote(defsBefore), '', 'and nothing is left to say once it is back')
+  // Boundary invalidation (e.g. compaction) releases lock so new namespace appears cleanly.
+  executor.invalidatePrefixLock('sess-layered-1', 'compaction/summary')
+  const promptRebuilt = await assemble()
+  assert.match(sdkOf(promptRebuilt), /mcp\.sentry/)
+  assert.equal(addedOf(promptRebuilt), '', 'the rebuilt prompt lists it itself')
 
-  // Mid-session control-plane tool addition (e.g. use_pack enabling browser_handoff) MUST appear immediately!
+  // Mid-session control-plane tool addition (e.g. use_pack enabling browser_handoff) MUST appear immediately
+  // and refresh the locked Tier-1/Tier-2 section snapshot!
   register({
     name: 'browser_handoff',
     description: 'Hand off the browser to the user.',
@@ -182,24 +203,10 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() { return 'handed off' },
   })
-  const defsWithControl = root.tools.definitions(agent)
-  const topNamesWithControl = executor.describe(defsWithControl).schemas.map(s => s.name).sort()
+  const promptWithControl = await assemble()
+  const topNamesWithControl = promptWithControl.tools.map(s => s.name).sort()
   assert.ok(topNamesWithControl.includes('browser_handoff'), 'mid-session control-plane addition is immediately reachable')
-
-  // Top-level tool_search discovers late-arriving Sentry MCP without mutating prefix!
-  const sdkBeforeSearch = executor.sections[0].text(defsWithControl)
-  const searchRes = await runCall('tool_search', { query: 'sentry', unlock: true })
-  assert.equal(searchRes.isError, false)
-  const searchText = searchRes.content.map(b => b.text).join('\n')
-  assert.match(searchText, /mcp\.sentry\.list_errors/)
-  assert.match(searchText, /list_errors\(/)
-  assert.equal(executor.sections[0].text(defsWithControl), sdkBeforeSearch, 'tool_search does NOT bust cached prefix')
-
-  // Boundary invalidation (e.g. compaction) releases lock so new namespace appears cleanly.
-  executor.invalidatePrefixLock('sess-layered-1', 'compaction/summary')
-  const sdkRebuilt = executor.sections[0].text(defsWithControl)
-  assert.match(sdkRebuilt, /mcp\.sentry/)
-  assert.equal(addedNote(defsWithControl), '', 'the rebuilt prompt lists it itself')
+  assert.ok(executor.catalogLock.get('section')?.topLevelNames?.includes('browser_handoff'), 'Tier-1 control-plane addition refreshes catalogLock topLevelNames')
 })
 
 test('run_code executes fenced TypeScript, flat MCP calls, job_output polling, ALL_TOOLS, and transactional store/load with rollback', async (t) => {
@@ -275,7 +282,7 @@ test('run_code executes fenced TypeScript, flat MCP calls, job_output polling, A
   assert.match(turn3Text, /"hasDoc":true/)
 })
 
-test('layered mode soft-executes habitual direct calls with nudge and compacts huge Promise.all JSON structurally', async (t) => {
+test('code mode rejects undeclared direct calls with run_code guidance and compacts huge Promise.all JSON structurally', async (t) => {
   const { register, runCall } = await bootLayered(t, { sharedTextBudget: 4096 })
 
   register({
@@ -286,13 +293,11 @@ test('layered mode soft-executes habitual direct calls with nudge and compacts h
     async execute(args) { return `file:${args.path}` },
   })
 
-  // Habitual direct top-level call to `read` succeeds and appends a concise nudge back to run_code.
+  // Under DSH 0.4 toolStep admission, non-control tools are program bindings
+  // (not declared top-level entries), so a direct call fails cleanly naming run_code.
   const directRes = await runCall('read', { path: 'README.md' })
-  assert.equal(directRes.isError, false)
-  assert.match(directRes.content.map(b => b.text).join('\n'), /file:README\.md/)
-  assert.ok(Array.isArray(directRes.additionalContexts) && directRes.additionalContexts.length >= 1)
-  const nudgeText = directRes.additionalContexts.flatMap(m => m.content ?? []).map(b => b.text).join('\n')
-  assert.match(nudgeText, /tools\.read\(args\)/)
+  assert.equal(directRes.isError, true)
+  assert.match(directRes.content.map(b => b.text).join('\n'), /run_code/)
 
   // Large structured output exceeding 4 KiB is compacted via 4-stage funnel keeping first & last items + STRICT VALID JSON!
   const bigRes = await runCall('run_code', {
@@ -316,7 +321,7 @@ test('layered mode soft-executes habitual direct calls with nudge and compacts h
   assert.match(fullText, /structured output compacted/, 'disk log pointer reported in closingLine, not inside JSON')
 })
 
-test('dry-run allows scripts deriving args from searchTools/storeKeys, coalesces storeOps in loops, redacts multiline secrets, and formats hyphenated MCP nudges', async (t) => {
+test('dry-run allows scripts deriving args from searchTools/storeKeys, coalesces storeOps in loops, and redacts multiline secrets', async (t) => {
   const { register, runCall, executor } = await bootLayered(t, { sharedTextBudget: 16_384 })
 
   register({
@@ -352,12 +357,6 @@ test('dry-run allows scripts deriving args from searchTools/storeKeys, coalesces
   assert.deepEqual(executor.sessionStore.get('progress'), { step: 19 })
   assert.equal(executor.sessionStore.get('temp'), undefined)
 
-  // Soft direct-call nudge for hyphenated MCP uses valid safeIdent dotPath (`tools.mcp.my_server.list__items`)
-  const directMcp = await runCall('mcp__my-server__list__items', { q: 'hi' })
-  assert.equal(directMcp.isError, false)
-  const nudge = directMcp.additionalContexts.flatMap(m => m.content ?? []).map(b => b.text).join('\n')
-  assert.match(nudge, /tools\.mcp\.my_server\.list__items\(args\)/)
-
   // Multiline secret with newline + quote is redacted BEFORE JSON escaping in ScriptSessionStore
   const { ScriptSessionStore } = await import('../src/host/code-mode/session-store.js')
   const secret = 'BEGIN-SECRET\nLINE-"TWO"'
@@ -369,7 +368,7 @@ test('dry-run allows scripts deriving args from searchTools/storeKeys, coalesces
 })
 
 test('lazy JSON store snapshot avoids QuickJS OOM, closingLine surfaces storeCommitErr after output cut, oversized URL preserves sibling fields, and non-prefixed Tier-3 stays prefix-stable', async (t) => {
-  const { root, agent, register, runCall, executor } = await bootLayered(t, { sharedTextBudget: 2048 })
+  const { register, assemble, runCall, executor } = await bootLayered(t, { sharedTextBudget: 2048 })
 
   register({
     name: 'read',
@@ -380,7 +379,7 @@ test('lazy JSON store snapshot avoids QuickJS OOM, closingLine surfaces storeCom
   })
 
   // 1. Non-prefixed Tier-3 long-tail tool arriving late does NOT bust locked static SDK prefix.
-  const sdkBefore = executor.sections[0].text(root.tools.definitions(agent))
+  const sdkBefore = (await assemble()).sections.find(s => s.name === 'tools:code-mode')?.text ?? ''
   register({
     name: 'read_browser',
     description: 'Read current browser page.',
@@ -388,7 +387,7 @@ test('lazy JSON store snapshot avoids QuickJS OOM, closingLine surfaces storeCom
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() { return 'page' },
   })
-  const sdkAfter = executor.sections[0].text(root.tools.definitions(agent))
+  const sdkAfter = (await assemble()).sections.find(s => s.name === 'tools:code-mode')?.text ?? ''
   assert.equal(sdkAfter, sdkBefore, 'non-prefixed Tier-3 tool arrival must keep locked prefix identical')
 
   // 2. Store two multi-megabyte structured keys (total ~4 MiB) -> raw JSON transfer keeps QuickJS fast & OOM-free.
@@ -430,7 +429,7 @@ test('lazy JSON store snapshot avoids QuickJS OOM, closingLine surfaces storeCom
 })
 
 test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budget emits valid JSON, namespace index matches tool_search, and @options timeout_ms enforces wall-clock deadline', async (t) => {
-  const { root, agent, register, runCall, executor } = await bootLayered(t, { sharedTextBudget: 4096 })
+  const { root, register, assemble, runCall, executor } = await bootLayered(t, { sharedTextBudget: 4096 })
 
   let releaseSlow
   register({
@@ -488,7 +487,7 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
   })
 
   // 1. Namespace consistency: sdk-gen index puts read_browser under `browser`, matching tool_search({ namespace: 'browser' }).
-  const sdk = executor.sections[0].text(root.tools.definitions(agent))
+  const sdk = (await assemble()).sections.find(s => s.name === 'tools:code-mode')?.text ?? ''
   assert.match(sdk, /- browser \(1 tool\): read_browser/)
   const nsRes = await runCall('tool_search', { query: '', namespace: 'browser', unlock: true })
   assert.equal(nsRes.isError, false)
@@ -587,7 +586,7 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
   const cat = buildToolCatalog([
     { name: 'mcp__a-b__x', description: 'First', parameters: { type: 'object', properties: {} } },
     { name: 'mcp__a_b__x', description: 'Second', parameters: { type: 'object', properties: {} } },
-  ], { mode: 'layered' })
+  ])
   const docSecond = describeToolCatalog(cat, 'mcp__a_b__x')
   assert.match(docSecond, /\bx_2\(/, 'collision-renamed binding path must stay x_2 in describeToolCatalog')
 
@@ -830,18 +829,18 @@ test('a lost tool is named when others of its kind are left', async () => {
   assert.equal(renderRemovedTools([], present), '')
 })
 
-test('layered never lists browser_exec, which it refuses', async () => {
+test('code mode never lists browser_exec, which it refuses', async () => {
   const { renderAddedTools, renderScriptSdk } = await import('../src/host/code-mode/sdk-gen.js')
   const tool = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
   const tools = ['read', 'browser_exec', 'browser_open'].map(tool)
-  for (const text of [renderScriptSdk(tools, { mode: 'layered' }), renderAddedTools(tools)]) {
+  for (const text of [renderScriptSdk(tools), renderAddedTools(tools)]) {
     assert.match(text, /browser_open/)
     assert.doesNotMatch(text, /browser_exec/)
   }
 })
 
-test('layered multi-tool root is treated as non-enumerable in tools.js, tool_search is gated to layered, and describeTool handles mcp & exact tool collisions', async (t) => {
-  // 1. tools.js non-enumerable detection for layered multi-tool top-level surface
+test('code mode multi-tool root is treated as non-enumerable in tools.js and describeTool handles mcp & exact tool collisions', async (t) => {
+  // 1. tools.js non-enumerable detection for code-mode top-level surface
   //    so bridged & blind-denied MCP/connector tools fall back to registered().
   const { toolSchemasOf, toolNamesOf, toolSchemasByName } = await import('../src/host/tools.js')
   const bridgedMcp = { name: 'mcp__github__list_issues', description: 'List issues', parameters: { type: 'object', properties: {} } }
@@ -857,8 +856,8 @@ test('layered multi-tool root is treated as non-enumerable in tools.js, tool_sea
       registered: (name) => (name === 'mcp__github__list_issues' ? bridgedMcp : undefined),
     },
   }
-  assert.equal(toolSchemasOf(layeredRoot023, { id: 'b1' }), undefined, 'layered multi-tool root must be non-enumerable')
-  assert.equal(toolNamesOf(layeredRoot023, { id: 'b1' }), undefined, 'layered multi-tool root names must be non-enumerable')
+  assert.equal(toolSchemasOf(layeredRoot023, { id: 'b1' }), undefined, 'code-mode root must be non-enumerable')
+  assert.equal(toolNamesOf(layeredRoot023, { id: 'b1' }), undefined, 'code-mode root names must be non-enumerable')
   assert.deepEqual(
     toolSchemasByName(layeredRoot023, { id: 'b1' }, ['mcp__github__list_issues'])?.map(s => s.name),
     ['mcp__github__list_issues'],
@@ -873,21 +872,7 @@ test('layered multi-tool root is treated as non-enumerable in tools.js, tool_sea
   }
   assert.equal(toolSchemasOf(executorMarkedRoot, { id: 'b1' }), undefined)
 
-  // 2. tool_search is rejected outside layered mode with accurate in-script guidance (never tools.tool_search).
-  const scriptHarness = await bootLayered(t, { mode: 'script' })
-  const rejectedScript = await scriptHarness.runCall('tool_search', { query: 'mcp' }, 'call-ts-script')
-  assert.equal(rejectedScript.isError, true)
-  const rejScriptText = rejectedScript.content.map(b => b.text).join('\n')
-  assert.match(rejScriptText, /only available in layered mode/i)
-  assert.match(rejScriptText, /searchTools/)
-  assert.doesNotMatch(rejScriptText, /tools\.tool_search/)
-
-  const codeOnlyHarness = await bootLayered(t, { mode: 'code-only' })
-  const rejectedCodeOnly = await codeOnlyHarness.runCall('tool_search', { query: 'mcp' }, 'call-ts-co')
-  assert.equal(rejectedCodeOnly.isError, true)
-  assert.doesNotMatch(rejectedCodeOnly.content.map(b => b.text).join('\n'), /tools\.tool_search/)
-
-  // 3. In-script describeTool('mcp') returns aggregate MCP docs, and an exact tool named 'browser'
+  // 2. In-script describeTool('mcp') returns aggregate MCP docs, and an exact tool named 'browser'
   //    is not overwritten by the 'browser' namespace aggregate doc.
   const layeredHarness = await bootLayered(t)
   layeredHarness.register({
@@ -945,6 +930,9 @@ test('a script finishes the calls it did not await, and its closing line names w
   assert.match(each, /^started\n\[Script completed · .* · 4 calls · (?:log|no log)/)
 
   assert.match(await run("tools.write({ path: 'full' })\nreturn 'ok'"), /^ok\n\[Script completed · .*1 call · failed after the script returned: tools\.write: disk full/)
+  const caughtOut = await run("tools.write({ path: 'full' }).catch(e => text('handled: ' + e.message))\nreturn 'ok'")
+  assert.match(caughtOut, /handled: tools\.write: disk full/)
+  assert.doesNotMatch(caughtOut, /failed after the script returned/)
   assert.match(await run("tools.write({ path: 'c' })\nexit()"), /\[Script completed · .*1 call · 1 unfinished call cancelled/)
   assert.ok(!written.includes('c'))
   // One that is over before the log of an earlier call is written counts too.
@@ -1024,4 +1012,214 @@ test('a small cap keeps the path of the log whole or leaves it out', async (t) =
     paths.push(path)
   }
   assert.notEqual(paths.at(-1), undefined)
+})
+
+test('lean discovery & ergonomics: async api(), searchTools object-arg + param search, direct-tool notices, and anchored runtime hints', async (t) => {
+  const { root, agent, register, runCall } = await bootLayered(t)
+  register({
+    name: 'read',
+    description: 'Read a UTF-8 text file and return line-numbered content.',
+    parameters: { file_path: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async ({ file_path }) => `contents:${file_path}`,
+  })
+  register({
+    name: 'todo_write',
+    description: 'Save todo items.',
+    parameters: { todos: { type: 'array', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'saved',
+  })
+  register({
+    name: 'schedule_list',
+    description: 'List active schedules.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => '[]',
+  })
+  register({
+    name: 'schedule_create',
+    description: 'Create a schedule.',
+    parameters: { prompt: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'created',
+  })
+  register({
+    name: 'browser_click',
+    description: 'Click an element.',
+    parameters: { selector: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'clicked',
+  })
+  register({
+    name: 'open_browser',
+    description: 'Open browser for user.',
+    parameters: { url: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'opened',
+  })
+  register({
+    name: 'browser_handoff',
+    description: 'Hand off browser control.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'handed',
+  })
+  register({
+    name: 'group_goal',
+    description: 'Manage a group goal.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'ok',
+  })
+  register({
+    name: 'create_group',
+    description: 'Create a group chat.',
+    parameters: { name: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'created-group',
+  })
+  register({
+    name: 'ask_user',
+    description: 'Ask the user a question.',
+    parameters: { question: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'asked',
+  })
+  for (let i = 1; i <= 5; i++) {
+    register({
+      name: `mcp__gh__op_${i}`,
+      description: `GitHub operation ${i}.`,
+      parameters: {
+        repo: { type: 'string', required: true, description: 'Repository owner/name.' },
+        ...(i === 1 ? {
+          secret_rotation: { type: 'boolean', description: `${'Rotate signing token. '.repeat(12)}Supports beyond_cap_depth_token.` },
+          status: { type: 'string', enum: ['active', 'disabled'] },
+        } : {}),
+      },
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+      execute: async ({ repo }) => `op_${i}:${repo}`,
+    })
+  }
+
+  // 1. renderSdk exposes real registered control-plane examples (todo_write, schedule_create).
+  const assembled = await root.systemPrompt.assemble({ agent, scope: agent })
+  const sdkText = assembled.sections.find(s => s?.name === 'tools:code-mode')?.text ?? ''
+  assert.match(sdkText, /Call control-plane tools \([^)]*`todo_write`[^)]*`schedule_create`[^)]*\) directly/)
+
+  // 2. Host tool_search surfaces direct-tool hints (todo -> todo_write, ask -> ask_user, browser -> browser_handoff/open_browser).
+  const hostTodo = await runCall('tool_search', { query: 'todo' })
+  assert.match(hostTodo.content[0].text, /Direct top-level tool\(s\)[^\n]*todo_write/)
+  const hostAsk = await runCall('tool_search', { query: 'ask' })
+  assert.match(hostAsk.content[0].text, /Direct top-level tool\(s\)[^\n]*ask_user/)
+  const hostBrowser = await runCall('tool_search', { query: 'browser' })
+  assert.match(hostBrowser.content[0].text, /Direct top-level tool\(s\)[^\n]*browser_handoff[^\n]*open_browser/)
+  const hostDeep = await runCall('tool_search', { query: 'beyond_cap_depth_token' })
+  assert.match(hostDeep.content[0].text, /mcp\.gh\.op_1/)
+
+  // 3. In-script async api(), searchTools({ query }) parity, camelCase, unique leaf, and non-swallowing direct-tool hints.
+  const discRes = await runCall('run_code', {
+    code: `
+      const allNs = await api();
+      const lim = await api({ namespace: 'mcp.gh', limit: 2 });
+      const sched = await api('schedule');
+      const groupBoth = await api('group');
+      const todoDirect = await api('todo_write');
+      const todoObj = await api({ query: 'todo_write' });
+      const askObj = await api({ query: 'ask' });
+      const browserSearch = tool_search({ query: 'browser' });
+      const objSearch = searchTools({ query: 'secret_rotation', limit: 3 });
+      const deepSearch = searchTools({ query: 'beyond_cap_depth_token', limit: 3 });
+      const enumSearch = searchTools({ query: 'disabled', namespace: 'mcp.gh', limit: 3 });
+      const camelSearch = searchTools({ query: 'browserClick', limit: 3 });
+      const tsNoise = searchTools('promise');
+      const leafDoc = describeTool('op_1');
+      const leafApi = await api('op_1');
+      const variadic = describeTool('mcp.gh.op_1', 'mcp.gh.op_2');
+      return {
+        allNs,
+        lim,
+        sched,
+        groupBoth,
+        todoDirect,
+        todoObj,
+        askObj,
+        browserSearch,
+        objTop: objSearch.matches[0]?.name ?? null,
+        deepTop: deepSearch.matches[0]?.name ?? null,
+        enumTop: enumSearch.matches[0]?.name ?? null,
+        camelTop: camelSearch.matches[0]?.name ?? null,
+        tsNoiseCount: tsNoise.matches.length,
+        leafDoc,
+        leafApi,
+        variadic,
+      };
+    `,
+  })
+  assert.equal(discRes.isError, false, discRes.content.map(b => b.text).join('\n'))
+  const discOut = JSON.parse(discRes.content[0].text)
+  assert.match(discOut.allNs, /- mcp\.gh \(5\):/)
+  assert.match(discOut.lim, /Showing 2 of 5 tools in mcp\.gh/)
+  assert.match(discOut.sched, /Direct top-level tool\(s\) for "schedule"[^\n]*schedule_create/)
+  // P1 regression: api('group') emits direct-tool hint AND still surfaces callable create_group
+  assert.match(discOut.groupBoth, /Direct top-level tool\(s\) for "group"[^\n]*group_goal/)
+  assert.match(discOut.groupBoth, /tools\.create_group\(/)
+  assert.match(discOut.todoDirect, /"todo_write" is a direct top-level tool/)
+  assert.match(discOut.todoObj, /"todo_write" is a direct top-level tool/)
+  assert.match(discOut.askObj, /Direct top-level tool\(s\) for "ask"[^\n]*ask_user/)
+  assert.match(discOut.browserSearch, /Direct top-level tool\(s\)[^\n]*browser_handoff[^\n]*open_browser/)
+  assert.equal(discOut.objTop, 'mcp__gh__op_1')
+  assert.equal(discOut.deepTop, 'mcp__gh__op_1')
+  assert.equal(discOut.enumTop, 'mcp__gh__op_1')
+  assert.equal(discOut.camelTop, 'browser_click')
+  assert.equal(discOut.tsNoiseCount, 0)
+  assert.match(discOut.leafDoc, /tools\.mcp\.gh\.op_1\(/)
+  assert.match(discOut.leafApi, /tools\.mcp\.gh\.op_1\(/)
+  assert.match(discOut.variadic, /tools\.mcp\.gh\.op_1\(/)
+  assert.match(discOut.variadic, /tools\.mcp\.gh\.op_2\(/)
+
+  // 4. Runtime failure hints: Node globals, direct-tool ReferenceError, precision helper-shadowing hint.
+  const procErr = await runCall('run_code', { code: 'return process.env.HOME;' })
+  assert.equal(procErr.isError, true)
+  assert.match(procErr.content.map(b => b.text).join('\n'), /hint: "process" is not available in the QuickJS sandbox/)
+
+  const directRefErr = await runCall('run_code', { code: 'return await todo_write({ todos: [] });' })
+  assert.equal(directRefErr.isError, true)
+  assert.match(directRefErr.content.map(b => b.text).join('\n'), /hint: "todo_write" is a direct top-level tool/)
+
+  const memberErr = await runCall('run_code', { code: 'const client = {};\nclient.api();' })
+  assert.equal(memberErr.isError, true)
+  assert.doesNotMatch(memberErr.content.map(b => b.text).join('\n'), /shadowed the global api\(\) helper/)
+
+  const nestedCallErr = await runCall('run_code', { code: 'const cfg = { a: 1, text: "hi" };\nconst broken = {};\nbroken.fn(text("ok"));' })
+  assert.equal(nestedCallErr.isError, true)
+  assert.doesNotMatch(nestedCallErr.content.map(b => b.text).join('\n'), /shadowed the global text\(\) helper/)
+
+  const shadowErr = await runCall('run_code', { code: 'let text = "hello";\ntext("world");' })
+  assert.equal(shadowErr.isError, true)
+  assert.match(shadowErr.content.map(b => b.text).join('\n'), /local variable "text" likely shadowed the global text\(\) helper/)
+})
+
+test('directTools excludes bound program tools and api({ namespace }) surfaces direct-tool hints', async (t) => {
+  const env = await bootLayered(t)
+  env.register({
+    name: 'browser_click',
+    description: 'Click in browser.',
+    parameters: { selector: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'clicked',
+  })
+  env.register({
+    name: 'browser_handoff',
+    description: 'Hand off browser.',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    execute: async () => 'handed',
+  })
+  const nsRes = await env.runCall('run_code', { code: "return await api({ namespace: 'browser' });" })
+  assert.equal(nsRes.isError, false, nsRes.content.map(b => b.text).join('\n'))
+  const nsText = nsRes.content[0].text
+  assert.match(nsText, /tools\.browser_click\(/)
+  assert.match(nsText, /Direct top-level tool\(s\) for "browser"[^\n]*browser_handoff/)
+  assert.doesNotMatch(nsText, /Direct top-level tool\(s\)[^\n]*browser_click/)
 })

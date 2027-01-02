@@ -682,6 +682,79 @@ describe('Fork PR review relaying', () => {
     })
   }
 
+  it('refreshes candidate review before pre-write resolveEffectiveReview so a dismissed/edited re-review is never applied', async () => {
+    const fixture = forkReviewFixture('re-review')
+    fixture.labels.clear()
+    fixture.labels.add('review/approved')
+    fixture.labels.add('reviewed-by/codex')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const originalListReviews = fixture.github.rest.pulls.listReviews
+    let listCalls = 0
+    fixture.github.rest.pulls.listReviews = async (params) => {
+      listCalls += 1
+      if (listCalls === 2) {
+        fixture.review.state = 'DISMISSED'
+      }
+      return originalListReviews(params)
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual(fixture.writes, [])
+    assert.equal(fixture.labels.has('review/approved'), true)
+    assert.equal(fixture.labels.has('reviewed-by/codex'), true)
+  })
+
+  it('restores bot-applied backed status labels during post-write TOCTOU rollback', async () => {
+    const fixture = forkReviewFixture('approved')
+    fixture.labels.clear()
+    fixture.labels.add('review/changes-requested')
+    fixture.labels.add('reviewed-by/antigravity')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const originalAddLabels = fixture.github.rest.issues.addLabels
+    fixture.github.rest.issues.addLabels = async (params) => {
+      const res = await originalAddLabels(params)
+      if (fixture.comments.length === 0) {
+        // Concurrent maintainer PR comment applies review/changes-requested via bot while relay writes.
+        fixture.comments.push({
+          id: 99,
+          user: { id: 9, type: 'User' },
+          author_association: 'OWNER',
+          body: `Review: changes-requested\nReviewer: Antigravity @ ${fixture.pr.head.sha.slice(0, 8)}\n`,
+          created_at: '2026-12-14T05:32:45Z',
+          updated_at: '2026-12-14T05:32:45Z',
+        })
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.equal(fixture.labels.has('review/approved'), false)
+    assert.equal(fixture.labels.has('reviewed-by/gemini'), false)
+    assert.equal(fixture.labels.has('review/changes-requested'), true)
+  })
+
+  it('adopts a newer valid fork review even when the surviving evicted review was dismissed or superseded by a head push', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    // Review #41 is dismissed and a newer head push + trusted review #42 lands before applyForkReview runs.
+    const newSha = 'b'.repeat(40)
+    fixture.pr.head.sha = newSha
+    fixture.review.state = 'DISMISSED'
+    fixture.reviews.push({
+      id: 42,
+      state: 'COMMENTED',
+      commit_id: newSha,
+      submitted_at: '2026-12-14T05:32:50Z',
+      user: { id: 8, type: 'User' },
+      author_association: 'MEMBER',
+      body: `Review: changes-requested\nReviewer: Antigravity @ ${newSha.slice(0, 8)}\n`,
+    })
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.equal(fixture.labels.has('review/changes-requested'), true)
+    assert.equal(fixture.labels.has('reviewed-by/antigravity'), true)
+  })
+
   it('keeps the fork producer read-only and checks out only the trusted workflow revision in the relay', () => {
     const triage = loadWorkflow('pr-triage-labels.yml')
     const producer = triage.jobs['queue-fork-review']
@@ -692,7 +765,7 @@ describe('Fork PR review relaying', () => {
     assert.match(triage.jobs['sync-labels'].if, /head\.repo\.id == github\.event\.pull_request\.base\.repo\.id/)
     assert.match(triage.jobs['sync-labels'].if, /comment\.user\.type == 'User'.*comment\.author_association/)
     const syncCheckout = triage.jobs['sync-labels'].steps.find((step) => step.uses === 'actions/checkout@v4')
-    assert.equal(syncCheckout?.with?.ref, "${{ github.event_name == 'pull_request_review' && github.event.repository.default_branch || github.sha }}")
+    assert.equal(syncCheckout?.with?.ref, "${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.ref || github.sha }}")
     const syncScript = triage.jobs['sync-labels'].steps.find((step) => step.with?.script).with.script
     assert.match(syncScript, /existsSync\('\.\/scripts\/pr-review-labels\.cjs'\)/)
     assert.deepEqual(relay.on, { workflow_run: { workflows: [triage.name], types: ['completed'] } })
@@ -1652,7 +1725,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.ds_bot, 'true')
     assert.equal(fast.ds_bot_browser, 'false')
     assert.equal(fast.ds_bot_win, 'false')
-    assert.equal(fast.node22, 'false')
+    assert.equal(fast.node26, 'false')
     assert.equal(fast.app_unit, 'true')
     assert.equal(fast.app_unit_win, 'false')
     assert.equal(fast.mobile_android_native, 'false')
@@ -1947,7 +2020,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.ds_bot, 'true')
       assert.equal(fast.ds_bot_browser, 'true')
       assert.equal(fast.ds_bot_win, 'true')
-      assert.equal(fast.node22, 'true')
+      assert.equal(fast.node26, 'true')
       assert.equal(fast.app_unit, 'true')
       assert.equal(fast.app_unit_win, 'true')
       assert.equal(fast.mobile, 'true')
@@ -2116,7 +2189,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.ds_bot_win, 'false')
     assert.equal(devTestPush.win_harness_warm, 'false')
     assert.equal(devTestPush.app_unit_win, 'false')
-    assert.equal(devTestPush.node22, 'false')
+    assert.equal(devTestPush.node26, 'false')
     assert.equal(devTestPush.docker, 'false')
 
     for (const ref of ['refs/heads/dev', 'refs/heads/main']) {
@@ -2797,7 +2870,7 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const forced = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true', FORCE_FULL: 'true' })
     assert.equal(forced.draft_light, 'false', 'force_full must override the draft light mode')
     assert.equal(forced.full, 'true')
-    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node22', 'app_unit', 'app_unit_win', 'mobile', 'mobile_android_native', 'link', 'cloud_auth', 'telemetry', 'docker']) {
+    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node26', 'app_unit', 'app_unit_win', 'mobile', 'mobile_android_native', 'link', 'cloud_auth', 'telemetry', 'docker']) {
       assert.equal(forced[key], 'true', `force_full must run the full matrix: ${key}`)
     }
 

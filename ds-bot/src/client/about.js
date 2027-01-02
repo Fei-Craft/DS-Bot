@@ -1,10 +1,9 @@
 // Settings → About DS Bot: the version, updates for DS Bot and DSH, and the links to
 // the repository. The sidebar's cloud button shows the same update state.
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
-import { GitHubMark } from './connector-marks.js'
 import { whenText } from './feedback.js'
 import { dateLocale, hostText, t } from './i18n.js'
-import { ArrowUpRightIcon, CompassIcon, StarLineIcon } from './icons.js'
+import { ArrowUpRightIcon, StarLineIcon } from './icons.js'
 import { SPRING_POP, useLinger } from './motion.js'
 import { SelectMenu } from './select-menu.js'
 import { Choice, StatusAlert, useStableBusyWidth } from './ui/controls.js'
@@ -51,13 +50,57 @@ function botHint(update) {
       : t('The update did not finish: {reason}', { reason: hostText(update.error ?? '') })
   }
   if (update.available) return t('DS Bot {version} is available', { version: update.latest })
-  if (update.source === 'app') return t('Updates come with the DS Bot app.')
+  if (update.source === 'app') return null
   if (update.enabled === false) return t('Update checks are off.')
   if (update.source === 'path') return t('Installed from a local folder; update it there.')
   if (!update.checkedAt) return null
   if (!update.latest && update.source !== 'registry') return t('Updates are not offered for this install.')
   const checked = t('Checked {time}', { time: whenText(update.checkedAt) })
   return `${update.latest ? t('Up to date') : t('Could not check for updates.')} · ${checked}`
+}
+
+function ownAppRollbackReason(errorKind) {
+  switch (errorKind) {
+    case 'rate-limit': return t('GitHub rate limit reached. Try again later.')
+    case 'proxy': return t('Proxy connection failed. Check your proxy settings.')
+    case 'timeout': return t('Connection to GitHub timed out. Check your network or proxy settings.')
+    case 'network': return t('Could not reach GitHub. Check your network or proxy settings.')
+    case 'verify': return t('Package verification failed.')
+    case 'http': return t('GitHub returned an error. Try again later.')
+    default: return ''
+  }
+}
+
+function ownAppFailedHint(ownApp, version, isRollback) {
+  const errorKind = typeof ownApp.errorKind === 'string' ? ownApp.errorKind : ''
+  if (isRollback) {
+    const reason = ownAppRollbackReason(errorKind)
+    if (reason) {
+      return version
+        ? t('Could not roll back to {version}: {reason}', { version, reason })
+        : t('Could not roll back: {reason}', { reason })
+    }
+    return version ? t('Could not roll back to {version}.', { version }) : t('Could not roll back.')
+  }
+  if (ownApp.failedStage === 'download') {
+    switch (errorKind) {
+      case 'verify': return t('Could not verify the downloaded update.')
+      case 'proxy': return t('Could not download the update: proxy connection failed. Check your proxy settings.')
+      case 'timeout': return t('Could not download the update: connection timed out. Check your network or proxy settings.')
+      case 'network': return t('Could not download the update: could not reach GitHub. Check your network or proxy settings.')
+      case 'rate-limit': return t('Could not download the update: GitHub rate limit reached. Try again later.')
+      case 'http': return t('Could not download the update: GitHub returned an error. Try again later.')
+      default: return t('Could not download the update.')
+    }
+  }
+  switch (errorKind) {
+    case 'rate-limit': return t('Could not check for updates: GitHub rate limit reached. Try again later.')
+    case 'proxy': return t('Could not check for updates: proxy connection failed. Check your proxy settings.')
+    case 'timeout': return t('Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.')
+    case 'network': return t('Could not check for updates: could not reach GitHub. Check your network or proxy settings.')
+    case 'http': return t('Could not check for updates: GitHub returned an error. Try again later.')
+    default: return t('Could not check for updates.')
+  }
 }
 
 // The DS Bot row in the desktop app shows the app's own update state, kept as ownApp on
@@ -88,9 +131,7 @@ export function ownAppRow(ownApp) {
     }
     case 'available': return { hint: t('{version} is available', { version }), button: ownApp.canDownload === true ? 'download' : 'open' }
     case 'failed': return {
-      hint: isRollback
-        ? (version ? t('Could not roll back to {version}.', { version }) : t('Could not roll back.'))
-        : t('Could not check for updates.'),
+      hint: ownAppFailedHint(ownApp, version, isRollback),
       button: 'check',
     }
     default: return null
@@ -313,7 +354,7 @@ export function VersionRollbackDialog({
   ]
 }
 
-export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null, onStartTour = null, inlineFeedback = false }) {
+export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row, Switch = null, onStartTour = null, inlineFeedback = false }) {
   const update = useUpdate(value => value) ?? {}
   const [checking, setChecking] = useState(false)
   const [installingOwn, setInstallingOwn] = useState(false)
@@ -447,6 +488,13 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
             dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update'))
         : null
   const repo = update.repoUrl
+  const anState = roster?.announcements ?? null
+  const anDisabledByEnv = typeof anState?.disabledByEnv === 'string' && anState.disabledByEnv !== '' ? anState.disabledByEnv : null
+  const anEnabled = anDisabledByEnv === null && anState?.enabled !== false
+  const anPendingCount = Array.isArray(anState?.pending) ? anState.pending.length : 0
+  const showNoticesToggle = anState !== null && Switch && typeof actions.setAnnouncementsEnabled === 'function'
+  const showAnnouncementsRow = anState !== null && typeof actions.openAnnouncements === 'function'
+  const hasBotRow = Boolean((ownRow?.hint ?? botHint(update)) || botControl || (update.available && update.notesUrl))
   return [
     h('div', { key: 'hero', className: 'bt-about-hero' },
       h('span', { className: 'bt-about-mark bt-pet-zone' }, h(BotMark, { look: MAIN_LOOK, bot: { id: 'about' }, size: 52, state: markState, live: true, gaze: true, pokeable: true })),
@@ -459,9 +507,10 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
       },
       h('span', { className: 'bt-star-main' }, h('span', { className: 'bt-star-icon' }, h(StarLineIcon)), 'Star'),
       stars === null ? null : h('span', { className: 'bt-star-count' }, starCount(stars))) : null),
-    repo ? h('p', { key: 'ask', className: 'bt-about-ask' }, t('If DS Bot helps you, a star on GitHub helps more people find it.')) : null,
-    h(Section, { key: 'updates', title: t('Updates'), settingId: 'about-updates' },
-      h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null),
+    h(Section, { key: 'about', tour: 'about-updates' },
+      hasBotRow
+        ? h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update), settingId: 'about-updates' }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null)
+        : null,
       ownRow !== null && Switch && typeof update.ownApp?.autoUpdate === 'boolean'
         ? h(Row, { label: t('Automatic updates'), settingId: 'auto-update' },
             h(Switch, { label: t('Automatic updates'), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: on => run(actions.setOwnAppAutoUpdate(on)) }))
@@ -491,13 +540,38 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
               onClick: () => setRollbackOpen(true),
             }, t('Choose…')))
         : null,
-      dsh?.current ? h(Row, { label: 'DeepSeek Harness', hint: dshHint(dsh, dshShown) }, dshControl) : null),
-    h(Section, { key: 'links', title: t('Links') },
-      onStartTour ? h(Row, { label: t('Settings guide'), settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', onClick: onStartTour }, h(CompassIcon), t('Start'))) : null,
-      repo ? h(Row, { label: t('Source code'), hint: repo.replace(/^https:\/\//, '') }, h('a', linkProps(repo), h(GitHubMark), t('Open'))) : null,
+      // At rest the version is a value at the row's end, like any other row's control. The row
+      // stands for "Updates" where DS Bot has none of its own.
+      dsh?.current
+        ? dshControl === null && dshPhase === 'idle' && !dshNew && !(dsh.available === false && dsh.blockedBy)
+          ? h(Row, { label: 'DeepSeek Harness', settingId: hasBotRow ? null : 'about-updates' }, h('span', { className: 'bt-set-value' }, dsh.current))
+          : h(Row, { label: 'DeepSeek Harness', hint: dshHint(dsh, dshShown), settingId: hasBotRow ? null : 'about-updates' }, dshControl)
+        : null,
+      showNoticesToggle
+        ? h(Row, {
+            label: t('Official notices'),
+            settingId: 'official-notices',
+            hint: anDisabledByEnv ? t('Turned off by {env}.', { env: anDisabledByEnv }) : null,
+          }, h(Switch, {
+            label: t('Official notices'),
+            on: anEnabled,
+            disabled: Boolean(anDisabledByEnv) || Boolean(roster?.readOnly),
+            onChange: next => run(actions.setAnnouncementsEnabled(next)),
+          }))
+        : null,
+      onStartTour ? h(Row, { label: t('Settings guide'), tour: 'about-guide', settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onStartTour }, t('Start'))) : null,
+      repo ? h(Row, { label: t('Source code') }, h('a', linkProps(repo), t('Open'))) : null,
       typeof actions.openReleaseNotes === 'function'
         ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t('Open')))
         : update.notesUrl ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('a', linkProps(update.notesUrl), t('Open'))) : null,
+      showAnnouncementsRow
+        ? h(Row, { label: t('Announcements'), settingId: 'announcements' },
+            h('button', {
+              type: 'button',
+              className: 'bt-soft bt-soft-sm',
+              onClick: () => actions.openAnnouncements(),
+            }, anPendingCount > 0 ? `${t('Open')} (${anPendingCount})` : t('Open')))
+        : null,
       inlineFeedback ? null : h(Row, { label: t('Report a problem') }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('feedback') }, t('Open')))),
     showRollbackRow && rollbackShown
       ? h(VersionRollbackDialog, {
@@ -520,10 +594,9 @@ export const ABOUT_CSS = `
 .bt-about-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-about-name{font-size:16px;line-height:22px;font-weight:600}
 .bt-about-version{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-about-ask{margin:-12px 4px 0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:transform .12s ease,border-color .15s ease}
+.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:var(--bt-tap-scale-transition),border-color .15s ease}
 .bt-star:hover{border-color:color-mix(in srgb,var(--bt-star) 55%,var(--bt-line))}
-.bt-star:active{transform:scale(.96)}
+.bt-star:active{scale:var(--bt-press)}
 .bt-star-main{display:inline-flex;align-items:center;gap:6px;padding:0 12px 0 10px;background:var(--bt-hover);font-weight:500}
 .bt-star-icon{display:inline-flex;color:var(--bt-ink-2);transition:color .15s ease}
 .bt-star-icon path{transition:fill .15s ease}
@@ -532,8 +605,7 @@ export const ABOUT_CSS = `
 .bt-star-count{display:inline-flex;align-items:center;padding:0 11px;border-left:1px solid var(--bt-line-2,var(--bt-line));color:var(--bt-ink-2);font-variant-numeric:tabular-nums;animation:bt-star-count-in ${SPRING_POP.duration}ms ${SPRING_POP.easing},bt-veil-in .2s ease-out}
 @keyframes bt-star-pop{from{scale:.6;rotate:-30deg}}
 @keyframes bt-star-count-in{from{translate:-6px 0}}
-.bt-about-link{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
-.bt-about-link svg{width:14px;height:14px}
+.bt-about-link{text-decoration:none}
 .bt-fb-primary:disabled{opacity:.6;cursor:default;filter:none}
 .bt-rb-dialog{width:min(460px,100%)}
 .bt-rb-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 16px 12px;border-bottom:1px solid var(--bt-line)}

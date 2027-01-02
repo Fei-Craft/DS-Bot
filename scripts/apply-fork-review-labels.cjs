@@ -28,12 +28,16 @@ function getSourceRun(context) {
   return run;
 }
 
-function matchesForkPull(pr, run, pullNumber) {
+function matchesOpenForkPull(pr, run, pullNumber) {
   return pr?.number === pullNumber && pr.state === 'open' &&
     pr.base?.repo?.id === run.repository.id &&
     isId(pr.head?.repo?.id) && pr.head.repo.id !== pr.base.repo.id &&
-    pr.head.sha === run.head_sha && pr.head.ref === run.head_branch &&
+    pr.head.ref === run.head_branch &&
     (!run.pull_requests?.length || run.pull_requests.some((pull) => pull.number === pullNumber));
+}
+
+function matchesForkPull(pr, run, pullNumber) {
+  return matchesOpenForkPull(pr, run, pullNumber) && pr.head.sha === run.head_sha;
 }
 
 function getReviewMarker(review, headSha) {
@@ -44,11 +48,11 @@ function getReviewMarker(review, headSha) {
   return matchesReviewHead(parsed, headSha.toLowerCase(), commitId) ? parsed : null;
 }
 
-async function getForkReview({ github, context, run, pullNumber, reviewId }) {
+async function getForkReview({ github, context, run, pullNumber, reviewId, allowStaleMarker = false }) {
   const params = { ...context.repo, pull_number: pullNumber };
   try {
     const { data: pr } = await github.rest.pulls.get(params);
-    if (!matchesForkPull(pr, run, pullNumber)) return null;
+    if (allowStaleMarker ? !matchesOpenForkPull(pr, run, pullNumber) : !matchesForkPull(pr, run, pullNumber)) return null;
 
     const { data: review } = await github.rest.pulls.getReview({ ...params, review_id: reviewId });
     if (review?.id !== reviewId || review.user?.type !== 'User' || review.user.id !== run.actor.id) return null;
@@ -56,8 +60,9 @@ async function getForkReview({ github, context, run, pullNumber, reviewId }) {
     const delay = Date.parse(run.created_at) - submittedAt;
     if (!Number.isFinite(delay) || delay < -MAX_CLOCK_SKEW_MS || delay > MAX_EVENT_DELAY_MS) return null;
 
-    const marker = getReviewMarker(review, pr.head.sha);
-    return marker ? { pr, review, marker, submittedAt } : null;
+    const marker = matchesForkPull(pr, run, pullNumber) ? getReviewMarker(review, pr.head.sha) : null;
+    if (!marker && !allowStaleMarker) return null;
+    return { pr, review, marker, submittedAt };
   } catch (error) {
     if (error?.status === 404) return null;
     throw error;
@@ -202,11 +207,29 @@ function getLabelBacking({ reviews, comments, timeline, headSha, excludedReviewI
       !hasManualUnlabelSince(reviewedBy, entry.time)
     )
   );
+  const backedStatus = (
+    latestDecision &&
+    latestDecision.backed &&
+    latestDecision.marker.status !== 'review/re-review' &&
+    !hasManualLabelChange(timeline, latestDecision.time)
+  ) ? latestDecision.marker.status : null;
+  const backedReviewedBy = [...new Set(
+    entries.slice(lastReReviewIdx + 1)
+      .filter((entry) =>
+        entry.backed &&
+        entry.marker.status !== 'review/re-review' &&
+        entry.marker.reviewedBy &&
+        !hasManualUnlabelSince(entry.marker.reviewedBy, entry.time)
+      )
+      .map((entry) => entry.marker.reviewedBy)
+  )];
   return {
     statusBacked: statusBackedByReview || labelLastActor.get(status) === 'User',
     reviewedByBacked: Boolean(
       reviewedBy && (reviewedByBackedByReview || labelLastActor.get(reviewedBy) === 'User')
     ),
+    backedStatus,
+    backedReviewedBy,
   };
 }
 
@@ -217,11 +240,13 @@ function getLabelBacking({ reviews, comments, timeline, headSha, excludedReviewI
 //   unsuperseded trusted review on the same live `headSha` directly so its verdict is
 //   never lost.
 function resolveEffectiveReview(base, reviews, comments, timeline, headSha) {
-  const candidates = [{
-    review: base.review,
-    marker: base.marker,
-    submittedAt: base.submittedAt,
-  }];
+  const candidates = base.marker
+    ? [{
+      review: base.review,
+      marker: base.marker,
+      submittedAt: base.submittedAt,
+    }]
+    : [];
   for (const other of reviews) {
     if (!other || other.id === base.review.id) continue;
     const time = Date.parse(other.submitted_at);
@@ -244,10 +269,22 @@ function resolveEffectiveReview(base, reviews, comments, timeline, headSha) {
   return newest;
 }
 
+function refreshCandidateBase(candidate, reviews, headSha) {
+  const live = reviews.find((other) => other && other.id === candidate.review.id);
+  if (!live || live.user?.type !== 'User' || live.user.id !== candidate.review.user?.id) {
+    return { ...candidate, marker: null };
+  }
+  return {
+    ...candidate,
+    review: live,
+    marker: getReviewMarker(live, headSha),
+  };
+}
+
 async function applyForkReview({ github, context, core, pullNumber, reviewId }) {
   const run = getSourceRun(context);
   if (!run || !isId(pullNumber) || !isId(reviewId)) return;
-  const candidate = await getForkReview({ github, context, run, pullNumber, reviewId });
+  const candidate = await getForkReview({ github, context, run, pullNumber, reviewId, allowStaleMarker: true });
   if (!candidate) return;
   const { pr } = candidate;
   const headSha = pr.head.sha;
@@ -261,8 +298,9 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   const verifyLiveTarget = async (target) => {
     try {
       const { data: livePr } = await github.rest.pulls.get(pullParams);
-      if (!matchesForkPull(livePr, run, pullNumber) || livePr.base.ref !== baseRef) return null;
+      if (!matchesOpenForkPull(livePr, run, pullNumber) || livePr.head.sha !== headSha || livePr.base.ref !== baseRef) return null;
       if (target.review.id === reviewId) {
+        if (!matchesForkPull(livePr, run, pullNumber)) return null;
         const { data: liveReview } = await github.rest.pulls.getReview({ ...pullParams, review_id: reviewId });
         if (liveReview?.id !== reviewId || liveReview.user?.type !== 'User' || liveReview.user.id !== run.actor.id) return null;
         const marker = getReviewMarker(liveReview, livePr.head.sha);
@@ -279,18 +317,20 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   };
 
   const [reviews, comments, timeline] = await Promise.all([listReviews(), listComments(), listTimeline()]);
-  const initialTarget = resolveEffectiveReview(candidate, reviews, comments, timeline, headSha);
+  const initialBase = refreshCandidateBase(candidate, reviews, headSha);
+  const initialTarget = resolveEffectiveReview(initialBase, reviews, comments, timeline, headSha);
   if (!initialTarget) return;
 
   let liveTarget = await verifyLiveTarget(initialTarget);
   if (!liveTarget) return;
 
-  // A retarget, manual label change, or newer review can land while the live review is
-  // re-fetched; re-read right before writing so the relay never applies a stale verdict.
+  // A retarget, manual label change, dismissal/edit, or newer review can land while the live
+  // review is re-fetched; re-read and refresh candidate right before writing.
   const [latestReviews, latestComments, latestTimeline] = await Promise.all([
     listReviews(), listComments(), listTimeline(),
   ]);
-  const finalTarget = resolveEffectiveReview(candidate, latestReviews, latestComments, latestTimeline, headSha);
+  const refreshedBase = refreshCandidateBase(candidate, latestReviews, headSha);
+  const finalTarget = resolveEffectiveReview(refreshedBase, latestReviews, latestComments, latestTimeline, headSha);
   if (!finalTarget) return;
   if (finalTarget.review.id !== liveTarget.review.id || !sameMarker(finalTarget.marker, liveTarget.marker)) {
     liveTarget = await verifyLiveTarget(finalTarget);
@@ -307,8 +347,6 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   // a separate workflow and may have seen no active verdict label before our write landed.
   // Re-fetch live state immediately and roll back if the PR moved, retargeted, closed,
   // edited/dismissed the review, or received a superseding decision while we were writing.
-  if (liveTarget.marker.status === 'review/re-review') return;
-
   let postPr = null;
   let postReview = null;
   try {
@@ -327,6 +365,7 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
     hasRetargetOrForcePush(postTimeline, liveTarget.submittedAt)
   );
   if (movedOrRetargeted) {
+    if (liveTarget.marker.status === 'review/re-review') return;
     const current = await getCurrentLabels(owner, repo, pullNumber);
     const toRemove = ['review/approved', 'review/changes-requested', 'review/needs-decision', ...REVIEWED_BY_LABELS];
     await applyLabelDiff(owner, repo, pullNumber, current, toRemove, ['review/re-review']);
@@ -337,8 +376,8 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   const postMarker = postPr?.state === 'open' && postReview?.user?.type === 'User'
     ? getReviewMarker(postReview, headSha)
     : null;
-  const postBase = postMarker ? { ...liveTarget, review: postReview, marker: postMarker } : null;
-  const postTarget = postBase
+  const postBase = { ...liveTarget, review: postReview ?? liveTarget.review, marker: postMarker };
+  const postTarget = postPr?.state === 'open'
     ? resolveEffectiveReview(postBase, postReviews, postComments, postTimeline, headSha)
     : null;
 
@@ -374,7 +413,7 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   }
 
   const supersededByConflictingNative = Boolean(
-    postBase &&
+    postMarker &&
     isSupersededByNative(postBase, postReviews, (other) =>
       (other.state === 'APPROVED' && liveTarget.marker.status !== 'review/approved') ||
       (other.state === 'CHANGES_REQUESTED' && liveTarget.marker.status !== 'review/changes-requested')
@@ -423,15 +462,31 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
     rollbackRemove.push(liveTarget.marker.reviewedBy);
   }
   const rollbackAdd = [];
+  const hasRemainingStatus = REVIEW_STATUS_LABELS.some((label) => current.has(label) && !rollbackRemove.includes(label));
   if (
     lastManualLabeledStatus &&
     lastManualLabeledStatus !== liveTarget.marker.status &&
     manualStatusState.get(lastManualLabeledStatus) === 'labeled' &&
     removedByRelay.has(lastManualLabeledStatus) &&
     !current.has(lastManualLabeledStatus) &&
-    !REVIEW_STATUS_LABELS.some((label) => current.has(label) && !rollbackRemove.includes(label))
+    !hasRemainingStatus
   ) {
     rollbackAdd.push(lastManualLabeledStatus);
+  } else if (
+    backing.backedStatus &&
+    backing.backedStatus !== liveTarget.marker.status &&
+    removedByRelay.has(backing.backedStatus) &&
+    !current.has(backing.backedStatus) &&
+    !hasRemainingStatus
+  ) {
+    rollbackAdd.push(backing.backedStatus);
+  }
+  if (liveTarget.marker.status === 'review/re-review' && rollbackRemove.includes('review/re-review')) {
+    for (const label of backing.backedReviewedBy) {
+      if (removedByRelay.has(label) && !current.has(label) && !rollbackAdd.includes(label)) {
+        rollbackAdd.push(label);
+      }
+    }
   }
   if (rollbackRemove.length > 0 || rollbackAdd.length > 0) {
     await applyLabelDiff(owner, repo, pullNumber, current, rollbackRemove, rollbackAdd);
