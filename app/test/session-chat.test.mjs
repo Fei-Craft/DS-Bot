@@ -938,7 +938,7 @@ test('openSessionFollow degrades through max 40->20->10->5 and never goes termin
           async read() {
             if (!sent) {
               sent = true
-              return { value: new TextEncoder().encode('' + 'x'.repeat(8 * 1024 * 1024 + 64)), done: false }
+              return { value: new TextEncoder().encode('x'.repeat(8 * 1024 * 1024 + 64)), done: false }
             }
             return { value: undefined, done: true }
           },
@@ -960,7 +960,7 @@ test('openSessionFollow degrades through max 40->20->10->5 and never goes termin
     assert.match(fetchCtrl.calls[3].url, /max=5/, 'third degrade lands on the floor 5')
     assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow' && data?.fatal === true), false, 'overflow never surfaces as a terminal error')
     // Below the floor the client keeps retrying at max=5 on the longest backoff instead of stopping.
-    assert.ok(recordedTimers.some(ms => ms >= 5_000), 'below the floor the retry falls back to the longest backoff')
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [5_000], 'below the floor the retry falls back to the longest backoff and degrade schedules no timer')
     await new Promise(resolve => setTimeout(resolve, 5600))
     assert.equal(fetchCtrl.calls.length, 5, 'the floor retry reopens at max=5 after the backoff')
     assert.match(fetchCtrl.calls.at(-1).url, /max=5/, 'the floor retry keeps max=5')
