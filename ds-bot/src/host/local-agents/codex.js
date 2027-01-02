@@ -111,7 +111,7 @@ export class CodexEngine {
     return (thread?.activeTools?.size ?? 0) > 0 || (thread?.anonymousTools ?? 0) > 0
   }
 
-  flushNativeToolItem(thread, item, reason) {
+  flushNativeToolItem(thread, item, reason, turnId) {
     if (item === undefined || item === null || isCodexTeamItem(item)) return
     if (item.type === undefined || typeof this.onToolRecord !== 'function') return
     const failedItem = {
@@ -120,7 +120,11 @@ export class CodexEngine {
       ...(item.error == null && typeof reason === 'string' && reason !== '' ? { error: reason } : {}),
     }
     const record = codexToolRecord(failedItem)
-    if (record !== undefined) this.onToolRecord(thread.dshSessionId, record)
+    if (record !== undefined) {
+      const anchor = codexNativeAnchor(thread, turnId, toolItemId(failedItem))
+      if (anchor !== undefined) record.anchor = anchor
+      this.onToolRecord(thread.dshSessionId, record)
+    }
   }
 
   clearActiveTools(thread, turnId, { reason = 'Interrupted before completion', flushNative = true } = {}) {
@@ -133,7 +137,7 @@ export class CodexEngine {
       if (flushNative && thread.nativeToolItems !== undefined) {
         const pending = [...thread.nativeToolItems.values()]
         thread.nativeToolItems.clear()
-        for (const entry of pending) this.flushNativeToolItem(thread, entry?.item ?? entry, reason)
+        for (const entry of pending) this.flushNativeToolItem(thread, entry?.item ?? entry, reason, entry?.turnId)
       }
       thread.anonymousTools = 0
     } else {
@@ -146,10 +150,10 @@ export class CodexEngine {
         for (const [id, entry] of thread.nativeToolItems) {
           if (entry?.turnId === turnId || (entry?.turnId === undefined && clearUnassigned)) {
             thread.nativeToolItems.delete(id)
-            toFlush.push(entry.item ?? entry)
+            toFlush.push(entry)
           }
         }
-        for (const item of toFlush) this.flushNativeToolItem(thread, item, reason)
+        for (const entry of toFlush) this.flushNativeToolItem(thread, entry?.item ?? entry, reason, entry?.turnId ?? turnId)
       }
       if (clearUnassigned) thread.anonymousTools = 0
     }
@@ -384,7 +388,11 @@ export class CodexEngine {
           const team = isCodexTeamItem(merged)
           if (!team && merged.type !== undefined && typeof this.onToolRecord === 'function') {
             const record = codexToolRecord(merged)
-            if (record !== undefined) this.onToolRecord(thread.dshSessionId, record)
+            if (record !== undefined) {
+              const anchor = codexNativeAnchor(thread, owner, id)
+              if (anchor !== undefined) record.anchor = anchor
+              this.onToolRecord(thread.dshSessionId, record)
+            }
           }
           // Once the last open tool completes, restore the normal idle window and
           // clear any stale tool indicator (same contract as AcpEngine/ClaudeEngine).
@@ -578,11 +586,13 @@ export class CodexEngine {
       const team = startedItem !== undefined
         ? isCodexTeamItem(startedItem)
         : (params?.server === MCP_SERVER || params?.serverName === MCP_SERVER)
+      const nativeAnchor = codexNativeAnchor(thread, params?.turnId ?? startedEntry?.turnId ?? thread.turnId, toolCallId)
       return new Promise((resolve) => {
         const reply = (decision) => resolve({ decision: decision ?? 'decline' })
         thread.push({
           type: 'permission', id: `perm-${Math.random().toString(36).slice(2)}`, reply,
           ...(toolCallId !== undefined ? { toolCallId } : {}),
+          ...(nativeAnchor !== undefined ? { nativeAnchor } : {}),
           toolName,
           team,
           action: params?.reason ?? params?.command ?? 'The agent asks to run an action',
@@ -1262,6 +1272,12 @@ function mergeCodexItem(started, completed) {
     merged[key] = value
   }
   return merged
+}
+
+function codexNativeAnchor(thread, turnId, itemId) {
+  if (itemId === undefined || itemId === null || itemId === '') return undefined
+  const owner = turnId ?? thread?.turnId ?? ''
+  return `codex:${thread?.threadId ?? thread?.dshSessionId ?? ''}:${owner}:${itemId}`
 }
 
 function codexToolRecord(item) {

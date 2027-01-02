@@ -11132,7 +11132,7 @@ export function install(rt) {
     engineWakes.delete(sessionId)
     return rt.closeLocalAgentSession?.(sessionId, 'session unloaded')
   }
-  const forgetSessionPartsPermanently = (sessionId, { keepLocalAgentBinding = false } = {}) => {
+  const forgetSessionPartsPermanently = (sessionId, { keepLocalAgentBinding = false, permanent = false } = {}) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     contextRuntime.forget(sessionId)
     rt.forgetCacheAffinity?.(sessionId)
@@ -11146,7 +11146,7 @@ export function install(rt) {
       cliClose = rt.closeLocalAgentSession?.(sessionId, 'session forgotten')
       rt.forgetLocalAgentSession?.(sessionId)
     }
-    rt.forgetChatIndexSession?.(sessionId)
+    rt.forgetChatIndexSession?.(sessionId, permanent ? { permanent: true } : undefined)
     cancelRestNote(sessionId)
     restUndecided.delete(sessionId)
     void rt.deleteRestNote?.(sessionId)
@@ -11184,6 +11184,7 @@ export function install(rt) {
     ? releaseVolatilePartRuntime(sessionId)
     : forgetSessionPartsPermanently(sessionId, {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
+        permanent: reason === 'deleted',
       })))
 
   // Resolve every target before switching any of them. Re-check the whole set

@@ -909,6 +909,8 @@ export class AcpEngine {
       // A late update can reveal team identity after a placeholder finished; never archive own tools.
       if (call?.[NATIVE_TEAM] || ownToolCall(call, ownOpts)) return
       const record = buildNativeToolRecord(call, update)
+      const anchor = nativeToolAnchorOf(session, record.callId)
+      if (anchor !== undefined) record.anchor = anchor
       if (call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, ownOpts)) record.team = false
       this.onToolRecord(session.dshSessionId, record)
     } catch {
@@ -1259,6 +1261,7 @@ export class AcpEngine {
             ? params.toolCall.toolCallId.trim()
             : undefined)
       const toolName = nativeToolNameOf(call)
+      const nativeAnchor = nativeToolAnchorOf(session, toolCallId)
       return new Promise((resolve) => {
         const id = `perm-${Math.random().toString(36).slice(2)}`
         const turn = session.promptTurn
@@ -1288,6 +1291,7 @@ export class AcpEngine {
         session.push({
           type: 'permission', id, reply, cwd: session.cwd,
           ...(toolCallId !== undefined ? { toolCallId } : {}),
+          ...(nativeAnchor !== undefined ? { nativeAnchor } : {}),
           toolName,
           archiveArguments: callInputOf(call),
           team,
@@ -3981,6 +3985,10 @@ const mergeCall = (known, update) => ({
     : {}),
 })
 const callOf = (session, toolCall) => mergeCall(toolCall?.toolCallId === undefined ? undefined : session.toolCalls.get(toolCall.toolCallId), toolCall ?? {})
+const nativeToolAnchorOf = (session, callId) => {
+  if (typeof callId !== 'string' || callId === '') return undefined
+  return `acp:${session?.dshSessionId ?? ''}:${session?.promptSeq ?? 0}:${callId}`
+}
 const VERBS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Run', think: 'Think', fetch: 'Fetch' }
 const inputOf = call => (call?.rawInput !== null && typeof call?.rawInput === 'object' ? call.rawInput : {})
 const callInputOf = (call) => {

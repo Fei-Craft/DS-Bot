@@ -10,7 +10,7 @@
 // ended part is sealed once it is complete, and deleting the file only costs a rebuild.
 // Without SQLite, read_own_chat falls back to scanning the logs directly.
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, statSync, writeSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, openSync, readSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ANCHOR_LINE_MAX, HISTORY_PAGE, HISTORY_PAGES_MAX, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, OWN_CHAT_BRIEF, OWN_CHAT_LINE_MAX, OWN_CHAT_READ, OWN_CHAT_SEARCH, VAULT_SHELL_TOOL } from './constants.js'
@@ -257,6 +257,8 @@ function nativeToolSidecarFile(sessionId) {
   if (SAFE_SIDECAR_ID.test(id) && !WIN_RESERVED.test(id)) return `${id}.jsonl`
   return `h.${createHash('sha256').update(id).digest('hex')}.jsonl`
 }
+
+const isAnchoredNativeSeq = seq => Number.isInteger(seq) && seq >= 0 && seq < UNANCHORED_NATIVE_SEQ
 
 function boundedTextOf(blocks, maxChars) {
   let out = ''
@@ -822,6 +824,9 @@ export function install(rt) {
         deleteToolOutputs: db.prepare('DELETE FROM tool_outputs WHERE session = ?'),
         deleteToolMarks: db.prepare('DELETE FROM tool_marks WHERE session = ?'),
         deleteNativeToolMarks: db.prepare('DELETE FROM native_tool_marks WHERE session = ?'),
+        messagesOfSession: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ?'),
+        deleteMessages: db.prepare('DELETE FROM messages WHERE session = ?'),
+        deleteMark: db.prepare('DELETE FROM marks WHERE session = ?'),
         before: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq < ? ORDER BY seq DESC, id DESC LIMIT ?'),
         from: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? ORDER BY seq, id LIMIT ?'),
         between: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? AND seq <= ? ORDER BY seq, id LIMIT ?'),
@@ -885,6 +890,22 @@ export function install(rt) {
     return rt.groupVaultMask(sessionId, undefined, undefined, { storage: true }) === undefined
   }
   let nativeRecordSeq = 0
+  const nativeCallSeqs = new Map()
+  const nativeSeqKeyOf = (sessionId, callId, anchor) => {
+    if ((typeof anchor === 'string' && anchor !== '') || (typeof anchor === 'number' && Number.isFinite(anchor))) {
+      return `${sessionId}\0a:${String(anchor)}`
+    }
+    return `${sessionId}\0c:${callId}`
+  }
+  const rememberNativeSeq = (key, seq) => {
+    nativeCallSeqs.delete(key)
+    nativeCallSeqs.set(key, seq)
+    while (nativeCallSeqs.size > 2048) nativeCallSeqs.delete(nativeCallSeqs.keys().next().value)
+  }
+  const forgetNativeSeqSession = (sessionId) => {
+    const prefix = `${sessionId}\0`
+    for (const key of [...nativeCallSeqs.keys()]) if (key.startsWith(prefix)) nativeCallSeqs.delete(key)
+  }
   const nativeToolLogPath = (sessionId) => {
     if (typeof rt.home !== 'string' || rt.home === '' || typeof sessionId !== 'string' || sessionId === '') return undefined
     return join(rt.home, NATIVE_TOOLS_DIR, nativeToolSidecarFile(sessionId))
@@ -907,9 +928,19 @@ export function install(rt) {
     const filePath = nativeToolLogPath(sessionId)
     if (filePath === undefined) return
     const liveSeq = rt.ctx?.get?.('agents')?.get?.(sessionId)?.session?.seq ?? rt.ctx?.get?.('sessions')?.get?.(sessionId)?.seq
-    const seq = Number.isInteger(record.seq) && record.seq >= 0 && record.seq < UNANCHORED_NATIVE_SEQ
-      ? record.seq
-      : (Number.isInteger(liveSeq) && liveSeq > 0 ? liveSeq - 1 : null)
+    const explicitSeq = Number.isInteger(record.seq) && record.seq >= 0 && record.seq < UNANCHORED_NATIVE_SEQ
+    const anchor = record.anchor
+    const seqKey = nativeSeqKeyOf(sessionId, callId, anchor)
+    let seq
+    if (explicitSeq) {
+      seq = record.seq
+      if ((typeof anchor === 'string' && anchor !== '') || (typeof anchor === 'number' && Number.isFinite(anchor))) rememberNativeSeq(seqKey, seq)
+    } else if (nativeCallSeqs.has(seqKey)) {
+      seq = nativeCallSeqs.get(seqKey)
+    } else {
+      seq = Number.isInteger(liveSeq) && liveSeq > 0 ? liveSeq - 1 : null
+      rememberNativeSeq(seqKey, seq)
+    }
     const isVault = vaultTool(rawName) || vaultTool(name)
     const meta = isVault ? { args: '', files: '' } : extractToolCallMeta(record.arguments, redact)
     let files = name === ARCHIVE_LOOKUP_TOOL || isVault ? '' : meta.files
@@ -1834,12 +1865,25 @@ export function install(rt) {
       : Number.isInteger(beforeSeq)
         ? anyAfter(beforeSeq - 1)
         : false
+    const anchoredFirst = page.find(item => isAnchoredNativeSeq(item.seq))?.seq
+    const tailUnanchored = page.length > 0 && !isAnchoredNativeSeq(page.at(-1)?.seq)
+    let beforeCursor = anchoredFirst
+    if (beforeCursor === undefined && page.length > 0 && hasEarlier) {
+      // A page made only of unanchored tools needs a cursor that excludes the
+      // sentinel and lands on the newest anchored entry, or navigation repeats it.
+      const latestMessage = index.before.all(part.sessionId, UNANCHORED_NATIVE_SEQ, 1)[0]
+      const latestTool = includeTools ? index.toolsBefore.all(part.sessionId, UNANCHORED_NATIVE_SEQ, 1)[0] : undefined
+      let highest
+      if (latestMessage !== undefined) highest = latestMessage.seq
+      if (latestTool !== undefined && (highest === undefined || latestTool.seq > highest)) highest = latestTool.seq
+      beforeCursor = highest === undefined ? UNANCHORED_NATIVE_SEQ : highest + 1
+    }
     return {
       part,
       totalParts: parts.length,
       lines: page.map(item => item.kind === 'message' ? rowLine(parts, item.row) : toolLine(parts, item.row, [], { inline: true })),
-      firstSeq: page.find(item => item.seq < UNANCHORED_NATIVE_SEQ)?.seq,
-      lastSeq: page.findLast(item => item.seq < UNANCHORED_NATIVE_SEQ)?.seq,
+      firstSeq: beforeCursor,
+      lastSeq: tailUnanchored ? undefined : page.at(-1)?.seq,
       hasEarlier,
       hasLater,
       failedParts,
@@ -2003,11 +2047,37 @@ export function install(rt) {
     const hasLater = lastSeq !== undefined
       ? (allEntries.some(item => item.seq > lastSeq && item.seq <= maxSeq) || clippedBelowTail)
       : (allEntries.some(item => Number.isInteger(beforeSeq) && item.seq >= beforeSeq && item.seq <= maxSeq) || clippedBelowTail)
+    const anchoredFirst = page.find(item => isAnchoredNativeSeq(item.seq))?.seq
+    const tailUnanchored = page.length > 0 && !isAnchoredNativeSeq(lastSeq)
+    let beforeCursor = anchoredFirst
+    if (beforeCursor === undefined && page.length > 0 && hasEarlier) {
+      let highest
+      for (const item of allEntries) {
+        if (isAnchoredNativeSeq(item.seq) && (highest === undefined || item.seq > highest)) highest = item.seq
+      }
+      if (highest !== undefined) {
+        beforeCursor = highest + 1
+      } else {
+        let cursor = realCursor
+        if (!Number.isInteger(cursor)) {
+          try {
+            const probe = await readSessionEventsPage(ctx.sessionController, {
+              address: { kind: 'session', sessionId: part.sessionId },
+              ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
+              maxMessages: 1,
+            }, signal)
+            const probed = Number.isInteger(probe.cursor) ? probe.cursor : probe.records.at(-1)?.event?.seq
+            if (Number.isInteger(probed)) cursor = knownThroughSeq === undefined ? probed : Math.min(knownThroughSeq, probed)
+          } catch {}
+        }
+        beforeCursor = Number.isInteger(cursor) ? cursor + 1 : UNANCHORED_NATIVE_SEQ
+      }
+    }
     return {
       part,
       lines: page.map(item => item.line),
-      firstSeq: page.find(item => item.seq < UNANCHORED_NATIVE_SEQ)?.seq,
-      lastSeq: page.findLast(item => item.seq < UNANCHORED_NATIVE_SEQ)?.seq,
+      firstSeq: beforeCursor,
+      lastSeq: tailUnanchored ? undefined : lastSeq,
       hasEarlier,
       hasLater,
       capped: logCapped || nativeCapped,
@@ -2389,7 +2459,8 @@ export function install(rt) {
       const partNumber = part?.number ?? 1
       const anchored = Number.isInteger(row.seq) && row.seq >= 0 && row.seq < UNANCHORED_NATIVE_SEQ
       const publicSeq = anchored ? row.seq : null
-      const aroundHint = anchored ? `, around: ${JSON.stringify(`part ${partNumber} #${row.seq}`)}` : ''
+      const anchor = `${parts.length > 1 ? `part ${partNumber} ` : ''}${anchored ? `#${row.seq}` : 'unanchored'}`
+      const aroundHint = `, around: ${JSON.stringify(anchored ? `part ${partNumber} #${row.seq}` : `part ${partNumber} unanchored`)}`
       const redact = redactForSession(row.session)
       const raw = redact(String(row.text ?? ''))
       const args = vaultTool(row.name) ? '' : redact(row.args ?? '')
@@ -2400,6 +2471,7 @@ export function install(rt) {
           session: row.session,
           partNumber,
           seq: publicSeq,
+          anchor,
           time: row.time,
           name: row.name,
           args,
@@ -2424,6 +2496,7 @@ export function install(rt) {
         session: row.session,
         partNumber,
         seq: publicSeq,
+        anchor,
         time: row.time,
         name: row.name,
         args,
@@ -2441,9 +2514,12 @@ export function install(rt) {
     const anchorText = String(around ?? '').trim()
     if (anchorText !== '') {
       const match = /(?:part\s*)?(\d+)?\s*#\s*(\d+)/i.exec(anchorText)
-      if (match === null) return { found: false, failedParts: [] }
-      pinnedNumber = match[1] === undefined ? previewParts.length : Number(match[1])
-      pinnedSeq = Number(match[2])
+      const unanchoredMatch = match === null ? /^(?:part\s*(\d+)\s+)?#?\s*unanchored$/i.exec(anchorText) : null
+      if (match === null && unanchoredMatch === null) return { found: false, failedParts: [] }
+      pinnedNumber = match !== null
+        ? (match[1] === undefined ? previewParts.length : Number(match[1]))
+        : (unanchoredMatch[1] === undefined ? previewParts.length : Number(unanchoredMatch[1]))
+      pinnedSeq = match !== null ? Number(match[2]) : UNANCHORED_NATIVE_SEQ
       const previewPinned = previewParts[pinnedNumber - 1]
       if (previewPinned === undefined) return { found: false, failedParts: [] }
       if (Number.isInteger(previewPinned.throughSeq) && pinnedSeq > previewPinned.throughSeq) return { found: false, failedParts: [] }
@@ -2590,24 +2666,45 @@ export function install(rt) {
     return formatOwnChatBrief(lines)
   }
 
-  function forgetChatIndexSession(sessionId) {
+  // Clears tool rows for archives (rebuilt from the logs on demand). A permanent
+  // deletion also removes this session's messages and canonical sidecar file.
+  function forgetChatIndexSession(sessionId, { permanent = false } = {}) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     if (sessionOps.has(sessionId)) {
       forgetGen.set(sessionId, (forgetGen.get(sessionId) ?? 0) + 1)
     }
-    if (disposed || !chatIndex) return
-    const index = chatIndex
-    try {
-      index.db.exec('BEGIN IMMEDIATE')
-      index.deleteSessionToolLines.run(sessionId)
-      index.deleteToolOutputs.run(sessionId)
-      index.deleteToolCalls.run(sessionId)
-      index.deleteToolMarks.run(sessionId)
-      index.deleteNativeToolMarks.run(sessionId)
-      index.db.exec('COMMIT')
-    } catch (error) {
-      try { index.db.exec('ROLLBACK') } catch {}
-      rt.warn?.('ds-bot: clearing chat index tool rows for %s failed: %s', sessionId, error)
+    forgetNativeSeqSession(sessionId)
+    if (!disposed && chatIndex) {
+      const index = chatIndex
+      try {
+        index.db.exec('BEGIN IMMEDIATE')
+        index.deleteSessionToolLines.run(sessionId)
+        index.deleteToolOutputs.run(sessionId)
+        index.deleteToolCalls.run(sessionId)
+        index.deleteToolMarks.run(sessionId)
+        index.deleteNativeToolMarks.run(sessionId)
+        if (permanent) {
+          for (const row of index.messagesOfSession.all(sessionId)) {
+            index.deleteLine.run(row.id, row.text, row.via ?? '', row.session, row.seq, row.time, row.who)
+          }
+          index.deleteMessages.run(sessionId)
+          index.deleteMark.run(sessionId)
+        }
+        index.db.exec('COMMIT')
+      } catch (error) {
+        try { index.db.exec('ROLLBACK') } catch {}
+        rt.warn?.('ds-bot: clearing chat index tool rows for %s failed: %s', sessionId, error)
+      }
+    }
+    if (permanent) {
+      const filePath = nativeToolLogPath(sessionId)
+      if (filePath !== undefined) {
+        try {
+          unlinkSync(filePath)
+        } catch (error) {
+          if (error?.code !== 'ENOENT') rt.warn?.('ds-bot: removing local-agent tool records for %s failed: %s', sessionId, error)
+        }
+      }
     }
   }
 

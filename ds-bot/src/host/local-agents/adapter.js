@@ -4951,6 +4951,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               if (!isTeamToolEvent({ team: event.team, callId: rawCallId, name: toolName, action })) {
                 this.deps.rt?.recordLocalAgentTool?.(live.sessionId, {
                   callId: rawCallId || undefined,
+                  ...(typeof event.nativeAnchor === 'string' && event.nativeAnchor !== '' ? { anchor: event.nativeAnchor } : {}),
                   name: toolName || 'permission',
                   arguments: event.archiveArguments ?? { action },
                   ok: false,

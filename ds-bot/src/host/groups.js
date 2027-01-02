@@ -12014,7 +12014,8 @@ export function install(rt) {
         if (!recalled?.found) return `No saved tool output with call_id "${callId}" was found in ${scopeLabel.toLowerCase()}.${warn}${partsNote}`
         const status = recalled.ok ? 'ok' : 'error'
         const argNote = recalled.args ? ` · ${recalled.args}` : ''
-        return `Tool output [${parts.length > 1 ? `part ${recalled.partNumber} ` : ''}#${recalled.seq} · ${rt.clock(recalled.time)}] ${recalled.name} (${recalled.callId}, ${status})${argNote}:\n${recalled.text}${warn}${partsNote}`
+        const recalledAnchor = recalled.anchor ?? `${parts.length > 1 ? `part ${recalled.partNumber} ` : ''}#${recalled.seq}`
+        return `Tool output [${recalledAnchor} · ${rt.clock(recalled.time)}] ${recalled.name} (${recalled.callId}, ${status})${argNote}:\n${recalled.text}${warn}${partsNote}`
       }
 
       // 2) Structured catalog overview of parts, tasks, and joined groups.

@@ -14,7 +14,9 @@ import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { install as installParts } from '../src/host/parts.js'
+import { install as installRoster } from '../src/host/roster.js'
 import { redactor } from '../src/host/secrets.js'
+import { install as installSessionLifecycle } from '../src/host/session-lifecycle.js'
 import { install as installStore } from '../src/host/store.js'
 
 function makeMockCtx() {
@@ -54,6 +56,7 @@ async function makeArchiveEnv(t, {
   readOnly = () => undefined,
   preSeedDb,
   blockSqlite = false,
+  withSessionLifecycle = false,
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-native-tool-idx-'))
   const ctx = makeMockCtx()
@@ -102,6 +105,7 @@ async function makeArchiveEnv(t, {
 
   installStore(rt)
   if (typeof readOnly === 'function') rt.readOnly = readOnly
+  if (withSessionLifecycle) installSessionLifecycle(rt)
   installContextRuntime(rt)
   installChatIndex(rt)
   installParts(rt)
@@ -2518,4 +2522,492 @@ test('#3821 ACP post-terminal update cannot bypass own-tool guards after a place
   const tools = await read({ view: 'tools' })
   assert.doesNotMatch(tools, /LATE_TEAM_OUTPUT|LATE_MCP_OUTPUT|LATE_PLAIN_TEAM/)
   assert.doesNotMatch(tools, /cli-late-team|cli-late-mcp/)
+})
+
+test('#3821 unanchored browse pages return a usable cursor and terminate without duplicates (#3838 rework)', async t => {
+  for (const blockSqlite of [false, true]) {
+    const sid = `dm-rw-page-${blockSqlite ? 'fb' : 'sql'}`
+    const sessionEvents = new Map([[sid, [
+      { seq: 0, time: 1, type: 'turn/start', data: { turn: 1 } },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        seq: i + 1,
+        time: i + 2,
+        type: 'user/message',
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: `anchor-${i + 1}` }] },
+      })),
+    ]]])
+    const { rt } = await makeArchiveEnv(t, {
+      bots: { b1: { id: 'b1', name: 'PageBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+      sessionEvents,
+      blockSqlite,
+    })
+    for (let i = 0; i < 25; i += 1) {
+      rt.recordLocalAgentTool(sid, { callId: `u-${String(i).padStart(2, '0')}`, time: 100 + i, name: 'run_command', ok: true, output: `out-${i}` })
+    }
+    const page = await rt.browseOwnChat('b1', { includeTools: true, limit: 5 })
+    assert.equal(page.hasEarlier, true, `blockSqlite=${blockSqlite} unanchored tail keeps earlier history`)
+    assert.equal(page.firstSeq, 9, `blockSqlite=${blockSqlite} all-unanchored page points at the newest anchored entry`)
+    assert.equal(page.lastSeq, undefined, `blockSqlite=${blockSqlite} unanchored tail has no after_seq cursor`)
+    assert.doesNotMatch(page.lines.join('\n'), /9007199254740990/)
+    const next = await rt.browseOwnChat('b1', { includeTools: true, limit: 5, beforeSeq: page.firstSeq })
+    assert.equal(next.lines.some(line => line.includes('cli-u-')), false, `blockSqlite=${blockSqlite} cursor steps past the unanchored cluster`)
+    assert.ok(next.lines.some(line => line.includes('anchor-4')), `blockSqlite=${blockSqlite} next page shows the anchored tail`)
+    assert.equal(next.firstSeq, 4)
+    assert.equal(next.lastSeq, 8)
+
+    const seen = []
+    let forward = await rt.browseOwnChat('b1', { includeTools: true, limit: 5, afterSeq: -1 })
+    const collect = (lines) => {
+      for (const line of lines) {
+        const call = /call_id: (cli-u-\d+)/.exec(line)
+        if (call) seen.push(call[1])
+      }
+    }
+    collect(forward.lines)
+    let guard = 0
+    while (forward.hasLater && guard < 10) {
+      guard += 1
+      assert.equal(typeof forward.lastSeq, 'number', `blockSqlite=${blockSqlite} forward cursor must be defined`)
+      forward = await rt.browseOwnChat('b1', { includeTools: true, limit: 5, afterSeq: forward.lastSeq })
+      collect(forward.lines)
+    }
+    assert.equal(guard < 10, true)
+    assert.equal(forward.hasLater, false)
+    assert.equal(seen.length, 25, `blockSqlite=${blockSqlite} forward pages cover every unanchored tool once`)
+    assert.equal(new Set(seen).size, 25)
+
+    const mixedSid = `dm-rw-mixed-${blockSqlite ? 'fb' : 'sql'}`
+    const mixed = await makeArchiveEnv(t, {
+      bots: { b1: { id: 'b1', name: 'MixedBot', sessionId: mixedSid, createdAt: 1, segments: [], tasks: [] } },
+      sessionEvents: new Map([[mixedSid, [
+        { seq: 0, time: 1, type: 'turn/start', data: { turn: 1 } },
+        { seq: 1, time: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'mixed-anchor' }] } },
+      ]]]),
+      blockSqlite,
+    })
+    mixed.rt.recordLocalAgentTool(mixedSid, { callId: 'tail-1', time: 10, name: 'read_file', ok: true, output: 'one' })
+    const mixedPage = await mixed.rt.browseOwnChat('b1', { includeTools: true, limit: 10 })
+    assert.equal(mixedPage.lines.length, 2)
+    assert.equal(mixedPage.firstSeq, 1)
+    assert.equal(mixedPage.lastSeq, undefined, `blockSqlite=${blockSqlite} mixed tail cannot repeat via after_seq`)
+  }
+})
+
+test('#3821 unanchored recall shows unanchored and accepts unanchored around anchors (#3838 rework)', async t => {
+  for (const blockSqlite of [false, true]) {
+    const { rt, save, read } = await nativeHistory(t, { blockSqlite })
+    save({ callId: 'post-1', time: 50, name: 'run_command', ok: false, output: 'U'.repeat(300) })
+    const shown = await read({ call_id: 'cli-post-1' })
+    assert.match(shown, /Tool output \[unanchored · /)
+    assert.doesNotMatch(shown, /#null/)
+    assert.match(await read({ call_id: 'cli-post-1', around: 'unanchored' }), /UUU/)
+    assert.match(await read({ call_id: 'cli-post-1', around: 'part 1 unanchored' }), /UUU/)
+    const hit = await rt.recallToolOutput('b1', 'cli-post-1', { maxChars: 40 })
+    assert.equal(hit.seq, null)
+    assert.equal(hit.anchor, 'unanchored')
+    assert.match(hit.text, /around: "part 1 unanchored"/)
+    const pastEnd = await rt.recallToolOutput('b1', 'cli-post-1', { offset: 10_000 })
+    assert.equal(pastEnd.anchor, 'unanchored')
+  }
+})
+
+test('#3821 same tool updates merge under one anchor while reused ids across turns stay separate (#3838 rework)', async t => {
+  const sid = 'dm-rw-dedup'
+  const sid2 = 'dm-rw-dedup-codex'
+  const sid3 = 'dm-rw-dedup-flush'
+  let seq = 11
+  let seq2 = 5
+  let seq3 = 5
+  const liveSessions = new Map([
+    [sid, { session: { id: sid, get seq() { return seq } } }],
+    [sid2, { session: { id: sid2, get seq() { return seq2 } } }],
+    [sid3, { session: { id: sid3, get seq() { return seq3 } } }],
+  ])
+  const { rt } = await makeArchiveEnv(t, {
+    bots: {
+      b1: { id: 'b1', name: 'DedupBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] },
+      b2: { id: 'b2', name: 'CodexBot', sessionId: sid2, createdAt: 1, segments: [], tasks: [] },
+      b3: { id: 'b3', name: 'FlushBot', sessionId: sid3, createdAt: 1, segments: [], tasks: [] },
+    },
+    sessionEvents: new Map([[sid, []], [sid2, []], [sid3, []]]),
+    liveSessions,
+  })
+  const read = (sessionId, args) => envReadOwnChat(rt, sessionId, args)
+  const envReadOwnChat = async (runtime, sessionId, args) => {
+    const tool = runtime.teamTools.find(item => item.name === 'read_own_chat')
+    return tool.execute(args, { agent: { id: sessionId } })
+  }
+  const acp = new AcpEngine('local-antigravity', { id: 'antigravity', name: 'Antigravity' }, { findExecutable: () => process.execPath, onToolRecord: (s, r) => rt.recordLocalAgentTool(s, r) })
+  const session = acp.sessionFor(sid)
+  session.acpSessionId = 'acp-rw'
+  session.promptSeq = 1
+  session.promptTurn = { cancelled: false, sawStepWork: false, openToolCalls: new Set(), closedToolCalls: new Set(), asyncSubagents: new Map() }
+  const send = update => acp.onNotice('session/update', { sessionId: 'acp-rw', update: { sessionUpdate: 'tool_call', toolCallId: 'trail', ...update } })
+  send({ title: 'run_command', status: 'in_progress', rawInput: { command: 'echo hi' } })
+  send({ status: 'completed', content: [{ type: 'text', text: 'first' }] })
+  seq = 13
+  acp.onNotice('session/update', { sessionId: 'acp-rw', update: { sessionUpdate: 'tool_call_update', toolCallId: 'trail', content: [{ type: 'text', text: 'late' }] } })
+  const tools = await read(sid, { view: 'tools' })
+  assert.equal((tools.match(/cli-trail/g) ?? []).length, 1)
+  assert.match(tools, /first/)
+  assert.match(tools, /late/)
+
+  session.promptSeq = 2
+  seq = 20
+  send({ toolCallId: 'reuse', title: 'run_command', status: 'in_progress', rawInput: { command: 'echo 1' } })
+  send({ toolCallId: 'reuse', status: 'completed', content: [{ type: 'text', text: 'one' }] })
+  session.promptSeq = 3
+  seq = 30
+  send({ toolCallId: 'reuse', title: 'run_command', status: 'in_progress', rawInput: { command: 'echo 2' } })
+  send({ toolCallId: 'reuse', status: 'completed', content: [{ type: 'text', text: 'two' }] })
+  const reused = await read(sid, { view: 'tools' })
+  assert.equal((reused.match(/cli-reuse/g) ?? []).length, 2)
+  assert.match(reused, /one/)
+  assert.match(reused, /two/)
+
+  rt.recordLocalAgentTool(sid, { callId: 'direct', name: 'shell', ok: true, output: 'part-a' })
+  seq = 40
+  rt.recordLocalAgentTool(sid, { callId: 'direct', name: 'shell', ok: false, output: 'part-b' })
+  const direct = await read(sid, { call_id: 'cli-direct' })
+  assert.match(direct, /part-a/)
+  assert.match(direct, /part-b/)
+
+  const codex = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex CLI' }, { findExecutable: () => process.execPath, onToolRecord: (s, r) => rt.recordLocalAgentTool(s, r) })
+  const thread = codex.threadFor(sid2)
+  thread.threadId = 'thr-rw'
+  thread.turnId = 't1'
+  codex.onNotice('turn/started', { threadId: 'thr-rw', turn: { id: 't1' } })
+  codex.onNotice('item/started', { threadId: 'thr-rw', turnId: 't1', item: { id: 'i1', type: 'commandExecution', command: 'first' } })
+  codex.onNotice('item/completed', { threadId: 'thr-rw', turnId: 't1', item: { id: 'i1', type: 'commandExecution', status: 'completed', exitCode: 0, aggregatedOutput: 'codex-one' } })
+  codex.onNotice('turn/completed', { threadId: 'thr-rw', turn: { id: 't1', status: 'completed' } })
+  seq2 = 9
+  codex.onNotice('turn/started', { threadId: 'thr-rw', turn: { id: 't2' } })
+  codex.onNotice('item/started', { threadId: 'thr-rw', turnId: 't2', item: { id: 'i1', type: 'commandExecution', command: 'second' } })
+  codex.onNotice('item/completed', { threadId: 'thr-rw', turnId: 't2', item: { id: 'i1', type: 'commandExecution', status: 'completed', exitCode: 0, aggregatedOutput: 'codex-two' } })
+  codex.onNotice('turn/completed', { threadId: 'thr-rw', turn: { id: 't2', status: 'completed' } })
+  const codexTools = await read(sid2, { view: 'tools' })
+  assert.equal((codexTools.match(/cli-i1/g) ?? []).length, 2)
+
+  const flushThread = codex.threadFor(sid3)
+  flushThread.threadId = 'thr-rw-flush'
+  flushThread.turnId = 't3'
+  codex.peer = { request: async () => ({}) }
+  codex.onNotice('turn/started', { threadId: 'thr-rw-flush', turn: { id: 't3' } })
+  codex.onNotice('item/started', { threadId: 'thr-rw-flush', turnId: 't3', item: { id: 'f1', type: 'commandExecution', command: 'sleep 60' } })
+  void codex.cancel(flushThread)
+  seq3 = 7
+  codex.onNotice('turn/cancelled', { threadId: 'thr-rw-flush', turn: { id: 't3' } })
+  seq3 = 9
+  codex.onNotice('item/completed', { threadId: 'thr-rw-flush', turnId: 't3', item: { id: 'f1', type: 'commandExecution', status: 'completed', exitCode: 0, aggregatedOutput: 'finished' } })
+  const flushRows = await read(sid3, { call_id: 'cli-f1' })
+  assert.match(flushRows, /Cancelled before completion/)
+  assert.match(flushRows, /finished/)
+  assert.equal((await read(sid3, { view: 'tools' })).match(/cli-f1/g)?.length, 1)
+})
+
+test('#3821 permanent deletion removes sidecar and index rows while archive keeps the sidecar (#3838 rework)', async t => {
+  for (const blockSqlite of [false, true]) {
+    const sid = `dm-rw-del-${blockSqlite ? 'fb' : 'sql'}`
+    const events = [
+      { seq: 0, time: 1, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, time: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } },
+    ]
+    const { home, rt } = await makeArchiveEnv(t, {
+      bots: { b1: { id: 'b1', name: 'DelBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+      sessionEvents: new Map([[sid, events]]),
+      blockSqlite,
+    })
+    const sidecar = join(home, 'local-agent-tools', `${sid}.jsonl`)
+    rt.recordLocalAgentTool(sid, { callId: 'del-1', seq: 1, time: 5, name: 'run_command', ok: false, output: 'gone' })
+    await rt.browseOwnChat('b1', { includeTools: true })
+    assert.equal(existsSync(sidecar), true)
+    if (!blockSqlite) {
+      const db = new DatabaseSync(join(home, 'chat-index.sqlite'), { readOnly: true })
+      try {
+        assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get(sid).n, 1)
+        assert.equal(db.prepare('SELECT count(*) AS n FROM tool_outputs WHERE session = ?').get(sid).n, 1)
+      } finally { db.close() }
+    }
+    rt.forgetChatIndexSession(sid, { permanent: true })
+    assert.equal(existsSync(sidecar), false, `blockSqlite=${blockSqlite} permanent deletion must remove the sidecar`)
+    if (!blockSqlite) {
+      const db = new DatabaseSync(join(home, 'chat-index.sqlite'), { readOnly: true })
+      try {
+        assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get(sid).n, 0)
+        assert.equal(db.prepare('SELECT count(*) AS n FROM tool_outputs WHERE session = ?').get(sid).n, 0)
+        assert.equal(db.prepare('SELECT count(*) AS n FROM marks WHERE session = ?').get(sid).n, 0)
+        assert.equal(db.prepare('SELECT count(*) AS n FROM native_tool_marks WHERE session = ?').get(sid).n, 0)
+      } finally { db.close() }
+    }
+  }
+})
+
+test('#3821 private Bot deletion removes its sidecars while public deletion keeps restorable ones (#3838 rework)', async t => {
+  const { home, rt } = await makeArchiveEnv(t, {
+    bots: {
+      priv: { id: 'priv', name: 'Priv', sessionId: 'rw-priv', private: true, createdAt: 1, segments: [], tasks: [] },
+      pub: { id: 'pub', name: 'Pub', sessionId: 'rw-pub', createdAt: 1, segments: [], tasks: [] },
+      other: { id: 'other', name: 'Other', sessionId: 'rw-other', createdAt: 1, segments: [], tasks: [] },
+    },
+    sessionEvents: new Map(),
+  })
+  installRoster(rt)
+  rt.releaseBot ??= async () => {}
+  rt.archiveBotMemory ??= async () => undefined
+  rt.forgetBotTasks ??= () => {}
+  rt.forgetBotPermissions ??= () => {}
+  rt.forgetBotRequests ??= () => {}
+  rt.dropBotLedgers ??= () => {}
+  rt.forgetBotRoomReports ??= async () => {}
+  rt.forgetBotSecrets ??= async () => {}
+  rt.forgetSessionTurn ??= () => {}
+  rt.forgetHeldSteps ??= () => {}
+  rt.forgetSessionModel ??= () => {}
+  rt.forgetSessionChanges ??= () => {}
+  rt.retainLocalAgentSession ??= () => () => {}
+  rt.save = async () => {}
+  for (const sid of ['rw-priv', 'rw-pub', 'rw-other']) {
+    rt.recordLocalAgentTool(sid, { callId: `c-${sid}`, seq: 1, time: 5, name: 'run_command', ok: true, output: sid })
+  }
+  await rt.deleteBot('priv')
+  assert.equal(existsSync(join(home, 'local-agent-tools', 'rw-priv.jsonl')), false)
+  assert.equal(existsSync(join(home, 'local-agent-tools', 'rw-pub.jsonl')), true)
+  assert.equal(existsSync(join(home, 'local-agent-tools', 'rw-other.jsonl')), true)
+  await rt.deleteBot('pub')
+  assert.equal(existsSync(join(home, 'local-agent-tools', 'rw-pub.jsonl')), true)
+  assert.equal(existsSync(join(home, 'local-agent-tools', 'rw-other.jsonl')), true)
+})
+
+test('#3821 ACP read-only refusal and failed result coalesce after a sequence advance (#3838)', async (t) => {
+  const sid = 'dm-rw-acp-ro-advance'
+  let seq = 3
+  const liveSessions = new Map([[sid, { session: { id: sid, get seq() { return seq } } }]])
+  const { home, rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'AcpRoBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents: new Map([[sid, [
+      { seq: 0, time: 5000, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, time: 5001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'ACP read-only advance' }] } },
+    ]]]),
+    liveSessions,
+  })
+  const engine = new AcpEngine('local-antigravity', { id: 'antigravity', name: 'Antigravity', kind: 'acp', cmd: 'agy', args: ['acp'] }, {
+    findExecutable: () => process.execPath,
+    onToolRecord: (sessionId, record) => rt.recordLocalAgentTool?.(sessionId, record),
+  })
+  const bridge = {
+    route: 'local-antigravity',
+    async open(dshSid) {
+      const session = engine.createSession(dshSid)
+      session.acpSessionId = 'acp-ro-advance'
+      engine.sessions.set(dshSid, session)
+      return session
+    },
+    prompt(session) {
+      session.running = true
+      queueMicrotask(() => {
+        engine.onNotice('session/update', {
+          sessionId: 'acp-ro-advance',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'acp-edit-advance',
+            name: 'edit_file',
+            kind: 'edit',
+            status: 'pending',
+            rawInput: { Path: '/repo/advance.js' },
+          },
+        })
+        const pending = engine.onRequest('session/request_permission', {
+          sessionId: 'acp-ro-advance',
+          toolCall: { toolCallId: 'acp-edit-advance' },
+          options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'reject', kind: 'reject_once', name: 'Reject' }],
+        })
+        pending.then(() => {
+          seq += 2
+          engine.onNotice('session/update', {
+            sessionId: 'acp-ro-advance',
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'acp-edit-advance',
+              status: 'failed',
+              rawOutput: { error: 'permission rejected by user' },
+            },
+          })
+          session.running = false
+          session.push({ type: 'text', text: 'ACP blocked.' })
+          session.push({ type: 'done', reason: 'end_turn' })
+        })
+      })
+    },
+    async closeSession() {},
+    forget() {},
+    async close() {},
+  }
+  const adapter = makeAdapterForDriver({ rt, home, preset: 'read-only', spawnEngine: () => bridge })
+  t.after(() => adapter.dispose())
+  await drainStream(adapter, { provider: 'local-antigravity', model: 'default', sessionId: sid, messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'edit' }] }] })
+  const errs = await readOwnChat.execute({ only_errors: true }, { agent: { id: sid } })
+  assert.equal((errs.match(/\[call_id:/g) ?? []).length, 1, `ACP read-only refusal must coalesce after seq advance, got:\n${errs}`)
+  assert.match(errs, /edit_file.*-> error \[call_id: cli-acp-edit-advance\]/)
+  assert.match(errs, /Blocked in read-only mode/)
+  assert.match(errs, /permission rejected by user/)
+  const overview = await readOwnChat.execute({ view: 'overview' }, { agent: { id: sid } })
+  assert.match(overview, /1 tool \(1 err\)/)
+})
+
+test('#3821 Codex read-only refusal and declined completion coalesce after a sequence advance (#3838)', async (t) => {
+  const sid = 'dm-rw-codex-ro-advance'
+  let seq = 3
+  const liveSessions = new Map([[sid, { session: { id: sid, get seq() { return seq } } }]])
+  const { home, rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'CodexRoBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents: new Map([[sid, [
+      { seq: 0, time: 5000, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, time: 5001, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Codex read-only advance' }] } },
+    ]]]),
+    liveSessions,
+  })
+  const engine = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex CLI', kind: 'codex', cmd: 'codex' }, {
+    findExecutable: () => process.execPath,
+    onToolRecord: (sessionId, record) => rt.recordLocalAgentTool?.(sessionId, record),
+  })
+  const bridge = {
+    route: 'local-codex-cli',
+    async open(dshSid) {
+      const thread = engine.threadFor(dshSid)
+      thread.threadId = 'thr-ro-advance'
+      return thread
+    },
+    prompt(thread) {
+      queueMicrotask(() => {
+        engine.onNotice('turn/started', { threadId: 'thr-ro-advance', turn: { id: 'turn-ro-advance' } })
+        engine.onNotice('item/started', {
+          threadId: 'thr-ro-advance',
+          turnId: 'turn-ro-advance',
+          item: { id: 'cx-ro-advance', type: 'commandExecution', command: 'rm -rf tmpdir', cwd: '/repo' },
+        })
+        const pending = engine.onRequest('item/commandExecution/requestApproval', {
+          threadId: 'thr-ro-advance',
+          turnId: 'turn-ro-advance',
+          itemId: 'cx-ro-advance',
+          command: 'rm -rf tmpdir',
+          cwd: '/repo',
+          availableDecisions: ['accept', 'decline'],
+        })
+        pending.then(() => {
+          seq += 2
+          engine.onNotice('item/completed', {
+            threadId: 'thr-ro-advance',
+            turnId: 'turn-ro-advance',
+            item: { id: 'cx-ro-advance', type: 'commandExecution', status: 'declined', error: 'user declined' },
+          })
+          thread.push({ type: 'text', text: 'Codex blocked.', turnId: 'turn-ro-advance' })
+          engine.onNotice('turn/completed', { threadId: 'thr-ro-advance', turn: { id: 'turn-ro-advance', status: 'completed' } })
+        })
+      })
+    },
+    async closeSession() {},
+    forget() {},
+    async close() {},
+  }
+  const adapter = makeAdapterForDriver({ rt, home, preset: 'read-only', spawnEngine: () => bridge })
+  t.after(() => adapter.dispose())
+  await drainStream(adapter, { provider: 'local-codex-cli', model: 'default', sessionId: sid, messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'rm' }] }] })
+  const errs = await readOwnChat.execute({ only_errors: true }, { agent: { id: sid } })
+  assert.equal((errs.match(/\[call_id:/g) ?? []).length, 1, `Codex read-only refusal must coalesce after seq advance, got:\n${errs}`)
+  assert.match(errs, /commandExecution.*-> error \[call_id: cli-cx-ro-advance\]/)
+  assert.match(errs, /Blocked in read-only mode/)
+  assert.match(errs, /user declined/)
+  const overview = await readOwnChat.execute({ view: 'overview' }, { agent: { id: sid } })
+  assert.match(overview, /1 tool \(1 err\)/)
+})
+
+test('#3821 Codex cancel without a turn id flushes and merges a late completion (#3838)', async (t) => {
+  const sid = 'dm-rw-codex-flush-null'
+  let seq = 5
+  const liveSessions = new Map([[sid, { session: { id: sid, get seq() { return seq } } }]])
+  const { rt, readOwnChat } = await makeArchiveEnv(t, {
+    bots: { b1: { id: 'b1', name: 'FlushNullBot', sessionId: sid, createdAt: 1, segments: [], tasks: [] } },
+    sessionEvents: new Map([[sid, []]]),
+    liveSessions,
+  })
+  const engine = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex CLI' }, {
+    findExecutable: () => process.execPath,
+    onToolRecord: (sessionId, record) => rt.recordLocalAgentTool?.(sessionId, record),
+  })
+  const thread = engine.threadFor(sid)
+  thread.threadId = 'thr-flush-null'
+  thread.turnId = 't1'
+  engine.onNotice('turn/started', { threadId: 'thr-flush-null', turn: { id: 't1' } })
+  engine.onNotice('item/started', {
+    threadId: 'thr-flush-null',
+    turnId: 't1',
+    item: { id: 'f-null', type: 'commandExecution', command: 'sleep 62' },
+  })
+  thread.turnId = undefined
+  engine.cancel(thread)
+  seq = 9
+  engine.onNotice('item/completed', {
+    threadId: 'thr-flush-null',
+    turnId: 't1',
+    item: { id: 'f-null', type: 'commandExecution', status: 'completed', exitCode: 0, aggregatedOutput: 'finished-after-cancel' },
+  })
+  const errs = await readOwnChat.execute({ only_errors: true }, { agent: { id: sid } })
+  assert.equal((errs.match(/cli-f-null/g) ?? []).length, 1, `Codex turn-less cancel flush must merge late completion, got:\n${errs}`)
+  assert.match(errs, /Cancelled before completion/)
+  assert.match(errs, /finished-after-cancel/)
+})
+
+test('#3821 workspace session deletion permanently removes its sidecar and rows while other sessions remain (#3838)', async (t) => {
+  const sid = 'dm-rw-ws-delete'
+  const sidSameBot = 'dm-rw-ws-same-bot'
+  const sidOtherBot = 'dm-rw-ws-other-bot'
+  const eventsFor = (text, offset) => [
+    { seq: 0, time: 1 + offset, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 2 + offset, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+  ]
+  const { home, ctx, rt } = await makeArchiveEnv(t, {
+    bots: {
+      b1: { id: 'b1', name: 'DeleteBot', sessionId: sid, createdAt: 1, segments: [{ sessionId: sidSameBot, endedAt: 50 }], tasks: [] },
+      b2: { id: 'b2', name: 'OtherBot', sessionId: sidOtherBot, createdAt: 1, segments: [], tasks: [] },
+    },
+    sessionEvents: new Map([
+      [sid, eventsFor('delete me', 0)],
+      [sidSameBot, eventsFor('keep same bot', 10)],
+      [sidOtherBot, eventsFor('keep other bot', 20)],
+    ]),
+    withSessionLifecycle: true,
+  })
+  for (const sessionId of [sid, sidSameBot, sidOtherBot]) {
+    rt.recordLocalAgentTool(sessionId, { callId: `c-${sessionId}`, seq: 1, time: 5, name: 'run_command', ok: false, output: `out-${sessionId}` })
+  }
+  await rt.browseOwnChat('b1', { includeTools: true, partNumber: 1 })
+  await rt.browseOwnChat('b1', { includeTools: true, partNumber: 2 })
+  await rt.browseOwnChat('b2', { includeTools: true })
+  const rows = (table, sessionId) => {
+    const db = new DatabaseSync(join(home, 'chat-index.sqlite'), { readOnly: true })
+    try {
+      return db.prepare(`SELECT count(*) AS n FROM ${table} WHERE session = ?`).get(sessionId).n
+    } finally { db.close() }
+  }
+  for (const sessionId of [sid, sidSameBot, sidOtherBot]) {
+    assert.equal(existsSync(join(home, 'local-agent-tools', `${sessionId}.jsonl`)), true)
+    assert.equal(rows('tool_outputs', sessionId), 1)
+    assert.equal(rows('messages', sessionId), 1)
+    assert.equal(rows('marks', sessionId), 1)
+    assert.equal(rows('native_tool_marks', sessionId), 1)
+  }
+
+  ctx.emit('workspace/session-deleted', { sessionIds: [sid] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(existsSync(join(home, 'local-agent-tools', `${sid}.jsonl`)), false, 'workspace deletion must remove the sidecar')
+  for (const table of ['tool_outputs', 'messages', 'marks', 'native_tool_marks']) {
+    assert.equal(rows(table, sid), 0, `workspace deletion must clear ${table}`)
+  }
+  for (const sessionId of [sidSameBot, sidOtherBot]) {
+    assert.equal(existsSync(join(home, 'local-agent-tools', `${sessionId}.jsonl`)), true, 'other sessions must keep their sidecars')
+    assert.equal(rows('tool_outputs', sessionId), 1)
+    assert.equal(rows('messages', sessionId), 1)
+    assert.equal(rows('marks', sessionId), 1)
+    assert.equal(rows('native_tool_marks', sessionId), 1)
+  }
 })
