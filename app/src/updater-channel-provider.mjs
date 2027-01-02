@@ -17,6 +17,10 @@
 
 import { load as parseYaml } from 'js-yaml'
 import {
+  isSafeTag,
+  parseGitHubAtomEntries,
+} from './update-feed-helpers.mjs'
+import {
   cleanReleaseVersion,
   defaultUpdateChannel,
   isEligibleUpdate,
@@ -28,50 +32,11 @@ import {
   summarizeReleaseNotes,
 } from './updates.mjs'
 
-const SAFE_TAG_RE = /^[A-Za-z0-9._+-]+$/u
+export { parseGitHubAtomEntries }
+
 const SAFE_CHANNEL_RE = /^[a-z][0-9a-z-]*$/iu
-const ATOM_TAG_HREF_RE = /\/releases\/tag\/([^"'\s<>/?#]+)/u
 const GENERIC_RETRY_ATTEMPTS = 3
 const DEFAULT_GENERIC_RETRY_DELAY_MS = 1000
-
-const XML_ENTITIES = {
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  amp: '&',
-}
-
-function decodeXmlEntities(text) {
-  return String(text ?? '').replace(/&(?:#x([0-9a-f]+)|#(\d+)|(lt|gt|quot|apos|amp));/giu, (match, hex, dec, named) => {
-    if (named) return XML_ENTITIES[named.toLowerCase()] ?? match
-    const cp = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10)
-    return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
-      ? String.fromCodePoint(cp)
-      : match
-  })
-}
-
-/** Decode XML text content while preserving literal `<![CDATA[...]]>` segments intact. */
-function decodeXmlText(raw) {
-  const text = String(raw ?? '')
-  if (!text.includes('<![CDATA[')) return decodeXmlEntities(text)
-  let out = ''
-  let lastIndex = 0
-  const cdataRe = /<!\[CDATA\[([\s\S]*?)\]\]>/gu
-  let match
-  while ((match = cdataRe.exec(text)) !== null) {
-    if (match.index > lastIndex) out += decodeXmlEntities(text.slice(lastIndex, match.index))
-    out += match[1]
-    lastIndex = match.index + match[0].length
-  }
-  if (lastIndex < text.length) out += decodeXmlEntities(text.slice(lastIndex))
-  return out
-}
-
-function isSafeTag(tag) {
-  return typeof tag === 'string' && tag.length > 0 && !tag.includes('..') && SAFE_TAG_RE.test(tag)
-}
 
 function cleanTagVersion(tag) {
   return typeof tag === 'string' ? tag.trim().replace(/^v/u, '') : ''
@@ -142,50 +107,6 @@ export function candidateYmlNamesForVersion(provider, version) {
     return customFile === defaultFile ? [defaultFile] : [customFile, defaultFile]
   }
   return [defaultFile]
-}
-
-function extractEntryTagHref(block) {
-  const linkRe = /<link\b([^>]*)\/?>/giu
-  let fallbackHref = null
-  let match
-  while ((match = linkRe.exec(block)) !== null) {
-    const attrs = match[1]
-    const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/iu.exec(attrs)
-    if (!hrefMatch) continue
-    const href = decodeXmlEntities(hrefMatch[1] ?? hrefMatch[2] ?? '')
-    const tagMatch = ATOM_TAG_HREF_RE.exec(href)
-    if (!tagMatch) continue
-    const relMatch = /\brel\s*=\s*(?:"([^"]+)"|'([^']+)')/iu.exec(attrs)
-    const rel = (relMatch?.[1] ?? relMatch?.[2] ?? '').trim().toLowerCase()
-    if (rel === 'alternate') return tagMatch[1]
-    if (fallbackHref === null) fallbackHref = tagMatch[1]
-  }
-  return fallbackHref
-}
-
-/** Parse a GitHub `releases.atom` XML document into `{ tag, version, title, notes }[]`. */
-export function parseGitHubAtomEntries(xml) {
-  if (typeof xml !== 'string' || xml.trim() === '') return []
-  const entries = []
-  const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/giu
-  let match
-  while ((match = entryRe.exec(xml)) !== null) {
-    const block = match[1]
-    const rawTag = extractEntryTagHref(block)
-    if (!rawTag) continue
-    let tag
-    try { tag = decodeURIComponent(rawTag) } catch { continue }
-    if (!isSafeTag(tag)) continue
-    const version = cleanTagVersion(tag)
-    if (parseVersion(version) === null) continue
-    const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(block)
-    const contentMatch = /<content\b[^>]*>([\s\S]*?)<\/content>/iu.exec(block)
-    const title = titleMatch ? decodeXmlText(titleMatch[1]).trim() : tag
-    const rawNotes = contentMatch ? decodeXmlText(contentMatch[1]).trim() : ''
-    const notes = rawNotes === 'No content.' ? '' : rawNotes
-    entries.push({ tag, version, title, notes })
-  }
-  return entries
 }
 
 function normalizeUpdateInfoFiles(parsed, channelFile, channelFileUrl) {

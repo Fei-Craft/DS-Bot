@@ -700,6 +700,11 @@ export function install(rt) {
       // The model is fixed at creation, so a later change of the DSH default leaves it alone.
       const modelRef = model ? await rt.resolveModel(model, modelScope) : pickModel ? undefined : await rt.defaultBotModel()
       if (workMode === 'router' && rt.isLocalAgentRef?.(modelRef)) throw new Error('Choose a model for the Router and use the local agent as its Worker')
+      // A create that names no work mode inherits the team default for model Bots;
+      // local agents and Bots whose model has not been chosen yet start directly.
+      const resolvedWorkMode = workMode ?? (modelRef === undefined || rt.isLocalAgentRef?.(modelRef) === true
+        ? 'direct'
+        : state.prefs?.defaultWorkMode === 'router' ? 'router' : 'direct')
       const executor = workerModel ? await rt.resolveModel(workerModel, modelScope) : undefined
       const cleanAvatarValue = cleanAvatar(avatar, { engine: model ? rt.localAgentBadge?.(modelRef) : undefined })
       // A thinking level needs a model to resolve against; with none it would be dropped
@@ -730,7 +735,7 @@ export function install(rt) {
         ...(cleanAvatarValue ? { avatar: cleanAvatarValue } : {}),
         ...(presetId !== undefined ? { agentPreset: presetId } : {}),
         ...(modelRef ? { model: modelRef } : {}),
-        ...(workMode === 'router' ? { workMode } : {}),
+        ...(resolvedWorkMode === 'router' ? { workMode: 'router' } : {}),
         ...(executor ? { workerModel: executor } : {}),
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
@@ -925,7 +930,8 @@ export function install(rt) {
       // rather than starting the copy on some other composition. A copy of a Bot on
       // the default stays on it, not on the preset for new Bots.
       agentPreset: bot.agentPreset ?? null,
-      workMode: bot.workMode,
+      // A copy keeps the source Bot's work mode rather than inheriting the default for new Bots.
+      workMode: bot.workMode ?? 'direct',
       workerModel: bot.workerModel,
       // Two Bots would do the same work, so the copy starts with it switched off.
       duty: bot.duty?.text ? { text: bot.duty.text, on: false } : undefined,
@@ -939,6 +945,64 @@ export function install(rt) {
   const switchingModes = new Map()
   rt.isSwitchingWorkMode = id => switchingModes.has(id)
   rt.workModeTransition = id => switchingModes.get(id)
+
+  let bulkWorkModeSeq = 0
+  let bulkWorkModeTail = Promise.resolve()
+
+  async function setAllWorkMode(workMode, { changeWorkMode = false } = {}) {
+    if (!['direct', 'router'].includes(workMode)) throw new Error('Unknown Bot work mode')
+    if (changeWorkMode !== true) throw new Error('Confirm the work mode change in Settings')
+    const initialReadOnly = rt.readOnly?.()
+    if (initialReadOnly !== undefined) throw Object.assign(new Error(initialReadOnly), { code: 'bot/read-only' })
+    const seq = ++bulkWorkModeSeq
+    const prev = bulkWorkModeTail
+    let release
+    bulkWorkModeTail = new Promise((resolve) => { release = resolve })
+    try {
+      await prev
+      const readOnlyReason = rt.readOnly?.()
+      if (readOnlyReason !== undefined) throw Object.assign(new Error(readOnlyReason), { code: 'bot/read-only' })
+      const ids = Object.values(state.bots).map(bot => bot.id)
+      const switched = []
+      const skipped = []
+      let unchanged = 0
+      for (const id of ids) {
+        if (seq !== bulkWorkModeSeq) break
+        const inFlight = switchingModes.get(id)
+        if (inFlight !== undefined) await inFlight
+        if (seq !== bulkWorkModeSeq) break
+        const loopReadOnly = rt.readOnly?.()
+        if (loopReadOnly !== undefined) throw Object.assign(new Error(loopReadOnly), { code: 'bot/read-only' })
+        const bot = liveBot(id)
+        if (bot === undefined) continue
+        const ref = bot.model ?? bot.appliedModel
+        if (rt.isLocalAgentRef?.(ref) === true) continue
+        if (workMode === 'router' && !ref) continue
+        const current = bot.workMode === 'router' ? 'router' : 'direct'
+        if (current === workMode) {
+          unchanged += 1
+          continue
+        }
+        try {
+          await updateBot(id, { workMode, changeWorkMode: true })
+          switched.push({ id: bot.id, name: bot.name })
+        } catch (error) {
+          const catchReadOnly = rt.readOnly?.()
+          if (catchReadOnly !== undefined) throw Object.assign(new Error(catchReadOnly), { code: 'bot/read-only' })
+          skipped.push({ id: bot.id, name: bot.name, reason: error?.message ?? String(error) })
+        }
+      }
+      return {
+        workMode,
+        switched,
+        skipped,
+        unchanged,
+        ...(seq !== bulkWorkModeSeq ? { superseded: true } : {}),
+      }
+    } finally {
+      release()
+    }
+  }
 
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
     // Keep new Worker orders out between the all-session idle check and the
@@ -993,10 +1057,10 @@ export function install(rt) {
       throw new Error(`Only the user can change code mode for ${bot.name}`)
     }
     dutyFrom(patch.duty, bot.duty)
-    const codeModePick = patch.codeMode === undefined ? undefined
-      : patch.codeMode === null || patch.codeMode === '' ? null
-      : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
-      : (() => { throw new Error('Choose codeMode "off", "layered", "hybrid", "script", or "code-only"') })()
+    const clearCodeMode = patch.codeMode === undefined ? false
+      : (patch.codeMode === null || patch.codeMode === '' || patch.codeMode === true || patch.codeMode === 'on'
+        || ['layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode)) ? true
+      : (() => { throw new Error('Code Mode is always on per Bot; set config.codeMode.enabled: false in cordis.patch.yml to disable it at the host level') })()
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
@@ -1143,7 +1207,6 @@ export function install(rt) {
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
-    let modelRouteChanged = false
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color
       else if (isColor(currentColor(patch.color))) bot.color = currentColor(patch.color)
@@ -1157,7 +1220,6 @@ export function install(rt) {
       // A failure that blocked the Bot was its old model's (turns.js).
       if ((modelRef ?? undefined) !== prevModel) {
         delete bot.blocked
-        modelRouteChanged = true
       }
       if (modelRef === null) delete bot.model
       else bot.model = modelRef
@@ -1213,9 +1275,8 @@ export function install(rt) {
       if (extraDirs.length === 0) delete bot.extraDirs
       else bot.extraDirs = extraDirs
     }
-    if (codeModePick !== undefined) {
-      if (codeModePick === null) delete bot.codeMode
-      else bot.codeMode = codeModePick
+    if (clearCodeMode) {
+      delete bot.codeMode
     }
     if (patch.workMode === 'router') bot.workMode = 'router'
     if (patch.workMode === 'direct') delete bot.workMode
@@ -1236,14 +1297,11 @@ export function install(rt) {
       rt.dutyChanged?.(bot, { resumed, sessionId: fromSessionId })
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
-    // Synchronously arm session-scoped retryModel() barriers and drop stale failover
-    // bindings before awaiting save/permission/notification hooks so concurrent group
-    // wakes or user retries never slip past applyModel() on the old model/route.
+    // Synchronously arm session-scoped retryModel() barriers before awaiting
+    // save/permission/notification hooks so concurrent group wakes or user
+    // retries never slip past applyModel() on the old model/route.
     if (modelChanged) {
       for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
-        if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
-          rt.clearSessionQuotaFailover(sessionId)
-        }
         rt.noteSessionModelRetry?.(bot.id, sessionId, true)
       }
     }
@@ -1270,11 +1328,6 @@ export function install(rt) {
     // A workspace-only model belongs on the new part, not on a Session that
     // cannot run it in its old workspace.
     if (modelChanged) {
-      if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
-        for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
-          rt.clearSessionQuotaFailover(sessionId)
-        }
-      }
       await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
     }
     if (engineChanged) void rt.followEngine(bot.id)
@@ -2405,7 +2458,7 @@ export function install(rt) {
         delete state.bots[id]
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
-        const noteCleanups = [rt.deleteSegmentNotes?.([...parts]), rt.deleteResolvedViews?.([...parts])]
+        const noteCleanups = [rt.deleteSegmentNotes?.([...parts]), rt.deleteRestNote?.([...parts]), rt.deleteResolvedViews?.([...parts])]
         // The shared capability list is the user's and keeps its items; only a
         // still-unapproved local MCP this Bot alone asked for leaves with it.
         const orphanCleanup = rt.dropOrphanCapabilities?.(bot)
@@ -2564,7 +2617,7 @@ export function install(rt) {
         if (idx >= 0) roomDeleteHooks.splice(idx, 1)
       }
     },
-    ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
+    ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setAllWorkMode, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
     roomBusy, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting,

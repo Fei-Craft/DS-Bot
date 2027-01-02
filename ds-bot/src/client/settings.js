@@ -1,6 +1,7 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ApiIcon, BlocksIcon, ChatsIcon, ChevronLeftIcon, ClockIcon, CompassIcon, ConnectorIcon, GaugeIcon, GearIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MicIcon, MonitorIcon, OverviewIcon, PaletteIcon, PeopleIcon, PersonIcon, PhoneIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon } from './icons.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
+import { useInert } from './overlay-hooks.js'
 export { settingsOwnsKeyboard } from './overlay-hooks.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { useGlide } from './motion.js'
@@ -102,6 +103,16 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const [moreColorsToken, setMoreColorsToken] = useState(0)
   const [shortcutsResetToken, setShortcutsResetToken] = useState(0)
   const [settingFocusToken, setSettingFocusToken] = useState(0)
+  const [localSubviews, setLocalSubviews] = useState(() => new Set())
+  const setLocalSubview = useCallback((pageKey, open) => {
+    setLocalSubviews((prev) => {
+      if (prev.has(pageKey) === open) return prev
+      const next = new Set(prev)
+      if (open) next.add(pageKey)
+      else next.delete(pageKey)
+      return next
+    })
+  }, [])
   const [searchSpot, setSearchSpot] = useState(null)
   const highlightedRef = useRef({ el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null })
   const clearSearchHighlight = useCallback(() => {
@@ -120,6 +131,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const tourNonceRef = useRef(1)
   const tourRef = useRef(tour)
   tourRef.current = tour
+  const tourNavTargetsRef = useRef(new Set())
+  const tourOriginRef = useRef({ nonce: 0, shown: null, id: null })
   // Every move to another page, from the rail or from a page, runs as one view transition
   // (page-transition.js). A walkthrough moves the page under its own spotlight, so its
   // steps change in place.
@@ -157,22 +170,33 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     transition.start(apply)
     return undefined
   }, [hostActions, transition, onMove])
-  const actions = useMemo(
-    () => new Proxy(hostActions, { get: (target, key) => (key === 'openSettings' ? (...route) => navigate(route, false) : target[key]) }),
-    [hostActions, navigate],
-  )
-  useLayoutEffect(() => { if (leaving) transition.cancel() }, [leaving, transition])
   const update = useUpdate?.(value => value) ?? {}
+  const takeOverRef = useRef(null)
   const startTour = useCallback((mode) => {
     closeActiveQuotaPopover()
     clearSearchHighlight()
+    tourNavTargetsRef.current.clear()
+    if (mode !== 'full') takeOverRef.current?.()
     tourNonceRef.current += 1
     setTour({ mode, nonce: tourNonceRef.current })
   }, [clearSearchHighlight])
   const dismissTour = useCallback(() => {
+    tourNavTargetsRef.current.clear()
     if (tourRef.current?.mode === 'full') markTourSeen()
     setTour(null)
   }, [])
+  const actions = useMemo(
+    () => new Proxy(hostActions, {
+      get: (target, key) => (key === 'openSettings'
+        ? (...route) => {
+            if (tourRef.current) dismissTour()
+            return navigate(route, false)
+          }
+        : target[key]),
+    }),
+    [hostActions, navigate, dismissTour],
+  )
+  useLayoutEffect(() => { if (leaving) transition.cancel() }, [leaving, transition])
   // Closing Settings under a first walkthrough counts as having seen it.
   const close = useCallback(() => {
     connectorStateRef.current.nav = null
@@ -194,6 +218,10 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     if (tourRef.current) dismissTour()
   }, [covered, clearSearchHighlight, dismissTour])
   const go = useCallback((nextPage, nextId) => navigate(nextId === undefined ? [nextPage] : [nextPage, nextId], true), [navigate])
+  const goForTour = useCallback((nextPage, nextId) => {
+    tourNavTargetsRef.current.add(nextPage)
+    return go(nextPage, nextId)
+  }, [go])
   const [narrowNav, setNarrowNav] = useState(() => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 768px)').matches : false))
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
@@ -285,6 +313,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const tabbed = Boolean(domainPages && activeGroup.tabbed)
   const parts = domainPages && !tabbed ? domainPages : null
   const partKeys = domainPages ? domainPages.map(([key]) => key) : []
+  const mountedPagesKey = parts ? partKeys.join(',') : shown
+  const mountedPages = useMemo(() => (parts ? partKeys : [shown]), [mountedPagesKey])
   const [spied, setSpied] = useState(null)
   const activePart = parts ? (partKeys.includes(spied) ? spied : shown) : tabbed ? shown : null
   const anchors = useGlide(activePart ?? '', { axis: 'x', selector: '[aria-selected="true"], [aria-current="location"]', syncKey: layoutSyncKey })
@@ -338,12 +368,42 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     }
     if (shown !== 'appearance' && moreColorsToken !== 0) setMoreColorsToken(0)
   }, [shown])
-  // A section guide runs while its domain stays open.
+  // Dismiss any active guide once the user drills into a detail view, create flow, or engine
+  // section, or when an external route change moves away from the tour's current page/part;
+  // section guides also dismiss when their page is no longer mounted.
   useEffect(() => {
-    if (!tour || tour.mode === 'full') return
-    const owner = groups.find(group => group.pages.some(([key]) => key === tour.mode))
-    if (section || owner?.id !== activeGroup?.id || depth > 0) setTour(null)
-  }, [tour, shown, section, depth])
+    if (!tour) {
+      tourOriginRef.current = { nonce: 0, shown: null, id: null }
+      tourNavTargetsRef.current.clear()
+      return
+    }
+    const routeId = id ?? null
+    if (tour.mode === 'full') {
+      if (tourNavTargetsRef.current.has(shown) && !section && depth === 0) {
+        tourOriginRef.current = { nonce: tour.nonce, shown, id: routeId }
+        return
+      }
+      if (!section && depth === 0) {
+        if (tourOriginRef.current.nonce !== tour.nonce) {
+          tourOriginRef.current = { nonce: tour.nonce, shown, id: routeId }
+        } else if (tourOriginRef.current.shown !== shown || tourOriginRef.current.id !== routeId) {
+          dismissTour()
+        }
+      } else if (tourOriginRef.current.nonce === tour.nonce) {
+        dismissTour()
+      }
+      return
+    }
+    if (section || depth > 0 || !mountedPages.includes(tour.mode)) {
+      dismissTour()
+      return
+    }
+    if (tourOriginRef.current.nonce !== tour.nonce) {
+      tourOriginRef.current = { nonce: tour.nonce, shown, id: routeId }
+    } else if (tourOriginRef.current.shown !== shown || tourOriginRef.current.id !== routeId) {
+      dismissTour()
+    }
+  }, [tour, section, depth, mountedPages, shown, id, dismissTour])
 
   // Opening a part scrolls to it, the first part to the top; a page's own data can still
   // arrive and move it, so the jump repeats once the page has settled unless the user
@@ -574,6 +634,17 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     }
   }, [shown, pageKey, jump, settingFocusToken])
   useEffect(() => {
+    if (tourRef.current && tourNavTargetsRef.current.has(shown) && !section && depth === 0) {
+      // SettingsTour initiated this cross-page step change and exclusively owns
+      // scrolling to the spotlighted control; skip part auto-anchoring so settle()
+      // never snaps scrollTop back to 0 right after the step lands.
+      tourNavTargetsRef.current.delete(shown)
+      userScrolled.current = true
+      anchored.current = null
+      heading.current = null
+      setSpied(shown)
+      return undefined
+    }
     userScrolled.current = false
     if (!parts) return undefined
     if (anchored.current === shown) { anchored.current = null; return undefined }
@@ -643,6 +714,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     if (!connectorRoute) connectorStateRef.current.scrollTop = null
     heading.current = null
   }
+  takeOverRef.current = takeOver
   const goPart = (key) => {
     if (tourRef.current) dismissTour()
     pendingSettingRef.current = null
@@ -712,6 +784,9 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   if (shown === 'usage' && !usageOpened) setUsageOpened(true)
   // Over a domain's parts the error stays at the top of the view, whichever part failed.
   const mainRef = useRef(null)
+  const usageRef = useRef(null)
+  useInert(mainRef, covered)
+  useInert(usageRef, usageOpened && shown !== 'usage')
   const errorLine = error
     ? h('div', { className: domainPages ? 'bt-error bt-set-error-pin' : 'bt-error', role: 'alert', style: domainPages ? undefined : { padding: 0 } },
       h('span', null, error))
@@ -751,7 +826,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   })
 
   const guideKey = activePart ?? shown
-  const showSectionGuide = !section && depth === 0 && !usageFocus && hasSectionTour(guideKey)
+  const showSectionGuide = !section && depth === 0 && !usageFocus && !localSubviews.has(guideKey) && hasSectionTour(guideKey)
 
   // Phone width: Overview's list of pages, in the rail's order.
   const homeGroups = railGroups.slice(1).map(items => ({
@@ -762,7 +837,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }))
 
   const env = {
-    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'),
+    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'), dismissTour, onLocalSubviewChange: setLocalSubview,
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }
@@ -837,7 +912,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
               key, type: 'button', className: 'bt-settings-item', 'aria-current': section?.id === row.id ? 'page' : undefined,
               onClick: () => goUser('dsh', row.id),
             }, h('span', { className: 'bt-settings-icon', 'aria-hidden': true }, dshIcon(row, 16, section?.id === row.id)), h('span', { className: 'bt-settings-label' }, row.label)))))))),
-      h('div', { ref: mainRef, className: 'bt-settings-main', inert: covered },
+      h('div', { ref: mainRef, className: 'bt-settings-main' },
         h('div', { className: 'bt-settings-head', 'data-parts': domainPages ? '' : undefined },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
           h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? connectorRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
@@ -845,11 +920,11 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
             typeof dsh?.renderSlot === 'function' && shown === 'general' ? h('div', { className: 'bt-settings-actions' }, dsh.renderSlot('settings.action', {})) : null,
             showSectionGuide ? h('button', {
               type: 'button',
-              className: 'bt-icon-btn bt-tour-trigger',
+              className: 'bt-soft bt-soft-sm bt-with-icon bt-tour-trigger',
               'aria-label': t('Guide'),
               title: t('Guide'),
               onClick: () => startTour(guideKey),
-            }, h(CompassIcon)) : null)),
+            }, h(CompassIcon), h('span', { className: 'bt-tour-trigger-label' }, t('Guide'))) : null)),
         domainPages ? h('div', { className: 'bt-settings-anchors-wrap' },
           h(tabbed ? 'div' : 'nav', {
             ref: anchors.box,
@@ -872,21 +947,25 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
               onClick: () => goPart(key),
             }, t(partLabel), beta(key))))) : null,
         body(),
-        usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true, inert: shown !== 'usage' },
+        usageOpened ? h('div', { key: 'usage', ref: usageRef, className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true },
           shown === 'usage' ? errorLine : null,
           h(PageBoundary, { reset: shown }, h(UsagePage, { roster, actions, focusId: usageFocus, active: shown === 'usage' }))) : null),
       searchSpot && !tour && !leaving ? h('div', {
         className: 'bt-tour-spot bt-search-spot',
+        'data-shape': searchSpot.shape || undefined,
         'data-leaving': searchSpot.leaving ? '' : undefined,
         'aria-hidden': true,
         style: { left: searchSpot.left, top: searchSpot.top, width: searchSpot.width, height: searchSpot.height },
       }) : null,
       leaving ? null : h(SettingsTour, {
         tour,
-        currentPage: activePart ?? shown,
+        currentPage: shown,
+        mountedPages,
         dialogRef,
         hasProviders,
-        onNavigate: go,
+        hasVoice,
+        onNavigate: goForTour,
+        onScrollTarget: takeOver,
         onDismiss: dismissTour,
       }))
 }
