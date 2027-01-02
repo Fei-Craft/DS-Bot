@@ -11,6 +11,7 @@
 // prototype-polluting, quoted/inline-code/think-block/disallowed-fence, or
 // multi-object output stays strictly fail-closed.
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { isProviderGateRewritten } from './provider-gate.js'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const ALLOWED_ALLOW_KEYS = new Set(['risk', 'decision'])
@@ -929,7 +930,7 @@ export async function* wrapAutoReviewStream(stream) {
 
 export function installAutoReviewNormalizer(ctx) {
   ctx?.on?.('llm/stream', function normalizeAutoReviewStream(options, next) {
-    if (options?.purpose !== 'auto-review') return next()
+    if (options?.purpose !== 'auto-review' || isProviderGateRewritten(options)) return next()
     return wrapAutoReviewStream(next())
   })
 }
