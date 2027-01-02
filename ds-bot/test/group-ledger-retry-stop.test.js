@@ -2302,3 +2302,213 @@ test('3743 R5: a superseded stop cannot delete the cold marker of a newer unveri
   await first
   assert.equal(rt.roomHasPendingWork('r1'), true, 'the newer stop cold marker must survive')
 })
+
+async function failEnsureOpenUntilReleased(t, rt) {
+  const original = rt.ledger.openAsync.bind(rt.ledger)
+  let failing = true
+  let failures = 0
+  rt.ledger.openAsync = async function (...args) {
+    if (failing && new Error().stack.includes('ensureRoomLogAsync')) {
+      failures += 1
+      throw new Error('ledger open failed before handoff')
+    }
+    return original(...args)
+  }
+  t.after(() => { rt.ledger.openAsync = original })
+  return {
+    setFailing: value => { failing = value },
+    failures: () => failures,
+  }
+}
+
+test('3726 P1: cancelling the queued sixteenth retry before handoff refunds it and delivers once', async (t) => {
+  const { rt, append, recover, tick, delivered, warnings } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  rt.readSessionEvidence = async () => readableRoom
+  const gate = await failEnsureOpenUntilReleased(t, rt)
+  await tick(15)
+  assert.equal(gate.failures(), 15)
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0)
+
+  await assert.rejects(recover(), /ledger open failed before handoff/)
+  assert.equal(gate.failures(), 16)
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0,
+    'cancelling the queued sixteenth retry before handoff must not exhaust recovery')
+
+  gate.setFailing(false)
+  await tick(1)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0], /pending 1/)
+  await tick(30)
+  assert.equal(delivered.length, 1, 'recovery after the refunded retry must deliver exactly once')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0)
+})
+
+test('3726 P1: cancelling a queued retry below the cap refunds its attempt', async (t) => {
+  const { rt, append, recover, tick, warnings } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  rt.readSessionEvidence = async () => readableRoom
+  const gate = await failEnsureOpenUntilReleased(t, rt)
+  await tick(5)
+  assert.equal(gate.failures(), 5)
+
+  await assert.rejects(recover(), /ledger open failed before handoff/)
+  assert.equal(gate.failures(), 6)
+  await tick(30)
+  assert.equal(gate.failures(), 17, 'one cancelled queued retry must not spend its attempt')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
+  await tick(5)
+  assert.equal(gate.failures(), 17, 'the retry cap must still converge')
+})
+
+test('3726 P1: continuous pre-handoff failures still cap at sixteen retries', async (t) => {
+  const { rt, append, recover, tick, warnings } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  rt.readSessionEvidence = async () => readableRoom
+  const gate = await failEnsureOpenUntilReleased(t, rt)
+  await tick(30)
+  assert.equal(gate.failures(), 16)
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
+  await tick(10)
+  assert.equal(gate.failures(), 16)
+})
+
+test('3726 P1: batch truncation after a cancelled queued retry does not exhaust recovery', async (t) => {
+  const { rt, append, recover, tick, delivered, warnings, room } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  rt.readSessionEvidence = async () => readableRoom
+  const gate = await failEnsureOpenUntilReleased(t, rt)
+  await tick(15)
+  assert.equal(gate.failures(), 15)
+
+  rt.ledger.append('group-r1', {
+    seq: 2, who: 'User', text: 'isolated event row', rpcId: 'rpc2', messageId: 'm2',
+    dispatch: 'pending', time: 200, eventSource: true,
+  })
+  await rt.ledger.written('group-r1')
+  room.seq = 2
+  gate.setFailing(false)
+  assert.equal(await recover(), 1, 'the first runnable row is handed off while the isolated row waits')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0,
+    'batch truncation must re-arm the refunded retry instead of exhausting recovery')
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 1)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 2, 'both pending rows are delivered exactly once')
+  assert.ok(delivered.some(text => text.includes('pending 1')))
+  assert.ok(delivered.some(text => text.includes('isolated event row')))
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0)
+})
+
+test('3726 P1: actual successful handoff resets backoff for remaining pending work', async (t) => {
+  const { rt, append, recover, tick, delivered, warnings, room } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  rt.readSessionEvidence = async () => readableRoom
+  const gate = await failEnsureOpenUntilReleased(t, rt)
+  await tick(15)
+  assert.equal(gate.failures(), 15)
+
+  rt.ledger.append('group-r1', {
+    seq: 2, who: 'User', text: 'isolated follow up', rpcId: 'rpc-iso', messageId: 'msg-iso',
+    dispatch: 'pending', time: 200, eventSource: true,
+  })
+  await rt.ledger.written('group-r1')
+  room.seq = 2
+  gate.setFailing(false)
+  assert.equal(await recover(), 1)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1)
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0,
+    'handoff must not exhaust remaining work before its round completes')
+
+  let gbFailReads = 0
+  rt.readSessionEvidence = async sid => {
+    if (sid === 'gb') {
+      gbFailReads += 1
+      return unreadableRoom
+    }
+    return readableRoom
+  }
+  await tick(30)
+  assert.equal(gbFailReads, 16, 'successful handoff must grant the remaining work a fresh sixteen retry budget')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
+  assert.equal(delivered.length, 1, 'remaining work must not duplicate the handed-off row')
+
+  rt.readSessionEvidence = async () => readableRoom
+  await recover()
+  await tick(1)
+  await waitForLedgerEffect(() => delivered.length > 1)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 2)
+  assert.equal(delivered.filter(text => text.includes('pending 1')).length, 1)
+  assert.equal(delivered.filter(text => text.includes('isolated follow up')).length, 1)
+})
+
+test('3726 P1: handoff does not clear a newer retry timer armed for remaining work', async (t) => {
+  const { rt, agents, append, recover, tick, delivered, room } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  rt.readSessionEvidence = async () => readableRoom
+  const gate = await failEnsureOpenUntilReleased(t, rt)
+  await tick(5)
+  assert.equal(gate.failures(), 5)
+
+  rt.ledger.append('group-r1', {
+    seq: 2, who: 'User', text: 'isolated follow up', rpcId: 'rpc-iso-2', messageId: 'msg-iso-2',
+    dispatch: 'pending', time: 200, eventSource: true,
+  })
+  await rt.ledger.written('group-r1')
+  room.seq = 2
+  gate.setFailing(false)
+
+  let releaseRow1
+  const row1Gate = new Promise((resolve) => { releaseRow1 = resolve })
+  t.after(() => releaseRow1())
+  let row1Started
+  const row1StartedPromise = new Promise((resolve) => { row1Started = resolve })
+  const originalDeliver = rt.deliver
+  rt.deliver = async (args) => {
+    if (delivered.length === 0 && args.text.includes('pending 1')) {
+      row1Started()
+      await row1Gate
+    }
+    return originalDeliver(args)
+  }
+  assert.equal(await recover(), 1)
+  await row1StartedPromise
+  agents.delete('r1')
+  let r1Reads = 0
+  const previousRead = rt.readSessionEvidence
+  rt.readSessionEvidence = async sid => {
+    if (sid === 'r1') r1Reads += 1
+    return previousRead(sid)
+  }
+  t.mock.timers.tick(maxLedgerRetryMs)
+  await loopTurn(20)
+  const observedR1Reads = r1Reads
+  releaseRow1()
+  await Promise.allSettled(rt.roomRounds('r1'))
+  await tick(2)
+  await waitForLedgerEffect(() => delivered.length > 1)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 2)
+  assert.equal(delivered.filter(text => text.includes('pending 1')).length, 1)
+  assert.equal(delivered.filter(text => text.includes('isolated follow up')).length, 1)
+  assert.ok(observedR1Reads >= 1, 'newer timer armed for remaining work must still fire after handoff')
+})

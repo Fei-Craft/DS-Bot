@@ -15713,6 +15713,9 @@ export function install(rt) {
       if (retryEntry?.timer !== undefined) {
         clearTimeout(retryEntry.timer)
         retryEntry.timer = undefined
+        // Cancelling a queued retry before it fires must not spend that attempt; only a timer
+        // that actually runs consumes the recovery budget.
+        if (retryEntry.attempts > 0) retryEntry.attempts -= 1
       }
     }
     if (!(await ensureRoomLogAsync(room)) || rt.readOnly?.() !== undefined) {
