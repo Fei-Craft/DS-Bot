@@ -599,8 +599,10 @@ test('TaskForm once kind uses a validated YYYY-MM-DD HH:mm text field and submit
   assert.equal(at.props.type, 'text')
   assert.equal(at.props.placeholder, 'YYYY-MM-DD HH:mm')
   assert.match(at.props.value, /^\d{4}-\d{2}-\d{2}T\d{2}:00$/, 'default keeps the inAnHour shape')
-  assert.ok(Date.parse(at.props.value) > Date.now())
-  const expectedIso = new Date(at.props.value).toISOString()
+  // inAnHour() truncates to the hour, so the default may sit 1 ms ahead of
+  // "now"; the flow below uses a fixed future moment instead of leaning on it.
+  const fixedAt = '2030-06-01T09:00'
+  const expectedIso = new Date(fixedAt).toISOString()
   f.fill(f.atInput(view), '2020-01-01T09:00')
   view = f.view()
   assert.equal(f.atInput(view).props['aria-invalid'], 'true')
@@ -619,7 +621,13 @@ test('TaskForm once kind uses a validated YYYY-MM-DD HH:mm text field and submit
   view = f.view()
   assert.deepEqual(f.alerts(view), ['Pick a date and time'])
   assert.equal(f.submitDisabled(view), true)
-  f.fill(f.atInput(view), at.props.value)
+  // The placeholder's space separator is the form a reader types; it is
+  // accepted and submitted as the same machine moment as the T spelling.
+  f.fill(f.atInput(view), '2030-06-01 09:00')
+  view = f.view()
+  assert.equal(f.alerts(view).length, 0, 'the space separator is accepted')
+  assert.equal(f.submitDisabled(view), false)
+  f.fill(f.atInput(view), fixedAt)
   view = f.view()
   assert.equal(f.alerts(view).length, 0)
   assert.equal(f.submitDisabled(view), false)

@@ -79723,7 +79723,8 @@ function inAnHour() {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:00`;
 }
 var TIME_TEXT = /^([01]\d|2[0-3]):[0-5]\d$/;
-var AT_TEXT = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)$/;
+var AT_TEXT = /^(\d{4})-(\d{2})-(\d{2})[T ]([01]\d|2[0-3]):([0-5]\d)$/;
+var atMachine = (value) => value.replace(" ", "T");
 function timeError(value) {
   if (value === "") return t("Pick a time of day");
   if (!TIME_TEXT.test(value)) return t("Use HH:mm, for example 09:00");
@@ -79733,7 +79734,7 @@ function atError(value) {
   if (value === "") return t("Pick a date and time");
   const match = AT_TEXT.exec(value);
   if (match === null || Number(match[2]) < 1 || Number(match[2]) > 12 || Number(match[4]) > 23 || Number(match[5]) > 59) return t("Use YYYY-MM-DD HH:mm");
-  const date = new Date(value);
+  const date = new Date(atMachine(value));
   if (!Number.isFinite(date.getTime()) || date.getFullYear() !== Number(match[1]) || date.getMonth() !== Number(match[2]) - 1 || date.getDate() !== Number(match[3])) return t("That date does not exist");
   if (date.getTime() <= Date.now()) return t("Pick a time in the future");
   return "";
@@ -80232,7 +80233,9 @@ var SCHEDULE_CSS = `
 /* Phone-width viewports: the form's fixed minimums would overflow; let the
    fields wrap and share the row. */
 @media (max-width:640px){
-  .bt-task-time{min-width:0;flex:1 1 110px}
+  /* The wrapper's fixed widths above must give way here, at the same specificity. */
+  .bt-task-field{min-width:0;flex:1 1 110px}
+  .bt-task-field>.bt-input,.bt-task-field>.bt-input:not(.bt-task-time){width:100%;min-width:0;flex:1 1 auto}
   .bt-task-count{width:auto!important;flex:1 1 72px}
 }
 `;

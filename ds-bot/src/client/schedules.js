@@ -268,10 +268,13 @@ function inAnHour() {
 }
 // The "when" fields are plain text (no native date/time pickers): a time is
 // typed as HH:mm on the same rule the host enforces, and a one-off moment as
-// YYYY-MM-DDTHH:mm in the local zone. Each field shows its own verdict beside
-// itself and blocks the submit, so a typo never reaches the host as a schedule.
+// YYYY-MM-DD HH:mm in the local zone (the space the placeholder shows; the
+// machine form with a T is accepted too, since that is what the field holds).
+// Each field shows its own verdict beside itself and blocks the submit, so a
+// typo never reaches the host as a schedule.
 const TIME_TEXT = /^([01]\d|2[0-3]):[0-5]\d$/
-const AT_TEXT = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)$/
+const AT_TEXT = /^(\d{4})-(\d{2})-(\d{2})[T ]([01]\d|2[0-3]):([0-5]\d)$/
+const atMachine = value => value.replace(' ', 'T')
 function timeError(value) {
   if (value === '') return t('Pick a time of day')
   if (!TIME_TEXT.test(value)) return t('Use HH:mm, for example 09:00')
@@ -283,7 +286,7 @@ function atError(value) {
   // The shape check also covers the ranges: month 13 or hour 25 is still the
   // wrong shape to a reader, so it reads as "use the format", not "no such date".
   if (match === null || Number(match[2]) < 1 || Number(match[2]) > 12 || Number(match[4]) > 23 || Number(match[5]) > 59) return t('Use YYYY-MM-DD HH:mm')
-  const date = new Date(value)
+  const date = new Date(atMachine(value))
   // Date.parse accepts impossible dates by rolling them over (Feb 30 -> Mar 1),
   // so the calendar is checked against the typed digits as well.
   if (!Number.isFinite(date.getTime()) || date.getFullYear() !== Number(match[1]) || date.getMonth() !== Number(match[2]) - 1 || date.getDate() !== Number(match[3])) return t('That date does not exist')
@@ -719,7 +722,9 @@ export const SCHEDULE_CSS = `
 /* Phone-width viewports: the form's fixed minimums would overflow; let the
    fields wrap and share the row. */
 @media (max-width:640px){
-  .bt-task-time{min-width:0;flex:1 1 110px}
+  /* The wrapper's fixed widths above must give way here, at the same specificity. */
+  .bt-task-field{min-width:0;flex:1 1 110px}
+  .bt-task-field>.bt-input,.bt-task-field>.bt-input:not(.bt-task-time){width:100%;min-width:0;flex:1 1 auto}
   .bt-task-count{width:auto!important;flex:1 1 72px}
 }
 `
