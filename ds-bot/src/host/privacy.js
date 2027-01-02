@@ -628,9 +628,51 @@ function hasFilePrefixMatch(text, needle) {
   return false
 }
 
-// Linear/two-pointer glob matcher for `*`, `?`, and `[...]` classes with zero RegExp
-// construction and zero exponential backtracking.
-function matchGlobSegment(pattern, text) {
+const findGlobBracketClose = (pattern, openIdx) => {
+  let pos = openIdx + 1
+  if (pattern[pos] === '!' || pattern[pos] === '^') pos += 1
+  if (pattern[pos] === ']') pos += 1
+  while (pos < pattern.length) {
+    const ch = pattern[pos]
+    if (ch === ']') return pos
+    if (ch === '[' && (pattern[pos + 1] === ':' || pattern[pos + 1] === '.' || pattern[pos + 1] === '=')) {
+      const delim = pattern[pos + 1]
+      const closeInner = pattern.indexOf(`${delim}]`, pos + 2)
+      if (closeInner !== -1) {
+        pos = closeInner + 2
+        continue
+      }
+    }
+    pos += 1
+  }
+  return -1
+}
+
+const isLetterOrNonAscii = code => code > 127 || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+
+const matchPosixCharClass = (name, code) => {
+  switch (name) {
+    case 'alnum': return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    case 'alpha': return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    case 'ascii': return code <= 127
+    case 'blank': return code === 9 || code === 32
+    case 'cntrl': return code <= 31 || code === 127
+    case 'digit': return code >= 48 && code <= 57
+    case 'graph': return code >= 33 && code <= 126
+    case 'lower': return code >= 97 && code <= 122
+    case 'print': return code >= 32 && code <= 126
+    case 'punct': return (code >= 33 && code <= 47) || (code >= 58 && code <= 64) || (code >= 91 && code <= 96) || (code >= 123 && code <= 126)
+    case 'space': return (code >= 9 && code <= 13) || code === 32
+    case 'upper': return code >= 65 && code <= 90
+    case 'word': return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95
+    case 'xdigit': return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102)
+    default: return undefined
+  }
+}
+
+// Linear/two-pointer glob matcher for `*`, `?`, and `[...]` classes (including POSIX
+// `[:class:]`, `[.col.]`, `[=eq=]` expressions) with zero RegExp construction and zero backtracking.
+function matchGlobSegment(pattern, text, { failClosed = false } = {}) {
   const tokens = []
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i]
@@ -639,7 +681,7 @@ function matchGlobSegment(pattern, text) {
     } else if (ch === '?') {
       tokens.push({ kind: 'any' })
     } else if (ch === '[') {
-      const end = pattern.indexOf(']', i + 1)
+      const end = findGlobBracketClose(pattern, i)
       if (end === -1) {
         tokens.push({ kind: 'lit', ch: '[' })
       } else {
@@ -656,7 +698,42 @@ function matchGlobSegment(pattern, text) {
     const code = ch.charCodeAt(0)
     let hit = false
     for (let j = 0; j < tok.body.length; j += 1) {
+      if (tok.body[j] === '[' && (tok.body[j + 1] === ':' || tok.body[j + 1] === '.' || tok.body[j + 1] === '=')) {
+        const delim = tok.body[j + 1]
+        const closeInner = tok.body.indexOf(`${delim}]`, j + 2)
+        if (closeInner !== -1) {
+          const inner = tok.body.slice(j + 2, closeInner)
+          if (delim === ':') {
+            if (failClosed && (inner === 'upper' || inner === 'lower') && isLetterOrNonAscii(code)) {
+              return true
+            }
+            const matched = matchPosixCharClass(inner, code)
+            if (matched === true) {
+              hit = true
+              break
+            }
+            if (matched === undefined && failClosed) return true
+          } else if (inner.length === 1 && tok.body[closeInner + 2] !== '-') {
+            if (inner === ch) {
+              hit = true
+              break
+            }
+          } else if (failClosed) {
+            return true
+          }
+          j = closeInner + 1
+          continue
+        }
+      }
       if (j + 2 < tok.body.length && tok.body[j + 1] === '-') {
+        if (tok.body[j + 2] === '[' && (tok.body[j + 3] === ':' || tok.body[j + 3] === '.' || tok.body[j + 3] === '=')) {
+          if (failClosed && (tok.body[j + 3] === '.' || tok.body[j + 3] === '=')) return true
+          if (tok.body[j] === ch) {
+            hit = true
+            break
+          }
+          continue
+        }
         const lo = tok.body.charCodeAt(j)
         const hi = tok.body.charCodeAt(j + 2)
         if (code >= Math.min(lo, hi) && code <= Math.max(lo, hi)) {
@@ -702,7 +779,7 @@ function matchGlobSegment(pattern, text) {
 
 function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowFilePrefix = false } = {}) {
   if (pattern === '' || pattern === '*' || pattern === '**') return true
-  if (allowFilePrefix && (pattern.startsWith(value) || matchGlobSegment(pattern, `${value}x`))) return true
+  if (allowFilePrefix && (pattern.startsWith(value) || matchGlobSegment(pattern, `${value}x`, { failClosed: true }))) return true
   if (allowFileSuffix && (pattern.startsWith(`${value}.`) || pattern.startsWith(`${value}-`))) return true
   // Characters before an unexpanded `}` may come from another brace branch, so check
   // the static suffix after the last `}` (or the prefix before `}` for standalone closing
@@ -736,9 +813,9 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
     const staticPrefix = idx === -1 ? pattern : pattern.slice(0, idx)
     return staticPrefix === '' || value.startsWith(staticPrefix) || staticPrefix.startsWith(value)
   }
-  if (matchGlobSegment(pattern, value)) return true
+  if (matchGlobSegment(pattern, value, { failClosed: true })) return true
   if (allowFileSuffix) {
-    return matchGlobSegment(pattern, `${value}.tmp`) || matchGlobSegment(pattern, `${value}-wal`)
+    return matchGlobSegment(pattern, `${value}.tmp`, { failClosed: true }) || matchGlobSegment(pattern, `${value}-wal`, { failClosed: true })
   }
   return false
 }
@@ -747,7 +824,8 @@ const isDotDotSegment = seg => seg === '..' || /(?:^|[{,$])\.\.(?:$|[},])/.test(
 const segCanMatchDot = seg => seg === '.' || globSegmentCouldMatch(seg, '.')
 const segCanExplicitlyMatchDot = seg => seg === '.' || ((seg.startsWith('.') || seg.startsWith('[')) && seg !== '..' && globSegmentCouldMatch(seg, '.'))
 const segCanExplicitlyMatchDotDot = seg => isDotDotSegment(seg)
-  || ((seg.startsWith('.') || seg.startsWith('[')) && !seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+  || (seg.startsWith('.') && !seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
+  || (seg.startsWith('[') && (seg.includes('{') && isSafeJsonArraySegment(seg) ? false : globSegmentCouldMatch(seg, '..')))
 const isExplicitDotDotGlob = seg => !isDotDotSegment(seg) && segCanExplicitlyMatchDotDot(seg)
 const segCanMatchDotDot = seg => isDotDotSegment(seg) || (!seg.startsWith('**') && globSegmentCouldMatch(seg, '..'))
 const findLastDotDotIndex = (segs) => {
@@ -822,6 +900,77 @@ function extractTraversalTailVariants(allSegs) {
   const lastDotDot = findLastDotDotIndex(clean)
   const dotDotCount = Math.max(1, clean.filter(segCanExplicitlyMatchDotDot).length)
   const hasEmptyTail = lastDotDot === clean.length - 1 || variants.length === 0
+  return { variants, dotDotCount, hasEmptyTail, collapseOverflow }
+}
+
+// Splits a folded path on `/` outside balanced `{...}` so unexpanded Zsh BRACE_CCL
+// expressions containing `/` (e.g. `[.]{./a}/...`, `[{./a}][.]/...`) stay intact as
+// one segment for dot-dot detection, while plain `split('/')` still covers Bash literals.
+function splitPathSegmentsBraceAware(folded) {
+  if (!folded.includes('{') || !folded.includes('}') || !folded.includes('/')) return null
+  const len = folded.length
+  const closeOf = new Int32Array(len).fill(-1)
+  const stack = []
+  let hasSlashInBrace = false
+  for (let i = 0; i < len; i += 1) {
+    const ch = folded[i]
+    if (ch === '{') {
+      stack.push(i)
+    } else if (ch === '}') {
+      if (stack.length > 0) closeOf[stack.pop()] = i
+    } else if (ch === '/' && stack.length > 0) {
+      hasSlashInBrace = true
+    }
+  }
+  if (!hasSlashInBrace) return null
+  const segs = []
+  let start = 0
+  let i = 0
+  while (i < len) {
+    if (folded[i] === '{' && closeOf[i] !== -1) {
+      i = closeOf[i] + 1
+      continue
+    }
+    if (folded[i] === '/') {
+      if (i > start) segs.push(folded.slice(start, i))
+      start = i + 1
+    }
+    i += 1
+  }
+  if (len > start) segs.push(folded.slice(start))
+  return segs
+}
+
+function traversalSegListsFor(folded) {
+  const plain = folded.split('/').filter(Boolean)
+  const braceAware = splitPathSegmentsBraceAware(folded)
+  return braceAware === null ? [plain] : [plain, braceAware]
+}
+
+function extractTraversalInfo(segLists) {
+  const active = segLists.length === 1
+    ? segLists
+    : segLists.filter(segs => segs.some(segCanExplicitlyMatchDotDot))
+  const list = active.length > 0 ? active : [segLists[0]]
+  if (list.length === 1) return extractTraversalTailVariants(list[0])
+  const variants = []
+  const seen = new Set()
+  let dotDotCount = 1
+  let hasEmptyTail = false
+  let collapseOverflow = false
+  for (const segs of list) {
+    const info = extractTraversalTailVariants(segs)
+    if (info.dotDotCount > dotDotCount) dotDotCount = info.dotDotCount
+    if (info.hasEmptyTail) hasEmptyTail = true
+    if (info.collapseOverflow) collapseOverflow = true
+    for (const tail of info.variants) {
+      const key = tail.join('\0')
+      if (!seen.has(key)) {
+        seen.add(key)
+        variants.push(tail)
+      }
+    }
+  }
   return { variants, dotDotCount, hasEmptyTail, collapseOverflow }
 }
 
@@ -1758,25 +1907,339 @@ function expandSearchBracePatterns(input) {
 
 const hasEmptyBraceAlternative = raw => /(?:\{\s*,|,\s*,|,\s*\}|\{\s*\})/.test(raw)
 
-// Only return false (allowing relative `**` on brace overflow) when it is provably
-// impossible for any brace expansion to introduce a variable, drive, tilde, root `/`,
-// or `..` segment.
+const MAX_OVERFLOW_BRACE_DEPTH = 32
+const MAX_JSON_WALK_DEPTH = 64
+const MAX_JSON_WALK_NODES = 8192
+
+// Detects Windows cmd.exe `%VAR%`, `%ProgramFiles(x86)%`, `%foo-bar%`, `%VAR:old=new%`
+// (including quote-stripping `%VAR:"=%` / `%VAR:'=%`), `%VAR:~0,5%`, batch specials (`%~`,
+// `%*`, `%%`, `%0`–`%9` when not URL `%HH`), and delayed expansion (`!VAR!`, `!VAR:a=b!`),
+// in strictly O(N) linear time without flagging `"+3.5%"`, `"%20"`, `"50%off"`, `"%Y-%m-%d"`,
+// `"%H:%M:%S"`, `"%s=%d"`, `"%s(%d)"`, or single `"!ok"`.
+function hasWindowsPctVar(str) {
+  if (str.includes('%')) {
+    if (/%(?:[~*%]|[0-9](?![0-9A-Fa-f]))/.test(str)) return true
+    if (/%[A-Za-z_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*(?:\([A-Za-z0-9_ .-]+\)[A-Za-z0-9_]*)?%/.test(str)) return true
+    if (/%[A-Za-z_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*(?:\([A-Za-z0-9_ .-]+\)[A-Za-z0-9_]*)?:(?:~|[^%=\r\n]*=[^%\r\n]*%)/.test(str)) return true
+  }
+  if (str.includes('!')) {
+    if (/![A-Za-z_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*(?:\([A-Za-z0-9_ .-]+\)[A-Za-z0-9_]*)?(?::(?:~|[^!=\r\n]*=[^!\r\n]*))?!/.test(str)) return true
+  }
+  return false
+}
+
+const isPathOrGlobLikeJsonText = (str) => {
+  const trimmed = str.trim()
+  if (/^https?:\/\//i.test(trimmed) || /^\d{4}\/\d{2}\/\d{2}$/.test(trimmed)) return false
+  return /[/\\*?[]/.test(str)
+}
+
+const PS_PROVIDER_KEY_RE = /^(?:env|variable|alias|function|filesystem|registry|hklm|hkcu|cert|wsman)$/i
+const SENSITIVE_ENV_VALUE_RE = /^(?:DSH_HOME|DS_BOT_HOME|HOME|USERPROFILE|APPDATA|LOCALAPPDATA)$/i
+
+// Validates every JSON string key/value/element so neither unquoted Bash `'"'` quoting, raw
+// brace-expanding globs, nor embedded inline-script JSON objects can smuggle a rooted path,
+// drive, PowerShell provider, tilde, env var, flag, `@`/`<` file ref, or `..` traversal.
+function isSafeJsonString(str) {
+  if (/[{}$`]/.test(str)) return false
+  if (/(?:^|[/\\])\.\.(?:$|[/\\])/.test(str)) return false
+  if (/[=:]~/.test(str)) return false
+  if (hasWindowsPctVar(str)) return false
+  const head = (str.includes(',') ? str.slice(0, str.indexOf(',')) : str).trimStart()
+  if (head !== '') {
+    if (
+      /^(?:[/\\]|~(?:$|[/\\A-Za-z_+-]))/.test(head)
+      || /^[@<](?:[/\\~]|[A-Za-z]:|\.\.)/.test(head)
+      || /^-[A-Za-z]/.test(head)
+      || /^[A-Za-z]:/.test(head)
+      || /^(?:env|variable|alias|function|filesystem|registry|hklm|hkcu|cert|wsman):(?!\s|$)/i.test(head)
+      || /^[A-Za-z][A-Za-z0-9_.-]*::/.test(head)
+      || /=(?:[/\\~]|[@<](?:[/\\~]|[A-Za-z]:|\.\.)|[A-Za-z]:)/.test(head)
+      || head.replace(/\\/g, '/').toLowerCase().split('/').some(segCanExplicitlyMatchDotDot)
+    ) {
+      return false
+    }
+  }
+  if (str.includes(',')) {
+    const pieces = str.split(',')
+    for (let i = 1; i < pieces.length; i += 1) {
+      const trimmed = pieces[i].trimStart()
+      if (trimmed === '') return false
+      if (/[/\\~:%$`=@<(#^|*?[\]!]/.test(trimmed) || /^-[A-Za-z]/.test(trimmed) || trimmed.includes('..')) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+// Positive allowlist for valid JSON object/array payloads that exceed MAX_SEARCH_BRACE_VARIANTS.
+// Returns `'"*/**'` only for compact JSON objects where every depth-1 brace expansion branch
+// provably begins with `"` AND no key/value/element is path- or glob-shaped; `'**'` for other
+// provably relative safe JSON objects/arrays; or `null` to fall back to `searchPatternCanEscapeBase`.
+function safeJsonOverflowWildcard(raw, { forbidGlobWildcards = false } = {}) {
+  if (raw.length < 2) return null
+  if (/[$`]/.test(raw)) return null
+  const isHereString = (raw.startsWith('@\n') || raw.startsWith('@\r\n')) && raw.endsWith('\n@')
+  const candidate = isHereString ? raw.slice(raw.indexOf('\n') + 1, -2).trim() : raw
+  if (candidate.length < 2) return null
+  const first = candidate[0]
+  const last = candidate[candidate.length - 1]
+  if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) return null
+  let parsed
+  try {
+    parsed = JSON.parse(candidate)
+  } catch {
+    return null
+  }
+  if (parsed === null || typeof parsed !== 'object') return null
+
+  const stack = [{ value: parsed, depth: 0 }]
+  let nodes = 0
+  let canNarrowToQuoted = true
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()
+    nodes += 1
+    if (nodes > MAX_JSON_WALK_NODES || depth > MAX_JSON_WALK_DEPTH) return null
+    if (typeof value === 'string') {
+      if (!isSafeJsonString(value)) return null
+      if (forbidGlobWildcards && !/^https?:\/\//i.test(value.trimStart()) && /[*?[]/.test(value)) return null
+      if (isPathOrGlobLikeJsonText(value)) canNarrowToQuoted = false
+      continue
+    }
+    if (value === null || typeof value !== 'object') continue
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        stack.push({ value: value[i], depth: depth + 1 })
+      }
+    } else {
+      for (const [k, v] of Object.entries(value)) {
+        if (!isSafeJsonString(k)) return null
+        if (forbidGlobWildcards && !/^https?:\/\//i.test(k.trimStart()) && /[*?[]/.test(k)) return null
+        if (isPathOrGlobLikeJsonText(k)) canNarrowToQuoted = false
+        if (typeof v === 'string') {
+          if (/^[A-Za-z]$/.test(k) && /[/\\*?[:.~-]/.test(v)) return null
+          if (PS_PROVIDER_KEY_RE.test(k) && (/^[:~]/.test(v.trimStart()) || /[/\\*?[]/.test(v) || SENSITIVE_ENV_VALUE_RE.test(v.trim()))) {
+            return null
+          }
+        }
+        stack.push({ value: v, depth: depth + 1 })
+      }
+    }
+  }
+
+  // For compact JSON objects (`{"k1":...,"k2":...}`) where every brace-depth-1 branch begins
+  // with literal `"`, every possible shell/glob brace expansion starts with `"`, keeping writes
+  // allowed even when cwd is an ancestor of <DSH_HOME> while walkGlobSymlinks still guards `"`-symlinks.
+  if (!isHereString && canNarrowToQuoted && first === '{' && candidate[1] === '"') {
+    let braceDepth = 0
+    let hasDepth1Comma = false
+    let allDepth1Quoted = true
+    for (let i = 0; i < candidate.length; i += 1) {
+      const ch = candidate[i]
+      if (ch === '{') {
+        braceDepth += 1
+      } else if (ch === '}') {
+        braceDepth -= 1
+      } else if (ch === ',' && braceDepth === 1) {
+        hasDepth1Comma = true
+        if (candidate[i + 1] !== '"') {
+          allDepth1Quoted = false
+          break
+        }
+      }
+    }
+    if (hasDepth1Comma && allDepth1Quoted) return '"*/**'
+  }
+  return '**'
+}
+
+const EMBEDDED_SCRIPT_GADGET_RE = /\b(?:glob|iglob|fnmatch|scandir|listdir|walk|sep|altsep|pardir|environ|getenv|expanduser|realpath|abspath|Path|chr|ord|bytes|bytearray|b64decode|fromhex|codecs|eval|exec|getattr|__import__|importlib|builtins|__builtins__|__subclasses__|__globals__|os|sys|ctypes|socket|subprocess|shutil|system|popen)\b/
+
+// Allows safe JSON objects embedded inside benign inline script/call tokens (e.g.
+// `python -c 'import json; open("pool.json","w").write(json.dumps({...}))'`) ONLY when
+// every top-level `{...}` individually passes `safeJsonOverflowWildcard` (with glob wildcards
+// forbidden) AND the surrounding outer text contains zero path/glob/variable/script gadgets.
+function safeEmbeddedJsonOverflowWildcard(raw) {
+  if (/[$`]/.test(raw) || !raw.includes('{')) return null
+  let stripped = ''
+  let i = 0
+  let foundJson = false
+  while (i < raw.length) {
+    const startCh = raw[i]
+    if (startCh !== '{' && startCh !== '[') {
+      stripped += startCh
+      i += 1
+      continue
+    }
+    const closeCh = startCh === '{' ? '}' : ']'
+    let depth = 0
+    let inStr = false
+    let esc = false
+    let end = -1
+    for (let j = i; j < raw.length; j += 1) {
+      const ch = raw[j]
+      if (inStr) {
+        if (esc) esc = false
+        else if (ch === '\\') esc = true
+        else if (ch === '"') inStr = false
+        continue
+      }
+      if (ch === '"') inStr = true
+      else if (ch === startCh) {
+        depth += 1
+        if (depth > MAX_OVERFLOW_BRACE_DEPTH) return null
+      } else if (ch === closeCh) {
+        depth -= 1
+        if (depth === 0) {
+          end = j
+          break
+        }
+      }
+    }
+    if (end === -1 || safeJsonOverflowWildcard(raw.slice(i, end + 1), { forbidGlobWildcards: true }) === null) return null
+    foundJson = true
+    stripped += 'x'
+    i = end + 1
+  }
+  if (!foundJson) return null
+  if (
+    /^[.(-]/.test(stripped)
+    || stripped.includes('..')
+    || /[/\\:~%$`@<|#^?*[\]!+{}]/.test(stripped)
+    || EMBEDDED_SCRIPT_GADGET_RE.test(stripped)
+  ) {
+    return null
+  }
+  return '**'
+}
+
+function jsonHasBracesInStrings(root) {
+  const stack = [root]
+  let nodes = 0
+  while (stack.length > 0) {
+    const val = stack.pop()
+    nodes += 1
+    if (nodes > MAX_JSON_WALK_NODES) return true
+    if (typeof val === 'string') {
+      if (/[{}]/.test(val)) return true
+      continue
+    }
+    if (val === null || typeof val !== 'object') continue
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i += 1) stack.push(val[i])
+    } else {
+      for (const [k, v] of Object.entries(val)) {
+        if (/[{}]/.test(k)) return true
+        stack.push(v)
+      }
+    }
+  }
+  return false
+}
+
+// Returns true when every closed `{...}` span inside `str` is free of `-`, `[`, `]` (so Zsh
+// `BRACE_CCL` can never synthesize a closing `]` character) and has balanced braces.
+function closedBracesCannotEmitCloseBracket(str) {
+  const stack = []
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i]
+    if (ch === '{') {
+      stack.push(i)
+      if (stack.length > MAX_OVERFLOW_BRACE_DEPTH) return false
+    } else if (ch === '}') {
+      if (stack.length === 0) return false
+      const open = stack.pop()
+      if (/[-[\]]/.test(str.slice(open + 1, i))) return false
+    }
+  }
+  return true
+}
+
+// Positive allowlist for `[`-prefixed segments containing `{` that represent valid JSON arrays
+// (or brace-expanded property branches like `["a":{"b":1}]`, or strict split prefixes like
+// `[{"a":1`, `[{"a":[1]`, `[{"url":"https:`, `[{"a":{"b":1},"url":"https:`), preventing
+// `globSegmentCouldMatch`'s empty static-prefix false positive on `..` while rejecting all Zsh
+// `BRACE_CCL` ranges (e.g. `[".{[-_}.`, `["{.-0}{[-_}[.]`) and non-JSON globs.
+function isSafeJsonArraySegment(seg) {
+  if (seg === '[{}]') return true
+  if (!/^\[\s*(?:\{\s*)?"/.test(seg) || /[$`]/.test(seg)) return false
+  const firstClose = seg.indexOf(']')
+  // Split prefix of a JSON object array with ZERO `}` (e.g. `[{"a":1`, `[{"url":"https:`,
+  // `[{"a":[1]`): brace expansion and Zsh BRACE_CCL cannot fire without `}`, and with no `]`
+  // (literal `[`) or a single `]` at the very end (one 1-char bracket class) it can never match `..`.
+  if (!seg.includes('}') && (firstClose === -1 || firstClose === seg.length - 1)) {
+    return /^\[\s*\{\s*"[^"{}[\]\\]*"\s*:/.test(seg)
+  }
+  if (firstClose === -1) {
+    // Split prefix containing a closed nested object (e.g. `[{"a":{"b":1}` or
+    // `[{"a":{"b":1},"url":"https:`): with zero `]` and no closed `{...}` able to emit `]`,
+    // leading `[` remains literal in every shell and can never match `..`.
+    return /^\[\s*\{\s*"[^"{}[\]\\]*"\s*:/.test(seg) && closedBracesCannotEmitCloseBracket(seg.slice(1))
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(seg)
+  } catch {
+    if (firstClose === seg.length - 1 && /^\[\s*"[^"{}[\]\\]*"\s*:/.test(seg)) {
+      try {
+        parsed = JSON.parse(`[{${seg.slice(1, -1)}}]`)
+      } catch {
+        return false
+      }
+    } else {
+      return false
+    }
+  }
+  if (!Array.isArray(parsed) || jsonHasBracesInStrings(parsed)) return false
+  if (firstClose === seg.length - 1) return true
+  // When `]` appears before end (e.g. `[{"prices":[12.34]}]`, `[{"unit-price":[1]}]`,
+  // `[{"message":"[INFO] Report saved."}]`, or `[{"a":"]["}]`), only allow valid JSON arrays
+  // where either the tail is purely literal (valid JSON arrays always end with literal `]`, so
+  // `<class><literal-tail>` can never match `..`), or the leading class cannot match `.` and the
+  // tail carries no glob/class/range/grouping metacharacters.
+  const head = seg.slice(0, firstClose)
+  const tail = seg.slice(firstClose + 1)
+  const tailIsPureLiteral = !/[[*?{#()|^~!\\]/.test(tail)
+  if (!tailIsPureLiteral && (/[.\\-]|\[[:.=]/.test(head) || /[#()|*?.\\!^{-]|\[[:.=]/.test(tail))) {
+    return false
+  }
+  return true
+}
+
+// Strict fail-closed check for non-JSON brace overflows: only returns false (allowing relative `**`)
+// when it is provably impossible for any expansion to introduce a variable, drive, tilde, root `/`,
+// shell grouping/quantifier, backslash-escaped dot, empty brace branch, Zsh `BRACE_CCL` comma-free
+// brace group (e.g. `{--0}`, `{9-;}`, `{"-&}`), or `..` segment.
 const searchPatternCanEscapeBase = (raw) => {
-  if (/[$%:~]/.test(raw) || raw.startsWith('/') || raw.includes('..')) return true
-  if (raw.toLowerCase().split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)) return true
-  if (hasEmptyBraceAlternative(raw)) return true
+  const normalized = raw.replace(/\\/g, '/')
+  if (/[$%:~`(#^]/.test(normalized) || normalized.startsWith('/') || normalized.includes('..')) return true
+  if (/\\\./.test(raw)) return true
+  if (traversalSegListsFor(normalized.toLowerCase()).some(segs => segs.some(segCanExplicitlyMatchDotDot))) return true
+  if (hasEmptyBraceAlternative(normalized)) return true
   let depth = 0
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i]
-    if (ch === '{') depth += 1
-    else if (ch === '}') {
-      if (depth === 0) return true
+  const hasCommaAtDepth = []
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i]
+    if (ch === '{') {
+      depth += 1
+      if (depth > MAX_OVERFLOW_BRACE_DEPTH) return true
+      hasCommaAtDepth[depth] = false
+    } else if (ch === '}') {
+      if (depth === 0 || !hasCommaAtDepth[depth]) return true
       depth -= 1
-    } else if (depth > 0 && (ch === '/' || ch === '.')) {
-      return true
+    } else if (depth > 0) {
+      if (ch === ',') hasCommaAtDepth[depth] = true
+      else if (ch === '/' || ch === '.') return true
     }
   }
   return depth !== 0
+}
+
+function overflowBraceWildcard(raw) {
+  const jsonWildcard = safeJsonOverflowWildcard(raw) ?? safeEmbeddedJsonOverflowWildcard(raw)
+  if (jsonWildcard !== null) return jsonWildcard
+  return searchPatternCanEscapeBase(raw) ? '/**' : '**'
 }
 
 function buildSearchContext(target, base, cache) {
@@ -1789,20 +2252,30 @@ function buildSearchContext(target, base, cache) {
     for (const raw of rawPatterns) {
       const normalizedRaw = raw.replace(/\\/g, '/')
       const brace = expandSearchBracePatterns(normalizedRaw)
-      const overflowWildcard = brace.indeterminate
-        ? (searchPatternCanEscapeBase(normalizedRaw) ? '/**' : '**')
-        : undefined
+      if (brace.indeterminate) {
+        const overflowWildcard = overflowBraceWildcard(raw)
+        const key = `${searchBase}\0${overflowWildcard}`
+        if (!seenIndeterminate.has(key)) {
+          seenIndeterminate.add(key)
+          const isRooted = overflowWildcard === '/**'
+          patterns.push({
+            raw,
+            searchBase,
+            normalizedPat: overflowWildcard,
+            patMeta: { values: [overflowWildcard], indeterminate: true, indeterminateWildcard: overflowWildcard },
+            expandedPat: overflowWildcard,
+            isGlob: true,
+            prefix: overflowWildcard.replace(/[*?[{`$].*$/, ''),
+            hasTraversal: isRooted,
+            isRooted,
+          })
+        }
+        continue
+      }
       for (const normalizedPat of brace.values) {
         const patMeta = expandShellTokenVariantsWithMeta(normalizedPat, vars, searchBase)
         let isIndeterminate = patMeta.indeterminate
         let indeterminateWildcard = patMeta.indeterminateWildcard
-        if (brace.indeterminate) {
-          isIndeterminate = true
-          // Never downgrade a stricter `/**` produced by shell/tilde expansion to `**`.
-          if (overflowWildcard === '/**' || indeterminateWildcard === undefined) {
-            indeterminateWildcard = overflowWildcard
-          }
-        }
         if (isIndeterminate) {
           const key = `${searchBase}\0${indeterminateWildcard ?? '/**'}`
           if (seenIndeterminate.has(key)) {
@@ -1819,7 +2292,7 @@ function buildSearchContext(target, base, cache) {
         const isGlob = SHELL_GLOB_RE.test(expandedPat)
         const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
         const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalizedPat)
-          || normalizedPat.toLowerCase().split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)
+          || traversalSegListsFor(normalizedPat.toLowerCase()).some(segs => segs.some(segCanExplicitlyMatchDotDot))
         const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
         patterns.push({ raw, searchBase, normalizedPat, patMeta: resolvedPatMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
       }
@@ -6135,11 +6608,11 @@ export function install(rt) {
       }
       return undefined
     }
-    const allSegs = fold(normalized).split('/').filter(Boolean)
-    const hasDotDotGlob = allSegs.some(isExplicitDotDotGlob)
+    const segLists = traversalSegListsFor(fold(normalized))
+    const hasDotDotGlob = segLists.some(segs => segs.some(isExplicitDotDotGlob))
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
-      const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
+      const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalInfo(segLists)
       if (collapseOverflow && other !== undefined) return other
       const parentPrefix = dirPart === '.' ? '' : dirPart
       const parentKeyLists = []
@@ -6230,8 +6703,7 @@ export function install(rt) {
     if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
       const brace = expandSearchBracePatterns(normalized)
       if (brace.indeterminate) {
-        const overflowBot = await ownerOfSingleShellGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', { self, base, search, memo, bots })
-        if (overflowBot) return overflowBot
+        return await ownerOfSingleShellGlob(overflowBraceWildcard(raw), { self, base, search, memo, bots })
       }
       for (const branch of brace.values) {
         const hit = branch !== normalized && !SHELL_GLOB_RE.test(branch)
@@ -6696,10 +7168,11 @@ export function install(rt) {
         const { patterns } = buildSearchContext(target, base, cache)
         for (const pat of patterns) {
           const activeSearchBase = pat.searchBase
-          if (pat.patMeta.indeterminate) {
-            bot = await ownerOfShellGlob(pat.patMeta.indeterminateWildcard ?? '/**', { self, base: activeSearchBase, search: true, memo })
+          const indeterminateWildcard = pat.patMeta.indeterminate ? (pat.patMeta.indeterminateWildcard ?? '/**') : undefined
+          if (indeterminateWildcard !== undefined) {
+            bot = await ownerOfShellGlob(indeterminateWildcard, { self, base: activeSearchBase, search: true, memo })
           }
-          if (!bot) {
+          if (!bot && (!pat.isGlob || pat.expandedPat !== indeterminateWildcard)) {
             if (pat.isGlob) {
               bot = await ownerOfShellGlob(pat.expandedPat, { self, base: activeSearchBase, search: true, memo })
             } else {
@@ -6903,11 +7376,11 @@ export function install(rt) {
         patternTail = normalized.slice(lastSlash + 1)
       }
     }
-    const allSegs = fold(normalized).split('/').filter(Boolean)
-    const hasDotDotGlob = allSegs.some(isExplicitDotDotGlob)
+    const segLists = traversalSegListsFor(fold(normalized))
+    const hasDotDotGlob = segLists.some(segs => segs.some(isExplicitDotDotGlob))
     const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
     if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
-      const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
+      const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalInfo(segLists)
       if (collapseOverflow) return true
       const parentPrefix = dirPart === '.' ? '' : dirPart
       const parentKeyLists = []
@@ -6981,7 +7454,7 @@ export function install(rt) {
     if (normalized.includes('{') && normalized.includes('}') && normalized.includes(',')) {
       const brace = expandSearchBracePatterns(normalized)
       if (brace.indeterminate) {
-        if (await matchesProtectedSingleGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', baseDir, protectedSet, memo, { search })) return true
+        return await matchesProtectedSingleGlob(overflowBraceWildcard(raw), baseDir, protectedSet, memo, { search })
       }
       for (const branch of brace.values) {
         if (branch !== normalized && !SHELL_GLOB_RE.test(branch)) {
@@ -7063,9 +7536,10 @@ export function install(rt) {
       const { patterns } = buildSearchContext(target, base, cache)
       for (const pat of patterns) {
         const activeSearchBase = pat.searchBase
-        if (pat.patMeta.indeterminate && await matchesProtectedGlob(pat.patMeta.indeterminateWildcard ?? '/**', activeSearchBase, protectedSet, memo, { search: true })) throw refuse()
+        const indeterminateWildcard = pat.patMeta.indeterminate ? (pat.patMeta.indeterminateWildcard ?? '/**') : undefined
+        if (indeterminateWildcard !== undefined && await matchesProtectedGlob(indeterminateWildcard, activeSearchBase, protectedSet, memo, { search: true })) throw refuse()
         if (pat.isGlob) {
-          if (await matchesProtectedGlob(pat.expandedPat, activeSearchBase, protectedSet, memo, { search: true })) throw refuse()
+          if (pat.expandedPat !== indeterminateWildcard && await matchesProtectedGlob(pat.expandedPat, activeSearchBase, protectedSet, memo, { search: true })) throw refuse()
         } else {
           const patKeys = await spellings(pat.expandedPat, memo, isAbsolute(pat.expandedPat) ? undefined : activeSearchBase)
           if (matchesProtectedSet(patKeys, protectedSet, { search: true })) throw refuse()
@@ -7366,8 +7840,9 @@ export function install(rt) {
       }
       for (const pat of patterns) {
         const activeSearchBase = pat.searchBase
-        if (pat.patMeta.indeterminate) {
-          await checkSecretGlob(pat.patMeta.indeterminateWildcard ?? '/**', activeSearchBase)
+        const indeterminateWildcard = pat.patMeta.indeterminate ? (pat.patMeta.indeterminateWildcard ?? '/**') : undefined
+        if (indeterminateWildcard !== undefined) {
+          await checkSecretGlob(indeterminateWildcard, activeSearchBase)
         }
         if (pat.prefix !== '') {
           const patKeys = await spellings(pat.prefix, memo, isAbsolute(pat.prefix) ? undefined : activeSearchBase)
@@ -7385,20 +7860,20 @@ export function install(rt) {
           && /(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(fold(pat.normalizedPat))
         if (hasBraceRootedSecret) throw closedSecret()
         const foldedPat = fold(pat.normalizedPat)
-        const patSegs = foldedPat.split('/').filter(Boolean)
-        const hasDotDotGlob = patSegs.some(isExplicitDotDotGlob)
+        const patSegLists = traversalSegListsFor(foldedPat)
+        const hasDotDotGlob = patSegLists.some(segs => segs.some(isExplicitDotDotGlob))
         if (pat.hasTraversal && (pat.prefix === '' || /[*?[{`$].*\.\./.test(pat.normalizedPat) || hasDotDotGlob)) {
           if (/(?:^|[^a-z0-9_.-])secret-(?:refs|files)(?:$|[^a-z0-9_.-])/i.test(foldedPat) || pat.isRooted) {
             throw closedSecret()
           }
-          const { dotDotCount } = extractTraversalTailVariants(patSegs)
+          const { dotDotCount } = extractTraversalInfo(patSegLists)
           const parentPrefix = pat.prefix === '' ? '' : (pat.prefix.endsWith('/') ? pat.prefix : pat.prefix.slice(0, pat.prefix.lastIndexOf('/') + 1))
           for (let depth = 1; depth <= dotDotCount; depth += 1) {
             const parentKeys = await spellings(`${parentPrefix}${Array(depth).fill('..').join('/')}`, memo, activeSearchBase)
             await checkKeys(parentKeys)
           }
         }
-        if (pat.isGlob) {
+        if (pat.isGlob && pat.expandedPat !== indeterminateWildcard) {
           await checkSecretGlob(pat.expandedPat, activeSearchBase)
         }
       }
