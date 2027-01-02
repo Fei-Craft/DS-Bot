@@ -630,26 +630,34 @@ test('SecretResolver invalidate detaches in-flight batches so post-refresh calle
   assert.equal(calls.filter(c => c.kind === 'mock').length, 1)
   assert.equal(calls.filter(c => c.kind === 'other').length, 1)
 
+  const mockCalls = () => calls.filter(c => c.kind === 'mock')
+
   resolver.invalidate('mock')
 
-  // 2. Post-refresh callers start Batch 2 immediately (not coalesced or blocked behind Batch 1)
+  // 2. invalidate settles the in-flight waiters at once, even though the driver ignores
+  //    AbortSignal and has not answered yet.
+  const stale = (await p1).get(item.reference)
+  assert.equal(stale.ok, false)
+  assert.equal(stale.error.code, 'ABORT_ERR')
+  assert.equal(mockCalls()[0].signal.aborted, true, 'the in-flight batch signal must be aborted')
+
+  // 3. Post-refresh callers start Batch 2 immediately (not coalesced or blocked behind Batch 1)
   //    and coalesce with each other.
   const p2 = resolver.resolve([item])
   const p3 = resolver.resolve([item])
   await new Promise(resolve => setImmediate(resolve))
-  const mockCalls = () => calls.filter(c => c.kind === 'mock')
   assert.equal(mockCalls().length, 2, 'post-invalidate resolve must launch a fresh batch immediately')
 
-  // 3. Batch 1 finishing BEFORE Batch 2 must not poison cache or remove Batch 2 from inflight.
+  // 4. Batch 1 answering late must not poison cache or remove Batch 2 from inflight.
   mockCalls()[0].gate.resolve(new Map([[item.reference, 'stale-v1']]))
-  assert.equal((await p1).get(item.reference).value, 'stale-v1')
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(resolver.getCached('mock', {}, item.reference), undefined, 'stale batch must not populate cache')
 
   const p4 = resolver.resolve([item])
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(mockCalls().length, 2, 'stale batch completion must not evict the new in-flight entry')
 
-  // 4. Batch 2 resolves fresh and populates cache; unrelated 'other' provider was untouched.
+  // 5. Batch 2 resolves fresh and populates cache; unrelated 'other' provider was untouched.
   mockCalls()[1].gate.resolve(new Map([[item.reference, 'fresh-v2']]))
   const [r2, r3, r4] = await Promise.all([p2, p3, p4])
   assert.equal(r2.get(item.reference).value, 'fresh-v2')
@@ -663,7 +671,7 @@ test('SecretResolver invalidate detaches in-flight batches so post-refresh calle
   assert.equal((await pOther).get(otherItem.reference).value, 'other-v1')
   assert.deepEqual(resolver.getCached('other', {}, otherItem.reference), { ok: true, value: 'other-v1' })
 
-  // 5. Global invalidate() and invalidateRef() also detach in-flight batches, and a late stale
+  // 6. Global invalidate() and invalidateRef() also detach in-flight batches, and a late stale
   //    resolution (or rejection) arriving AFTER the fresh batch must never overwrite the fresh cache.
   resolver.invalidate()
   const g1 = resolver.resolve([item])

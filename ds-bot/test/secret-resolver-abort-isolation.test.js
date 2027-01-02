@@ -335,3 +335,141 @@ test('evicts all keys of a multi-key batch synchronously once the last waiter ab
   assert.deepEqual(resolver.getCached('mock', {}, item1.reference), { ok: true, value: 'resolved-multi-k1' })
   assert.deepEqual(resolver.getCached('mock', {}, item2.reference), { ok: true, value: 'resolved-multi-k2' })
 })
+
+test('does not cache failure when last caller cancels and driver rejects with DOMException AbortError', async () => {
+  let active = 0
+  let maxConcurrent = 0
+  const calls = []
+  const allowFirstExit = Promise.withResolvers()
+
+  const driver = {
+    kind: 'mock',
+    label: 'Mock',
+    isReference: ref => ref.startsWith('mock://'),
+    validateConfig: () => ({}),
+    readBatch: (_cfg, refs, signal) => {
+      active += 1
+      maxConcurrent = Math.max(maxConcurrent, active)
+      const gate = Promise.withResolvers()
+      const exited = Promise.withResolvers()
+      calls.push({ refs: [...refs], signal, gate, exited })
+
+      return new Promise((resolve, reject) => {
+        let settled = false
+        const finish = (err, val) => {
+          if (settled) return
+          settled = true
+          active -= 1
+          exited.resolve()
+          if (err) reject(err)
+          else resolve(val)
+        }
+        const onAbort = () => {
+          allowFirstExit.promise.then(() => {
+            finish(new DOMException('Canceled', 'AbortError'))
+          })
+        }
+        if (signal?.aborted) {
+          onAbort()
+          return
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
+        gate.promise.then((val) => {
+          signal?.removeEventListener('abort', onAbort)
+          finish(null, val)
+        }, (err) => {
+          signal?.removeEventListener('abort', onAbort)
+          finish(err)
+        })
+      })
+    },
+  }
+
+  const resolver = createSecretResolver({ registry: createProviderRegistry([driver]) })
+  const item = { providerId: 'mock', config: {}, reference: 'mock://vault/dom/abort' }
+
+  const ac = new AbortController()
+  const p1 = resolver.resolve([item], { signal: ac.signal })
+  await tick()
+  assert.equal(calls.length, 1)
+
+  ac.abort()
+  await assert.rejects(() => p1, err => err.code === 'ABORT_ERR')
+  assert.equal(calls[0].signal.aborted, true)
+
+  allowFirstExit.resolve()
+  await calls[0].exited.promise
+  await tick()
+
+  assert.equal(resolver.getCached('mock', {}, item.reference), undefined, 'DOMException AbortError from abandoned batch must not be cached')
+
+  const p2 = resolver.resolve([item])
+  await tick()
+  assert.equal(calls.length, 2, 'next caller after DOMException AbortError must start a fresh readBatch')
+  assert.equal(maxConcurrent, 1)
+
+  calls[1].gate.resolve(new Map([[item.reference, 'fresh-after-dom-abort']]))
+  const res2 = await p2
+  assert.deepEqual(res2.get(item.reference), { ok: true, value: 'fresh-after-dom-abort' })
+  assert.deepEqual(resolver.getCached('mock', {}, item.reference), { ok: true, value: 'fresh-after-dom-abort' })
+})
+
+test('does not cache per-item failure returned by driver after batch was canceled', async () => {
+  const calls = []
+  const allowFirstExit = Promise.withResolvers()
+
+  const driver = {
+    kind: 'mock',
+    label: 'Mock',
+    isReference: ref => ref.startsWith('mock://'),
+    validateConfig: () => ({}),
+    readBatch: (_cfg, refs, signal) => {
+      const gate = Promise.withResolvers()
+      const exited = Promise.withResolvers()
+      calls.push({ refs: [...refs], signal, gate, exited })
+      return new Promise((resolve) => {
+        const onAbort = () => {
+          allowFirstExit.promise.then(() => {
+            exited.resolve()
+            resolve(new Map(refs.map(ref => [ref, { ok: false, error: new DOMException('Item canceled', 'AbortError') }])))
+          })
+        }
+        if (signal?.aborted) {
+          onAbort()
+          return
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
+        gate.promise.then((val) => {
+          signal?.removeEventListener('abort', onAbort)
+          exited.resolve()
+          resolve(val)
+        })
+      })
+    },
+  }
+
+  const resolver = createSecretResolver({ registry: createProviderRegistry([driver]) })
+  const item = { providerId: 'mock', config: {}, reference: 'mock://vault/item/abort' }
+
+  const ac = new AbortController()
+  const p1 = resolver.resolve([item], { signal: ac.signal })
+  await tick()
+  assert.equal(calls.length, 1)
+
+  ac.abort()
+  await assert.rejects(() => p1, err => err.code === 'ABORT_ERR')
+
+  allowFirstExit.resolve()
+  await calls[0].exited.promise
+  await tick()
+
+  assert.equal(resolver.getCached('mock', {}, item.reference), undefined, 'per-item failure from abandoned batch must not be cached')
+
+  const p2 = resolver.resolve([item])
+  await tick()
+  assert.equal(calls.length, 2, 'subsequent request must invoke driver again')
+
+  calls[1].gate.resolve(new Map([[item.reference, 'fresh-item-value']]))
+  const res2 = await p2
+  assert.deepEqual(res2.get(item.reference), { ok: true, value: 'fresh-item-value' })
+})
