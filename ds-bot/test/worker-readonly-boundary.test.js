@@ -608,7 +608,7 @@ test('Layer 2 (worker-sessions.js): allowed() and guardWorkerTools block mutatin
   }
 
   const blockedTools = [
-    'write', 'edit', 'apply_patch', 'str_replace_editor', 'multi_edit', 'notebook_edit',
+    'write', 'write_file', 'edit', 'edit_file', 'apply_patch', 'str_replace_editor', 'multi_edit', 'notebook_edit',
     'delete_file', 'remove_file', 'move_file', 'rename_file', 'create_file', 'mkdir',
     'bash', 'pwsh', 'shell', VAULT_SHELL_TOOL, 'terminal_open', 'terminal_send', 'run_code', 'job_kill',
     'working_directory', 'enter_worktree', 'exit_worktree',

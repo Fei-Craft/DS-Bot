@@ -28,7 +28,7 @@ const privateTools = new Set(TEAM_TOOLS.filter(name => ![
 // Deterministic read-only blocklist enforced in both allowed() and tools/execute
 // so DSH 0.2.2 toolSet caching and bridged MCP calls cannot bypass read-only mode.
 const readOnlyBlockedTools = new Set([
-  'write', 'edit', 'apply_patch', 'str_replace_editor',
+  'write', 'write_file', 'edit', 'edit_file', 'apply_patch', 'str_replace_editor',
   'multi_edit', 'notebook_edit', 'delete_file', 'remove_file',
   'move_file', 'rename_file', 'create_file', 'mkdir',
   'bash', 'pwsh', 'shell', VAULT_SHELL_TOOL,
