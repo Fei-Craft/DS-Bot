@@ -43666,15 +43666,13 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       if (opened !== true) {
         const tabsBeforeClose = tabsSnapshotOf();
         const wasActive = tabsBeforeClose?.active === tabId;
-        await closeTab(target.ownerId, tabId).catch(() => {
-        });
-        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
-          activate(target.ownerId, prevActive);
-        }
         const tabsUnchanged = shownTabs !== null && sameTabsSnapshot(tabsBeforeClose, shownTabs);
         const currentUi = ui.getSnapshot();
         const uiUnchanged = shownUi !== null && currentUi.details === shownUi.details && currentUi.view === shownUi.view && currentUi.inbox === shownUi.inbox && currentUi.settings === shownUi.settings && currentUi.rightPanel === shownUi.rightPanel && currentUi.side === shownUi.side && currentUi.task === shownUi.task && currentUi.fileTab === shownUi.fileTab && currentUi.tab === shownUi.tab && currentUi.memory === shownUi.memory;
         const restored = wasActive && tabsUnchanged && uiUnchanged;
+        if (wasActive && prevActive && tabsBeforeClose?.ids.includes(prevActive)) {
+          activate(target.ownerId, prevActive);
+        }
         if (restored) {
           ui.set((state) => state === shownUi ? priorUi : {
             ...state,
@@ -43685,6 +43683,11 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
             tab: priorUi.tab,
             panelYield: priorUi.panelYield
           });
+        }
+        await closeTab(target.ownerId, tabId).catch(() => {
+        });
+        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive) && tabs.getSnapshot()[target.ownerId]?.active !== prevActive) {
+          activate(target.ownerId, prevActive);
         }
         const remainingIds = tabs.getSnapshot()[target.ownerId]?.ids;
         const afterUi = ui.getSnapshot();

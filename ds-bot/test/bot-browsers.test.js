@@ -847,6 +847,35 @@ test('a download canceled after the navigation bound still opens the panel then 
     assert.equal(emptied, 1, 'emptied browser view must invoke onTabsEmptied instead of stranding view: browser')
     assert.equal(ui.getSnapshot().view, 'details')
     void link1Tab
+
+    // Regression: a mounted PanelStrip observing tabs mutations during closeTab redirects
+    // view:'browser' -> 'details' synchronously when the active browser tab vanishes.
+    // openUrlResult must restore priorUi BEFORE closeTab mutates tabs so rollback succeeds.
+    ui.set(closedSidebar)
+    let stripRedirects = 0
+    const unsubStrip = ctl.browsers.tabs.subscribe(() => {
+      const strip = ctl.browsers.tabs.getSnapshot().a
+      const cur = ui.getSnapshot()
+      if (cur.details === 'a' && cur.view === 'browser' && (!strip || strip.ids.length === 0)) {
+        stripRedirects += 1
+        ui.set(state => ({ ...state, view: 'details' }))
+      }
+    })
+    try {
+      const mountedRollback = ctl.actions.browserOpenUrlResult('a', 'https://example.com/mounted-strip.zip', true)
+      await tick()
+      t.mock.timers.tick(8_000)
+      await tick()
+      assert.equal(ui.getSnapshot().details, 'a')
+      assert.equal(ui.getSnapshot().view, 'browser')
+      release('download-canceled')
+      await tick(); await tick()
+      assert.deepEqual(await mountedRollback, { ok: false, fallback: true })
+      assert.equal(stripRedirects, 0, 'priorUi restores before closeTab so mounted PanelStrip never hijacks rollback')
+      assert.equal(ui.getSnapshot(), closedSidebar, 'panel closes cleanly back to priorUi')
+    } finally {
+      unsubStrip()
+    }
   } finally {
     stop()
   }

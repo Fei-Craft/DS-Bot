@@ -997,8 +997,13 @@ export class BotViews {
     if (!entry) return false
     const contents = this.#liveContents(entry)
     if (!contents) return false
-    if (direction === 'back' && contents.canGoBack()) contents.goBack()
-    else if (direction === 'forward' && contents.canGoForward()) contents.goForward()
+    if (direction === 'back' && contents.canGoBack()) {
+      this.#cancelDownloadNavigation(entry)
+      contents.goBack()
+    } else if (direction === 'forward' && contents.canGoForward()) {
+      this.#cancelDownloadNavigation(entry)
+      contents.goForward()
+    }
     return true
   }
 

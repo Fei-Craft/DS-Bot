@@ -814,10 +814,6 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       if (opened !== true) {
         const tabsBeforeClose = tabsSnapshotOf()
         const wasActive = tabsBeforeClose?.active === tabId
-        await closeTab(target.ownerId, tabId).catch(() => {})
-        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
-          activate(target.ownerId, prevActive)
-        }
         const tabsUnchanged = shownTabs !== null && sameTabsSnapshot(tabsBeforeClose, shownTabs)
         const currentUi = ui.getSnapshot()
         const uiUnchanged = shownUi !== null
@@ -832,6 +828,12 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
           && currentUi.tab === shownUi.tab
           && currentUi.memory === shownUi.memory
         const restored = wasActive && tabsUnchanged && uiUnchanged
+        // Restore prior active tab and UI BEFORE closing the provisional tab so a mounted
+        // PanelStrip never observes an externally vanished active browser tab during closeTab
+        // and redirects ui.view to 'details' before rollback can evaluate uiUnchanged.
+        if (wasActive && prevActive && tabsBeforeClose?.ids.includes(prevActive)) {
+          activate(target.ownerId, prevActive)
+        }
         if (restored) {
           ui.set(state => (state === shownUi ? priorUi : {
             ...state,
@@ -842,6 +844,11 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
             tab: priorUi.tab,
             panelYield: priorUi.panelYield,
           }))
+        }
+        await closeTab(target.ownerId, tabId).catch(() => {})
+        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)
+          && tabs.getSnapshot()[target.ownerId]?.active !== prevActive) {
+          activate(target.ownerId, prevActive)
         }
         const remainingIds = tabs.getSnapshot()[target.ownerId]?.ids
         const afterUi = ui.getSnapshot()

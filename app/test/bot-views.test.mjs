@@ -2549,3 +2549,21 @@ test('synchronous loadURL throw during downloadFallback cleans up entry.download
   handlers.get('bot:a')({ preventDefault() { assert.fail('leaked downloadNavigation unexpectedly canceled download') } }, item, contents)
   assert.equal(saved.length, 1)
 })
+
+test('navigateActiveView cancels an in-flight downloadFallback navigation before goBack/goForward', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'NAV-BACK', url: 'https://example.com/one' })
+  manager.place('NAV-BACK', { left: 100, top: 100, width: 400, height: 300 }, true)
+  const wc = views[0].webContents
+  let rejectLoad
+  wc.loadURL = () => new Promise((_, reject) => { rejectLoad = reject })
+  wc.canGoBack = () => true
+  wc.goBack = () => { rejectLoad?.(Object.assign(new Error('ERR_ABORTED'), { errno: -3, code: 'ERR_ABORTED' })) }
+
+  const nav = manager.operate('a', 'navigate', { tabId: 'NAV-BACK', url: 'https://example.com/slow', downloadFallback: true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(manager.navigateActiveView('back', { x: 200, y: 200 }), true)
+  assert.equal(await nav, 'navigation-canceled')
+  assert.equal(entry.downloadNavigation, undefined)
+})
