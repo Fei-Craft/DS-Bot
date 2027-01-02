@@ -1136,3 +1136,47 @@ test('the opening snapshot is byte-budgeted and an oversized single record becom
   assert.ok(!serialized.includes(huge), 'the oversized record text must not pass through unmodified')
   assert.ok(serialized.includes('omitted from the opening snapshot'), 'the oversized record must be replaced by a placeholder')
 });
+
+// #5017 gate round 2: real event shapes carry their payloads outside data.content
+// (assistant/message body in data.message.content, tool results in data.inputs/result),
+// so a placeholder that only rewrites data.content leaves the huge payload in the frame.
+test('the opening snapshot replaces real-shape oversized records with placeholders', async (t) => {
+  const BUDGET = 2 * 1024 * 1024
+  const hugeAssistant = 'y'.repeat(3 * 1024 * 1024)
+  const hugeTool = 'z'.repeat(3 * 1024 * 1024)
+  const record = event => ({ type: 'event', event })
+  const small = seq => record({ type: 'event', seq, time: seq, data: {} })
+  const assistant = record({ type: 'assistant/message', seq: 92, time: 92, data: { message: { role: 'assistant', content: [{ type: 'text', text: hugeAssistant }] } } })
+  const toolResult = record({ type: 'tool/result', seq: 93, time: 93, data: { inputs: { path: 'big.bin' }, result: { content: [{ type: 'text', text: hugeTool }] } } })
+  const opening = {
+    type: 'snapshot',
+    header: { id: 'session-main', cwd: '/bench' },
+    cursor: 100,
+    records: [...Array.from({ length: 10 }, (_, i) => small(50 + i)), assistant, toolResult, small(99)],
+    hasMore: true,
+    projections: { asOfSeq: 100, values: {} },
+    assistantStream: { revision: 1 },
+  }
+  const follow = async function* () {
+    yield opening
+    yield { type: 'event', event: { type: 'event', seq: 101, time: 101, data: {} } }
+  }
+  const page = async () => ({ cursor: 100, records: [], hasMore: true })
+  const { open, stop } = start({ follow, page })
+  t.after(stop)
+  const got = await events(await open('id=session-main&max=40'))
+  const snap = got.find(({ event, data }) => event === 'frame' && data?.type === 'snapshot')?.data
+  assert.ok(snap, 'opening snapshot frame is emitted')
+  const serialized = JSON.stringify(snap)
+  assert.ok(Buffer.byteLength(serialized) <= BUDGET, 'opening snapshot must fit the 2 MiB byte budget')
+  assert.ok(!serialized.includes(hugeAssistant), 'the oversized assistant body must not pass through')
+  assert.ok(!serialized.includes(hugeTool), 'the oversized tool result must not pass through')
+  const phAssistant = snap.records.find(r => r.event?.seq === 92)?.event
+  const phTool = snap.records.find(r => r.event?.seq === 93)?.event
+  assert.equal(phAssistant?.type, 'assistant/message', 'placeholder keeps the event type')
+  assert.equal(phTool?.type, 'tool/result', 'placeholder keeps the event type')
+  assert.ok(Buffer.byteLength(JSON.stringify(phAssistant)) < 64 * 1024, 'assistant placeholder shrinks to a few KB regardless of the original shape')
+  assert.ok(Buffer.byteLength(JSON.stringify(phTool)) < 64 * 1024, 'tool placeholder shrinks to a few KB regardless of the original shape')
+  assert.ok(serialized.includes('omitted from the opening snapshot'), 'oversized records must be replaced by placeholders')
+  assert.deepEqual(snap.snapshotTruncated, { droppedMessages: 2, budgetBytes: BUDGET }, 'both placeholder replacements are counted')
+});
