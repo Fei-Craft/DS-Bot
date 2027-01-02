@@ -116,6 +116,8 @@ const appResolved = new Map([
   ['maplibre-gl', toVitePath(fileURLToPath(import.meta.resolve('maplibre-gl')))],
   ['ds-bot/deep-view/fence-languages', toVitePath(resolve(here, '../ds-bot/src/deep-view/fence-languages.js'))],
   ['ds-bot/deep-view/react', toVitePath(resolve(here, '../ds-bot/src/deep-view/react.js'))],
+  ['ds-bot/browser-url-policy', toVitePath(resolve(here, '../ds-bot/src/shared/browser-url-policy.js'))],
+  ['ds-bot/sidebar-link-url', toVitePath(resolve(here, '../ds-bot/src/shared/sidebar-link-url.js'))],
 ])
 const DSH_PRIMITIVES_SHIMMED_IMPORTS = new Set([
   'clsx',
@@ -214,6 +216,7 @@ const UI_LAZY_ALIASES = new Map([
   ['failed-send-bar.js', lazyTarget('failed-send-bar-lazy.js')],
   ['image-lightbox.js', lazyTarget('image-lightbox-lazy.js')],
   ['markdown-image.js', lazyTarget('markdown-image-lazy.js')],
+  ['modal.js', lazyTarget('modal-lazy.js')],
   ['queue-dock.js', lazyTarget('queue-dock-lazy.js')],
   ['session-rare-rows.js', lazyTarget('session-rare-rows-lazy.js')],
   ['text-selection-overlay.js', lazyTarget('text-selection-overlay-lazy.js')],

@@ -1191,6 +1191,7 @@ var init_zh = __esm({
       "Text width": "正文宽度",
       "Show thinking": "显示思考过程",
       "Enter sends message": "回车发送消息",
+      "Open chat links in the sidebar browser": "在侧边栏浏览器中打开聊天链接",
       "Background work": "后台工作",
       "New part after a break (hours)": "久未对话后换新的一段（小时）",
       "Background commands after (seconds)": "命令转后台（秒）",
@@ -6042,6 +6043,7 @@ var init_ja = __esm({
       "Text width": "本文の幅",
       "Show thinking": "思考プロセスを表示",
       "Enter sends message": "Enter キーでメッセージを送信",
+      "Open chat links in the sidebar browser": "チャットのリンクをサイドバーブラウザで開く",
       "Bring up related memory": "関連するメモリを自動的に参照",
       "Group memory size": "グループメモリの容量",
       "Bot memory size": "Bot メモリの容量",
@@ -11221,6 +11223,7 @@ var init_ko = __esm({
       "Text width": "본문 너비",
       "Show thinking": "사고 과정 표시",
       "Enter sends message": "Enter 키로 메시지 전송",
+      "Open chat links in the sidebar browser": "채팅 링크를 사이드바 브라우저에서 열기",
       "Bring up related memory": "관련 메모리 자동으로 불러오기",
       "Group memory size": "그룹 메모리 용량",
       "Bot memory size": "Bot 메모리 용량",
@@ -16426,6 +16429,7 @@ var init_es = __esm({
       "Text width": "Ancho de texto",
       "Show thinking": "Mostrar razonamiento",
       "Enter sends message": "Enter envía el mensaje",
+      "Open chat links in the sidebar browser": "Abrir los enlaces del chat en el navegador lateral",
       "Bring up related memory": "Traer memoria relacionada",
       "Group memory size": "Tamaño de memoria del grupo",
       "Bot memory size": "Tamaño de memoria del Bot",
@@ -21612,6 +21616,7 @@ var init_fr = __esm({
       "Text width": "Largeur du texte",
       "Show thinking": "Afficher la réflexion",
       "Enter sends message": "Entrée envoie le message",
+      "Open chat links in the sidebar browser": "Ouvrir les liens du chat dans le navigateur latéral",
       "Bring up related memory": "Rappeler automatiquement les souvenirs liés",
       "Group memory size": "Capacité de mémoire du groupe",
       "Bot memory size": "Capacité de mémoire du Bot",
@@ -26791,6 +26796,7 @@ var init_de = __esm({
       "Text width": "Textbreite",
       "Show thinking": "Denkprozess anzeigen",
       "Enter sends message": "Enter sendet Nachricht",
+      "Open chat links in the sidebar browser": "Chat-Links im Seitenleisten-Browser öffnen",
       "Bring up related memory": "Verwandte Erinnerungen automatisch einbeziehen",
       "Group memory size": "Kapazität des Gruppengedächtnisses",
       "Bot memory size": "Kapazität des Bot-Gedächtnisses",
@@ -33582,20 +33588,20 @@ function batchSources(fn2) {
 }
 function createSource(initial) {
   let value = initial;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let notifyScheduled = false;
   let notifyGen = 0;
   const flushNotify = (gen) => {
     if (gen !== notifyGen) return;
     notifyScheduled = false;
-    for (const listener of Array.from(listeners6)) listener();
+    for (const listener of Array.from(listeners7)) listener();
   };
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     set(next) {
@@ -33605,17 +33611,17 @@ function createSource(initial) {
       notifyScheduled = false;
       notifyGen += 1;
       if (batchDepth > 0) {
-        for (const listener of listeners6) {
+        for (const listener of listeners7) {
           let buckets = batchedListeners.get(listener);
           if (buckets === void 0) {
             buckets = /* @__PURE__ */ new Set();
             batchedListeners.set(listener, buckets);
           }
-          buckets.add(listeners6);
+          buckets.add(listeners7);
         }
         return;
       }
-      for (const listener of Array.from(listeners6)) listener();
+      for (const listener of Array.from(listeners7)) listener();
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
     // same microtask (eliminates O(N^2)/O(N^3) selector storms when hundreds of mounted
@@ -33624,7 +33630,7 @@ function createSource(initial) {
       const resolved = typeof next === "function" ? next(value) : next;
       if (resolved === value) return;
       value = resolved;
-      if (listeners6.size === 0 || notifyScheduled) return;
+      if (listeners7.size === 0 || notifyScheduled) return;
       notifyScheduled = true;
       const gen = notifyGen;
       queueMicrotask(() => flushNotify(gen));
@@ -36555,6 +36561,7 @@ function createTeamStore({
     approvalOpen: null,
     inbox: false,
     chatCovered: false,
+    overlayModal: false,
     messageJump: null,
     ...extraUi ?? {}
   });
@@ -40810,16 +40817,16 @@ var addSessionId = (sid, out) => {
   return target;
 };
 function createBus() {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     on(listener) {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     emit(event, data) {
-      for (const listener of listeners6) listener(event, data);
+      for (const listener of listeners7) listener(event, data);
     }
   };
 }
@@ -42783,6 +42790,101 @@ function createFeedController({
   return { onFeed, start, restart };
 }
 
+// src/shared/browser-url-policy.js
+function isMetadataIpv4(a, b2, c, d) {
+  return a === 169 && b2 === 254 || a === 168 && b2 === 63 && c === 129 && d === 16 || a === 100 && b2 === 100 && c === 100 && d === 200;
+}
+function parseIpv4Parts(host) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return null;
+  const parts = match.slice(1).map(Number);
+  return parts.every((n) => n >= 0 && n <= 255) ? parts : null;
+}
+function parseIpv6Bytes(address) {
+  if (!address || !address.includes(":")) return null;
+  const halves = address.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const expandPart = (list) => {
+    const out = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const part = list[i];
+      if (part === "") return null;
+      if (part.includes(".")) {
+        if (i !== list.length - 1) return null;
+        const octets = parseIpv4Parts(part);
+        if (!octets) return null;
+        out.push(octets[0] << 8 | octets[1], octets[2] << 8 | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+        out.push(Number.parseInt(part, 16));
+      }
+    }
+    return out;
+  };
+  const head = expandPart(left);
+  const tail = expandPart(right);
+  if (!head || !tail) return null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0 || halves.length === 1 && missing !== 0) return null;
+  const words = [...head, ...Array(missing).fill(0), ...tail];
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 8; i += 1) {
+    bytes[i * 2] = words[i] >> 8 & 255;
+    bytes[i * 2 + 1] = words[i] & 255;
+  }
+  return bytes;
+}
+function canonicalizeHost(hostname) {
+  const bare3 = String(hostname ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/u, "").replace(/\.$/u, "");
+  if (!bare3) return "";
+  try {
+    const parsed = new URL(`http://${bare3.includes(":") ? `[${bare3}]` : bare3}`);
+    return parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/u, "");
+  } catch {
+    return bare3;
+  }
+}
+function isMetadataHost(hostname) {
+  const host = canonicalizeHost(hostname);
+  if (!host) return false;
+  if (host === "metadata.google.internal" || host === "metadata.goog") return true;
+  const v4 = parseIpv4Parts(host);
+  if (v4) return isMetadataIpv4(v4[0], v4[1], v4[2], v4[3]);
+  const v6 = parseIpv6Bytes(host);
+  if (!v6) return false;
+  if (v6[0] === 254 && (v6[1] & 192) === 128) return true;
+  if (v6[0] === 253 && v6[1] === 0 && v6[2] === 14 && v6[3] === 194 && v6[4] === 0 && v6[5] === 0 && v6[6] === 0 && v6[7] === 0 && v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0 && v6[12] === 0 && v6[13] === 0 && v6[14] === 2 && v6[15] === 84) return true;
+  if (v6[0] === 0 && v6[1] === 100 && v6[2] === 255 && v6[3] === 155 && v6[4] === 0 && v6[5] === 0 && v6[6] === 0 && v6[7] === 0 && v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0) return isMetadataIpv4(v6[12], v6[13], v6[14], v6[15]);
+  if (v6[0] === 0 && v6[1] === 100 && v6[2] === 255 && v6[3] === 155 && v6[4] === 0 && v6[5] === 1) {
+    if (v6[8] === 0) {
+      if (isMetadataIpv4(v6[6], v6[7], v6[9], v6[10])) return true;
+      if (isMetadataIpv4(v6[7], v6[9], v6[10], v6[11])) return true;
+      if (isMetadataIpv4(v6[9], v6[10], v6[11], v6[12])) return true;
+    }
+    return isMetadataIpv4(v6[12], v6[13], v6[14], v6[15]);
+  }
+  for (let i = 0; i < 8; i += 1) if (v6[i] !== 0) return false;
+  const isV4Mapped = v6[8] === 0 && v6[9] === 0 && v6[10] === 255 && v6[11] === 255;
+  const isV4Compat = v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0;
+  const isV4Translated = v6[8] === 255 && v6[9] === 255 && v6[10] === 0 && v6[11] === 0;
+  return (isV4Mapped || isV4Compat || isV4Translated) && isMetadataIpv4(v6[12], v6[13], v6[14], v6[15]);
+}
+var blockedAddress = (url) => URL.canParse(url) && isMetadataHost(new URL(url).hostname);
+var SEARCH_URL = "https://www.bing.com/search?q=";
+function browserAddress(input) {
+  const text = String(input ?? "").trim();
+  if (text === "") return null;
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
+  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
+  const host = text.split(/[/?#]/)[0];
+  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
+  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
+  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
+  return `${SEARCH_URL}${encodeURIComponent(text)}`;
+}
+
 // src/client/bot-browsers.js
 var readPageScriptPromise;
 var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
@@ -42797,7 +42899,6 @@ var MAX_LIVE = 6;
 var READ_TIMEOUT_MS = 1e4;
 var PREVIEW_TIMEOUT_MS = 3e3;
 var RESIZE_LATER_MS = 200;
-var SEARCH_URL = "https://www.bing.com/search?q=";
 var PREVIEW_SCRIPT = `(() => {
   const meta = key => document.querySelector('meta[name="' + key + '"],meta[property="' + key + '"]')?.content ?? ''
   const paragraph = [...document.querySelectorAll('main p, article p, p')].map(node => node.innerText ?? '').find(text => text.trim().length > 40) ?? ''
@@ -42847,22 +42948,22 @@ var normalizeViewChange = (change) => {
   return next;
 };
 function createAppViewProxy(bridge3, botId, tabId) {
-  const listeners6 = /* @__PURE__ */ new Map();
+  const listeners7 = /* @__PURE__ */ new Map();
   const state = { url: "", title: "", loading: false, canGoBack: false, canGoForward: false };
   let readyOnce = false;
   const fire = (name, event = {}) => {
-    for (const listener of listeners6.get(name) ?? []) listener({ type: name, ...event });
+    for (const listener of listeners7.get(name) ?? []) listener({ type: name, ...event });
   };
   return {
     isAppViewProxy: true,
     style: {},
     dataset: {},
     addEventListener(name, listener, options = {}) {
-      listeners6.set(name, [...listeners6.get(name) ?? [], listener]);
+      listeners7.set(name, [...listeners7.get(name) ?? [], listener]);
       options.signal?.addEventListener("abort", () => this.removeEventListener(name, listener), { once: true });
     },
     removeEventListener(name, listener) {
-      listeners6.set(name, (listeners6.get(name) ?? []).filter((item) => item !== listener));
+      listeners7.set(name, (listeners7.get(name) ?? []).filter((item) => item !== listener));
     },
     setAttribute() {
     },
@@ -42884,8 +42985,8 @@ function createAppViewProxy(bridge3, botId, tabId) {
     canGoForward() {
       return state.canGoForward;
     },
-    loadURL(url) {
-      return bridge3.views.navigate(botId, tabId, url);
+    loadURL(url, downloadFallback) {
+      return bridge3.views.navigate(botId, tabId, url, downloadFallback);
     },
     executeJavaScript(script) {
       return bridge3.views.read(botId, tabId, script);
@@ -42931,20 +43032,7 @@ function createAppViewProxy(bridge3, botId, tabId) {
     }
   };
 }
-var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
 var BLOCKED = "Cloud metadata addresses do not open here.";
-var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
-function browserAddress(input) {
-  const text = String(input ?? "").trim();
-  if (text === "") return null;
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return /^https?:\/\//i.test(text) && URL.canParse(text) ? new URL(text).href : null;
-  if (/^(about|javascript|data|file|blob|chrome|devtools|view-source):/i.test(text)) return null;
-  const host = text.split(/[/?#]/)[0];
-  const local = /^(localhost|127(\.\d+){3}|10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|\[[\da-f:]+\])(:\d+)?$/i.test(host);
-  const looksLikeHost = !/\s/.test(text) && (local || /^[^\s.]+(\.[^\s.]+)+(:\d+)?$/.test(host));
-  if (looksLikeHost && URL.canParse(`http://${text}`)) return new URL(`${local ? "http" : "https"}://${text}`).href;
-  return `${SEARCH_URL}${encodeURIComponent(text)}`;
-}
 function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   const views = /* @__PURE__ */ new Map();
   const owner = /* @__PURE__ */ new Map();
@@ -43293,6 +43381,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   async function closeTab(botId, tabId) {
     const state = tabs.getSnapshot()[botId];
     if (state === void 0 || !state.ids.includes(tabId)) return;
+    const entry = views.get(tabId);
+    if (entry?.appView) entry.navSeq = (entry.navSeq ?? 0) + 1;
     await opening.get(tabId)?.catch(() => {
     });
     if (shown === tabId) await show2(null);
@@ -43359,7 +43449,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
     return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
   };
-  async function navigate(tabId, input) {
+  async function navigate(tabId, input, downloadFallback, onAccepted) {
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
       publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });
@@ -43371,24 +43461,41 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     publish2(tabId, { url, loading: true, error: null });
     persist(owner.get(tabId));
     if (entry.appView) {
-      const nav = Promise.resolve().then(() => entry.element.loadURL(url)).then((result) => {
+      const isCurrent = () => views.get(tabId) === entry && entry.navSeq === seq;
+      const canceled = () => downloadFallback && !isCurrent();
+      const nav = Promise.resolve().then(() => entry.element.loadURL(url, downloadFallback)).then((result) => {
+        if (canceled()) return "navigation-canceled";
+        if (result === "download-canceled" || result === "navigation-canceled") return result;
         if (result === false) {
-          if (views.get(tabId) === entry && entry.navSeq === seq) {
+          if (isCurrent()) {
             publish2(tabId, { loading: false, error: "Could not open that page." });
           }
           return false;
         }
         return true;
       }, (error) => {
-        if (isAbortedNavError(error)) return true;
+        if (canceled()) return "navigation-canceled";
+        if (!downloadFallback && isAbortedNavError(error)) return true;
         const message = error instanceof Error && error.message ? error.message : String(error || "Could not open that page.");
-        if (views.get(tabId) === entry && entry.navSeq === seq) {
+        if (isCurrent()) {
           publish2(tabId, { loading: false, error: message });
         }
         return false;
       });
       let timer3;
       try {
+        if (downloadFallback) {
+          const outcome = await Promise.race([
+            nav.then((result) => ({ settled: true, result })),
+            new Promise((resolve2) => {
+              timer3 = setTimeout(() => resolve2({ settled: false }), NAV_SETTLE_MS);
+              timer3.unref?.();
+            })
+          ]);
+          if (outcome.settled) return outcome.result;
+          if (isCurrent()) onAccepted?.();
+          return await nav;
+        }
         return await Promise.race([
           nav,
           new Promise((resolve2) => {
@@ -43449,6 +43556,11 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     navigate,
     command(tabId, name) {
       const entry = views.get(tabId);
+      if (name === "stop" && entry?.appView && pages.getSnapshot()[tabId]?.live) {
+        entry.navSeq = (entry.navSeq ?? 0) + 1;
+        entry.element.stop();
+        return;
+      }
       if (!entry?.ready) return;
       if (name === "back" && entry.element.canGoBack()) entry.element.goBack();
       else if (name === "forward" && entry.element.canGoForward()) entry.element.goForward();
@@ -43499,6 +43611,101 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       const entry = views.get(tabId);
       if (entry?.appView) void Promise.resolve(entry.element.setPreview?.({ clearErrors: true })).catch(() => {
       });
+    },
+    /** Open a URL in a fresh tab for a Bot/Classic owner with provisional panel reveal and safe downloadFallback rollback. */
+    async openUrlResult({ target, url, downloadFallback, targetHolds, panelIntentHolds, ui, clearPendingOpen, yieldBrowser, onTabsEmptied }) {
+      const resolved = browserAddress(url);
+      if (resolved === null || blockedAddress(resolved)) {
+        return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
+      }
+      if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
+      ensureTabs(target.ownerId);
+      const prevActive = tabs.getSnapshot()[target.ownerId]?.active ?? null;
+      const tabId = openTab(target.ownerId);
+      if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+      let panelShown = false;
+      let priorUi = null;
+      let shownUi = null;
+      let shownTabs = null;
+      const tabsSnapshotOf = () => {
+        const strip = tabs.getSnapshot()[target.ownerId];
+        return strip ? { ids: [...strip.ids], active: strip.active ?? null } : null;
+      };
+      const sameTabsSnapshot = (a, b2) => Boolean(
+        a && b2 && a.active === b2.active && a.ids.length === b2.ids.length && a.ids.every((id, index) => id === b2.ids[index])
+      );
+      const showPanel = (provisional = false) => {
+        if (panelShown || !targetHolds() || !panelIntentHolds()) return;
+        if (provisional && tabs.getSnapshot()[target.ownerId]?.active !== tabId) return;
+        panelShown = true;
+        if (provisional) priorUi = ui.getSnapshot();
+        clearPendingOpen();
+        ui.set((state) => ({
+          ...state,
+          inbox: false,
+          details: target.detailsId,
+          view: "browser",
+          renaming: false,
+          tab: null,
+          panelYield: yieldBrowser(state)
+        }));
+        if (provisional) {
+          shownUi = ui.getSnapshot();
+          shownTabs = tabsSnapshotOf();
+        }
+      };
+      let opened;
+      let navError;
+      try {
+        opened = await navigate(tabId, resolved, downloadFallback, downloadFallback ? () => showPanel(true) : void 0);
+        if (opened === "navigation-canceled") return { ok: true };
+        if (opened !== true) navError = pages.getSnapshot()[tabId]?.error;
+      } catch (error) {
+        navError = error instanceof Error ? error.message : String(error);
+      }
+      if (opened !== true) {
+        const tabsBeforeClose = tabsSnapshotOf();
+        const wasActive = tabsBeforeClose?.active === tabId;
+        const tabsUnchanged = shownTabs !== null && sameTabsSnapshot(tabsBeforeClose, shownTabs);
+        const currentUi = ui.getSnapshot();
+        const uiUnchanged = shownUi !== null && currentUi.details === shownUi.details && currentUi.view === shownUi.view && currentUi.inbox === shownUi.inbox && currentUi.settings === shownUi.settings && currentUi.rightPanel === shownUi.rightPanel && currentUi.side === shownUi.side && currentUi.task === shownUi.task && currentUi.fileTab === shownUi.fileTab && currentUi.tab === shownUi.tab && currentUi.memory === shownUi.memory;
+        const restored = wasActive && tabsUnchanged && uiUnchanged;
+        if (wasActive && prevActive && tabsBeforeClose?.ids.includes(prevActive)) {
+          activate(target.ownerId, prevActive);
+        }
+        if (restored) {
+          ui.set((state) => state === shownUi ? priorUi : {
+            ...state,
+            inbox: priorUi.inbox,
+            details: priorUi.details,
+            view: priorUi.view,
+            renaming: priorUi.renaming,
+            tab: priorUi.tab,
+            panelYield: priorUi.panelYield
+          });
+        }
+        await closeTab(target.ownerId, tabId).catch(() => {
+        });
+        const activeAfterClose = tabs.getSnapshot()[target.ownerId]?.active;
+        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive) && (activeAfterClose === tabId || !activeAfterClose)) {
+          activate(target.ownerId, prevActive);
+        }
+        const remainingIds = tabs.getSnapshot()[target.ownerId]?.ids;
+        const afterUi = ui.getSnapshot();
+        if (!remainingIds?.length && (!restored || afterUi.details === target.detailsId && afterUi.view === "browser")) {
+          onTabsEmptied?.(target.ownerId);
+        }
+        if (downloadFallback && opened === "download-canceled") return { ok: false, fallback: true };
+        return { ok: false, error: navError || "Could not open that page." };
+      }
+      if (!targetHolds()) {
+        await closeTab(target.ownerId, tabId).catch(() => {
+        });
+        return { ok: false, error: "This Bot has no browser panel here." };
+      }
+      if (!panelIntentHolds()) return { ok: true };
+      showPanel();
+      return { ok: true };
     },
     /** Pages a read can reach: each Bot's active tab, live and showing a document. */
     openPages() {
@@ -43824,6 +44031,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       ui.set((state) => state.inbox ? { ...state, inbox: false, inboxTarget: null } : state);
     },
     setChatCovered: (covered) => ui.set((state) => Boolean(state.chatCovered) === Boolean(covered) ? state : { ...state, chatCovered: Boolean(covered) }),
+    setOverlayModal: (covered) => ui.set((state) => Boolean(state.overlayModal) === Boolean(covered) ? state : { ...state, overlayModal: Boolean(covered) }),
     finishMessageJump: (jump) => {
       if (jump) ui.set((state) => state.messageJump === jump ? { ...state, messageJump: null } : state);
     },
@@ -44894,6 +45102,23 @@ function createBrowserController({
     return bot ? { ownerId: bot.id, detailsId: id, isClassic: false } : null;
   };
   const ownerOf = resolveOwner ?? defaultResolveOwner;
+  function browserOpenGuards(inst, target, resolveTarget) {
+    const mode = () => surface?.getSnapshot?.()?.mode;
+    const chat = () => {
+      const id = shown?.getSnapshot?.();
+      return chatOfSession(roster.getSnapshot(), id)?.id ?? id ?? null;
+    };
+    const initialMode = mode();
+    const initialChat = chat();
+    const targetHolds = () => {
+      if (currentBrowsers !== inst || roster.getSnapshot().browser === false) return false;
+      const now3 = resolveTarget();
+      return Boolean(now3 && now3.ownerId === target.ownerId && now3.isClassic === target.isClassic);
+    };
+    const seq = pendingOpenSeq;
+    const panelIntentHolds = () => pendingOpenSeq === seq && targetHolds() && mode() === initialMode && chat() === initialChat;
+    return { targetHolds, panelIntentHolds };
+  }
   const actions = {};
   if (hasBrowser) {
     const openBrowserWhenReady = (id, prepareTabs) => {
@@ -44903,19 +45128,7 @@ function createBrowserController({
       clearPendingOpen();
       const seq = pendingOpenSeq;
       const uiAtRequest = ui.getSnapshot();
-      const surfaceAtRequest = surface?.getSnapshot?.()?.mode;
-      const shownChat = (snap, sid) => chatOfSession(snap, sid)?.id ?? sid ?? null;
-      const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null;
-      const stillValid = () => {
-        if (pendingOpenSeq !== seq || currentBrowsers !== inst) return false;
-        const snap = roster.getSnapshot();
-        if (snap.browser === false) return false;
-        if (surface && surface.getSnapshot?.()?.mode !== surfaceAtRequest) return false;
-        if (shown && shownChat(snap, shown.getSnapshot?.()) !== shownAtRequest) return false;
-        const currentTarget = ownerOf(id);
-        if (!currentTarget || currentTarget.ownerId !== target.ownerId || currentTarget.isClassic !== target.isClassic) return false;
-        return true;
-      };
+      const { panelIntentHolds: stillValid } = browserOpenGuards(inst, target, () => ownerOf(id));
       const commit = (browsers) => {
         if (!stillValid()) return null;
         const result = prepareTabs(browsers);
@@ -44966,14 +45179,10 @@ function createBrowserController({
               }
             })
           ];
-          if (typeof surface?.subscribe === "function") {
-            offs.push(surface.subscribe(() => {
-              if (surface.getSnapshot?.()?.mode !== surfaceAtRequest) clearPendingOpen();
-            }));
-          }
-          if (typeof shown?.subscribe === "function") {
-            offs.push(shown.subscribe(() => {
-              if (shownChat(roster.getSnapshot(), shown.getSnapshot?.()) !== shownAtRequest) clearPendingOpen();
+          for (const source of [surface, shown]) {
+            if (typeof source?.subscribe !== "function") continue;
+            offs.push(source.subscribe(() => {
+              if (pendingOpenSeq === seq && !stillValid()) clearPendingOpen();
             }));
           }
           cleanup = () => {
@@ -45039,6 +45248,7 @@ function createBrowserController({
       // `open_browser` (host) and a clicked local-preview link both land here: a fresh
       // tab for that Bot, in its own strip, and the right panel switches to the browser.
       browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then((result) => result.ok),
+      browserOpenUrlResult: openBrowserUrlResult,
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -45082,25 +45292,15 @@ function createBrowserController({
       } : null
     });
   }
-  async function openBrowserUrlResult(botId, url) {
+  async function openBrowserUrlResult(botId, url, downloadFallback) {
+    const noPanel = { ok: false, error: "This Bot has no browser panel here." };
+    if (roster.getSnapshot().browser === false) return noPanel;
     const inst = ensureBrowsers();
-    if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
+    if (!inst || typeof botId !== "string" || botId === "") return noPanel;
     const resolveTarget = () => ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
     const target = resolveTarget();
-    if (!target) return { ok: false, error: "This Bot has no browser panel here." };
-    const resolved = browserAddress(url);
-    if (resolved === null || blockedAddress(resolved)) {
-      return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
-    }
-    const surfaceAtRequest = surface?.getSnapshot?.()?.mode;
-    const shownChat = (snap, id) => chatOfSession(snap, id)?.id ?? id ?? null;
-    const shownAtRequest = shown ? shownChat(roster.getSnapshot(), shown.getSnapshot?.()) : null;
-    const targetHolds = () => {
-      if (currentBrowsers !== inst) return false;
-      const now3 = resolveTarget();
-      return Boolean(now3 && now3.ownerId === target.ownerId && now3.isClassic === target.isClassic);
-    };
-    const panelIntentHolds = () => targetHolds() && (!surface || surface.getSnapshot?.()?.mode === surfaceAtRequest) && (!shown || shownChat(roster.getSnapshot(), shown.getSnapshot?.()) === shownAtRequest);
+    if (!target) return noPanel;
+    const { targetHolds, panelIntentHolds } = browserOpenGuards(inst, target, resolveTarget);
     let browsers = inst;
     if (typeof inst.ready === "function") {
       try {
@@ -45109,40 +45309,18 @@ function createBrowserController({
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     }
-    if (!browsers || !targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
-    browsers.ensureTabs(target.ownerId);
-    const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
-    const tabId = browsers.openTab(target.ownerId);
-    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
-    let opened = false;
-    let navError;
-    try {
-      opened = await browsers.navigate(tabId, resolved) === true;
-      if (!opened) navError = browsers.pages.getSnapshot()[tabId]?.error;
-    } catch (error) {
-      navError = error instanceof Error ? error.message : String(error);
-    }
-    if (!opened) {
-      await browsers.closeTab(target.ownerId, tabId).catch(() => {
-      });
-      if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
-        browsers.activate(target.ownerId, prevActive);
-      }
-      return { ok: false, error: navError || "Could not open that page." };
-    }
-    if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
-    if (!panelIntentHolds()) return { ok: true };
-    clearPendingOpen();
-    ui.set((state) => ({
-      ...state,
-      inbox: false,
-      details: target.detailsId,
-      view: "browser",
-      renaming: false,
-      tab: null,
-      panelYield: yieldBrowser(state)
-    }));
-    return { ok: true };
+    if (!browsers || !targetHolds()) return noPanel;
+    return browsers.openUrlResult({
+      target,
+      url,
+      downloadFallback,
+      targetHolds,
+      panelIntentHolds,
+      ui,
+      clearPendingOpen,
+      yieldBrowser,
+      onTabsEmptied
+    });
   }
   const start = () => {
     if (!hasBrowser) return () => {
@@ -45478,6 +45656,7 @@ function assembleTeamActions({
     },
     // The panel as it was left: the same tab in front, the others beside it.
     openPanel: (id) => {
+      browserCtrl.cancelPendingOpen?.();
       const { view = "details", side: side2 = null, worker = null, fileTab = null, rightPanel } = store.closedPanel(id) ?? {};
       const empty = view === "task" || view === "workspace" && !rightPanel?.tabs?.length;
       ui.set((state) => ({ ...state, inbox: false, details: id, view: empty ? "details" : view, side: side2, worker, fileTab, task: null, renaming: false, tab: null, panelYield: true }));
@@ -52533,13 +52712,13 @@ var isTypingTarget = (node) => {
 };
 var keyCards = /* @__PURE__ */ (() => {
   let count = 0;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
-    subscribe: (fn2) => (listeners6.add(fn2), () => listeners6.delete(fn2)),
+    subscribe: (fn2) => (listeners7.add(fn2), () => listeners7.delete(fn2)),
     getSnapshot: () => count,
     set: (change) => {
       count = change(count);
-      for (const fn2 of listeners6) fn2();
+      for (const fn2 of listeners7) fn2();
     }
   };
 })();
@@ -69218,16 +69397,16 @@ function stepListFocus(event, selector) {
 }
 var keyCards2 = /* @__PURE__ */ (() => {
   let count = 0;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     subscribe: (fn2) => {
-      listeners6.add(fn2);
-      return () => listeners6.delete(fn2);
+      listeners7.add(fn2);
+      return () => listeners7.delete(fn2);
     },
     getSnapshot: () => count,
     set: (change) => {
       count = change(count);
-      for (const fn2 of listeners6) fn2();
+      for (const fn2 of listeners7) fn2();
     }
   };
 })();
@@ -86254,9 +86433,9 @@ function request(sessionId, seq) {
     });
   }
   return new Promise((resolve2) => {
-    const listeners6 = batch.get(seq) ?? [];
-    listeners6.push(resolve2);
-    batch.set(seq, listeners6);
+    const listeners7 = batch.get(seq) ?? [];
+    listeners7.push(resolve2);
+    batch.set(seq, listeners7);
   });
 }
 function useSessionMentions(sessionId, seq) {
@@ -86356,15 +86535,15 @@ function watchNearViewport(scroller, node, onChange) {
   }
   let entry = nearObservers.get(scroller);
   if (!entry) {
-    const listeners6 = /* @__PURE__ */ new Map();
+    const listeners7 = /* @__PURE__ */ new Map();
     const observer2 = new IntersectionObserver((records) => {
       for (let i = 0; i < records.length; i += 1) {
         const rec = records[i];
-        const cb = listeners6.get(rec.target);
+        const cb = listeners7.get(rec.target);
         if (cb) cb(rec.isIntersecting);
       }
     }, { root: scroller, rootMargin: "250px 0px" });
-    entry = { observer: observer2, listeners: listeners6 };
+    entry = { observer: observer2, listeners: listeners7 };
     nearObservers.set(scroller, entry);
   }
   entry.listeners.set(node, onChange);
@@ -86440,14 +86619,14 @@ function retainObserved(node) {
 function watchSize(node, onSize, ownerScroller) {
   if (typeof ResizeObserver !== "function") return () => {
   };
-  const listeners6 = sized.get(node) ?? /* @__PURE__ */ new Set();
-  sized.set(node, listeners6);
-  listeners6.add(onSize);
+  const listeners7 = sized.get(node) ?? /* @__PURE__ */ new Set();
+  sized.set(node, listeners7);
+  listeners7.add(onSize);
   if (ownerScroller) watchedScrollerOf.set(node, ownerScroller);
   const release2 = retainObserved(node);
   return () => {
-    listeners6.delete(onSize);
-    if (listeners6.size === 0) {
+    listeners7.delete(onSize);
+    if (listeners7.size === 0) {
       sized.delete(node);
       watchedScrollerOf.delete(node);
     }
@@ -86461,10 +86640,10 @@ function measureScrollers(targets, precomputedBands) {
   const news = document.querySelector(".bt-news[data-direction=up]")?.getBoundingClientRect();
   const commits = [];
   for (const scroller of targets) {
-    const listeners6 = followers2.get(scroller);
-    if (!listeners6 || listeners6.size === 0) continue;
+    const listeners7 = followers2.get(scroller);
+    if (!listeners7 || listeners7.size === 0) continue;
     const band = precomputedBands?.get(scroller) ?? readingBand(scroller);
-    listeners6.forEach((listener) => {
+    listeners7.forEach((listener) => {
       try {
         const commit = listener(band, news);
         if (typeof commit === "function") commits.push(commit);
@@ -86490,17 +86669,17 @@ function scheduleScroll() {
 }
 function followScroll(scroller, onFrame) {
   if (followers2.size === 0) window.addEventListener("resize", scheduleScroll);
-  const listeners6 = followers2.get(scroller) ?? /* @__PURE__ */ new Set();
-  followers2.set(scroller, listeners6);
-  listeners6.add(onFrame);
-  if (listeners6.size === 1) {
+  const listeners7 = followers2.get(scroller) ?? /* @__PURE__ */ new Set();
+  followers2.set(scroller, listeners7);
+  listeners7.add(onFrame);
+  if (listeners7.size === 1) {
     scroller.addEventListener("scroll", scheduleScroll, { passive: true });
     scrollerReleases.set(scroller, retainObserved(scroller));
   }
   scheduleScroll();
   return () => {
-    listeners6.delete(onFrame);
-    if (listeners6.size === 0) {
+    listeners7.delete(onFrame);
+    if (listeners7.size === 0) {
       followers2.delete(scroller);
       scroller.removeEventListener("scroll", scheduleScroll);
       scrollerReleases.get(scroller)?.();
@@ -115239,24 +115418,24 @@ function dispatchShortcutMouseRecord(binding) {
   return activeMouseRecorder(binding) === true;
 }
 function createShortcutStore({ storage, mac = isMacPlatform() } = {}) {
-  const resolveStorage = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
-  let explicit = loadShortcutOverrides(resolveStorage(), mac);
+  const resolveStorage2 = () => storage !== void 0 ? storage : typeof localStorage === "undefined" ? null : localStorage;
+  let explicit = loadShortcutOverrides(resolveStorage2(), mac);
   let effective = resolveEffectiveOverrides(explicit, mac, "desktop");
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   const notify3 = () => {
-    for (const fn2 of listeners6) fn2();
+    for (const fn2 of listeners7) fn2();
   };
   const commit = (nextExplicit) => {
     explicit = nextExplicit;
     effective = resolveEffectiveOverrides(explicit, mac, "desktop");
-    saveShortcutOverrides(explicit, resolveStorage(), mac);
+    saveShortcutOverrides(explicit, resolveStorage2(), mac);
     notify3();
   };
   return {
     getSnapshot: () => effective,
     subscribe(listener) {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     bindingOf: (id) => effectiveBinding(id, effective),
     isCustomized: (id) => Object.hasOwn(explicit, id),
@@ -118952,7 +119131,7 @@ function callServiceMethod(ctx, serviceName, methodName, ...args) {
 }
 function createSessionStatusSource(ctx) {
   const uiSession = ctx.uiSession;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   const pendingListeners = /* @__PURE__ */ new Set();
   let disposed = false;
   let active = null;
@@ -118968,7 +119147,7 @@ function createSessionStatusSource(ctx) {
   let cachedMerged = EMPTY_SESSION_STATUS;
   const emit = () => {
     if (disposed) return;
-    for (const listener of Array.from(listeners6)) {
+    for (const listener of Array.from(listeners7)) {
       try {
         listener();
       } catch {
@@ -119075,9 +119254,9 @@ function createSessionStatusSource(ctx) {
       subscribe: (listener) => {
         if (disposed) return () => {
         };
-        listeners6.add(listener);
+        listeners7.add(listener);
         return () => {
-          listeners6.delete(listener);
+          listeners7.delete(listener);
         };
       }
     },
@@ -119108,7 +119287,7 @@ function createSessionStatusSource(ctx) {
       cachedStatusRef = void 0;
       cachedPendingRef = void 0;
       cachedMerged = EMPTY_SESSION_STATUS;
-      listeners6.clear();
+      listeners7.clear();
       pendingListeners.clear();
       for (const fiber of fibers.splice(0)) {
         fiber?.dispose?.();
@@ -119407,6 +119586,68 @@ function settingsPreferences(ctx) {
   };
 }
 
+// src/client/chat-link-pref.js
+var CHAT_LINK_OPENING = "ds-bot:chat-link-opening";
+function desktopChatLinkOpeningAvailable(roster, bridge3 = globalThis.dsBotApp) {
+  return roster?.browser === true && typeof bridge3?.setSidebarLinkContext === "function";
+}
+var NO_STORAGE = {};
+var FALLBACK_KEY = /* @__PURE__ */ Symbol.for("dsb:link-pref");
+function resolveStorage(storage) {
+  if (storage !== void 0) return storage ?? NO_STORAGE;
+  try {
+    return globalThis.localStorage ?? NO_STORAGE;
+  } catch {
+    return NO_STORAGE;
+  }
+}
+function readChatLinkOpening(storage) {
+  const store = resolveStorage(storage);
+  const fb = globalThis[FALLBACK_KEY];
+  if (fb && fb.store === store) return fb.value;
+  try {
+    return store?.getItem?.(CHAT_LINK_OPENING) === "system" ? "system" : "sidebar";
+  } catch {
+    return "sidebar";
+  }
+}
+var listeners5 = /* @__PURE__ */ new Set();
+function subscribeChatLinkOpening(listener) {
+  if (typeof listener !== "function") return () => {
+  };
+  listeners5.add(listener);
+  const onStorage = (event) => {
+    if (event?.key === null || event?.key === void 0 || event.key === CHAT_LINK_OPENING) {
+      delete globalThis[FALLBACK_KEY];
+      listener();
+    }
+  };
+  const win = globalThis.window;
+  win?.addEventListener?.("storage", onStorage);
+  return () => {
+    listeners5.delete(listener);
+    win?.removeEventListener?.("storage", onStorage);
+  };
+}
+function writeChatLinkOpening(value, storage) {
+  const next = value === "system" ? "system" : "sidebar";
+  const store = resolveStorage(storage);
+  try {
+    if (typeof store?.setItem !== "function") throw new Error("storage unavailable");
+    store.setItem(CHAT_LINK_OPENING, next);
+    if (globalThis[FALLBACK_KEY]?.store === store) delete globalThis[FALLBACK_KEY];
+  } catch {
+    globalThis[FALLBACK_KEY] = { store, value: next };
+  }
+  for (const listener of [...listeners5]) {
+    try {
+      listener();
+    } catch {
+    }
+  }
+  return next;
+}
+
 // src/client/settings-part.js
 var import_react119 = require("react");
 init_i18n();
@@ -119470,6 +119711,9 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
   const prefs = roster.prefs ?? {};
   const readOnly = Boolean(roster?.readOnly);
   const inAgentMode = Boolean(actions.setSurface && actions.surfaceMode?.() === "agent");
+  const desktopBrowser = desktopChatLinkOpeningAvailable(roster);
+  const [chatLinkOpening, setChatLinkOpening] = (0, import_react119.useState)(() => readChatLinkOpening());
+  (0, import_react119.useEffect)(() => subscribeChatLinkOpening(() => setChatLinkOpening(readChatLinkOpening())), []);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [advancedOpen, setAdvancedOpen] = (0, import_react119.useState)(() => Boolean(openAdvanced));
   (0, import_react119.useEffect)(() => {
@@ -119539,6 +119783,15 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
       ) : dshItem(dsh, "composer-enter"),
+      desktopBrowser ? (0, import_react119.createElement)(
+        SettingRow,
+        { label: t("Open chat links in the sidebar browser"), settingId: "chat-link-opening" },
+        (0, import_react119.createElement)(Switch, {
+          label: t("Open chat links in the sidebar browser"),
+          on: chatLinkOpening === "sidebar",
+          onChange: (sidebar) => setChatLinkOpening(writeChatLinkOpening(sidebar ? "sidebar" : "system"))
+        })
+      ) : null,
       (0, import_react119.createElement)(
         SettingRow,
         { label: t("Always open full settings"), settingId: "settings-expanded" },
@@ -121694,29 +121947,29 @@ var savePrefs = (next) => {
   }
   return next;
 };
-var listeners5 = /* @__PURE__ */ new Set();
+var listeners6 = /* @__PURE__ */ new Set();
 var current = prefsNow();
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
     if (event.key !== null && event.key !== NOTIFY_KEY) return;
     current = prefsNow();
-    for (const run2 of listeners5) run2();
+    for (const run2 of listeners6) run2();
   });
 }
 function useNotifyPrefs() {
   const [, bump] = (0, import_react122.useState)(0);
   (0, import_react122.useEffect)(() => {
     const run2 = () => bump((value) => value + 1);
-    listeners5.add(run2);
+    listeners6.add(run2);
     return () => {
-      listeners5.delete(run2);
+      listeners6.delete(run2);
     };
   }, []);
   return current;
 }
 function changeNotify(change) {
   current = savePrefs(writeNotifyPrefs(current, change));
-  for (const run2 of listeners5) run2();
+  for (const run2 of listeners6) run2();
   return current;
 }
 function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions }) {
@@ -122041,6 +122294,7 @@ var SEARCH_ENTRIES = [
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "chat-link-opening", label: "Open chat links in the sidebar browser", group: "General", section: "Basics", page: "general", icon: "general", settingId: "chat-link-opening", requiresDesktopBrowser: true, keywords: "link links opening sidebar browser chat external system open 链接 侧边栏 浏览器 聊天 打开方式 系统浏览器 外部浏览器" },
   { id: "settings-expanded", label: "Always open full settings", group: "General", section: "Basics", page: "general", icon: "general", settingId: "settings-expanded", keywords: "classic full expanded traditional compact intent bar settings window default open 传统 完整 展开 设置页 默认 传统模式 新版 新版设置 简洁 输入框" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
@@ -122411,7 +122665,8 @@ function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => 
     }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+  const hasDesktopBrowser = desktopChatLinkOpeningAvailable(roster);
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresDesktopBrowser || hasDesktopBrowser) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
     const title = t(entry.label);
     const meta = settingMeta(entry);
     return {
@@ -127410,16 +127665,16 @@ var DIALOG_EXIT_MS = 160;
 var BUSY_PHASES = /* @__PURE__ */ new Set(["checking", "downloading", "verifying", "installing"]);
 function snapshotStore(initial) {
   let value = initial;
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     set: (next) => {
       value = typeof next === "function" ? next(value) : next;
-      for (const listener of [...listeners6]) listener();
+      for (const listener of [...listeners7]) listener();
     }
   };
 }
@@ -127763,7 +128018,7 @@ function sectionOfRoute(page, id, registered) {
   return void 0;
 }
 function settingsShellMirror({ actions, ui, sections }) {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let live2 = true;
   let staged;
   let mirror2;
@@ -127786,7 +128041,7 @@ function settingsShellMirror({ actions, ui, sections }) {
     const next = derive();
     if (mirror2 !== void 0 && next.open === mirror2.open && next.activeId === mirror2.activeId) return;
     mirror2 = next;
-    for (const listener of Array.from(listeners6)) {
+    for (const listener of Array.from(listeners7)) {
       try {
         listener();
       } catch {
@@ -127834,9 +128089,9 @@ function settingsShellMirror({ actions, ui, sections }) {
   return {
     getSnapshot: () => mirror2,
     subscribe: (listener) => {
-      listeners6.add(listener);
+      listeners7.add(listener);
       return () => {
-        listeners6.delete(listener);
+        listeners7.delete(listener);
       };
     },
     actions: mirrorActions,
@@ -127844,7 +128099,7 @@ function settingsShellMirror({ actions, ui, sections }) {
       live2 = false;
       offUi();
       offSections();
-      listeners6.clear();
+      listeners7.clear();
     }
   };
 }
@@ -143305,7 +143560,7 @@ var POLL_MS3 = 2e3;
 var BACKOFF_MAX_MS = 3e4;
 var MERGE_MS = 400;
 function createFileSession(read) {
-  const listeners6 = /* @__PURE__ */ new Set();
+  const listeners7 = /* @__PURE__ */ new Set();
   let state = { status: "loading", text: null, revision: null, base: null, baseRevision: null, reviewed: false, error: null, truncated: false, updatedAt: 0 };
   let order = 0;
   let applied = 0;
@@ -143313,7 +143568,7 @@ function createFileSession(read) {
   let running = null;
   const publish2 = (next) => {
     state = { ...state, ...next };
-    for (const listener of listeners6) listener();
+    for (const listener of listeners7) listener();
   };
   const classify2 = (error) => {
     const code = String(error?.code ?? "");
@@ -143359,8 +143614,8 @@ function createFileSession(read) {
   return {
     getSnapshot: () => state,
     subscribe: (listener) => {
-      listeners6.add(listener);
-      return () => listeners6.delete(listener);
+      listeners7.add(listener);
+      return () => listeners7.delete(listener);
     },
     poll,
     markReviewed: () => {
@@ -143370,7 +143625,7 @@ function createFileSession(read) {
     // The wait before the next read: the tick, stretched after misses.
     delay: () => Math.min(POLL_MS3 * 2 ** Math.min(failures, 4), BACKOFF_MAX_MS),
     stop: () => {
-      listeners6.clear();
+      listeners7.clear();
     }
   };
 }
@@ -144545,6 +144800,74 @@ function rectsOverlap(a, b2) {
   return a.width > 0 && a.height > 0 && b2.width > 0 && b2.height > 0 && a.left < b2.right && a.right > b2.left && a.top < b2.bottom && a.bottom > b2.top;
 }
 
+// src/shared/sidebar-link-url.js
+var MENTION_HOSTS = /* @__PURE__ */ new Set(["bots.local", "bot.mention.invalid"]);
+var hostName = (url) => canonicalizeHost(url.hostname);
+function isLoopbackOrUnspecifiedHost(host) {
+  if (!host) return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host === "0.0.0.0" || host.startsWith("127.")) return true;
+  const v6 = parseIpv6Bytes(host);
+  if (!v6) return false;
+  for (let i = 0; i < 8; i += 1) if (v6[i] !== 0) return false;
+  const isAllZero = v6.every((b2) => b2 === 0);
+  if (isAllZero) return true;
+  const isLoopbackV6 = v6.slice(0, 15).every((b2) => b2 === 0) && v6[15] === 1;
+  if (isLoopbackV6) return true;
+  const isV4Mapped = v6[8] === 0 && v6[9] === 0 && v6[10] === 255 && v6[11] === 255;
+  const isV4Compat = v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0;
+  const isV4Translated = v6[8] === 255 && v6[9] === 255 && v6[10] === 0 && v6[11] === 0;
+  if (!isV4Mapped && !isV4Compat && !isV4Translated) return false;
+  return v6[12] === 127 || v6[12] === 0 && v6[13] === 0 && v6[14] === 0 && v6[15] === 0;
+}
+function isAppHost(url, origin) {
+  if (!URL.canParse(origin)) return false;
+  const base = new URL(origin);
+  if (url.port !== base.port) return false;
+  const name = hostName(url);
+  return name === hostName(base) || isLoopbackOrUnspecifiedHost(name);
+}
+var credentialFree = (url) => url.username === "" && url.password === "";
+function isBlockedSidebarAddress(url, origin) {
+  return !credentialFree(url) || isAppHost(url, origin) || isMetadataHost(url.hostname);
+}
+function sidebarLinkUrl(raw, origin) {
+  if (!URL.canParse(origin) || typeof raw !== "string" || /[\u0000-\u001f\u007f]/u.test(raw)) return null;
+  const text = raw.trim();
+  if (!/^https?:\/\//iu.test(text) || !URL.canParse(text)) return null;
+  const url = new URL(text);
+  return !MENTION_HOSTS.has(hostName(url)) && !isBlockedSidebarAddress(url, origin) ? url.href : null;
+}
+function isLoopbackIpv4(host) {
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  return Number(match[1]) <= 255 && Number(match[2]) <= 255 && Number(match[3]) <= 255;
+}
+function isPrivateLanIpv4(host) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const [a, b2, c, d] = match.slice(1).map(Number);
+  if (a > 255 || b2 > 255 || c > 255 || d > 255) return false;
+  if (a === 10) return true;
+  if (a === 192 && b2 === 168) return true;
+  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
+  return false;
+}
+function isLocalPreviewUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed2 = rawUrl.trim();
+  if (trimmed2 === "") return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed2);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
+  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
+}
+
 // src/client/browser-preview.js
 var PREVIEW_VIEWPORTS = [
   ["fit", null],
@@ -144581,36 +144904,6 @@ function nextAppearance(current2) {
 function nextZoom(current2) {
   const index = PREVIEW_ZOOMS.indexOf(Number(current2));
   return PREVIEW_ZOOMS[(index + 1) % PREVIEW_ZOOMS.length];
-}
-function isLoopbackIpv4(host) {
-  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  return Number(match[1]) <= 255 && Number(match[2]) <= 255 && Number(match[3]) <= 255;
-}
-function isPrivateLanIpv4(host) {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  const [a, b2, c, d] = match.slice(1).map(Number);
-  if (a > 255 || b2 > 255 || c > 255 || d > 255) return false;
-  if (a === 10) return true;
-  if (a === 192 && b2 === 168) return true;
-  if (a === 172 && b2 >= 16 && b2 <= 31) return true;
-  return false;
-}
-function isLocalPreviewUrl(rawUrl) {
-  if (typeof rawUrl !== "string") return false;
-  const trimmed2 = rawUrl.trim();
-  if (trimmed2 === "") return false;
-  let parsed;
-  try {
-    parsed = new URL(trimmed2);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
-  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
 }
 var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
   try {
@@ -147410,6 +147703,13 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const releaseNotesPendingHere = roster.ready === true && !roster.readOnly && rnCurrent !== null && rnPending.length > 0 && settledClaimVersion !== rnCurrent && typeof actions.claimReleaseNotes === "function";
   const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.groupActivity && !ui.shortcuts && !opening && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere && !ui.announcements && !announcementsOpen && !announcementsTarget;
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? "notice" : null, DIALOG_EXIT_MS2);
+  const localModalOpen = Boolean(autoReleaseNotes || announcementsOpen || noticeOpen);
+  (0, import_react170.useEffect)(() => {
+    actions.setOverlayModal?.(localModalOpen);
+    return () => {
+      if (localModalOpen) actions.setOverlayModal?.(false);
+    };
+  }, [actions, localModalOpen]);
   const canAutoRelease = roster.ready === true && !roster.readOnly && pageVisible && rnCurrent !== null && rnPending.length > 0 && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.inbox && !ui.palette && !ui.groupSearch && !ui.exchange && !ui.groupActivity && !ui.shortcuts && !opening && !noticeOpen && !ui.releaseNotes && !ui.announcements && !announcementsOpen && autoReleaseNotes === null && claimedVersionRef.current !== rnCurrent && typeof actions.claimReleaseNotes === "function";
   (0, import_react170.useEffect)(() => {
     if (!canAutoRelease) return void 0;
