@@ -471,7 +471,9 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   }))
   const scoped = scopedRoute(currentRoute)
   const scopedModels = scoped ? choicesFor(currentRoute) : undefined
-  const scopedLoaded = scoped && scopedResultFor(currentRoute) !== undefined
+  // A default-only passive OpenCode reply cannot tell a missing model from a failed probe;
+  // only mark the shown model unserved once a real workspace model list has loaded.
+  const scopedLoaded = scoped && scopedResultFor(currentRoute) !== undefined && hasLocalModels(scopedModels, currentRoute)
   const served = scoped ? scopedModels.find(model => model.ref === current) : servedOf(roster, current)
   const shownBase = modelOf({ ...bot, model: current }, scoped ? { models: [...scopedModels, ...(roster.models ?? [])] } : roster)
   const shown = scopedLoaded && !served ? { ...shownBase, served: false } : shownBase

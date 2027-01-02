@@ -1005,6 +1005,33 @@ test('a default-only passive OpenCode reply does not wipe an already-shown think
   view.unmount()
 })
 
+test('a full workspace OpenCode list without the current model marks it unavailable', async () => {
+  const route = 'local-opencode'
+  const current = `${route}/current`
+  const actions = {
+    agentModels: async () => [{ id: 'default', name: 'CLI default' }, { id: 'other', name: 'Other' }],
+    efforts: async () => ({ efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' }),
+    workspaceModelKeys: async () => ({}),
+  }
+  const roster = {
+    models: [{ ref: current, provider: route, id: 'current', name: 'Current' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: current, effort: 'high', workDir: '/repo-a' },
+    roster, actions, run: p => p, workDir: '/repo-a', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  await settle()
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  const trigger = nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0]
+  assert.equal(trigger.props['data-missing'], '', 'trigger marks current model unavailable once real workspace choices omit it')
+  assert.ok(textOf(trigger).includes('not available'), 'trigger label shows not available')
+  assert.equal(nodes(view.tree, node => classOf(node) === 'bt-model-effort').length, 0, 'slider clears when model is unserved in loaded workspace list')
+  view.unmount()
+})
+
 test('an invalidation re-read is not swallowed behind a manual refresh', async () => {
   const codex = 'local-codex-cli'
   const opencode = 'local-opencode'
