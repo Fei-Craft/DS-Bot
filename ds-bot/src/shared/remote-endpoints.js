@@ -118,6 +118,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // On-demand lookup of resolved show_view snapshots for local desktop and plugin cells;
   // paired phones and browsers receive pre-projected views through chat/room-chat/earlier/feed.
   'resolved-views',
+  // Short-lived same-origin HTTP download tickets bind to this browser window's
+  // session cookie and authority; paired phones/browsers stay on `file-download`.
+  'presented-download-ticket',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

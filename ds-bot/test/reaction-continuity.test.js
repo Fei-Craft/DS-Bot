@@ -880,18 +880,19 @@ for (const entry of ['plugin handoff', 'session-aware opener']) {
     }
     if (entry === 'session-aware opener') actions.openFile = target => opens.push(target)
 
+    const TICKET = 'A'.repeat(43)
     const { __testCall, document, URL, Blob, atob } = sandbox
     t.after(() => Object.assign(sandbox, { __testCall, document, URL, Blob, atob }))
     sandbox.__testCall = async (endpoint, body) => {
-      assert.equal(endpoint, 'file-download')
+      assert.equal(endpoint, 'presented-download-ticket')
       downloads.push(plain(body))
       if (body.index === 3) throw new Error('This file is no longer available')
-      return { mime: 'text/markdown', bytes: 'b2s=', name: 'report.md' }
+      return { ticket: TICKET }
     }
     sandbox.document = {
       ...document,
       body: { ...document.body, append() {} },
-      createElement: () => ({ click() { clicked.push(this.download) }, remove() {} }),
+      createElement: () => ({ click() { clicked.push({ href: this.href, download: this.download }) }, remove() {} }),
     }
     sandbox.URL = { createObjectURL: () => 'blob:test' }
     sandbox.Blob = globalThis.Blob
@@ -960,12 +961,12 @@ for (const entry of ['plugin handoff', 'session-aware opener']) {
       assert.deepEqual(downloads, [])
       await opens[0].onUnavailable()
     }
-    assert.deepEqual(downloads, [{ sessionId: previous, seq: 7, index: 2, offset: 0 }])
-    assert.deepEqual(clicked, ['report.md'])
+    assert.deepEqual(downloads, [{ sessionId: previous, seq: 7, index: 2 }])
+    assert.deepEqual(clicked, [{ href: `api/bot/presented-download?ticket=${TICKET}`, download: '' }])
     if (handoff) {
       button(tree, 'Open Copy of report.md').props.onClick()
       await tick()
-      assert.deepEqual(downloads.at(-1), { sessionId: previous, seq: 7, index: 3, offset: 0 })
+      assert.deepEqual(downloads.at(-1), { sessionId: previous, seq: 7, index: 3 })
       assert.deepEqual(notices, ['Could not save this file'])
     }
   })

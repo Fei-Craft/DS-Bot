@@ -31115,6 +31115,524 @@ var init_i18n = __esm({
   }
 });
 
+// src/shared/failure-reason.js
+function isAuthLikeFailure(code, status) {
+  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
+  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
+  const numeric2 = Number(status);
+  return numeric2 === 401 || numeric2 === 403;
+}
+function shouldShowProviderReason(code, status, message) {
+  if (isAuthLikeFailure(code, status)) return false;
+  if (typeof code !== "string" || code === "") return true;
+  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
+  if (code === "LOCAL_AGENT_MISSING") return typeof message === "string" && LOCAL_AGENT_PROFILE_REMOVED.test(message.trim());
+  return !Object.hasOwn(FAILURE_SHORT_LABELS, code);
+}
+function jsonEmbeddedReason(text) {
+  const jsonStart = text.search(/[{[]/);
+  if (jsonStart < 0 || jsonStart > 0 && !/[:\s]$/.test(text.slice(0, jsonStart))) return "";
+  const candidate = text.slice(jsonStart);
+  try {
+    const picked = pickJsonReason(JSON.parse(candidate));
+    if (picked !== "") return picked;
+    return "";
+  } catch {
+    const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
+    if (match !== null) return decodeJsonString(match[1]);
+    const cut = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u]))*)(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.exec(candidate);
+    if (cut === null) return "";
+    const partial = decodeJsonString(cut[1]).trim();
+    return partial === "" ? "" : `${partial}…`;
+  }
+}
+function htmlEmbeddedReason(text) {
+  const start = text.search(/<(?:!doctype|html|head|body)\b/i);
+  if (start < 0 || start > 0 && !/[:\s]$/.test(text.slice(0, start))) return "";
+  const page = text.slice(start);
+  const title = /<title[^>]*>([^<]+)<\/title>/i.exec(page)?.[1]?.trim();
+  return title || stripHtmlTags(page);
+}
+function extractEmbeddedReason(rawText, { code } = {}) {
+  let text = rawText.trim();
+  if (text === "") return "";
+  const exactCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : void 0;
+  for (let guard = 0; guard < 6 && text !== ""; guard += 1) {
+    if (exactCode !== void 0) {
+      const own = new RegExp(`^${escapeRegExp(exactCode)}(?:\\s+\\d{3})?\\s*:\\s*`).exec(text);
+      if (own !== null) {
+        text = text.slice(own[0].length).trim();
+        continue;
+      }
+    }
+    const direct = structuredReason(text);
+    if (direct !== "") {
+      text = direct;
+      continue;
+    }
+    const status = STATUS_PREFIX.exec(text);
+    if (status !== null) {
+      const rest = text.slice(status[0].length);
+      if (structuredReason(rest) !== "" || CLASS_PREFIX.test(rest) || FOREIGN_PREFIX.test(rest) || /^\s*</.test(rest)) {
+        text = rest.trim();
+        continue;
+      }
+    }
+    const klass = CLASS_PREFIX.exec(text);
+    if (klass !== null) {
+      text = text.slice(klass[0].length).trim();
+      continue;
+    }
+    const foreign = FOREIGN_PREFIX.exec(text);
+    if (foreign !== null) {
+      const rest = text.slice(foreign[0].length).trim();
+      if (foreign[2] !== void 0 || structuredReason(rest) !== "") {
+        text = rest;
+        continue;
+      }
+    }
+    break;
+  }
+  return stripRequestId(text.replace(/\s+/g, " ")).trim();
+}
+function extractLocalAgentDetail(message) {
+  const stripped = message.trim();
+  for (const pattern of LOCAL_AGENT_DETAIL_WRAPPERS) {
+    const match = pattern.exec(stripped);
+    if (match === null) continue;
+    const [, prefix, inner] = match;
+    let cleanedInner = dropHostGuidance(extractEmbeddedReason(inner) || inner.trim().replace(/\s+/g, " "));
+    if (HTML_TAG.test(cleanedInner)) cleanedInner = stripHtmlTags(cleanedInner);
+    if (cleanedInner === "" || RAW_JSON_PAYLOAD.test(cleanedInner)) return prefix.replace(/:\s*$/, "").trim();
+    return `${prefix}${cleanedInner}`.replace(/\s+/g, " ").trim();
+  }
+  return null;
+}
+function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
+  if (typeof raw !== "string") return "";
+  const text = raw.trim();
+  if (text === "") return "";
+  let extracted;
+  if (LOCAL_AGENT_HOST_REASON_CODES.has(code)) {
+    const withoutCode = typeof code === "string" ? text.replace(new RegExp(`^${escapeRegExp(code)}(?:\\s+\\d{3})?\\s*:\\s*`), "").trim() : text;
+    extracted = extractLocalAgentDetail(withoutCode) ?? extractEmbeddedReason(withoutCode, { code });
+  } else {
+    extracted = extractEmbeddedReason(text, { code });
+  }
+  if (extracted === "" || RAW_JSON_PAYLOAD.test(extracted) || GENERIC_NOISE_MESSAGE.test(extracted) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(extracted)) return "";
+  return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
+}
+var LOCAL_AGENT_FAILURE_CODES, LOCAL_AGENT_HOST_REASON_CODES, LOCAL_AGENT_DETAIL_WRAPPERS, LOCAL_AGENT_PROFILE_REMOVED, FAILURE_SHORT_LABELS, DETAIL_BEARING_CODES, PROVIDER_REASON_MAX, CLASS_PREFIX, STATUS_PREFIX, FOREIGN_PREFIX, escapeRegExp, pickJsonReason, decodeJsonString, stripHtmlTags, HTML_TAG, structuredReason, stripRequestId, HOST_GUIDANCE_TAILS, dropHostGuidance, RAW_JSON_PAYLOAD, GENERIC_NOISE_MESSAGE;
+var init_failure_reason = __esm({
+  "src/shared/failure-reason.js"() {
+    LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
+      "LOCAL_AGENT_MISSING",
+      "LOCAL_AGENT_SIGNIN",
+      "LOCAL_AGENT_QUOTA",
+      "LOCAL_AGENT_BUSY",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_ERROR",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST"
+    ]);
+    LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
+      "LOCAL_AGENT_MISSING",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST"
+    ]);
+    LOCAL_AGENT_DETAIL_WRAPPERS = [
+      /^(.+? did not switch to the model .+?:\s+)([\s\S]+?)(\.\s*Pick another model in the Bot's settings\.?)?$/,
+      /^(.+? could not start:\s+)([\s\S]+)()$/,
+      /^(.+? stopped reading input:\s+)([\s\S]+)()$/,
+      /^(.+? exited with code [^:]+:\s+)([\s\S]+)()$/,
+      /^(.+? exited on [^:]+:\s+)([\s\S]+)()$/,
+      /^(.+? exited \([^)]+\):\s+)([\s\S]+)()$/,
+      /^(.+? exited:\s+)([\s\S]+)()$/
+    ];
+    LOCAL_AGENT_PROFILE_REMOVED = /\bstopped: the local agent profile was removed\.?\s*$/;
+    FAILURE_SHORT_LABELS = {
+      MISSING_CREDENTIAL: "The model has no API key",
+      INVALID_CREDENTIAL: "The API key is not in the right format",
+      AUTH: "The API key was rejected",
+      CONTENT_POLICY: "The model service blocked the content",
+      CONTENT_REFUSED: "The model service refused the content",
+      INPUT_CONTENT_BLOCKED: "The model service blocked this input",
+      QUOTA: "The account is out of quota",
+      ACCOUNT_QUOTA: "The account is out of quota",
+      ACCOUNT_SIGN_IN_REQUIRED: "The DeepSeek account needs a sign-in",
+      ACCOUNT_SIGNED_OUT: "The DeepSeek account is signed out",
+      ACCOUNT_TOKEN_INVALID: "The DeepSeek account sign-in has expired",
+      RATE_LIMIT: "Too many requests to the model",
+      CONTEXT_WINDOW_EXCEEDED: "The conversation is too long for the model",
+      IMAGE_REQUEST_TOO_LARGE: "An image in the request is too large for the model service",
+      REQUEST_TOO_LARGE: "The request is too large for the model service",
+      TOOL_HISTORY_INVALID: "The conversation history has an incomplete tool call",
+      LOCAL_AGENT_SESSION_LOST: "The local agent session could not be resumed",
+      LOCAL_AGENT_MISSING: "The local agent is not available",
+      LOCAL_AGENT_SIGNIN: "The local agent needs a sign-in",
+      LOCAL_AGENT_QUOTA: "The local agent is out of quota",
+      LOCAL_AGENT_BUSY: "The local agent is busy right now",
+      LOCAL_AGENT_EXIT: "The local agent closed unexpectedly",
+      LOCAL_AGENT_ERROR: "The local agent failed",
+      LOCAL_AGENT_MODEL: "The local agent could not switch to that model",
+      LOCAL_AGENT_MODE: "The local agent could not switch permission mode",
+      INVALID_REQUEST: "The model service refused the request",
+      BAD_REQUEST: "The model service refused the request",
+      SERVER: "The model service failed",
+      NO_ADAPTER: "The model service this Bot is set to no longer exists",
+      UNKNOWN_MODEL: "This model is unavailable or not found",
+      MODEL_UNSUPPORTED: "This model is not supported by the provider",
+      UNSUPPORTED_CONTENT: "This model does not support part of the message",
+      UNSUPPORTED_OPTION: "This model does not support one of the request settings",
+      UNSUPPORTED_REASONING_EFFORT: "This model does not support the chosen thinking level",
+      EMPTY_RESPONSE: "The model returned an empty reply",
+      STREAM_CLOSED: "The connection closed before the model finished",
+      INVALID_TOOL_ARGUMENTS: "The model returned an unreadable reply",
+      MALFORMED_RESPONSE: "The model returned an unreadable reply",
+      INVALID_REPLAY_STATE: "The conversation history could not be replayed",
+      INVALID_CONFIG: "The model configuration is invalid",
+      CLIENT_UPGRADE_REQUIRED: "DS Bot needs to be updated to use this model service",
+      TIMEOUT: "The model took too long to answer",
+      TRANSPORT: "Could not reach the model service",
+      INTERRUPTED: "DeepSeek Harness stopped before this turn finished",
+      MODEL_SWITCH_COMPACTION_FAILED: "The conversation could not be compacted for the model switch",
+      TURN_PAUSED_LOOP: "Paused to prevent a repeating loop",
+      TURN_PAUSED_SWITCH_LIMIT: "Paused after repeated automatic part switches",
+      COORDINATION: "The team coordination service hit an error",
+      SESSION: "Its group conversation could not open",
+      SESSION_RESET: "Its group conversation could not open, so it starts a new one next time"
+    };
+    DETAIL_BEARING_CODES = /* @__PURE__ */ new Set([
+      "INVALID_REQUEST",
+      "BAD_REQUEST",
+      "PI_AI_ERROR",
+      "UNKNOWN",
+      "SERVER",
+      "UNSUPPORTED_CONTENT",
+      "UNSUPPORTED_OPTION",
+      "UNSUPPORTED_REASONING_EFFORT",
+      "INVALID_CONFIG",
+      "INVALID_REPLAY_STATE",
+      "LOCAL_AGENT_ERROR",
+      "LOCAL_AGENT_EXIT",
+      "LOCAL_AGENT_MODEL",
+      "LOCAL_AGENT_MODE",
+      "LOCAL_AGENT_SESSION_LOST",
+      "COORDINATION",
+      "SESSION",
+      "SESSION_RESET"
+    ]);
+    PROVIDER_REASON_MAX = 180;
+    CLASS_PREFIX = /^(?:BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|APIConnectionError|APIError|LlmError|Error)\s*:\s*/i;
+    STATUS_PREFIX = /^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i;
+    FOREIGN_PREFIX = /^([A-Z][A-Z0-9_]{2,})(?:\s+(\d{3}))?\s*:\s*/;
+    escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    pickJsonReason = (value, depth = 0) => {
+      if (depth > 4 || value === null || value === void 0) return "";
+      if (typeof value === "string") return value.trim();
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const picked = pickJsonReason(item, depth + 1);
+          if (picked !== "") return picked;
+        }
+        return "";
+      }
+      if (typeof value !== "object") return "";
+      if (value.error !== void 0) {
+        const nested = pickJsonReason(value.error, depth + 1);
+        if (nested !== "") return nested;
+      }
+      if (Array.isArray(value.errors)) {
+        const nested = pickJsonReason(value.errors, depth + 1);
+        if (nested !== "") return nested;
+      }
+      for (const key of ["message", "msg", "detail", "error_description", "reason"]) {
+        if (typeof value[key] === "string" && value[key].trim() !== "") return value[key].trim();
+      }
+      const code = typeof value.code === "string" ? value.code.trim() : "";
+      const type = typeof value.type === "string" ? value.type.trim() : "";
+      if (code !== "" && !/^invalid_request_error$/i.test(code)) return code;
+      if (type !== "" && !/^(?:error|invalid_request_error)$/i.test(type)) return type;
+      return "";
+    };
+    decodeJsonString = (body) => {
+      try {
+        return JSON.parse(`"${body}"`);
+      } catch {
+        return body;
+      }
+    };
+    stripHtmlTags = (text) => text.replace(/<[^>]*>/g, " ").replace(/<[^>]*$/, " ").replace(/\s+/g, " ").trim();
+    HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i;
+    structuredReason = (text) => jsonEmbeddedReason(text) || htmlEmbeddedReason(text);
+    stripRequestId = (text) => text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
+    HOST_GUIDANCE_TAILS = [
+      /(?:^|\s+)Pick another model in the Bot's settings\.?\s*$/i,
+      /(?:^|\s+)Pick a permission preset for this Session\.?\s*$/i
+    ];
+    dropHostGuidance = (text) => {
+      for (const tail of HOST_GUIDANCE_TAILS) {
+        if (tail.test(text)) return text.replace(tail, "").trim();
+      }
+      return text;
+    };
+    RAW_JSON_PAYLOAD = /^(?:(?:HTTP\s*)?\d{3}(?::\s*|\s+))?(?:\{|\[(?:\s*\{|\s*"|\s*\]))/i;
+    GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
+  }
+});
+
+// src/client/diagnostics.js
+function noteClientError(where, error) {
+  if (error !== null && typeof error === "object") {
+    if (noted.has(error)) return;
+    noted.add(error);
+  }
+  const message = String(error?.message ?? error ?? "error").slice(0, 300);
+  const code = typeof error?.code === "string" ? error.code : void 0;
+  const text = `${where}: ${message}`;
+  const now3 = Date.now();
+  const last = entries.at(-1);
+  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
+    last.time = now3;
+    last.count = (last.count ?? 1) + 1;
+    return;
+  }
+  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
+  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
+}
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+function extractProviderReason(raw, code, status) {
+  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
+  const extracted = extractFailureReason(raw, { code, max: false });
+  if (extracted === "") return "";
+  const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
+  return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
+}
+function failureLabel(code, message, status) {
+  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
+  return knownFailure(code) ?? (message || code || t("Unknown error"));
+}
+function failureLabelWithStatus(code, status, message) {
+  const authLike = isAuthLikeFailure(code, status);
+  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractProviderReason(message, code, status) || message || code || t("Unknown error"));
+  if (status === void 0 || status === null || status === "") return base;
+  const codeText = String(status);
+  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
+}
+function issueUrl(base, { what = "", diagnostics }) {
+  const text = what.trim().slice(0, WHAT_MAX);
+  const title = text.split("\n")[0].slice(0, 80);
+  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
+  const full2 = build(diagnostics);
+  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
+  const facts2 = build(`${diagnostics.split("\n\n")[0]}
+
+${REST_NOTE}`);
+  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
+}
+var MAX, REPEAT_MS, entries, noted, markNoted, quietly, clearClientErrors, clientErrors, HOST_REASON_CODES, knownFailure, URL_LIMIT, WHAT_MAX, PASTE_NOTE, REST_NOTE;
+var init_diagnostics = __esm({
+  "src/client/diagnostics.js"() {
+    init_i18n();
+    init_failure_reason();
+    MAX = 30;
+    REPEAT_MS = 5 * 60 * 1e3;
+    entries = [];
+    noted = /* @__PURE__ */ new WeakSet();
+    markNoted = (error) => {
+      if (error !== null && typeof error === "object") noted.add(error);
+      return error;
+    };
+    quietly = (where) => (error) => noteClientError(where, error);
+    clearClientErrors = () => {
+      entries.length = 0;
+    };
+    clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
+    HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
+    knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
+    URL_LIMIT = 7e3;
+    WHAT_MAX = 2e3;
+    PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
+    REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+  }
+});
+
+// src/client/rpc-error.js
+function isAbortError(error) {
+  return Boolean(error && error.name === "AbortError");
+}
+function isTransportFailure(error) {
+  if (!error || isAbortError(error)) return false;
+  if (error.transport === true) return true;
+  const code = typeof error.code === "string" ? error.code : "";
+  return TRANSPORT_ERROR_CODES.has(code) || SERVER_HTTP_ERROR_CODE.test(code);
+}
+function deliveryPhaseOf(error) {
+  if (isAbortError(error)) return DELIVERY_PHASE.NOT_DELIVERED;
+  if (error?.phase === DELIVERY_PHASE.NOT_DELIVERED || error?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+    return error.phase;
+  }
+  if (error?.code === "bot/unavailable" || error?.code === "bot/internal") return DELIVERY_PHASE.DELIVERED_UNKNOWN;
+  if (isTransportFailure(error)) return DELIVERY_PHASE.DELIVERED_UNKNOWN;
+  return DELIVERY_PHASE.NOT_DELIVERED;
+}
+function classifyRpcFailure(error) {
+  if (isAbortError(error)) {
+    return { code: null, transport: false, phase: DELIVERY_PHASE.NOT_DELIVERED, aborted: true };
+  }
+  const code = typeof error?.code === "string" && error.code !== "" ? error.code : null;
+  const transport = isTransportFailure(error);
+  const phase = deliveryPhaseOf(error);
+  return { code, transport, phase };
+}
+var DELIVERY_PHASE, TRANSPORT_ERROR_CODES, SERVER_HTTP_ERROR_CODE;
+var init_rpc_error = __esm({
+  "src/client/rpc-error.js"() {
+    DELIVERY_PHASE = Object.freeze({
+      NOT_DELIVERED: "not-delivered",
+      DELIVERED_UNKNOWN: "delivered-unknown"
+    });
+    TRANSPORT_ERROR_CODES = /* @__PURE__ */ new Set([
+      "NETWORK",
+      "HTTP_408",
+      "HTTP_500",
+      "HTTP_502",
+      "HTTP_503",
+      "HTTP_504",
+      "gateway/internal",
+      "gateway/timeout",
+      "gateway/unavailable",
+      "bot/network"
+    ]);
+    SERVER_HTTP_ERROR_CODE = /^HTTP_5\d\d$/;
+  }
+});
+
+// src/client/api.js
+function setApiTransport(transport) {
+  customTransport = typeof transport === "function" ? transport : null;
+}
+function hasDirectHttpTransport() {
+  if (customTransport !== null) return false;
+  const protocol = typeof globalThis !== "undefined" ? globalThis.location?.protocol : void 0;
+  if (typeof protocol === "string" && protocol !== "" && protocol !== "http:" && protocol !== "https:") return false;
+  return true;
+}
+function callKeepalive(endpoint, payload) {
+  if (customTransport !== null) return;
+  try {
+    if (typeof fetch !== "function") return;
+    void fetch(ROUTE, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ endpoint, payload: payload ?? null }),
+      keepalive: true
+    }).catch(() => {
+    });
+  } catch {
+  }
+}
+var ROUTE, REFUSALS, GATEWAY_TRANSPORT_CODES, customTransport, call;
+var init_api = __esm({
+  "src/client/api.js"() {
+    init_i18n();
+    init_diagnostics();
+    init_rpc_error();
+    ROUTE = "api/bot";
+    REFUSALS = /* @__PURE__ */ new Set([
+      "bot/refused",
+      "bot/invalid",
+      "bot/read-only",
+      "bot/not-found",
+      "bot/stale",
+      "bot/browser-off",
+      "bot/forbidden",
+      "bot/session-corrupt"
+    ]);
+    GATEWAY_TRANSPORT_CODES = /* @__PURE__ */ new Set(["gateway/internal", "gateway/timeout", "gateway/unavailable"]);
+    customTransport = null;
+    call = async (endpoint, payload, signal) => {
+      if (customTransport !== null) return customTransport(endpoint, payload, signal);
+      const offlineBeforeSend = typeof navigator !== "undefined" && navigator.onLine === false;
+      let response;
+      try {
+        response = await fetch(ROUTE, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ endpoint, payload: payload ?? null }),
+          signal
+        });
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        const phase = offlineBeforeSend ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
+        noteClientError(endpoint, Object.assign(new Error(`network error: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
+        throw markNoted(Object.assign(new Error(t("Could not reach DSH. Check that it is still running.")), { code: "NETWORK", transport: true, phase, cause: error }));
+      }
+      if (!response.ok) {
+        const status = response.status;
+        const transport = status >= 500 || status === 408;
+        const phase = transport ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED;
+        const error = Object.assign(new Error(hostText(`HTTP ${status}`)), {
+          code: `HTTP_${status}`,
+          status,
+          transport,
+          phase
+        });
+        noteClientError(endpoint, error);
+        throw error;
+      }
+      let result;
+      try {
+        result = await response.json();
+      } catch (error) {
+        if (error?.name === "AbortError") throw error;
+        const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
+        noteClientError(endpoint, Object.assign(new Error(`invalid response: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
+        throw markNoted(Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase, cause: error }));
+      }
+      const hasStructuredError = result?.error !== null && typeof result?.error === "object" && !Array.isArray(result.error) && typeof result.error.code === "string" && result.error.code !== "";
+      if (result === null || typeof result !== "object" || Array.isArray(result) || typeof result.ok !== "boolean" || result.ok === false && !hasStructuredError || result.ok === true && endpoint === "send" && result.value !== true) {
+        const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
+        const error = Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase });
+        noteClientError(endpoint, error);
+        throw markNoted(error);
+      }
+      if (!result.ok) {
+        const code = result.error.code;
+        const message = hostText(result.error.message ?? "Request failed");
+        const transport = GATEWAY_TRANSPORT_CODES.has(code);
+        const phase = REFUSALS.has(code) ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
+        const error = Object.assign(
+          new Error(code === "bot/internal" ? `${message} ${t("Settings → Feedback has the details.")}` : message),
+          {
+            code,
+            ...transport ? { transport: true } : {},
+            phase,
+            ...result.error.details !== void 0 ? { details: result.error.details } : {}
+          }
+        );
+        if (!REFUSALS.has(code)) {
+          noteClientError(endpoint, Object.assign(new Error(result.error.message ?? "Request failed"), { code }));
+          markNoted(error);
+        }
+        throw error;
+      }
+      return result.value;
+    };
+  }
+});
+
 // src/shared/mentions.js
 function parseFenceLead(value, lineStart, fencePos) {
   let i = lineStart;
@@ -31698,14 +32216,45 @@ function skipOptionalTitleAndClose(text, from) {
   }
   return -1;
 }
+function normalizeFileUrlPath(dest) {
+  if (!FILE_SCHEME_PREFIX_RE.test(dest) || dest.includes("\\")) return null;
+  const rest = dest.slice(7);
+  let pathStart = rest.length;
+  for (let k = 0; k < rest.length; k += 1) {
+    const c = rest[k];
+    if (c === "/" || c === "#" || c === "?") {
+      pathStart = k;
+      break;
+    }
+  }
+  const authority = rest.slice(0, pathStart).toLowerCase();
+  if (authority !== "" && authority !== "localhost") return null;
+  const target = rest.slice(pathStart);
+  const hashIndex = target.indexOf("#");
+  const rawPath = hashIndex === -1 ? target : target.slice(0, hashIndex);
+  const fragment = hashIndex === -1 ? "" : target.slice(hashIndex);
+  if (rawPath === "" || rawPath.startsWith("//") || target.includes("?")) return null;
+  if (hasControlChars(fragment, 32) || /%(?![0-9a-fA-F]{2})/.test(fragment)) return null;
+  if (/%(?![0-9a-fA-F]{2})/.test(rawPath)) return null;
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+  if (hasControlChars(decodedPath) || decodedPath.startsWith("//") || decodedPath.includes("\\")) return null;
+  return rawPath.replace(FILE_URL_DRIVE_PREFIX_RE, "$1:") + fragment;
+}
 function normalizeFileLinks(text) {
-  if (typeof text !== "string" || !text.includes("](") || !WINDOWS_DRIVE_LINK_RE.test(text)) return text;
+  if (typeof text !== "string" || !text.includes("](")) return text;
+  if (!WINDOWS_DRIVE_LINK_RE.test(text) && !text.includes("file://") && !FILE_SCHEME_LINK_RE.test(text)) return text;
   let out = "";
   let cursor = 0;
   let i = 0;
   let atLineStart = true;
   let canIndentCode = true;
   let fence = null;
+  const openLabels = [];
   while (i < text.length) {
     if (atLineStart) {
       const end = lineEnd(text, i);
@@ -31717,18 +32266,21 @@ function normalizeFileLinks(text) {
         continue;
       }
       if (isBlankLine(text, i, end)) {
+        openLabels.length = 0;
         i = end;
         canIndentCode = true;
         continue;
       }
       const opened = fenceOpen(line);
       if (opened !== null) {
+        openLabels.length = 0;
         fence = opened;
         i = end;
         canIndentCode = false;
         continue;
       }
       if (canIndentCode && /^(?: {4}|\t)/.test(line)) {
+        openLabels.length = 0;
         i = end;
         continue;
       }
@@ -31753,59 +32305,67 @@ function normalizeFileLinks(text) {
       i = ticksEnd;
       continue;
     }
-    if (ch === "]" && text[i + 1] === "(" && !isEscaped(text, i)) {
-      const destStart = skipLinkWs(text, i + 2);
-      let destInnerStart = destStart;
-      let destInnerEnd = -1;
-      let afterDest = -1;
-      if (text[destStart] === "<") {
-        destInnerStart = destStart + 1;
-        let j = destInnerStart;
-        while (j < text.length && text[j] !== ">" && text[j] !== "\n" && text[j] !== "\r") {
-          if (text[j] === "\\" && j + 1 < text.length && !DRIVE_BACKSLASH_PATH.test(text.slice(destInnerStart, destInnerStart + 3))) {
-            j += 2;
+    if (ch === "[" && !isEscaped(text, i)) {
+      openLabels.push(text[i - 1] === "!" && !isEscaped(text, i - 1));
+    }
+    if (ch === "]" && !isEscaped(text, i)) {
+      const hasOpenLabel = openLabels.length > 0;
+      const isImage = hasOpenLabel && openLabels.pop() === true;
+      if (hasOpenLabel && text[i + 1] === "(") {
+        const destStart = skipLinkWs(text, i + 2);
+        let destInnerStart = destStart;
+        let destInnerEnd = -1;
+        let afterDest = -1;
+        if (text[destStart] === "<") {
+          destInnerStart = destStart + 1;
+          let j = destInnerStart;
+          while (j < text.length && text[j] !== ">" && text[j] !== "\n" && text[j] !== "\r") {
+            if (text[j] === "\\" && j + 1 < text.length && !DRIVE_BACKSLASH_PATH.test(text.slice(destInnerStart, destInnerStart + 3))) {
+              j += 2;
+              continue;
+            }
+            j += 1;
+          }
+          if (text[j] === ">") {
+            destInnerEnd = j;
+            afterDest = j + 1;
+          }
+        } else {
+          const isWinDrive = DRIVE_BACKSLASH_PATH.test(text.slice(destStart, destStart + 3));
+          let j = destStart;
+          let depth = 0;
+          while (j < text.length) {
+            const c = text[j];
+            if (c === " " || c === "	" || c === "\n" || c === "\r") break;
+            if (!isWinDrive && c === "\\" && j + 1 < text.length) {
+              j += 2;
+              continue;
+            }
+            if (c === "(") depth += 1;
+            else if (c === ")") {
+              if (depth === 0) break;
+              depth -= 1;
+            }
+            j += 1;
+          }
+          if (j > destStart && depth === 0) {
+            destInnerEnd = j;
+            afterDest = j;
+          }
+        }
+        if (afterDest !== -1) {
+          const linkEnd = skipOptionalTitleAndClose(text, afterDest);
+          if (linkEnd !== -1) {
+            const dest = text.slice(destInnerStart, destInnerEnd);
+            const normalized2 = DRIVE_BACKSLASH_PATH.test(dest) ? dest.replace(/\\/g, "/") : isImage ? null : normalizeFileUrlPath(dest);
+            if (normalized2 !== null) {
+              out += text.slice(cursor, destInnerStart) + normalized2;
+              cursor = destInnerEnd;
+            }
+            i = linkEnd;
+            atLineStart = text[i - 1] === "\n";
             continue;
           }
-          j += 1;
-        }
-        if (text[j] === ">") {
-          destInnerEnd = j;
-          afterDest = j + 1;
-        }
-      } else {
-        const isWinDrive = DRIVE_BACKSLASH_PATH.test(text.slice(destStart, destStart + 3));
-        let j = destStart;
-        let depth = 0;
-        while (j < text.length) {
-          const c = text[j];
-          if (c === " " || c === "	" || c === "\n" || c === "\r") break;
-          if (!isWinDrive && c === "\\" && j + 1 < text.length) {
-            j += 2;
-            continue;
-          }
-          if (c === "(") depth += 1;
-          else if (c === ")") {
-            if (depth === 0) break;
-            depth -= 1;
-          }
-          j += 1;
-        }
-        if (j > destStart && depth === 0) {
-          destInnerEnd = j;
-          afterDest = j;
-        }
-      }
-      if (afterDest !== -1) {
-        const linkEnd = skipOptionalTitleAndClose(text, afterDest);
-        if (linkEnd !== -1) {
-          const dest = text.slice(destInnerStart, destInnerEnd);
-          if (DRIVE_BACKSLASH_PATH.test(dest)) {
-            out += text.slice(cursor, destInnerStart) + dest.replace(/\\/g, "/");
-            cursor = destInnerEnd;
-          }
-          i = linkEnd;
-          atLineStart = text[i - 1] === "\n";
-          continue;
         }
       }
     }
@@ -32016,7 +32576,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, FILE_SCHEME_LINK_RE, FILE_SCHEME_PREFIX_RE, FILE_URL_DRIVE_PREFIX_RE, hasControlChars, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -32037,6 +32597,16 @@ var init_text = __esm({
     };
     isBlankLine = (text, start, end) => /^[ \t]*\r?\n?$/.test(text.slice(start, end));
     WINDOWS_DRIVE_LINK_RE = /[A-Za-z]:\\/;
+    FILE_SCHEME_LINK_RE = /file:\/\//i;
+    FILE_SCHEME_PREFIX_RE = /^file:\/\//i;
+    FILE_URL_DRIVE_PREFIX_RE = /^\/([A-Za-z])(?::|%3a)(?=\/)/i;
+    hasControlChars = (value, maxCode = 31) => {
+      for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= maxCode || code === 127) return true;
+      }
+      return false;
+    };
     MAX_DATE_MS = 864e13;
     dateFormatters = /* @__PURE__ */ new Map();
     clock = clockTime;
@@ -32482,6 +33052,216 @@ var init_read_page = __esm({
   }
 });
 
+// src/shared/file-chunks.js
+function decodeBase64Bytes(b64) {
+  if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(b64, "base64");
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+  return out;
+}
+async function* fileChunks(call2, target, options = {}) {
+  const { callBinary, signal, onProgress } = options;
+  const pipeline = Math.max(1, Math.min(2, Number.isInteger(options.pipeline) ? options.pipeline : callBinary ? 2 : 1));
+  const internalAbort = new AbortController();
+  const onCallerAbort = () => internalAbort.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) internalAbort.abort(signal.reason);
+    else signal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  const effectiveSignal = internalAbort.signal;
+  const fetchChunk = async (offset, version2, chunkSignal = effectiveSignal) => {
+    chunkSignal.throwIfAborted?.();
+    if (callBinary) {
+      const { value, binary: binary2 } = await callBinary(
+        "file-download",
+        { ...target, offset, binary: true, ...version2 === void 0 ? {} : { version: version2 } },
+        void 0,
+        { signal: chunkSignal }
+      );
+      const bytes = binary2 instanceof Uint8Array ? binary2 : decodeBase64Bytes(value.bytes ?? "");
+      return { part: value, bytes };
+    }
+    const part = await call2("file-download", { ...target, offset, ...version2 === void 0 ? {} : { version: version2 } });
+    return { part, bytes: decodeBase64Bytes(part.bytes ?? "") };
+  };
+  try {
+    const first = await fetchChunk(0, void 0);
+    if (first.part.nextOffset === void 0) {
+      onProgress?.(first.bytes.length, first.part.size ?? first.bytes.length);
+      yield { ...first.part, data: first.bytes };
+      return;
+    }
+    if (first.part.nextOffset !== first.bytes.length || first.part.done !== true && first.bytes.length === 0) {
+      throw new Error("This file is no longer available");
+    }
+    const totalSize = first.part.size;
+    const version2 = first.part.version;
+    const chunkStep = first.bytes.length;
+    onProgress?.(first.part.nextOffset, totalSize ?? first.part.nextOffset);
+    yield { ...first.part, data: first.bytes };
+    if (first.part.done === true) return;
+    let expectedOffset = first.part.nextOffset;
+    const canPipeline = pipeline > 1 && Number.isSafeInteger(totalSize) && totalSize > expectedOffset && chunkStep > 0;
+    if (canPipeline) {
+      const queue2 = [];
+      let nextReqOffset = expectedOffset;
+      let fellBackToSequential = false;
+      const enqueue = () => {
+        while (queue2.length < pipeline && nextReqOffset < totalSize) {
+          const reqOffset = nextReqOffset;
+          nextReqOffset += chunkStep;
+          const itemAbort = new AbortController();
+          const onParentAbort = () => itemAbort.abort(effectiveSignal.reason);
+          if (effectiveSignal.aborted) itemAbort.abort(effectiveSignal.reason);
+          else effectiveSignal.addEventListener("abort", onParentAbort, { once: true });
+          const promise = fetchChunk(reqOffset, version2, itemAbort.signal).finally(() => {
+            effectiveSignal.removeEventListener("abort", onParentAbort);
+          });
+          promise.catch(() => {
+          });
+          queue2.push({ reqOffset, promise, abort: () => itemAbort.abort() });
+        }
+      };
+      enqueue();
+      try {
+        while (queue2.length > 0) {
+          const head = queue2.shift();
+          const { part, bytes } = await head.promise;
+          if (part.nextOffset !== expectedOffset + bytes.length || part.done !== true && bytes.length === 0 || version2 !== void 0 && version2 !== part.version) {
+            throw new Error("This file is no longer available");
+          }
+          expectedOffset = part.nextOffset;
+          onProgress?.(expectedOffset, part.size ?? expectedOffset);
+          if (part.done === true) {
+            yield { ...part, data: bytes };
+            return;
+          }
+          if (bytes.length !== chunkStep) {
+            while (queue2.length > 0) queue2.shift().abort();
+            yield { ...part, data: bytes };
+            fellBackToSequential = true;
+            break;
+          }
+          enqueue();
+          yield { ...part, data: bytes };
+        }
+      } finally {
+        while (queue2.length > 0) queue2.shift().abort();
+      }
+      if (!fellBackToSequential) {
+        throw new Error("This file is no longer available");
+      }
+    }
+    for (; ; ) {
+      const { part, bytes } = await fetchChunk(expectedOffset, version2);
+      if (part.nextOffset !== expectedOffset + bytes.length || part.done !== true && bytes.length === 0 || version2 !== void 0 && version2 !== part.version) {
+        throw new Error("This file is no longer available");
+      }
+      expectedOffset = part.nextOffset;
+      onProgress?.(expectedOffset, part.size ?? expectedOffset);
+      yield { ...part, data: bytes };
+      if (part.done === true) return;
+    }
+  } finally {
+    internalAbort.abort();
+    signal?.removeEventListener?.("abort", onCallerAbort);
+  }
+}
+var init_file_chunks = __esm({
+  "src/shared/file-chunks.js"() {
+  }
+});
+
+// src/client/file-download.js
+var file_download_exports = {};
+__export(file_download_exports, {
+  PRESENTED_DOWNLOAD_ROUTE: () => PRESENTED_DOWNLOAD_ROUTE,
+  PRESENTED_TICKET_ENDPOINT: () => PRESENTED_TICKET_ENDPOINT,
+  downloadPresentedFile: () => downloadPresentedFile,
+  hasDirectHttpOrigin: () => hasDirectHttpOrigin,
+  presentedDownloadHref: () => presentedDownloadHref,
+  savePresentedChunks: () => savePresentedChunks,
+  shouldFallbackToChunks: () => shouldFallbackToChunks
+});
+function hasDirectHttpOrigin(scope = typeof globalThis !== "undefined" ? globalThis : void 0) {
+  const protocol = scope?.location?.protocol;
+  if (typeof protocol !== "string" || protocol === "") return true;
+  return protocol === "http:" || protocol === "https:";
+}
+function presentedDownloadHref(ticket) {
+  return `${PRESENTED_DOWNLOAD_ROUTE}?ticket=${encodeURIComponent(ticket)}`;
+}
+function shouldFallbackToChunks(error) {
+  if (error?.code === "bot/not-found" && typeof error?.message === "string" && error.message.includes(`Unknown endpoint ${PRESENTED_TICKET_ENDPOINT}`)) return true;
+  if (error?.code === "bot/read-only") return true;
+  if (error?.code === "HTTP_404" || error?.code === "HTTP_405" || error?.code === "HTTP_501") return true;
+  return false;
+}
+function clickDownloadLink({ href, download: download3 }, doc) {
+  const link = Object.assign(doc.createElement("a"), { href, download: download3 });
+  doc.body.append(link);
+  link.click();
+  link.remove();
+}
+async function savePresentedChunks(target, options = {}) {
+  const callImpl = options.callImpl ?? call;
+  const doc = options.doc ?? document;
+  const urlApi = options.urlApi ?? URL;
+  const BlobClass = options.BlobCtor ?? Blob;
+  const schedule = options.setTimeoutFn ?? setTimeout;
+  const parts = [];
+  let saved;
+  for await (const part of fileChunks(callImpl, target)) {
+    parts.push(part.data);
+    saved = part;
+  }
+  if (saved === void 0) throw new Error("This file is no longer available");
+  const url = urlApi.createObjectURL(new BlobClass(parts, { type: saved.mime }));
+  clickDownloadLink({ href: url, download: saved.name }, doc);
+  schedule(() => urlApi.revokeObjectURL(url), 1e4);
+  return { mode: "blob" };
+}
+async function downloadPresentedFile(target, options = {}) {
+  if (target === null || typeof target !== "object" || typeof target.sessionId !== "string" || target.sessionId === "" || !Number.isInteger(target.seq) || !Number.isInteger(target.index)) {
+    throw Object.assign(new Error("This file is no longer available"), { code: "bot/invalid" });
+  }
+  const coordinates = { sessionId: target.sessionId, seq: target.seq, index: target.index };
+  const callImpl = options.callImpl ?? call;
+  const doc = options.doc ?? document;
+  const scope = options.scope ?? (typeof globalThis !== "undefined" ? globalThis : void 0);
+  const fallbackOptions = { callImpl, doc, urlApi: options.urlApi, BlobCtor: options.BlobCtor, setTimeoutFn: options.setTimeoutFn };
+  const transportDirect = typeof hasDirectHttpTransport === "function" ? hasDirectHttpTransport() && hasDirectHttpOrigin(scope) : hasDirectHttpOrigin(scope);
+  if (options.directHttp !== false && (options.directHttp === true || transportDirect)) {
+    let ticketReply;
+    try {
+      ticketReply = await callImpl(PRESENTED_TICKET_ENDPOINT, coordinates);
+    } catch (error) {
+      if (!shouldFallbackToChunks(error)) throw error;
+      return savePresentedChunks(coordinates, fallbackOptions);
+    }
+    const ticket = ticketReply?.ticket;
+    if (typeof ticket === "string" && TICKET_RE.test(ticket)) {
+      clickDownloadLink({ href: presentedDownloadHref(ticket), download: "" }, doc);
+      return { mode: "http" };
+    }
+  }
+  return savePresentedChunks(coordinates, fallbackOptions);
+}
+var PRESENTED_TICKET_ENDPOINT, PRESENTED_DOWNLOAD_ROUTE, TICKET_RE;
+var init_file_download = __esm({
+  "src/client/file-download.js"() {
+    init_file_chunks();
+    init_api();
+    PRESENTED_TICKET_ENDPOINT = "presented-download-ticket";
+    PRESENTED_DOWNLOAD_ROUTE = "api/bot/presented-download";
+    TICKET_RE = /^[A-Za-z0-9_-]{43}$/;
+  }
+});
+
 // src/shared/new-part-syntax.js
 function parseNewPartLine(line) {
   const trimmed2 = String(line ?? "").trim();
@@ -32864,489 +33644,6 @@ __export(index_exports, {
   inject: () => inject
 });
 module.exports = __toCommonJS(index_exports);
-
-// src/shared/failure-reason.js
-var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
-  "LOCAL_AGENT_MISSING",
-  "LOCAL_AGENT_SIGNIN",
-  "LOCAL_AGENT_QUOTA",
-  "LOCAL_AGENT_BUSY",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_ERROR",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST"
-]);
-var LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
-  "LOCAL_AGENT_MISSING",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST"
-]);
-var LOCAL_AGENT_DETAIL_WRAPPERS = [
-  /^(.+? did not switch to the model .+?:\s+)([\s\S]+?)(\.\s*Pick another model in the Bot's settings\.?)?$/,
-  /^(.+? could not start:\s+)([\s\S]+)()$/,
-  /^(.+? stopped reading input:\s+)([\s\S]+)()$/,
-  /^(.+? exited with code [^:]+:\s+)([\s\S]+)()$/,
-  /^(.+? exited on [^:]+:\s+)([\s\S]+)()$/,
-  /^(.+? exited \([^)]+\):\s+)([\s\S]+)()$/,
-  /^(.+? exited:\s+)([\s\S]+)()$/
-];
-var LOCAL_AGENT_PROFILE_REMOVED = /\bstopped: the local agent profile was removed\.?\s*$/;
-var FAILURE_SHORT_LABELS = {
-  MISSING_CREDENTIAL: "The model has no API key",
-  INVALID_CREDENTIAL: "The API key is not in the right format",
-  AUTH: "The API key was rejected",
-  CONTENT_POLICY: "The model service blocked the content",
-  CONTENT_REFUSED: "The model service refused the content",
-  INPUT_CONTENT_BLOCKED: "The model service blocked this input",
-  QUOTA: "The account is out of quota",
-  ACCOUNT_QUOTA: "The account is out of quota",
-  ACCOUNT_SIGN_IN_REQUIRED: "The DeepSeek account needs a sign-in",
-  ACCOUNT_SIGNED_OUT: "The DeepSeek account is signed out",
-  ACCOUNT_TOKEN_INVALID: "The DeepSeek account sign-in has expired",
-  RATE_LIMIT: "Too many requests to the model",
-  CONTEXT_WINDOW_EXCEEDED: "The conversation is too long for the model",
-  IMAGE_REQUEST_TOO_LARGE: "An image in the request is too large for the model service",
-  REQUEST_TOO_LARGE: "The request is too large for the model service",
-  TOOL_HISTORY_INVALID: "The conversation history has an incomplete tool call",
-  LOCAL_AGENT_SESSION_LOST: "The local agent session could not be resumed",
-  LOCAL_AGENT_MISSING: "The local agent is not available",
-  LOCAL_AGENT_SIGNIN: "The local agent needs a sign-in",
-  LOCAL_AGENT_QUOTA: "The local agent is out of quota",
-  LOCAL_AGENT_BUSY: "The local agent is busy right now",
-  LOCAL_AGENT_EXIT: "The local agent closed unexpectedly",
-  LOCAL_AGENT_ERROR: "The local agent failed",
-  LOCAL_AGENT_MODEL: "The local agent could not switch to that model",
-  LOCAL_AGENT_MODE: "The local agent could not switch permission mode",
-  INVALID_REQUEST: "The model service refused the request",
-  BAD_REQUEST: "The model service refused the request",
-  SERVER: "The model service failed",
-  NO_ADAPTER: "The model service this Bot is set to no longer exists",
-  UNKNOWN_MODEL: "This model is unavailable or not found",
-  MODEL_UNSUPPORTED: "This model is not supported by the provider",
-  UNSUPPORTED_CONTENT: "This model does not support part of the message",
-  UNSUPPORTED_OPTION: "This model does not support one of the request settings",
-  UNSUPPORTED_REASONING_EFFORT: "This model does not support the chosen thinking level",
-  EMPTY_RESPONSE: "The model returned an empty reply",
-  STREAM_CLOSED: "The connection closed before the model finished",
-  INVALID_TOOL_ARGUMENTS: "The model returned an unreadable reply",
-  MALFORMED_RESPONSE: "The model returned an unreadable reply",
-  INVALID_REPLAY_STATE: "The conversation history could not be replayed",
-  INVALID_CONFIG: "The model configuration is invalid",
-  CLIENT_UPGRADE_REQUIRED: "DS Bot needs to be updated to use this model service",
-  TIMEOUT: "The model took too long to answer",
-  TRANSPORT: "Could not reach the model service",
-  INTERRUPTED: "DeepSeek Harness stopped before this turn finished",
-  MODEL_SWITCH_COMPACTION_FAILED: "The conversation could not be compacted for the model switch",
-  TURN_PAUSED_LOOP: "Paused to prevent a repeating loop",
-  TURN_PAUSED_SWITCH_LIMIT: "Paused after repeated automatic part switches",
-  COORDINATION: "The team coordination service hit an error",
-  SESSION: "Its group conversation could not open",
-  SESSION_RESET: "Its group conversation could not open, so it starts a new one next time"
-};
-var DETAIL_BEARING_CODES = /* @__PURE__ */ new Set([
-  "INVALID_REQUEST",
-  "BAD_REQUEST",
-  "PI_AI_ERROR",
-  "UNKNOWN",
-  "SERVER",
-  "UNSUPPORTED_CONTENT",
-  "UNSUPPORTED_OPTION",
-  "UNSUPPORTED_REASONING_EFFORT",
-  "INVALID_CONFIG",
-  "INVALID_REPLAY_STATE",
-  "LOCAL_AGENT_ERROR",
-  "LOCAL_AGENT_EXIT",
-  "LOCAL_AGENT_MODEL",
-  "LOCAL_AGENT_MODE",
-  "LOCAL_AGENT_SESSION_LOST",
-  "COORDINATION",
-  "SESSION",
-  "SESSION_RESET"
-]);
-function isAuthLikeFailure(code, status) {
-  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
-  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
-  const numeric2 = Number(status);
-  return numeric2 === 401 || numeric2 === 403;
-}
-function shouldShowProviderReason(code, status, message) {
-  if (isAuthLikeFailure(code, status)) return false;
-  if (typeof code !== "string" || code === "") return true;
-  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
-  if (code === "LOCAL_AGENT_MISSING") return typeof message === "string" && LOCAL_AGENT_PROFILE_REMOVED.test(message.trim());
-  return !Object.hasOwn(FAILURE_SHORT_LABELS, code);
-}
-var PROVIDER_REASON_MAX = 180;
-var CLASS_PREFIX = /^(?:BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|APIConnectionError|APIError|LlmError|Error)\s*:\s*/i;
-var STATUS_PREFIX = /^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i;
-var FOREIGN_PREFIX = /^([A-Z][A-Z0-9_]{2,})(?:\s+(\d{3}))?\s*:\s*/;
-var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var pickJsonReason = (value, depth = 0) => {
-  if (depth > 4 || value === null || value === void 0) return "";
-  if (typeof value === "string") return value.trim();
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const picked = pickJsonReason(item, depth + 1);
-      if (picked !== "") return picked;
-    }
-    return "";
-  }
-  if (typeof value !== "object") return "";
-  if (value.error !== void 0) {
-    const nested = pickJsonReason(value.error, depth + 1);
-    if (nested !== "") return nested;
-  }
-  if (Array.isArray(value.errors)) {
-    const nested = pickJsonReason(value.errors, depth + 1);
-    if (nested !== "") return nested;
-  }
-  for (const key of ["message", "msg", "detail", "error_description", "reason"]) {
-    if (typeof value[key] === "string" && value[key].trim() !== "") return value[key].trim();
-  }
-  const code = typeof value.code === "string" ? value.code.trim() : "";
-  const type = typeof value.type === "string" ? value.type.trim() : "";
-  if (code !== "" && !/^invalid_request_error$/i.test(code)) return code;
-  if (type !== "" && !/^(?:error|invalid_request_error)$/i.test(type)) return type;
-  return "";
-};
-function jsonEmbeddedReason(text) {
-  const jsonStart = text.search(/[{[]/);
-  if (jsonStart < 0 || jsonStart > 0 && !/[:\s]$/.test(text.slice(0, jsonStart))) return "";
-  const candidate = text.slice(jsonStart);
-  try {
-    const picked = pickJsonReason(JSON.parse(candidate));
-    if (picked !== "") return picked;
-    return "";
-  } catch {
-    const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
-    if (match !== null) return decodeJsonString(match[1]);
-    const cut = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u]))*)(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.exec(candidate);
-    if (cut === null) return "";
-    const partial = decodeJsonString(cut[1]).trim();
-    return partial === "" ? "" : `${partial}…`;
-  }
-}
-var decodeJsonString = (body) => {
-  try {
-    return JSON.parse(`"${body}"`);
-  } catch {
-    return body;
-  }
-};
-function htmlEmbeddedReason(text) {
-  const start = text.search(/<(?:!doctype|html|head|body)\b/i);
-  if (start < 0 || start > 0 && !/[:\s]$/.test(text.slice(0, start))) return "";
-  const page = text.slice(start);
-  const title = /<title[^>]*>([^<]+)<\/title>/i.exec(page)?.[1]?.trim();
-  return title || stripHtmlTags(page);
-}
-var stripHtmlTags = (text) => text.replace(/<[^>]*>/g, " ").replace(/<[^>]*$/, " ").replace(/\s+/g, " ").trim();
-var HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i;
-var structuredReason = (text) => jsonEmbeddedReason(text) || htmlEmbeddedReason(text);
-var stripRequestId = (text) => text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
-function extractEmbeddedReason(rawText, { code } = {}) {
-  let text = rawText.trim();
-  if (text === "") return "";
-  const exactCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : void 0;
-  for (let guard = 0; guard < 6 && text !== ""; guard += 1) {
-    if (exactCode !== void 0) {
-      const own = new RegExp(`^${escapeRegExp(exactCode)}(?:\\s+\\d{3})?\\s*:\\s*`).exec(text);
-      if (own !== null) {
-        text = text.slice(own[0].length).trim();
-        continue;
-      }
-    }
-    const direct = structuredReason(text);
-    if (direct !== "") {
-      text = direct;
-      continue;
-    }
-    const status = STATUS_PREFIX.exec(text);
-    if (status !== null) {
-      const rest = text.slice(status[0].length);
-      if (structuredReason(rest) !== "" || CLASS_PREFIX.test(rest) || FOREIGN_PREFIX.test(rest) || /^\s*</.test(rest)) {
-        text = rest.trim();
-        continue;
-      }
-    }
-    const klass = CLASS_PREFIX.exec(text);
-    if (klass !== null) {
-      text = text.slice(klass[0].length).trim();
-      continue;
-    }
-    const foreign = FOREIGN_PREFIX.exec(text);
-    if (foreign !== null) {
-      const rest = text.slice(foreign[0].length).trim();
-      if (foreign[2] !== void 0 || structuredReason(rest) !== "") {
-        text = rest;
-        continue;
-      }
-    }
-    break;
-  }
-  return stripRequestId(text.replace(/\s+/g, " ")).trim();
-}
-var HOST_GUIDANCE_TAILS = [
-  /(?:^|\s+)Pick another model in the Bot's settings\.?\s*$/i,
-  /(?:^|\s+)Pick a permission preset for this Session\.?\s*$/i
-];
-var dropHostGuidance = (text) => {
-  for (const tail of HOST_GUIDANCE_TAILS) {
-    if (tail.test(text)) return text.replace(tail, "").trim();
-  }
-  return text;
-};
-var RAW_JSON_PAYLOAD = /^(?:(?:HTTP\s*)?\d{3}(?::\s*|\s+))?(?:\{|\[(?:\s*\{|\s*"|\s*\]))/i;
-function extractLocalAgentDetail(message) {
-  const stripped = message.trim();
-  for (const pattern of LOCAL_AGENT_DETAIL_WRAPPERS) {
-    const match = pattern.exec(stripped);
-    if (match === null) continue;
-    const [, prefix, inner] = match;
-    let cleanedInner = dropHostGuidance(extractEmbeddedReason(inner) || inner.trim().replace(/\s+/g, " "));
-    if (HTML_TAG.test(cleanedInner)) cleanedInner = stripHtmlTags(cleanedInner);
-    if (cleanedInner === "" || RAW_JSON_PAYLOAD.test(cleanedInner)) return prefix.replace(/:\s*$/, "").trim();
-    return `${prefix}${cleanedInner}`.replace(/\s+/g, " ").trim();
-  }
-  return null;
-}
-var GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
-function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
-  if (typeof raw !== "string") return "";
-  const text = raw.trim();
-  if (text === "") return "";
-  let extracted;
-  if (LOCAL_AGENT_HOST_REASON_CODES.has(code)) {
-    const withoutCode = typeof code === "string" ? text.replace(new RegExp(`^${escapeRegExp(code)}(?:\\s+\\d{3})?\\s*:\\s*`), "").trim() : text;
-    extracted = extractLocalAgentDetail(withoutCode) ?? extractEmbeddedReason(withoutCode, { code });
-  } else {
-    extracted = extractEmbeddedReason(text, { code });
-  }
-  if (extracted === "" || RAW_JSON_PAYLOAD.test(extracted) || GENERIC_NOISE_MESSAGE.test(extracted) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(extracted)) return "";
-  return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
-}
-
-// src/client/diagnostics.js
-init_i18n();
-var MAX = 30;
-var REPEAT_MS = 5 * 60 * 1e3;
-var entries = [];
-var noted = /* @__PURE__ */ new WeakSet();
-var markNoted = (error) => {
-  if (error !== null && typeof error === "object") noted.add(error);
-  return error;
-};
-function noteClientError(where, error) {
-  if (error !== null && typeof error === "object") {
-    if (noted.has(error)) return;
-    noted.add(error);
-  }
-  const message = String(error?.message ?? error ?? "error").slice(0, 300);
-  const code = typeof error?.code === "string" ? error.code : void 0;
-  const text = `${where}: ${message}`;
-  const now3 = Date.now();
-  const last = entries.at(-1);
-  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
-    last.time = now3;
-    last.count = (last.count ?? 1) + 1;
-    return;
-  }
-  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
-  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
-}
-var quietly = (where) => (error) => noteClientError(where, error);
-var clearClientErrors = () => {
-  entries.length = 0;
-};
-var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
-var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
-function extractProviderReason(raw, code, status) {
-  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
-  const extracted = extractFailureReason(raw, { code, max: false });
-  if (extracted === "") return "";
-  const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
-  return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
-}
-var knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
-function failureLabel(code, message, status) {
-  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
-  return knownFailure(code) ?? (message || code || t("Unknown error"));
-}
-function failureLabelWithStatus(code, status, message) {
-  const authLike = isAuthLikeFailure(code, status);
-  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractProviderReason(message, code, status) || message || code || t("Unknown error"));
-  if (status === void 0 || status === null || status === "") return base;
-  const codeText = String(status);
-  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
-}
-var URL_LIMIT = 7e3;
-var WHAT_MAX = 2e3;
-var PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
-var REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
-function issueUrl(base, { what = "", diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX);
-  const title = text.split("\n")[0].slice(0, 80);
-  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
-  const full2 = build(diagnostics);
-  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
-  const facts2 = build(`${diagnostics.split("\n\n")[0]}
-
-${REST_NOTE}`);
-  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
-}
-
-// src/client/rpc-error.js
-var DELIVERY_PHASE = Object.freeze({
-  NOT_DELIVERED: "not-delivered",
-  DELIVERED_UNKNOWN: "delivered-unknown"
-});
-var TRANSPORT_ERROR_CODES = /* @__PURE__ */ new Set([
-  "NETWORK",
-  "HTTP_408",
-  "HTTP_500",
-  "HTTP_502",
-  "HTTP_503",
-  "HTTP_504",
-  "gateway/internal",
-  "gateway/timeout",
-  "gateway/unavailable",
-  "bot/network"
-]);
-var SERVER_HTTP_ERROR_CODE = /^HTTP_5\d\d$/;
-function isAbortError(error) {
-  return Boolean(error && error.name === "AbortError");
-}
-function isTransportFailure(error) {
-  if (!error || isAbortError(error)) return false;
-  if (error.transport === true) return true;
-  const code = typeof error.code === "string" ? error.code : "";
-  return TRANSPORT_ERROR_CODES.has(code) || SERVER_HTTP_ERROR_CODE.test(code);
-}
-function deliveryPhaseOf(error) {
-  if (isAbortError(error)) return DELIVERY_PHASE.NOT_DELIVERED;
-  if (error?.phase === DELIVERY_PHASE.NOT_DELIVERED || error?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
-    return error.phase;
-  }
-  if (error?.code === "bot/unavailable" || error?.code === "bot/internal") return DELIVERY_PHASE.DELIVERED_UNKNOWN;
-  if (isTransportFailure(error)) return DELIVERY_PHASE.DELIVERED_UNKNOWN;
-  return DELIVERY_PHASE.NOT_DELIVERED;
-}
-function classifyRpcFailure(error) {
-  if (isAbortError(error)) {
-    return { code: null, transport: false, phase: DELIVERY_PHASE.NOT_DELIVERED, aborted: true };
-  }
-  const code = typeof error?.code === "string" && error.code !== "" ? error.code : null;
-  const transport = isTransportFailure(error);
-  const phase = deliveryPhaseOf(error);
-  return { code, transport, phase };
-}
-
-// src/client/api.js
-init_i18n();
-var ROUTE = "api/bot";
-var REFUSALS = /* @__PURE__ */ new Set([
-  "bot/refused",
-  "bot/invalid",
-  "bot/read-only",
-  "bot/not-found",
-  "bot/stale",
-  "bot/browser-off",
-  "bot/forbidden",
-  "bot/session-corrupt"
-]);
-var GATEWAY_TRANSPORT_CODES = /* @__PURE__ */ new Set(["gateway/internal", "gateway/timeout", "gateway/unavailable"]);
-var call = async (endpoint, payload, signal) => {
-  const offlineBeforeSend = typeof navigator !== "undefined" && navigator.onLine === false;
-  let response;
-  try {
-    response = await fetch(ROUTE, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ endpoint, payload: payload ?? null }),
-      signal
-    });
-  } catch (error) {
-    if (error?.name === "AbortError") throw error;
-    const phase = offlineBeforeSend ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
-    noteClientError(endpoint, Object.assign(new Error(`network error: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
-    throw markNoted(Object.assign(new Error(t("Could not reach DSH. Check that it is still running.")), { code: "NETWORK", transport: true, phase, cause: error }));
-  }
-  if (!response.ok) {
-    const status = response.status;
-    const transport = status >= 500 || status === 408;
-    const phase = transport ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED;
-    const error = Object.assign(new Error(hostText(`HTTP ${status}`)), {
-      code: `HTTP_${status}`,
-      status,
-      transport,
-      phase
-    });
-    noteClientError(endpoint, error);
-    throw error;
-  }
-  let result;
-  try {
-    result = await response.json();
-  } catch (error) {
-    if (error?.name === "AbortError") throw error;
-    const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
-    noteClientError(endpoint, Object.assign(new Error(`invalid response: ${error?.message ?? error}`), { code: "NETWORK", transport: true, phase }));
-    throw markNoted(Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase, cause: error }));
-  }
-  const hasStructuredError = result?.error !== null && typeof result?.error === "object" && !Array.isArray(result.error) && typeof result.error.code === "string" && result.error.code !== "";
-  if (result === null || typeof result !== "object" || Array.isArray(result) || typeof result.ok !== "boolean" || result.ok === false && !hasStructuredError || result.ok === true && endpoint === "send" && result.value !== true) {
-    const phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
-    const error = Object.assign(new Error(t("Lost connection while waiting for a response.")), { code: "NETWORK", transport: true, phase });
-    noteClientError(endpoint, error);
-    throw markNoted(error);
-  }
-  if (!result.ok) {
-    const code = result.error.code;
-    const message = hostText(result.error.message ?? "Request failed");
-    const transport = GATEWAY_TRANSPORT_CODES.has(code);
-    const phase = REFUSALS.has(code) ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN;
-    const error = Object.assign(
-      new Error(code === "bot/internal" ? `${message} ${t("Settings → Feedback has the details.")}` : message),
-      {
-        code,
-        ...transport ? { transport: true } : {},
-        phase,
-        ...result.error.details !== void 0 ? { details: result.error.details } : {}
-      }
-    );
-    if (!REFUSALS.has(code)) {
-      noteClientError(endpoint, Object.assign(new Error(result.error.message ?? "Request failed"), { code }));
-      markNoted(error);
-    }
-    throw error;
-  }
-  return result.value;
-};
-function callKeepalive(endpoint, payload) {
-  try {
-    if (typeof fetch !== "function") return;
-    void fetch(ROUTE, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ endpoint, payload: payload ?? null }),
-      keepalive: true
-    }).catch(() => {
-    });
-  } catch {
-  }
-}
 
 // src/shared/inks.js
 var INKS = {
@@ -41642,6 +41939,7 @@ function requestWindowReload({ reload, onBlocked, onCancel } = {}) {
 }
 
 // src/client/team-core/drafts.js
+init_rpc_error();
 var pendingFailedByChat = /* @__PURE__ */ new Map();
 var heldFailedUrls = /* @__PURE__ */ new Set();
 var inFlightUrls = /* @__PURE__ */ new Set();
@@ -43697,7 +43995,9 @@ function dropSession(tabKey, sessionId) {
 }
 
 // src/client/team-core/actions.js
+init_diagnostics();
 init_i18n();
+init_rpc_error();
 init_text();
 function sectionFoldWrites() {
   const saved = /* @__PURE__ */ new Map();
@@ -75362,6 +75662,7 @@ setBlueprintRenderer(BlueprintCard);
 
 // src/client/error-boundary.js
 var import_react49 = require("react");
+init_diagnostics();
 init_i18n();
 var HAS_COMPONENT = typeof import_react49.Component === "function";
 var BaseComponent = HAS_COMPONENT ? import_react49.Component : class {
@@ -76849,6 +77150,7 @@ function runModeNotes({ bot, roster, target, agent }) {
 
 // src/client/agent-cards.js
 var import_react52 = require("react");
+init_api();
 init_i18n();
 var MenuCaret = () => (0, import_react52.createElement)("svg", { className: "bt-model-caret", width: 12, height: 12, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react52.createElement)("path", { d: "M5.5 8l4.5 4.5L14.5 8" }));
 var localModelLabel = (model) => model.id === "default" && isLocalRoute(model.ref) ? t("CLI default") : model.name;
@@ -81649,6 +81951,7 @@ body[data-bt-effects=off] :is(.bt-swatch,.bt-look-theme){animation:none;transiti
 // src/client/appearance-page.js
 var import_react61 = require("react");
 var import_react_dom10 = require("react-dom");
+init_api();
 init_i18n();
 var BASIC_LABELS = { accent: "Accent", bg: "Background color", text: "Text color" };
 var MORE_LABELS = { sidebar: "Sidebar", bubble: "Bubble", card: "Card", user: "Your bubble", userText: "Your bubble text" };
@@ -83546,6 +83849,7 @@ var MARKS = {
 var import_react67 = require("react");
 init_text();
 init_i18n();
+init_diagnostics();
 var TOKEN_URL = "https://github.com/settings/personal-access-tokens/new";
 function ConnectorMark({ connector }) {
   const Mark = MARKS[connector.id];
@@ -86235,6 +86539,7 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
 
 // src/client/session-mentions.js
 var import_react69 = require("react");
+init_api();
 var batches = /* @__PURE__ */ new Map();
 function request(sessionId, seq) {
   let batch = batches.get(sessionId);
@@ -87025,6 +87330,7 @@ function withBtwRows(items, cards) {
 }
 
 // src/client/transcript-compaction.js
+init_diagnostics();
 init_text();
 var GAP_MS = 18e5;
 var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script,tool_search".split(","));
@@ -87485,6 +87791,7 @@ function isConsecutiveRecoverableCode(code, status) {
 // src/client/turn-error.js
 var import_react71 = require("react");
 init_text();
+init_diagnostics();
 init_i18n();
 var OFFICIAL = "deepseek-official";
 var ACCOUNT = "deepseek-account";
@@ -89222,129 +89529,10 @@ function BtwTurnTail({ turn, sessionId, useRoster, actions, rowKey, facts: propF
   )));
 }
 
-// src/shared/file-chunks.js
-function decodeBase64Bytes(b64) {
-  if (typeof Buffer !== "undefined") {
-    const buf = Buffer.from(b64, "base64");
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  }
-  const raw = atob(b64);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
-  return out;
-}
-async function* fileChunks(call2, target, options = {}) {
-  const { callBinary, signal, onProgress } = options;
-  const pipeline = Math.max(1, Math.min(2, Number.isInteger(options.pipeline) ? options.pipeline : callBinary ? 2 : 1));
-  const internalAbort = new AbortController();
-  const onCallerAbort = () => internalAbort.abort(signal?.reason);
-  if (signal) {
-    if (signal.aborted) internalAbort.abort(signal.reason);
-    else signal.addEventListener("abort", onCallerAbort, { once: true });
-  }
-  const effectiveSignal = internalAbort.signal;
-  const fetchChunk = async (offset, version2, chunkSignal = effectiveSignal) => {
-    chunkSignal.throwIfAborted?.();
-    if (callBinary) {
-      const { value, binary: binary2 } = await callBinary(
-        "file-download",
-        { ...target, offset, binary: true, ...version2 === void 0 ? {} : { version: version2 } },
-        void 0,
-        { signal: chunkSignal }
-      );
-      const bytes = binary2 instanceof Uint8Array ? binary2 : decodeBase64Bytes(value.bytes ?? "");
-      return { part: value, bytes };
-    }
-    const part = await call2("file-download", { ...target, offset, ...version2 === void 0 ? {} : { version: version2 } });
-    return { part, bytes: decodeBase64Bytes(part.bytes ?? "") };
-  };
-  try {
-    const first = await fetchChunk(0, void 0);
-    if (first.part.nextOffset === void 0) {
-      onProgress?.(first.bytes.length, first.part.size ?? first.bytes.length);
-      yield { ...first.part, data: first.bytes };
-      return;
-    }
-    if (first.part.nextOffset !== first.bytes.length || first.part.done !== true && first.bytes.length === 0) {
-      throw new Error("This file is no longer available");
-    }
-    const totalSize = first.part.size;
-    const version2 = first.part.version;
-    const chunkStep = first.bytes.length;
-    onProgress?.(first.part.nextOffset, totalSize ?? first.part.nextOffset);
-    yield { ...first.part, data: first.bytes };
-    if (first.part.done === true) return;
-    let expectedOffset = first.part.nextOffset;
-    const canPipeline = pipeline > 1 && Number.isSafeInteger(totalSize) && totalSize > expectedOffset && chunkStep > 0;
-    if (canPipeline) {
-      const queue2 = [];
-      let nextReqOffset = expectedOffset;
-      let fellBackToSequential = false;
-      const enqueue = () => {
-        while (queue2.length < pipeline && nextReqOffset < totalSize) {
-          const reqOffset = nextReqOffset;
-          nextReqOffset += chunkStep;
-          const itemAbort = new AbortController();
-          const onParentAbort = () => itemAbort.abort(effectiveSignal.reason);
-          if (effectiveSignal.aborted) itemAbort.abort(effectiveSignal.reason);
-          else effectiveSignal.addEventListener("abort", onParentAbort, { once: true });
-          const promise = fetchChunk(reqOffset, version2, itemAbort.signal).finally(() => {
-            effectiveSignal.removeEventListener("abort", onParentAbort);
-          });
-          promise.catch(() => {
-          });
-          queue2.push({ reqOffset, promise, abort: () => itemAbort.abort() });
-        }
-      };
-      enqueue();
-      try {
-        while (queue2.length > 0) {
-          const head = queue2.shift();
-          const { part, bytes } = await head.promise;
-          if (part.nextOffset !== expectedOffset + bytes.length || part.done !== true && bytes.length === 0 || version2 !== void 0 && version2 !== part.version) {
-            throw new Error("This file is no longer available");
-          }
-          expectedOffset = part.nextOffset;
-          onProgress?.(expectedOffset, part.size ?? expectedOffset);
-          if (part.done === true) {
-            yield { ...part, data: bytes };
-            return;
-          }
-          if (bytes.length !== chunkStep) {
-            while (queue2.length > 0) queue2.shift().abort();
-            yield { ...part, data: bytes };
-            fellBackToSequential = true;
-            break;
-          }
-          enqueue();
-          yield { ...part, data: bytes };
-        }
-      } finally {
-        while (queue2.length > 0) queue2.shift().abort();
-      }
-      if (!fellBackToSequential) {
-        throw new Error("This file is no longer available");
-      }
-    }
-    for (; ; ) {
-      const { part, bytes } = await fetchChunk(expectedOffset, version2);
-      if (part.nextOffset !== expectedOffset + bytes.length || part.done !== true && bytes.length === 0 || version2 !== void 0 && version2 !== part.version) {
-        throw new Error("This file is no longer available");
-      }
-      expectedOffset = part.nextOffset;
-      onProgress?.(expectedOffset, part.size ?? expectedOffset);
-      yield { ...part, data: bytes };
-      if (part.done === true) return;
-    }
-  } finally {
-    internalAbort.abort();
-    signal?.removeEventListener?.("abort", onCallerAbort);
-  }
-}
-
 // src/client/user-message.js
 var import_react75 = require("react");
 init_mentions();
+init_api();
 init_i18n();
 init_live_voice_header();
 init_text();
@@ -89674,19 +89862,8 @@ function Attachments({ attachments, renderMessageImages }) {
     );
   }));
 }
-async function savePresentedFile(target) {
-  const parts = [];
-  let saved;
-  for await (const part of fileChunks(call, target)) {
-    parts.push(part.data);
-    saved = part;
-  }
-  const url = URL.createObjectURL(new Blob(parts, { type: saved.mime }));
-  const link = Object.assign(document.createElement("a"), { href: url, download: saved.name });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1e4);
+function savePresentedFile(target) {
+  return Promise.resolve().then(() => (init_file_download(), file_download_exports)).then(({ downloadPresentedFile: downloadPresentedFile2 }) => downloadPresentedFile2(target));
 }
 function PresentedFiles({ files, openFile, actions }) {
   if (!files?.length) return null;
@@ -89965,6 +90142,7 @@ var import_react_dom12 = require("react-dom");
 init_live_voice_header();
 init_text();
 init_i18n();
+init_api();
 init_worker_source();
 var useNullUi = () => null;
 var EMPTY_PICKED = [];
@@ -92272,6 +92450,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
 // src/client/activity-row.js
 var import_react77 = require("react");
 var import_react_dom13 = require("react-dom");
+init_diagnostics();
 init_text();
 init_i18n();
 var PHRASE_HOLD_MS = 800;
@@ -92972,6 +93151,8 @@ var import_react80 = require("react");
 var import_react_dom14 = require("react-dom");
 init_text();
 init_i18n();
+init_diagnostics();
+init_diagnostics();
 var MAX_COLLAPSE_RETRIES = 3;
 function useMarkedUnread(id, active, marked2, actions) {
   (0, import_react80.useEffect)(() => {
@@ -95436,6 +95617,7 @@ function ErrorToast({ useUi, actions }) {
 
 // src/client/feedback.js
 var import_react83 = require("react");
+init_diagnostics();
 init_i18n();
 var FeedbackIcon = () => (0, import_react83.createElement)(
   "svg",
@@ -97070,6 +97252,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-tour-card,body:is([
 // src/client/quota-strip.js
 var import_react85 = require("react");
 var import_react_dom15 = require("react-dom");
+init_api();
 init_i18n();
 var AUTO_REFRESH_MS = 12e4;
 var RETURN_REFETCH_MS = 6e4;
@@ -104800,6 +104983,7 @@ function KeptPrivateSection({ roster, actions, run: run2, Section: Section2, Row
 
 // src/client/local-agent-accounts.js
 var import_react99 = require("react");
+init_api();
 init_i18n();
 var LOOPBACK = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
 function safeAuthUrl(value) {
@@ -105344,6 +105528,7 @@ function AccountRow({ account, readOnly = false, nested = false, quota = null, o
 
 // src/client/local-agents-page.js
 var import_react100 = require("react");
+init_api();
 init_i18n();
 function AgentForm({ initial, submit, close }) {
   const [name, setName] = (0, import_react100.useState)(initial?.name ?? "");
@@ -119409,6 +119594,7 @@ function settingsPreferences(ctx) {
 
 // src/client/settings-part.js
 var import_react119 = require("react");
+init_diagnostics();
 init_i18n();
 var PAGES = /* @__PURE__ */ new Set(["overview", "account", "general", "voice", "shortcuts", "appearance", "models", "local-agents", "bot-models", "deepseek-services", "bots", "groups", "schedules", "connectors", "plugins", "im", "phone", "api", "computer", "browser", "web-search", "capabilities", "secrets", "usage", "about", "privacy", "feedback"]);
 var ALIASES = { team: "bots", extensions: "plugins", connect: "im", tools: "computer", guide: "overview" };
@@ -127192,6 +127378,7 @@ function AnnouncementDialog({
 
 // src/client/overlay-boundary.js
 var import_react131 = require("react");
+init_diagnostics();
 init_i18n();
 var OverlayBoundary = class extends import_react131.Component {
   state = { failed: false, wasActive: this.props.active !== false, reset: this.props.reset };
@@ -129307,6 +129494,7 @@ var LEARNING_CSS = `
 
 // src/client/task-board.js
 var import_react137 = require("react");
+init_diagnostics();
 init_text();
 init_i18n();
 var OPEN2 = ["active", "review", "blocked"];
@@ -134621,6 +134809,7 @@ function LiveVoicePod({
 var VoiceMode = LiveVoicePod;
 
 // src/client/worker-model.js
+init_failure_reason();
 init_i18n();
 var STATES2 = {
   queued: ["Queued", "idle"],
@@ -137371,6 +137560,7 @@ function WorkerTurnTail({ sessionId, turn, useRoster, actions, rowKey }) {
 
 // src/client/side-chat.js
 var import_react146 = require("react");
+init_api();
 init_i18n();
 function SideEntry({ chatId, sessionId, entry, actions }) {
   const [cancelling, setCancelling] = (0, import_react146.useState)(false);
@@ -139158,6 +139348,7 @@ function presentedFileTarget(actionUrl) {
 // src/client/file-save.js
 var import_react150 = require("react");
 init_i18n();
+init_file_download();
 function SaveFileAction({ actionUrl, pending = false }) {
   const [busy, setBusy] = (0, import_react150.useState)(false);
   const [error, setError] = (0, import_react150.useState)(null);
@@ -139166,20 +139357,7 @@ function SaveFileAction({ actionUrl, pending = false }) {
   const save = () => {
     setBusy(true);
     setError(null);
-    void (async () => {
-      const parts = [];
-      let saved;
-      for await (const part of fileChunks(call, target)) {
-        parts.push(part.data);
-        saved = part;
-      }
-      const url = URL.createObjectURL(new Blob(parts, { type: saved.mime }));
-      const link = Object.assign(document.createElement("a"), { href: url, download: saved.name });
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1e4);
-    })().catch((failure) => setError(failure?.message ?? t("Could not save this file"))).finally(() => setBusy(false));
+    void downloadPresentedFile(target).catch((failure) => setError(failure?.message ?? t("Could not save this file"))).finally(() => setBusy(false));
   };
   return (0, import_react150.createElement)(
     "span",
@@ -139466,6 +139644,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
 
 // src/client/group-search.js
 var import_react152 = require("react");
+init_api();
 init_i18n();
 init_text();
 var EXIT_MS = 160;
@@ -139688,6 +139867,7 @@ function GroupSearch({ room: room2, roster, token, actions }) {
 
 // src/client/group-activity.js
 var import_react153 = require("react");
+init_api();
 init_i18n();
 init_text();
 var STATUS = {
@@ -143301,6 +143481,7 @@ function openerBeforeOpen({ panel, active }) {
 
 // src/client/side-file-source.js
 var import_react163 = require("react");
+init_api();
 var POLL_MS3 = 2e3;
 var BACKOFF_MAX_MS = 3e4;
 var MERGE_MS = 400;
@@ -147199,6 +147380,7 @@ var OPENING_CSS = `
 
 // src/client/side-app-opens.js
 var import_react169 = require("react");
+init_api();
 init_text();
 function opensToClaim({ opens, current: current2, hidden, claimed }) {
   if (hidden || current2 === null || opens === null || typeof opens !== "object") return [];
@@ -148190,6 +148372,7 @@ registerLocalePack("fr", { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR });
 registerLocalePack("de", { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE });
 
 // src/client/command-actions.js
+init_diagnostics();
 init_i18n();
 init_new_part_syntax();
 init_text();
@@ -149722,8 +149905,10 @@ function watchBotCompletions({ roster, sessions: sessions3, statuses, unread, ui
 
 // src/client/index.js
 var import_react174 = require("react");
+init_api();
 init_text();
 init_i18n();
+init_diagnostics();
 var inject = ["sessions", "uiWorkspace", "uiConversation", "uiSession", "slots", "theme", "layout"];
 var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || String(globalThis.navigator?.platform ?? "").startsWith("Win");
 var SuppressTakeover = () => (0, import_react174.createElement)("span", { "data-bt-suppress-takeover": "", hidden: true });

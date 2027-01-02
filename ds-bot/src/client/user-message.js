@@ -1,7 +1,6 @@
 import { createElement as h, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import * as ui from './dsh-primitives.js'
 import { createSource } from './sources.js'
-import { fileChunks } from '../shared/file-chunks.js'
 import { presentedFileName } from '../shared/presented-files.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { resolvedMentionSpans, sliceMentionRefs } from '../shared/mentions.js'
@@ -360,16 +359,9 @@ function Attachments({ attachments, renderMessageImages }) {
   }))
 }
 
-async function savePresentedFile(target) {
-  const parts = []
-  let saved
-  for await (const part of fileChunks(call, target)) { parts.push(part.data); saved = part }
-  const url = URL.createObjectURL(new Blob(parts, { type: saved.mime }))
-  const link = Object.assign(document.createElement('a'), { href: url, download: saved.name })
-  document.body.append(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+// Load the download helper on click so desktop cold start stays free of chunk/ticket logic.
+function savePresentedFile(target) {
+  return import('./file-download.js').then(({ downloadPresentedFile }) => downloadPresentedFile(target))
 }
 
 // Presented files in chat history share the DeepView file rows used by other deliverables.
