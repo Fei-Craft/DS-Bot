@@ -15,7 +15,7 @@ import * as overload from '../src/host/overload.js'
 import { install as installParts } from '../src/host/parts.js'
 import { fakeContext } from './fake-ctx.js'
 
-const { httpStatusOfError, isContextOverflowMessage, isRateLimitFailure, normalizeFailureCode } = overload
+const { INPUT_CONTENT_BLOCKED, httpStatusOfError, isContextOverflowMessage, isRateLimitFailure, normalizeFailureCode } = overload
 
 const RATE_LIMIT_BODY = JSON.stringify({
   error: {
@@ -1242,4 +1242,196 @@ test('HTTP 400 context_length_exceeded with period words stays a context overflo
     assert.equal(isTokenContextOverflow(failure), true, message)
   }
   assert.equal(parseContextWindowLimit(messages[1]), 128_000)
+})
+
+test('bare time-period words, paths and speed units never turn HTTP 400 overflow into limits', async () => {
+  const messages = [
+    'Input is too long for model acme/daily-chat',
+    'Prompt is too long (450 tokens/s)',
+    'Context window limit exceeded while reading monthly-report.md',
+  ]
+  for (const message of messages) {
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED', status: 400, message }
+    assert.equal(isRateLimitFailure(failure), false, message)
+    assert.equal(normalizeFailureCode(failure), 'CONTEXT_WINDOW_EXCEEDED', message)
+    assert.equal(isContextOverflowMessage(message), true, message)
+    assert.equal(isTokenContextOverflow(failure), true, message)
+    const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+    assert.equal(
+      cr.learnWindowCeiling({ provider: 'gateway', model: 'shared' }, { error: failure, code: failure.code, status: 400, message, lastInputTokens: 200_000 }),
+      180_000,
+      message,
+    )
+  }
+  for (const [message, expected] of [
+    ['CLI exited with code 1: ENOENT docs/daily-notes/index.md', 'LOCAL_AGENT_EXIT'],
+    ['CLI exited with code 1: ENOENT /var/log/min', 'LOCAL_AGENT_EXIT'],
+    ['503 Service unavailable during daily maintenance', 'LOCAL_AGENT_BUSY'],
+    ['rejected by safety policy on monthly-report.pdf', 'INPUT_CONTENT_BLOCKED'],
+  ]) {
+    const { collect, makeAdapter, opts } = localErrorHarness()
+    const adapter = makeAdapter(new Error(message))
+    try {
+      await assert.rejects(collect(adapter.stream(opts)), { code: expected }, message)
+    } finally {
+      adapter.dispose()
+    }
+  }
+})
+
+test('billing-period words in plan or quota prose do not override 429 rate limits or 400 overflow', () => {
+  const rateLimited = {
+    code: 'rate_limit_exceeded',
+    type: 'rate_limit_error',
+    status: 429,
+    message: 'Rate limit reached. Upgrade your monthly plan for higher quota.',
+  }
+  assert.equal(isRateLimitFailure(rateLimited), true)
+  assert.equal(normalizeFailureCode(rateLimited), 'RATE_LIMIT')
+  assert.equal(isPermanentTurnFailure(rateLimited), false)
+  assert.equal(isTransientTurnFailure(rateLimited), true)
+
+  const overflowMessage = "This model's maximum context length is 128000 tokens. Manage your quota on the monthly billing page."
+  const overflow = { code: 'CONTEXT_WINDOW_EXCEEDED', status: 400, message: overflowMessage }
+  assert.equal(isRateLimitFailure(overflow), false)
+  assert.equal(normalizeFailureCode(overflow), 'CONTEXT_WINDOW_EXCEEDED')
+  assert.equal(isContextOverflowMessage(overflowMessage), true)
+  assert.equal(parseContextWindowLimit(overflowMessage), 128_000)
+  assert.equal(isTokenContextOverflow(overflow), true)
+  const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+  assert.equal(
+    cr.learnWindowCeiling({ provider: 'gateway', model: 'shared' }, { error: overflow, code: overflow.code, status: 400, message: overflowMessage, lastInputTokens: 200_000 }),
+    128_000,
+  )
+})
+
+test('structured provider RESOURCE_EXHAUSTED rate limits stay retryable RATE_LIMIT', () => {
+  const geminiMessage = 'You exceeded your current quota, please check your plan and billing details.'
+  for (const failure of [
+    { code: 'RATE_LIMIT', status: 429, details: { error: { status: 'RESOURCE_EXHAUSTED', message: geminiMessage } } },
+    { code: 'RATE_LIMIT', status: 429, error: { status: 'RESOURCE_EXHAUSTED', message: geminiMessage } },
+    { code: 'RATE_LIMIT', status: 429, message: geminiMessage, details: { status: 'RESOURCE_EXHAUSTED' } },
+  ]) {
+    assert.equal(isRateLimitFailure(failure), true, JSON.stringify(failure))
+    assert.equal(normalizeFailureCode(failure), 'RATE_LIMIT', JSON.stringify(failure))
+    assert.equal(isPermanentTurnFailure(failure), false, JSON.stringify(failure))
+    assert.equal(isTransientTurnFailure(failure), true, JSON.stringify(failure))
+  }
+})
+
+test('local-agent HTTP_429 and missing rate-limit or overflow codes map to LOCAL_AGENT_QUOTA', async (t) => {
+  const { collect, makeAdapter, opts } = localErrorHarness()
+  const errors = [
+    Object.assign(new Error('Too many requests'), { code: 'HTTP_429', status: 429 }),
+    Object.assign(new Error('Too many requests'), { status: 429, data: { error: { code: 'HTTP_429', message: 'Too many requests' } } }),
+    ...['rate_limit_exception', 'rate_limit_reached', 'tpm_limit_exceeded', 'rpm_limit_exceeded',
+      'throttling_exception', 'too_many_requests_exception', 'resourceExhausted', 'invalid_request_error',
+      'prompt_too_long'].map(code => Object.assign(new Error('Rate limit exceeded'), {
+      status: 429,
+      data: { error: { code, message: 'Rate limit exceeded' } },
+    })),
+    Object.assign(new Error('Too many requests'), { data: { error: { code: 'HTTP_429', message: 'Too many requests' } } }),
+    ...['rate_limit_exception', 'rate_limit_reached', 'tpm_limit_exceeded', 'rpm_limit_exceeded',
+      'throttling_exception', 'too_many_requests_exception', 'resourceExhausted', 'prompt_too_long'].map(code => Object.assign(new Error('Rate limit exceeded'), {
+      data: { error: { code, message: 'Rate limit exceeded' } },
+    })),
+  ]
+  for (const error of errors) {
+    const adapter = makeAdapter(error)
+    t.after(() => adapter.dispose())
+    await assert.rejects(collect(adapter.stream(opts)), { code: 'LOCAL_AGENT_QUOTA' }, JSON.stringify({ code: error.code, dataCode: error.data?.error?.code }))
+  }
+  const overflowAdapter = makeAdapter(Object.assign(
+    new Error('400 {"error":{"code":"context_length_exceeded","message":"This model\'s maximum context length is 128000 tokens"},"quota":10000}'),
+    { status: 400, code: 'context_length_exceeded' },
+  ))
+  t.after(() => overflowAdapter.dispose())
+  await assert.rejects(collect(overflowAdapter.stream(opts)), { code: 'CONTEXT_WINDOW_EXCEEDED' })
+})
+
+test('billing exhaustion wording stays permanent QUOTA while billing help links remain retryable', () => {
+  for (const failure of [
+    { code: 'RATE_LIMIT', status: 429, message: 'Your billing is inactive (rate limit tier 0 rpm)' },
+    { code: 'HTTP_429', message: 'Organization billing spend limit exceeded (60 rpm)' },
+    { code: 'RATE_LIMIT', status: 429, message: 'Your credit balance has been exhausted.' },
+  ]) {
+    assert.equal(normalizeFailureCode(failure), 'QUOTA', failure.message)
+    assert.equal(isPermanentTurnFailure(failure), true, failure.message)
+    assert.equal(isTransientTurnFailure(failure), false, failure.message)
+  }
+  for (const message of [
+    'Rate limit exceeded. See https://example.com/billing for higher limits',
+    '429 Rate limit exceeded. Check your billing settings for higher limits.',
+  ]) {
+    const failure = { code: 'RATE_LIMIT', status: 429, message }
+    assert.equal(normalizeFailureCode(failure), 'RATE_LIMIT', message)
+    assert.equal(isTransientTurnFailure(failure), true, message)
+  }
+})
+
+test('API Error 400 prefix outranks nested JSON 429 and preserves overflow and moderation', () => {
+  const message = 'API Error: 400 {"error":{"type":"invalid_request_error","message":"context length exceeded","upstream":{"status":429}}}'
+  const failure = { code: 'INVALID_REQUEST', message }
+  assert.equal(httpStatusOfError(failure, message), 400)
+  assert.equal(isRateLimitFailure(failure), false)
+  assert.equal(isContextOverflowMessage(message), true)
+  assert.equal(normalizeFailureCode(failure), 'CONTEXT_WINDOW_EXCEEDED')
+  const moderation = 'API Error: 400 {"error":{"type":"content_filter","message":"blocked"}}'
+  assert.equal(normalizeFailureCode({ code: 'INVALID_REQUEST', message: moderation }), INPUT_CONTENT_BLOCKED)
+})
+
+test('assembleLlmStream preserves instance-level providerRetryAfterMs and secretsStaleRetry', async () => {
+  const backoff = { initialDelayMs: 1, maxDelayMs: 5, jitterRatio: 0 }
+  const policy = resolveRetryPolicy({ mode: 'normal', maxRetries: 2, backoff }, 'gw')
+  let llmCalls = 0
+  const thrownLlm = new LlmError('Too many tokens', 'CONTEXT_WINDOW_EXCEEDED', { status: 429 })
+  thrownLlm.providerRetryAfterMs = 60_000
+  thrownLlm.secretsStaleRetry = true
+  const llmCtx = {
+    llm: {
+      providerRetryPolicy: () => policy,
+      stream() {
+        llmCalls += 1
+        throw thrownLlm
+      },
+    },
+  }
+  await assert.rejects(
+    assembleLlmStream(llmCtx, { provider: 'gw', model: 'm', messages: [] }, { backoff }),
+    (error) => {
+      assert.equal(error.failure.code, 'RATE_LIMIT')
+      assert.equal(error.providerRetryAfterMs, 60_000)
+      assert.equal(error.secretsStaleRetry, true)
+      return true
+    },
+  )
+  assert.equal(llmCalls, 1)
+
+  let plainCalls = 0
+  const thrownPlain = Object.assign(new Error('Provider rejected request'), {
+    failure: Object.freeze({ code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Too many tokens', status: 429 }),
+    providerRetryAfterMs: 60_000,
+    secretsStaleRetry: true,
+  })
+  const plainCtx = {
+    llm: {
+      providerRetryPolicy: () => ({ mode: 'off' }),
+      stream() {
+        plainCalls += 1
+        throw thrownPlain
+      },
+    },
+  }
+  await assert.rejects(
+    assembleLlmStream(plainCtx, { provider: 'gw', model: 'm', messages: [] }, { backoff }),
+    (error) => {
+      assert.equal(error.code, 'RATE_LIMIT')
+      assert.equal(error.failure.code, 'RATE_LIMIT')
+      assert.equal(error.cause, thrownPlain)
+      assert.equal(error.providerRetryAfterMs, 60_000)
+      assert.equal(error.secretsStaleRetry, true)
+      return true
+    },
+  )
+  assert.equal(plainCalls, 1)
 })

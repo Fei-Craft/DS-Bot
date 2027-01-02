@@ -145,11 +145,11 @@ function retryPolicyOf(ctx, provider) {
   return resolveRetryPolicy(undefined, 'ds-bot')
 }
 
-function retryDelayMs(policy, failure, retry, backoff, random) {
+function retryDelayMs(policy, failure, retry, backoff, random, source) {
   const initialDelayMs = backoff?.initialDelayMs ?? policy.initialDelayMs
   const maxDelayMs = backoff?.maxDelayMs ?? policy.maxDelayMs
   const jitterRatio = backoff?.jitterRatio ?? policy.jitterRatio
-  const providerAfter = failure?.providerRetryAfterMs
+  const providerAfter = failure?.providerRetryAfterMs ?? source?.providerRetryAfterMs
   if (providerAfter !== undefined && Number.isFinite(providerAfter) && providerAfter > 0) {
     if (providerAfter <= maxDelayMs) return providerAfter
     if (policy.mode === 'normal') return undefined
@@ -223,7 +223,7 @@ export async function assembleLlmStream(ctx, options, { signal, backoff, random 
       if (!fused?.aborted && TRANSIENT_LLM_CODES.has(code)) {
         const policy = retryPolicyOf(ctx, options.provider)
         if (canRetryPolicy(policy, code, retry)) {
-          const delayMs = retryDelayMs(policy, failure, retry, backoff, random)
+          const delayMs = retryDelayMs(policy, failure, retry, backoff, random, thrown)
           if (delayMs !== undefined) {
             if (!await waitRetryDelay(delayMs, fused)) throw fused?.reason ?? thrown
             continue
@@ -238,8 +238,14 @@ export async function assembleLlmStream(ctx, options, { signal, backoff, random 
         thrown.code = code
         throw thrown
       }
-      if (thrown instanceof LlmError) throw LlmError.fromFailure(corrected, { cause: thrown })
-      throw Object.assign(new Error(thrown.message ?? failure.message, { cause: thrown }), { code, failure: corrected })
+      const replacement = thrown instanceof LlmError
+        ? LlmError.fromFailure(corrected, { cause: thrown })
+        : Object.assign(new Error(thrown.message ?? failure.message, { cause: thrown }), { code, failure: corrected })
+      for (const key of ['providerRetryAfterMs', 'secretsStaleRetry']) {
+        const value = thrown?.[key] ?? failure?.[key]
+        if (value !== undefined && replacement[key] === undefined) replacement[key] = value
+      }
+      throw replacement
     }
     const finish = assembler.finish
     if (finish.kind !== 'error' || fused?.aborted) return assembler

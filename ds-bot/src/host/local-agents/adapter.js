@@ -6984,7 +6984,7 @@ function toLlmError(error, live) {
   })
   const inputBlocked = !rateLimitOrQuota && !overflow && localFailure === INPUT_CONTENT_BLOCKED
   const code = error?.code === 'NO_ADAPTER' ? 'LOCAL_AGENT_MISSING'
-    : upstreamCode !== undefined ? repairCode(upstreamCode, inputBlocked) ?? upstreamCode
+    : upstreamCode !== undefined ? repairCode(upstreamCode, inputBlocked) ?? (status === 429 ? 'LOCAL_AGENT_QUOTA' : upstreamCode)
       : repairCode(error?.code, inputBlocked) ?? (
         /not signed in|not logged in|login required|unauthorized|unauthenticated|re-?authenticate|token (?:has )?expired|authentication|auth failed/i.test(text) ? 'LOCAL_AGENT_SIGNIN'
           : rateLimitOrQuota ? 'LOCAL_AGENT_QUOTA'
@@ -7010,35 +7010,57 @@ function toLlmError(error, live) {
 
 function repairCode(code, inputBlocked) {
   if (inputBlocked && isLocalAgentInputBlockCode(code)) return INPUT_CONTENT_BLOCKED
-  switch (typeof code === 'string' ? code.toLowerCase().replace(/-/g, '_') : undefined) {
-    case 'auth_failed':
+  const key = typeof code === 'string'
+    ? code.trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[-\s]+/g, '_').replace(/_/g, '')
+    : undefined
+  switch (key) {
+    case 'authfailed':
     case 'unauthorized':
     case 'unauthenticated':
-    case 'authentication_failed':
-    case 'not_logged_in':
+    case 'authenticationfailed':
+    case 'notloggedin':
       return 'LOCAL_AGENT_SIGNIN'
-    case 'rate_limit':
-    case 'rate_limit_error':
-    case 'rate_limit_exceeded':
+    case 'ratelimit':
     case 'ratelimiterror':
     case 'ratelimitexceeded':
-    case 'too_many_requests':
+    case 'ratelimitreached':
+    case 'ratelimitexception':
+    case 'ratelimited':
+    case 'ratelimiting':
     case 'toomanyrequests':
     case 'toomanyrequestsexception':
+    case 'toomanyrequestserror':
     case 'throttlingexception':
-    case 'quota_exceeded':
-    case 'insufficient_quota':
-    case 'usage_limit_exceeded':
-    case 'resource_exhausted':
+    case 'throttlingerror':
+    case 'http429':
+    case 'tpmlimit':
+    case 'tpmlimitexceeded':
+    case 'rpmlimit':
+    case 'rpmlimitexceeded':
+    case 'tpdlimitexceeded':
+    case 'rpdlimitexceeded':
+    case 'quota':
+    case 'quotaexceeded':
+    case 'insufficientquota':
+    case 'insufficientcredits':
+    case 'billinghardlimitreached':
+    case 'billingerror':
+    case 'billingnotactive':
+    case 'usagelimitexceeded':
+    case 'resourceexhausted':
       return 'LOCAL_AGENT_QUOTA'
     case 'overloaded':
-    case 'overloaded_error':
-    case 'service_unavailable':
+    case 'overloadederror':
+    case 'serviceunavailable':
+    case 'serveroverloaded':
       return 'LOCAL_AGENT_BUSY'
-    case 'context_length_exceeded':
-    case 'context_window_exceeded':
+    case 'contextlengthexceeded':
+    case 'contextwindowexceeded':
+    case 'contextlimitexceeded':
+    case 'maxcontextlengthexceeded':
+    case 'prompttoolong':
       return 'CONTEXT_WINDOW_EXCEEDED'
-    case 'local_agent_session_lost':
+    case 'localagentsessionlost':
       return 'LOCAL_AGENT_SESSION_LOST'
     default:
       return undefined

@@ -50,7 +50,7 @@ const CONTENT_MODERATION_CODES = new Set([
 const GENERIC_REQUEST_CODES = new Set(['INVALID_REQUEST', 'BAD_REQUEST', 'PI_AI_ERROR', 'UNKNOWN'])
 const GENERIC_HTTP_REQUEST_CODE = /^HTTP_(?:400|404|413|422)$/
 
-const EMBEDDED_HTTP_STATUS = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?["']?\s*[:=(]?\s*|(?:error\s*code|returned)["']?\s*[:=(]?\s*|api\s+error\s*\(\s*)(4\d{2}|5\d{2})(?=$|[\s:,)}\]-]|\.(?:\s|$))|"(?:status|statusCode|status_code|code)"\s*:\s*(4\d{2}|5\d{2})(?=$|[\s,}\]])/i
+const EMBEDDED_HTTP_STATUS = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?["']?\s*[:=(]?\s*|(?:error\s*code|returned)["']?\s*[:=(]?\s*|api\s+error\s*[:(]\s*)(4\d{2}|5\d{2})(?=$|[\s:,)}\]-]|\.(?:\s|$))|"(?:status|statusCode|status_code|code)"\s*:\s*(4\d{2}|5\d{2})(?=$|[\s,}\]])/i
 
 function structuredHttpStatus(error) {
   const info = error?.codexErrorInfo
@@ -93,7 +93,7 @@ export function isImageUrlRejection(error, message = error?.message) {
     && httpStatusOfError(error, message) === 400
 }
 
-const HTTP_STATUS_IN_HEAD = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?\s*[:=(]?\s*|api\s+error\s*\(\s*)(\d{3})(?=$|[\s:),\]])/i
+const HTTP_STATUS_IN_HEAD = /\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:[\s_-]*code)?\s*[:=(]?\s*|api\s+error\s*[:(]\s*)(\d{3})(?=$|[\s:),\]])/i
 
 const MAX_JSON_SCAN_STEPS = 65_536
 const MAX_JSON_PARSE_ATTEMPTS = 12
@@ -263,9 +263,9 @@ const RATE_LIMIT_CODE_RE = /^(?:RATE_LIMIT|HTTP_429|rate[\s_-]*limit(?:_error|_e
 const EXPLICIT_CONTEXT_OVERFLOW_CODE_RE = /^(?:context[\s_-]*(?:length|window|limit)[\s_-]*exceeded|prompt[\s_-]*too[\s_-]*long|max[\s_-]*context[\s_-]*length[\s_-]*exceeded)$/i
 // Only explicit exhaustion should block the Bot. Rate-limit help often mentions billing.
 const QUOTA_CODE = /^(?:quota|insufficient[\s_-]*quota|billing_hard_limit_reached|billing_error|billing_not_active)$/i
-const QUOTA_FAILURE_INDICATOR = /\b(?:insufficient[\s_-]*(?:quota|balance)|billing[\s_-]+(?:hard[\s_-]+limit|(?:limit|quota)[\s_-]+(?:reached|exceeded))|billing\s+(?:account|plan)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:suspended|inactive|disabled|past[ -]?due|closed)|payment required|out of (?:quota|balance|credits?)|credit\s+balance\s+(?:is\s+)?(?:too\s+low|exhausted|depleted|zero|empty))\b/i
+const QUOTA_FAILURE_INDICATOR = /\b(?:insufficient[\s_-]*(?:quota|balance|credits?)|billing[\s_-]+(?:(?:spend|usage|hard)[\s_-]+)?(?:limit|quota)[\s_-]+(?:reached|exceeded|exhausted)|billing(?:\s+(?:account|plan))?\s+(?:has\s+been\s+|is\s+|was\s+)?(?:suspended|inactive|disabled|past[ -]?due|closed)|payment required|out of (?:quota|balance|credits?)|credit\s+balance\s+(?:(?:is|has\s+been|was)\s+)?(?:too\s+low|exhausted|depleted|zero|empty))\b/i
 const BILLING_PERIOD_LIMIT = /\b(?:weekly|monthly|yearly|annual)\b|\bper\s+(?:\d+\s+)?(?:weeks?|months?|years?)\b|\/\s*(?:weeks?|months?|years?)\b/i
-const BILLING_PERIOD_EXHAUSTION = /\b(?:quota|usage\s+limit|(?:limit|cap)\b[^.\n;]{0,40}\b(?:reached|exceeded|exhausted)|(?:reached|exceeded|exhausted)\b[^.\n;]{0,40}\b(?:limit|cap|quota))\b/i
+const BILLING_PERIOD_EXHAUSTION = /\b(?:(?:quota|usage\s+limit|limit|cap)\b[^.\n;]{0,40}\b(?:exceeded|reached|exhausted|exceeds|reaches)\b|(?:exceeded|reached|exhausted|exceeds|reaches)\b[^.\n;]{0,40}\b(?:quota|usage\s+limit|limit|cap)\b)/i
 // Only explicit short refill windows prove a transient rate-limit bucket; generic
 // HTTP 429 ("Too Many Requests") or "rate limit" wrappers say nothing about refill
 // and billing-period caps (weekly/monthly/yearly/annual) are hard quota exhaustion.
@@ -279,6 +279,31 @@ const REFILLABLE_LIMIT = new RegExp(
   'i',
 )
 
+// Positive limit signals must not treat ordinary period words, speed metrics or
+// path segments as limits; those are only negative context-window exclusions.
+const EXPLICIT_LIMIT_PHRASE = /\b(?:quota|usage\s+limit)\b/i
+const PERIOD_LIMIT_PHRASE = new RegExp(
+  [
+    String.raw`\b(?:hourly|daily|weekly|monthly|yearly|annual)\s+(?:quota|usage|limit|cap|allowance|budget)\b`,
+    String.raw`\b(?:hourly|daily|weekly|monthly|yearly|annual)\b[^.\n;]{0,45}\b(?:quota|usage\s+limit|limit|cap)\b`,
+    String.raw`\b(?:quota|usage\s+limit|limit|cap)\s+(?:is|of|:|=)?\s*(?:a\s+|an\s+|your\s+|the\s+)?(?:hourly|daily|weekly|monthly|yearly|annual)\b`,
+    String.raw`\b(?:quota|usage\s+limit|limit|cap)\b[^.\n;]{0,40}\b(?:per|a)\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
+    String.raw`\b(?:per|a)\s+(?:\d+\s+)?(?:day|week|month|year)s?\b[^.\n;]{0,20}\b(?:quota|usage\s+limit|limit|cap)\b`,
+  ].join('|'),
+  'i',
+)
+const SLASH_RATE_UNIT = /(?<![\w/])(?:\d[\d,]*\s*(?:tokens?\s*|requests?\s*|calls?\s*)?|(?:tokens?|requests?|calls?)\s*)\/\s*(?:s|m|h|sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b/i
+
+function hasLimitSignal(value) {
+  if (RATE_LIMIT_TEXT.test(value) || EXPLICIT_LIMIT_PHRASE.test(value)) return true
+  if (PERIOD_LIMIT_PHRASE.test(value)) return true
+  return SLASH_RATE_UNIT.test(value)
+}
+
+const isProviderRateLimitCode = value => typeof value === 'string'
+  && !/^(?:RATE_LIMIT|HTTP_429)$/i.test(value.trim())
+  && (RATE_LIMIT_CODE_RE.test(value.trim()) || RATE_LIMIT_TEXT.test(value.trim()))
+
 // Rate, quota, and time-period limits are never per-request context-window
 // overflows and must never be exempted by combined input+output token phrasing.
 export const RATE_OR_QUOTA_LIMIT = new RegExp(
@@ -287,7 +312,9 @@ export const RATE_OR_QUOTA_LIMIT = new RegExp(
 )
 const PLAIN_QUOTA_EXHAUSTION = /\bexceeded\s+(?:your\s+)?(?:current\s+)?(?:(?:weekly|monthly|yearly|annual)\s+)?quota\b|\b(?:weekly|monthly|yearly|annual)\s+quota\s+(?:exceeded|reached|exhausted)\b/i
 const isBillingPeriodQuotaExhaustion = text => typeof text === 'string'
-  && BILLING_PERIOD_LIMIT.test(text) && BILLING_PERIOD_EXHAUSTION.test(text) && !REFILLABLE_LIMIT.test(text)
+  && !REFILLABLE_LIMIT.test(text)
+  && text.split(/[.;\n]+/).some(clause =>
+    BILLING_PERIOD_LIMIT.test(clause) && PERIOD_LIMIT_PHRASE.test(clause) && BILLING_PERIOD_EXHAUSTION.test(clause))
 
 // Combined input+output overflow (e.g. "input length and max_tokens exceed context limit",
 // "max_tokens and input length exceed context limit") IS genuine context overflow; only
@@ -631,17 +658,17 @@ function embeddedRateLimitInfo(text) {
 
 // A numeric cap alone can be a daily budget. Only an independent overflow
 // clause can disambiguate it from a rate hint in the same provider message.
-function messageLimitCode(text, embedded = embeddedRateLimitInfo(text)) {
+function messageLimitCode(text, embedded = embeddedRateLimitInfo(text), structuredRateLimit = false) {
   const message = embedded.message
   if (embedded.quotaCode || QUOTA_FAILURE_INDICATOR.test(message) || isBillingPeriodQuotaExhaustion(message)) return 'QUOTA'
   // Gemini's RESOURCE_EXHAUSTED uses the same quota guidance for periodic
   // limits. Plain OpenAI exhaustion without a structured rate-limit code or
   // short refill window is permanent even behind an HTTP 429 / Too Many Requests prefix.
-  if (!embedded.rateLimitCode && PLAIN_QUOTA_EXHAUSTION.test(message)
+  if (!embedded.rateLimitCode && !structuredRateLimit && PLAIN_QUOTA_EXHAUSTION.test(message)
     && !REFILLABLE_LIMIT.test(message)) return 'QUOTA'
-  if (embedded.rateLimitCode || embedded.prefixRateLimit
+  if (embedded.rateLimitCode || structuredRateLimit || embedded.prefixRateLimit
     || embedded.status === 429 || httpStatusOfError(undefined, text) === 429) return 'RATE_LIMIT'
-  const hasLimit = value => RATE_LIMIT_TEXT.test(value) || RATE_OR_QUOTA_LIMIT.test(value)
+  const hasLimit = hasLimitSignal
   // A declared throttle can include instructions to shorten the prompt or a model cap.
   // A separate RPM hint beside a real context overflow is only metadata.
   if (EXPLICIT_THROTTLE.test(message)) return 'RATE_LIMIT'
@@ -653,7 +680,7 @@ function messageLimitCode(text, embedded = embeddedRateLimitInfo(text)) {
   const clauses = message.replace(/\([^()]*\)/g, part =>
     hasLimit(part) && !CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(part)) ? ' ' : part)
   const overflow = clauses.split(/[.;\n]+/).some(clause =>
-    !hasLimit(clause) && /\b(?:context(?:\b|[_-])|combined\b|total\b)|>\s*[\d,]+/i.test(clause)
+    !hasLimit(clause) && /\b(?:context(?:\b|[_-])|combined\b|total\b)|>\s*[\d,]+|\b(?:prompt|input)\s+(?:is\s+)?too\s+long\b|\btoo\s+many\s+(?:input|prompt|context)\s+tokens\b|\b(?:context|prompt|input)\s+token\s+limit\s+exceeded\b/i.test(clause)
     && CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(clause)))
   return overflow ? undefined : 'RATE_LIMIT'
 }
@@ -670,15 +697,18 @@ function rateLimitCodeOf(error) {
     seen.add(current)
     const outerMessage = [current.message, current.failure?.message, current.details?.message, current.failure?.details?.message]
       .filter(value => typeof value === 'string').join('\n')
-    for (const item of [current, current.failure, current.error, current.data, current.data?.error,
-      current.details, current.details?.error, current.failure?.details, current.failure?.details?.error]) {
-      if (item === null || typeof item !== 'object') continue
+    const items = [current, current.failure, current.error, current.data, current.data?.error,
+      current.details, current.details?.error, current.failure?.details, current.failure?.details?.error]
+      .filter(item => item !== null && typeof item === 'object')
+    const providerRateLimited = items.some(item => [item.code, item.type, item.status, item.errorCode, item.providerCode]
+      .some(isProviderRateLimitCode))
+    for (const item of items) {
       if (httpStatusOfError(item) === 429 || item.code === 429) rateLimited = true
       const limit = fieldLimitCode(item, outerMessage)
       if (limit === 'QUOTA') return limit
       if (limit === 'RATE_LIMIT') rateLimited = true
       if (typeof item.message === 'string') {
-        const code = messageLimitCode(item.message)
+        const code = messageLimitCode(item.message, undefined, providerRateLimited)
         if (code === 'QUOTA') return code
         if (code === 'RATE_LIMIT') rateLimited = true
       }
