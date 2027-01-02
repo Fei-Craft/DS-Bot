@@ -10,6 +10,7 @@ import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { isWorkerResultSource } from '../shared/worker-source.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
@@ -105,7 +106,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const workBeforeClose = typeof source.exchangeId === 'string' && Object.hasOwn(rt.state?.works ?? {}, source.exchangeId) ? rt.state.works[source.exchangeId] : undefined
   const workRef = source.workRef ?? workBeforeClose?.ref ?? rt.workRefOf?.(source.exchangeId)
   const workWorked = workBeforeClose?.worked === true || options.worked === true
-  const replyImOrigin = rt.workImOrigin?.(source.exchangeId)
+  const replyImOrigin = rt.imReplyOrigin?.(source.exchangeId) ?? rt.workImOrigin?.(source.exchangeId)
   if (replyImOrigin !== undefined) rt.rememberImReplyOrigin?.(source.exchangeId, replyImOrigin)
   const work = rt.closeWork?.(source.exchangeId, name, text, {
     ...(workWorked ? { worked: true } : {}),
@@ -480,7 +481,7 @@ export function install(rt) {
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
       ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
-      ...((alone || given?.duty) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
+      ...((alone || given?.duty || isWorkerResultSource(info)) && info?.imOrigin ? { imOrigin: info.imOrigin } : {}),
       ...given,
       ...(byUser ? { byUser: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
@@ -3006,6 +3007,16 @@ export function install(rt) {
   // DSH tool/call events: mirror them onto the live turn so the group clock, work
   // grace, tool count and status views see what the CLI is doing.
   const noteLocalAgentEvent = (id, event) => {
+    if (rt.workerOwners?.has(id)) {
+      if (event?.type === 'idle' || event?.type === 'thought') rt.noteWorkerActivity?.(id, undefined, event.type === 'thought')
+      else if ((event?.type === 'activity' || event?.type === 'status') && event.team !== true) {
+        const text = String(event.text ?? '').replace(/^\s*▸\s*/, '').trim()
+        const shown = event.team !== false && localTeamCall(text) ? '' : rt.redactWorkerText?.(id, text) ?? text
+        const doing = localActivityOf(shown)
+        if (doing !== undefined) rt.noteWorkerActivity?.(id, event.waiting === true ? { ...doing, waiting: true } : doing, false, event.type === 'activity' ? text : undefined)
+      }
+      return
+    }
     const entry = live.get(id)
     if (entry?.turn === undefined || event === undefined) return
     entry.local = true
@@ -3362,16 +3373,18 @@ export function install(rt) {
     return merged
   }
 
-  const doingOf = (entry, groupSessionId) => {
+  // `redact` is a Worker's own scope. Secrets go before a cut could leave half of one.
+  const doingOf = (entry, groupSessionId, redact) => {
     const call = [...(entry.calls?.values() ?? [])].at(-1)
-    const sanitize = value => rt.redactGroupVault?.(groupSessionId, value) ?? value
+    const sanitize = redact === undefined ? value => rt.redactGroupVault?.(groupSessionId, value) ?? value
+      : value => (typeof value === 'string' ? redact(value) : value)
     if (call === undefined) {
       if (entry.localDoing === undefined) return {}
       const { since, ...local } = entry.localDoing
-      return { ...sanitize(local), ...(Number.isFinite(since) ? { toolSince: since } : {}) }
+      return { ...(redact === undefined ? sanitize(local) : { ...local, note: sanitize(local.note) }), ...(Number.isFinite(since) ? { toolSince: since } : {}) }
     }
     const toolSince = Number.isFinite(call.since) ? { toolSince: call.since } : {}
-    if (groupSessionId !== undefined && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolSince }
+    if ((groupSessionId !== undefined || redact !== undefined) && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolSince }
     const said = sanitize(entry.step)?.replace(/\s+/g, ' ').trim().slice(0, 160)
     let args
     try { args = JSON.parse(call.args || '{}') } catch { args = {} }
@@ -3713,9 +3726,9 @@ export function install(rt) {
     const childMessage = typeof childEntry === 'string' ? childEntry : (childEntry?.message ?? '')
     const childTool = typeof childEntry === 'string' ? '' : (childEntry?.tool ?? '')
     const raw = rawContentText(content).trim().replace(/^error:\s*/i, '')
-    // Support both legacy `@deepseek-ai/dsh-tool-executor-ptc`:
+    // Support both `@deepseek-ai/dsh-tool-registry-ptc` (and legacy `dsh-tool-executor-ptc`):
     //   `code run failed (<kind>): <failureText>[\nCaptured output:...][\nFile sandbox:...]`
-    // and v0.5.0 `CodeModeExecutor`:
+    // and `CodeModeRegistry`:
     //   `[<printed blocks>\n\n][Script failed · ...]\n\nError: <failureText>`
     let failure
     let isCodeModeV3 = false
@@ -4392,7 +4405,7 @@ export function install(rt) {
       // User-driven refusals, aborts and the host's own recovery envelopes are
       // neutral for the error streak: they neither count as failures nor reset it.
       const nonRunaway = isError && isNonRunawayToolError(event.data?.error)
-      // The real dsh-tool-executor-ptc rethrows a child's refusal into the script,
+      // The real dsh-tool-registry-ptc rethrows a child's refusal into the script,
       // so the parent `run_code` then fails with a generic CODE_RUN_FAILED. Track
       // per-parent child outcomes so the outer result can tell a failure the user
       // caused from one the program caused (#3003).
@@ -4805,6 +4818,8 @@ export function install(rt) {
       ...(source.wakeSnapshot !== undefined ? { wakeSnapshot: source.wakeSnapshot } : {}),
       ...(Number.isInteger(source.throughSeq) ? { throughSeq: source.throughSeq } : {}),
       ...(source.via !== undefined ? { via: source.via } : {}),
+      ...(source.trust ? { trust: source.trust } : {}),
+      ...(source.trustResolved === true ? { trustResolved: true } : {}),
       ...(source.resultOnly ? { resultOnly: true } : {}),
       ...(source.again ? { again: true } : {}),
       ...(source.stopped ? { stopped: true } : {}),
@@ -4845,6 +4860,8 @@ export function install(rt) {
         ...(source.goal !== undefined ? { goal: source.goal } : {}),
         ...(source.goalId !== undefined ? { goalId: source.goalId } : {}),
         ...(source.via !== undefined ? { via: source.via } : {}),
+        ...(source.trust ? { trust: source.trust } : {}),
+        ...(source.trustResolved === true ? { trustResolved: true } : {}),
       })
       rt.roomRelayTaken?.(roomId, source.exchangeId)
       return
@@ -4858,6 +4875,7 @@ export function install(rt) {
         ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
         ...(source.eventId ? { eventId: source.eventId } : {}),
         ...(source.watchId ? { watchId: source.watchId } : {}),
+        ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
         ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
         ...(source.sourceName ? { sourceName: source.sourceName } : {}),
         ...(source.trust ? { trust: source.trust } : {}),
@@ -5150,7 +5168,11 @@ export function install(rt) {
     if (source?.kind === SOURCE_KIND) {
       routeSourceKindUserMessage(id, entry, event, source, opened)
     } else if (source?.kind === 'schedule' && rt.roomOf(id)) {
-      queueRoomMessage(rt.roomOf(id).id, { text: reminderText(textOf(event.data.content)) })
+      queueRoomMessage(rt.roomOf(id).id, {
+        text: reminderText(textOf(event.data.content)),
+        schedule: true,
+        ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
+      })
     } else if (source?.kind === REFERENCE_KIND && rt.roomOf(id)) {
       attachReference(roomInbox.get(rt.roomOf(id).id), source, textOf(event.data.content))
     } else if (source?.kind === 'subagent-settled') {
@@ -6154,6 +6176,8 @@ export function install(rt) {
     if (dispatchedSessionParent.has(id)) {
       handleDispatchedChildEvent(id, event)
     }
+    // A worker's errors, replies and cancellation belong to its own execution.
+    if (rt.workerOwners?.has(id)) return
     const ownerComposer = event.type === 'user/message' && rt.takeOwnerComposerPrompt?.(id, event.data?.source?.rpcId) === true
     const switchedEnd = event.type === 'turn/end' && live.get(id)?.switched === true && rt.pastOwners?.has(id)
     // A DSH Agent's plain Session is only watched for its running turn, for the phone's Stop.
@@ -6229,7 +6253,7 @@ export function install(rt) {
         rawResultValue: result?.value,
         content: result?.content,
         isError: result?.isError === true,
-        parentCallId: exec?.parent,
+        parentCallId: typeof exec?.parent === 'string' ? exec.parent : undefined,
         rootCallId: exec?.rootCallId,
       })
       return

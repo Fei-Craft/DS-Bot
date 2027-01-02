@@ -7,7 +7,7 @@ import { batchSources, deepEqual, shareMap, shareScopedMap } from '../sources.js
 import { indexRoster } from './roster.js'
 import { persistPrefs } from './store.js'
 
-const WORK_MAP_KEYS = new Set(['bots', 'agents', 'rooms', 'delegations', 'waiting', 'turns', 'steered', 'canBackground'])
+const WORK_MAP_KEYS = new Set(['bots', 'agents', 'rooms', 'workers', 'delegations', 'waiting', 'turns', 'steered', 'canBackground'])
 const COMPUTER_MAP_KEYS = new Set(['bots', 'asks', 'holds'])
 
 function hasNonTailRosterDiff(changed, prevTails) {
@@ -31,7 +31,7 @@ export const LIVE_ROSTER_FIELDS = [
   ['phone', null], ['cloudAuth', null], ['api', null], 'learning', 'learningSettled',
   'btwCards', 'sideChats', 'sideAppOpens', 'imStatus', 'imVia',
   'apiVia', 'memoryReviews', ['plugins', null], ['inbox', null], 'botTails',
-  ['speech', false, 'boolean'], ['telemetryPrompt', false, 'boolean'], ['releaseNotes', null], 'corruptSessions',
+  ['speech', false, 'boolean'], ['telemetryPrompt', false, 'boolean'], ['releaseNotes', null], ['announcements', null], 'corruptSessions', 'resolvedViewsRev',
 ].map(entry => (typeof entry === 'string'
   ? { key: entry, mode: 'json', fallback: {} }
   : { key: entry[0], mode: entry[2] ?? 'json', fallback: entry[1] }))

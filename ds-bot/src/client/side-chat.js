@@ -8,6 +8,7 @@ import { MarkdownText } from './dsh-primitives.js'
 import { hostText, mdLabels, t } from './i18n.js'
 import { failureText } from './btw.js'
 import { ArrowUpIcon } from './icons.js'
+import { botTintStyle } from '../shared/theme-palette.js'
 import { isImeComposing, sendsOnEnter, submitModeForKey } from './enter-key.js'
 import {
   SIDE_SOURCE, SIDE_TOKEN, matchSideClaim, matchSideEnter, matchSideSpace, sideQueryMatches, sideSurface, submitSide,
@@ -99,7 +100,8 @@ export function SideChatView({ subject, chat, roster, actions }) {
       setFail(hostText(error?.message ?? ''))
     })
   }
-  return h('div', { className: 'bt-sidechat' },
+  const bot = roster?.byId?.[subject]
+  return h('div', { className: 'bt-sidechat', 'data-bt-bot-tint': bot ? '' : undefined, style: bot ? botTintStyle(bot.color) : undefined },
     h('p', { className: 'bt-side-note' }, t('Answered from progress so far; nothing was run')),
     h('div', { className: 'bt-side-scroll', ref: scroll },
       entries.map(entry => h(SideEntry, { key: entry.id, chatId: chat.id, sessionId: subject, entry, actions }))),
@@ -199,7 +201,7 @@ export const SIDE_CSS = `
 .bt-side-input:focus{border-color:var(--bt-accent)}
 .bt-side-input:disabled{opacity:.6}
 .bt-pmenu{position:relative;display:inline-flex;flex:none}
-.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop .18s cubic-bezier(.16,1,.3,1),bt-fade .14s ease-out}
+.bt-pmenu-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:6;min-width:172px;padding:6px;border-radius:12px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);display:flex;flex-direction:column;gap:2px;transform-origin:top right;animation:bt-pop-drop var(--bt-spring-tap),bt-fade .14s ease-out}
 .bt-pmenu-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
 .bt-pmenu-item{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:7px 10px;border:0;border-radius:8px;background:none;color:var(--bt-ink);font:inherit;font-size:12px;line-height:17px;text-align:left;cursor:pointer}
 .bt-pmenu-item:hover{background:var(--bt-hover)}

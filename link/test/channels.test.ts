@@ -300,6 +300,33 @@ test('mergeHostChannels preserves local entries, localEnabled, lastAttempt, prun
   )
   assert.equal(nonWsOnly.server, '')
   assert.deepEqual(resolveOrderedChannels(nonWsOnly).map(c => c.id), ['ble-1'])
+
+  // When all ws-link channels are disabled (host-disabled, localEnabled: false, or alongside an enabled non-WS channel),
+  // server must project to '' instead of pointing legacy callers at a disabled ws-link channel.
+  const allDisabledWs = mergeHostChannels(
+    {
+      server: 'wss://stale.example/v1/link',
+      channels: [prevLan],
+      channelSyncVersion: 4,
+    },
+    [sampleChannel({ id: 'direct-lan', type: 'builtin:direct-lan', priority: 10, scope: 'lan', enabled: true, dial: { driver: 'ws-link', url: 'ws://192.168.1.10:8789/v1/link' } })],
+    { version: 5 },
+  )
+  assert.equal(allDisabledWs.server, '')
+
+  const disabledWsWithEnabledNonWs = mergeHostChannels(
+    {
+      server: 'wss://stale.example/v1/link',
+      channels: [],
+      channelSyncVersion: 5,
+    },
+    [
+      sampleChannel({ id: 'ws-off', enabled: false, priority: 10, dial: { driver: 'ws-link', url: 'wss://off.example/v1/link' } }),
+      sampleChannel({ id: 'ble-on', driver: 'ble-gatt', scope: 'local-radio', priority: 20, dial: { driver: 'ble-gatt', params: { mac: 'AA:BB' } } }),
+    ],
+    { version: 6 },
+  )
+  assert.equal(disabledWsWithEnabledNonWs.server, '')
 })
 
 test('resolveOrderedChannels sorts deterministically with and without localChannelOrder', () => {

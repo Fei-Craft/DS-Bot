@@ -447,15 +447,9 @@ export function mergeHostChannels(
   const firstEnabledWs = orderedEnabled.find(
     (entry): entry is ChannelEndpointDescriptor & { dial: { driver: 'ws-link'; url: string } } => entry.dial.driver === 'ws-link',
   )
-  let nextServer = firstEnabledWs?.dial.url
-  if (nextServer === undefined) {
-    const anyWs = [...channels]
-      .sort(compareDefaultChannelOrder)
-      .find((entry): entry is StoredChannelEntry & { dial: { driver: 'ws-link'; url: string } } => entry.dial.driver === 'ws-link')
-    // Never retain a stale pre-sync `saved.server` once the host explicitly synced an empty
-    // or non-WS channel set, otherwise resolveOrderedChannels() would resurrect it as legacy-primary.
-    nextServer = anyWs?.dial.url ?? ''
-  }
+  // Re-project `server` strictly to the highest-priority enabled `ws-link` URL; never fall back
+  // to a disabled WS channel or retain a stale pre-sync `saved.server`.
+  const nextServer = firstEnabledWs?.dial.url ?? ''
 
   const nextVersion = options.version ?? saved.channelSyncVersion
   return {

@@ -236,12 +236,24 @@ test('prefilterChannel enforces loopback never-skipped, cellular LAN skip, VPN s
   assert.deepEqual(prefilterChannel(loopbackWssWeb, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
   assert.deepEqual(prefilterChannel(loopbackWssWeb, driver, WIFI_ONLINE, webHttpLan), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
 
-  // Unspecified / localhost-variant WS targets cannot bypass the Web loopback gate under scope 'lan'/'wan'.
+  // Unspecified / localhost-variant / mapped-loopback WS targets cannot bypass the Web loopback gate under scope 'lan'/'wan'.
   for (const sneakyUrl of ['ws://0.0.0.0:8080/v1/link', 'ws://foo.localhost:8080/v1/link', 'ws://[::ffff:127.0.0.1]:8080/v1/link']) {
     const sneaky = makeChannel({ scope: 'lan', capabilities: { webRemote: true }, dial: { driver: 'ws-link', url: sneakyUrl } })
     assert.deepEqual(prefilterChannel(sneaky, driver, WIFI_ONLINE, webHttpLan), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+  }
+  for (const nonCanonicalLoopback of ['ws://0.0.0.0:8080/v1/link', 'ws://foo.localhost:8080/v1/link']) {
+    const sneaky = makeChannel({ scope: 'lan', capabilities: { webRemote: true }, dial: { driver: 'ws-link', url: nonCanonicalLoopback } })
     assert.deepEqual(prefilterChannel(sneaky, driver, WIFI_ONLINE, webHttpLocal), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
   }
+  // Canonical IPv4-mapped loopback is allowed on an http://localhost Web Remote page.
+  const mappedLoopback = makeChannel({
+    id: 'mapped-loopback',
+    scope: 'loopback',
+    capabilities: { webRemote: true },
+    dial: { driver: 'ws-link', url: 'ws://[::ffff:127.0.0.1]:8789/v1/link' },
+  })
+  assert.deepEqual(prefilterChannel(mappedLoopback, driver, WIFI_ONLINE, webHttpLocal), { eligible: true })
+  assert.deepEqual(prefilterChannel(mappedLoopback, driver, WIFI_ONLINE, webHttpLan), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
 
   // Synthesized legacy single-server entries remain dialable on Web Remote (with loopback & mixed-content enforced).
   const legacyWss = resolveOrderedChannels({ server: 'wss://relay.dsbot.app/v1/link' })[0]!
@@ -1174,4 +1186,57 @@ test('RelayTransport.connect and probeRelayEndpoint preserve close reason codes 
       && err.code === 'ALL_CHANNELS_FAILED'
       && err.allRateLimited === false,
   )
+})
+
+test('dialWithFallback closes late-resolving connect() after per-channel timeout and falls back to next channel', async () => {
+  const host = makeIdentity()
+  const phone = makeIdentity()
+  let firstClosed = false
+  const registry = new ClientChannelRegistry()
+
+  registry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: (ch) => {
+      if (ch.id === 'slow-ignores-signal') {
+        const inner = makeWorkingLoopbackTransport(host, phone, {
+          closeTracker: () => { firstClosed = true },
+        })
+        return {
+          ...inner,
+          // Simulate a custom driver that ignores AbortSignal and resolves after timeoutMs.
+          async connect() {
+            await new Promise(resolve => setTimeout(resolve, 140))
+          },
+        }
+      }
+      return makeWorkingLoopbackTransport(host, phone)
+    },
+  })
+
+  const res = await dialWithFallback(
+    [
+      makeChannel({ id: 'slow-ignores-signal', priority: 10, timeoutMs: 40 }),
+      makeChannel({ id: 'fast-fallback', priority: 20 }),
+    ],
+    registry,
+    {
+      hostDeviceId: host.deviceId,
+      hostKey: host.publicKey,
+      identity: phone,
+      profile: 'foreground',
+      network: WIFI_ONLINE,
+      platform: ANDROID_PLATFORM,
+    },
+  )
+  await res.client.close()
+  assert.equal(firstClosed, true, 'timed-out client must be closed before falling back')
+  assert.equal(res.channel.id, 'fast-fallback')
+  assert.equal(res.attempts.length, 2)
+  assert.equal(res.attempts[0]?.channelId, 'slow-ignores-signal')
+  assert.equal(res.attempts[0]?.outcome, 'failed')
+  assert.equal(res.attempts[0]?.code, 'CONNECT_TIMEOUT')
+  assert.equal(res.attempts[1]?.channelId, 'fast-fallback')
+  assert.equal(res.attempts[1]?.outcome, 'connected')
 })

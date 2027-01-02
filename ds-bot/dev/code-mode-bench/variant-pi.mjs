@@ -7,7 +7,7 @@ import {
 } from '../../src/host/code-mode/discovery.js'
 import { runCodeSchema, waitForScriptSchema } from '../../src/host/code-mode/meta-tools.js'
 import { ScriptCallError, parseScriptCall } from '../../src/host/code-mode/parser.js'
-import { isDirectTool, toolFingerprint } from '../../src/host/code-mode/sdk-gen.js'
+import { buildBindings, isDirectTool, toolFingerprint } from './v2-sdk-gen.mjs'
 
 const OPTIONS_DIRECTIVE_DETECT_RE = /^[ \t]*\/\/\s*@options\b/
 const OPTIONS_DIRECTIVE_PARSE_RE = /^[ \t]*\/\/\s*@options:\s*(.+)$/
@@ -129,7 +129,7 @@ export function createPiCodeModeVariant() {
       const maxSamplesPerNamespace = opts.maxSamplesPerNamespace ?? 4
       const list = Array.isArray(tools) ? tools : []
 
-      const catalog = buildToolCatalog(list, { mode })
+      const catalog = buildToolCatalog(list, { bindings: buildBindings(list, mode) })
       syncCatalog(catalog)
       const allTools = buildAllToolsList(catalog)
       const namespaceIndex = renderNamespaceIndex(catalog, { maxSamplesPerNamespace })
@@ -189,7 +189,7 @@ export function createPiCodeModeVariant() {
       removed.sort()
       changed.sort()
 
-      const catalog = buildToolCatalog(nextList, { mode: 'script' })
+      const catalog = buildToolCatalog(nextList, { bindings: buildBindings(nextList, 'script') })
       syncCatalog(catalog)
       const allTools = buildAllToolsList(catalog)
       const namespaceIndex = renderNamespaceIndex(catalog)

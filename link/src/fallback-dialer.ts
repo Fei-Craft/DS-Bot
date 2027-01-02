@@ -574,6 +574,13 @@ export async function dialWithFallback(
           await client.close().catch(() => {})
           throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
         }
+        if (attemptController.signal.aborted || timedOut) {
+          await client.close().catch(() => {})
+          throw Object.assign(
+            new Error(timedOut ? `Channel ${ch.label || ch.id} timed out` : 'Channel dial aborted'),
+            { code: timedOut ? 'CONNECT_TIMEOUT' : 'LINK_ABORTED' },
+          )
+        }
         return client
       } catch (err) {
         // Always settle teardown of partially initialized transports before returning so

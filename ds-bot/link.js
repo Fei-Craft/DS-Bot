@@ -4009,9 +4009,20 @@ var SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 var STRICT_IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/;
 var IPV6_CHARS_RE = /^[0-9a-f:.]+$/;
 var ULA_IPV6_RE = /^f[cd][0-9a-f]{2}:/;
-var MAPPED_LOOPBACK_IPV6_RE = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
+var MAPPED_IPV6_RE = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/;
 var COMPAT_LOOPBACK_IPV6_RE = /^::7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
 var INVALID_RAW_HOST_RE = /[\s/@?#\u0000-\u001f\u007f]/;
+function extractMappedIpv4(ipv6) {
+  const match = MAPPED_IPV6_RE.exec(ipv6);
+  if (match === null) return void 0;
+  const hi = Number.parseInt(match[1], 16);
+  const lo = Number.parseInt(match[2], 16);
+  return [hi >> 8 & 255, hi & 255, lo >> 8 & 255, lo & 255];
+}
+function isLocalIpv4(ipv4) {
+  const [a, b] = ipv4;
+  return a === 10 || a === 127 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 169 && b === 254 || a === 100 && b >= 64 && b <= 127;
+}
 function extractRawHost(hostOrUrl) {
   if (typeof hostOrUrl !== "string" || hostOrUrl.length === 0) return void 0;
   if (SCHEME_RE.test(hostOrUrl)) {
@@ -4064,7 +4075,11 @@ function isLoopbackHost(hostOrUrl) {
   if (host.length === 0) return false;
   if (host === "localhost") return true;
   const ipv6 = canonicalizeIpv6(host);
-  if (ipv6 !== void 0) return ipv6 === "::1";
+  if (ipv6 !== void 0) {
+    if (ipv6 === "::1" || COMPAT_LOOPBACK_IPV6_RE.test(ipv6)) return true;
+    const mapped = extractMappedIpv4(ipv6);
+    return mapped !== void 0 && mapped[0] === 127;
+  }
   const ipv4 = parseStrictIpv4(host);
   return ipv4 !== void 0 && ipv4[0] === 127;
 }
@@ -4076,7 +4091,10 @@ function isLoopbackOrUnspecifiedHost(hostOrUrl) {
   }
   const ipv6 = canonicalizeIpv6(host);
   if (ipv6 !== void 0) {
-    return ipv6 === "::1" || ipv6 === "::" || ipv6 === "::ffff:0:0" || MAPPED_LOOPBACK_IPV6_RE.test(ipv6) || COMPAT_LOOPBACK_IPV6_RE.test(ipv6);
+    if (ipv6 === "::1" || ipv6 === "::" || COMPAT_LOOPBACK_IPV6_RE.test(ipv6)) return true;
+    const mapped = extractMappedIpv4(ipv6);
+    if (mapped === void 0) return false;
+    return mapped[0] === 127 || mapped[0] === 0 && mapped[1] === 0 && mapped[2] === 0 && mapped[3] === 0;
   }
   const ipv4 = parseStrictIpv4(host);
   if (ipv4 === void 0) return false;
@@ -4085,7 +4103,8 @@ function isLoopbackOrUnspecifiedHost(hostOrUrl) {
 function isTailscaleCgnatHost(hostOrUrl) {
   const host = normalizeHost(hostOrUrl);
   if (host.length === 0) return false;
-  const ipv4 = parseStrictIpv4(host);
+  const ipv6 = canonicalizeIpv6(host);
+  const ipv4 = ipv6 !== void 0 ? extractMappedIpv4(ipv6) : parseStrictIpv4(host);
   return ipv4 !== void 0 && ipv4[0] === 100 && ipv4[1] >= 64 && ipv4[1] <= 127;
 }
 function isLocalRelayHost(hostOrUrl) {
@@ -4097,14 +4116,16 @@ function isLocalRelayHost(hostOrUrl) {
     return ipv6 === "::1" || ULA_IPV6_RE.test(ipv6);
   }
   const ipv4 = parseStrictIpv4(host);
-  if (ipv4 === void 0) return false;
-  const [a, b] = ipv4;
-  return a === 10 || a === 127 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 169 && b === 254 || a === 100 && b >= 64 && b <= 127;
+  return ipv4 !== void 0 && isLocalIpv4(ipv4);
 }
 function classifyHostScope(hostOrUrl) {
   if (isLoopbackOrUnspecifiedHost(hostOrUrl)) return "loopback";
   if (isTailscaleCgnatHost(hostOrUrl)) return "vpn";
   if (isLocalRelayHost(hostOrUrl)) return "lan";
+  const host = normalizeHost(hostOrUrl);
+  const ipv6 = host.length > 0 ? canonicalizeIpv6(host) : void 0;
+  const mapped = ipv6 !== void 0 ? extractMappedIpv4(ipv6) : void 0;
+  if (mapped !== void 0 && isLocalIpv4(mapped)) return "lan";
   return "wan";
 }
 
@@ -4333,11 +4354,7 @@ function mergeHostChannels(saved, incoming, options = {}) {
   const firstEnabledWs = orderedEnabled.find(
     (entry) => entry.dial.driver === "ws-link"
   );
-  let nextServer = firstEnabledWs?.dial.url;
-  if (nextServer === void 0) {
-    const anyWs = [...channels].sort(compareDefaultChannelOrder).find((entry) => entry.dial.driver === "ws-link");
-    nextServer = anyWs?.dial.url ?? "";
-  }
+  const nextServer = firstEnabledWs?.dial.url ?? "";
   const nextVersion = options.version ?? saved.channelSyncVersion;
   return {
     server: nextServer,
@@ -4388,6 +4405,520 @@ function hasDialableChannel(source, registry, platformOs) {
     if (driver.validateDescriptor(ch) === null) return true;
   }
   return false;
+}
+
+// src/dsh-api.ts
+var DEFAULT_DSH_SERVER = "https://dsh.r2049.cn";
+var DSH_WS_PATH = "/ws/v1/connect";
+var DSH_GATEWAY_CACHE_MS = 5 * 6e4;
+var DSH_RELAY_ATTACH_CAPABILITY = "transport.relay.attach";
+var DSH_GATEWAY_DISCOVERY_CAPABILITY = "gateway.discovery.v1";
+var DSH_CONTROL_CAPABILITIES = [
+  "transport.relay",
+  DSH_RELAY_ATTACH_CAPABILITY,
+  DSH_GATEWAY_DISCOVERY_CAPABILITY
+];
+var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+var DEFAULT_REQUEST_TIMEOUT_MS = 1e4;
+var REFRESH_LEAD_MS = 6e4;
+var DEVICE_PLATFORM_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+var DshApiError = class extends Error {
+  code;
+  serverCode;
+  status;
+  retryable;
+  constructor(code, message, options = {}) {
+    super(message);
+    this.name = "DshApiError";
+    this.code = code;
+    this.serverCode = options.serverCode;
+    this.status = options.status;
+    this.retryable = options.retryable ?? false;
+  }
+};
+function isDshLoopbackHost(hostname) {
+  return LOOPBACK_HOSTS.has(hostname.toLowerCase());
+}
+function normalizeDshServerUrl(raw) {
+  const trimmed = String(raw ?? "").trim().replace(/\/+$/, "");
+  if (trimmed === "") throw new Error("DSH Remote server URL is required.");
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid DSH Remote server URL.");
+  }
+  if (parsed.username !== "" || parsed.password !== "" || parsed.search !== "" || parsed.hash !== "") {
+    throw new Error("DSH Remote server URL must not contain credentials, query, or fragment.");
+  }
+  const isHttps = parsed.protocol === "https:";
+  const isLoopback = parsed.protocol === "http:" && isDshLoopbackHost(parsed.hostname);
+  if (!isHttps && !isLoopback || parsed.host === "") {
+    throw new Error("DSH Remote server URL must use https://.");
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  return cleanPath === "" || cleanPath === "/" ? parsed.origin : `${parsed.origin}${cleanPath}`;
+}
+function isDshServerUrl(raw) {
+  try {
+    normalizeDshServerUrl(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function dshDefaultWsUrl(serverUrl) {
+  const normalized = normalizeDshServerUrl(serverUrl);
+  const parsed = new URL(normalized);
+  parsed.protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+  const prefix = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = `${prefix}${DSH_WS_PATH}`;
+  return parsed.toString();
+}
+function normalizeDshPlatform(raw) {
+  const cleaned = String(raw ?? "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 32);
+  if (cleaned !== "" && DEVICE_PLATFORM_RE.test(cleaned)) return cleaned;
+  return "unknown";
+}
+function isGatewayOrigin(serverOrigin, api) {
+  if (typeof api !== "string") return false;
+  try {
+    const url = new URL(api);
+    return url.origin === api && url.port !== "0" && (url.protocol === "https:" || url.protocol === "http:" && api === serverOrigin);
+  } catch {
+    return false;
+  }
+}
+function parseDshGatewayRoute(serverUrl, value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const serverOrigin = new URL(normalizeDshServerUrl(serverUrl)).origin;
+  const { lane, gatewayId, apiBaseUrl, deviceWsUrl } = value;
+  if (lane !== "standard" && lane !== "pro") return void 0;
+  if (gatewayId !== void 0 && (lane !== "standard" || typeof gatewayId !== "string" || gatewayId.trim() === "")) {
+    return void 0;
+  }
+  if (lane === "standard" && gatewayId === void 0 && deviceWsUrl === void 0 && (apiBaseUrl === void 0 || apiBaseUrl === serverOrigin || apiBaseUrl === serverUrl)) {
+    return { lane, origin: serverOrigin, wsUrl: dshDefaultWsUrl(serverUrl) };
+  }
+  if (!isGatewayOrigin(serverOrigin, apiBaseUrl)) return void 0;
+  const expectedWsUrl = `${apiBaseUrl.replace(/^http/, "ws")}${DSH_WS_PATH}`;
+  if (deviceWsUrl !== expectedWsUrl) return void 0;
+  return { lane, origin: apiBaseUrl, wsUrl: deviceWsUrl };
+}
+function validateDshRelayEndpoint(raw, serverUrl) {
+  if (typeof raw !== "string" || raw.trim() === "") return void 0;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return void 0;
+  }
+  if (parsed.username !== "" || parsed.password !== "" || parsed.hash !== "" || parsed.host === "") return void 0;
+  if (parsed.protocol === "wss:") return parsed.toString();
+  if (parsed.protocol === "ws:") {
+    try {
+      const base = new URL(normalizeDshServerUrl(serverUrl));
+      if (base.protocol === "http:" && isDshLoopbackHost(base.hostname) && isDshLoopbackHost(parsed.hostname)) {
+        return parsed.toString();
+      }
+    } catch {
+    }
+  }
+  return void 0;
+}
+function sameOriginScanUrl(raw, baseUrl) {
+  if (typeof raw !== "string" || raw.trim() === "") return void 0;
+  try {
+    const parsed = new URL(raw);
+    const base = new URL(baseUrl);
+    if (parsed.origin !== base.origin || parsed.username !== "" || parsed.password !== "") return void 0;
+    return parsed.toString();
+  } catch {
+    return void 0;
+  }
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function parseTokenPair(body) {
+  if (!isRecord(body) || typeof body.accessToken !== "string" || body.accessToken.length < 16 || typeof body.refreshToken !== "string" || body.refreshToken.length < 16 || typeof body.accessTokenExpiresAt !== "number" || !Number.isSafeInteger(body.accessTokenExpiresAt) || body.accessTokenExpiresAt <= 0 || typeof body.refreshTokenExpiresAt !== "number" || !Number.isSafeInteger(body.refreshTokenExpiresAt) || body.refreshTokenExpiresAt <= 0) {
+    throw new DshApiError("INVALID_MESSAGE", "The server returned invalid device tokens.");
+  }
+  return {
+    accessToken: body.accessToken,
+    accessTokenExpiresAt: body.accessTokenExpiresAt,
+    refreshToken: body.refreshToken,
+    refreshTokenExpiresAt: body.refreshTokenExpiresAt
+  };
+}
+function mapHttpStatusToCode(status, serverCode) {
+  if (typeof serverCode === "string" && serverCode.trim() !== "") return serverCode.trim();
+  if (status === 401) return "AUTH_INVALID";
+  if (status === 403) return "AUTH_FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 429) return "RATE_LIMITED";
+  if (status >= 500) return "SERVER_UNREACHABLE";
+  return "INVALID_MESSAGE";
+}
+function isDshTerminalAuthCode(code) {
+  return code === "DEVICE_REVOKED" || code === "AUTH_INVALID" || code === "ACCOUNT_AUTH_REQUIRED" || code === "ACCOUNT_AUTH_INVALID" || code === "INVALID_REFRESH_TOKEN" || code === "TOKEN_REVOKED";
+}
+function isDshExplicitTerminalAuthError(error) {
+  return error.serverCode !== void 0 && isDshTerminalAuthCode(error.code);
+}
+function isDshAuthExpiredCode(code) {
+  return code === "AUTH_EXPIRED" || code === "TOKEN_EXPIRED" || code === "ACCOUNT_AUTH_EXPIRED";
+}
+var DshApiClient = class {
+  baseUrl;
+  fetchFn;
+  timeoutMs;
+  constructor(serverUrl = DEFAULT_DSH_SERVER, options = {}) {
+    this.baseUrl = normalizeDshServerUrl(serverUrl);
+    this.fetchFn = options.fetch ?? globalThis.fetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  }
+  async startOAuthQrLogin(provider = "dsbot", signal) {
+    const path = `/api/v1/auth/oauth/qr/start?provider=${encodeURIComponent(provider)}`;
+    const body = await this.request(path, { method: "POST", body: "{}" }, void 0, signal);
+    if (!isRecord(body) || typeof body.qrId !== "string" || body.qrId.length < 16 || typeof body.expiresIn !== "number" || !Number.isSafeInteger(body.expiresIn) || body.expiresIn <= 0 || body.provider !== void 0 && body.provider !== provider) {
+      throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid sign-in session.");
+    }
+    const scanUrl = sameOriginScanUrl(body.scanUrl, this.baseUrl);
+    if (scanUrl === void 0) {
+      throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid sign-in URL.");
+    }
+    return { qrId: body.qrId, scanUrl, expiresIn: body.expiresIn, provider };
+  }
+  async pollOAuthQrLogin(qrId, signal) {
+    const body = await this.request(`/api/v1/auth/oauth/qr/${encodeURIComponent(qrId)}`, { method: "GET" }, void 0, signal);
+    if (!isRecord(body)) throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid sign-in status.");
+    if (body.status === "pending" || body.status === "expired") return { status: body.status };
+    if (body.status !== "complete" || typeof body.token !== "string" || body.token.length < 16) {
+      throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid sign-in completion.");
+    }
+    return { status: "complete", token: body.token };
+  }
+  async accountMe(accountToken, signal) {
+    const body = await this.request("/api/v1/auth/me", { method: "GET" }, accountToken, signal);
+    if (!isRecord(body) || typeof body.account !== "string" || body.account.trim() === "") {
+      throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid account profile.");
+    }
+    return { account: body.account.trim() };
+  }
+  async registerDevice(device, accountToken, signal) {
+    const payload = {
+      v: PROTOCOL_VERSION,
+      device: {
+        deviceId: device.deviceId,
+        name: device.name.trim().slice(0, 64) || "DS Bot",
+        role: device.role,
+        platform: normalizeDshPlatform(device.platform),
+        identityKey: device.identityKey,
+        clientVersion: device.clientVersion.trim().slice(0, 64) || "0.0.0",
+        ...device.role === "host" && device.harnessVersion ? { harnessVersion: device.harnessVersion.trim().slice(0, 64) } : {}
+      }
+    };
+    const body = await this.request("/api/v1/devices/register", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }, accountToken, signal);
+    return parseTokenPair(body);
+  }
+  async refreshTokens(deviceId, refreshToken, signal) {
+    const body = await this.request("/api/v1/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({ deviceId, refreshToken })
+    }, void 0, signal);
+    return parseTokenPair(body);
+  }
+  async routeHost(accessToken, signal) {
+    try {
+      const body = await this.request("/api/v1/routing/host", {
+        method: "GET",
+        headers: { "X-DSH-Shared-Gateway": "1" }
+      }, accessToken, signal);
+      const route = parseDshGatewayRoute(this.baseUrl, body);
+      if (route === void 0) throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid host gateway route.");
+      return route;
+    } catch (error) {
+      if (error instanceof DshApiError && error.status === 404) {
+        return { lane: "standard", origin: new URL(this.baseUrl).origin, wsUrl: dshDefaultWsUrl(this.baseUrl) };
+      }
+      throw error;
+    }
+  }
+  async routeHostForClient(hostDeviceId, accessToken, signal) {
+    try {
+      const body = await this.request(`/api/v1/routing/hosts/${encodeURIComponent(hostDeviceId)}`, {
+        method: "GET"
+      }, accessToken, signal);
+      const route = parseDshGatewayRoute(this.baseUrl, body);
+      if (route === void 0) throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid gateway route.");
+      return route;
+    } catch (error) {
+      if (error instanceof DshApiError && error.status === 404) {
+        return { lane: "standard", origin: new URL(this.baseUrl).origin, wsUrl: dshDefaultWsUrl(this.baseUrl) };
+      }
+      throw error;
+    }
+  }
+  async listDevices(accessToken, signal) {
+    const body = await this.request("/api/v1/devices", { method: "GET" }, accessToken, signal);
+    const rawItems = Array.isArray(body) ? body : isRecord(body) && Array.isArray(body.devices) ? body.devices : isRecord(body) && Array.isArray(body.items) ? body.items : null;
+    if (rawItems === null) throw new DshApiError("INVALID_MESSAGE", "The server returned an invalid device list.");
+    const out = [];
+    for (const item of rawItems) {
+      if (!isRecord(item) || typeof item.deviceId !== "string" || typeof item.name !== "string" || item.role !== "host" && item.role !== "client" || typeof item.platform !== "string" || typeof item.identityKey !== "string") continue;
+      out.push({
+        deviceId: item.deviceId,
+        name: item.name,
+        role: item.role,
+        platform: item.platform,
+        identityKey: item.identityKey,
+        clientVersion: typeof item.clientVersion === "string" ? item.clientVersion : ""
+      });
+    }
+    return out;
+  }
+  async revokeSelf(accessToken, signal) {
+    await this.request("/api/v1/devices/self", { method: "DELETE" }, accessToken, signal);
+  }
+  async probeProviders(signal) {
+    const started = Date.now();
+    const body = await this.request("/api/v1/auth/oauth/providers", { method: "GET" }, void 0, signal);
+    const items = isRecord(body) && Array.isArray(body.items) ? body.items : [];
+    const hasDsBot = items.some((item) => isRecord(item) && item.id === "dsbot");
+    return { ok: true, latencyMs: Math.max(0, Date.now() - started), hasDsBot };
+  }
+  async request(path, init, bearerToken, signal) {
+    if (signal?.aborted) {
+      throw new DshApiError("LINK_ABORTED", "Request aborted.", { retryable: false });
+    }
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
+    const headers = {
+      accept: "application/json",
+      ...init.body !== void 0 ? { "content-type": "application/json" } : {},
+      ...bearerToken ? { authorization: `Bearer ${bearerToken}` } : {},
+      ...init.headers ?? {}
+    };
+    try {
+      const response = await this.fetchFn(`${this.baseUrl}${path}`, {
+        method: init.method,
+        headers,
+        ...init.body !== void 0 ? { body: init.body } : {},
+        redirect: "error",
+        signal: controller.signal
+      });
+      const text = await response.text();
+      let parsed = void 0;
+      if (text.length > 0) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          if (response.status === 429) {
+            throw new DshApiError("RATE_LIMITED", "The relay server is busy right now due to high traffic. Please try again later.", { status: 429, retryable: true });
+          }
+          if (response.status >= 500) {
+            throw new DshApiError("SERVER_UNREACHABLE", "The relay server is temporarily unavailable.", { status: response.status, retryable: true });
+          }
+          throw new DshApiError("INVALID_MESSAGE", "The server returned invalid JSON.", { status: response.status, retryable: false });
+        }
+      }
+      if (!response.ok) {
+        const errObj = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : void 0;
+        const rawServerCode = errObj?.code ?? (isRecord(parsed) ? parsed.code : void 0);
+        const serverCode = typeof rawServerCode === "string" && rawServerCode.trim() !== "" ? rawServerCode.trim() : void 0;
+        const code = mapHttpStatusToCode(response.status, serverCode);
+        const detail = typeof errObj?.message === "string" && errObj.message !== "" ? errObj.message : isRecord(parsed) && typeof parsed.detail === "string" && parsed.detail !== "" ? parsed.detail : `Server returned HTTP ${response.status}.`;
+        const retryable = errObj?.retryable === true || response.status === 429 || response.status >= 500;
+        throw new DshApiError(code, detail, { status: response.status, retryable, serverCode });
+      }
+      return parsed;
+    } catch (error) {
+      if (error instanceof DshApiError) throw error;
+      if (signal?.aborted) {
+        throw new DshApiError("LINK_ABORTED", "Request aborted.", { retryable: false });
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new DshApiError("SERVER_UNREACHABLE", message || "Could not reach the relay server.", { retryable: true });
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+};
+var DshCredentialManager = class {
+  options;
+  now;
+  refreshLeadMs;
+  inFlight;
+  constructor(options) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    this.refreshLeadMs = options.refreshLeadMs ?? REFRESH_LEAD_MS;
+  }
+  async getValidCredentials(options = {}) {
+    return await this.getValidCredentialsInternal(options, 0);
+  }
+  async getValidCredentialsInternal(options, attempt) {
+    const current = await this.options.load();
+    if (current === null || current === void 0) return null;
+    const now = this.now();
+    const needsRefresh = options.forceRefresh === true || current.accessTokenExpiresAt - now <= this.refreshLeadMs;
+    if (!needsRefresh) return current;
+    if (current.refreshTokenExpiresAt <= now) {
+      await this.options.clear?.(current);
+      throw new DshApiError("ACCOUNT_AUTH_EXPIRED", "Your DS Bot session expired. Sign in again.");
+    }
+    const waitWithSignal = async (promise) => {
+      const signal = options.signal;
+      if (signal === void 0) return promise;
+      if (signal.aborted) throw new DshApiError("LINK_ABORTED", "Request aborted.", { retryable: false });
+      return await new Promise((resolve, reject) => {
+        const onAbort = () => reject(new DshApiError("LINK_ABORTED", "Request aborted.", { retryable: false }));
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+          (val) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(val);
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          }
+        );
+      });
+    };
+    const resolveOutcome = async (outcome) => {
+      if (outcome.kind === "creds") return outcome.value;
+      if (attempt < 1) {
+        return await this.getValidCredentialsInternal({ forceRefresh: false, signal: options.signal }, attempt + 1);
+      }
+      throw new DshApiError("ACCOUNT_AUTH_INVALID", "Your DS Bot session changed during refresh.", { retryable: false });
+    };
+    const sessionKey = `${current.deviceId}\0${current.refreshToken}`;
+    if (this.inFlight !== void 0 && this.inFlight.key === sessionKey) {
+      return await resolveOutcome(await waitWithSignal(this.inFlight.promise));
+    }
+    const task = (async () => {
+      const loaded = await this.options.load();
+      if (loaded === null || loaded === void 0) return { kind: "creds", value: null };
+      const latest = loaded;
+      if (options.forceRefresh !== true && latest.accessTokenExpiresAt - this.now() > this.refreshLeadMs) {
+        return { kind: "creds", value: latest };
+      }
+      let refreshed;
+      try {
+        refreshed = await this.options.api.refreshTokens(latest.deviceId, latest.refreshToken);
+      } catch (error) {
+        const shouldClear = error instanceof DshApiError && (error.serverCode !== void 0 || error.status === 401) && (isDshTerminalAuthCode(error.code) || isDshAuthExpiredCode(error.code));
+        if (shouldClear) {
+          await this.options.clear?.(latest);
+          const mappedCode = error.code === "DEVICE_REVOKED" ? "DEVICE_REVOKED" : "ACCOUNT_AUTH_EXPIRED";
+          throw new DshApiError(mappedCode, error.message, { status: error.status, retryable: false, serverCode: error.serverCode });
+        }
+        throw error;
+      }
+      const updated = {
+        ...latest,
+        ...refreshed
+      };
+      const persisted = await this.options.save(updated, latest);
+      if (persisted === false) {
+        const after = await this.options.load();
+        if (after === null || after === void 0) {
+          throw new DshApiError("ACCOUNT_AUTH_REQUIRED", "Sign in with your DS Bot account to use this Relay Server.", { retryable: false });
+        }
+        if (after.deviceId !== latest.deviceId || after.refreshToken !== latest.refreshToken) {
+          if (after.accessTokenExpiresAt - this.now() > this.refreshLeadMs) {
+            return { kind: "creds", value: after };
+          }
+          if (after.refreshTokenExpiresAt > this.now()) {
+            return { kind: "retry" };
+          }
+        }
+        throw new DshApiError("ACCOUNT_AUTH_INVALID", "Your DS Bot session changed during refresh.", { retryable: false });
+      }
+      return { kind: "creds", value: updated };
+    })();
+    const entry = { key: sessionKey, promise: task };
+    this.inFlight = entry;
+    const cleanup = () => {
+      if (this.inFlight === entry) this.inFlight = void 0;
+    };
+    task.then(cleanup, cleanup);
+    return await resolveOutcome(await waitWithSignal(task));
+  }
+};
+
+// src/dsh-frames.ts
+var fatalTextDecoder2 = new TextDecoder("utf-8", { fatal: true });
+function createDshFrame(type, payload, id = randomFrameId()) {
+  return {
+    v: PROTOCOL_VERSION,
+    id,
+    type,
+    timestamp: Date.now(),
+    payload
+  };
+}
+function positiveFrameLimit(value, fallback) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? Math.min(value, fallback) : fallback;
+}
+function sanitizeDshFrameLimits(limits) {
+  return {
+    maxControlFrameBytes: positiveFrameLimit(limits.maxControlFrameBytes, MAX_CONTROL_FRAME_BYTES),
+    maxRelayFrameBytes: positiveFrameLimit(limits.maxRelayFrameBytes, MAX_RELAY_FRAME_BYTES)
+  };
+}
+function assertDshFrameSize(byteLength, type, limits) {
+  const cap = type === "relay" ? positiveFrameLimit(limits.maxRelayFrameBytes, MAX_RELAY_FRAME_BYTES) : positiveFrameLimit(limits.maxControlFrameBytes, MAX_CONTROL_FRAME_BYTES);
+  if (byteLength > cap) {
+    throw new Error(`DSH ${type} frame exceeds the ${cap}-byte limit.`);
+  }
+}
+function encodeDshFrame(frame, limits = {}) {
+  const encoded = JSON.stringify(frame);
+  assertDshFrameSize(utf8ByteLength(encoded), frame.type, limits);
+  return encoded;
+}
+function decodeDshFrame(data, limits = {}, mode = "control") {
+  const byteLength = typeof data === "string" ? utf8ByteLength(data) : data.byteLength;
+  if (byteLength > MAX_RELAY_FRAME_BYTES) throw new Error("DSH frame exceeds the Relay frame limit.");
+  const text = typeof data === "string" ? data : fatalTextDecoder2.decode(data);
+  const value = JSON.parse(text);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("DSH frame is invalid.");
+  }
+  const frame = value;
+  if (frame.v !== PROTOCOL_VERSION || typeof frame.id !== "string" || frame.id.length === 0 || typeof frame.type !== "string" || frame.type.length === 0 || typeof frame.timestamp !== "number" || !Number.isFinite(frame.timestamp) || frame.payload === null || typeof frame.payload !== "object" || Array.isArray(frame.payload)) {
+    throw new Error("DSH frame envelope is invalid.");
+  }
+  assertDshFrameSize(byteLength, mode === "relay-data" ? "relay" : frame.type, limits);
+  return frame;
+}
+function extractDshRelayAssignment(payload, serverUrl) {
+  if (payload.relayEndpoint === void 0 && payload.relayTicket === void 0) return void 0;
+  const endpoint = validateDshRelayEndpoint(payload.relayEndpoint, serverUrl);
+  const ticket = typeof payload.relayTicket === "string" && payload.relayTicket.trim() !== "" ? payload.relayTicket : void 0;
+  if (endpoint === void 0 || ticket === void 0) return void 0;
+  const relayNodeId = typeof payload.relayNodeId === "string" && payload.relayNodeId !== "" ? payload.relayNodeId : void 0;
+  const relayEpoch = typeof payload.relayEpoch === "number" && Number.isSafeInteger(payload.relayEpoch) ? payload.relayEpoch : void 0;
+  return {
+    relayEndpoint: endpoint,
+    relayTicket: ticket,
+    ...relayNodeId !== void 0 ? { relayNodeId } : {},
+    ...relayEpoch !== void 0 ? { relayEpoch } : {}
+  };
+}
+function randomFrameId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 // src/errors.ts
@@ -4650,169 +5181,3512 @@ async function probeRelayCapacity(wsUrl, options = {}) {
   }
 }
 
-// src/rpc-client.ts
-var RpcClientError = class extends Error {
-  code;
-  constructor(code, message, options) {
-    super(message, options);
-    this.code = code;
-    this.name = "RpcClientError";
+// node_modules/@noble/hashes/esm/cryptoNode.js
+import * as nc from "node:crypto";
+var crypto2 = nc && typeof nc === "object" && "webcrypto" in nc ? nc.webcrypto : nc && typeof nc === "object" && "randomBytes" in nc ? nc : void 0;
+
+// node_modules/@noble/hashes/esm/utils.js
+/*! noble-hashes - MIT License (c) 2022 Paul Miller (paulmillr.com) */
+function isBytes(a) {
+  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
+}
+function anumber(n) {
+  if (!Number.isSafeInteger(n) || n < 0)
+    throw new Error("positive integer expected, got " + n);
+}
+function abytes(b, ...lengths) {
+  if (!isBytes(b))
+    throw new Error("Uint8Array expected");
+  if (lengths.length > 0 && !lengths.includes(b.length))
+    throw new Error("Uint8Array expected of length " + lengths + ", got length=" + b.length);
+}
+function ahash(h) {
+  if (typeof h !== "function" || typeof h.create !== "function")
+    throw new Error("Hash should be wrapped by utils.createHasher");
+  anumber(h.outputLen);
+  anumber(h.blockLen);
+}
+function aexists(instance, checkFinished = true) {
+  if (instance.destroyed)
+    throw new Error("Hash instance has been destroyed");
+  if (checkFinished && instance.finished)
+    throw new Error("Hash#digest() has already been called");
+}
+function aoutput(out, instance) {
+  abytes(out);
+  const min = instance.outputLen;
+  if (out.length < min) {
+    throw new Error("digestInto() expects output buffer of length at least " + min);
+  }
+}
+function clean(...arrays) {
+  for (let i = 0; i < arrays.length; i++) {
+    arrays[i].fill(0);
+  }
+}
+function createView(arr) {
+  return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
+}
+function rotr(word, shift) {
+  return word << 32 - shift | word >>> shift;
+}
+var hasHexBuiltin = /* @__PURE__ */ (() => (
+  // @ts-ignore
+  typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
+))();
+var hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+function bytesToHex(bytes) {
+  abytes(bytes);
+  if (hasHexBuiltin)
+    return bytes.toHex();
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) {
+    hex += hexes[bytes[i]];
+  }
+  return hex;
+}
+var asciis = { _0: 48, _9: 57, A: 65, F: 70, a: 97, f: 102 };
+function asciiToBase16(ch) {
+  if (ch >= asciis._0 && ch <= asciis._9)
+    return ch - asciis._0;
+  if (ch >= asciis.A && ch <= asciis.F)
+    return ch - (asciis.A - 10);
+  if (ch >= asciis.a && ch <= asciis.f)
+    return ch - (asciis.a - 10);
+  return;
+}
+function hexToBytes(hex) {
+  if (typeof hex !== "string")
+    throw new Error("hex string expected, got " + typeof hex);
+  if (hasHexBuiltin)
+    return Uint8Array.fromHex(hex);
+  const hl = hex.length;
+  const al = hl / 2;
+  if (hl % 2)
+    throw new Error("hex string expected, got unpadded hex of length " + hl);
+  const array = new Uint8Array(al);
+  for (let ai = 0, hi = 0; ai < al; ai++, hi += 2) {
+    const n1 = asciiToBase16(hex.charCodeAt(hi));
+    const n2 = asciiToBase16(hex.charCodeAt(hi + 1));
+    if (n1 === void 0 || n2 === void 0) {
+      const char = hex[hi] + hex[hi + 1];
+      throw new Error('hex string expected, got non-hex character "' + char + '" at index ' + hi);
+    }
+    array[ai] = n1 * 16 + n2;
+  }
+  return array;
+}
+function utf8ToBytes(str) {
+  if (typeof str !== "string")
+    throw new Error("string expected");
+  return new Uint8Array(new TextEncoder().encode(str));
+}
+function toBytes(data) {
+  if (typeof data === "string")
+    data = utf8ToBytes(data);
+  abytes(data);
+  return data;
+}
+function concatBytes(...arrays) {
+  let sum = 0;
+  for (let i = 0; i < arrays.length; i++) {
+    const a = arrays[i];
+    abytes(a);
+    sum += a.length;
+  }
+  const res = new Uint8Array(sum);
+  for (let i = 0, pad = 0; i < arrays.length; i++) {
+    const a = arrays[i];
+    res.set(a, pad);
+    pad += a.length;
+  }
+  return res;
+}
+var Hash = class {
+};
+function createHasher(hashCons) {
+  const hashC = (msg) => hashCons().update(toBytes(msg)).digest();
+  const tmp = hashCons();
+  hashC.outputLen = tmp.outputLen;
+  hashC.blockLen = tmp.blockLen;
+  hashC.create = () => hashCons();
+  return hashC;
+}
+function randomBytes(bytesLength = 32) {
+  if (crypto2 && typeof crypto2.getRandomValues === "function") {
+    return crypto2.getRandomValues(new Uint8Array(bytesLength));
+  }
+  if (crypto2 && typeof crypto2.randomBytes === "function") {
+    return Uint8Array.from(crypto2.randomBytes(bytesLength));
+  }
+  throw new Error("crypto.getRandomValues must be defined");
+}
+
+// node_modules/@noble/hashes/esm/_md.js
+function setBigUint64(view, byteOffset, value, isLE4) {
+  if (typeof view.setBigUint64 === "function")
+    return view.setBigUint64(byteOffset, value, isLE4);
+  const _32n3 = BigInt(32);
+  const _u32_max = BigInt(4294967295);
+  const wh = Number(value >> _32n3 & _u32_max);
+  const wl = Number(value & _u32_max);
+  const h = isLE4 ? 4 : 0;
+  const l = isLE4 ? 0 : 4;
+  view.setUint32(byteOffset + h, wh, isLE4);
+  view.setUint32(byteOffset + l, wl, isLE4);
+}
+function Chi(a, b, c) {
+  return a & b ^ ~a & c;
+}
+function Maj(a, b, c) {
+  return a & b ^ a & c ^ b & c;
+}
+var HashMD = class extends Hash {
+  constructor(blockLen, outputLen, padOffset, isLE4) {
+    super();
+    this.finished = false;
+    this.length = 0;
+    this.pos = 0;
+    this.destroyed = false;
+    this.blockLen = blockLen;
+    this.outputLen = outputLen;
+    this.padOffset = padOffset;
+    this.isLE = isLE4;
+    this.buffer = new Uint8Array(blockLen);
+    this.view = createView(this.buffer);
+  }
+  update(data) {
+    aexists(this);
+    data = toBytes(data);
+    abytes(data);
+    const { view, buffer, blockLen } = this;
+    const len = data.length;
+    for (let pos = 0; pos < len; ) {
+      const take = Math.min(blockLen - this.pos, len - pos);
+      if (take === blockLen) {
+        const dataView = createView(data);
+        for (; blockLen <= len - pos; pos += blockLen)
+          this.process(dataView, pos);
+        continue;
+      }
+      buffer.set(data.subarray(pos, pos + take), this.pos);
+      this.pos += take;
+      pos += take;
+      if (this.pos === blockLen) {
+        this.process(view, 0);
+        this.pos = 0;
+      }
+    }
+    this.length += data.length;
+    this.roundClean();
+    return this;
+  }
+  digestInto(out) {
+    aexists(this);
+    aoutput(out, this);
+    this.finished = true;
+    const { buffer, view, blockLen, isLE: isLE4 } = this;
+    let { pos } = this;
+    buffer[pos++] = 128;
+    clean(this.buffer.subarray(pos));
+    if (this.padOffset > blockLen - pos) {
+      this.process(view, 0);
+      pos = 0;
+    }
+    for (let i = pos; i < blockLen; i++)
+      buffer[i] = 0;
+    setBigUint64(view, blockLen - 8, BigInt(this.length * 8), isLE4);
+    this.process(view, 0);
+    const oview = createView(out);
+    const len = this.outputLen;
+    if (len % 4)
+      throw new Error("_sha2: outputLen should be aligned to 32bit");
+    const outLen = len / 4;
+    const state = this.get();
+    if (outLen > state.length)
+      throw new Error("_sha2: outputLen bigger than state");
+    for (let i = 0; i < outLen; i++)
+      oview.setUint32(4 * i, state[i], isLE4);
+  }
+  digest() {
+    const { buffer, outputLen } = this;
+    this.digestInto(buffer);
+    const res = buffer.slice(0, outputLen);
+    this.destroy();
+    return res;
+  }
+  _cloneInto(to) {
+    to || (to = new this.constructor());
+    to.set(...this.get());
+    const { blockLen, buffer, length, finished, destroyed, pos } = this;
+    to.destroyed = destroyed;
+    to.finished = finished;
+    to.length = length;
+    to.pos = pos;
+    if (length % blockLen)
+      to.buffer.set(buffer);
+    return to;
+  }
+  clone() {
+    return this._cloneInto();
   }
 };
-var RpcClient = class {
-  pending = /* @__PURE__ */ new Map();
-  eventHandlers = /* @__PURE__ */ new Set();
+var SHA256_IV = /* @__PURE__ */ Uint32Array.from([
+  1779033703,
+  3144134277,
+  1013904242,
+  2773480762,
+  1359893119,
+  2600822924,
+  528734635,
+  1541459225
+]);
+var SHA512_IV = /* @__PURE__ */ Uint32Array.from([
+  1779033703,
+  4089235720,
+  3144134277,
+  2227873595,
+  1013904242,
+  4271175723,
+  2773480762,
+  1595750129,
+  1359893119,
+  2917565137,
+  2600822924,
+  725511199,
+  528734635,
+  4215389547,
+  1541459225,
+  327033209
+]);
+
+// node_modules/@noble/hashes/esm/_u64.js
+var U32_MASK64 = /* @__PURE__ */ BigInt(2 ** 32 - 1);
+var _32n = /* @__PURE__ */ BigInt(32);
+function fromBig(n, le = false) {
+  if (le)
+    return { h: Number(n & U32_MASK64), l: Number(n >> _32n & U32_MASK64) };
+  return { h: Number(n >> _32n & U32_MASK64) | 0, l: Number(n & U32_MASK64) | 0 };
+}
+function split(lst, le = false) {
+  const len = lst.length;
+  let Ah = new Uint32Array(len);
+  let Al = new Uint32Array(len);
+  for (let i = 0; i < len; i++) {
+    const { h, l } = fromBig(lst[i], le);
+    [Ah[i], Al[i]] = [h, l];
+  }
+  return [Ah, Al];
+}
+var shrSH = (h, _l, s) => h >>> s;
+var shrSL = (h, l, s) => h << 32 - s | l >>> s;
+var rotrSH = (h, l, s) => h >>> s | l << 32 - s;
+var rotrSL = (h, l, s) => h << 32 - s | l >>> s;
+var rotrBH = (h, l, s) => h << 64 - s | l >>> s - 32;
+var rotrBL = (h, l, s) => h >>> s - 32 | l << 64 - s;
+function add(Ah, Al, Bh, Bl) {
+  const l = (Al >>> 0) + (Bl >>> 0);
+  return { h: Ah + Bh + (l / 2 ** 32 | 0) | 0, l: l | 0 };
+}
+var add3L = (Al, Bl, Cl) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0);
+var add3H = (low, Ah, Bh, Ch) => Ah + Bh + Ch + (low / 2 ** 32 | 0) | 0;
+var add4L = (Al, Bl, Cl, Dl) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0);
+var add4H = (low, Ah, Bh, Ch, Dh) => Ah + Bh + Ch + Dh + (low / 2 ** 32 | 0) | 0;
+var add5L = (Al, Bl, Cl, Dl, El) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0) + (El >>> 0);
+var add5H = (low, Ah, Bh, Ch, Dh, Eh) => Ah + Bh + Ch + Dh + Eh + (low / 2 ** 32 | 0) | 0;
+
+// node_modules/@noble/hashes/esm/sha2.js
+var SHA256_K = /* @__PURE__ */ Uint32Array.from([
+  1116352408,
+  1899447441,
+  3049323471,
+  3921009573,
+  961987163,
+  1508970993,
+  2453635748,
+  2870763221,
+  3624381080,
+  310598401,
+  607225278,
+  1426881987,
+  1925078388,
+  2162078206,
+  2614888103,
+  3248222580,
+  3835390401,
+  4022224774,
+  264347078,
+  604807628,
+  770255983,
+  1249150122,
+  1555081692,
+  1996064986,
+  2554220882,
+  2821834349,
+  2952996808,
+  3210313671,
+  3336571891,
+  3584528711,
+  113926993,
+  338241895,
+  666307205,
+  773529912,
+  1294757372,
+  1396182291,
+  1695183700,
+  1986661051,
+  2177026350,
+  2456956037,
+  2730485921,
+  2820302411,
+  3259730800,
+  3345764771,
+  3516065817,
+  3600352804,
+  4094571909,
+  275423344,
+  430227734,
+  506948616,
+  659060556,
+  883997877,
+  958139571,
+  1322822218,
+  1537002063,
+  1747873779,
+  1955562222,
+  2024104815,
+  2227730452,
+  2361852424,
+  2428436474,
+  2756734187,
+  3204031479,
+  3329325298
+]);
+var SHA256_W = /* @__PURE__ */ new Uint32Array(64);
+var SHA256 = class extends HashMD {
+  constructor(outputLen = 32) {
+    super(64, outputLen, 8, false);
+    this.A = SHA256_IV[0] | 0;
+    this.B = SHA256_IV[1] | 0;
+    this.C = SHA256_IV[2] | 0;
+    this.D = SHA256_IV[3] | 0;
+    this.E = SHA256_IV[4] | 0;
+    this.F = SHA256_IV[5] | 0;
+    this.G = SHA256_IV[6] | 0;
+    this.H = SHA256_IV[7] | 0;
+  }
+  get() {
+    const { A, B, C, D, E, F, G, H } = this;
+    return [A, B, C, D, E, F, G, H];
+  }
+  // prettier-ignore
+  set(A, B, C, D, E, F, G, H) {
+    this.A = A | 0;
+    this.B = B | 0;
+    this.C = C | 0;
+    this.D = D | 0;
+    this.E = E | 0;
+    this.F = F | 0;
+    this.G = G | 0;
+    this.H = H | 0;
+  }
+  process(view, offset) {
+    for (let i = 0; i < 16; i++, offset += 4)
+      SHA256_W[i] = view.getUint32(offset, false);
+    for (let i = 16; i < 64; i++) {
+      const W15 = SHA256_W[i - 15];
+      const W2 = SHA256_W[i - 2];
+      const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;
+      const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;
+      SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;
+    }
+    let { A, B, C, D, E, F, G, H } = this;
+    for (let i = 0; i < 64; i++) {
+      const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);
+      const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;
+      const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);
+      const T2 = sigma0 + Maj(A, B, C) | 0;
+      H = G;
+      G = F;
+      F = E;
+      E = D + T1 | 0;
+      D = C;
+      C = B;
+      B = A;
+      A = T1 + T2 | 0;
+    }
+    A = A + this.A | 0;
+    B = B + this.B | 0;
+    C = C + this.C | 0;
+    D = D + this.D | 0;
+    E = E + this.E | 0;
+    F = F + this.F | 0;
+    G = G + this.G | 0;
+    H = H + this.H | 0;
+    this.set(A, B, C, D, E, F, G, H);
+  }
+  roundClean() {
+    clean(SHA256_W);
+  }
+  destroy() {
+    this.set(0, 0, 0, 0, 0, 0, 0, 0);
+    clean(this.buffer);
+  }
+};
+var K512 = /* @__PURE__ */ (() => split([
+  "0x428a2f98d728ae22",
+  "0x7137449123ef65cd",
+  "0xb5c0fbcfec4d3b2f",
+  "0xe9b5dba58189dbbc",
+  "0x3956c25bf348b538",
+  "0x59f111f1b605d019",
+  "0x923f82a4af194f9b",
+  "0xab1c5ed5da6d8118",
+  "0xd807aa98a3030242",
+  "0x12835b0145706fbe",
+  "0x243185be4ee4b28c",
+  "0x550c7dc3d5ffb4e2",
+  "0x72be5d74f27b896f",
+  "0x80deb1fe3b1696b1",
+  "0x9bdc06a725c71235",
+  "0xc19bf174cf692694",
+  "0xe49b69c19ef14ad2",
+  "0xefbe4786384f25e3",
+  "0x0fc19dc68b8cd5b5",
+  "0x240ca1cc77ac9c65",
+  "0x2de92c6f592b0275",
+  "0x4a7484aa6ea6e483",
+  "0x5cb0a9dcbd41fbd4",
+  "0x76f988da831153b5",
+  "0x983e5152ee66dfab",
+  "0xa831c66d2db43210",
+  "0xb00327c898fb213f",
+  "0xbf597fc7beef0ee4",
+  "0xc6e00bf33da88fc2",
+  "0xd5a79147930aa725",
+  "0x06ca6351e003826f",
+  "0x142929670a0e6e70",
+  "0x27b70a8546d22ffc",
+  "0x2e1b21385c26c926",
+  "0x4d2c6dfc5ac42aed",
+  "0x53380d139d95b3df",
+  "0x650a73548baf63de",
+  "0x766a0abb3c77b2a8",
+  "0x81c2c92e47edaee6",
+  "0x92722c851482353b",
+  "0xa2bfe8a14cf10364",
+  "0xa81a664bbc423001",
+  "0xc24b8b70d0f89791",
+  "0xc76c51a30654be30",
+  "0xd192e819d6ef5218",
+  "0xd69906245565a910",
+  "0xf40e35855771202a",
+  "0x106aa07032bbd1b8",
+  "0x19a4c116b8d2d0c8",
+  "0x1e376c085141ab53",
+  "0x2748774cdf8eeb99",
+  "0x34b0bcb5e19b48a8",
+  "0x391c0cb3c5c95a63",
+  "0x4ed8aa4ae3418acb",
+  "0x5b9cca4f7763e373",
+  "0x682e6ff3d6b2b8a3",
+  "0x748f82ee5defb2fc",
+  "0x78a5636f43172f60",
+  "0x84c87814a1f0ab72",
+  "0x8cc702081a6439ec",
+  "0x90befffa23631e28",
+  "0xa4506cebde82bde9",
+  "0xbef9a3f7b2c67915",
+  "0xc67178f2e372532b",
+  "0xca273eceea26619c",
+  "0xd186b8c721c0c207",
+  "0xeada7dd6cde0eb1e",
+  "0xf57d4f7fee6ed178",
+  "0x06f067aa72176fba",
+  "0x0a637dc5a2c898a6",
+  "0x113f9804bef90dae",
+  "0x1b710b35131c471b",
+  "0x28db77f523047d84",
+  "0x32caab7b40c72493",
+  "0x3c9ebe0a15c9bebc",
+  "0x431d67c49c100d4c",
+  "0x4cc5d4becb3e42b6",
+  "0x597f299cfc657e2a",
+  "0x5fcb6fab3ad6faec",
+  "0x6c44198c4a475817"
+].map((n) => BigInt(n))))();
+var SHA512_Kh = /* @__PURE__ */ (() => K512[0])();
+var SHA512_Kl = /* @__PURE__ */ (() => K512[1])();
+var SHA512_W_H = /* @__PURE__ */ new Uint32Array(80);
+var SHA512_W_L = /* @__PURE__ */ new Uint32Array(80);
+var SHA512 = class extends HashMD {
+  constructor(outputLen = 64) {
+    super(128, outputLen, 16, false);
+    this.Ah = SHA512_IV[0] | 0;
+    this.Al = SHA512_IV[1] | 0;
+    this.Bh = SHA512_IV[2] | 0;
+    this.Bl = SHA512_IV[3] | 0;
+    this.Ch = SHA512_IV[4] | 0;
+    this.Cl = SHA512_IV[5] | 0;
+    this.Dh = SHA512_IV[6] | 0;
+    this.Dl = SHA512_IV[7] | 0;
+    this.Eh = SHA512_IV[8] | 0;
+    this.El = SHA512_IV[9] | 0;
+    this.Fh = SHA512_IV[10] | 0;
+    this.Fl = SHA512_IV[11] | 0;
+    this.Gh = SHA512_IV[12] | 0;
+    this.Gl = SHA512_IV[13] | 0;
+    this.Hh = SHA512_IV[14] | 0;
+    this.Hl = SHA512_IV[15] | 0;
+  }
+  // prettier-ignore
+  get() {
+    const { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
+    return [Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl];
+  }
+  // prettier-ignore
+  set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl) {
+    this.Ah = Ah | 0;
+    this.Al = Al | 0;
+    this.Bh = Bh | 0;
+    this.Bl = Bl | 0;
+    this.Ch = Ch | 0;
+    this.Cl = Cl | 0;
+    this.Dh = Dh | 0;
+    this.Dl = Dl | 0;
+    this.Eh = Eh | 0;
+    this.El = El | 0;
+    this.Fh = Fh | 0;
+    this.Fl = Fl | 0;
+    this.Gh = Gh | 0;
+    this.Gl = Gl | 0;
+    this.Hh = Hh | 0;
+    this.Hl = Hl | 0;
+  }
+  process(view, offset) {
+    for (let i = 0; i < 16; i++, offset += 4) {
+      SHA512_W_H[i] = view.getUint32(offset);
+      SHA512_W_L[i] = view.getUint32(offset += 4);
+    }
+    for (let i = 16; i < 80; i++) {
+      const W15h = SHA512_W_H[i - 15] | 0;
+      const W15l = SHA512_W_L[i - 15] | 0;
+      const s0h = rotrSH(W15h, W15l, 1) ^ rotrSH(W15h, W15l, 8) ^ shrSH(W15h, W15l, 7);
+      const s0l = rotrSL(W15h, W15l, 1) ^ rotrSL(W15h, W15l, 8) ^ shrSL(W15h, W15l, 7);
+      const W2h = SHA512_W_H[i - 2] | 0;
+      const W2l = SHA512_W_L[i - 2] | 0;
+      const s1h = rotrSH(W2h, W2l, 19) ^ rotrBH(W2h, W2l, 61) ^ shrSH(W2h, W2l, 6);
+      const s1l = rotrSL(W2h, W2l, 19) ^ rotrBL(W2h, W2l, 61) ^ shrSL(W2h, W2l, 6);
+      const SUMl = add4L(s0l, s1l, SHA512_W_L[i - 7], SHA512_W_L[i - 16]);
+      const SUMh = add4H(SUMl, s0h, s1h, SHA512_W_H[i - 7], SHA512_W_H[i - 16]);
+      SHA512_W_H[i] = SUMh | 0;
+      SHA512_W_L[i] = SUMl | 0;
+    }
+    let { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
+    for (let i = 0; i < 80; i++) {
+      const sigma1h = rotrSH(Eh, El, 14) ^ rotrSH(Eh, El, 18) ^ rotrBH(Eh, El, 41);
+      const sigma1l = rotrSL(Eh, El, 14) ^ rotrSL(Eh, El, 18) ^ rotrBL(Eh, El, 41);
+      const CHIh = Eh & Fh ^ ~Eh & Gh;
+      const CHIl = El & Fl ^ ~El & Gl;
+      const T1ll = add5L(Hl, sigma1l, CHIl, SHA512_Kl[i], SHA512_W_L[i]);
+      const T1h = add5H(T1ll, Hh, sigma1h, CHIh, SHA512_Kh[i], SHA512_W_H[i]);
+      const T1l = T1ll | 0;
+      const sigma0h = rotrSH(Ah, Al, 28) ^ rotrBH(Ah, Al, 34) ^ rotrBH(Ah, Al, 39);
+      const sigma0l = rotrSL(Ah, Al, 28) ^ rotrBL(Ah, Al, 34) ^ rotrBL(Ah, Al, 39);
+      const MAJh = Ah & Bh ^ Ah & Ch ^ Bh & Ch;
+      const MAJl = Al & Bl ^ Al & Cl ^ Bl & Cl;
+      Hh = Gh | 0;
+      Hl = Gl | 0;
+      Gh = Fh | 0;
+      Gl = Fl | 0;
+      Fh = Eh | 0;
+      Fl = El | 0;
+      ({ h: Eh, l: El } = add(Dh | 0, Dl | 0, T1h | 0, T1l | 0));
+      Dh = Ch | 0;
+      Dl = Cl | 0;
+      Ch = Bh | 0;
+      Cl = Bl | 0;
+      Bh = Ah | 0;
+      Bl = Al | 0;
+      const All = add3L(T1l, sigma0l, MAJl);
+      Ah = add3H(All, T1h, sigma0h, MAJh);
+      Al = All | 0;
+    }
+    ({ h: Ah, l: Al } = add(this.Ah | 0, this.Al | 0, Ah | 0, Al | 0));
+    ({ h: Bh, l: Bl } = add(this.Bh | 0, this.Bl | 0, Bh | 0, Bl | 0));
+    ({ h: Ch, l: Cl } = add(this.Ch | 0, this.Cl | 0, Ch | 0, Cl | 0));
+    ({ h: Dh, l: Dl } = add(this.Dh | 0, this.Dl | 0, Dh | 0, Dl | 0));
+    ({ h: Eh, l: El } = add(this.Eh | 0, this.El | 0, Eh | 0, El | 0));
+    ({ h: Fh, l: Fl } = add(this.Fh | 0, this.Fl | 0, Fh | 0, Fl | 0));
+    ({ h: Gh, l: Gl } = add(this.Gh | 0, this.Gl | 0, Gh | 0, Gl | 0));
+    ({ h: Hh, l: Hl } = add(this.Hh | 0, this.Hl | 0, Hh | 0, Hl | 0));
+    this.set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl);
+  }
+  roundClean() {
+    clean(SHA512_W_H, SHA512_W_L);
+  }
+  destroy() {
+    clean(this.buffer);
+    this.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  }
+};
+var sha256 = /* @__PURE__ */ createHasher(() => new SHA256());
+var sha512 = /* @__PURE__ */ createHasher(() => new SHA512());
+
+// node_modules/@noble/curves/esm/utils.js
+/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
+var _0n = /* @__PURE__ */ BigInt(0);
+var _1n = /* @__PURE__ */ BigInt(1);
+function _abool2(value, title = "") {
+  if (typeof value !== "boolean") {
+    const prefix = title && `"${title}"`;
+    throw new Error(prefix + "expected boolean, got type=" + typeof value);
+  }
+  return value;
+}
+function _abytes2(value, length, title = "") {
+  const bytes = isBytes(value);
+  const len = value?.length;
+  const needsLen = length !== void 0;
+  if (!bytes || needsLen && len !== length) {
+    const prefix = title && `"${title}" `;
+    const ofLen = needsLen ? ` of length ${length}` : "";
+    const got = bytes ? `length=${len}` : `type=${typeof value}`;
+    throw new Error(prefix + "expected Uint8Array" + ofLen + ", got " + got);
+  }
+  return value;
+}
+function hexToNumber(hex) {
+  if (typeof hex !== "string")
+    throw new Error("hex string expected, got " + typeof hex);
+  return hex === "" ? _0n : BigInt("0x" + hex);
+}
+function bytesToNumberBE(bytes) {
+  return hexToNumber(bytesToHex(bytes));
+}
+function bytesToNumberLE(bytes) {
+  abytes(bytes);
+  return hexToNumber(bytesToHex(Uint8Array.from(bytes).reverse()));
+}
+function numberToBytesBE(n, len) {
+  return hexToBytes(n.toString(16).padStart(len * 2, "0"));
+}
+function numberToBytesLE(n, len) {
+  return numberToBytesBE(n, len).reverse();
+}
+function ensureBytes(title, hex, expectedLength) {
+  let res;
+  if (typeof hex === "string") {
+    try {
+      res = hexToBytes(hex);
+    } catch (e) {
+      throw new Error(title + " must be hex string or Uint8Array, cause: " + e);
+    }
+  } else if (isBytes(hex)) {
+    res = Uint8Array.from(hex);
+  } else {
+    throw new Error(title + " must be hex string or Uint8Array");
+  }
+  const len = res.length;
+  if (typeof expectedLength === "number" && len !== expectedLength)
+    throw new Error(title + " of length " + expectedLength + " expected, got " + len);
+  return res;
+}
+function equalBytes(a, b) {
+  if (a.length !== b.length)
+    return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++)
+    diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+function copyBytes(bytes) {
+  return Uint8Array.from(bytes);
+}
+var isPosBig = (n) => typeof n === "bigint" && _0n <= n;
+function inRange(n, min, max) {
+  return isPosBig(n) && isPosBig(min) && isPosBig(max) && min <= n && n < max;
+}
+function aInRange(title, n, min, max) {
+  if (!inRange(n, min, max))
+    throw new Error("expected valid " + title + ": " + min + " <= n < " + max + ", got " + n);
+}
+function bitLen(n) {
+  let len;
+  for (len = 0; n > _0n; n >>= _1n, len += 1)
+    ;
+  return len;
+}
+var bitMask = (n) => (_1n << BigInt(n)) - _1n;
+function _validateObject(object, fields, optFields = {}) {
+  if (!object || typeof object !== "object")
+    throw new Error("expected valid options object");
+  function checkField(fieldName, expectedType, isOpt) {
+    const val = object[fieldName];
+    if (isOpt && val === void 0)
+      return;
+    const current = typeof val;
+    if (current !== expectedType || val === null)
+      throw new Error(`param "${fieldName}" is invalid: expected ${expectedType}, got ${current}`);
+  }
+  Object.entries(fields).forEach(([k, v]) => checkField(k, v, false));
+  Object.entries(optFields).forEach(([k, v]) => checkField(k, v, true));
+}
+var notImplemented = () => {
+  throw new Error("not implemented");
+};
+function memoized(fn) {
+  const map = /* @__PURE__ */ new WeakMap();
+  return (arg, ...args) => {
+    const val = map.get(arg);
+    if (val !== void 0)
+      return val;
+    const computed = fn(arg, ...args);
+    map.set(arg, computed);
+    return computed;
+  };
+}
+
+// node_modules/@noble/curves/esm/abstract/modular.js
+/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
+var _0n2 = BigInt(0);
+var _1n2 = BigInt(1);
+var _2n = /* @__PURE__ */ BigInt(2);
+var _3n = /* @__PURE__ */ BigInt(3);
+var _4n = /* @__PURE__ */ BigInt(4);
+var _5n = /* @__PURE__ */ BigInt(5);
+var _7n = /* @__PURE__ */ BigInt(7);
+var _8n = /* @__PURE__ */ BigInt(8);
+var _9n = /* @__PURE__ */ BigInt(9);
+var _16n = /* @__PURE__ */ BigInt(16);
+function mod(a, b) {
+  const result = a % b;
+  return result >= _0n2 ? result : b + result;
+}
+function pow2(x, power, modulo) {
+  let res = x;
+  while (power-- > _0n2) {
+    res *= res;
+    res %= modulo;
+  }
+  return res;
+}
+function invert(number, modulo) {
+  if (number === _0n2)
+    throw new Error("invert: expected non-zero number");
+  if (modulo <= _0n2)
+    throw new Error("invert: expected positive modulus, got " + modulo);
+  let a = mod(number, modulo);
+  let b = modulo;
+  let x = _0n2, y = _1n2, u = _1n2, v = _0n2;
+  while (a !== _0n2) {
+    const q = b / a;
+    const r = b % a;
+    const m = x - u * q;
+    const n = y - v * q;
+    b = a, a = r, x = u, y = v, u = m, v = n;
+  }
+  const gcd = b;
+  if (gcd !== _1n2)
+    throw new Error("invert: does not exist");
+  return mod(x, modulo);
+}
+function assertIsSquare(Fp2, root, n) {
+  if (!Fp2.eql(Fp2.sqr(root), n))
+    throw new Error("Cannot find square root");
+}
+function sqrt3mod4(Fp2, n) {
+  const p1div4 = (Fp2.ORDER + _1n2) / _4n;
+  const root = Fp2.pow(n, p1div4);
+  assertIsSquare(Fp2, root, n);
+  return root;
+}
+function sqrt5mod8(Fp2, n) {
+  const p5div8 = (Fp2.ORDER - _5n) / _8n;
+  const n2 = Fp2.mul(n, _2n);
+  const v = Fp2.pow(n2, p5div8);
+  const nv = Fp2.mul(n, v);
+  const i = Fp2.mul(Fp2.mul(nv, _2n), v);
+  const root = Fp2.mul(nv, Fp2.sub(i, Fp2.ONE));
+  assertIsSquare(Fp2, root, n);
+  return root;
+}
+function sqrt9mod16(P) {
+  const Fp_ = Field(P);
+  const tn = tonelliShanks(P);
+  const c1 = tn(Fp_, Fp_.neg(Fp_.ONE));
+  const c2 = tn(Fp_, c1);
+  const c3 = tn(Fp_, Fp_.neg(c1));
+  const c4 = (P + _7n) / _16n;
+  return (Fp2, n) => {
+    let tv1 = Fp2.pow(n, c4);
+    let tv2 = Fp2.mul(tv1, c1);
+    const tv3 = Fp2.mul(tv1, c2);
+    const tv4 = Fp2.mul(tv1, c3);
+    const e1 = Fp2.eql(Fp2.sqr(tv2), n);
+    const e2 = Fp2.eql(Fp2.sqr(tv3), n);
+    tv1 = Fp2.cmov(tv1, tv2, e1);
+    tv2 = Fp2.cmov(tv4, tv3, e2);
+    const e3 = Fp2.eql(Fp2.sqr(tv2), n);
+    const root = Fp2.cmov(tv1, tv2, e3);
+    assertIsSquare(Fp2, root, n);
+    return root;
+  };
+}
+function tonelliShanks(P) {
+  if (P < _3n)
+    throw new Error("sqrt is not defined for small field");
+  let Q = P - _1n2;
+  let S = 0;
+  while (Q % _2n === _0n2) {
+    Q /= _2n;
+    S++;
+  }
+  let Z = _2n;
+  const _Fp = Field(P);
+  while (FpLegendre(_Fp, Z) === 1) {
+    if (Z++ > 1e3)
+      throw new Error("Cannot find square root: probably non-prime P");
+  }
+  if (S === 1)
+    return sqrt3mod4;
+  let cc = _Fp.pow(Z, Q);
+  const Q1div2 = (Q + _1n2) / _2n;
+  return function tonelliSlow(Fp2, n) {
+    if (Fp2.is0(n))
+      return n;
+    if (FpLegendre(Fp2, n) !== 1)
+      throw new Error("Cannot find square root");
+    let M = S;
+    let c = Fp2.mul(Fp2.ONE, cc);
+    let t = Fp2.pow(n, Q);
+    let R = Fp2.pow(n, Q1div2);
+    while (!Fp2.eql(t, Fp2.ONE)) {
+      if (Fp2.is0(t))
+        return Fp2.ZERO;
+      let i = 1;
+      let t_tmp = Fp2.sqr(t);
+      while (!Fp2.eql(t_tmp, Fp2.ONE)) {
+        i++;
+        t_tmp = Fp2.sqr(t_tmp);
+        if (i === M)
+          throw new Error("Cannot find square root");
+      }
+      const exponent = _1n2 << BigInt(M - i - 1);
+      const b = Fp2.pow(c, exponent);
+      M = i;
+      c = Fp2.sqr(b);
+      t = Fp2.mul(t, c);
+      R = Fp2.mul(R, b);
+    }
+    return R;
+  };
+}
+function FpSqrt(P) {
+  if (P % _4n === _3n)
+    return sqrt3mod4;
+  if (P % _8n === _5n)
+    return sqrt5mod8;
+  if (P % _16n === _9n)
+    return sqrt9mod16(P);
+  return tonelliShanks(P);
+}
+var isNegativeLE = (num, modulo) => (mod(num, modulo) & _1n2) === _1n2;
+var FIELD_FIELDS = [
+  "create",
+  "isValid",
+  "is0",
+  "neg",
+  "inv",
+  "sqrt",
+  "sqr",
+  "eql",
+  "add",
+  "sub",
+  "mul",
+  "pow",
+  "div",
+  "addN",
+  "subN",
+  "mulN",
+  "sqrN"
+];
+function validateField(field) {
+  const initial = {
+    ORDER: "bigint",
+    MASK: "bigint",
+    BYTES: "number",
+    BITS: "number"
+  };
+  const opts = FIELD_FIELDS.reduce((map, val) => {
+    map[val] = "function";
+    return map;
+  }, initial);
+  _validateObject(field, opts);
+  return field;
+}
+function FpPow(Fp2, num, power) {
+  if (power < _0n2)
+    throw new Error("invalid exponent, negatives unsupported");
+  if (power === _0n2)
+    return Fp2.ONE;
+  if (power === _1n2)
+    return num;
+  let p = Fp2.ONE;
+  let d = num;
+  while (power > _0n2) {
+    if (power & _1n2)
+      p = Fp2.mul(p, d);
+    d = Fp2.sqr(d);
+    power >>= _1n2;
+  }
+  return p;
+}
+function FpInvertBatch(Fp2, nums, passZero = false) {
+  const inverted = new Array(nums.length).fill(passZero ? Fp2.ZERO : void 0);
+  const multipliedAcc = nums.reduce((acc, num, i) => {
+    if (Fp2.is0(num))
+      return acc;
+    inverted[i] = acc;
+    return Fp2.mul(acc, num);
+  }, Fp2.ONE);
+  const invertedAcc = Fp2.inv(multipliedAcc);
+  nums.reduceRight((acc, num, i) => {
+    if (Fp2.is0(num))
+      return acc;
+    inverted[i] = Fp2.mul(acc, inverted[i]);
+    return Fp2.mul(acc, num);
+  }, invertedAcc);
+  return inverted;
+}
+function FpLegendre(Fp2, n) {
+  const p1mod2 = (Fp2.ORDER - _1n2) / _2n;
+  const powered = Fp2.pow(n, p1mod2);
+  const yes = Fp2.eql(powered, Fp2.ONE);
+  const zero = Fp2.eql(powered, Fp2.ZERO);
+  const no = Fp2.eql(powered, Fp2.neg(Fp2.ONE));
+  if (!yes && !zero && !no)
+    throw new Error("invalid Legendre symbol result");
+  return yes ? 1 : zero ? 0 : -1;
+}
+function nLength(n, nBitLength) {
+  if (nBitLength !== void 0)
+    anumber(nBitLength);
+  const _nBitLength = nBitLength !== void 0 ? nBitLength : n.toString(2).length;
+  const nByteLength = Math.ceil(_nBitLength / 8);
+  return { nBitLength: _nBitLength, nByteLength };
+}
+function Field(ORDER, bitLenOrOpts, isLE4 = false, opts = {}) {
+  if (ORDER <= _0n2)
+    throw new Error("invalid field: expected ORDER > 0, got " + ORDER);
+  let _nbitLength = void 0;
+  let _sqrt = void 0;
+  let modFromBytes = false;
+  let allowedLengths = void 0;
+  if (typeof bitLenOrOpts === "object" && bitLenOrOpts != null) {
+    if (opts.sqrt || isLE4)
+      throw new Error("cannot specify opts in two arguments");
+    const _opts = bitLenOrOpts;
+    if (_opts.BITS)
+      _nbitLength = _opts.BITS;
+    if (_opts.sqrt)
+      _sqrt = _opts.sqrt;
+    if (typeof _opts.isLE === "boolean")
+      isLE4 = _opts.isLE;
+    if (typeof _opts.modFromBytes === "boolean")
+      modFromBytes = _opts.modFromBytes;
+    allowedLengths = _opts.allowedLengths;
+  } else {
+    if (typeof bitLenOrOpts === "number")
+      _nbitLength = bitLenOrOpts;
+    if (opts.sqrt)
+      _sqrt = opts.sqrt;
+  }
+  const { nBitLength: BITS, nByteLength: BYTES } = nLength(ORDER, _nbitLength);
+  if (BYTES > 2048)
+    throw new Error("invalid field: expected ORDER of <= 2048 bytes");
+  let sqrtP;
+  const f = Object.freeze({
+    ORDER,
+    isLE: isLE4,
+    BITS,
+    BYTES,
+    MASK: bitMask(BITS),
+    ZERO: _0n2,
+    ONE: _1n2,
+    allowedLengths,
+    create: (num) => mod(num, ORDER),
+    isValid: (num) => {
+      if (typeof num !== "bigint")
+        throw new Error("invalid field element: expected bigint, got " + typeof num);
+      return _0n2 <= num && num < ORDER;
+    },
+    is0: (num) => num === _0n2,
+    // is valid and invertible
+    isValidNot0: (num) => !f.is0(num) && f.isValid(num),
+    isOdd: (num) => (num & _1n2) === _1n2,
+    neg: (num) => mod(-num, ORDER),
+    eql: (lhs, rhs) => lhs === rhs,
+    sqr: (num) => mod(num * num, ORDER),
+    add: (lhs, rhs) => mod(lhs + rhs, ORDER),
+    sub: (lhs, rhs) => mod(lhs - rhs, ORDER),
+    mul: (lhs, rhs) => mod(lhs * rhs, ORDER),
+    pow: (num, power) => FpPow(f, num, power),
+    div: (lhs, rhs) => mod(lhs * invert(rhs, ORDER), ORDER),
+    // Same as above, but doesn't normalize
+    sqrN: (num) => num * num,
+    addN: (lhs, rhs) => lhs + rhs,
+    subN: (lhs, rhs) => lhs - rhs,
+    mulN: (lhs, rhs) => lhs * rhs,
+    inv: (num) => invert(num, ORDER),
+    sqrt: _sqrt || ((n) => {
+      if (!sqrtP)
+        sqrtP = FpSqrt(ORDER);
+      return sqrtP(f, n);
+    }),
+    toBytes: (num) => isLE4 ? numberToBytesLE(num, BYTES) : numberToBytesBE(num, BYTES),
+    fromBytes: (bytes, skipValidation = true) => {
+      if (allowedLengths) {
+        if (!allowedLengths.includes(bytes.length) || bytes.length > BYTES) {
+          throw new Error("Field.fromBytes: expected " + allowedLengths + " bytes, got " + bytes.length);
+        }
+        const padded = new Uint8Array(BYTES);
+        padded.set(bytes, isLE4 ? 0 : padded.length - bytes.length);
+        bytes = padded;
+      }
+      if (bytes.length !== BYTES)
+        throw new Error("Field.fromBytes: expected " + BYTES + " bytes, got " + bytes.length);
+      let scalar = isLE4 ? bytesToNumberLE(bytes) : bytesToNumberBE(bytes);
+      if (modFromBytes)
+        scalar = mod(scalar, ORDER);
+      if (!skipValidation) {
+        if (!f.isValid(scalar))
+          throw new Error("invalid field element: outside of range 0..ORDER");
+      }
+      return scalar;
+    },
+    // TODO: we don't need it here, move out to separate fn
+    invertBatch: (lst) => FpInvertBatch(f, lst),
+    // We can't move this out because Fp6, Fp12 implement it
+    // and it's unclear what to return in there.
+    cmov: (a, b, c) => c ? b : a
+  });
+  return Object.freeze(f);
+}
+
+// node_modules/@noble/curves/esm/abstract/curve.js
+/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
+var _0n3 = BigInt(0);
+var _1n3 = BigInt(1);
+function negateCt(condition, item) {
+  const neg = item.negate();
+  return condition ? neg : item;
+}
+function normalizeZ(c, points) {
+  const invertedZs = FpInvertBatch(c.Fp, points.map((p) => p.Z));
+  return points.map((p, i) => c.fromAffine(p.toAffine(invertedZs[i])));
+}
+function validateW(W, bits) {
+  if (!Number.isSafeInteger(W) || W <= 0 || W > bits)
+    throw new Error("invalid window size, expected [1.." + bits + "], got W=" + W);
+}
+function calcWOpts(W, scalarBits) {
+  validateW(W, scalarBits);
+  const windows = Math.ceil(scalarBits / W) + 1;
+  const windowSize = 2 ** (W - 1);
+  const maxNumber = 2 ** W;
+  const mask = bitMask(W);
+  const shiftBy = BigInt(W);
+  return { windows, windowSize, mask, maxNumber, shiftBy };
+}
+function calcOffsets(n, window, wOpts) {
+  const { windowSize, mask, maxNumber, shiftBy } = wOpts;
+  let wbits = Number(n & mask);
+  let nextN = n >> shiftBy;
+  if (wbits > windowSize) {
+    wbits -= maxNumber;
+    nextN += _1n3;
+  }
+  const offsetStart = window * windowSize;
+  const offset = offsetStart + Math.abs(wbits) - 1;
+  const isZero = wbits === 0;
+  const isNeg = wbits < 0;
+  const isNegF = window % 2 !== 0;
+  const offsetF = offsetStart;
+  return { nextN, offset, isZero, isNeg, isNegF, offsetF };
+}
+function validateMSMPoints(points, c) {
+  if (!Array.isArray(points))
+    throw new Error("array expected");
+  points.forEach((p, i) => {
+    if (!(p instanceof c))
+      throw new Error("invalid point at index " + i);
+  });
+}
+function validateMSMScalars(scalars, field) {
+  if (!Array.isArray(scalars))
+    throw new Error("array of scalars expected");
+  scalars.forEach((s, i) => {
+    if (!field.isValid(s))
+      throw new Error("invalid scalar at index " + i);
+  });
+}
+var pointPrecomputes = /* @__PURE__ */ new WeakMap();
+var pointWindowSizes = /* @__PURE__ */ new WeakMap();
+function getW(P) {
+  return pointWindowSizes.get(P) || 1;
+}
+function assert0(n) {
+  if (n !== _0n3)
+    throw new Error("invalid wNAF");
+}
+var wNAF = class {
+  // Parametrized with a given Point class (not individual point)
+  constructor(Point, bits) {
+    this.BASE = Point.BASE;
+    this.ZERO = Point.ZERO;
+    this.Fn = Point.Fn;
+    this.bits = bits;
+  }
+  // non-const time multiplication ladder
+  _unsafeLadder(elm, n, p = this.ZERO) {
+    let d = elm;
+    while (n > _0n3) {
+      if (n & _1n3)
+        p = p.add(d);
+      d = d.double();
+      n >>= _1n3;
+    }
+    return p;
+  }
+  /**
+   * Creates a wNAF precomputation window. Used for caching.
+   * Default window size is set by `utils.precompute()` and is equal to 8.
+   * Number of precomputed points depends on the curve size:
+   * 2^(𝑊−1) * (Math.ceil(𝑛 / 𝑊) + 1), where:
+   * - 𝑊 is the window size
+   * - 𝑛 is the bitlength of the curve order.
+   * For a 256-bit curve and window size 8, the number of precomputed points is 128 * 33 = 4224.
+   * @param point Point instance
+   * @param W window size
+   * @returns precomputed point tables flattened to a single array
+   */
+  precomputeWindow(point, W) {
+    const { windows, windowSize } = calcWOpts(W, this.bits);
+    const points = [];
+    let p = point;
+    let base = p;
+    for (let window = 0; window < windows; window++) {
+      base = p;
+      points.push(base);
+      for (let i = 1; i < windowSize; i++) {
+        base = base.add(p);
+        points.push(base);
+      }
+      p = base.double();
+    }
+    return points;
+  }
+  /**
+   * Implements ec multiplication using precomputed tables and w-ary non-adjacent form.
+   * More compact implementation:
+   * https://github.com/paulmillr/noble-secp256k1/blob/47cb1669b6e506ad66b35fe7d76132ae97465da2/index.ts#L502-L541
+   * @returns real and fake (for const-time) points
+   */
+  wNAF(W, precomputes, n) {
+    if (!this.Fn.isValid(n))
+      throw new Error("invalid scalar");
+    let p = this.ZERO;
+    let f = this.BASE;
+    const wo = calcWOpts(W, this.bits);
+    for (let window = 0; window < wo.windows; window++) {
+      const { nextN, offset, isZero, isNeg, isNegF, offsetF } = calcOffsets(n, window, wo);
+      n = nextN;
+      if (isZero) {
+        f = f.add(negateCt(isNegF, precomputes[offsetF]));
+      } else {
+        p = p.add(negateCt(isNeg, precomputes[offset]));
+      }
+    }
+    assert0(n);
+    return { p, f };
+  }
+  /**
+   * Implements ec unsafe (non const-time) multiplication using precomputed tables and w-ary non-adjacent form.
+   * @param acc accumulator point to add result of multiplication
+   * @returns point
+   */
+  wNAFUnsafe(W, precomputes, n, acc = this.ZERO) {
+    const wo = calcWOpts(W, this.bits);
+    for (let window = 0; window < wo.windows; window++) {
+      if (n === _0n3)
+        break;
+      const { nextN, offset, isZero, isNeg } = calcOffsets(n, window, wo);
+      n = nextN;
+      if (isZero) {
+        continue;
+      } else {
+        const item = precomputes[offset];
+        acc = acc.add(isNeg ? item.negate() : item);
+      }
+    }
+    assert0(n);
+    return acc;
+  }
+  getPrecomputes(W, point, transform) {
+    let comp = pointPrecomputes.get(point);
+    if (!comp) {
+      comp = this.precomputeWindow(point, W);
+      if (W !== 1) {
+        if (typeof transform === "function")
+          comp = transform(comp);
+        pointPrecomputes.set(point, comp);
+      }
+    }
+    return comp;
+  }
+  cached(point, scalar, transform) {
+    const W = getW(point);
+    return this.wNAF(W, this.getPrecomputes(W, point, transform), scalar);
+  }
+  unsafe(point, scalar, transform, prev) {
+    const W = getW(point);
+    if (W === 1)
+      return this._unsafeLadder(point, scalar, prev);
+    return this.wNAFUnsafe(W, this.getPrecomputes(W, point, transform), scalar, prev);
+  }
+  // We calculate precomputes for elliptic curve point multiplication
+  // using windowed method. This specifies window size and
+  // stores precomputed values. Usually only base point would be precomputed.
+  createCache(P, W) {
+    validateW(W, this.bits);
+    pointWindowSizes.set(P, W);
+    pointPrecomputes.delete(P);
+  }
+  hasCache(elm) {
+    return getW(elm) !== 1;
+  }
+};
+function pippenger(c, fieldN, points, scalars) {
+  validateMSMPoints(points, c);
+  validateMSMScalars(scalars, fieldN);
+  const plength = points.length;
+  const slength = scalars.length;
+  if (plength !== slength)
+    throw new Error("arrays of points and scalars must have equal length");
+  const zero = c.ZERO;
+  const wbits = bitLen(BigInt(plength));
+  let windowSize = 1;
+  if (wbits > 12)
+    windowSize = wbits - 3;
+  else if (wbits > 4)
+    windowSize = wbits - 2;
+  else if (wbits > 0)
+    windowSize = 2;
+  const MASK = bitMask(windowSize);
+  const buckets = new Array(Number(MASK) + 1).fill(zero);
+  const lastBits = Math.floor((fieldN.BITS - 1) / windowSize) * windowSize;
+  let sum = zero;
+  for (let i = lastBits; i >= 0; i -= windowSize) {
+    buckets.fill(zero);
+    for (let j = 0; j < slength; j++) {
+      const scalar = scalars[j];
+      const wbits2 = Number(scalar >> BigInt(i) & MASK);
+      buckets[wbits2] = buckets[wbits2].add(points[j]);
+    }
+    let resI = zero;
+    for (let j = buckets.length - 1, sumI = zero; j > 0; j--) {
+      sumI = sumI.add(buckets[j]);
+      resI = resI.add(sumI);
+    }
+    sum = sum.add(resI);
+    if (i !== 0)
+      for (let j = 0; j < windowSize; j++)
+        sum = sum.double();
+  }
+  return sum;
+}
+function createField(order, field, isLE4) {
+  if (field) {
+    if (field.ORDER !== order)
+      throw new Error("Field.ORDER must match order: Fp == p, Fn == n");
+    validateField(field);
+    return field;
+  } else {
+    return Field(order, { isLE: isLE4 });
+  }
+}
+function _createCurveFields(type, CURVE, curveOpts = {}, FpFnLE) {
+  if (FpFnLE === void 0)
+    FpFnLE = type === "edwards";
+  if (!CURVE || typeof CURVE !== "object")
+    throw new Error(`expected valid ${type} CURVE object`);
+  for (const p of ["p", "n", "h"]) {
+    const val = CURVE[p];
+    if (!(typeof val === "bigint" && val > _0n3))
+      throw new Error(`CURVE.${p} must be positive bigint`);
+  }
+  const Fp2 = createField(CURVE.p, curveOpts.Fp, FpFnLE);
+  const Fn2 = createField(CURVE.n, curveOpts.Fn, FpFnLE);
+  const _b = type === "weierstrass" ? "b" : "d";
+  const params = ["Gx", "Gy", "a", _b];
+  for (const p of params) {
+    if (!Fp2.isValid(CURVE[p]))
+      throw new Error(`CURVE.${p} must be valid field element of CURVE.Fp`);
+  }
+  CURVE = Object.freeze(Object.assign({}, CURVE));
+  return { CURVE, Fp: Fp2, Fn: Fn2 };
+}
+
+// node_modules/@noble/curves/esm/abstract/edwards.js
+/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
+var _0n4 = BigInt(0);
+var _1n4 = BigInt(1);
+var _2n2 = BigInt(2);
+var _8n2 = BigInt(8);
+function isEdValidXY(Fp2, CURVE, x, y) {
+  const x2 = Fp2.sqr(x);
+  const y2 = Fp2.sqr(y);
+  const left = Fp2.add(Fp2.mul(CURVE.a, x2), y2);
+  const right = Fp2.add(Fp2.ONE, Fp2.mul(CURVE.d, Fp2.mul(x2, y2)));
+  return Fp2.eql(left, right);
+}
+function edwards(params, extraOpts = {}) {
+  const validated = _createCurveFields("edwards", params, extraOpts, extraOpts.FpFnLE);
+  const { Fp: Fp2, Fn: Fn2 } = validated;
+  let CURVE = validated.CURVE;
+  const { h: cofactor } = CURVE;
+  _validateObject(extraOpts, {}, { uvRatio: "function" });
+  const MASK = _2n2 << BigInt(Fn2.BYTES * 8) - _1n4;
+  const modP = (n) => Fp2.create(n);
+  const uvRatio3 = extraOpts.uvRatio || ((u, v) => {
+    try {
+      return { isValid: true, value: Fp2.sqrt(Fp2.div(u, v)) };
+    } catch (e) {
+      return { isValid: false, value: _0n4 };
+    }
+  });
+  if (!isEdValidXY(Fp2, CURVE, CURVE.Gx, CURVE.Gy))
+    throw new Error("bad curve params: generator point");
+  function acoord(title, n, banZero = false) {
+    const min = banZero ? _1n4 : _0n4;
+    aInRange("coordinate " + title, n, min, MASK);
+    return n;
+  }
+  function aextpoint(other) {
+    if (!(other instanceof Point))
+      throw new Error("ExtendedPoint expected");
+  }
+  const toAffineMemo = memoized((p, iz) => {
+    const { X, Y, Z } = p;
+    const is0 = p.is0();
+    if (iz == null)
+      iz = is0 ? _8n2 : Fp2.inv(Z);
+    const x = modP(X * iz);
+    const y = modP(Y * iz);
+    const zz = Fp2.mul(Z, iz);
+    if (is0)
+      return { x: _0n4, y: _1n4 };
+    if (zz !== _1n4)
+      throw new Error("invZ was invalid");
+    return { x, y };
+  });
+  const assertValidMemo = memoized((p) => {
+    const { a, d } = CURVE;
+    if (p.is0())
+      throw new Error("bad point: ZERO");
+    const { X, Y, Z, T } = p;
+    const X2 = modP(X * X);
+    const Y2 = modP(Y * Y);
+    const Z2 = modP(Z * Z);
+    const Z4 = modP(Z2 * Z2);
+    const aX2 = modP(X2 * a);
+    const left = modP(Z2 * modP(aX2 + Y2));
+    const right = modP(Z4 + modP(d * modP(X2 * Y2)));
+    if (left !== right)
+      throw new Error("bad point: equation left != right (1)");
+    const XY = modP(X * Y);
+    const ZT = modP(Z * T);
+    if (XY !== ZT)
+      throw new Error("bad point: equation left != right (2)");
+    return true;
+  });
+  class Point {
+    constructor(X, Y, Z, T) {
+      this.X = acoord("x", X);
+      this.Y = acoord("y", Y);
+      this.Z = acoord("z", Z, true);
+      this.T = acoord("t", T);
+      Object.freeze(this);
+    }
+    static CURVE() {
+      return CURVE;
+    }
+    static fromAffine(p) {
+      if (p instanceof Point)
+        throw new Error("extended point not allowed");
+      const { x, y } = p || {};
+      acoord("x", x);
+      acoord("y", y);
+      return new Point(x, y, _1n4, modP(x * y));
+    }
+    // Uses algo from RFC8032 5.1.3.
+    static fromBytes(bytes, zip215 = false) {
+      const len = Fp2.BYTES;
+      const { a, d } = CURVE;
+      bytes = copyBytes(_abytes2(bytes, len, "point"));
+      _abool2(zip215, "zip215");
+      const normed = copyBytes(bytes);
+      const lastByte = bytes[len - 1];
+      normed[len - 1] = lastByte & ~128;
+      const y = bytesToNumberLE(normed);
+      const max = zip215 ? MASK : Fp2.ORDER;
+      aInRange("point.y", y, _0n4, max);
+      const y2 = modP(y * y);
+      const u = modP(y2 - _1n4);
+      const v = modP(d * y2 - a);
+      let { isValid, value: x } = uvRatio3(u, v);
+      if (!isValid)
+        throw new Error("bad point: invalid y coordinate");
+      const isXOdd = (x & _1n4) === _1n4;
+      const isLastByteOdd = (lastByte & 128) !== 0;
+      if (!zip215 && x === _0n4 && isLastByteOdd)
+        throw new Error("bad point: x=0 and x_0=1");
+      if (isLastByteOdd !== isXOdd)
+        x = modP(-x);
+      return Point.fromAffine({ x, y });
+    }
+    static fromHex(bytes, zip215 = false) {
+      return Point.fromBytes(ensureBytes("point", bytes), zip215);
+    }
+    get x() {
+      return this.toAffine().x;
+    }
+    get y() {
+      return this.toAffine().y;
+    }
+    precompute(windowSize = 8, isLazy = true) {
+      wnaf.createCache(this, windowSize);
+      if (!isLazy)
+        this.multiply(_2n2);
+      return this;
+    }
+    // Useful in fromAffine() - not for fromBytes(), which always created valid points.
+    assertValidity() {
+      assertValidMemo(this);
+    }
+    // Compare one point to another.
+    equals(other) {
+      aextpoint(other);
+      const { X: X1, Y: Y1, Z: Z1 } = this;
+      const { X: X2, Y: Y2, Z: Z2 } = other;
+      const X1Z2 = modP(X1 * Z2);
+      const X2Z1 = modP(X2 * Z1);
+      const Y1Z2 = modP(Y1 * Z2);
+      const Y2Z1 = modP(Y2 * Z1);
+      return X1Z2 === X2Z1 && Y1Z2 === Y2Z1;
+    }
+    is0() {
+      return this.equals(Point.ZERO);
+    }
+    negate() {
+      return new Point(modP(-this.X), this.Y, this.Z, modP(-this.T));
+    }
+    // Fast algo for doubling Extended Point.
+    // https://hyperelliptic.org/EFD/g1p/auto-twisted-extended.html#doubling-dbl-2008-hwcd
+    // Cost: 4M + 4S + 1*a + 6add + 1*2.
+    double() {
+      const { a } = CURVE;
+      const { X: X1, Y: Y1, Z: Z1 } = this;
+      const A = modP(X1 * X1);
+      const B = modP(Y1 * Y1);
+      const C = modP(_2n2 * modP(Z1 * Z1));
+      const D = modP(a * A);
+      const x1y1 = X1 + Y1;
+      const E = modP(modP(x1y1 * x1y1) - A - B);
+      const G = D + B;
+      const F = G - C;
+      const H = D - B;
+      const X3 = modP(E * F);
+      const Y3 = modP(G * H);
+      const T3 = modP(E * H);
+      const Z3 = modP(F * G);
+      return new Point(X3, Y3, Z3, T3);
+    }
+    // Fast algo for adding 2 Extended Points.
+    // https://hyperelliptic.org/EFD/g1p/auto-twisted-extended.html#addition-add-2008-hwcd
+    // Cost: 9M + 1*a + 1*d + 7add.
+    add(other) {
+      aextpoint(other);
+      const { a, d } = CURVE;
+      const { X: X1, Y: Y1, Z: Z1, T: T1 } = this;
+      const { X: X2, Y: Y2, Z: Z2, T: T2 } = other;
+      const A = modP(X1 * X2);
+      const B = modP(Y1 * Y2);
+      const C = modP(T1 * d * T2);
+      const D = modP(Z1 * Z2);
+      const E = modP((X1 + Y1) * (X2 + Y2) - A - B);
+      const F = D - C;
+      const G = D + C;
+      const H = modP(B - a * A);
+      const X3 = modP(E * F);
+      const Y3 = modP(G * H);
+      const T3 = modP(E * H);
+      const Z3 = modP(F * G);
+      return new Point(X3, Y3, Z3, T3);
+    }
+    subtract(other) {
+      return this.add(other.negate());
+    }
+    // Constant-time multiplication.
+    multiply(scalar) {
+      if (!Fn2.isValidNot0(scalar))
+        throw new Error("invalid scalar: expected 1 <= sc < curve.n");
+      const { p, f } = wnaf.cached(this, scalar, (p2) => normalizeZ(Point, p2));
+      return normalizeZ(Point, [p, f])[0];
+    }
+    // Non-constant-time multiplication. Uses double-and-add algorithm.
+    // It's faster, but should only be used when you don't care about
+    // an exposed private key e.g. sig verification.
+    // Does NOT allow scalars higher than CURVE.n.
+    // Accepts optional accumulator to merge with multiply (important for sparse scalars)
+    multiplyUnsafe(scalar, acc = Point.ZERO) {
+      if (!Fn2.isValid(scalar))
+        throw new Error("invalid scalar: expected 0 <= sc < curve.n");
+      if (scalar === _0n4)
+        return Point.ZERO;
+      if (this.is0() || scalar === _1n4)
+        return this;
+      return wnaf.unsafe(this, scalar, (p) => normalizeZ(Point, p), acc);
+    }
+    // Checks if point is of small order.
+    // If you add something to small order point, you will have "dirty"
+    // point with torsion component.
+    // Multiplies point by cofactor and checks if the result is 0.
+    isSmallOrder() {
+      return this.multiplyUnsafe(cofactor).is0();
+    }
+    // Multiplies point by curve order and checks if the result is 0.
+    // Returns `false` is the point is dirty.
+    isTorsionFree() {
+      return wnaf.unsafe(this, CURVE.n).is0();
+    }
+    // Converts Extended point to default (x, y) coordinates.
+    // Can accept precomputed Z^-1 - for example, from invertBatch.
+    toAffine(invertedZ) {
+      return toAffineMemo(this, invertedZ);
+    }
+    clearCofactor() {
+      if (cofactor === _1n4)
+        return this;
+      return this.multiplyUnsafe(cofactor);
+    }
+    toBytes() {
+      const { x, y } = this.toAffine();
+      const bytes = Fp2.toBytes(y);
+      bytes[bytes.length - 1] |= x & _1n4 ? 128 : 0;
+      return bytes;
+    }
+    toHex() {
+      return bytesToHex(this.toBytes());
+    }
+    toString() {
+      return `<Point ${this.is0() ? "ZERO" : this.toHex()}>`;
+    }
+    // TODO: remove
+    get ex() {
+      return this.X;
+    }
+    get ey() {
+      return this.Y;
+    }
+    get ez() {
+      return this.Z;
+    }
+    get et() {
+      return this.T;
+    }
+    static normalizeZ(points) {
+      return normalizeZ(Point, points);
+    }
+    static msm(points, scalars) {
+      return pippenger(Point, Fn2, points, scalars);
+    }
+    _setWindowSize(windowSize) {
+      this.precompute(windowSize);
+    }
+    toRawBytes() {
+      return this.toBytes();
+    }
+  }
+  Point.BASE = new Point(CURVE.Gx, CURVE.Gy, _1n4, modP(CURVE.Gx * CURVE.Gy));
+  Point.ZERO = new Point(_0n4, _1n4, _1n4, _0n4);
+  Point.Fp = Fp2;
+  Point.Fn = Fn2;
+  const wnaf = new wNAF(Point, Fn2.BITS);
+  Point.BASE.precompute(8);
+  return Point;
+}
+var PrimeEdwardsPoint = class {
+  constructor(ep) {
+    this.ep = ep;
+  }
+  // Static methods that must be implemented by subclasses
+  static fromBytes(_bytes) {
+    notImplemented();
+  }
+  static fromHex(_hex) {
+    notImplemented();
+  }
+  get x() {
+    return this.toAffine().x;
+  }
+  get y() {
+    return this.toAffine().y;
+  }
+  // Common implementations
+  clearCofactor() {
+    return this;
+  }
+  assertValidity() {
+    this.ep.assertValidity();
+  }
+  toAffine(invertedZ) {
+    return this.ep.toAffine(invertedZ);
+  }
+  toHex() {
+    return bytesToHex(this.toBytes());
+  }
+  toString() {
+    return this.toHex();
+  }
+  isTorsionFree() {
+    return true;
+  }
+  isSmallOrder() {
+    return false;
+  }
+  add(other) {
+    this.assertSame(other);
+    return this.init(this.ep.add(other.ep));
+  }
+  subtract(other) {
+    this.assertSame(other);
+    return this.init(this.ep.subtract(other.ep));
+  }
+  multiply(scalar) {
+    return this.init(this.ep.multiply(scalar));
+  }
+  multiplyUnsafe(scalar) {
+    return this.init(this.ep.multiplyUnsafe(scalar));
+  }
+  double() {
+    return this.init(this.ep.double());
+  }
+  negate() {
+    return this.init(this.ep.negate());
+  }
+  precompute(windowSize, isLazy) {
+    return this.init(this.ep.precompute(windowSize, isLazy));
+  }
+  /** @deprecated use `toBytes` */
+  toRawBytes() {
+    return this.toBytes();
+  }
+};
+function eddsa(Point, cHash, eddsaOpts = {}) {
+  if (typeof cHash !== "function")
+    throw new Error('"hash" function param is required');
+  _validateObject(eddsaOpts, {}, {
+    adjustScalarBytes: "function",
+    randomBytes: "function",
+    domain: "function",
+    prehash: "function",
+    mapToCurve: "function"
+  });
+  const { prehash } = eddsaOpts;
+  const { BASE, Fp: Fp2, Fn: Fn2 } = Point;
+  const randomBytes6 = eddsaOpts.randomBytes || randomBytes;
+  const adjustScalarBytes3 = eddsaOpts.adjustScalarBytes || ((bytes) => bytes);
+  const domain = eddsaOpts.domain || ((data, ctx, phflag) => {
+    _abool2(phflag, "phflag");
+    if (ctx.length || phflag)
+      throw new Error("Contexts/pre-hash are not supported");
+    return data;
+  });
+  function modN_LE(hash) {
+    return Fn2.create(bytesToNumberLE(hash));
+  }
+  function getPrivateScalar(key) {
+    const len = lengths.secretKey;
+    key = ensureBytes("private key", key, len);
+    const hashed = ensureBytes("hashed private key", cHash(key), 2 * len);
+    const head = adjustScalarBytes3(hashed.slice(0, len));
+    const prefix = hashed.slice(len, 2 * len);
+    const scalar = modN_LE(head);
+    return { head, prefix, scalar };
+  }
+  function getExtendedPublicKey(secretKey) {
+    const { head, prefix, scalar } = getPrivateScalar(secretKey);
+    const point = BASE.multiply(scalar);
+    const pointBytes = point.toBytes();
+    return { head, prefix, scalar, point, pointBytes };
+  }
+  function getPublicKey(secretKey) {
+    return getExtendedPublicKey(secretKey).pointBytes;
+  }
+  function hashDomainToScalar(context = Uint8Array.of(), ...msgs) {
+    const msg = concatBytes(...msgs);
+    return modN_LE(cHash(domain(msg, ensureBytes("context", context), !!prehash)));
+  }
+  function sign(msg, secretKey, options = {}) {
+    msg = ensureBytes("message", msg);
+    if (prehash)
+      msg = prehash(msg);
+    const { prefix, scalar, pointBytes } = getExtendedPublicKey(secretKey);
+    const r = hashDomainToScalar(options.context, prefix, msg);
+    const R = BASE.multiply(r).toBytes();
+    const k = hashDomainToScalar(options.context, R, pointBytes, msg);
+    const s = Fn2.create(r + k * scalar);
+    if (!Fn2.isValid(s))
+      throw new Error("sign failed: invalid s");
+    const rs = concatBytes(R, Fn2.toBytes(s));
+    return _abytes2(rs, lengths.signature, "result");
+  }
+  const verifyOpts = { zip215: true };
+  function verify(sig, msg, publicKey, options = verifyOpts) {
+    const { context, zip215 } = options;
+    const len = lengths.signature;
+    sig = ensureBytes("signature", sig, len);
+    msg = ensureBytes("message", msg);
+    publicKey = ensureBytes("publicKey", publicKey, lengths.publicKey);
+    if (zip215 !== void 0)
+      _abool2(zip215, "zip215");
+    if (prehash)
+      msg = prehash(msg);
+    const mid = len / 2;
+    const r = sig.subarray(0, mid);
+    const s = bytesToNumberLE(sig.subarray(mid, len));
+    let A, R, SB;
+    try {
+      A = Point.fromBytes(publicKey, zip215);
+      R = Point.fromBytes(r, zip215);
+      SB = BASE.multiplyUnsafe(s);
+    } catch (error) {
+      return false;
+    }
+    if (!zip215 && A.isSmallOrder())
+      return false;
+    const k = hashDomainToScalar(context, R.toBytes(), A.toBytes(), msg);
+    const RkA = R.add(A.multiplyUnsafe(k));
+    return RkA.subtract(SB).clearCofactor().is0();
+  }
+  const _size = Fp2.BYTES;
+  const lengths = {
+    secretKey: _size,
+    publicKey: _size,
+    signature: 2 * _size,
+    seed: _size
+  };
+  function randomSecretKey(seed = randomBytes6(lengths.seed)) {
+    return _abytes2(seed, lengths.seed, "seed");
+  }
+  function keygen(seed) {
+    const secretKey = utils.randomSecretKey(seed);
+    return { secretKey, publicKey: getPublicKey(secretKey) };
+  }
+  function isValidSecretKey(key) {
+    return isBytes(key) && key.length === Fn2.BYTES;
+  }
+  function isValidPublicKey(key, zip215) {
+    try {
+      return !!Point.fromBytes(key, zip215);
+    } catch (error) {
+      return false;
+    }
+  }
+  const utils = {
+    getExtendedPublicKey,
+    randomSecretKey,
+    isValidSecretKey,
+    isValidPublicKey,
+    /**
+     * Converts ed public key to x public key. Uses formula:
+     * - ed25519:
+     *   - `(u, v) = ((1+y)/(1-y), sqrt(-486664)*u/x)`
+     *   - `(x, y) = (sqrt(-486664)*u/v, (u-1)/(u+1))`
+     * - ed448:
+     *   - `(u, v) = ((y-1)/(y+1), sqrt(156324)*u/x)`
+     *   - `(x, y) = (sqrt(156324)*u/v, (1+u)/(1-u))`
+     */
+    toMontgomery(publicKey) {
+      const { y } = Point.fromBytes(publicKey);
+      const size = lengths.publicKey;
+      const is25519 = size === 32;
+      if (!is25519 && size !== 57)
+        throw new Error("only defined for 25519 and 448");
+      const u = is25519 ? Fp2.div(_1n4 + y, _1n4 - y) : Fp2.div(y - _1n4, y + _1n4);
+      return Fp2.toBytes(u);
+    },
+    toMontgomerySecret(secretKey) {
+      const size = lengths.secretKey;
+      _abytes2(secretKey, size);
+      const hashed = cHash(secretKey.subarray(0, size));
+      return adjustScalarBytes3(hashed).subarray(0, size);
+    },
+    /** @deprecated */
+    randomPrivateKey: randomSecretKey,
+    /** @deprecated */
+    precompute(windowSize = 8, point = Point.BASE) {
+      return point.precompute(windowSize, false);
+    }
+  };
+  return Object.freeze({
+    keygen,
+    getPublicKey,
+    sign,
+    verify,
+    utils,
+    Point,
+    lengths
+  });
+}
+function _eddsa_legacy_opts_to_new(c) {
+  const CURVE = {
+    a: c.a,
+    d: c.d,
+    p: c.Fp.ORDER,
+    n: c.n,
+    h: c.h,
+    Gx: c.Gx,
+    Gy: c.Gy
+  };
+  const Fp2 = c.Fp;
+  const Fn2 = Field(CURVE.n, c.nBitLength, true);
+  const curveOpts = { Fp: Fp2, Fn: Fn2, uvRatio: c.uvRatio };
+  const eddsaOpts = {
+    randomBytes: c.randomBytes,
+    adjustScalarBytes: c.adjustScalarBytes,
+    domain: c.domain,
+    prehash: c.prehash,
+    mapToCurve: c.mapToCurve
+  };
+  return { CURVE, curveOpts, hash: c.hash, eddsaOpts };
+}
+function _eddsa_new_output_to_legacy(c, eddsa3) {
+  const Point = eddsa3.Point;
+  const legacy = Object.assign({}, eddsa3, {
+    ExtendedPoint: Point,
+    CURVE: c,
+    nBitLength: Point.Fn.BITS,
+    nByteLength: Point.Fn.BYTES
+  });
+  return legacy;
+}
+function twistedEdwards(c) {
+  const { CURVE, curveOpts, hash, eddsaOpts } = _eddsa_legacy_opts_to_new(c);
+  const Point = edwards(CURVE, curveOpts);
+  const EDDSA = eddsa(Point, hash, eddsaOpts);
+  return _eddsa_new_output_to_legacy(c, EDDSA);
+}
+
+// node_modules/@noble/curves/esm/abstract/montgomery.js
+/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
+var _0n5 = BigInt(0);
+var _1n5 = BigInt(1);
+var _2n3 = BigInt(2);
+function validateOpts(curve) {
+  _validateObject(curve, {
+    adjustScalarBytes: "function",
+    powPminus2: "function"
+  });
+  return Object.freeze({ ...curve });
+}
+function montgomery(curveDef) {
+  const CURVE = validateOpts(curveDef);
+  const { P, type, adjustScalarBytes: adjustScalarBytes3, powPminus2, randomBytes: rand } = CURVE;
+  const is25519 = type === "x25519";
+  if (!is25519 && type !== "x448")
+    throw new Error("invalid type");
+  const randomBytes_ = rand || randomBytes;
+  const montgomeryBits = is25519 ? 255 : 448;
+  const fieldLen = is25519 ? 32 : 56;
+  const Gu = is25519 ? BigInt(9) : BigInt(5);
+  const a24 = is25519 ? BigInt(121665) : BigInt(39081);
+  const minScalar = is25519 ? _2n3 ** BigInt(254) : _2n3 ** BigInt(447);
+  const maxAdded = is25519 ? BigInt(8) * _2n3 ** BigInt(251) - _1n5 : BigInt(4) * _2n3 ** BigInt(445) - _1n5;
+  const maxScalar = minScalar + maxAdded + _1n5;
+  const modP = (n) => mod(n, P);
+  const GuBytes = encodeU(Gu);
+  function encodeU(u) {
+    return numberToBytesLE(modP(u), fieldLen);
+  }
+  function decodeU(u) {
+    const _u = ensureBytes("u coordinate", u, fieldLen);
+    if (is25519)
+      _u[31] &= 127;
+    return modP(bytesToNumberLE(_u));
+  }
+  function decodeScalar(scalar) {
+    return bytesToNumberLE(adjustScalarBytes3(ensureBytes("scalar", scalar, fieldLen)));
+  }
+  function scalarMult(scalar, u) {
+    const pu = montgomeryLadder(decodeU(u), decodeScalar(scalar));
+    if (pu === _0n5)
+      throw new Error("invalid private or public key received");
+    return encodeU(pu);
+  }
+  function scalarMultBase(scalar) {
+    return scalarMult(scalar, GuBytes);
+  }
+  function cswap2(swap, x_2, x_3) {
+    const dummy = modP(swap * (x_2 - x_3));
+    x_2 = modP(x_2 - dummy);
+    x_3 = modP(x_3 + dummy);
+    return { x_2, x_3 };
+  }
+  function montgomeryLadder(u, scalar) {
+    aInRange("u", u, _0n5, P);
+    aInRange("scalar", scalar, minScalar, maxScalar);
+    const k = scalar;
+    const x_1 = u;
+    let x_2 = _1n5;
+    let z_2 = _0n5;
+    let x_3 = u;
+    let z_3 = _1n5;
+    let swap = _0n5;
+    for (let t = BigInt(montgomeryBits - 1); t >= _0n5; t--) {
+      const k_t = k >> t & _1n5;
+      swap ^= k_t;
+      ({ x_2, x_3 } = cswap2(swap, x_2, x_3));
+      ({ x_2: z_2, x_3: z_3 } = cswap2(swap, z_2, z_3));
+      swap = k_t;
+      const A = x_2 + z_2;
+      const AA = modP(A * A);
+      const B = x_2 - z_2;
+      const BB = modP(B * B);
+      const E = AA - BB;
+      const C = x_3 + z_3;
+      const D = x_3 - z_3;
+      const DA = modP(D * A);
+      const CB = modP(C * B);
+      const dacb = DA + CB;
+      const da_cb = DA - CB;
+      x_3 = modP(dacb * dacb);
+      z_3 = modP(x_1 * modP(da_cb * da_cb));
+      x_2 = modP(AA * BB);
+      z_2 = modP(E * (AA + modP(a24 * E)));
+    }
+    ({ x_2, x_3 } = cswap2(swap, x_2, x_3));
+    ({ x_2: z_2, x_3: z_3 } = cswap2(swap, z_2, z_3));
+    const z2 = powPminus2(z_2);
+    return modP(x_2 * z2);
+  }
+  const lengths = {
+    secretKey: fieldLen,
+    publicKey: fieldLen,
+    seed: fieldLen
+  };
+  const randomSecretKey = (seed = randomBytes_(fieldLen)) => {
+    abytes(seed, lengths.seed);
+    return seed;
+  };
+  function keygen(seed) {
+    const secretKey = randomSecretKey(seed);
+    return { secretKey, publicKey: scalarMultBase(secretKey) };
+  }
+  const utils = {
+    randomSecretKey,
+    randomPrivateKey: randomSecretKey
+  };
+  return {
+    keygen,
+    getSharedSecret: (secretKey, publicKey) => scalarMult(secretKey, publicKey),
+    getPublicKey: (secretKey) => scalarMultBase(secretKey),
+    scalarMult,
+    scalarMultBase,
+    utils,
+    GuBytes: GuBytes.slice(),
+    lengths
+  };
+}
+
+// node_modules/@noble/curves/esm/ed25519.js
+/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
+var _0n6 = /* @__PURE__ */ BigInt(0);
+var _1n6 = BigInt(1);
+var _2n4 = BigInt(2);
+var _3n2 = BigInt(3);
+var _5n2 = BigInt(5);
+var _8n3 = BigInt(8);
+var ed25519_CURVE_p = BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed");
+var ed25519_CURVE = /* @__PURE__ */ (() => ({
+  p: ed25519_CURVE_p,
+  n: BigInt("0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed"),
+  h: _8n3,
+  a: BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec"),
+  d: BigInt("0x52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3"),
+  Gx: BigInt("0x216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a"),
+  Gy: BigInt("0x6666666666666666666666666666666666666666666666666666666666666658")
+}))();
+function ed25519_pow_2_252_3(x) {
+  const _10n = BigInt(10), _20n = BigInt(20), _40n = BigInt(40), _80n = BigInt(80);
+  const P = ed25519_CURVE_p;
+  const x2 = x * x % P;
+  const b2 = x2 * x % P;
+  const b4 = pow2(b2, _2n4, P) * b2 % P;
+  const b5 = pow2(b4, _1n6, P) * x % P;
+  const b10 = pow2(b5, _5n2, P) * b5 % P;
+  const b20 = pow2(b10, _10n, P) * b10 % P;
+  const b40 = pow2(b20, _20n, P) * b20 % P;
+  const b80 = pow2(b40, _40n, P) * b40 % P;
+  const b160 = pow2(b80, _80n, P) * b80 % P;
+  const b240 = pow2(b160, _80n, P) * b80 % P;
+  const b250 = pow2(b240, _10n, P) * b10 % P;
+  const pow_p_5_8 = pow2(b250, _2n4, P) * x % P;
+  return { pow_p_5_8, b2 };
+}
+function adjustScalarBytes(bytes) {
+  bytes[0] &= 248;
+  bytes[31] &= 127;
+  bytes[31] |= 64;
+  return bytes;
+}
+var ED25519_SQRT_M1 = /* @__PURE__ */ BigInt("19681161376707505956807079304988542015446066515923890162744021073123829784752");
+function uvRatio(u, v) {
+  const P = ed25519_CURVE_p;
+  const v3 = mod(v * v * v, P);
+  const v7 = mod(v3 * v3 * v, P);
+  const pow3 = ed25519_pow_2_252_3(u * v7).pow_p_5_8;
+  let x = mod(u * v3 * pow3, P);
+  const vx2 = mod(v * x * x, P);
+  const root1 = x;
+  const root2 = mod(x * ED25519_SQRT_M1, P);
+  const useRoot1 = vx2 === u;
+  const useRoot2 = vx2 === mod(-u, P);
+  const noRoot = vx2 === mod(-u * ED25519_SQRT_M1, P);
+  if (useRoot1)
+    x = root1;
+  if (useRoot2 || noRoot)
+    x = root2;
+  if (isNegativeLE(x, P))
+    x = mod(-x, P);
+  return { isValid: useRoot1 || useRoot2, value: x };
+}
+var Fp = /* @__PURE__ */ (() => Field(ed25519_CURVE.p, { isLE: true }))();
+var Fn = /* @__PURE__ */ (() => Field(ed25519_CURVE.n, { isLE: true }))();
+var ed25519Defaults = /* @__PURE__ */ (() => ({
+  ...ed25519_CURVE,
+  Fp,
+  hash: sha512,
+  adjustScalarBytes,
+  // dom2
+  // Ratio of u to v. Allows us to combine inversion and square root. Uses algo from RFC8032 5.1.3.
+  // Constant-time, u/√v
+  uvRatio
+}))();
+var ed25519 = /* @__PURE__ */ (() => twistedEdwards(ed25519Defaults))();
+var x25519 = /* @__PURE__ */ (() => {
+  const P = Fp.ORDER;
+  return montgomery({
+    P,
+    type: "x25519",
+    powPminus2: (x) => {
+      const { pow_p_5_8, b2 } = ed25519_pow_2_252_3(x);
+      return mod(pow2(pow_p_5_8, _3n2, P) * b2, P);
+    },
+    adjustScalarBytes
+  });
+})();
+var SQRT_M1 = ED25519_SQRT_M1;
+var SQRT_AD_MINUS_ONE = /* @__PURE__ */ BigInt("25063068953384623474111414158702152701244531502492656460079210482610430750235");
+var INVSQRT_A_MINUS_D = /* @__PURE__ */ BigInt("54469307008909316920995813868745141605393597292927456921205312896311721017578");
+var ONE_MINUS_D_SQ = /* @__PURE__ */ BigInt("1159843021668779879193775521855586647937357759715417654439879720876111806838");
+var D_MINUS_ONE_SQ = /* @__PURE__ */ BigInt("40440834346308536858101042469323190826248399146238708352240133220865137265952");
+var invertSqrt = (number) => uvRatio(_1n6, number);
+var MAX_255B = /* @__PURE__ */ BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+var bytes255ToNumberLE = (bytes) => ed25519.Point.Fp.create(bytesToNumberLE(bytes) & MAX_255B);
+function calcElligatorRistrettoMap(r0) {
+  const { d } = ed25519_CURVE;
+  const P = ed25519_CURVE_p;
+  const mod3 = (n) => Fp.create(n);
+  const r = mod3(SQRT_M1 * r0 * r0);
+  const Ns = mod3((r + _1n6) * ONE_MINUS_D_SQ);
+  let c = BigInt(-1);
+  const D = mod3((c - d * r) * mod3(r + d));
+  let { isValid: Ns_D_is_sq, value: s } = uvRatio(Ns, D);
+  let s_ = mod3(s * r0);
+  if (!isNegativeLE(s_, P))
+    s_ = mod3(-s_);
+  if (!Ns_D_is_sq)
+    s = s_;
+  if (!Ns_D_is_sq)
+    c = r;
+  const Nt = mod3(c * (r - _1n6) * D_MINUS_ONE_SQ - D);
+  const s2 = s * s;
+  const W0 = mod3((s + s) * D);
+  const W1 = mod3(Nt * SQRT_AD_MINUS_ONE);
+  const W2 = mod3(_1n6 - s2);
+  const W3 = mod3(_1n6 + s2);
+  return new ed25519.Point(mod3(W0 * W3), mod3(W2 * W1), mod3(W1 * W3), mod3(W0 * W2));
+}
+function ristretto255_map(bytes) {
+  abytes(bytes, 64);
+  const r1 = bytes255ToNumberLE(bytes.subarray(0, 32));
+  const R1 = calcElligatorRistrettoMap(r1);
+  const r2 = bytes255ToNumberLE(bytes.subarray(32, 64));
+  const R2 = calcElligatorRistrettoMap(r2);
+  return new _RistrettoPoint(R1.add(R2));
+}
+var _RistrettoPoint = class __RistrettoPoint extends PrimeEdwardsPoint {
+  constructor(ep) {
+    super(ep);
+  }
+  static fromAffine(ap) {
+    return new __RistrettoPoint(ed25519.Point.fromAffine(ap));
+  }
+  assertSame(other) {
+    if (!(other instanceof __RistrettoPoint))
+      throw new Error("RistrettoPoint expected");
+  }
+  init(ep) {
+    return new __RistrettoPoint(ep);
+  }
+  /** @deprecated use `import { ristretto255_hasher } from '@noble/curves/ed25519.js';` */
+  static hashToCurve(hex) {
+    return ristretto255_map(ensureBytes("ristrettoHash", hex, 64));
+  }
+  static fromBytes(bytes) {
+    abytes(bytes, 32);
+    const { a, d } = ed25519_CURVE;
+    const P = ed25519_CURVE_p;
+    const mod3 = (n) => Fp.create(n);
+    const s = bytes255ToNumberLE(bytes);
+    if (!equalBytes(Fp.toBytes(s), bytes) || isNegativeLE(s, P))
+      throw new Error("invalid ristretto255 encoding 1");
+    const s2 = mod3(s * s);
+    const u1 = mod3(_1n6 + a * s2);
+    const u2 = mod3(_1n6 - a * s2);
+    const u1_2 = mod3(u1 * u1);
+    const u2_2 = mod3(u2 * u2);
+    const v = mod3(a * d * u1_2 - u2_2);
+    const { isValid, value: I } = invertSqrt(mod3(v * u2_2));
+    const Dx = mod3(I * u2);
+    const Dy = mod3(I * Dx * v);
+    let x = mod3((s + s) * Dx);
+    if (isNegativeLE(x, P))
+      x = mod3(-x);
+    const y = mod3(u1 * Dy);
+    const t = mod3(x * y);
+    if (!isValid || isNegativeLE(t, P) || y === _0n6)
+      throw new Error("invalid ristretto255 encoding 2");
+    return new __RistrettoPoint(new ed25519.Point(x, y, _1n6, t));
+  }
+  /**
+   * Converts ristretto-encoded string to ristretto point.
+   * Described in [RFC9496](https://www.rfc-editor.org/rfc/rfc9496#name-decode).
+   * @param hex Ristretto-encoded 32 bytes. Not every 32-byte string is valid ristretto encoding
+   */
+  static fromHex(hex) {
+    return __RistrettoPoint.fromBytes(ensureBytes("ristrettoHex", hex, 32));
+  }
+  static msm(points, scalars) {
+    return pippenger(__RistrettoPoint, ed25519.Point.Fn, points, scalars);
+  }
+  /**
+   * Encodes ristretto point to Uint8Array.
+   * Described in [RFC9496](https://www.rfc-editor.org/rfc/rfc9496#name-encode).
+   */
+  toBytes() {
+    let { X, Y, Z, T } = this.ep;
+    const P = ed25519_CURVE_p;
+    const mod3 = (n) => Fp.create(n);
+    const u1 = mod3(mod3(Z + Y) * mod3(Z - Y));
+    const u2 = mod3(X * Y);
+    const u2sq = mod3(u2 * u2);
+    const { value: invsqrt } = invertSqrt(mod3(u1 * u2sq));
+    const D1 = mod3(invsqrt * u1);
+    const D2 = mod3(invsqrt * u2);
+    const zInv = mod3(D1 * D2 * T);
+    let D;
+    if (isNegativeLE(T * zInv, P)) {
+      let _x = mod3(Y * SQRT_M1);
+      let _y = mod3(X * SQRT_M1);
+      X = _x;
+      Y = _y;
+      D = mod3(D1 * INVSQRT_A_MINUS_D);
+    } else {
+      D = D2;
+    }
+    if (isNegativeLE(X * zInv, P))
+      Y = mod3(-Y);
+    let s = mod3((Z - Y) * D);
+    if (isNegativeLE(s, P))
+      s = mod3(-s);
+    return Fp.toBytes(s);
+  }
+  /**
+   * Compares two Ristretto points.
+   * Described in [RFC9496](https://www.rfc-editor.org/rfc/rfc9496#name-equals).
+   */
+  equals(other) {
+    this.assertSame(other);
+    const { X: X1, Y: Y1 } = this.ep;
+    const { X: X2, Y: Y2 } = other.ep;
+    const mod3 = (n) => Fp.create(n);
+    const one = mod3(X1 * Y2) === mod3(Y1 * X2);
+    const two = mod3(Y1 * Y2) === mod3(X1 * X2);
+    return one || two;
+  }
+  is0() {
+    return this.equals(__RistrettoPoint.ZERO);
+  }
+};
+_RistrettoPoint.BASE = /* @__PURE__ */ (() => new _RistrettoPoint(ed25519.Point.BASE))();
+_RistrettoPoint.ZERO = /* @__PURE__ */ (() => new _RistrettoPoint(ed25519.Point.ZERO))();
+_RistrettoPoint.Fp = /* @__PURE__ */ (() => Fp)();
+_RistrettoPoint.Fn = /* @__PURE__ */ (() => Fn)();
+
+// node_modules/@noble/hashes/esm/sha256.js
+var sha2562 = sha256;
+
+// node_modules/@noble/ciphers/esm/cryptoNode.js
+import * as nc2 from "node:crypto";
+var crypto3 = nc2 && typeof nc2 === "object" && "webcrypto" in nc2 ? nc2.webcrypto : nc2 && typeof nc2 === "object" && "randomBytes" in nc2 ? nc2 : void 0;
+
+// node_modules/@noble/ciphers/esm/utils.js
+/*! noble-ciphers - MIT License (c) 2023 Paul Miller (paulmillr.com) */
+function isBytes2(a) {
+  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
+}
+function abool(b) {
+  if (typeof b !== "boolean")
+    throw new Error(`boolean expected, not ${b}`);
+}
+function anumber2(n) {
+  if (!Number.isSafeInteger(n) || n < 0)
+    throw new Error("positive integer expected, got " + n);
+}
+function abytes2(b, ...lengths) {
+  if (!isBytes2(b))
+    throw new Error("Uint8Array expected");
+  if (lengths.length > 0 && !lengths.includes(b.length))
+    throw new Error("Uint8Array expected of length " + lengths + ", got length=" + b.length);
+}
+function aexists2(instance, checkFinished = true) {
+  if (instance.destroyed)
+    throw new Error("Hash instance has been destroyed");
+  if (checkFinished && instance.finished)
+    throw new Error("Hash#digest() has already been called");
+}
+function aoutput2(out, instance) {
+  abytes2(out);
+  const min = instance.outputLen;
+  if (out.length < min) {
+    throw new Error("digestInto() expects output buffer of length at least " + min);
+  }
+}
+function u32(arr) {
+  return new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
+}
+function clean2(...arrays) {
+  for (let i = 0; i < arrays.length; i++) {
+    arrays[i].fill(0);
+  }
+}
+function createView2(arr) {
+  return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
+}
+var isLE = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
+function utf8ToBytes2(str) {
+  if (typeof str !== "string")
+    throw new Error("string expected");
+  return new Uint8Array(new TextEncoder().encode(str));
+}
+function toBytes2(data) {
+  if (typeof data === "string")
+    data = utf8ToBytes2(data);
+  else if (isBytes2(data))
+    data = copyBytes2(data);
+  else
+    throw new Error("Uint8Array expected, got " + typeof data);
+  return data;
+}
+function checkOpts(defaults, opts) {
+  if (opts == null || typeof opts !== "object")
+    throw new Error("options must be defined");
+  const merged = Object.assign(defaults, opts);
+  return merged;
+}
+function equalBytes2(a, b) {
+  if (a.length !== b.length)
+    return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++)
+    diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+var wrapCipher = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
+  function wrappedCipher(key, ...args) {
+    abytes2(key);
+    if (!isLE)
+      throw new Error("Non little-endian hardware is not yet supported");
+    if (params.nonceLength !== void 0) {
+      const nonce = args[0];
+      if (!nonce)
+        throw new Error("nonce / iv required");
+      if (params.varSizeNonce)
+        abytes2(nonce);
+      else
+        abytes2(nonce, params.nonceLength);
+    }
+    const tagl = params.tagLength;
+    if (tagl && args[1] !== void 0) {
+      abytes2(args[1]);
+    }
+    const cipher = constructor(key, ...args);
+    const checkOutput = (fnLength, output) => {
+      if (output !== void 0) {
+        if (fnLength !== 2)
+          throw new Error("cipher output not supported");
+        abytes2(output);
+      }
+    };
+    let called = false;
+    const wrCipher = {
+      encrypt(data, output) {
+        if (called)
+          throw new Error("cannot encrypt() twice with same key + nonce");
+        called = true;
+        abytes2(data);
+        checkOutput(cipher.encrypt.length, output);
+        return cipher.encrypt(data, output);
+      },
+      decrypt(data, output) {
+        abytes2(data);
+        if (tagl && data.length < tagl)
+          throw new Error("invalid ciphertext length: smaller than tagLength=" + tagl);
+        checkOutput(cipher.decrypt.length, output);
+        return cipher.decrypt(data, output);
+      }
+    };
+    return wrCipher;
+  }
+  Object.assign(wrappedCipher, params);
+  return wrappedCipher;
+};
+function getOutput(expectedLength, out, onlyAligned = true) {
+  if (out === void 0)
+    return new Uint8Array(expectedLength);
+  if (out.length !== expectedLength)
+    throw new Error("invalid output length, expected " + expectedLength + ", got: " + out.length);
+  if (onlyAligned && !isAligned32(out))
+    throw new Error("invalid output, must be aligned");
+  return out;
+}
+function setBigUint642(view, byteOffset, value, isLE4) {
+  if (typeof view.setBigUint64 === "function")
+    return view.setBigUint64(byteOffset, value, isLE4);
+  const _32n3 = BigInt(32);
+  const _u32_max = BigInt(4294967295);
+  const wh = Number(value >> _32n3 & _u32_max);
+  const wl = Number(value & _u32_max);
+  const h = isLE4 ? 4 : 0;
+  const l = isLE4 ? 0 : 4;
+  view.setUint32(byteOffset + h, wh, isLE4);
+  view.setUint32(byteOffset + l, wl, isLE4);
+}
+function u64Lengths(dataLength, aadLength, isLE4) {
+  abool(isLE4);
+  const num = new Uint8Array(16);
+  const view = createView2(num);
+  setBigUint642(view, 0, BigInt(aadLength), isLE4);
+  setBigUint642(view, 8, BigInt(dataLength), isLE4);
+  return num;
+}
+function isAligned32(bytes) {
+  return bytes.byteOffset % 4 === 0;
+}
+function copyBytes2(bytes) {
+  return Uint8Array.from(bytes);
+}
+
+// node_modules/@noble/ciphers/esm/webcrypto.js
+function randomBytes2(bytesLength = 32) {
+  if (crypto3 && typeof crypto3.getRandomValues === "function") {
+    return crypto3.getRandomValues(new Uint8Array(bytesLength));
+  }
+  if (crypto3 && typeof crypto3.randomBytes === "function") {
+    return Uint8Array.from(crypto3.randomBytes(bytesLength));
+  }
+  throw new Error("crypto.getRandomValues must be defined");
+}
+
+// src/keys.ts
+function generateKeyPair(privateKeyBytes) {
+  const privateKey = privateKeyBytes ?? x25519.utils.randomPrivateKey();
+  if (privateKey.byteLength !== 32) throw new Error("X25519 private keys must be 32 bytes");
+  return {
+    privateKey: toBase64Url(privateKey),
+    publicKey: toBase64Url(x25519.getPublicKey(privateKey))
+  };
+}
+function deviceIdFor(publicKey) {
+  const key = fromBase64Url(publicKey);
+  if (key.byteLength !== 32) throw new Error("X25519 public keys must be 32 bytes");
+  return `d-${toBase64Url(sha2562(key).slice(0, 16))}`;
+}
+var DSH_DEVICE_ID_PREFIX = new TextEncoder().encode("dsbot-dsh-device-id-v1:");
+var DSH_DEVICE_ID_RE = /^(?:[0-9A-HJKMNP-TV-Z]{26}|[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
+var HEX_DIGITS = "0123456789abcdef";
+function dshDeviceIdFor(publicKey) {
+  const key = fromBase64Url(publicKey);
+  if (key.byteLength !== 32) throw new Error("X25519 public keys must be 32 bytes");
+  const input = new Uint8Array(DSH_DEVICE_ID_PREFIX.byteLength + key.byteLength);
+  input.set(DSH_DEVICE_ID_PREFIX, 0);
+  input.set(key, DSH_DEVICE_ID_PREFIX.byteLength);
+  const bytes = sha2562(input).slice(0, 16);
+  bytes[6] = bytes[6] & 15 | 128;
+  bytes[8] = bytes[8] & 63 | 128;
+  let hex = "";
+  for (let i = 0; i < 16; i += 1) {
+    const b = bytes[i];
+    hex += HEX_DIGITS[b >> 4] + HEX_DIGITS[b & 15];
+  }
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+function isDshDeviceId(value) {
+  return typeof value === "string" && DSH_DEVICE_ID_RE.test(value);
+}
+function randomToken(bytes = 32) {
+  return toBase64Url(randomBytes2(bytes));
+}
+var BASE64_CHUNK = 8192;
+function toBase64Url(bytes) {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64url");
+  }
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK) {
+    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + BASE64_CHUNK));
+    binary += String.fromCharCode.apply(null, slice);
+  }
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+var BASE64URL_CHARS = /^[A-Za-z0-9_-]*$/;
+function fromBase64Url(value) {
+  const stripped = value.endsWith("=") ? value.length % 4 === 0 ? value.replace(/={1,2}$/, "") : null : value;
+  if (stripped === null || stripped.length % 4 === 1 || !BASE64URL_CHARS.test(stripped)) {
+    throw new Error("Invalid base64url string.");
+  }
+  if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(stripped, "base64url");
+    return buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength ? new Uint8Array(buf.buffer) : Uint8Array.from(buf);
+  }
+  const normalized = stripped.replaceAll("-", "+").replaceAll("_", "/");
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index);
+  return out;
+}
+
+// src/transport.ts
+var BaseTransport = class {
+  handlers = /* @__PURE__ */ new Set();
   closeHandlers = /* @__PURE__ */ new Set();
-  unsubscribeTransport;
-  unsubscribeClose;
-  closeNotified = false;
-  transport;
-  timeoutMs;
-  constructor(transport, timeoutMs = 3e4) {
-    this.transport = transport;
-    this.timeoutMs = timeoutMs;
+  onMessage(cb) {
+    this.handlers.add(cb);
+    return () => this.handlers.delete(cb);
   }
-  async connect(signal) {
-    if (this.unsubscribeTransport !== void 0) return;
-    if (signal?.aborted) {
-      throw Object.assign(
-        new Error("Link dial aborted", signal.reason === void 0 ? void 0 : { cause: signal.reason }),
-        { code: "LINK_ABORTED" }
-      );
-    }
-    this.closeNotified = false;
-    this.unsubscribeTransport = this.transport.onMessage((data) => this.handleMessage(data));
-    this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose());
-    try {
-      await this.transport.connect(signal);
-    } catch (error) {
-      this.unsubscribeTransport();
-      this.unsubscribeTransport = void 0;
-      this.unsubscribeClose?.();
-      this.unsubscribeClose = void 0;
-      throw error;
-    }
+  onClose(cb) {
+    this.closeHandlers.add(cb);
+    return () => this.closeHandlers.delete(cb);
   }
-  supportsBinary() {
-    return this.transport.supportsBinary?.() === true;
+  emit(data) {
+    for (const handler of this.handlers) handler(data);
   }
-  rpc(method, params, options = {}) {
-    return this.sendRpc(method, params, void 0, false, options);
-  }
-  rpcBinary(method, params, binary, options = {}) {
-    if (binary !== void 0 && !this.supportsBinary()) {
-      return Promise.reject(new RpcClientError("RPC_ABORTED", `RPC ${method} requires binary support`));
-    }
-    return this.sendRpc(method, params, binary, true, options);
-  }
-  sendRpc(method, params, binary, binaryResult, options) {
-    const { signal } = options;
-    if (signal?.aborted) return Promise.reject(rpcAbortedError(method, signal.reason));
-    const timeoutMs = validTimeout(options.timeoutMs) ?? this.timeoutMs;
-    const request = createRpcRequest(method, params);
-    const result = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.rejectPending(request.id, new RpcClientError("RPC_TIMEOUT", `RPC ${method} timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      const pending = { method, binaryResult, resolve, reject, timer };
-      if (signal !== void 0) {
-        const onAbort = () => {
-          if (this.pending.get(request.id) === pending) this.rejectPending(request.id, rpcAbortedError(method, signal.reason));
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-        pending.removeAbort = () => signal.removeEventListener("abort", onAbort);
-      }
-      this.pending.set(request.id, pending);
-    });
-    try {
-      this.transport.send(encodeMessage(request, binary)).catch((error) => this.rejectPending(request.id, sendError(error)));
-    } catch (error) {
-      this.rejectPending(request.id, sendError(error));
-    }
-    return result;
-  }
-  onEvent(handler) {
-    this.eventHandlers.add(handler);
-    return () => this.eventHandlers.delete(handler);
-  }
-  onClose(handler) {
-    this.closeHandlers.add(handler);
-    if (this.closeNotified) {
-      queueMicrotask(() => {
-        if (this.closeHandlers.has(handler)) handler();
-      });
-    }
-    return () => this.closeHandlers.delete(handler);
-  }
-  get closeReason() {
-    return this.transport.closeReason;
-  }
-  getStats() {
-    return this.transport.getStats();
-  }
-  probe(timeoutMs) {
-    this.transport.probe?.(timeoutMs);
-  }
-  async close() {
-    this.unsubscribeTransport?.();
-    this.unsubscribeTransport = void 0;
-    this.unsubscribeClose?.();
-    this.unsubscribeClose = void 0;
-    this.rejectAll((pending) => new RpcClientError("CLIENT_CLOSED", `RPC ${pending.method} ended because the client closed`));
-    this.notifyClose();
-    await this.transport.close();
-  }
-  handleTransportClose() {
-    this.rejectAll((pending) => new RpcClientError("TRANSPORT_CLOSED", `RPC ${pending.method} ended because the link closed`));
-    this.notifyClose();
-  }
-  handleMessage(data) {
-    const { message, binary } = decodeMessageWithBinary(data);
-    if (message.type === "rpc.response") {
-      const payload = message.payload;
-      const pending = this.takePending(payload.requestId);
-      if (pending !== void 0) {
-        pending.resolve(pending.binaryResult ? { result: payload.result, binary } : payload.result);
-      }
-    } else if (message.type === "rpc.error") {
-      const payload = message.payload;
-      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code, source: "rpc" }));
-    } else if (message.type === "event") {
-      for (const handler of this.eventHandlers) handler(message.payload);
-    }
-  }
-  takePending(requestId) {
-    const pending = this.pending.get(requestId);
-    if (pending === void 0) return void 0;
-    this.pending.delete(requestId);
-    clearTimeout(pending.timer);
-    pending.removeAbort?.();
-    return pending;
-  }
-  rejectPending(requestId, error) {
-    this.takePending(requestId)?.reject(error);
-  }
-  rejectAll(createError) {
-    for (const requestId of [...this.pending.keys()]) {
-      const pending = this.takePending(requestId);
-      if (pending !== void 0) pending.reject(createError(pending));
-    }
-  }
-  notifyClose() {
-    if (this.closeNotified) return;
-    this.closeNotified = true;
+  emitClose() {
     for (const handler of this.closeHandlers) handler();
   }
 };
-function rpcAbortedError(method, reason) {
-  return new RpcClientError("RPC_ABORTED", `RPC ${method} was aborted`, reason === void 0 ? void 0 : { cause: reason });
+var nextSends = /* @__PURE__ */ new WeakMap();
+async function waitForRelayCapacity(socket, wireBytes = 0) {
+  const started = Date.now();
+  let waitMs = 25;
+  while ((socket.bufferedAmount ?? 0) > 512 * 1024) {
+    const elapsed = Date.now() - started;
+    if (socket.readyState !== 1 || elapsed > 1e4) throw new Error("Relay consumer is too slow or disconnected");
+    const sleepMs = Math.min(waitMs, Math.max(1, 1e4 - elapsed));
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+    waitMs = Math.min(waitMs * 2, 200);
+  }
+  if (wireBytes > 0) {
+    const now = Date.now();
+    const due = Math.max(now, nextSends.get(socket) ?? now);
+    const interval = Math.max(1e3 / (MAX_RELAY_FRAMES_PER_SECOND - 1), 1e3 * wireBytes / (MAX_RELAY_BYTES_PER_SECOND - MAX_RELAY_FRAME_BYTES));
+    nextSends.set(socket, due + interval);
+    if (due > now) await new Promise((resolve) => setTimeout(resolve, Math.ceil(due - now)));
+  }
+  if (socket.readyState !== 1) throw new Error("Relay transport closed");
 }
-function validTimeout(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 2147483647 ? value : void 0;
+
+// src/dsh-client-transport.ts
+var MAX_ROUTE_CACHE = 64;
+var MAX_PENDING_INCOMING_RELAY = 512;
+var MAX_PENDING_INCOMING_RELAY_BYTES = 4 * 1024 * 1024;
+var clientRouteCache = /* @__PURE__ */ new Map();
+function remapAuthExpired(error) {
+  if (error instanceof Error) {
+    const code = error.code;
+    if (typeof code === "string" && isDshAuthExpiredCode(code)) {
+      ;
+      error.code = "ACCOUNT_AUTH_EXPIRED";
+    }
+  }
+  return error;
 }
-function sendError(error) {
-  return error instanceof Error ? error : new Error("link send failed", { cause: error });
+function clearDshClientRouteCache(serverUrl, hostDeviceId) {
+  if (serverUrl === void 0) {
+    clientRouteCache.clear();
+    return;
+  }
+  let normalized;
+  try {
+    normalized = normalizeDshServerUrl(serverUrl);
+  } catch {
+    return;
+  }
+  if (hostDeviceId !== void 0) {
+    clientRouteCache.delete(`${normalized}|${hostDeviceId}`);
+    return;
+  }
+  const prefix = `${normalized}|`;
+  for (const key of clientRouteCache.keys()) {
+    if (key.startsWith(prefix)) clientRouteCache.delete(key);
+  }
 }
+function getCachedRoute(key, now) {
+  const entry = clientRouteCache.get(key);
+  if (entry === void 0) return void 0;
+  if (now - entry.at >= DSH_GATEWAY_CACHE_MS) {
+    clientRouteCache.delete(key);
+    return void 0;
+  }
+  return entry.route;
+}
+function setCachedRoute(key, route, now) {
+  if (clientRouteCache.has(key)) clientRouteCache.delete(key);
+  clientRouteCache.set(key, { route, at: now });
+  while (clientRouteCache.size > MAX_ROUTE_CACHE) {
+    const oldest = clientRouteCache.keys().next().value;
+    if (oldest === void 0) break;
+    clientRouteCache.delete(oldest);
+  }
+}
+var DshRemoteTransport = class extends BaseTransport {
+  handshakeHandlers = /* @__PURE__ */ new Set();
+  serverUrl;
+  api;
+  options;
+  now;
+  socket;
+  dataSocket;
+  dataReady = false;
+  dataAttachTimer;
+  abortDataAttach;
+  relayAssignment;
+  supportsRelayAttach = false;
+  bytesSent = 0;
+  bytesReceived = 0;
+  connectionId;
+  relayCounter = 0;
+  lastReceivedCounter = -1;
+  sendTail = Promise.resolve();
+  handshakeStarted = false;
+  handshakeComplete = false;
+  pendingIncomingRelay = [];
+  pendingIncomingRelayBytes = 0;
+  closeReason;
+  readyResolve;
+  readyReject;
+  handshakeTimer;
+  controlFrameLimits = {};
+  connectGen = 0;
+  connecting = false;
+  abortPreConnect;
+  lastControlHeard = 0;
+  lastDataHeard = 0;
+  dataWakeGraceUntil = 0;
+  controlProbeAt = 0;
+  pingSentAt = 0;
+  probeDeadline = 0;
+  probeTimer;
+  endCurrent;
+  constructor(serverUrl, options) {
+    super();
+    this.serverUrl = normalizeDshServerUrl(serverUrl);
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    this.api = new DshApiClient(this.serverUrl, {
+      fetch: options.fetch,
+      timeoutMs: options.handshakeTimeoutMs ?? 1e4
+    });
+  }
+  async connect() {
+    if (this.socket !== void 0 || this.connecting) return;
+    const gen = ++this.connectGen;
+    try {
+      await this.connectAttempt(gen, false);
+    } catch (error) {
+      if (this.connectGen !== gen) throw error;
+      const code = error?.code;
+      if (code === "AUTH_EXPIRED") {
+        try {
+          await this.connectAttempt(gen, true);
+          return;
+        } catch (retryError) {
+          throw remapAuthExpired(retryError);
+        }
+      }
+      throw error;
+    }
+  }
+  async connectAttempt(gen, forceRefresh) {
+    this.connecting = true;
+    const preConnectController = new AbortController();
+    const abortPre = () => preConnectController.abort();
+    this.abortPreConnect = abortPre;
+    let accessToken;
+    let wsUrl;
+    const routeKey = `${this.serverUrl}|${this.options.targetDeviceId}`;
+    let tokenLoaded = false;
+    try {
+      const token = await this.options.getAccessToken({ forceRefresh });
+      if (this.connectGen !== gen || preConnectController.signal.aborted) {
+        throw Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" });
+      }
+      if (typeof token !== "string" || token.trim() === "") {
+        throw Object.assign(new Error(relayErrorMessage("ACCOUNT_AUTH_REQUIRED")), { code: "ACCOUNT_AUTH_REQUIRED" });
+      }
+      tokenLoaded = true;
+      accessToken = token;
+      const cached = forceRefresh ? void 0 : getCachedRoute(routeKey, this.now());
+      if (cached !== void 0) {
+        wsUrl = cached.wsUrl;
+      } else {
+        const route = await this.api.routeHostForClient(this.options.targetDeviceId, accessToken, preConnectController.signal);
+        if (this.connectGen !== gen || preConnectController.signal.aborted) {
+          throw Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" });
+        }
+        setCachedRoute(routeKey, route, this.now());
+        wsUrl = route.wsUrl;
+      }
+    } catch (error) {
+      if (error instanceof DshApiError) {
+        if (error.code === "DEVICE_REVOKED" && (!tokenLoaded || error.serverCode === "DEVICE_REVOKED")) {
+          this.notifyServerAuthError("ACCOUNT_AUTH_INVALID", error.message, "DEVICE_REVOKED");
+          throw Object.assign(new Error(error.message), { code: "ACCOUNT_AUTH_INVALID", dshCode: "DEVICE_REVOKED" });
+        }
+        if (error.code === "ACCOUNT_AUTH_EXPIRED" && !tokenLoaded) {
+          throw Object.assign(new Error(error.message), { code: "ACCOUNT_AUTH_EXPIRED" });
+        }
+        if (isDshExplicitTerminalAuthError(error)) {
+          if (tokenLoaded) this.notifyServerAuthError("ACCOUNT_AUTH_INVALID", error.message, error.code);
+          throw Object.assign(new Error(error.message), { code: "ACCOUNT_AUTH_INVALID" });
+        }
+        if (isDshAuthExpiredCode(error.code) || error.status === 401) {
+          throw Object.assign(new Error(error.message), { code: "AUTH_EXPIRED" });
+        }
+        throw Object.assign(new Error(error.message), { code: error.code });
+      }
+      throw error;
+    } finally {
+      if (this.abortPreConnect === abortPre) this.abortPreConnect = void 0;
+      if (this.connectGen === gen) this.connecting = false;
+    }
+    if (this.connectGen !== gen) {
+      throw Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" });
+    }
+    this.socket = this.options.createSocket?.(wsUrl) ?? new WebSocket(wsUrl);
+    this.controlFrameLimits = {};
+    this.relayCounter = 0;
+    this.lastReceivedCounter = -1;
+    this.sendTail = Promise.resolve();
+    this.handshakeStarted = false;
+    this.handshakeComplete = false;
+    this.pendingIncomingRelay = [];
+    this.pendingIncomingRelayBytes = 0;
+    this.supportsRelayAttach = false;
+    this.relayAssignment = void 0;
+    this.dataReady = false;
+    this.closeReason = void 0;
+    this.socket.binaryType = "arraybuffer";
+    await new Promise((resolve, reject) => {
+      this.readyResolve = resolve;
+      this.readyReject = reject;
+      this.handshakeTimer = setTimeout(
+        () => this.failConnection(Object.assign(new Error("Relay control handshake timed out"), { code: "SERVER_UNREACHABLE" })),
+        this.options.handshakeTimeoutMs ?? 15e3
+      );
+      const socket = this.socket;
+      const stale = () => this.socket !== socket;
+      let ended = false;
+      let suspendGraceUsed = false;
+      let watchdog;
+      const detachHandlers = () => {
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+      };
+      const endSocket = (reason, emit = true) => {
+        if (ended) return;
+        ended = true;
+        detachHandlers();
+        if (reason !== void 0) this.closeReason = reason;
+        this.retireDataSocket();
+        try {
+          socket.close();
+        } catch {
+        }
+        if (this.socket === socket) {
+          this.socket = void 0;
+          this.connectionId = void 0;
+          this.relayAssignment = void 0;
+          this.endCurrent = void 0;
+          this.pendingIncomingRelay = [];
+          this.pendingIncomingRelayBytes = 0;
+          this.handshakeStarted = false;
+          this.handshakeComplete = false;
+        }
+        if (watchdog !== void 0) clearInterval(watchdog);
+        this.clearProbe();
+        if (emit) this.emitClose();
+      };
+      this.endCurrent = endSocket;
+      const startedAt = this.now();
+      this.lastControlHeard = startedAt;
+      this.lastDataHeard = startedAt;
+      this.dataWakeGraceUntil = 0;
+      this.clearProbe();
+      socket.onmessage = (event) => {
+        if (stale()) return;
+        this.lastControlHeard = this.now();
+        suspendGraceUsed = false;
+        this.controlProbeAt = 0;
+        this.maybeClearProbeTimer();
+        void this.handleControlMessage(event.data, socket);
+      };
+      socket.onopen = () => {
+        if (stale() || socket.readyState !== 1) return;
+        try {
+          this.sendControl("hello", {
+            role: "client",
+            deviceId: this.options.deviceId,
+            accessToken,
+            protocols: [PROTOCOL_VERSION],
+            capabilities: [...this.offeredCapabilities()],
+            clientVersion: this.options.clientVersion ?? "ds-bot-mobile"
+          });
+        } catch (error) {
+          this.failConnection(error instanceof Error ? error : new Error("Failed to send hello frame"));
+        }
+      };
+      socket.onerror = () => {
+        if (stale()) return;
+        clearDshClientRouteCache(this.serverUrl, this.options.targetDeviceId);
+        this.failConnection(Object.assign(new Error(`DshRemoteTransport failed to connect to ${wsUrl}`), { code: "SERVER_UNREACHABLE" }));
+      };
+      socket.onclose = (event) => {
+        if (ended) return;
+        if (this.socket !== void 0 && stale()) return;
+        ended = true;
+        detachHandlers();
+        this.retireDataSocket();
+        if (watchdog !== void 0) clearInterval(watchdog);
+        this.clearProbe();
+        const closeCode = typeof event?.code === "number" ? event.code : void 0;
+        const closeReason = typeof event?.reason === "string" ? event.reason : "";
+        if (closeCode === 1013 && closeReason === "rediscover gateway") {
+          clearDshClientRouteCache(this.serverUrl, this.options.targetDeviceId);
+        }
+        let closeErr;
+        const wasReady = this.readyReject === void 0;
+        if (closeCode === 4004) {
+          closeErr = Object.assign(new Error("Your DS Bot session is no longer valid. Sign in again."), { code: "ACCOUNT_AUTH_INVALID", dshCode: "DEVICE_REVOKED" });
+          this.notifyServerAuthError("ACCOUNT_AUTH_INVALID", closeErr.message, "DEVICE_REVOKED");
+        } else if (closeCode === 4001) {
+          const authCode = wasReady ? "ACCOUNT_AUTH_EXPIRED" : "AUTH_EXPIRED";
+          closeErr = Object.assign(new Error("Your DS Bot session expired. Sign in again."), { code: authCode });
+        }
+        if (!wasReady) {
+          clearDshClientRouteCache(this.serverUrl, this.options.targetDeviceId);
+          this.failConnection(closeErr ?? Object.assign(new Error("Relay control channel closed before it was ready"), { code: "SERVER_UNREACHABLE" }));
+        } else if (closeErr !== void 0 && this.closeReason === void 0) {
+          this.closeReason = closeErr;
+        }
+        if (this.socket === socket) {
+          this.socket = void 0;
+          this.connectionId = void 0;
+          this.relayAssignment = void 0;
+          this.endCurrent = void 0;
+          this.pendingIncomingRelay = [];
+          this.pendingIncomingRelayBytes = 0;
+          this.handshakeStarted = false;
+          this.handshakeComplete = false;
+        }
+        if (wasReady) this.emitClose();
+      };
+      const watchdogIntervalMs = this.options.watchdogIntervalMs ?? 5e3;
+      const probeTimeoutMs = this.options.probeTimeoutMs ?? 1e4;
+      const silenceMs = this.options.watchdogSilenceMs ?? 3e4;
+      const wakeGapMs = watchdogIntervalMs * 2;
+      const suspendJumpMs = Math.max(wakeGapMs, probeTimeoutMs);
+      let lastTick = this.now();
+      watchdog = setInterval(() => {
+        if (ended || this.socket !== socket) return;
+        const now = this.now();
+        const tickGap = now - lastTick;
+        lastTick = now;
+        if (this.connectionId === void 0) return;
+        const hasDataPlane = this.dataReady && this.dataSocket?.readyState === 1;
+        const dataSilentLimitMs = Math.max(75e3, silenceMs * 2.5);
+        const stalledWhileProbing = this.controlProbeAt > 0 && tickGap >= wakeGapMs;
+        if ((tickGap >= suspendJumpMs || stalledWhileProbing) && !suspendGraceUsed) {
+          suspendGraceUsed = true;
+          if (hasDataPlane && this.lastDataHeard > 0) {
+            const dataWakeGraceMs = Math.min(dataSilentLimitMs, Math.max(35e3, silenceMs));
+            this.dataWakeGraceUntil = Math.max(this.dataWakeGraceUntil, now + dataWakeGraceMs);
+          }
+          if (this.probeTimer === void 0 || now >= this.probeDeadline || stalledWhileProbing) {
+            this.clearProbe();
+            this.probe(probeTimeoutMs);
+          }
+          return;
+        }
+        const controlTimedOut = this.controlProbeAt > 0 && now - Math.max(this.lastControlHeard, this.controlProbeAt) >= probeTimeoutMs;
+        const dataTimedOut = hasDataPlane && this.lastDataHeard > 0 && now >= this.dataWakeGraceUntil && now - this.lastDataHeard >= dataSilentLimitMs;
+        if (controlTimedOut || dataTimedOut) {
+          endSocket(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+          return;
+        }
+        const needControlProbe = this.controlProbeAt > 0 ? now - this.pingSentAt >= Math.max(1e3, Math.floor(probeTimeoutMs / 2)) : now - this.lastControlHeard >= silenceMs;
+        if (needControlProbe) {
+          this.probeNow(now);
+        }
+      }, watchdogIntervalMs);
+    });
+  }
+  async send(data) {
+    const run = this.sendTail.then(() => this.sendSerialized(data));
+    this.sendTail = run.then(() => void 0, () => void 0);
+    return run;
+  }
+  async sendSerialized(data) {
+    if (this.connectionId === void 0) throw new Error("relay connection has not been authorized");
+    const targetSocket = this.relayAssignment !== void 0 ? this.dataReady ? this.dataSocket : void 0 : this.socket;
+    if (targetSocket?.readyState !== 1) throw new Error("relay transport is not connected");
+    const counter = this.relayCounter;
+    const frame = encodeDshFrame(createDshFrame("relay", {
+      connectionId: this.connectionId,
+      targetDeviceId: this.options.targetDeviceId,
+      counter,
+      ciphertext: toBase64Url(data)
+    }), this.controlFrameLimits);
+    await waitForRelayCapacity(targetSocket, utf8ByteLength(frame));
+    const currentTarget = this.relayAssignment !== void 0 ? this.dataReady ? this.dataSocket : void 0 : this.socket;
+    if (currentTarget !== targetSocket || targetSocket.readyState !== 1) {
+      throw new Error("relay transport is not connected");
+    }
+    targetSocket.send(frame);
+    this.bytesSent += data.byteLength;
+    this.relayCounter = counter + 1;
+  }
+  connectionInfo() {
+    if (this.connectionId === void 0) throw new Error("relay connection has not been authorized");
+    return {
+      connectionId: this.connectionId,
+      localDeviceId: this.options.deviceId,
+      remoteDeviceId: this.options.targetDeviceId
+    };
+  }
+  async sendHandshake(step, data) {
+    if (this.socket?.readyState !== 1 || this.connectionId === void 0) {
+      throw new Error("relay connection has not been authorized");
+    }
+    this.handshakeStarted = true;
+    this.sendControl("secure.handshake", {
+      connectionId: this.connectionId,
+      targetDeviceId: this.options.targetDeviceId,
+      step,
+      data: toBase64Url(data)
+    });
+  }
+  onHandshake(cb) {
+    this.handshakeHandlers.add(cb);
+    return () => this.handshakeHandlers.delete(cb);
+  }
+  probe(timeoutMs) {
+    const socket = this.socket;
+    if (socket === void 0 || this.connectionId === void 0) return;
+    if (socket.readyState > 1 || this.dataReady && this.dataSocket !== void 0 && this.dataSocket.readyState > 1) {
+      this.endCurrent?.(Object.assign(new Error("The connection to the Server closed"), { code: "SERVER_UNREACHABLE" }));
+      return;
+    }
+    if (socket.readyState !== 1) return;
+    const limit = timeoutMs ?? (this.options.probeTimeoutMs ?? 1e4);
+    const now = this.now();
+    if (this.controlProbeAt === 0 || now - this.pingSentAt >= Math.min(limit, 1e3)) {
+      this.probeNow(now);
+    }
+    const deadline = now + limit;
+    if (this.probeTimer !== void 0 && deadline >= this.probeDeadline) return;
+    if (this.probeTimer !== void 0) clearTimeout(this.probeTimer);
+    this.probeDeadline = deadline;
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = void 0;
+      this.probeDeadline = 0;
+      if (this.socket !== socket || this.controlProbeAt === 0) return;
+      this.endCurrent?.(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+    }, Math.max(0, limit));
+  }
+  async close() {
+    this.connectGen += 1;
+    this.connecting = false;
+    this.abortPreConnect?.();
+    if (this.readyReject !== void 0) {
+      this.failConnection(Object.assign(new Error("Relay connection closed"), { code: "SERVER_UNREACHABLE" }), false);
+      return;
+    }
+    this.clearHandshake();
+    this.clearProbe();
+    this.retireDataSocket();
+    const end = this.endCurrent;
+    if (end !== void 0) {
+      end();
+      return;
+    }
+    try {
+      this.socket?.close();
+    } catch {
+    }
+    this.socket = void 0;
+    this.connectionId = void 0;
+  }
+  getStats() {
+    const dataOk = this.relayAssignment === void 0 || this.dataReady && this.dataSocket?.readyState === 1;
+    const connected = this.socket?.readyState === 1 && dataOk;
+    return { mode: connected ? "Relay" : "Disconnected", connected, bytesSent: this.bytesSent, bytesReceived: this.bytesReceived };
+  }
+  offeredCapabilities() {
+    return this.options.capabilities ?? DSH_CONTROL_CAPABILITIES;
+  }
+  clearProbe() {
+    this.controlProbeAt = 0;
+    this.pingSentAt = 0;
+    this.probeDeadline = 0;
+    if (this.probeTimer !== void 0) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = void 0;
+    }
+  }
+  maybeClearProbeTimer() {
+    if (this.controlProbeAt === 0 && this.probeTimer !== void 0) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = void 0;
+      this.probeDeadline = 0;
+    }
+  }
+  probeNow(now = this.now()) {
+    if (this.socket === void 0) return;
+    this.pingSentAt = now;
+    if (this.controlProbeAt === 0) this.controlProbeAt = now;
+    try {
+      this.sendControl("ping", { nonce: String(now) });
+    } catch {
+      this.endCurrent?.(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
+    }
+  }
+  async handleControlMessage(raw, socket) {
+    if (this.socket !== socket) return;
+    try {
+      if (typeof raw !== "string") throw new Error("DSH control frames must be text JSON");
+      const frame = decodeDshFrame(raw, this.controlFrameLimits, "control");
+      if (frame.type === "hello.ack") {
+        const payload = frame.payload;
+        if (payload.protocol !== PROTOCOL_VERSION) throw new Error("Server selected an unsupported protocol version");
+        const negotiated = acceptNegotiatedCapabilities(this.offeredCapabilities(), payload.capabilities);
+        this.controlFrameLimits = sanitizeDshFrameLimits(payload);
+        if (!negotiated.includes(RELAY_CAPABILITY)) throw new Error("Server did not negotiate the required Relay capability");
+        this.supportsRelayAttach = negotiated.includes(DSH_RELAY_ATTACH_CAPABILITY);
+        this.sendControl("connect.request", {
+          hostDeviceId: this.options.targetDeviceId,
+          preferredTransports: ["relay"]
+        });
+        return;
+      }
+      if (frame.type === "connect.accepted") {
+        if (this.connectionId !== void 0) throw new Error("Duplicate connect.accepted");
+        const payload = frame.payload;
+        if (typeof payload.connectionId !== "string" || payload.connectionId.length === 0) {
+          throw new Error("connect.accepted did not include a connectionId");
+        }
+        this.connectionId = payload.connectionId;
+        const assignment = this.supportsRelayAttach ? extractDshRelayAssignment(payload, this.serverUrl) : void 0;
+        this.relayAssignment = assignment;
+        if (assignment !== void 0) {
+          await this.openDataSocket(assignment, socket);
+          if (this.socket !== socket) return;
+        }
+        this.sendControl("transport.selected", {
+          connectionId: this.connectionId,
+          targetDeviceId: this.options.targetDeviceId,
+          transport: "relay"
+        });
+        this.finishConnection();
+        return;
+      }
+      if (frame.type === "connect.rejected") {
+        const payload = frame.payload;
+        const rawCode = typeof payload.code === "string" && payload.code !== "" ? payload.code : void 0;
+        const rawMessage = typeof payload.message === "string" && payload.message !== "" ? payload.message : void 0;
+        const message = rawCode !== void 0 ? relayErrorMessage(rawCode, rawMessage ?? "Computer rejected the connection") : rawMessage ?? "Computer rejected the connection";
+        throw Object.assign(new Error(message), rawCode !== void 0 ? { code: rawCode } : {});
+      }
+      if (frame.type === "error") {
+        const payload = frame.payload;
+        const rawCode = typeof payload.code === "string" && payload.code !== "" ? payload.code : void 0;
+        const rawMessage = typeof payload.message === "string" && payload.message !== "" ? payload.message : void 0;
+        const isTunnelError = typeof payload.connectionId === "string" && payload.connectionId !== "";
+        if (isTunnelError) {
+          const message2 = rawCode !== void 0 ? relayErrorMessage(rawCode, rawMessage ?? "Relay tunnel error") : rawMessage ?? "Relay tunnel error";
+          throw Object.assign(new Error(message2), rawCode !== void 0 ? { code: rawCode } : {});
+        }
+        const code = rawCode === "DEVICE_REVOKED" ? "ACCOUNT_AUTH_INVALID" : isDshAuthExpiredCode(rawCode) ? this.readyReject !== void 0 ? "AUTH_EXPIRED" : "ACCOUNT_AUTH_EXPIRED" : isDshTerminalAuthCode(rawCode) ? "ACCOUNT_AUTH_INVALID" : rawCode;
+        const message = code !== void 0 ? relayErrorMessage(code, rawMessage ?? "Server rejected the relay connection") : rawMessage ?? "Server rejected the relay connection";
+        if (code === "ACCOUNT_AUTH_INVALID") {
+          this.notifyServerAuthError("ACCOUNT_AUTH_INVALID", message, rawCode);
+        }
+        throw Object.assign(new Error(message), { code, ...rawCode === "DEVICE_REVOKED" ? { dshCode: "DEVICE_REVOKED" } : {} });
+      }
+      if (frame.type === "relay") {
+        if (this.dataReady) return;
+        this.acceptIncomingRelay(frame.payload);
+        return;
+      }
+      if (frame.type === "secure.handshake") {
+        const payload = frame.payload;
+        if (payload.connectionId !== this.connectionId || payload.targetDeviceId !== this.options.deviceId || !Number.isSafeInteger(payload.step) || typeof payload.data !== "string") {
+          throw new Error("Received a secure handshake frame for an unknown connection");
+        }
+        const data = fromBase64Url(payload.data);
+        for (const handler of this.handshakeHandlers) handler(payload.step, data);
+        if (payload.step === 2) {
+          this.handshakeComplete = true;
+          if (this.pendingIncomingRelay.length > 0 && this.socket === socket) {
+            const queued = this.pendingIncomingRelay;
+            this.pendingIncomingRelay = [];
+            this.pendingIncomingRelayBytes = 0;
+            for (const queuedPayload of queued) {
+              if (this.socket !== socket) break;
+              this.deliverIncomingRelay(queuedPayload);
+            }
+          }
+        }
+        return;
+      }
+      if (frame.type === "ping") {
+        this.sendControl("pong", frame.payload);
+      }
+    } catch (error) {
+      if (this.socket === socket) {
+        this.failConnection(error instanceof Error ? error : new Error("Invalid DSH control frame"));
+      }
+    }
+  }
+  acceptIncomingRelay(payload) {
+    if (!this.handshakeComplete && (this.handshakeStarted || this.handshakeHandlers.size > 0)) {
+      const approxBytes = typeof payload.ciphertext === "string" ? payload.ciphertext.length : 0;
+      if (this.pendingIncomingRelay.length >= MAX_PENDING_INCOMING_RELAY || this.pendingIncomingRelayBytes + approxBytes > MAX_PENDING_INCOMING_RELAY_BYTES) {
+        throw new Error(
+          `Pre-handshake relay buffer exceeded (${this.pendingIncomingRelay.length + 1} frames, ${this.pendingIncomingRelayBytes + approxBytes} bytes)`
+        );
+      }
+      this.pendingIncomingRelay.push(payload);
+      this.pendingIncomingRelayBytes += approxBytes;
+      return;
+    }
+    this.deliverIncomingRelay(payload);
+  }
+  deliverIncomingRelay(payload) {
+    if (payload.connectionId !== this.connectionId || payload.targetDeviceId !== this.options.deviceId || !Number.isSafeInteger(payload.counter) || payload.counter <= this.lastReceivedCounter || typeof payload.ciphertext !== "string") {
+      throw new Error("Received a relay frame for an unknown connection");
+    }
+    this.lastReceivedCounter = payload.counter;
+    const data = fromBase64Url(payload.ciphertext);
+    this.bytesReceived += data.byteLength;
+    this.emit(data);
+  }
+  async openDataSocket(assignment, controlSocket) {
+    if (this.connectionId === void 0 || this.dataSocket !== void 0) return;
+    const socket = this.options.createSocket?.(assignment.relayEndpoint) ?? new WebSocket(assignment.relayEndpoint);
+    socket.binaryType = "arraybuffer";
+    this.dataSocket = socket;
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const settle = (error) => {
+        if (settled) return;
+        settled = true;
+        if (this.abortDataAttach === abortAttach) this.abortDataAttach = void 0;
+        if (this.dataAttachTimer !== void 0) {
+          clearTimeout(this.dataAttachTimer);
+          this.dataAttachTimer = void 0;
+        }
+        if (error === void 0) resolve();
+        else reject(error);
+      };
+      const abortAttach = (error) => settle(error);
+      this.abortDataAttach = abortAttach;
+      this.dataAttachTimer = setTimeout(() => {
+        if (this.dataSocket !== socket) return;
+        this.retireDataSocket(socket);
+        settle(Object.assign(new Error("Relay data attach timed out"), { code: "SERVER_UNREACHABLE" }));
+      }, this.options.handshakeTimeoutMs ?? 15e3);
+      socket.onopen = () => {
+        if (this.dataSocket !== socket || this.socket !== controlSocket || this.connectionId === void 0) return;
+        try {
+          socket.send(encodeDshFrame(createDshFrame("relay.attach", {
+            connectionId: this.connectionId,
+            deviceId: this.options.deviceId,
+            peerDeviceId: this.options.targetDeviceId,
+            ticket: assignment.relayTicket
+          }), this.controlFrameLimits));
+        } catch (error) {
+          this.retireDataSocket(socket);
+          settle(error instanceof Error ? error : new Error("Failed to send relay.attach"));
+        }
+      };
+      socket.onmessage = (event) => {
+        if (this.dataSocket !== socket) return;
+        this.lastDataHeard = this.now();
+        this.dataWakeGraceUntil = 0;
+        try {
+          if (typeof event.data !== "string") throw new Error("Relay data frames must be text JSON");
+          const frame = decodeDshFrame(event.data, this.controlFrameLimits, "relay-data");
+          if (frame.type === "relay.ready") {
+            if (frame.payload.connectionId !== this.connectionId || assignment.relayEpoch !== void 0 && frame.payload.epoch !== assignment.relayEpoch) {
+              throw new Error("Relay data attach assignment mismatch");
+            }
+            this.dataReady = true;
+            this.lastDataHeard = this.now();
+            this.dataWakeGraceUntil = 0;
+            settle();
+            return;
+          }
+          if (frame.type === "ping") {
+            socket.send(encodeDshFrame(createDshFrame("pong", frame.payload), this.controlFrameLimits));
+            return;
+          }
+          if (frame.type === "pong") return;
+          if (frame.type === "relay") {
+            if (!this.dataReady) throw new Error("Relay data frame received before relay.ready");
+            this.acceptIncomingRelay(frame.payload);
+            return;
+          }
+          if (frame.type === "relay.detach" || frame.type === "error") {
+            const msg = typeof frame.payload.message === "string" && frame.payload.message !== "" ? frame.payload.message : "Relay data channel detached";
+            const err = Object.assign(new Error(msg), { code: "SERVER_UNREACHABLE" });
+            if (!settled) {
+              this.retireDataSocket(socket);
+              settle(err);
+            } else {
+              this.failConnection(err);
+            }
+          }
+        } catch (error) {
+          const err = error instanceof Error ? error : new Error("Invalid Relay data frame");
+          if (!settled) {
+            this.retireDataSocket(socket);
+            settle(err);
+          } else {
+            this.failConnection(err);
+          }
+        }
+      };
+      socket.onerror = () => {
+        if (this.dataSocket !== socket) return;
+        const err = Object.assign(new Error("Relay data socket failed"), { code: "SERVER_UNREACHABLE" });
+        if (!settled) {
+          this.retireDataSocket(socket);
+          settle(err);
+        } else {
+          this.failConnection(err);
+        }
+      };
+      socket.onclose = () => {
+        if (this.dataSocket !== socket) return;
+        const err = Object.assign(new Error("Relay data socket closed"), { code: "SERVER_UNREACHABLE" });
+        this.retireDataSocket(socket);
+        if (!settled) settle(err);
+        else this.failConnection(err);
+      };
+    });
+  }
+  retireDataSocket(target) {
+    const socket = target ?? this.dataSocket;
+    if (socket === void 0) return;
+    if (this.dataSocket === socket) {
+      this.dataSocket = void 0;
+      this.dataReady = false;
+      if (this.dataAttachTimer !== void 0) {
+        clearTimeout(this.dataAttachTimer);
+        this.dataAttachTimer = void 0;
+      }
+      const abort = this.abortDataAttach;
+      this.abortDataAttach = void 0;
+      abort?.(Object.assign(new Error("Relay data socket closed"), { code: "SERVER_UNREACHABLE" }));
+    }
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch {
+    }
+  }
+  sendControl(type, payload) {
+    if (this.socket?.readyState !== 1) throw new Error("relay control socket is not open");
+    this.socket.send(encodeDshFrame(createDshFrame(type, payload), this.controlFrameLimits));
+  }
+  finishConnection() {
+    this.clearHandshake();
+    this.readyResolve?.();
+    this.readyResolve = void 0;
+    this.readyReject = void 0;
+  }
+  notifyServerAuthError(code, message, dshCode) {
+    try {
+      this.options.onAuthError?.(code, message, dshCode !== void 0 ? { dshCode } : void 0);
+    } catch {
+    }
+  }
+  failConnection(error, clearRoute = true) {
+    this.clearHandshake();
+    if (clearRoute) {
+      clearDshClientRouteCache(this.serverUrl, this.options.targetDeviceId);
+    }
+    const reject = this.readyReject;
+    this.readyResolve = void 0;
+    this.readyReject = void 0;
+    if (reject === void 0) {
+      const end2 = this.endCurrent;
+      if (end2 !== void 0) {
+        end2(error);
+        return;
+      }
+      this.closeReason = error;
+      this.retireDataSocket();
+      try {
+        this.socket?.close();
+      } catch {
+      }
+      this.socket = void 0;
+      this.connectionId = void 0;
+      return;
+    }
+    reject(error);
+    const end = this.endCurrent;
+    if (end !== void 0) {
+      end(void 0, false);
+      return;
+    }
+    this.retireDataSocket();
+    try {
+      this.socket?.close();
+    } catch {
+    }
+    this.socket = void 0;
+    this.connectionId = void 0;
+  }
+  clearHandshake() {
+    if (this.handshakeTimer !== void 0) clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = void 0;
+  }
+};
+
+// src/host-tunnels.ts
+function makeTunnelKey(channelId, connectionId) {
+  return `${channelId}\0${connectionId}`;
+}
+var MAX_CALLS_PER_TUNNEL = 32;
+var MAX_EMIT_PENDING = 256;
+var DEFAULT_MAX_PENDING_TUNNELS = 32;
+var DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE = 4;
+function positiveLimit(value, fallback) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+function transitionHostStatus(current, next, apply, statusWaiters, onStatus) {
+  if (next === current) return;
+  apply(next);
+  for (const waiter of [...statusWaiters]) waiter();
+  statusWaiters.clear();
+  onStatus?.(next);
+}
+var HostTunnelController = class {
+  pendingTunnels = /* @__PURE__ */ new Map();
+  readyTunnels = /* @__PURE__ */ new Map();
+  options;
+  constructor(options) {
+    this.options = options;
+  }
+  /** Phones with a finished handshake across all channels (excludes tunnels awaiting step-2 delivery). */
+  connectedDevices() {
+    const devices = /* @__PURE__ */ new Set();
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
+      devices.add(tunnel.deviceId);
+    }
+    return [...devices];
+  }
+  /** Active channel ID for each connected device (excludes tunnels awaiting step-2 delivery). */
+  connectedDeviceChannels() {
+    const result = /* @__PURE__ */ new Map();
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
+      result.set(tunnel.deviceId, tunnel.channelId);
+    }
+    return result;
+  }
+  /** Ends every link of a device across all channels, e.g. when the user removes it. */
+  disconnect(deviceId) {
+    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
+      if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, "DEVICE_REVOKED");
+    }
+  }
+  /** Ends every pending and ready tunnel belonging to one channel. */
+  dropChannelTunnels(channelId, code) {
+    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
+      if (tunnel.channelId === channelId) this.options.dropTunnel(tunnel, code);
+    }
+  }
+  /** Tells every connected phone that something changed. Returning undefined from forDevice skips that device. */
+  emit(event, data, forDevice) {
+    let shared;
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
+      if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
+        this.options.dropTunnel(tunnel, "SEND_FAILED");
+        continue;
+      }
+      let message;
+      if (forDevice === void 0) {
+        message = shared ??= encodeMessage(createMessage("event", { event, data }));
+      } else {
+        const deviceData = forDevice(tunnel.deviceId);
+        if (deviceData === void 0) continue;
+        message = encodeMessage(createMessage("event", { event, data: deviceData }));
+      }
+      tunnel.emitPending = (tunnel.emitPending ?? 0) + 1;
+      void this.sendSecure(tunnel, message).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED")).finally(() => {
+        if (tunnel.emitPending !== void 0) tunnel.emitPending -= 1;
+      });
+    }
+  }
+  tunnelFor(tunnelKey) {
+    return this.pendingTunnels.get(tunnelKey) ?? this.readyTunnels.get(tunnelKey);
+  }
+  readyLimit() {
+    return positiveLimit(this.options.maxTunnels, 16);
+  }
+  readyReservationUnion() {
+    const devices = new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId));
+    for (const tunnel of this.pendingTunnels.values()) {
+      if (tunnel.readyReserved === true) devices.add(tunnel.deviceId);
+    }
+    return devices;
+  }
+  reserveReadySlot(tunnel) {
+    const devices = this.readyReservationUnion();
+    if (!devices.has(tunnel.deviceId) && devices.size >= this.readyLimit()) return false;
+    tunnel.readyReserved = true;
+    return true;
+  }
+  releaseReadySlot(tunnel) {
+    tunnel.readyReserved = void 0;
+  }
+  notifyReadyCount() {
+    try {
+      this.options.onReadyCount?.(this.connectedDevices().length);
+    } catch {
+    }
+  }
+  makePendingRoom(deviceId) {
+    const perDevice = positiveLimit(this.options.maxPendingTunnelsPerDevice, DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE);
+    const sameDevice = [...this.pendingTunnels.values()].filter((tunnel) => tunnel.deviceId === deviceId);
+    for (let index = 0; index <= sameDevice.length - perDevice; index += 1) {
+      this.options.dropTunnel(sameDevice[index], "PENDING_EVICTED");
+    }
+    const maxPending = positiveLimit(this.options.maxPendingTunnels, DEFAULT_MAX_PENDING_TUNNELS);
+    while (this.pendingTunnels.size >= maxPending) {
+      const oldest = this.pendingTunnels.values().next().value;
+      if (oldest === void 0) break;
+      this.options.dropTunnel(oldest, "PENDING_EVICTED");
+    }
+  }
+  async serve(tunnel, message, binary) {
+    if (message.type !== "rpc.request" || tunnel.calls.has(message.id)) return;
+    const { method, params } = message.payload;
+    const requestId = message.id;
+    let reply;
+    let replyBinary;
+    if (typeof method !== "string" || method.length === 0) {
+      reply = createMessage("rpc.error", { requestId, code: "INVALID_REQUEST", message: "The call has no method." });
+    } else if (tunnel.calls.size >= MAX_CALLS_PER_TUNNEL) {
+      reply = createMessage("rpc.error", { requestId, code: "RATE_LIMITED", message: "Too many calls at once.", retryable: true });
+    } else {
+      const controller = new AbortController();
+      tunnel.calls.set(requestId, controller);
+      try {
+        const rawResult = await this.options.handle(method, params, {
+          deviceId: tunnel.deviceId,
+          signal: controller.signal,
+          ...binary !== void 0 ? { binary } : {},
+          supportsBinary: tunnel.binaryRpc
+        });
+        if (isBinaryReply(rawResult) && tunnel.binaryRpc) {
+          reply = createMessage("rpc.response", { requestId, result: rawResult.value ?? null });
+          replyBinary = rawResult.binary;
+        } else {
+          reply = createMessage("rpc.response", { requestId, result: (isBinaryReply(rawResult) ? rawResult.value : rawResult) ?? null });
+        }
+      } catch (error) {
+        const code = typeof error?.code === "string" ? error.code : "HOST_ERROR";
+        reply = createMessage("rpc.error", { requestId, code, message: error instanceof Error ? error.message : String(error) });
+      } finally {
+        tunnel.calls.delete(requestId);
+      }
+      if (controller.signal.aborted) return;
+    }
+    if (this.tunnelFor(tunnel.tunnelKey) !== tunnel) return;
+    await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED"));
+  }
+  /** Noise counters are not re-entrant, so each tunnel sends one message at a time. */
+  sendSecure(tunnel, data) {
+    const run = tunnel.sendTail.then(async () => {
+      for (const plaintext of tunnel.outgoing.encode(data)) {
+        if (this.tunnelFor(tunnel.tunnelKey) !== tunnel) {
+          throw new Error("The tunnel closed.");
+        }
+        const ciphertext = tunnel.noise.encrypt(plaintext);
+        await tunnel.carrier.sendCiphertext(ciphertext);
+      }
+    });
+    tunnel.sendTail = run.catch(() => void 0);
+    return run;
+  }
+};
 
 // node_modules/@lukeburns/clatterjs/dist/constants.js
 var MAX_KEY_LEN = 32;
@@ -5351,19 +9225,19 @@ var TransportState = class {
 };
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/hashes/_u64.js
-var U32_MASK64 = /* @__PURE__ */ (() => BigInt(2 ** 32 - 1))();
-var _32n = /* @__PURE__ */ BigInt(32);
-function fromBig(n, le = false) {
+var U32_MASK642 = /* @__PURE__ */ (() => BigInt(2 ** 32 - 1))();
+var _32n2 = /* @__PURE__ */ BigInt(32);
+function fromBig2(n, le = false) {
   if (le)
-    return { h: Number(n & U32_MASK64), l: Number(n >> _32n & U32_MASK64) };
-  return { h: Number(n >> _32n & U32_MASK64) | 0, l: Number(n & U32_MASK64) | 0 };
+    return { h: Number(n & U32_MASK642), l: Number(n >> _32n2 & U32_MASK642) };
+  return { h: Number(n >> _32n2 & U32_MASK642) | 0, l: Number(n & U32_MASK642) | 0 };
 }
-function split(lst, le = false) {
+function split2(lst, le = false) {
   const len = lst.length;
   let Ah = new Uint32Array(len);
   let Al = new Uint32Array(len);
   for (let i = 0; i < len; i++) {
-    const { h, l } = fromBig(lst[i], le);
+    const { h, l } = fromBig2(lst[i], le);
     [Ah[i], Al[i]] = [h, l];
   }
   return [Ah, Al];
@@ -5376,43 +9250,43 @@ function setU64FromNum(view, byteOffset, n, isLE4) {
   view.setUint32(byteOffset, isLE4 ? l : h, isLE4);
   view.setUint32(byteOffset + 4, isLE4 ? h : l, isLE4);
 }
-var shrSH = (h, _l, s) => h >>> s;
-var shrSL = (h, l, s) => h << 32 - s | l >>> s;
-var rotrSH = (h, l, s) => h >>> s | l << 32 - s;
-var rotrSL = (h, l, s) => h << 32 - s | l >>> s;
-var rotrBH = (h, l, s) => h << 64 - s | l >>> s - 32;
-var rotrBL = (h, l, s) => h >>> s - 32 | l << 64 - s;
+var shrSH2 = (h, _l, s) => h >>> s;
+var shrSL2 = (h, l, s) => h << 32 - s | l >>> s;
+var rotrSH2 = (h, l, s) => h >>> s | l << 32 - s;
+var rotrSL2 = (h, l, s) => h << 32 - s | l >>> s;
+var rotrBH2 = (h, l, s) => h << 64 - s | l >>> s - 32;
+var rotrBL2 = (h, l, s) => h >>> s - 32 | l << 64 - s;
 var rotr32H = (_h, l) => l;
 var rotr32L = (h, _l) => h;
-function add(Ah, Al, Bh, Bl) {
+function add2(Ah, Al, Bh, Bl) {
   const l = (Al >>> 0) + (Bl >>> 0);
   return { h: Ah + Bh + (l / 2 ** 32 | 0) | 0, l: l | 0 };
 }
-var add3L = (Al, Bl, Cl) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0);
-var add3H = (low, Ah, Bh, Ch) => Ah + Bh + Ch + (low / 2 ** 32 | 0) | 0;
-var add4L = (Al, Bl, Cl, Dl) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0);
-var add4H = (low, Ah, Bh, Ch, Dh) => Ah + Bh + Ch + Dh + (low / 2 ** 32 | 0) | 0;
-var add5L = (Al, Bl, Cl, Dl, El) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0) + (El >>> 0);
-var add5H = (low, Ah, Bh, Ch, Dh, Eh) => Ah + Bh + Ch + Dh + Eh + (low / 2 ** 32 | 0) | 0;
+var add3L2 = (Al, Bl, Cl) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0);
+var add3H2 = (low, Ah, Bh, Ch) => Ah + Bh + Ch + (low / 2 ** 32 | 0) | 0;
+var add4L2 = (Al, Bl, Cl, Dl) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0);
+var add4H2 = (low, Ah, Bh, Ch, Dh) => Ah + Bh + Ch + Dh + (low / 2 ** 32 | 0) | 0;
+var add5L2 = (Al, Bl, Cl, Dl, El) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0) + (El >>> 0);
+var add5H2 = (low, Ah, Bh, Ch, Dh, Eh) => Ah + Bh + Ch + Dh + Eh + (low / 2 ** 32 | 0) | 0;
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/hashes/utils.js
-function isBytes(a) {
+function isBytes3(a) {
   return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
 }
 var atitle = (title) => title ? `"${title}" ` : "";
-function anumber(n, title = "") {
+function anumber3(n, title = "") {
   if (typeof n !== "number")
     throw new TypeError(atitle(title) + "expected number, got " + typeof n);
   if (!Number.isSafeInteger(n) || n < 0)
     throw new RangeError(atitle(title) + "expected integer >= 0, got " + n);
   return n;
 }
-function abytes(value, length, title = "") {
-  if (isBytes(value) && (length === void 0 || value.length === length))
+function abytes3(value, length, title = "") {
+  if (isBytes3(value) && (length === void 0 || value.length === length))
     return value;
   if (length !== void 0)
-    anumber(length, "length");
-  const bytes = isBytes(value);
+    anumber3(length, "length");
+  const bytes = isBytes3(value);
   const ofLen = length !== void 0 ? ` of length ${length}` : "";
   const got = bytes ? `length=${value.length}` : `type=${typeof value}`;
   const message = atitle(title) + "expected Uint8Array" + ofLen + ", got " + got;
@@ -5420,14 +9294,14 @@ function abytes(value, length, title = "") {
     throw new TypeError(message);
   throw new RangeError(message);
 }
-function copyBytes(bytes) {
-  return Uint8Array.from(abytes(bytes));
+function copyBytes3(bytes) {
+  return Uint8Array.from(abytes3(bytes));
 }
-function ahash(h) {
+function ahash2(h) {
   if (typeof h !== "function" || typeof h.create !== "function")
     throw new TypeError("expected hash wrapped by utils.createHasher");
-  anumber(h.outputLen);
-  anumber(h.blockLen);
+  anumber3(h.outputLen);
+  anumber3(h.blockLen);
   if (h.outputLen < 1 || h.blockLen < 1)
     throw new Error("hash blockLen / outputLen must be >= 1");
 }
@@ -5443,67 +9317,67 @@ var aopts = (value, label) => {
   if (Object.hasOwn(value, "__proto__"))
     throw new TypeError(`"${label}.__proto__" is not allowed`);
 };
-function aexists(instance, checkFinished = true) {
+function aexists3(instance, checkFinished = true) {
   if (instance.destroyed)
     throw new Error("hash was destroyed");
   if (checkFinished && instance.finished)
     throw new Error("digest() was already called");
 }
-function aoutput(out, instance) {
-  abytes(out, void 0, "output");
+function aoutput3(out, instance) {
+  abytes3(out, void 0, "output");
   const min = instance.outputLen;
   if (!(out.length >= min)) {
     throw new RangeError('"output" expected length >= ' + min);
   }
 }
-function u32(arr) {
+function u322(arr) {
   return new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
 }
-function clean(...arrays) {
+function clean3(...arrays) {
   for (let i = 0; i < arrays.length; i++) {
     arrays[i].fill(0);
   }
 }
-function createView(arr) {
+function createView3(arr) {
   return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
 }
-function rotr(word, shift) {
+function rotr2(word, shift) {
   return word << 32 - shift | word >>> shift;
 }
-var isLE = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
+var isLE2 = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
 function byteSwap(word) {
   return word << 24 & 4278190080 | word << 8 & 16711680 | word >>> 8 & 65280 | word >>> 24 & 255;
 }
-var swap8IfBE = isLE ? (n) => n : (n) => byteSwap(n) >>> 0;
+var swap8IfBE = isLE2 ? (n) => n : (n) => byteSwap(n) >>> 0;
 function byteSwap32(arr) {
   for (let i = 0; i < arr.length; i++) {
     arr[i] = byteSwap(arr[i]);
   }
   return arr;
 }
-var swap32IfBE = isLE ? (u) => u : byteSwap32;
-var hasHexBuiltin = /* @__PURE__ */ (() => (
+var swap32IfBE = isLE2 ? (u) => u : byteSwap32;
+var hasHexBuiltin2 = /* @__PURE__ */ (() => (
   // @ts-ignore
   typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
 ))();
-var hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
-function bytesToHex(bytes) {
-  abytes(bytes);
-  if (hasHexBuiltin)
+var hexes2 = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+function bytesToHex2(bytes) {
+  abytes3(bytes);
+  if (hasHexBuiltin2)
     return bytes.toHex();
   let hex = "";
   for (let i = 0; i < bytes.length; i++) {
-    hex += hexes[bytes[i]];
+    hex += hexes2[bytes[i]];
   }
   return hex;
 }
-function asciiToBase16(ch) {
+function asciiToBase162(ch) {
   return ch >= 48 && ch <= 57 ? ch - 48 : ch >= 65 && ch <= 70 ? ch - (65 - 10) : ch >= 97 && ch <= 102 ? ch - (97 - 10) : void 0;
 }
-function hexToBytes(hex) {
+function hexToBytes2(hex) {
   if (typeof hex !== "string")
     throw new TypeError("hex string expected, got " + typeof hex);
-  if (hasHexBuiltin) {
+  if (hasHexBuiltin2) {
     try {
       return Uint8Array.fromHex(hex);
     } catch (error) {
@@ -5518,8 +9392,8 @@ function hexToBytes(hex) {
     throw new RangeError("hex string expected, got unpadded hex of length " + hl);
   const array = new Uint8Array(al);
   for (let ai = 0, hi = 0; ai < al; ai++, hi += 2) {
-    const n1 = asciiToBase16(hex.charCodeAt(hi));
-    const n2 = asciiToBase16(hex.charCodeAt(hi + 1));
+    const n1 = asciiToBase162(hex.charCodeAt(hi));
+    const n2 = asciiToBase162(hex.charCodeAt(hi + 1));
     if (n1 === void 0 || n2 === void 0) {
       const char = hex[hi] + hex[hi + 1];
       throw new RangeError('hex string expected, got non-hex character "' + char + '" at index ' + hi);
@@ -5528,11 +9402,11 @@ function hexToBytes(hex) {
   }
   return array;
 }
-function concatBytes(...arrays) {
+function concatBytes2(...arrays) {
   let sum = 0;
   for (let i = 0; i < arrays.length; i++) {
     const a = arrays[i];
-    abytes(a);
+    abytes3(a);
     sum += a.length;
   }
   const res = new Uint8Array(sum);
@@ -5543,17 +9417,17 @@ function concatBytes(...arrays) {
   }
   return res;
 }
-function checkOpts(defaults, opts, title = "opts") {
+function checkOpts2(defaults, opts, title = "opts") {
   aopts(defaults, "defaults");
   if (opts !== void 0)
     aopts(opts, title);
   const merged = Object.assign(/* @__PURE__ */ Object.create(null), defaults, opts);
   return merged;
 }
-function createHasher(hashCons, info = {}) {
+function createHasher2(hashCons, info = {}) {
   if (typeof hashCons !== "function")
     throw new TypeError('"hashCons" expected function, got type=' + typeof hashCons);
-  info = checkOpts({}, info, "info");
+  info = checkOpts2({}, info, "info");
   const hashC = (msg, opts) => hashCons(opts).update(msg).digest();
   const tmp = hashCons(void 0);
   hashC.outputLen = tmp.outputLen;
@@ -5563,8 +9437,8 @@ function createHasher(hashCons, info = {}) {
   Object.assign(hashC, info);
   return Object.freeze(hashC);
 }
-function randomBytes(bytesLength = 32) {
-  anumber(bytesLength, "bytesLength");
+function randomBytes3(bytesLength = 32) {
+  anumber3(bytesLength, "bytesLength");
   const cr = typeof globalThis === "object" ? globalThis.crypto : null;
   if (typeof cr?.getRandomValues !== "function")
     throw new Error("crypto.getRandomValues must be defined");
@@ -5579,13 +9453,13 @@ var oidNist = (suffix) => ({
 });
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/hashes/_md.js
-function Chi(a, b, c) {
+function Chi2(a, b, c) {
   return a & b ^ ~a & c;
 }
-function Maj(a, b, c) {
+function Maj2(a, b, c) {
   return a & b ^ a & c ^ b & c;
 }
-var HashMD = class {
+var HashMD2 = class {
   blockLen;
   outputLen;
   canXOF = false;
@@ -5604,18 +9478,18 @@ var HashMD = class {
     this.padOffset = padOffset;
     this.isLE = isLE4;
     this.buffer = new Uint8Array(blockLen);
-    this.view = createView(this.buffer);
+    this.view = createView3(this.buffer);
   }
   update(data) {
-    aexists(this);
-    abytes(data);
+    aexists3(this);
+    abytes3(data);
     const { view, buffer, blockLen } = this;
     const len = data.length;
     let processed = false;
     for (let pos = 0; pos < len; ) {
       const take = Math.min(blockLen - this.pos, len - pos);
       if (take === blockLen) {
-        const dataView = createView(data);
+        const dataView = createView3(data);
         for (; blockLen <= len - pos; pos += blockLen)
           this.process(dataView, pos);
         processed = true;
@@ -5636,8 +9510,8 @@ var HashMD = class {
     return this;
   }
   digestInto(out) {
-    aexists(this);
-    aoutput(out, this);
+    aexists3(this);
+    aoutput3(out, this);
     this.finished = true;
     const { buffer, view, blockLen, isLE: isLE4 } = this;
     let { pos } = this;
@@ -5650,7 +9524,7 @@ var HashMD = class {
     setU64FromNum(view, blockLen - 8, this.length * 8, isLE4);
     this.process(view, 0);
     this.roundClean();
-    const oview = out === buffer ? view : createView(out);
+    const oview = out === buffer ? view : createView3(out);
     const len = this.outputLen;
     const outLen = len / 4;
     const state = this.get();
@@ -5680,7 +9554,7 @@ var HashMD = class {
     return this._cloneInto();
   }
 };
-var SHA256_IV = /* @__PURE__ */ Uint32Array.from([
+var SHA256_IV2 = /* @__PURE__ */ Uint32Array.from([
   1779033703,
   3144134277,
   1013904242,
@@ -5690,7 +9564,7 @@ var SHA256_IV = /* @__PURE__ */ Uint32Array.from([
   528734635,
   1541459225
 ]);
-var SHA512_IV = /* @__PURE__ */ Uint32Array.from([
+var SHA512_IV2 = /* @__PURE__ */ Uint32Array.from([
   1779033703,
   4089235720,
   3144134277,
@@ -5710,7 +9584,7 @@ var SHA512_IV = /* @__PURE__ */ Uint32Array.from([
 ]);
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/hashes/sha2.js
-var SHA256_K = /* @__PURE__ */ Uint32Array.from([
+var SHA256_K2 = /* @__PURE__ */ Uint32Array.from([
   1116352408,
   1899447441,
   3049323471,
@@ -5776,8 +9650,8 @@ var SHA256_K = /* @__PURE__ */ Uint32Array.from([
   3204031479,
   3329325298
 ]);
-var SHA256_W = /* @__PURE__ */ new Uint32Array(64);
-var SHA2_32B = class extends HashMD {
+var SHA256_W2 = /* @__PURE__ */ new Uint32Array(64);
+var SHA2_32B = class extends HashMD2 {
   // We cannot use array here since array allows indexing by variable
   // which means optimizer/compiler cannot use registers.
   // Numeric initializers matter: starting the fields as `undefined` changes
@@ -5822,20 +9696,20 @@ var SHA2_32B = class extends HashMD {
   }
   process(view, offset) {
     for (let i = 0; i < 16; i++, offset += 4)
-      SHA256_W[i] = view.getUint32(offset, false);
+      SHA256_W2[i] = view.getUint32(offset, false);
     for (let i = 16; i < 64; i++) {
-      const W15 = SHA256_W[i - 15];
-      const W2 = SHA256_W[i - 2];
-      const s0 = rotr(W15, 7) ^ rotr(W15, 18) ^ W15 >>> 3;
-      const s1 = rotr(W2, 17) ^ rotr(W2, 19) ^ W2 >>> 10;
-      SHA256_W[i] = s1 + SHA256_W[i - 7] + s0 + SHA256_W[i - 16] | 0;
+      const W15 = SHA256_W2[i - 15];
+      const W2 = SHA256_W2[i - 2];
+      const s0 = rotr2(W15, 7) ^ rotr2(W15, 18) ^ W15 >>> 3;
+      const s1 = rotr2(W2, 17) ^ rotr2(W2, 19) ^ W2 >>> 10;
+      SHA256_W2[i] = s1 + SHA256_W2[i - 7] + s0 + SHA256_W2[i - 16] | 0;
     }
     let { A, B, C, D, E, F, G, H } = this;
     for (let i = 0; i < 64; i++) {
-      const sigma1 = rotr(E, 6) ^ rotr(E, 11) ^ rotr(E, 25);
-      const T1 = H + sigma1 + Chi(E, F, G) + SHA256_K[i] + SHA256_W[i] | 0;
-      const sigma0 = rotr(A, 2) ^ rotr(A, 13) ^ rotr(A, 22);
-      const T2 = sigma0 + Maj(A, B, C) | 0;
+      const sigma1 = rotr2(E, 6) ^ rotr2(E, 11) ^ rotr2(E, 25);
+      const T1 = H + sigma1 + Chi2(E, F, G) + SHA256_K2[i] + SHA256_W2[i] | 0;
+      const sigma0 = rotr2(A, 2) ^ rotr2(A, 13) ^ rotr2(A, 22);
+      const T2 = sigma0 + Maj2(A, B, C) | 0;
       H = G;
       G = F;
       F = E;
@@ -5856,20 +9730,20 @@ var SHA2_32B = class extends HashMD {
     this.set(A, B, C, D, E, F, G, H);
   }
   roundClean() {
-    clean(SHA256_W);
+    clean3(SHA256_W2);
   }
   destroy() {
     this.destroyed = true;
     this.set(0, 0, 0, 0, 0, 0, 0, 0);
-    clean(this.buffer);
+    clean3(this.buffer);
   }
 };
 var _SHA256 = class extends SHA2_32B {
   constructor() {
-    super(32, SHA256_IV);
+    super(32, SHA256_IV2);
   }
 };
-var K512 = /* @__PURE__ */ (() => split([
+var K5122 = /* @__PURE__ */ (() => split2([
   "0x428a2f98d728ae22",
   "0x7137449123ef65cd",
   "0xb5c0fbcfec4d3b2f",
@@ -5951,11 +9825,11 @@ var K512 = /* @__PURE__ */ (() => split([
   "0x5fcb6fab3ad6faec",
   "0x6c44198c4a475817"
 ].map((n) => BigInt(n))))();
-var SHA512_Kh = /* @__PURE__ */ (() => K512[0])();
-var SHA512_Kl = /* @__PURE__ */ (() => K512[1])();
-var SHA512_W_H = /* @__PURE__ */ new Uint32Array(80);
-var SHA512_W_L = /* @__PURE__ */ new Uint32Array(80);
-var SHA2_64B = class extends HashMD {
+var SHA512_Kh2 = /* @__PURE__ */ (() => K5122[0])();
+var SHA512_Kl2 = /* @__PURE__ */ (() => K5122[1])();
+var SHA512_W_H2 = /* @__PURE__ */ new Uint32Array(80);
+var SHA512_W_L2 = /* @__PURE__ */ new Uint32Array(80);
+var SHA2_64B = class extends HashMD2 {
   // We cannot use array here since array allows indexing by variable
   // which means optimizer/compiler cannot use registers.
   // h -- high 32 bits, l -- low 32 bits
@@ -6026,34 +9900,34 @@ var SHA2_64B = class extends HashMD {
   }
   process(view, offset) {
     for (let i = 0; i < 16; i++, offset += 4) {
-      SHA512_W_H[i] = view.getUint32(offset);
-      SHA512_W_L[i] = view.getUint32(offset += 4);
+      SHA512_W_H2[i] = view.getUint32(offset);
+      SHA512_W_L2[i] = view.getUint32(offset += 4);
     }
     for (let i = 16; i < 80; i++) {
-      const W15h = SHA512_W_H[i - 15] | 0;
-      const W15l = SHA512_W_L[i - 15] | 0;
-      const s0h = rotrSH(W15h, W15l, 1) ^ rotrSH(W15h, W15l, 8) ^ shrSH(W15h, W15l, 7);
-      const s0l = rotrSL(W15h, W15l, 1) ^ rotrSL(W15h, W15l, 8) ^ shrSL(W15h, W15l, 7);
-      const W2h = SHA512_W_H[i - 2] | 0;
-      const W2l = SHA512_W_L[i - 2] | 0;
-      const s1h = rotrSH(W2h, W2l, 19) ^ rotrBH(W2h, W2l, 61) ^ shrSH(W2h, W2l, 6);
-      const s1l = rotrSL(W2h, W2l, 19) ^ rotrBL(W2h, W2l, 61) ^ shrSL(W2h, W2l, 6);
-      const SUMl = add4L(s0l, s1l, SHA512_W_L[i - 7], SHA512_W_L[i - 16]);
-      const SUMh = add4H(SUMl, s0h, s1h, SHA512_W_H[i - 7], SHA512_W_H[i - 16]);
-      SHA512_W_H[i] = SUMh | 0;
-      SHA512_W_L[i] = SUMl | 0;
+      const W15h = SHA512_W_H2[i - 15] | 0;
+      const W15l = SHA512_W_L2[i - 15] | 0;
+      const s0h = rotrSH2(W15h, W15l, 1) ^ rotrSH2(W15h, W15l, 8) ^ shrSH2(W15h, W15l, 7);
+      const s0l = rotrSL2(W15h, W15l, 1) ^ rotrSL2(W15h, W15l, 8) ^ shrSL2(W15h, W15l, 7);
+      const W2h = SHA512_W_H2[i - 2] | 0;
+      const W2l = SHA512_W_L2[i - 2] | 0;
+      const s1h = rotrSH2(W2h, W2l, 19) ^ rotrBH2(W2h, W2l, 61) ^ shrSH2(W2h, W2l, 6);
+      const s1l = rotrSL2(W2h, W2l, 19) ^ rotrBL2(W2h, W2l, 61) ^ shrSL2(W2h, W2l, 6);
+      const SUMl = add4L2(s0l, s1l, SHA512_W_L2[i - 7], SHA512_W_L2[i - 16]);
+      const SUMh = add4H2(SUMl, s0h, s1h, SHA512_W_H2[i - 7], SHA512_W_H2[i - 16]);
+      SHA512_W_H2[i] = SUMh | 0;
+      SHA512_W_L2[i] = SUMl | 0;
     }
     let { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
     for (let i = 0; i < 80; i++) {
-      const sigma1h = rotrSH(Eh, El, 14) ^ rotrSH(Eh, El, 18) ^ rotrBH(Eh, El, 41);
-      const sigma1l = rotrSL(Eh, El, 14) ^ rotrSL(Eh, El, 18) ^ rotrBL(Eh, El, 41);
+      const sigma1h = rotrSH2(Eh, El, 14) ^ rotrSH2(Eh, El, 18) ^ rotrBH2(Eh, El, 41);
+      const sigma1l = rotrSL2(Eh, El, 14) ^ rotrSL2(Eh, El, 18) ^ rotrBL2(Eh, El, 41);
       const CHIh = Eh & Fh ^ ~Eh & Gh;
       const CHIl = El & Fl ^ ~El & Gl;
-      const T1ll = add5L(Hl, sigma1l, CHIl, SHA512_Kl[i], SHA512_W_L[i]);
-      const T1h = add5H(T1ll, Hh, sigma1h, CHIh, SHA512_Kh[i], SHA512_W_H[i]);
+      const T1ll = add5L2(Hl, sigma1l, CHIl, SHA512_Kl2[i], SHA512_W_L2[i]);
+      const T1h = add5H2(T1ll, Hh, sigma1h, CHIh, SHA512_Kh2[i], SHA512_W_H2[i]);
       const T1l = T1ll | 0;
-      const sigma0h = rotrSH(Ah, Al, 28) ^ rotrBH(Ah, Al, 34) ^ rotrBH(Ah, Al, 39);
-      const sigma0l = rotrSL(Ah, Al, 28) ^ rotrBL(Ah, Al, 34) ^ rotrBL(Ah, Al, 39);
+      const sigma0h = rotrSH2(Ah, Al, 28) ^ rotrBH2(Ah, Al, 34) ^ rotrBH2(Ah, Al, 39);
+      const sigma0l = rotrSL2(Ah, Al, 28) ^ rotrBL2(Ah, Al, 34) ^ rotrBL2(Ah, Al, 39);
       const MAJh = Ah & Bh ^ Ah & Ch ^ Bh & Ch;
       const MAJl = Al & Bl ^ Al & Cl ^ Bl & Cl;
       Hh = Gh | 0;
@@ -6062,46 +9936,46 @@ var SHA2_64B = class extends HashMD {
       Gl = Fl | 0;
       Fh = Eh | 0;
       Fl = El | 0;
-      ({ h: Eh, l: El } = add(Dh | 0, Dl | 0, T1h | 0, T1l | 0));
+      ({ h: Eh, l: El } = add2(Dh | 0, Dl | 0, T1h | 0, T1l | 0));
       Dh = Ch | 0;
       Dl = Cl | 0;
       Ch = Bh | 0;
       Cl = Bl | 0;
       Bh = Ah | 0;
       Bl = Al | 0;
-      const All = add3L(T1l, sigma0l, MAJl);
-      Ah = add3H(All, T1h, sigma0h, MAJh);
+      const All = add3L2(T1l, sigma0l, MAJl);
+      Ah = add3H2(All, T1h, sigma0h, MAJh);
       Al = All | 0;
     }
-    ({ h: Ah, l: Al } = add(this.Ah | 0, this.Al | 0, Ah | 0, Al | 0));
-    ({ h: Bh, l: Bl } = add(this.Bh | 0, this.Bl | 0, Bh | 0, Bl | 0));
-    ({ h: Ch, l: Cl } = add(this.Ch | 0, this.Cl | 0, Ch | 0, Cl | 0));
-    ({ h: Dh, l: Dl } = add(this.Dh | 0, this.Dl | 0, Dh | 0, Dl | 0));
-    ({ h: Eh, l: El } = add(this.Eh | 0, this.El | 0, Eh | 0, El | 0));
-    ({ h: Fh, l: Fl } = add(this.Fh | 0, this.Fl | 0, Fh | 0, Fl | 0));
-    ({ h: Gh, l: Gl } = add(this.Gh | 0, this.Gl | 0, Gh | 0, Gl | 0));
-    ({ h: Hh, l: Hl } = add(this.Hh | 0, this.Hl | 0, Hh | 0, Hl | 0));
+    ({ h: Ah, l: Al } = add2(this.Ah | 0, this.Al | 0, Ah | 0, Al | 0));
+    ({ h: Bh, l: Bl } = add2(this.Bh | 0, this.Bl | 0, Bh | 0, Bl | 0));
+    ({ h: Ch, l: Cl } = add2(this.Ch | 0, this.Cl | 0, Ch | 0, Cl | 0));
+    ({ h: Dh, l: Dl } = add2(this.Dh | 0, this.Dl | 0, Dh | 0, Dl | 0));
+    ({ h: Eh, l: El } = add2(this.Eh | 0, this.El | 0, Eh | 0, El | 0));
+    ({ h: Fh, l: Fl } = add2(this.Fh | 0, this.Fl | 0, Fh | 0, Fl | 0));
+    ({ h: Gh, l: Gl } = add2(this.Gh | 0, this.Gl | 0, Gh | 0, Gl | 0));
+    ({ h: Hh, l: Hl } = add2(this.Hh | 0, this.Hl | 0, Hh | 0, Hl | 0));
     this.set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl);
   }
   roundClean() {
-    clean(SHA512_W_H, SHA512_W_L);
+    clean3(SHA512_W_H2, SHA512_W_L2);
   }
   destroy() {
     this.destroyed = true;
-    clean(this.buffer);
+    clean3(this.buffer);
     this.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
 };
 var _SHA512 = class extends SHA2_64B {
   constructor() {
-    super(64, SHA512_IV);
+    super(64, SHA512_IV2);
   }
 };
-var sha256 = /* @__PURE__ */ createHasher(
+var sha2563 = /* @__PURE__ */ createHasher2(
   () => new _SHA256(),
   /* @__PURE__ */ oidNist(1)
 );
-var sha512 = /* @__PURE__ */ createHasher(
+var sha5122 = /* @__PURE__ */ createHasher2(
   () => new _SHA512(),
   /* @__PURE__ */ oidNist(3)
 );
@@ -6116,8 +9990,8 @@ function aarray(item, title, inner = () => {
     inner(item[i], `${title}[${i}]`);
   return item;
 }
-var abytes2 = (value, length, title) => abytes(value, length, title);
-var anumber2 = anumber;
+var abytes4 = (value, length, title) => abytes3(value, length, title);
+var anumber4 = anumber3;
 function aobject2(value, title = "object") {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     throw new TypeError(title === "object" ? "expected valid options object" : `"${title}" expected object, got type=${typeof value}`);
@@ -6128,24 +10002,24 @@ function afunction(value, title) {
     throw new TypeError(`"${title}" is invalid: expected function, got ${typeof value}`);
   return value;
 }
-var bytesToHex2 = bytesToHex;
-var hexToBytes2 = (hex) => hexToBytes(hex);
-var isBytes2 = isBytes;
-var randomBytes2 = (bytesLength) => randomBytes(bytesLength);
-var _0n = /* @__PURE__ */ BigInt(0);
-var _1n = /* @__PURE__ */ BigInt(1);
+var bytesToHex3 = bytesToHex2;
+var hexToBytes3 = (hex) => hexToBytes2(hex);
+var isBytes4 = isBytes3;
+var randomBytes4 = (bytesLength) => randomBytes3(bytesLength);
+var _0n7 = /* @__PURE__ */ BigInt(0);
+var _1n7 = /* @__PURE__ */ BigInt(1);
 var atitle2 = (title) => title ? `"${title}" ` : "";
-function abool(value, title = "") {
+function abool2(value, title = "") {
   if (typeof value !== "boolean")
     throw new TypeError(atitle2(title) + "expected boolean, got type=" + typeof value);
   return value;
 }
 function abignumber(n) {
   if (typeof n === "bigint") {
-    if (!isPosBig(n))
+    if (!isPosBig2(n))
       throw new RangeError("positive bigint expected, got " + n);
   } else
-    anumber2(n);
+    anumber4(n);
   return n;
 }
 function asafenumber(value, title = "") {
@@ -6158,19 +10032,19 @@ function asafenumber(value, title = "") {
     throw new RangeError(prefix + "expected safe integer, got " + value);
   }
 }
-function hexToNumber(hex) {
+function hexToNumber2(hex) {
   if (typeof hex !== "string")
     throw new TypeError("hex string expected, got " + typeof hex);
-  return hex === "" ? _0n : BigInt("0x" + hex);
+  return hex === "" ? _0n7 : BigInt("0x" + hex);
 }
-function bytesToNumberBE(bytes) {
-  return hexToNumber(bytesToHex(bytes));
+function bytesToNumberBE2(bytes) {
+  return hexToNumber2(bytesToHex2(bytes));
 }
-function bytesToNumberLE(bytes) {
-  return hexToNumber(bytesToHex(copyBytes2(abytes(bytes)).reverse()));
+function bytesToNumberLE2(bytes) {
+  return hexToNumber2(bytesToHex2(copyBytes4(abytes3(bytes)).reverse()));
 }
-function numberToBytesBE(n, len) {
-  anumber(len);
+function numberToBytesBE2(n, len) {
+  anumber3(len);
   if (len === 0)
     throw new Error("zero output length is invalid");
   n = abignumber(n);
@@ -6178,34 +10052,34 @@ function numberToBytesBE(n, len) {
   const hex = n.toString(16);
   if (hex.length > expectedLen)
     throw new RangeError("number is too large");
-  return hexToBytes(hex.padStart(expectedLen, "0"));
+  return hexToBytes2(hex.padStart(expectedLen, "0"));
 }
-function numberToBytesLE(n, len) {
-  return numberToBytesBE(n, len).reverse();
+function numberToBytesLE2(n, len) {
+  return numberToBytesBE2(n, len).reverse();
 }
-function copyBytes2(bytes) {
-  return Uint8Array.from(abytes2(bytes));
+function copyBytes4(bytes) {
+  return Uint8Array.from(abytes4(bytes));
 }
-function isPosBig(n) {
-  return typeof n === "bigint" && _0n <= n;
+function isPosBig2(n) {
+  return typeof n === "bigint" && _0n7 <= n;
 }
-function inRange(n, min, max) {
-  return isPosBig(n) && isPosBig(min) && isPosBig(max) && min <= n && n < max;
+function inRange2(n, min, max) {
+  return isPosBig2(n) && isPosBig2(min) && isPosBig2(max) && min <= n && n < max;
 }
-function aInRange(title, n, min, max) {
-  if (!inRange(n, min, max))
+function aInRange2(title, n, min, max) {
+  if (!inRange2(n, min, max))
     throw new RangeError("expected valid " + title + ": " + min + " <= n < " + max + ", got " + n);
 }
-function bitLen(n) {
-  if (n < _0n)
+function bitLen2(n) {
+  if (n < _0n7)
     throw new Error("expected non-negative bigint, got " + n);
-  return n === _0n ? 0 : n.toString(2).length;
+  return n === _0n7 ? 0 : n.toString(2).length;
 }
-var bitMask = (n) => {
+var bitMask2 = (n) => {
   asafenumber(n, "n");
-  return (_1n << BigInt(n)) - _1n;
+  return (_1n7 << BigInt(n)) - _1n7;
 };
-function validateObject(object, fields = {}, optFields = {}, title = "object") {
+function validateObject2(object, fields = {}, optFields = {}, title = "object") {
   aobject2(object, title);
   aobject2(fields, "fields");
   aobject2(optFields, "optFields");
@@ -6228,55 +10102,55 @@ function validateObject(object, fields = {}, optFields = {}, title = "object") {
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/curves/abstract/modular.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n2 = /* @__PURE__ */ BigInt(0);
-var _1n2 = /* @__PURE__ */ BigInt(1);
-var _2n = /* @__PURE__ */ BigInt(2);
-var _3n = /* @__PURE__ */ BigInt(3);
-var _4n = /* @__PURE__ */ BigInt(4);
-var _5n = /* @__PURE__ */ BigInt(5);
-var _7n = /* @__PURE__ */ BigInt(7);
-var _8n = /* @__PURE__ */ BigInt(8);
-var _9n = /* @__PURE__ */ BigInt(9);
+var _0n8 = /* @__PURE__ */ BigInt(0);
+var _1n8 = /* @__PURE__ */ BigInt(1);
+var _2n5 = /* @__PURE__ */ BigInt(2);
+var _3n3 = /* @__PURE__ */ BigInt(3);
+var _4n2 = /* @__PURE__ */ BigInt(4);
+var _5n3 = /* @__PURE__ */ BigInt(5);
+var _7n2 = /* @__PURE__ */ BigInt(7);
+var _8n4 = /* @__PURE__ */ BigInt(8);
+var _9n2 = /* @__PURE__ */ BigInt(9);
 var _15n = /* @__PURE__ */ BigInt(15);
-var _16n = /* @__PURE__ */ BigInt(16);
+var _16n2 = /* @__PURE__ */ BigInt(16);
 var POW_WINDOWED_MIN = /* @__PURE__ */ BigInt("0x10000000000000000");
-function mod(a, b) {
-  if (b <= _0n2)
+function mod2(a, b) {
+  if (b <= _0n8)
     throw new Error("mod: expected positive modulus, got " + b);
   const result = a % b;
-  return result >= _0n2 ? result : b + result;
+  return result >= _0n8 ? result : b + result;
 }
 function pow(num, power, modulo) {
-  if (modulo <= _1n2)
+  if (modulo <= _1n8)
     throw new Error("pow: expected modulus > 1, got " + modulo);
   if (typeof power !== "bigint")
     throw new TypeError("invalid exponent: expected bigint, got " + typeof power);
-  if (power < _0n2)
+  if (power < _0n8)
     throw new Error("invalid exponent, negatives unsupported");
-  if (power === _0n2)
-    return _1n2;
-  if (power === _1n2)
+  if (power === _0n8)
+    return _1n8;
+  if (power === _1n8)
     return num;
   let d = num % modulo;
-  if (d < _0n2)
+  if (d < _0n8)
     d += modulo;
   if (power < POW_WINDOWED_MIN) {
-    let p2 = _1n2;
-    while (power > _0n2) {
-      if (power & _1n2)
+    let p2 = _1n8;
+    while (power > _0n8) {
+      if (power & _1n8)
         p2 = p2 * d % modulo;
       d = d * d % modulo;
-      power >>= _1n2;
+      power >>= _1n8;
     }
     return p2;
   }
   const digits = [];
-  while (power > _0n2) {
+  while (power > _0n8) {
     digits.push(Number(power & _15n));
-    power >>= _4n;
+    power >>= _4n2;
   }
   const table = new Array(16);
-  table[0] = _1n2;
+  table[0] = _1n8;
   table[1] = d;
   for (let i = 2; i < 16; i++)
     table[i] = table[i - 1] * d % modulo;
@@ -6292,71 +10166,71 @@ function pow(num, power, modulo) {
   }
   return p;
 }
-function pow2(x, power, modulo) {
-  if (modulo <= _1n2)
+function pow22(x, power, modulo) {
+  if (modulo <= _1n8)
     throw new Error("pow2: expected modulus > 1, got " + modulo);
-  if (power < _0n2)
+  if (power < _0n8)
     throw new Error("pow2: expected non-negative exponent, got " + power);
   let res = x;
-  while (power-- > _0n2) {
+  while (power-- > _0n8) {
     res *= res;
     res %= modulo;
   }
   return res;
 }
-function invert(number, modulo) {
-  if (number === _0n2)
+function invert2(number, modulo) {
+  if (number === _0n8)
     throw new Error("invert: expected non-zero number");
-  if (modulo <= _1n2)
+  if (modulo <= _1n8)
     throw new Error("invert: expected modulus > 1, got " + modulo);
-  let a = mod(number, modulo);
+  let a = mod2(number, modulo);
   let b = modulo;
-  let x = _0n2, u = _1n2;
-  while (a !== _0n2) {
+  let x = _0n8, u = _1n8;
+  while (a !== _0n8) {
     const q = b / a;
     const r = b - a * q;
     const m = x - u * q;
     b = a, a = r, x = u, u = m;
   }
   const gcd = b;
-  if (gcd !== _1n2)
+  if (gcd !== _1n8)
     throw new Error("invert: does not exist");
-  return mod(x, modulo);
+  return mod2(x, modulo);
 }
-function assertIsSquare(Fp2, root, n) {
+function assertIsSquare2(Fp2, root, n) {
   const F = Fp2;
   if (!F.eql(F.sqr(root), n))
     throw new Error("Cannot find square root");
 }
 function aoddModulus(order, fnName) {
-  if ((order & _1n2) === _0n2)
+  if ((order & _1n8) === _0n8)
     throw new Error(fnName + ": expected odd modulus, got " + order);
 }
-function sqrt3mod4(Fp2, n) {
+function sqrt3mod42(Fp2, n) {
   const F = Fp2;
-  const p1div4 = (F.ORDER + _1n2) / _4n;
+  const p1div4 = (F.ORDER + _1n8) / _4n2;
   const root = F.pow(n, p1div4);
-  assertIsSquare(F, root, n);
+  assertIsSquare2(F, root, n);
   return root;
 }
-function sqrt5mod8(Fp2, n) {
+function sqrt5mod82(Fp2, n) {
   const F = Fp2;
-  const p5div8 = (F.ORDER - _5n) / _8n;
-  const n2 = F.mul(n, _2n);
+  const p5div8 = (F.ORDER - _5n3) / _8n4;
+  const n2 = F.mul(n, _2n5);
   const v = F.pow(n2, p5div8);
   const nv = F.mul(n, v);
-  const i = F.mul(F.mul(nv, _2n), v);
+  const i = F.mul(F.mul(nv, _2n5), v);
   const root = F.mul(nv, F.sub(i, F.ONE));
-  assertIsSquare(F, root, n);
+  assertIsSquare2(F, root, n);
   return root;
 }
-function sqrt9mod16(P) {
-  const Fp_ = Field(P);
-  const tn = tonelliShanks(P);
+function sqrt9mod162(P) {
+  const Fp_ = Field2(P);
+  const tn = tonelliShanks2(P);
   const c1 = tn(Fp_, Fp_.neg(Fp_.ONE));
   const c2 = tn(Fp_, c1);
   const c3 = tn(Fp_, Fp_.neg(c1));
-  const c4 = (P + _7n) / _16n;
+  const c4 = (P + _7n2) / _16n2;
   return ((Fp2, n) => {
     const F = Fp2;
     let tv1 = F.pow(n, c4);
@@ -6369,35 +10243,35 @@ function sqrt9mod16(P) {
     tv2 = F.cmov(tv4, tv3, e2);
     const e3 = F.eql(F.sqr(tv2), n);
     const root = F.cmov(tv1, tv2, e3);
-    assertIsSquare(F, root, n);
+    assertIsSquare2(F, root, n);
     return root;
   });
 }
-function tonelliShanks(P) {
-  if (P < _3n)
+function tonelliShanks2(P) {
+  if (P < _3n3)
     throw new Error("sqrt is not defined for small field");
   aoddModulus(P, "tonelliShanks");
-  let Q = P - _1n2;
+  let Q = P - _1n8;
   let S = 0;
-  while (Q % _2n === _0n2) {
-    Q /= _2n;
+  while (Q % _2n5 === _0n8) {
+    Q /= _2n5;
     S++;
   }
-  let Z = _2n;
-  const _Fp = Field(P);
-  while (FpLegendre(_Fp, Z) === 1) {
+  let Z = _2n5;
+  const _Fp = Field2(P);
+  while (FpLegendre2(_Fp, Z) === 1) {
     if (Z++ > 1e3)
       throw new Error("Cannot find square root: probably non-prime P");
   }
   if (S === 1)
-    return sqrt3mod4;
+    return sqrt3mod42;
   let cc = _Fp.pow(Z, Q);
-  const Q1div2 = (Q + _1n2) / _2n;
+  const Q1div2 = (Q + _1n8) / _2n5;
   return function tonelliSlow(Fp2, n) {
     const F = Fp2;
     if (F.is0(n))
       return n;
-    if (FpLegendre(F, n) !== 1)
+    if (FpLegendre2(F, n) !== 1)
       throw new Error("Cannot find square root");
     let M = S;
     let c = F.mul(F.ONE, cc);
@@ -6414,7 +10288,7 @@ function tonelliShanks(P) {
         if (i === M)
           throw new Error("Cannot find square root");
       }
-      const exponent = _1n2 << BigInt(M - i - 1);
+      const exponent = _1n8 << BigInt(M - i - 1);
       const b = F.pow(c, exponent);
       M = i;
       c = F.sqr(b);
@@ -6424,18 +10298,18 @@ function tonelliShanks(P) {
     return R;
   };
 }
-function FpSqrt(P) {
+function FpSqrt2(P) {
   aoddModulus(P, "Fp.sqrt");
-  if (P % _4n === _3n)
-    return sqrt3mod4;
-  if (P % _8n === _5n)
-    return sqrt5mod8;
-  if (P % _16n === _9n)
-    return sqrt9mod16(P);
-  return tonelliShanks(P);
+  if (P % _4n2 === _3n3)
+    return sqrt3mod42;
+  if (P % _8n4 === _5n3)
+    return sqrt5mod82;
+  if (P % _16n2 === _9n2)
+    return sqrt9mod162(P);
+  return tonelliShanks2(P);
 }
-var isNegativeLE = (num, modulo) => (mod(num, modulo) & _1n2) === _1n2;
-var FIELD_FIELDS = [
+var isNegativeLE2 = (num, modulo) => (mod2(num, modulo) & _1n8) === _1n8;
+var FIELD_FIELDS2 = [
   "create",
   "isValid",
   "is0",
@@ -6454,24 +10328,24 @@ var FIELD_FIELDS = [
   "mulN",
   "sqrN"
 ];
-function validateField(field) {
+function validateField2(field) {
   aobject2(field, "field");
   if (typeof field.ORDER !== "bigint")
     throw new TypeError('param "ORDER" is invalid: expected bigint, got ' + typeof field.ORDER);
   asafenumber(field.BYTES, "BYTES");
   asafenumber(field.BITS, "BITS");
-  for (const name of FIELD_FIELDS)
+  for (const name of FIELD_FIELDS2)
     afunction(field[name], "field." + name);
   if (field.BYTES < 1 || field.BITS < 1)
     throw new Error("invalid field: expected BYTES/BITS > 0");
-  if (field.ORDER <= _1n2)
+  if (field.ORDER <= _1n8)
     throw new Error("invalid field: expected ORDER > 1, got " + field.ORDER);
   return field;
 }
-function FpInvertBatch(Fp2, nums, passZero = false) {
-  validateField(Fp2);
+function FpInvertBatch2(Fp2, nums, passZero = false) {
+  validateField2(Fp2);
   aarray(nums, "nums");
-  abool(passZero, "passZero");
+  abool2(passZero, "passZero");
   const F = Fp2;
   const inverted = new Array(nums.length).fill(passZero ? F.ZERO : void 0);
   const multipliedAcc = nums.reduce((acc, num, i) => {
@@ -6489,11 +10363,11 @@ function FpInvertBatch(Fp2, nums, passZero = false) {
   }, invertedAcc);
   return inverted;
 }
-function FpLegendre(Fp2, n) {
-  validateField(Fp2);
+function FpLegendre2(Fp2, n) {
+  validateField2(Fp2);
   const F = Fp2;
   aoddModulus(F.ORDER, "FpLegendre");
-  const p1mod2 = (F.ORDER - _1n2) / _2n;
+  const p1mod2 = (F.ORDER - _1n8) / _2n5;
   const powered = F.pow(n, p1mod2);
   const yes = F.eql(powered, F.ONE);
   const zero = F.eql(powered, F.ZERO);
@@ -6502,14 +10376,14 @@ function FpLegendre(Fp2, n) {
     throw new Error("invalid Legendre symbol result");
   return yes ? 1 : zero ? 0 : -1;
 }
-function nLength(n, nBitLength) {
+function nLength2(n, nBitLength) {
   if (nBitLength !== void 0)
-    anumber2(nBitLength);
-  if (n <= _0n2)
+    anumber4(nBitLength);
+  if (n <= _0n8)
     throw new Error("invalid n length: expected positive n, got " + n);
   if (nBitLength !== void 0 && nBitLength < 1)
     throw new Error("invalid n length: expected positive bit length, got " + nBitLength);
-  const bits = bitLen(n);
+  const bits = bitLen2(n);
   if (nBitLength !== void 0 && nBitLength < bits)
     throw new Error(`invalid n length: expected nBitLength (${nBitLength}) >= bitLen(n) (${bits})`);
   const _nBitLength = nBitLength !== void 0 ? nBitLength : bits;
@@ -6522,12 +10396,12 @@ var _Field = class {
   BITS;
   BYTES;
   isLE;
-  ZERO = _0n2;
-  ONE = _1n2;
+  ZERO = _0n8;
+  ONE = _1n8;
   _lengths;
   _mod;
   constructor(ORDER, opts = {}) {
-    if (ORDER <= _1n2)
+    if (ORDER <= _1n8)
       throw new Error("invalid field: expected ORDER > 1, got " + ORDER);
     let _nbitLength = void 0;
     this.isLE = false;
@@ -6543,7 +10417,7 @@ var _Field = class {
       if (typeof opts.modFromBytes === "boolean")
         this._mod = opts.modFromBytes;
     }
-    const { nBitLength, nByteLength } = nLength(ORDER, _nbitLength);
+    const { nBitLength, nByteLength } = nLength2(ORDER, _nbitLength);
     if (nByteLength > 2048)
       throw new Error("invalid field: expected ORDER of <= 2048 bytes");
     this.ORDER = ORDER;
@@ -6552,46 +10426,46 @@ var _Field = class {
     Object.freeze(this);
   }
   create(num) {
-    return mod(num, this.ORDER);
+    return mod2(num, this.ORDER);
   }
   isValid(num) {
     if (typeof num !== "bigint")
       throw new TypeError("invalid field element: expected bigint, got " + typeof num);
-    return _0n2 <= num && num < this.ORDER;
+    return _0n8 <= num && num < this.ORDER;
   }
   is0(num) {
-    return num === _0n2;
+    return num === _0n8;
   }
   // is valid and invertible
   isValidNot0(num) {
     return !this.is0(num) && this.isValid(num);
   }
   isOdd(num) {
-    return (num & _1n2) === _1n2;
+    return (num & _1n8) === _1n8;
   }
   neg(num) {
-    return mod(-num, this.ORDER);
+    return mod2(-num, this.ORDER);
   }
   eql(lhs, rhs) {
     return lhs === rhs;
   }
   sqr(num) {
-    return mod(num * num, this.ORDER);
+    return mod2(num * num, this.ORDER);
   }
   add(lhs, rhs) {
-    return mod(lhs + rhs, this.ORDER);
+    return mod2(lhs + rhs, this.ORDER);
   }
   sub(lhs, rhs) {
-    return mod(lhs - rhs, this.ORDER);
+    return mod2(lhs - rhs, this.ORDER);
   }
   mul(lhs, rhs) {
-    return mod(lhs * rhs, this.ORDER);
+    return mod2(lhs * rhs, this.ORDER);
   }
   pow(num, power) {
     return pow(num, power, this.ORDER);
   }
   div(lhs, rhs) {
-    return mod(lhs * invert(rhs, this.ORDER), this.ORDER);
+    return mod2(lhs * invert2(rhs, this.ORDER), this.ORDER);
   }
   // Same as above, but doesn't normalize
   sqrN(num) {
@@ -6607,19 +10481,19 @@ var _Field = class {
     return lhs * rhs;
   }
   inv(num) {
-    return invert(num, this.ORDER);
+    return invert2(num, this.ORDER);
   }
   sqrt(num) {
     let sqrt = FIELD_SQRT.get(this);
     if (!sqrt)
-      FIELD_SQRT.set(this, sqrt = FpSqrt(this.ORDER));
+      FIELD_SQRT.set(this, sqrt = FpSqrt2(this.ORDER));
     return sqrt(this, num);
   }
   toBytes(num) {
-    return this.isLE ? numberToBytesLE(num, this.BYTES) : numberToBytesBE(num, this.BYTES);
+    return this.isLE ? numberToBytesLE2(num, this.BYTES) : numberToBytesBE2(num, this.BYTES);
   }
   fromBytes(bytes, skipValidation = false) {
-    abytes2(bytes);
+    abytes4(bytes);
     const { _lengths: allowedLengths, BYTES, isLE: isLE4, ORDER, _mod: modFromBytes } = this;
     if (allowedLengths) {
       if (bytes.length < 1 || !allowedLengths.includes(bytes.length) || bytes.length > BYTES) {
@@ -6631,9 +10505,9 @@ var _Field = class {
     }
     if (bytes.length !== BYTES)
       throw new Error("Field.fromBytes: expected " + BYTES + " bytes, got " + bytes.length);
-    let scalar = isLE4 ? bytesToNumberLE(bytes) : bytesToNumberBE(bytes);
+    let scalar = isLE4 ? bytesToNumberLE2(bytes) : bytesToNumberBE2(bytes);
     if (modFromBytes)
-      scalar = mod(scalar, ORDER);
+      scalar = mod2(scalar, ORDER);
     if (!skipValidation) {
       if (!this.isValid(scalar))
         throw new Error("invalid field element: outside of range 0..ORDER");
@@ -6642,25 +10516,25 @@ var _Field = class {
   }
   // TODO: we don't need it here, move out to separate fn
   invertBatch(lst) {
-    return FpInvertBatch(this, lst, true);
+    return FpInvertBatch2(this, lst, true);
   }
   // We can't move this out because Fp6, Fp12 implement it
   // and it's unclear what to return in there.
   cmov(a, b, condition) {
-    abool(condition, "condition");
+    abool2(condition, "condition");
     return condition ? b : a;
   }
 };
-function Field(ORDER, opts = {}) {
+function Field2(ORDER, opts = {}) {
   Object.freeze(_Field.prototype);
   return new _Field(ORDER, opts);
 }
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/curves/abstract/curve.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n3 = /* @__PURE__ */ BigInt(0);
-var _1n3 = /* @__PURE__ */ BigInt(1);
-var _4n2 = /* @__PURE__ */ BigInt(4);
+var _0n9 = /* @__PURE__ */ BigInt(0);
+var _1n9 = /* @__PURE__ */ BigInt(1);
+var _4n3 = /* @__PURE__ */ BigInt(4);
 var BLIND_BYTES = 16;
 var BLIND_BITS = 128;
 var FW_WINDOW = 5;
@@ -6674,16 +10548,16 @@ function validatePointCons(Point) {
   afunction(pc.fromHex, "Point.fromHex");
   aobject2(pc.BASE, "Point.BASE");
   aobject2(pc.ZERO, "Point.ZERO");
-  validateField(pc.Fp);
-  validateField(pc.Fn);
+  validateField2(pc.Fp);
+  validateField2(pc.Fn);
 }
-function normalizeZ(c, points) {
+function normalizeZ2(c, points) {
   validatePointCons(c);
-  validateMSMPoints(points, c);
-  const invertedZs = FpInvertBatch(c.Fp, points.map((p) => p.Z));
+  validateMSMPoints2(points, c);
+  const invertedZs = FpInvertBatch2(c.Fp, points.map((p) => p.Z));
   return points.map((p, i) => c.fromAffine(p.toAffine(invertedZs[i])));
 }
-function validateW(W, bits, min = 1) {
+function validateW2(W, bits, min = 1) {
   if (!Number.isSafeInteger(W) || W < min || W > bits)
     throw new Error("invalid window size, expected [" + min + ".." + bits + "], got W=" + W);
 }
@@ -6698,32 +10572,32 @@ function probeRandomBytes(randomBytes6, length) {
   afunction(randomBytes6, "randomBytes");
   try {
     const probe = randomBytes6(length);
-    if (!isBytes2(probe) || probe.length !== length)
+    if (!isBytes4(probe) || probe.length !== length)
       return void 0;
   } catch {
     return void 0;
   }
   return randomBytes6;
 }
-function validateMSMPoints(points, c) {
+function validateMSMPoints2(points, c) {
   aarray(points, "points");
   points.forEach((p, i) => {
     if (!(p instanceof c))
       throw new Error("invalid point at index " + i);
   });
 }
-function validateMSMScalars(scalars, field, maxScalar) {
+function validateMSMScalars2(scalars, field, maxScalar) {
   if (!Array.isArray(scalars))
     throw new Error("array of scalars expected");
   scalars.forEach((s, i) => {
-    const ok = maxScalar === void 0 ? field.isValid(s) : isPosBig(s) && s < maxScalar;
+    const ok = maxScalar === void 0 ? field.isValid(s) : isPosBig2(s) && s < maxScalar;
     if (!ok)
       throw new Error("invalid scalar at index " + i);
   });
 }
-var pointWindowSizes = /* @__PURE__ */ new WeakMap();
+var pointWindowSizes2 = /* @__PURE__ */ new WeakMap();
 function getWindowSize(P) {
-  return pointWindowSizes.get(P) || 1;
+  return pointWindowSizes2.get(P) || 1;
 }
 function oddMultiples(p, size) {
   const dbl = p.double();
@@ -6737,16 +10611,16 @@ function wnafDigits(n, W) {
   const half = size / 2;
   const mask = BigInt(size - 1);
   const d = [];
-  while (n > _0n3) {
+  while (n > _0n9) {
     let w = 0;
-    if (n & _1n3) {
+    if (n & _1n9) {
       w = Number(n & mask);
       if (w >= half)
         w -= size;
       n -= BigInt(w);
     }
     d.push(w);
-    n >>= _1n3;
+    n >>= _1n9;
   }
   return d;
 }
@@ -6761,11 +10635,11 @@ function signedWindowDigits(n, W, windows) {
     n >>= shiftBy;
     if (v > half) {
       v -= size;
-      n += _1n3;
+      n += _1n9;
     }
     d.push(v);
   }
-  if (n !== _0n3)
+  if (n !== _0n9)
     throw new Error("invalid wnaf");
   return d;
 }
@@ -6886,7 +10760,7 @@ var ScalarMultiplier = class {
   // Uses inRange instead of Fn.isValidNot0: validateField() only certifies the arithmetic subset.
   validateMulInput(point, scalar) {
     this.assertPoint(point);
-    if (!inRange(scalar, _1n3, this.Point.Fn.ORDER))
+    if (!inRange2(scalar, _1n9, this.Point.Fn.ORDER))
       throw new Error("invalid scalar");
   }
   // Constant-time dispatch shared by mulCT / mulCTBlinded. Un-precomputed points (W===1, e.g.
@@ -6908,10 +10782,10 @@ var ScalarMultiplier = class {
       throw new Error("randomBytes is required for scalar blinding");
     const bits = this.Point.Fn.BITS + BLIND_BITS;
     const blind = this.randomBytes(BLIND_BYTES);
-    if (!isBytes2(blind) || blind.length !== BLIND_BYTES)
+    if (!isBytes4(blind) || blind.length !== BLIND_BYTES)
       throw new Error("randomBytes returned invalid byte array");
     blind[0] = blind[0] & 63 | 128;
-    const n = scalar + bytesToNumberBE(blind) * this.Point.Fn.ORDER;
+    const n = scalar + bytesToNumberBE2(blind) * this.Point.Fn.ORDER;
     return this.runCT(point, n, bits, transform);
   }
   /**
@@ -6932,7 +10806,7 @@ var ScalarMultiplier = class {
   fixedWindowCT(point, n, bits) {
     const W = FW_WINDOW;
     const size = 1 << W;
-    const mask = bitMask(W);
+    const mask = bitMask2(W);
     const table = new Array(size);
     table[0] = this.ZERO;
     for (let i = 1; i < size; i++)
@@ -6954,7 +10828,7 @@ var ScalarMultiplier = class {
   shouldBlind(point, cofactor) {
     if (this.randomBytes === void 0)
       return false;
-    if (cofactor === _1n3)
+    if (cofactor === _1n9)
       return true;
     if (point !== this.BASE)
       return false;
@@ -6967,7 +10841,7 @@ var ScalarMultiplier = class {
   }
   mulUnsafe(point, scalar, transform) {
     this.assertPoint(point);
-    if (!isPosBig(scalar))
+    if (!isPosBig2(scalar))
       throw new Error("invalid scalar");
     const W = getWindowSize(point);
     if (W === 1 || scalar >= this.Point.Fn.ORDER)
@@ -6981,10 +10855,10 @@ var ScalarMultiplier = class {
   // W is additionally capped so tables stay under ~2 GiB ({@link TABLE_BYTES_MAX}).
   setWindowSize(point, W) {
     this.assertPoint(point);
-    validateW(W, this.bits);
+    validateW2(W, this.bits);
     const windows = Math.ceil((this.bits + BLIND_BITS) / W) + 1;
     validateTableBytes(windows * 2 ** (W - 1), this.Point.Fp.BYTES);
-    pointWindowSizes.set(point, W);
+    pointWindowSizes2.set(point, W);
     this.wnafPrecomputes.delete(point);
   }
   // True when a window size is set: tables themselves are built lazily on first multiply.
@@ -6994,23 +10868,23 @@ var ScalarMultiplier = class {
 };
 function mulAddUnsafe(c, points, scalars, allowOversized = false) {
   validatePointCons(c);
-  validateMSMPoints(points, c);
-  abool(allowOversized, "allowOversized");
-  validateMSMScalars(scalars, c.Fn, allowOversized ? c.Fn.ORDER ** _4n2 : void 0);
+  validateMSMPoints2(points, c);
+  abool2(allowOversized, "allowOversized");
+  validateMSMScalars2(scalars, c.Fn, allowOversized ? c.Fn.ORDER ** _4n3 : void 0);
   if (points.length !== scalars.length)
     throw new Error("arrays of points and scalars must have equal length");
   const tables = points.map((p) => oddMultiples(p, 4));
   const digits = scalars.map((n) => wnafDigits(n, 4));
   return wnafWalk(c.ZERO, tables, digits);
 }
-function createField(order, field, isLE4) {
+function createField2(order, field, isLE4) {
   if (field) {
     if (field.ORDER !== order)
       throw new Error("Field.ORDER must match order: Fp == p, Fn == n");
-    validateField(field);
+    validateField2(field);
     return field;
   } else {
-    return Field(order, { isLE: isLE4 });
+    return Field2(order, { isLE: isLE4 });
   }
 }
 function createCurveFields(type, CURVE, curveOpts = {}, FpFnLE) {
@@ -7020,14 +10894,14 @@ function createCurveFields(type, CURVE, curveOpts = {}, FpFnLE) {
     FpFnLE = type === "edwards";
   if (!CURVE || typeof CURVE !== "object")
     throw new Error(`expected valid ${type} CURVE object`);
-  validateObject(curveOpts);
+  validateObject2(curveOpts);
   for (const p of ["p", "n", "h"]) {
     const val = CURVE[p];
-    if (!(isPosBig(val) && val !== _0n3))
+    if (!(isPosBig2(val) && val !== _0n9))
       throw new Error(`CURVE.${p} must be positive bigint`);
   }
-  const Fp2 = createField(CURVE.p, curveOpts.Fp, FpFnLE);
-  const Fn2 = createField(CURVE.n, curveOpts.Fn, FpFnLE);
+  const Fp2 = createField2(CURVE.p, curveOpts.Fp, FpFnLE);
+  const Fn2 = createField2(CURVE.n, curveOpts.Fn, FpFnLE);
   const _b = type === "weierstrass" ? "b" : "d";
   const params = ["Gx", "Gy", "a", _b];
   for (const p of params) {
@@ -7046,32 +10920,32 @@ function createKeygen(randomSecretKey, getPublicKey) {
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/curves/abstract/edwards.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n4 = /* @__PURE__ */ BigInt(0);
-var _1n4 = /* @__PURE__ */ BigInt(1);
-var _2n2 = /* @__PURE__ */ BigInt(2);
-var _4n3 = /* @__PURE__ */ BigInt(4);
-var _8n2 = /* @__PURE__ */ BigInt(8);
-function isEdValidXY(Fp2, CURVE, x, y) {
+var _0n10 = /* @__PURE__ */ BigInt(0);
+var _1n10 = /* @__PURE__ */ BigInt(1);
+var _2n6 = /* @__PURE__ */ BigInt(2);
+var _4n4 = /* @__PURE__ */ BigInt(4);
+var _8n5 = /* @__PURE__ */ BigInt(8);
+function isEdValidXY2(Fp2, CURVE, x, y) {
   const x2 = Fp2.sqr(x);
   const y2 = Fp2.sqr(y);
   const left = Fp2.add(Fp2.mul(CURVE.a, x2), y2);
   const right = Fp2.add(Fp2.ONE, Fp2.mul(CURVE.d, Fp2.mul(x2, y2)));
   return Fp2.eql(left, right);
 }
-function edwards(params, extraOpts = {}) {
-  validateObject(extraOpts, {}, {}, "extraOpts");
+function edwards2(params, extraOpts = {}) {
+  validateObject2(extraOpts, {}, {}, "extraOpts");
   const opts = extraOpts;
   const validated = createCurveFields("edwards", params, opts, opts.FpFnLE);
   const { Fp: Fp2, Fn: Fn2 } = validated;
   let CURVE = validated.CURVE;
   const { h: cofactor } = CURVE;
-  if (FpLegendre(Fp2, CURVE.a) !== 1)
+  if (FpLegendre2(Fp2, CURVE.a) !== 1)
     throw new Error("edwards: CURVE.a must be a square in Fp for complete addition formulas");
-  if (FpLegendre(Fp2, CURVE.d) !== -1)
+  if (FpLegendre2(Fp2, CURVE.d) !== -1)
     throw new Error("edwards: CURVE.d must be a non-square in Fp for complete addition formulas");
-  validateObject(opts, {}, { uvRatio: "function", randomBytes: "function" });
-  const randomBytes6 = opts.randomBytes === void 0 ? randomBytes2 : opts.randomBytes;
-  const MASK = _2n2 << BigInt(Fp2.BYTES * 8) - _1n4;
+  validateObject2(opts, {}, { uvRatio: "function", randomBytes: "function" });
+  const randomBytes6 = opts.randomBytes === void 0 ? randomBytes4 : opts.randomBytes;
+  const MASK = _2n6 << BigInt(Fp2.BYTES * 8) - _1n10;
   function isOdd(n) {
     if (!Fp2.isOdd)
       throw new Error("Field does not have .isOdd()");
@@ -7081,15 +10955,15 @@ function edwards(params, extraOpts = {}) {
     try {
       return { isValid: true, value: Fp2.sqrt(Fp2.div(u, v)) };
     } catch (e) {
-      return { isValid: false, value: _0n4 };
+      return { isValid: false, value: _0n10 };
     }
   } : opts.uvRatio;
-  if (!isEdValidXY(Fp2, CURVE, CURVE.Gx, CURVE.Gy))
+  if (!isEdValidXY2(Fp2, CURVE, CURVE.Gx, CURVE.Gy))
     throw new Error("bad curve params: generator point");
   const mulA = Fp2.eql(CURVE.a, Fp2.neg(Fp2.ONE)) ? (x) => Fp2.neg(x) : Fp2.eql(CURVE.a, Fp2.ONE) ? (x) => x : (x) => Fp2.mul(CURVE.a, x);
   function acoord(title, n, banZero = false) {
-    const min = banZero ? _1n4 : _0n4;
-    aInRange("coordinate " + title, n, min, MASK);
+    const min = banZero ? _1n10 : _0n10;
+    aInRange2("coordinate " + title, n, min, MASK);
     return n;
   }
   function aedpoint(other) {
@@ -7132,14 +11006,14 @@ function edwards(params, extraOpts = {}) {
     static fromBytes(bytes, zip215 = false) {
       const len = Fp2.BYTES;
       const { a, d } = CURVE;
-      bytes = copyBytes2(abytes2(bytes, len, "point"));
-      abool(zip215, "zip215");
-      const normed = copyBytes2(bytes);
+      bytes = copyBytes4(abytes4(bytes, len, "point"));
+      abool2(zip215, "zip215");
+      const normed = copyBytes4(bytes);
       const lastByte = bytes[len - 1];
       normed[len - 1] = lastByte & ~128;
-      const y = bytesToNumberLE(normed);
+      const y = bytesToNumberLE2(normed);
       const max = zip215 ? MASK : Fp2.ORDER;
-      aInRange("point.y", y, _0n4, max);
+      aInRange2("point.y", y, _0n10, max);
       const y2 = Fp2.sqr(y);
       const u = Fp2.sub(y2, Fp2.ONE);
       const v = Fp2.sub(Fp2.mulN(d, y2), a);
@@ -7155,7 +11029,7 @@ function edwards(params, extraOpts = {}) {
       return Point.fromAffine({ x, y });
     }
     static fromHex(hex, zip215 = false) {
-      return Point.fromBytes(hexToBytes2(hex), zip215);
+      return Point.fromBytes(hexToBytes3(hex), zip215);
     }
     get x() {
       return this.toAffine().x;
@@ -7166,7 +11040,7 @@ function edwards(params, extraOpts = {}) {
     precompute(windowSize = 6, isLazy = true) {
       wnaf.setWindowSize(this, windowSize);
       if (!isLazy)
-        this.multiply(_2n2);
+        this.multiply(_2n6);
       return this;
     }
     // Useful in fromAffine() - not for fromBytes(), which always created valid points.
@@ -7214,7 +11088,7 @@ function edwards(params, extraOpts = {}) {
       const { X: X1, Y: Y1, Z: Z1 } = this;
       const A = Fp2.sqr(X1);
       const B = Fp2.sqr(Y1);
-      const C = Fp2.mul(Fp2.sqr(Z1), _2n2);
+      const C = Fp2.mul(Fp2.sqr(Z1), _2n6);
       const D = mulA(A);
       const x1y1 = Fp2.addN(X1, Y1);
       const E = Fp2.sub(Fp2.subN(Fp2.sqr(x1y1), A), B);
@@ -7268,9 +11142,9 @@ function edwards(params, extraOpts = {}) {
     multiplyUnsafe(scalar) {
       if (!Fn2.isValid(scalar))
         throw new RangeError("invalid scalar: expected 0 <= sc < curve.n");
-      if (scalar === _0n4)
+      if (scalar === _0n10)
         return Point.ZERO;
-      if (this.is0() || scalar === _1n4)
+      if (this.is0() || scalar === _1n10)
         return this;
       return wnaf.mulUnsafe(this, scalar, normalize);
     }
@@ -7296,7 +11170,7 @@ function edwards(params, extraOpts = {}) {
       const { X, Y, Z } = p;
       const is0 = p.is0();
       if (iz == null)
-        iz = is0 ? Fp2.create(_8n2) : Fp2.inv(Z);
+        iz = is0 ? Fp2.create(_8n5) : Fp2.inv(Z);
       const x = Fp2.mul(X, iz);
       const y = Fp2.mul(Y, iz);
       const zz = Fp2.mul(Z, iz);
@@ -7307,13 +11181,13 @@ function edwards(params, extraOpts = {}) {
       return { x, y };
     }
     clearCofactor() {
-      if (cofactor === _1n4)
+      if (cofactor === _1n10)
         return this;
-      if (cofactor === _2n2)
+      if (cofactor === _2n6)
         return this.double();
-      if (cofactor === _4n3)
+      if (cofactor === _4n4)
         return this.double().double();
-      if (cofactor === _8n2)
+      if (cofactor === _8n5)
         return this.double().double().double();
       return this.multiplyUnsafe(cofactor);
     }
@@ -7324,13 +11198,13 @@ function edwards(params, extraOpts = {}) {
       return bytes;
     }
     toHex() {
-      return bytesToHex2(this.toBytes());
+      return bytesToHex3(this.toBytes());
     }
     toString() {
       return `<Point ${this.is0() ? "ZERO" : this.toHex()}>`;
     }
   }
-  const normalize = (points) => normalizeZ(Point, points);
+  const normalize = (points) => normalizeZ2(Point, points);
   const wnaf = new ScalarMultiplier(Point, randomBytes6);
   if (wnaf.bits >= 6)
     Point.BASE.precompute(6);
@@ -7341,11 +11215,11 @@ function edwards(params, extraOpts = {}) {
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/curves/abstract/montgomery.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n5 = /* @__PURE__ */ BigInt(0);
-var _1n5 = /* @__PURE__ */ BigInt(1);
-var _2n3 = /* @__PURE__ */ BigInt(2);
+var _0n11 = /* @__PURE__ */ BigInt(0);
+var _1n11 = /* @__PURE__ */ BigInt(1);
+var _2n7 = /* @__PURE__ */ BigInt(2);
 function cmask(P, swap) {
-  return P + swap - (swap >> _1n5 << _1n5);
+  return P + swap - (swap >> _1n11 << _1n11);
 }
 function cswap(P) {
   const offset = BigInt(6) * P;
@@ -7356,8 +11230,8 @@ function cswap(P) {
     return { x_2: a, x_3: sum - a };
   };
 }
-function validateOpts(curve) {
-  validateObject(curve, {
+function validateOpts2(curve) {
+  validateObject2(curve, {
     P: "bigint",
     type: "string",
     adjustScalarBytes: "function",
@@ -7368,49 +11242,49 @@ function validateOpts(curve) {
   });
   return Object.freeze({ ...curve });
 }
-function montgomery(curveDef) {
-  const CURVE = validateOpts(curveDef);
+function montgomery2(curveDef) {
+  const CURVE = validateOpts2(curveDef);
   const { P, type, adjustScalarBytes: adjustScalarBytes3, powPminus2, randomBytes: rand } = CURVE;
   const mulBaseHook = CURVE.scalarMultBase;
   const is25519 = type === "x25519";
   if (!is25519 && type !== "x448")
     throw new Error("invalid type");
-  const randomBytes_ = rand === void 0 ? randomBytes2 : rand;
+  const randomBytes_ = rand === void 0 ? randomBytes4 : rand;
   const montgomeryBits = is25519 ? 255 : 448;
   const swap = cswap(P);
   const fieldLen = is25519 ? 32 : 56;
   const Gu = is25519 ? BigInt(9) : BigInt(5);
   const a24 = is25519 ? BigInt(121665) : BigInt(39081);
-  const minScalar = is25519 ? _2n3 ** BigInt(254) : _2n3 ** BigInt(447);
-  const maxAdded = is25519 ? BigInt(8) * (_2n3 ** BigInt(251) - _1n5) : BigInt(4) * (_2n3 ** BigInt(445) - _1n5);
-  const maxScalar = minScalar + maxAdded + _1n5;
-  const modP = (n) => mod(n, P);
+  const minScalar = is25519 ? _2n7 ** BigInt(254) : _2n7 ** BigInt(447);
+  const maxAdded = is25519 ? BigInt(8) * (_2n7 ** BigInt(251) - _1n11) : BigInt(4) * (_2n7 ** BigInt(445) - _1n11);
+  const maxScalar = minScalar + maxAdded + _1n11;
+  const modP = (n) => mod2(n, P);
   const GuBytes = encodeU(Gu);
   function encodeU(u) {
-    return numberToBytesLE(modP(u), fieldLen);
+    return numberToBytesLE2(modP(u), fieldLen);
   }
   function decodeU(u) {
-    const _u = copyBytes2(abytes2(u, fieldLen, "uCoordinate"));
+    const _u = copyBytes4(abytes4(u, fieldLen, "uCoordinate"));
     if (is25519)
       _u[31] &= 127;
-    return modP(bytesToNumberLE(_u));
+    return modP(bytesToNumberLE2(_u));
   }
   function decodeScalar(scalar) {
-    return bytesToNumberLE(adjustScalarBytes3(copyBytes2(abytes2(scalar, fieldLen, "scalar"))));
+    return bytesToNumberLE2(adjustScalarBytes3(copyBytes4(abytes4(scalar, fieldLen, "scalar"))));
   }
   const lowOrderU = new Set(is25519 ? [
-    _0n5,
-    _1n5,
-    P - _1n5,
+    _0n11,
+    _1n11,
+    P - _1n11,
     BigInt("325606250916557431795983626356110631294008115727848805560023387167927233504"),
     BigInt("39382357235489614581723060781553021112529911719440698176882885853963445705823")
-  ] : [_0n5, _1n5, P - _1n5]);
+  ] : [_0n11, _1n11, P - _1n11]);
   function scalarMult(scalar, u) {
     const pointU = decodeU(u);
     if (lowOrderU.has(pointU))
       throw new Error("invalid private or public key received");
     const pu = montgomeryLadder(pointU, decodeScalar(scalar));
-    if (pu === _0n5)
+    if (pu === _0n11)
       throw new Error("invalid private or public key received");
     return encodeU(pu);
   }
@@ -7418,25 +11292,25 @@ function montgomery(curveDef) {
     if (mulBaseHook === void 0)
       return scalarMult(scalar, GuBytes);
     const k = decodeScalar(scalar);
-    aInRange("scalar", k, minScalar, maxScalar);
+    aInRange2("scalar", k, minScalar, maxScalar);
     const pu = modP(mulBaseHook(k));
-    if (pu === _0n5)
+    if (pu === _0n11)
       throw new Error("invalid private or public key received");
     return encodeU(pu);
   }
   const getPublicKey = scalarMultBase;
   const getSharedSecret = scalarMult;
   function montgomeryLadder(u, scalar) {
-    aInRange("u", u, _0n5, P);
-    aInRange("scalar", scalar, minScalar, maxScalar);
+    aInRange2("u", u, _0n11, P);
+    aInRange2("scalar", scalar, minScalar, maxScalar);
     const k = scalar;
     const x_1 = u;
-    let x_2 = _1n5;
-    let z_2 = _0n5;
+    let x_2 = _1n11;
+    let z_2 = _0n11;
     let x_3 = u;
-    let z_3 = _1n5;
-    const kx = k ^ k >> _1n5;
-    for (let t = BigInt(montgomeryBits - 1); t >= _0n5; t--) {
+    let z_3 = _1n11;
+    const kx = k ^ k >> _1n11;
+    for (let t = BigInt(montgomeryBits - 1); t >= _0n11; t--) {
       const mask2 = cmask(P, kx >> t);
       ({ x_2, x_3 } = swap(mask2, x_2, x_3));
       ({ x_2: z_2, x_3: z_3 } = swap(mask2, z_2, z_3));
@@ -7469,7 +11343,7 @@ function montgomery(curveDef) {
   };
   const randomSecretKey = (seed) => {
     seed = seed === void 0 ? randomBytes_(fieldLen) : seed;
-    abytes2(seed, lengths.seed, "seed");
+    abytes4(seed, lengths.seed, "seed");
     return seed;
   };
   const utils = { randomSecretKey };
@@ -7489,87 +11363,87 @@ function montgomery(curveDef) {
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/curves/ed25519.js
 /*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n6 = /* @__PURE__ */ BigInt(0);
-var _1n6 = /* @__PURE__ */ BigInt(1);
-var _2n4 = /* @__PURE__ */ BigInt(2);
-var _3n2 = /* @__PURE__ */ BigInt(3);
-var _5n2 = /* @__PURE__ */ BigInt(5);
-var _8n3 = /* @__PURE__ */ BigInt(8);
-var ed25519_CURVE_p = /* @__PURE__ */ BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed");
-var ed25519_CURVE = /* @__PURE__ */ (() => ({
-  p: ed25519_CURVE_p,
+var _0n12 = /* @__PURE__ */ BigInt(0);
+var _1n12 = /* @__PURE__ */ BigInt(1);
+var _2n8 = /* @__PURE__ */ BigInt(2);
+var _3n4 = /* @__PURE__ */ BigInt(3);
+var _5n4 = /* @__PURE__ */ BigInt(5);
+var _8n6 = /* @__PURE__ */ BigInt(8);
+var ed25519_CURVE_p2 = /* @__PURE__ */ BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed");
+var ed25519_CURVE2 = /* @__PURE__ */ (() => ({
+  p: ed25519_CURVE_p2,
   n: BigInt("0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed"),
-  h: _8n3,
+  h: _8n6,
   a: BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec"),
   d: BigInt("0x52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3"),
   Gx: BigInt("0x216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a"),
   Gy: BigInt("0x6666666666666666666666666666666666666666666666666666666666666658")
 }))();
-function ed25519_pow_2_252_3(x) {
+function ed25519_pow_2_252_32(x) {
   const _10n = BigInt(10), _20n = BigInt(20), _40n = BigInt(40), _80n = BigInt(80);
-  const P = ed25519_CURVE_p;
+  const P = ed25519_CURVE_p2;
   const x2 = x * x % P;
   const b2 = x2 * x % P;
-  const b4 = pow2(b2, _2n4, P) * b2 % P;
-  const b5 = pow2(b4, _1n6, P) * x % P;
-  const b10 = pow2(b5, _5n2, P) * b5 % P;
-  const b20 = pow2(b10, _10n, P) * b10 % P;
-  const b40 = pow2(b20, _20n, P) * b20 % P;
-  const b80 = pow2(b40, _40n, P) * b40 % P;
-  const b160 = pow2(b80, _80n, P) * b80 % P;
-  const b240 = pow2(b160, _80n, P) * b80 % P;
-  const b250 = pow2(b240, _10n, P) * b10 % P;
-  const pow_p_5_8 = pow2(b250, _2n4, P) * x % P;
+  const b4 = pow22(b2, _2n8, P) * b2 % P;
+  const b5 = pow22(b4, _1n12, P) * x % P;
+  const b10 = pow22(b5, _5n4, P) * b5 % P;
+  const b20 = pow22(b10, _10n, P) * b10 % P;
+  const b40 = pow22(b20, _20n, P) * b20 % P;
+  const b80 = pow22(b40, _40n, P) * b40 % P;
+  const b160 = pow22(b80, _80n, P) * b80 % P;
+  const b240 = pow22(b160, _80n, P) * b80 % P;
+  const b250 = pow22(b240, _10n, P) * b10 % P;
+  const pow_p_5_8 = pow22(b250, _2n8, P) * x % P;
   return { pow_p_5_8, b2 };
 }
-function adjustScalarBytes(bytes) {
+function adjustScalarBytes2(bytes) {
   bytes[0] &= 248;
   bytes[31] &= 127;
   bytes[31] |= 64;
   return bytes;
 }
-var ED25519_SQRT_M1 = /* @__PURE__ */ BigInt("19681161376707505956807079304988542015446066515923890162744021073123829784752");
-function uvRatio(u, v) {
-  const P = ed25519_CURVE_p;
-  const v3 = mod(v * v * v, P);
-  const v7 = mod(v3 * v3 * v, P);
-  const pow3 = ed25519_pow_2_252_3(u * v7).pow_p_5_8;
-  let x = mod(u * v3 * pow3, P);
-  const vx2 = mod(v * x * x, P);
+var ED25519_SQRT_M12 = /* @__PURE__ */ BigInt("19681161376707505956807079304988542015446066515923890162744021073123829784752");
+function uvRatio2(u, v) {
+  const P = ed25519_CURVE_p2;
+  const v3 = mod2(v * v * v, P);
+  const v7 = mod2(v3 * v3 * v, P);
+  const pow3 = ed25519_pow_2_252_32(u * v7).pow_p_5_8;
+  let x = mod2(u * v3 * pow3, P);
+  const vx2 = mod2(v * x * x, P);
   const root1 = x;
-  const root2 = mod(x * ED25519_SQRT_M1, P);
+  const root2 = mod2(x * ED25519_SQRT_M12, P);
   const useRoot1 = vx2 === u;
-  const useRoot2 = vx2 === mod(-u, P);
-  const noRoot = vx2 === mod(-u * ED25519_SQRT_M1, P);
+  const useRoot2 = vx2 === mod2(-u, P);
+  const noRoot = vx2 === mod2(-u * ED25519_SQRT_M12, P);
   if (useRoot1)
     x = root1;
   if (useRoot2 || noRoot)
     x = root2;
-  if (isNegativeLE(x, P))
-    x = mod(-x, P);
+  if (isNegativeLE2(x, P))
+    x = mod2(-x, P);
   return { isValid: useRoot1 || useRoot2, value: x };
 }
-var ed25519_Point = /* @__PURE__ */ edwards(ed25519_CURVE, { uvRatio });
-var x25519 = /* @__PURE__ */ (() => {
-  const P = ed25519_CURVE_p;
+var ed25519_Point = /* @__PURE__ */ edwards2(ed25519_CURVE2, { uvRatio: uvRatio2 });
+var x255192 = /* @__PURE__ */ (() => {
+  const P = ed25519_CURVE_p2;
   const powPminus2 = (x) => {
-    const { pow_p_5_8, b2 } = ed25519_pow_2_252_3(x);
-    return mod(pow2(pow_p_5_8, _3n2, P) * b2, P);
+    const { pow_p_5_8, b2 } = ed25519_pow_2_252_32(x);
+    return mod2(pow22(pow_p_5_8, _3n4, P) * b2, P);
   };
-  return montgomery({
+  return montgomery2({
     P,
     type: "x25519",
     powPminus2,
-    adjustScalarBytes,
+    adjustScalarBytes: adjustScalarBytes2,
     // ~3x faster fixed-base: [k]B on the birationally-equivalent Edwards curve using cached
     // base tables, mapped back via u = (1+y)/(1-y) = (Z+Y)/(Z-Y) with one Fermat inversion.
     // Same construction as libsodium's crypto_scalarmult_curve25519_base.
     scalarMultBase: (k) => {
-      const kn = mod(k, ed25519_Point.Fn.ORDER);
-      if (kn === _0n6)
-        return _0n6;
+      const kn = mod2(k, ed25519_Point.Fn.ORDER);
+      if (kn === _0n12)
+        return _0n12;
       const p = ed25519_Point.BASE.multiply(kn);
-      return mod((p.Z + p.Y) * powPminus2(mod(p.Z - p.Y, P)), P);
+      return mod2((p.Z + p.Y) * powPminus2(mod2(p.Z - p.Y, P)), P);
     }
   });
 })();
@@ -7579,10 +11453,10 @@ var PK = 32;
 var X25519_NAME = "25519";
 function x25519Keygen(rng) {
   const sk = rng(32);
-  return { secretKey: sk, publicKey: x25519.getPublicKey(sk) };
+  return { secretKey: sk, publicKey: x255192.getPublicKey(sk) };
 }
 function x25519Dh(ourSec, theirPub) {
-  return x25519.getSharedSecret(ourSec, theirPub);
+  return x255192.getSharedSecret(ourSec, theirPub);
 }
 function dhPubKeyLen() {
   return PK;
@@ -8228,16 +12102,16 @@ var BSIGMA = /* @__PURE__ */ Uint8Array.from([
 ]);
 function G1s(a, b, c, d, x) {
   a = a + b + x | 0;
-  d = rotr(d ^ a, 16);
+  d = rotr2(d ^ a, 16);
   c = c + d | 0;
-  b = rotr(b ^ c, 12);
+  b = rotr2(b ^ c, 12);
   return { a, b, c, d };
 }
 function G2s(a, b, c, d, x) {
   a = a + b + x | 0;
-  d = rotr(d ^ a, 8);
+  d = rotr2(d ^ a, 8);
   c = c + d | 0;
-  b = rotr(b ^ c, 7);
+  b = rotr2(b ^ c, 7);
   return { a, b, c, d };
 }
 
@@ -8267,17 +12141,17 @@ function G1b(a, b, c, d, msg, x) {
   let Bl = BBUF[2 * b], Bh = BBUF[2 * b + 1];
   let Cl = BBUF[2 * c], Ch = BBUF[2 * c + 1];
   let Dl = BBUF[2 * d], Dh = BBUF[2 * d + 1];
-  const ll = add3L(Al, Bl, Xl);
-  Ah = add3H(ll, Ah, Bh, Xh);
+  const ll = add3L2(Al, Bl, Xl);
+  Ah = add3H2(ll, Ah, Bh, Xh);
   Al = ll | 0;
   let xh = Dh ^ Ah, xl = Dl ^ Al;
   Dh = rotr32H(xh, xl);
   Dl = rotr32L(xh, xl);
-  ({ h: Ch, l: Cl } = add(Ch, Cl, Dh, Dl));
+  ({ h: Ch, l: Cl } = add2(Ch, Cl, Dh, Dl));
   xh = Bh ^ Ch;
   xl = Bl ^ Cl;
-  Bh = rotrSH(xh, xl, 24);
-  Bl = rotrSL(xh, xl, 24);
+  Bh = rotrSH2(xh, xl, 24);
+  Bl = rotrSL2(xh, xl, 24);
   BBUF[2 * a] = Al;
   BBUF[2 * a + 1] = Ah;
   BBUF[2 * b] = Bl;
@@ -8293,17 +12167,17 @@ function G2b(a, b, c, d, msg, x) {
   let Bl = BBUF[2 * b], Bh = BBUF[2 * b + 1];
   let Cl = BBUF[2 * c], Ch = BBUF[2 * c + 1];
   let Dl = BBUF[2 * d], Dh = BBUF[2 * d + 1];
-  const ll = add3L(Al, Bl, Xl);
-  Ah = add3H(ll, Ah, Bh, Xh);
+  const ll = add3L2(Al, Bl, Xl);
+  Ah = add3H2(ll, Ah, Bh, Xh);
   Al = ll | 0;
   let xh = Dh ^ Ah, xl = Dl ^ Al;
-  Dh = rotrSH(xh, xl, 16);
-  Dl = rotrSL(xh, xl, 16);
-  ({ h: Ch, l: Cl } = add(Ch, Cl, Dh, Dl));
+  Dh = rotrSH2(xh, xl, 16);
+  Dl = rotrSL2(xh, xl, 16);
+  ({ h: Ch, l: Cl } = add2(Ch, Cl, Dh, Dl));
   xh = Bh ^ Ch;
   xl = Bl ^ Cl;
-  Bh = rotrBH(xh, xl, 63);
-  Bl = rotrBL(xh, xl, 63);
+  Bh = rotrBH2(xh, xl, 63);
+  Bl = rotrBL2(xh, xl, 63);
   BBUF[2 * a] = Al;
   BBUF[2 * a + 1] = Ah;
   BBUF[2 * b] = Bl;
@@ -8314,16 +12188,16 @@ function G2b(a, b, c, d, msg, x) {
   BBUF[2 * d + 1] = Dh;
 }
 function checkBlake2Opts(outputLen, opts = {}, keyLen, saltLen, persLen) {
-  anumber(keyLen);
+  anumber3(keyLen);
   if (outputLen <= 0 || outputLen > keyLen)
     throw new Error('"dkLen" must be 1..' + keyLen + ", got " + outputLen);
   const { key, salt, personalization } = opts;
   if (key !== void 0 && (key.length < 1 || key.length > keyLen))
     throw new Error('"key" expected to be undefined or of length=1..' + keyLen);
   if (salt !== void 0)
-    abytes(salt, saltLen, "salt");
+    abytes3(salt, saltLen, "salt");
   if (personalization !== void 0)
-    abytes(personalization, persLen, "personalization");
+    abytes3(personalization, persLen, "personalization");
 }
 var _BLAKE2 = class {
   buffer;
@@ -8336,16 +12210,16 @@ var _BLAKE2 = class {
   outputLen;
   canXOF = false;
   constructor(blockLen, outputLen) {
-    anumber(blockLen);
-    anumber(outputLen);
+    anumber3(blockLen);
+    anumber3(outputLen);
     this.blockLen = blockLen;
     this.outputLen = outputLen;
     this.buffer = new Uint8Array(blockLen);
-    this.buffer32 = u32(this.buffer);
+    this.buffer32 = u322(this.buffer);
   }
   update(data) {
-    aexists(this);
-    abytes(data);
+    aexists3(this);
+    abytes3(data);
     const { blockLen, buffer, buffer32 } = this;
     const len = data.length;
     const offset = data.byteOffset;
@@ -8377,8 +12251,8 @@ var _BLAKE2 = class {
     return this;
   }
   digestInto(out) {
-    aexists(this);
-    aoutput(out, this);
+    aexists3(this);
+    aoutput3(out, this);
     if (out.byteOffset & 3)
       throw new RangeError('"output" expected 4-byte aligned byteOffset, got ' + out.byteOffset);
     const { pos, buffer32 } = this;
@@ -8388,7 +12262,7 @@ var _BLAKE2 = class {
     this.compress(buffer32, 0, true);
     swap32IfBE(buffer32);
     const state = this.get();
-    const out32 = out === this.buffer ? buffer32 : u32(out);
+    const out32 = out === this.buffer ? buffer32 : u322(out);
     const full = Math.floor(this.outputLen / 4);
     for (let i = 0; i < full; i++)
       out32[i] = swap8IfBE(state[i]);
@@ -8442,28 +12316,28 @@ var _BLAKE2b = class extends _BLAKE2 {
   v7l = B2B_IV[14] | 0;
   v7h = B2B_IV[15] | 0;
   constructor(opts = {}) {
-    opts = checkOpts({}, opts);
+    opts = checkOpts2({}, opts);
     const olen = opts.dkLen === void 0 ? 64 : opts.dkLen;
     super(128, olen);
     checkBlake2Opts(olen, opts, 64, 16, 16);
     let { key, personalization, salt } = opts;
     let keyLength = 0;
     if (key !== void 0) {
-      abytes(key, void 0, "key");
+      abytes3(key, void 0, "key");
       keyLength = key.length;
     }
     this.v0l ^= this.outputLen | keyLength << 8 | 1 << 16 | 1 << 24;
     if (salt !== void 0) {
-      abytes(salt, void 0, "salt");
-      const slt = u32(copyBytes(salt));
+      abytes3(salt, void 0, "salt");
+      const slt = u322(copyBytes3(salt));
       this.v4l ^= swap8IfBE(slt[0]);
       this.v4h ^= swap8IfBE(slt[1]);
       this.v5l ^= swap8IfBE(slt[2]);
       this.v5h ^= swap8IfBE(slt[3]);
     }
     if (personalization !== void 0) {
-      abytes(personalization, void 0, "personalization");
-      const pers = u32(copyBytes(personalization));
+      abytes3(personalization, void 0, "personalization");
+      const pers = u322(copyBytes3(personalization));
       this.v6l ^= swap8IfBE(pers[0]);
       this.v6h ^= swap8IfBE(pers[1]);
       this.v7l ^= swap8IfBE(pers[2]);
@@ -8473,7 +12347,7 @@ var _BLAKE2b = class extends _BLAKE2 {
       const tmp = new Uint8Array(this.blockLen);
       tmp.set(key);
       this.update(tmp);
-      clean(tmp);
+      clean3(tmp);
     }
   }
   // prettier-ignore
@@ -8565,15 +12439,15 @@ var _BLAKE2b = class extends _BLAKE2 {
     this.v6h ^= BBUF[13] ^ BBUF[29];
     this.v7l ^= BBUF[14] ^ BBUF[30];
     this.v7h ^= BBUF[15] ^ BBUF[31];
-    clean(BBUF);
+    clean3(BBUF);
   }
   destroy() {
     this.destroyed = true;
-    clean(this.buffer32);
+    clean3(this.buffer32);
     this.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
 };
-var blake2b = /* @__PURE__ */ createHasher((opts) => new _BLAKE2b(opts));
+var blake2b = /* @__PURE__ */ createHasher2((opts) => new _BLAKE2b(opts));
 function _compress(s, offset, msg, rounds, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15) {
   let j = 0;
   for (let i = 0; i < rounds; i++) {
@@ -8596,7 +12470,7 @@ function _compress(s, offset, msg, rounds, v0, v1, v2, v3, v4, v5, v6, v7, v8, v
   }
   return { v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15 };
 }
-var B2S_IV = /* @__PURE__ */ SHA256_IV.slice();
+var B2S_IV = /* @__PURE__ */ SHA256_IV2.slice();
 var _BLAKE2s = class extends _BLAKE2 {
   // Internal state, same as SHA-256
   v0 = B2S_IV[0] | 0;
@@ -8608,26 +12482,26 @@ var _BLAKE2s = class extends _BLAKE2 {
   v6 = B2S_IV[6] | 0;
   v7 = B2S_IV[7] | 0;
   constructor(opts = {}) {
-    opts = checkOpts({}, opts);
+    opts = checkOpts2({}, opts);
     const olen = opts.dkLen === void 0 ? 32 : opts.dkLen;
     super(64, olen);
     checkBlake2Opts(olen, opts, 32, 8, 8);
     let { key, personalization, salt } = opts;
     let keyLength = 0;
     if (key !== void 0) {
-      abytes(key, void 0, "key");
+      abytes3(key, void 0, "key");
       keyLength = key.length;
     }
     this.v0 ^= this.outputLen | keyLength << 8 | 1 << 16 | 1 << 24;
     if (salt !== void 0) {
-      abytes(salt, void 0, "salt");
-      const slt = u32(copyBytes(salt));
+      abytes3(salt, void 0, "salt");
+      const slt = u322(copyBytes3(salt));
       this.v4 ^= swap8IfBE(slt[0]);
       this.v5 ^= swap8IfBE(slt[1]);
     }
     if (personalization !== void 0) {
-      abytes(personalization, void 0, "personalization");
-      const pers = u32(copyBytes(personalization));
+      abytes3(personalization, void 0, "personalization");
+      const pers = u322(copyBytes3(personalization));
       this.v6 ^= swap8IfBE(pers[0]);
       this.v7 ^= swap8IfBE(pers[1]);
     }
@@ -8635,7 +12509,7 @@ var _BLAKE2s = class extends _BLAKE2 {
       const tmp = new Uint8Array(this.blockLen);
       tmp.set(key);
       this.update(tmp);
-      clean(tmp);
+      clean3(tmp);
     }
   }
   get() {
@@ -8668,11 +12542,11 @@ var _BLAKE2s = class extends _BLAKE2 {
   }
   destroy() {
     this.destroyed = true;
-    clean(this.buffer32);
+    clean3(this.buffer32);
     this.set(0, 0, 0, 0, 0, 0, 0, 0);
   }
 };
-var blake2s = /* @__PURE__ */ createHasher((opts) => new _BLAKE2s(opts));
+var blake2s = /* @__PURE__ */ createHasher2((opts) => new _BLAKE2s(opts));
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/hashes/hmac.js
 var _HMAC = class {
@@ -8684,8 +12558,8 @@ var _HMAC = class {
   finished = false;
   destroyed = false;
   constructor(hash, key) {
-    ahash(hash);
-    abytes(key, void 0, "key");
+    ahash2(hash);
+    abytes3(key, void 0, "key");
     this.iHash = hash.create();
     if (typeof this.iHash.update !== "function")
       throw new Error("expected Hash instance");
@@ -8701,16 +12575,16 @@ var _HMAC = class {
     for (let i = 0; i < pad.length; i++)
       pad[i] ^= 54 ^ 92;
     this.oHash.update(pad);
-    clean(pad);
+    clean3(pad);
   }
   update(buf) {
-    aexists(this);
+    aexists3(this);
     this.iHash.update(buf);
     return this;
   }
   digestInto(out) {
-    aexists(this);
-    aoutput(out, this);
+    aexists3(this);
+    aoutput3(out, this);
     this.finished = true;
     const buf = out.subarray(0, this.outputLen);
     this.iHash.digestInto(buf);
@@ -8755,7 +12629,7 @@ var hmac = /* @__PURE__ */ (() => {
 function makeHash(name, hash, hashLen, blockLen) {
   const doHash = (data) => hash.create().update(data).digest();
   const hmac1 = (key, data) => hmac(hash, key, data);
-  const hmacMany = (key, parts) => hmac1(key, parts.length === 1 ? parts[0] : concatBytes(...parts));
+  const hmacMany = (key, parts) => hmac1(key, parts.length === 1 ? parts[0] : concatBytes2(...parts));
   return {
     name,
     hashLen,
@@ -8781,35 +12655,35 @@ function makeHash(name, hash, hashLen, blockLen) {
     }
   };
 }
-var sha256H = makeHash("SHA256", sha256, 32, 64);
-var sha512H = makeHash("SHA512", sha512, 64, 128);
+var sha256H = makeHash("SHA256", sha2563, 32, 64);
+var sha512H = makeHash("SHA512", sha5122, 64, 128);
 var blake2bH = makeHash("BLAKE2b", blake2b, 64, 128);
 var blake2sH = makeHash("BLAKE2s", blake2s, 32, 64);
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/ciphers/utils.js
 /*! noble-ciphers - MIT License (c) 2023 Paul Miller (paulmillr.com) */
-function isBytes3(a) {
+function isBytes5(a) {
   return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
 }
 var atitle3 = (title) => title ? `"${title}" ` : "";
-function abool2(value, title = "") {
+function abool3(value, title = "") {
   if (typeof value !== "boolean")
     throw new TypeError(atitle3(title) + "expected boolean, got type=" + typeof value);
   return value;
 }
-function anumber3(n, title = "") {
+function anumber5(n, title = "") {
   if (typeof n !== "number")
     throw new TypeError(atitle3(title) + "expected number, got " + typeof n);
   if (!Number.isSafeInteger(n) || n < 0)
     throw new RangeError(atitle3(title) + "expected integer >= 0, got " + n);
   return n;
 }
-function abytes3(value, length, title = "") {
-  if (isBytes3(value) && (length === void 0 || value.length === length))
+function abytes5(value, length, title = "") {
+  if (isBytes5(value) && (length === void 0 || value.length === length))
     return value;
   if (length !== void 0)
-    anumber3(length, "length");
-  const bytes = isBytes3(value);
+    anumber5(length, "length");
+  const bytes = isBytes5(value);
   const ofLen = length !== void 0 ? ` of length ${length}` : "";
   const got = bytes ? `length=${value.length}` : `type=${typeof value}`;
   const message = atitle3(title) + "expected Uint8Array" + ofLen + ", got " + got;
@@ -8821,31 +12695,31 @@ var aobject3 = (value, label) => {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     throw new TypeError(label === "object" ? "expected valid options object" : `"${label}" expected object, got type=${typeof value}`);
 };
-function aexists2(instance, checkFinished = true) {
+function aexists4(instance, checkFinished = true) {
   if (instance.destroyed)
     throw new Error("hash was destroyed");
   if (checkFinished && instance.finished)
     throw new Error("digest() was already called");
 }
-function aoutput2(out, instance) {
-  abytes3(out, void 0, "output");
+function aoutput4(out, instance) {
+  abytes5(out, void 0, "output");
   const min = instance.outputLen;
   if (!(out.length >= min)) {
     throw new RangeError('"output" expected length >= ' + min);
   }
 }
-function u322(arr) {
+function u323(arr) {
   return new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
 }
-function clean2(...arrays) {
+function clean4(...arrays) {
   for (let i = 0; i < arrays.length; i++) {
     arrays[i].fill(0);
   }
 }
-function createView2(arr) {
+function createView4(arr) {
   return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
 }
-var isLE2 = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
+var isLE3 = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
 function byteSwap2(word) {
   return word << 24 & 4278190080 | word << 8 & 16711680 | word >>> 8 & 65280 | word >>> 24 & 255;
 }
@@ -8855,7 +12729,7 @@ function byteSwap322(arr) {
   }
   return arr;
 }
-var swap32IfBE2 = isLE2 ? (u) => u : byteSwap322;
+var swap32IfBE2 = isLE3 ? (u) => u : byteSwap322;
 function overlapBytes(a, b) {
   if (!a.byteLength || !b.byteLength)
     return false;
@@ -8867,15 +12741,15 @@ function complexOverlapBytes(input, output) {
   if (overlapBytes(input, output) && input.byteOffset < output.byteOffset)
     throw new Error("complex overlap of input and output is not supported");
 }
-function checkOpts2(defaults, opts) {
+function checkOpts3(defaults, opts) {
   aobject3(defaults, "defaults");
   aobject3(opts, "opts");
   const merged = Object.assign(defaults, opts);
   return merged;
 }
-function equalBytes(a, b) {
-  a = abytes3(a);
-  b = abytes3(b);
+function equalBytes3(a, b) {
+  a = abytes5(a);
+  b = abytes5(b);
   if (a.length !== b.length)
     return false;
   let diff = 0;
@@ -8893,28 +12767,28 @@ function wrapMacConstructor(keyLen, macCons, fromMsg) {
   macC.create = (key, ...args) => mac(key, ...args);
   return macC;
 }
-var wrapCipher = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
+var wrapCipher2 = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
   function wrappedCipher(key, ...args) {
-    abytes3(key, void 0, "key");
+    abytes5(key, void 0, "key");
     if (params.nonceLength !== void 0) {
       const nonce = args[0];
-      abytes3(nonce, params.varSizeNonce ? void 0 : params.nonceLength, "nonce");
+      abytes5(nonce, params.varSizeNonce ? void 0 : params.nonceLength, "nonce");
     }
     const tagl = params.tagLength;
     const aadStart = params.nonceLength !== void 0 ? 1 : 0;
     if (!params.withAAD) {
       for (let i = aadStart; i < args.length; i++)
-        if (isBytes3(args[i]))
+        if (isBytes5(args[i]))
           throw new Error("AAD not supported");
     }
     if (params.withAAD && args[aadStart] !== void 0)
-      abytes3(args[aadStart], void 0, "AAD");
+      abytes5(args[aadStart], void 0, "AAD");
     const cipher = constructor(key, ...args);
     const checkOutput = (fnLength, output) => {
       if (output !== void 0) {
         if (fnLength !== 2)
           throw new Error("cipher output not supported");
-        abytes3(output, void 0, "output");
+        abytes5(output, void 0, "output");
       }
     };
     let called = false;
@@ -8923,12 +12797,12 @@ var wrapCipher = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
         if (called)
           throw new Error("cannot encrypt() twice with same key + nonce");
         called = true;
-        abytes3(data, void 0, "data");
+        abytes5(data, void 0, "data");
         checkOutput(cipher.encrypt.length, output);
         return cipher.encrypt(data, output);
       },
       decrypt(data, output) {
-        abytes3(data, void 0, "data");
+        abytes5(data, void 0, "data");
         if (tagl && data.length < tagl)
           throw new Error('"ciphertext" expected length >= tagLength=' + tagl);
         checkOutput(cipher.decrypt.length, output);
@@ -8940,35 +12814,35 @@ var wrapCipher = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
   Object.assign(wrappedCipher, params);
   return wrappedCipher;
 };
-function getOutput(expectedLength, out, onlyAligned = true) {
+function getOutput2(expectedLength, out, onlyAligned = true) {
   if (out === void 0)
     return new Uint8Array(expectedLength);
-  abytes3(out, expectedLength, "output");
-  if (onlyAligned && !isAligned32(out))
+  abytes5(out, expectedLength, "output");
+  if (onlyAligned && !isAligned322(out))
     throw new Error("invalid output, must be aligned");
   return out;
 }
-function u64Lengths(dataLength, aadLength, isLE4) {
-  anumber3(dataLength);
-  anumber3(aadLength);
-  abool2(isLE4);
+function u64Lengths2(dataLength, aadLength, isLE4) {
+  anumber5(dataLength);
+  anumber5(aadLength);
+  abool3(isLE4);
   const num = new Uint8Array(16);
-  const view = createView2(num);
+  const view = createView4(num);
   view.setBigUint64(0, BigInt(aadLength), isLE4);
   view.setBigUint64(8, BigInt(dataLength), isLE4);
   return num;
 }
-function isAligned32(bytes) {
+function isAligned322(bytes) {
   return bytes.byteOffset % 4 === 0;
 }
-function copyBytes3(bytes) {
-  return Uint8Array.from(abytes3(bytes));
+function copyBytes5(bytes) {
+  return Uint8Array.from(abytes5(bytes));
 }
 
 // node_modules/@lukeburns/clatterjs/node_modules/@noble/ciphers/_arx.js
 var encodeStr = (str) => Uint8Array.from(str.split(""), (c) => c.charCodeAt(0));
-var sigma16_32 = /* @__PURE__ */ (() => swap32IfBE2(u322(encodeStr("expand 16-byte k"))))();
-var sigma32_32 = /* @__PURE__ */ (() => swap32IfBE2(u322(encodeStr("expand 32-byte k"))))();
+var sigma16_32 = /* @__PURE__ */ (() => swap32IfBE2(u323(encodeStr("expand 16-byte k"))))();
+var sigma32_32 = /* @__PURE__ */ (() => swap32IfBE2(u323(encodeStr("expand 32-byte k"))))();
 function rotl(a, b) {
   return a << b | a >>> 32 - b;
 }
@@ -8979,11 +12853,11 @@ var U32_EMPTY = /* @__PURE__ */ Uint32Array.of();
 function runCipher(core, sigma, key, nonce, data, output, counter, rounds) {
   const len = data.length;
   const block = new Uint8Array(BLOCK_LEN);
-  const b32 = u322(block);
-  const isAligned = isLE2 && isAligned32(data) && isAligned32(output);
-  const d32 = isAligned ? u322(data) : U32_EMPTY;
-  const o32 = isAligned ? u322(output) : U32_EMPTY;
-  if (!isLE2) {
+  const b32 = u323(block);
+  const isAligned = isLE3 && isAligned322(data) && isAligned322(output);
+  const d32 = isAligned ? u323(data) : U32_EMPTY;
+  const o32 = isAligned ? u323(output) : U32_EMPTY;
+  if (!isLE3) {
     for (let pos = 0; pos < len; counter++) {
       core(sigma, key, nonce, b32, counter, rounds);
       swap32IfBE2(b32);
@@ -9022,23 +12896,23 @@ function runCipher(core, sigma, key, nonce, data, output, counter, rounds) {
   }
 }
 function createCipher(core, opts) {
-  const { allowShortKeys, extendNonceFn, counterLength, counterRight, rounds } = checkOpts2({ allowShortKeys: false, counterLength: 8, counterRight: false, rounds: 20 }, opts);
+  const { allowShortKeys, extendNonceFn, counterLength, counterRight, rounds } = checkOpts3({ allowShortKeys: false, counterLength: 8, counterRight: false, rounds: 20 }, opts);
   if (typeof core !== "function")
     throw new Error("core must be a function");
-  anumber3(counterLength);
-  anumber3(rounds);
-  abool2(counterRight);
-  abool2(allowShortKeys);
+  anumber5(counterLength);
+  anumber5(rounds);
+  abool3(counterRight);
+  abool3(allowShortKeys);
   return (key, nonce, data, output, counter = 0) => {
-    abytes3(key, void 0, "key");
-    abytes3(nonce, void 0, "nonce");
-    abytes3(data, void 0, "data");
+    abytes5(key, void 0, "key");
+    abytes5(nonce, void 0, "nonce");
+    abytes5(data, void 0, "data");
     const len = data.length;
     const hasOutput = output !== void 0;
-    output = getOutput(len, output, false);
+    output = getOutput2(len, output, false);
     if (hasOutput)
       complexOverlapBytes(data, output);
-    anumber3(counter);
+    anumber5(counter);
     if (counter < 0 || counter >= MAX_COUNTER)
       throw new Error("arx: counter overflow");
     const toClean = [];
@@ -9046,7 +12920,7 @@ function createCipher(core, opts) {
     let k;
     let sigma;
     if (l === 32) {
-      toClean.push(k = copyBytes3(key));
+      toClean.push(k = copyBytes5(key));
       sigma = sigma32_32;
     } else if (l === 16 && allowShortKeys) {
       k = new Uint8Array(32);
@@ -9055,26 +12929,26 @@ function createCipher(core, opts) {
       sigma = sigma16_32;
       toClean.push(k);
     } else {
-      abytes3(key, 32, "arx key");
+      abytes5(key, 32, "arx key");
       throw new Error("invalid key size");
     }
-    if (!isLE2 || !isAligned32(nonce))
-      toClean.push(nonce = copyBytes3(nonce));
-    let k32 = u322(k);
+    if (!isLE3 || !isAligned322(nonce))
+      toClean.push(nonce = copyBytes5(nonce));
+    let k32 = u323(k);
     if (extendNonceFn) {
       if (nonce.length !== 24)
         throw new Error("arx: extended nonce must be 24 bytes");
       const n16 = nonce.subarray(0, 16);
-      if (isLE2)
-        extendNonceFn(sigma, k32, u322(n16), k32);
+      if (isLE3)
+        extendNonceFn(sigma, k32, u323(n16), k32);
       else {
         const sigmaRaw = swap32IfBE2(Uint32Array.from(sigma));
-        extendNonceFn(sigmaRaw, k32, u322(n16), k32);
-        clean2(sigmaRaw);
+        extendNonceFn(sigmaRaw, k32, u323(n16), k32);
+        clean4(sigmaRaw);
         swap32IfBE2(k32);
       }
       nonce = nonce.subarray(16);
-    } else if (!isLE2)
+    } else if (!isLE3)
       swap32IfBE2(k32);
     const nonceNcLen = 16 - counterLength;
     if (nonceNcLen !== nonce.length)
@@ -9085,12 +12959,12 @@ function createCipher(core, opts) {
       nonce = nc3;
       toClean.push(nonce);
     }
-    const n32 = swap32IfBE2(u322(nonce));
+    const n32 = swap32IfBE2(u323(nonce));
     try {
       runCipher(core, sigma, k32, n32, data, output, counter, rounds);
       return output;
     } finally {
-      clean2(...toClean);
+      clean4(...toClean);
     }
   };
 }
@@ -9112,7 +12986,7 @@ var Poly1305 = class {
   destroyed = false;
   // Can be speed-up using BigUint64Array, at the cost of complexity
   constructor(key) {
-    key = copyBytes3(abytes3(key, 32, "key"));
+    key = copyBytes5(abytes5(key, 32, "key"));
     const t0 = u8to16(key, 0);
     const t1 = u8to16(key, 2);
     const t2 = u8to16(key, 4);
@@ -9288,12 +13162,12 @@ var Poly1305 = class {
       f = (h[i] + pad[i] | 0) + (f >>> 16) | 0;
       h[i] = f & 65535;
     }
-    clean2(g);
+    clean4(g);
   }
   update(data) {
-    aexists2(this);
-    abytes3(data);
-    data = copyBytes3(data);
+    aexists4(this);
+    abytes5(data);
+    data = copyBytes5(data);
     const { buffer, blockLen } = this;
     const len = data.length;
     for (let pos = 0; pos < len; ) {
@@ -9315,11 +13189,11 @@ var Poly1305 = class {
   }
   destroy() {
     this.destroyed = true;
-    clean2(this.h, this.r, this.buffer, this.pad);
+    clean4(this.h, this.r, this.buffer, this.pad);
   }
   digestInto(out) {
-    aexists2(this);
-    aoutput2(out, this);
+    aexists4(this);
+    aoutput4(out, this);
     this.finished = true;
     const { buffer, h } = this;
     let { pos } = this;
@@ -9449,16 +13323,16 @@ var updatePadded = (h, msg) => {
 var ZEROS32 = /* @__PURE__ */ new Uint8Array(32);
 function computeTag(fn, key, nonce, ciphertext, AAD) {
   if (AAD !== void 0)
-    abytes3(AAD, void 0, "AAD");
+    abytes5(AAD, void 0, "AAD");
   const authKey = fn(key, nonce, ZEROS32);
-  const lengths = u64Lengths(ciphertext.length, AAD ? AAD.length : 0, true);
+  const lengths = u64Lengths2(ciphertext.length, AAD ? AAD.length : 0, true);
   const h = poly1305.create(authKey);
   if (AAD)
     updatePadded(h, AAD);
   updatePadded(h, ciphertext);
   h.update(lengths);
   const res = h.digest();
-  clean2(authKey, lengths);
+  clean4(authKey, lengths);
   return res;
 }
 var _poly1305_aead = (xorStream) => (key, nonce, AAD) => {
@@ -9466,32 +13340,32 @@ var _poly1305_aead = (xorStream) => (key, nonce, AAD) => {
   return {
     encrypt(plaintext, output) {
       const plength = plaintext.length;
-      output = getOutput(plength + tagLength, output, false);
+      output = getOutput2(plength + tagLength, output, false);
       output.set(plaintext);
       const oPlain = output.subarray(0, -tagLength);
       xorStream(key, nonce, oPlain, oPlain, 1);
       const tag = computeTag(xorStream, key, nonce, oPlain, AAD);
       output.set(tag, plength);
-      clean2(tag);
+      clean4(tag);
       return output;
     },
     decrypt(ciphertext, output) {
-      output = getOutput(ciphertext.length - tagLength, output, false);
+      output = getOutput2(ciphertext.length - tagLength, output, false);
       const data = ciphertext.subarray(0, -tagLength);
       const passedTag = ciphertext.subarray(-tagLength);
       const tag = computeTag(xorStream, key, nonce, data, AAD);
-      if (!equalBytes(passedTag, tag)) {
-        clean2(tag);
+      if (!equalBytes3(passedTag, tag)) {
+        clean4(tag);
         throw new Error("invalid tag");
       }
       output.set(ciphertext.subarray(0, -tagLength));
       xorStream(key, nonce, output, output, 1);
-      clean2(tag);
+      clean4(tag);
       return output;
     }
   };
 };
-var chacha20poly1305 = /* @__PURE__ */ wrapCipher(
+var chacha20poly1305 = /* @__PURE__ */ wrapCipher2(
   { blockSize: 64, nonceLength: 12, tagLength: 16, withAAD: true },
   /* @__PURE__ */ _poly1305_aead(chacha20)
 );
@@ -9577,2494 +13451,6 @@ function noiseIk() {
     4
     /* Token.SE */
   ]]);
-}
-
-// node_modules/@noble/ciphers/esm/cryptoNode.js
-import * as nc from "node:crypto";
-var crypto = nc && typeof nc === "object" && "webcrypto" in nc ? nc.webcrypto : nc && typeof nc === "object" && "randomBytes" in nc ? nc : void 0;
-
-// node_modules/@noble/ciphers/esm/utils.js
-/*! noble-ciphers - MIT License (c) 2023 Paul Miller (paulmillr.com) */
-function isBytes4(a) {
-  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
-}
-function abool3(b) {
-  if (typeof b !== "boolean")
-    throw new Error(`boolean expected, not ${b}`);
-}
-function anumber4(n) {
-  if (!Number.isSafeInteger(n) || n < 0)
-    throw new Error("positive integer expected, got " + n);
-}
-function abytes4(b, ...lengths) {
-  if (!isBytes4(b))
-    throw new Error("Uint8Array expected");
-  if (lengths.length > 0 && !lengths.includes(b.length))
-    throw new Error("Uint8Array expected of length " + lengths + ", got length=" + b.length);
-}
-function aexists3(instance, checkFinished = true) {
-  if (instance.destroyed)
-    throw new Error("Hash instance has been destroyed");
-  if (checkFinished && instance.finished)
-    throw new Error("Hash#digest() has already been called");
-}
-function aoutput3(out, instance) {
-  abytes4(out);
-  const min = instance.outputLen;
-  if (out.length < min) {
-    throw new Error("digestInto() expects output buffer of length at least " + min);
-  }
-}
-function u323(arr) {
-  return new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
-}
-function clean3(...arrays) {
-  for (let i = 0; i < arrays.length; i++) {
-    arrays[i].fill(0);
-  }
-}
-function createView3(arr) {
-  return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
-}
-var isLE3 = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
-function utf8ToBytes(str) {
-  if (typeof str !== "string")
-    throw new Error("string expected");
-  return new Uint8Array(new TextEncoder().encode(str));
-}
-function toBytes(data) {
-  if (typeof data === "string")
-    data = utf8ToBytes(data);
-  else if (isBytes4(data))
-    data = copyBytes4(data);
-  else
-    throw new Error("Uint8Array expected, got " + typeof data);
-  return data;
-}
-function checkOpts3(defaults, opts) {
-  if (opts == null || typeof opts !== "object")
-    throw new Error("options must be defined");
-  const merged = Object.assign(defaults, opts);
-  return merged;
-}
-function equalBytes2(a, b) {
-  if (a.length !== b.length)
-    return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++)
-    diff |= a[i] ^ b[i];
-  return diff === 0;
-}
-var wrapCipher2 = /* @__NO_SIDE_EFFECTS__ */ (params, constructor) => {
-  function wrappedCipher(key, ...args) {
-    abytes4(key);
-    if (!isLE3)
-      throw new Error("Non little-endian hardware is not yet supported");
-    if (params.nonceLength !== void 0) {
-      const nonce = args[0];
-      if (!nonce)
-        throw new Error("nonce / iv required");
-      if (params.varSizeNonce)
-        abytes4(nonce);
-      else
-        abytes4(nonce, params.nonceLength);
-    }
-    const tagl = params.tagLength;
-    if (tagl && args[1] !== void 0) {
-      abytes4(args[1]);
-    }
-    const cipher = constructor(key, ...args);
-    const checkOutput = (fnLength, output) => {
-      if (output !== void 0) {
-        if (fnLength !== 2)
-          throw new Error("cipher output not supported");
-        abytes4(output);
-      }
-    };
-    let called = false;
-    const wrCipher = {
-      encrypt(data, output) {
-        if (called)
-          throw new Error("cannot encrypt() twice with same key + nonce");
-        called = true;
-        abytes4(data);
-        checkOutput(cipher.encrypt.length, output);
-        return cipher.encrypt(data, output);
-      },
-      decrypt(data, output) {
-        abytes4(data);
-        if (tagl && data.length < tagl)
-          throw new Error("invalid ciphertext length: smaller than tagLength=" + tagl);
-        checkOutput(cipher.decrypt.length, output);
-        return cipher.decrypt(data, output);
-      }
-    };
-    return wrCipher;
-  }
-  Object.assign(wrappedCipher, params);
-  return wrappedCipher;
-};
-function getOutput2(expectedLength, out, onlyAligned = true) {
-  if (out === void 0)
-    return new Uint8Array(expectedLength);
-  if (out.length !== expectedLength)
-    throw new Error("invalid output length, expected " + expectedLength + ", got: " + out.length);
-  if (onlyAligned && !isAligned322(out))
-    throw new Error("invalid output, must be aligned");
-  return out;
-}
-function setBigUint64(view, byteOffset, value, isLE4) {
-  if (typeof view.setBigUint64 === "function")
-    return view.setBigUint64(byteOffset, value, isLE4);
-  const _32n3 = BigInt(32);
-  const _u32_max = BigInt(4294967295);
-  const wh = Number(value >> _32n3 & _u32_max);
-  const wl = Number(value & _u32_max);
-  const h = isLE4 ? 4 : 0;
-  const l = isLE4 ? 0 : 4;
-  view.setUint32(byteOffset + h, wh, isLE4);
-  view.setUint32(byteOffset + l, wl, isLE4);
-}
-function u64Lengths2(dataLength, aadLength, isLE4) {
-  abool3(isLE4);
-  const num = new Uint8Array(16);
-  const view = createView3(num);
-  setBigUint64(view, 0, BigInt(aadLength), isLE4);
-  setBigUint64(view, 8, BigInt(dataLength), isLE4);
-  return num;
-}
-function isAligned322(bytes) {
-  return bytes.byteOffset % 4 === 0;
-}
-function copyBytes4(bytes) {
-  return Uint8Array.from(bytes);
-}
-
-// node_modules/@noble/ciphers/esm/webcrypto.js
-function randomBytes4(bytesLength = 32) {
-  if (crypto && typeof crypto.getRandomValues === "function") {
-    return crypto.getRandomValues(new Uint8Array(bytesLength));
-  }
-  if (crypto && typeof crypto.randomBytes === "function") {
-    return Uint8Array.from(crypto.randomBytes(bytesLength));
-  }
-  throw new Error("crypto.getRandomValues must be defined");
-}
-
-// node_modules/@noble/hashes/esm/cryptoNode.js
-import * as nc2 from "node:crypto";
-var crypto2 = nc2 && typeof nc2 === "object" && "webcrypto" in nc2 ? nc2.webcrypto : nc2 && typeof nc2 === "object" && "randomBytes" in nc2 ? nc2 : void 0;
-
-// node_modules/@noble/hashes/esm/utils.js
-/*! noble-hashes - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-function isBytes5(a) {
-  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
-}
-function anumber5(n) {
-  if (!Number.isSafeInteger(n) || n < 0)
-    throw new Error("positive integer expected, got " + n);
-}
-function abytes5(b, ...lengths) {
-  if (!isBytes5(b))
-    throw new Error("Uint8Array expected");
-  if (lengths.length > 0 && !lengths.includes(b.length))
-    throw new Error("Uint8Array expected of length " + lengths + ", got length=" + b.length);
-}
-function ahash2(h) {
-  if (typeof h !== "function" || typeof h.create !== "function")
-    throw new Error("Hash should be wrapped by utils.createHasher");
-  anumber5(h.outputLen);
-  anumber5(h.blockLen);
-}
-function aexists4(instance, checkFinished = true) {
-  if (instance.destroyed)
-    throw new Error("Hash instance has been destroyed");
-  if (checkFinished && instance.finished)
-    throw new Error("Hash#digest() has already been called");
-}
-function aoutput4(out, instance) {
-  abytes5(out);
-  const min = instance.outputLen;
-  if (out.length < min) {
-    throw new Error("digestInto() expects output buffer of length at least " + min);
-  }
-}
-function clean4(...arrays) {
-  for (let i = 0; i < arrays.length; i++) {
-    arrays[i].fill(0);
-  }
-}
-function createView4(arr) {
-  return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
-}
-function rotr2(word, shift) {
-  return word << 32 - shift | word >>> shift;
-}
-var hasHexBuiltin2 = /* @__PURE__ */ (() => (
-  // @ts-ignore
-  typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
-))();
-var hexes2 = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
-function bytesToHex3(bytes) {
-  abytes5(bytes);
-  if (hasHexBuiltin2)
-    return bytes.toHex();
-  let hex = "";
-  for (let i = 0; i < bytes.length; i++) {
-    hex += hexes2[bytes[i]];
-  }
-  return hex;
-}
-var asciis = { _0: 48, _9: 57, A: 65, F: 70, a: 97, f: 102 };
-function asciiToBase162(ch) {
-  if (ch >= asciis._0 && ch <= asciis._9)
-    return ch - asciis._0;
-  if (ch >= asciis.A && ch <= asciis.F)
-    return ch - (asciis.A - 10);
-  if (ch >= asciis.a && ch <= asciis.f)
-    return ch - (asciis.a - 10);
-  return;
-}
-function hexToBytes3(hex) {
-  if (typeof hex !== "string")
-    throw new Error("hex string expected, got " + typeof hex);
-  if (hasHexBuiltin2)
-    return Uint8Array.fromHex(hex);
-  const hl = hex.length;
-  const al = hl / 2;
-  if (hl % 2)
-    throw new Error("hex string expected, got unpadded hex of length " + hl);
-  const array = new Uint8Array(al);
-  for (let ai = 0, hi = 0; ai < al; ai++, hi += 2) {
-    const n1 = asciiToBase162(hex.charCodeAt(hi));
-    const n2 = asciiToBase162(hex.charCodeAt(hi + 1));
-    if (n1 === void 0 || n2 === void 0) {
-      const char = hex[hi] + hex[hi + 1];
-      throw new Error('hex string expected, got non-hex character "' + char + '" at index ' + hi);
-    }
-    array[ai] = n1 * 16 + n2;
-  }
-  return array;
-}
-function utf8ToBytes2(str) {
-  if (typeof str !== "string")
-    throw new Error("string expected");
-  return new Uint8Array(new TextEncoder().encode(str));
-}
-function toBytes2(data) {
-  if (typeof data === "string")
-    data = utf8ToBytes2(data);
-  abytes5(data);
-  return data;
-}
-function concatBytes3(...arrays) {
-  let sum = 0;
-  for (let i = 0; i < arrays.length; i++) {
-    const a = arrays[i];
-    abytes5(a);
-    sum += a.length;
-  }
-  const res = new Uint8Array(sum);
-  for (let i = 0, pad = 0; i < arrays.length; i++) {
-    const a = arrays[i];
-    res.set(a, pad);
-    pad += a.length;
-  }
-  return res;
-}
-var Hash = class {
-};
-function createHasher2(hashCons) {
-  const hashC = (msg) => hashCons().update(toBytes2(msg)).digest();
-  const tmp = hashCons();
-  hashC.outputLen = tmp.outputLen;
-  hashC.blockLen = tmp.blockLen;
-  hashC.create = () => hashCons();
-  return hashC;
-}
-function randomBytes5(bytesLength = 32) {
-  if (crypto2 && typeof crypto2.getRandomValues === "function") {
-    return crypto2.getRandomValues(new Uint8Array(bytesLength));
-  }
-  if (crypto2 && typeof crypto2.randomBytes === "function") {
-    return Uint8Array.from(crypto2.randomBytes(bytesLength));
-  }
-  throw new Error("crypto.getRandomValues must be defined");
-}
-
-// node_modules/@noble/hashes/esm/_md.js
-function setBigUint642(view, byteOffset, value, isLE4) {
-  if (typeof view.setBigUint64 === "function")
-    return view.setBigUint64(byteOffset, value, isLE4);
-  const _32n3 = BigInt(32);
-  const _u32_max = BigInt(4294967295);
-  const wh = Number(value >> _32n3 & _u32_max);
-  const wl = Number(value & _u32_max);
-  const h = isLE4 ? 4 : 0;
-  const l = isLE4 ? 0 : 4;
-  view.setUint32(byteOffset + h, wh, isLE4);
-  view.setUint32(byteOffset + l, wl, isLE4);
-}
-function Chi2(a, b, c) {
-  return a & b ^ ~a & c;
-}
-function Maj2(a, b, c) {
-  return a & b ^ a & c ^ b & c;
-}
-var HashMD2 = class extends Hash {
-  constructor(blockLen, outputLen, padOffset, isLE4) {
-    super();
-    this.finished = false;
-    this.length = 0;
-    this.pos = 0;
-    this.destroyed = false;
-    this.blockLen = blockLen;
-    this.outputLen = outputLen;
-    this.padOffset = padOffset;
-    this.isLE = isLE4;
-    this.buffer = new Uint8Array(blockLen);
-    this.view = createView4(this.buffer);
-  }
-  update(data) {
-    aexists4(this);
-    data = toBytes2(data);
-    abytes5(data);
-    const { view, buffer, blockLen } = this;
-    const len = data.length;
-    for (let pos = 0; pos < len; ) {
-      const take = Math.min(blockLen - this.pos, len - pos);
-      if (take === blockLen) {
-        const dataView = createView4(data);
-        for (; blockLen <= len - pos; pos += blockLen)
-          this.process(dataView, pos);
-        continue;
-      }
-      buffer.set(data.subarray(pos, pos + take), this.pos);
-      this.pos += take;
-      pos += take;
-      if (this.pos === blockLen) {
-        this.process(view, 0);
-        this.pos = 0;
-      }
-    }
-    this.length += data.length;
-    this.roundClean();
-    return this;
-  }
-  digestInto(out) {
-    aexists4(this);
-    aoutput4(out, this);
-    this.finished = true;
-    const { buffer, view, blockLen, isLE: isLE4 } = this;
-    let { pos } = this;
-    buffer[pos++] = 128;
-    clean4(this.buffer.subarray(pos));
-    if (this.padOffset > blockLen - pos) {
-      this.process(view, 0);
-      pos = 0;
-    }
-    for (let i = pos; i < blockLen; i++)
-      buffer[i] = 0;
-    setBigUint642(view, blockLen - 8, BigInt(this.length * 8), isLE4);
-    this.process(view, 0);
-    const oview = createView4(out);
-    const len = this.outputLen;
-    if (len % 4)
-      throw new Error("_sha2: outputLen should be aligned to 32bit");
-    const outLen = len / 4;
-    const state = this.get();
-    if (outLen > state.length)
-      throw new Error("_sha2: outputLen bigger than state");
-    for (let i = 0; i < outLen; i++)
-      oview.setUint32(4 * i, state[i], isLE4);
-  }
-  digest() {
-    const { buffer, outputLen } = this;
-    this.digestInto(buffer);
-    const res = buffer.slice(0, outputLen);
-    this.destroy();
-    return res;
-  }
-  _cloneInto(to) {
-    to || (to = new this.constructor());
-    to.set(...this.get());
-    const { blockLen, buffer, length, finished, destroyed, pos } = this;
-    to.destroyed = destroyed;
-    to.finished = finished;
-    to.length = length;
-    to.pos = pos;
-    if (length % blockLen)
-      to.buffer.set(buffer);
-    return to;
-  }
-  clone() {
-    return this._cloneInto();
-  }
-};
-var SHA256_IV2 = /* @__PURE__ */ Uint32Array.from([
-  1779033703,
-  3144134277,
-  1013904242,
-  2773480762,
-  1359893119,
-  2600822924,
-  528734635,
-  1541459225
-]);
-var SHA512_IV2 = /* @__PURE__ */ Uint32Array.from([
-  1779033703,
-  4089235720,
-  3144134277,
-  2227873595,
-  1013904242,
-  4271175723,
-  2773480762,
-  1595750129,
-  1359893119,
-  2917565137,
-  2600822924,
-  725511199,
-  528734635,
-  4215389547,
-  1541459225,
-  327033209
-]);
-
-// node_modules/@noble/hashes/esm/_u64.js
-var U32_MASK642 = /* @__PURE__ */ BigInt(2 ** 32 - 1);
-var _32n2 = /* @__PURE__ */ BigInt(32);
-function fromBig2(n, le = false) {
-  if (le)
-    return { h: Number(n & U32_MASK642), l: Number(n >> _32n2 & U32_MASK642) };
-  return { h: Number(n >> _32n2 & U32_MASK642) | 0, l: Number(n & U32_MASK642) | 0 };
-}
-function split2(lst, le = false) {
-  const len = lst.length;
-  let Ah = new Uint32Array(len);
-  let Al = new Uint32Array(len);
-  for (let i = 0; i < len; i++) {
-    const { h, l } = fromBig2(lst[i], le);
-    [Ah[i], Al[i]] = [h, l];
-  }
-  return [Ah, Al];
-}
-var shrSH2 = (h, _l, s) => h >>> s;
-var shrSL2 = (h, l, s) => h << 32 - s | l >>> s;
-var rotrSH2 = (h, l, s) => h >>> s | l << 32 - s;
-var rotrSL2 = (h, l, s) => h << 32 - s | l >>> s;
-var rotrBH2 = (h, l, s) => h << 64 - s | l >>> s - 32;
-var rotrBL2 = (h, l, s) => h >>> s - 32 | l << 64 - s;
-function add2(Ah, Al, Bh, Bl) {
-  const l = (Al >>> 0) + (Bl >>> 0);
-  return { h: Ah + Bh + (l / 2 ** 32 | 0) | 0, l: l | 0 };
-}
-var add3L2 = (Al, Bl, Cl) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0);
-var add3H2 = (low, Ah, Bh, Ch) => Ah + Bh + Ch + (low / 2 ** 32 | 0) | 0;
-var add4L2 = (Al, Bl, Cl, Dl) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0);
-var add4H2 = (low, Ah, Bh, Ch, Dh) => Ah + Bh + Ch + Dh + (low / 2 ** 32 | 0) | 0;
-var add5L2 = (Al, Bl, Cl, Dl, El) => (Al >>> 0) + (Bl >>> 0) + (Cl >>> 0) + (Dl >>> 0) + (El >>> 0);
-var add5H2 = (low, Ah, Bh, Ch, Dh, Eh) => Ah + Bh + Ch + Dh + Eh + (low / 2 ** 32 | 0) | 0;
-
-// node_modules/@noble/hashes/esm/sha2.js
-var SHA256_K2 = /* @__PURE__ */ Uint32Array.from([
-  1116352408,
-  1899447441,
-  3049323471,
-  3921009573,
-  961987163,
-  1508970993,
-  2453635748,
-  2870763221,
-  3624381080,
-  310598401,
-  607225278,
-  1426881987,
-  1925078388,
-  2162078206,
-  2614888103,
-  3248222580,
-  3835390401,
-  4022224774,
-  264347078,
-  604807628,
-  770255983,
-  1249150122,
-  1555081692,
-  1996064986,
-  2554220882,
-  2821834349,
-  2952996808,
-  3210313671,
-  3336571891,
-  3584528711,
-  113926993,
-  338241895,
-  666307205,
-  773529912,
-  1294757372,
-  1396182291,
-  1695183700,
-  1986661051,
-  2177026350,
-  2456956037,
-  2730485921,
-  2820302411,
-  3259730800,
-  3345764771,
-  3516065817,
-  3600352804,
-  4094571909,
-  275423344,
-  430227734,
-  506948616,
-  659060556,
-  883997877,
-  958139571,
-  1322822218,
-  1537002063,
-  1747873779,
-  1955562222,
-  2024104815,
-  2227730452,
-  2361852424,
-  2428436474,
-  2756734187,
-  3204031479,
-  3329325298
-]);
-var SHA256_W2 = /* @__PURE__ */ new Uint32Array(64);
-var SHA256 = class extends HashMD2 {
-  constructor(outputLen = 32) {
-    super(64, outputLen, 8, false);
-    this.A = SHA256_IV2[0] | 0;
-    this.B = SHA256_IV2[1] | 0;
-    this.C = SHA256_IV2[2] | 0;
-    this.D = SHA256_IV2[3] | 0;
-    this.E = SHA256_IV2[4] | 0;
-    this.F = SHA256_IV2[5] | 0;
-    this.G = SHA256_IV2[6] | 0;
-    this.H = SHA256_IV2[7] | 0;
-  }
-  get() {
-    const { A, B, C, D, E, F, G, H } = this;
-    return [A, B, C, D, E, F, G, H];
-  }
-  // prettier-ignore
-  set(A, B, C, D, E, F, G, H) {
-    this.A = A | 0;
-    this.B = B | 0;
-    this.C = C | 0;
-    this.D = D | 0;
-    this.E = E | 0;
-    this.F = F | 0;
-    this.G = G | 0;
-    this.H = H | 0;
-  }
-  process(view, offset) {
-    for (let i = 0; i < 16; i++, offset += 4)
-      SHA256_W2[i] = view.getUint32(offset, false);
-    for (let i = 16; i < 64; i++) {
-      const W15 = SHA256_W2[i - 15];
-      const W2 = SHA256_W2[i - 2];
-      const s0 = rotr2(W15, 7) ^ rotr2(W15, 18) ^ W15 >>> 3;
-      const s1 = rotr2(W2, 17) ^ rotr2(W2, 19) ^ W2 >>> 10;
-      SHA256_W2[i] = s1 + SHA256_W2[i - 7] + s0 + SHA256_W2[i - 16] | 0;
-    }
-    let { A, B, C, D, E, F, G, H } = this;
-    for (let i = 0; i < 64; i++) {
-      const sigma1 = rotr2(E, 6) ^ rotr2(E, 11) ^ rotr2(E, 25);
-      const T1 = H + sigma1 + Chi2(E, F, G) + SHA256_K2[i] + SHA256_W2[i] | 0;
-      const sigma0 = rotr2(A, 2) ^ rotr2(A, 13) ^ rotr2(A, 22);
-      const T2 = sigma0 + Maj2(A, B, C) | 0;
-      H = G;
-      G = F;
-      F = E;
-      E = D + T1 | 0;
-      D = C;
-      C = B;
-      B = A;
-      A = T1 + T2 | 0;
-    }
-    A = A + this.A | 0;
-    B = B + this.B | 0;
-    C = C + this.C | 0;
-    D = D + this.D | 0;
-    E = E + this.E | 0;
-    F = F + this.F | 0;
-    G = G + this.G | 0;
-    H = H + this.H | 0;
-    this.set(A, B, C, D, E, F, G, H);
-  }
-  roundClean() {
-    clean4(SHA256_W2);
-  }
-  destroy() {
-    this.set(0, 0, 0, 0, 0, 0, 0, 0);
-    clean4(this.buffer);
-  }
-};
-var K5122 = /* @__PURE__ */ (() => split2([
-  "0x428a2f98d728ae22",
-  "0x7137449123ef65cd",
-  "0xb5c0fbcfec4d3b2f",
-  "0xe9b5dba58189dbbc",
-  "0x3956c25bf348b538",
-  "0x59f111f1b605d019",
-  "0x923f82a4af194f9b",
-  "0xab1c5ed5da6d8118",
-  "0xd807aa98a3030242",
-  "0x12835b0145706fbe",
-  "0x243185be4ee4b28c",
-  "0x550c7dc3d5ffb4e2",
-  "0x72be5d74f27b896f",
-  "0x80deb1fe3b1696b1",
-  "0x9bdc06a725c71235",
-  "0xc19bf174cf692694",
-  "0xe49b69c19ef14ad2",
-  "0xefbe4786384f25e3",
-  "0x0fc19dc68b8cd5b5",
-  "0x240ca1cc77ac9c65",
-  "0x2de92c6f592b0275",
-  "0x4a7484aa6ea6e483",
-  "0x5cb0a9dcbd41fbd4",
-  "0x76f988da831153b5",
-  "0x983e5152ee66dfab",
-  "0xa831c66d2db43210",
-  "0xb00327c898fb213f",
-  "0xbf597fc7beef0ee4",
-  "0xc6e00bf33da88fc2",
-  "0xd5a79147930aa725",
-  "0x06ca6351e003826f",
-  "0x142929670a0e6e70",
-  "0x27b70a8546d22ffc",
-  "0x2e1b21385c26c926",
-  "0x4d2c6dfc5ac42aed",
-  "0x53380d139d95b3df",
-  "0x650a73548baf63de",
-  "0x766a0abb3c77b2a8",
-  "0x81c2c92e47edaee6",
-  "0x92722c851482353b",
-  "0xa2bfe8a14cf10364",
-  "0xa81a664bbc423001",
-  "0xc24b8b70d0f89791",
-  "0xc76c51a30654be30",
-  "0xd192e819d6ef5218",
-  "0xd69906245565a910",
-  "0xf40e35855771202a",
-  "0x106aa07032bbd1b8",
-  "0x19a4c116b8d2d0c8",
-  "0x1e376c085141ab53",
-  "0x2748774cdf8eeb99",
-  "0x34b0bcb5e19b48a8",
-  "0x391c0cb3c5c95a63",
-  "0x4ed8aa4ae3418acb",
-  "0x5b9cca4f7763e373",
-  "0x682e6ff3d6b2b8a3",
-  "0x748f82ee5defb2fc",
-  "0x78a5636f43172f60",
-  "0x84c87814a1f0ab72",
-  "0x8cc702081a6439ec",
-  "0x90befffa23631e28",
-  "0xa4506cebde82bde9",
-  "0xbef9a3f7b2c67915",
-  "0xc67178f2e372532b",
-  "0xca273eceea26619c",
-  "0xd186b8c721c0c207",
-  "0xeada7dd6cde0eb1e",
-  "0xf57d4f7fee6ed178",
-  "0x06f067aa72176fba",
-  "0x0a637dc5a2c898a6",
-  "0x113f9804bef90dae",
-  "0x1b710b35131c471b",
-  "0x28db77f523047d84",
-  "0x32caab7b40c72493",
-  "0x3c9ebe0a15c9bebc",
-  "0x431d67c49c100d4c",
-  "0x4cc5d4becb3e42b6",
-  "0x597f299cfc657e2a",
-  "0x5fcb6fab3ad6faec",
-  "0x6c44198c4a475817"
-].map((n) => BigInt(n))))();
-var SHA512_Kh2 = /* @__PURE__ */ (() => K5122[0])();
-var SHA512_Kl2 = /* @__PURE__ */ (() => K5122[1])();
-var SHA512_W_H2 = /* @__PURE__ */ new Uint32Array(80);
-var SHA512_W_L2 = /* @__PURE__ */ new Uint32Array(80);
-var SHA512 = class extends HashMD2 {
-  constructor(outputLen = 64) {
-    super(128, outputLen, 16, false);
-    this.Ah = SHA512_IV2[0] | 0;
-    this.Al = SHA512_IV2[1] | 0;
-    this.Bh = SHA512_IV2[2] | 0;
-    this.Bl = SHA512_IV2[3] | 0;
-    this.Ch = SHA512_IV2[4] | 0;
-    this.Cl = SHA512_IV2[5] | 0;
-    this.Dh = SHA512_IV2[6] | 0;
-    this.Dl = SHA512_IV2[7] | 0;
-    this.Eh = SHA512_IV2[8] | 0;
-    this.El = SHA512_IV2[9] | 0;
-    this.Fh = SHA512_IV2[10] | 0;
-    this.Fl = SHA512_IV2[11] | 0;
-    this.Gh = SHA512_IV2[12] | 0;
-    this.Gl = SHA512_IV2[13] | 0;
-    this.Hh = SHA512_IV2[14] | 0;
-    this.Hl = SHA512_IV2[15] | 0;
-  }
-  // prettier-ignore
-  get() {
-    const { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
-    return [Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl];
-  }
-  // prettier-ignore
-  set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl) {
-    this.Ah = Ah | 0;
-    this.Al = Al | 0;
-    this.Bh = Bh | 0;
-    this.Bl = Bl | 0;
-    this.Ch = Ch | 0;
-    this.Cl = Cl | 0;
-    this.Dh = Dh | 0;
-    this.Dl = Dl | 0;
-    this.Eh = Eh | 0;
-    this.El = El | 0;
-    this.Fh = Fh | 0;
-    this.Fl = Fl | 0;
-    this.Gh = Gh | 0;
-    this.Gl = Gl | 0;
-    this.Hh = Hh | 0;
-    this.Hl = Hl | 0;
-  }
-  process(view, offset) {
-    for (let i = 0; i < 16; i++, offset += 4) {
-      SHA512_W_H2[i] = view.getUint32(offset);
-      SHA512_W_L2[i] = view.getUint32(offset += 4);
-    }
-    for (let i = 16; i < 80; i++) {
-      const W15h = SHA512_W_H2[i - 15] | 0;
-      const W15l = SHA512_W_L2[i - 15] | 0;
-      const s0h = rotrSH2(W15h, W15l, 1) ^ rotrSH2(W15h, W15l, 8) ^ shrSH2(W15h, W15l, 7);
-      const s0l = rotrSL2(W15h, W15l, 1) ^ rotrSL2(W15h, W15l, 8) ^ shrSL2(W15h, W15l, 7);
-      const W2h = SHA512_W_H2[i - 2] | 0;
-      const W2l = SHA512_W_L2[i - 2] | 0;
-      const s1h = rotrSH2(W2h, W2l, 19) ^ rotrBH2(W2h, W2l, 61) ^ shrSH2(W2h, W2l, 6);
-      const s1l = rotrSL2(W2h, W2l, 19) ^ rotrBL2(W2h, W2l, 61) ^ shrSL2(W2h, W2l, 6);
-      const SUMl = add4L2(s0l, s1l, SHA512_W_L2[i - 7], SHA512_W_L2[i - 16]);
-      const SUMh = add4H2(SUMl, s0h, s1h, SHA512_W_H2[i - 7], SHA512_W_H2[i - 16]);
-      SHA512_W_H2[i] = SUMh | 0;
-      SHA512_W_L2[i] = SUMl | 0;
-    }
-    let { Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl } = this;
-    for (let i = 0; i < 80; i++) {
-      const sigma1h = rotrSH2(Eh, El, 14) ^ rotrSH2(Eh, El, 18) ^ rotrBH2(Eh, El, 41);
-      const sigma1l = rotrSL2(Eh, El, 14) ^ rotrSL2(Eh, El, 18) ^ rotrBL2(Eh, El, 41);
-      const CHIh = Eh & Fh ^ ~Eh & Gh;
-      const CHIl = El & Fl ^ ~El & Gl;
-      const T1ll = add5L2(Hl, sigma1l, CHIl, SHA512_Kl2[i], SHA512_W_L2[i]);
-      const T1h = add5H2(T1ll, Hh, sigma1h, CHIh, SHA512_Kh2[i], SHA512_W_H2[i]);
-      const T1l = T1ll | 0;
-      const sigma0h = rotrSH2(Ah, Al, 28) ^ rotrBH2(Ah, Al, 34) ^ rotrBH2(Ah, Al, 39);
-      const sigma0l = rotrSL2(Ah, Al, 28) ^ rotrBL2(Ah, Al, 34) ^ rotrBL2(Ah, Al, 39);
-      const MAJh = Ah & Bh ^ Ah & Ch ^ Bh & Ch;
-      const MAJl = Al & Bl ^ Al & Cl ^ Bl & Cl;
-      Hh = Gh | 0;
-      Hl = Gl | 0;
-      Gh = Fh | 0;
-      Gl = Fl | 0;
-      Fh = Eh | 0;
-      Fl = El | 0;
-      ({ h: Eh, l: El } = add2(Dh | 0, Dl | 0, T1h | 0, T1l | 0));
-      Dh = Ch | 0;
-      Dl = Cl | 0;
-      Ch = Bh | 0;
-      Cl = Bl | 0;
-      Bh = Ah | 0;
-      Bl = Al | 0;
-      const All = add3L2(T1l, sigma0l, MAJl);
-      Ah = add3H2(All, T1h, sigma0h, MAJh);
-      Al = All | 0;
-    }
-    ({ h: Ah, l: Al } = add2(this.Ah | 0, this.Al | 0, Ah | 0, Al | 0));
-    ({ h: Bh, l: Bl } = add2(this.Bh | 0, this.Bl | 0, Bh | 0, Bl | 0));
-    ({ h: Ch, l: Cl } = add2(this.Ch | 0, this.Cl | 0, Ch | 0, Cl | 0));
-    ({ h: Dh, l: Dl } = add2(this.Dh | 0, this.Dl | 0, Dh | 0, Dl | 0));
-    ({ h: Eh, l: El } = add2(this.Eh | 0, this.El | 0, Eh | 0, El | 0));
-    ({ h: Fh, l: Fl } = add2(this.Fh | 0, this.Fl | 0, Fh | 0, Fl | 0));
-    ({ h: Gh, l: Gl } = add2(this.Gh | 0, this.Gl | 0, Gh | 0, Gl | 0));
-    ({ h: Hh, l: Hl } = add2(this.Hh | 0, this.Hl | 0, Hh | 0, Hl | 0));
-    this.set(Ah, Al, Bh, Bl, Ch, Cl, Dh, Dl, Eh, El, Fh, Fl, Gh, Gl, Hh, Hl);
-  }
-  roundClean() {
-    clean4(SHA512_W_H2, SHA512_W_L2);
-  }
-  destroy() {
-    clean4(this.buffer);
-    this.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-  }
-};
-var sha2562 = /* @__PURE__ */ createHasher2(() => new SHA256());
-var sha5122 = /* @__PURE__ */ createHasher2(() => new SHA512());
-
-// node_modules/@noble/curves/esm/utils.js
-/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n7 = /* @__PURE__ */ BigInt(0);
-var _1n7 = /* @__PURE__ */ BigInt(1);
-function _abool2(value, title = "") {
-  if (typeof value !== "boolean") {
-    const prefix = title && `"${title}"`;
-    throw new Error(prefix + "expected boolean, got type=" + typeof value);
-  }
-  return value;
-}
-function _abytes2(value, length, title = "") {
-  const bytes = isBytes5(value);
-  const len = value?.length;
-  const needsLen = length !== void 0;
-  if (!bytes || needsLen && len !== length) {
-    const prefix = title && `"${title}" `;
-    const ofLen = needsLen ? ` of length ${length}` : "";
-    const got = bytes ? `length=${len}` : `type=${typeof value}`;
-    throw new Error(prefix + "expected Uint8Array" + ofLen + ", got " + got);
-  }
-  return value;
-}
-function hexToNumber2(hex) {
-  if (typeof hex !== "string")
-    throw new Error("hex string expected, got " + typeof hex);
-  return hex === "" ? _0n7 : BigInt("0x" + hex);
-}
-function bytesToNumberBE2(bytes) {
-  return hexToNumber2(bytesToHex3(bytes));
-}
-function bytesToNumberLE2(bytes) {
-  abytes5(bytes);
-  return hexToNumber2(bytesToHex3(Uint8Array.from(bytes).reverse()));
-}
-function numberToBytesBE2(n, len) {
-  return hexToBytes3(n.toString(16).padStart(len * 2, "0"));
-}
-function numberToBytesLE2(n, len) {
-  return numberToBytesBE2(n, len).reverse();
-}
-function ensureBytes(title, hex, expectedLength) {
-  let res;
-  if (typeof hex === "string") {
-    try {
-      res = hexToBytes3(hex);
-    } catch (e) {
-      throw new Error(title + " must be hex string or Uint8Array, cause: " + e);
-    }
-  } else if (isBytes5(hex)) {
-    res = Uint8Array.from(hex);
-  } else {
-    throw new Error(title + " must be hex string or Uint8Array");
-  }
-  const len = res.length;
-  if (typeof expectedLength === "number" && len !== expectedLength)
-    throw new Error(title + " of length " + expectedLength + " expected, got " + len);
-  return res;
-}
-function equalBytes3(a, b) {
-  if (a.length !== b.length)
-    return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++)
-    diff |= a[i] ^ b[i];
-  return diff === 0;
-}
-function copyBytes5(bytes) {
-  return Uint8Array.from(bytes);
-}
-var isPosBig2 = (n) => typeof n === "bigint" && _0n7 <= n;
-function inRange2(n, min, max) {
-  return isPosBig2(n) && isPosBig2(min) && isPosBig2(max) && min <= n && n < max;
-}
-function aInRange2(title, n, min, max) {
-  if (!inRange2(n, min, max))
-    throw new Error("expected valid " + title + ": " + min + " <= n < " + max + ", got " + n);
-}
-function bitLen2(n) {
-  let len;
-  for (len = 0; n > _0n7; n >>= _1n7, len += 1)
-    ;
-  return len;
-}
-var bitMask2 = (n) => (_1n7 << BigInt(n)) - _1n7;
-function _validateObject(object, fields, optFields = {}) {
-  if (!object || typeof object !== "object")
-    throw new Error("expected valid options object");
-  function checkField(fieldName, expectedType, isOpt) {
-    const val = object[fieldName];
-    if (isOpt && val === void 0)
-      return;
-    const current = typeof val;
-    if (current !== expectedType || val === null)
-      throw new Error(`param "${fieldName}" is invalid: expected ${expectedType}, got ${current}`);
-  }
-  Object.entries(fields).forEach(([k, v]) => checkField(k, v, false));
-  Object.entries(optFields).forEach(([k, v]) => checkField(k, v, true));
-}
-var notImplemented2 = () => {
-  throw new Error("not implemented");
-};
-function memoized(fn) {
-  const map = /* @__PURE__ */ new WeakMap();
-  return (arg, ...args) => {
-    const val = map.get(arg);
-    if (val !== void 0)
-      return val;
-    const computed = fn(arg, ...args);
-    map.set(arg, computed);
-    return computed;
-  };
-}
-
-// node_modules/@noble/curves/esm/abstract/modular.js
-/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n8 = BigInt(0);
-var _1n8 = BigInt(1);
-var _2n5 = /* @__PURE__ */ BigInt(2);
-var _3n3 = /* @__PURE__ */ BigInt(3);
-var _4n4 = /* @__PURE__ */ BigInt(4);
-var _5n3 = /* @__PURE__ */ BigInt(5);
-var _7n2 = /* @__PURE__ */ BigInt(7);
-var _8n4 = /* @__PURE__ */ BigInt(8);
-var _9n2 = /* @__PURE__ */ BigInt(9);
-var _16n2 = /* @__PURE__ */ BigInt(16);
-function mod2(a, b) {
-  const result = a % b;
-  return result >= _0n8 ? result : b + result;
-}
-function pow22(x, power, modulo) {
-  let res = x;
-  while (power-- > _0n8) {
-    res *= res;
-    res %= modulo;
-  }
-  return res;
-}
-function invert2(number, modulo) {
-  if (number === _0n8)
-    throw new Error("invert: expected non-zero number");
-  if (modulo <= _0n8)
-    throw new Error("invert: expected positive modulus, got " + modulo);
-  let a = mod2(number, modulo);
-  let b = modulo;
-  let x = _0n8, y = _1n8, u = _1n8, v = _0n8;
-  while (a !== _0n8) {
-    const q = b / a;
-    const r = b % a;
-    const m = x - u * q;
-    const n = y - v * q;
-    b = a, a = r, x = u, y = v, u = m, v = n;
-  }
-  const gcd = b;
-  if (gcd !== _1n8)
-    throw new Error("invert: does not exist");
-  return mod2(x, modulo);
-}
-function assertIsSquare2(Fp2, root, n) {
-  if (!Fp2.eql(Fp2.sqr(root), n))
-    throw new Error("Cannot find square root");
-}
-function sqrt3mod42(Fp2, n) {
-  const p1div4 = (Fp2.ORDER + _1n8) / _4n4;
-  const root = Fp2.pow(n, p1div4);
-  assertIsSquare2(Fp2, root, n);
-  return root;
-}
-function sqrt5mod82(Fp2, n) {
-  const p5div8 = (Fp2.ORDER - _5n3) / _8n4;
-  const n2 = Fp2.mul(n, _2n5);
-  const v = Fp2.pow(n2, p5div8);
-  const nv = Fp2.mul(n, v);
-  const i = Fp2.mul(Fp2.mul(nv, _2n5), v);
-  const root = Fp2.mul(nv, Fp2.sub(i, Fp2.ONE));
-  assertIsSquare2(Fp2, root, n);
-  return root;
-}
-function sqrt9mod162(P) {
-  const Fp_ = Field2(P);
-  const tn = tonelliShanks2(P);
-  const c1 = tn(Fp_, Fp_.neg(Fp_.ONE));
-  const c2 = tn(Fp_, c1);
-  const c3 = tn(Fp_, Fp_.neg(c1));
-  const c4 = (P + _7n2) / _16n2;
-  return (Fp2, n) => {
-    let tv1 = Fp2.pow(n, c4);
-    let tv2 = Fp2.mul(tv1, c1);
-    const tv3 = Fp2.mul(tv1, c2);
-    const tv4 = Fp2.mul(tv1, c3);
-    const e1 = Fp2.eql(Fp2.sqr(tv2), n);
-    const e2 = Fp2.eql(Fp2.sqr(tv3), n);
-    tv1 = Fp2.cmov(tv1, tv2, e1);
-    tv2 = Fp2.cmov(tv4, tv3, e2);
-    const e3 = Fp2.eql(Fp2.sqr(tv2), n);
-    const root = Fp2.cmov(tv1, tv2, e3);
-    assertIsSquare2(Fp2, root, n);
-    return root;
-  };
-}
-function tonelliShanks2(P) {
-  if (P < _3n3)
-    throw new Error("sqrt is not defined for small field");
-  let Q = P - _1n8;
-  let S = 0;
-  while (Q % _2n5 === _0n8) {
-    Q /= _2n5;
-    S++;
-  }
-  let Z = _2n5;
-  const _Fp = Field2(P);
-  while (FpLegendre2(_Fp, Z) === 1) {
-    if (Z++ > 1e3)
-      throw new Error("Cannot find square root: probably non-prime P");
-  }
-  if (S === 1)
-    return sqrt3mod42;
-  let cc = _Fp.pow(Z, Q);
-  const Q1div2 = (Q + _1n8) / _2n5;
-  return function tonelliSlow(Fp2, n) {
-    if (Fp2.is0(n))
-      return n;
-    if (FpLegendre2(Fp2, n) !== 1)
-      throw new Error("Cannot find square root");
-    let M = S;
-    let c = Fp2.mul(Fp2.ONE, cc);
-    let t = Fp2.pow(n, Q);
-    let R = Fp2.pow(n, Q1div2);
-    while (!Fp2.eql(t, Fp2.ONE)) {
-      if (Fp2.is0(t))
-        return Fp2.ZERO;
-      let i = 1;
-      let t_tmp = Fp2.sqr(t);
-      while (!Fp2.eql(t_tmp, Fp2.ONE)) {
-        i++;
-        t_tmp = Fp2.sqr(t_tmp);
-        if (i === M)
-          throw new Error("Cannot find square root");
-      }
-      const exponent = _1n8 << BigInt(M - i - 1);
-      const b = Fp2.pow(c, exponent);
-      M = i;
-      c = Fp2.sqr(b);
-      t = Fp2.mul(t, c);
-      R = Fp2.mul(R, b);
-    }
-    return R;
-  };
-}
-function FpSqrt2(P) {
-  if (P % _4n4 === _3n3)
-    return sqrt3mod42;
-  if (P % _8n4 === _5n3)
-    return sqrt5mod82;
-  if (P % _16n2 === _9n2)
-    return sqrt9mod162(P);
-  return tonelliShanks2(P);
-}
-var isNegativeLE2 = (num, modulo) => (mod2(num, modulo) & _1n8) === _1n8;
-var FIELD_FIELDS2 = [
-  "create",
-  "isValid",
-  "is0",
-  "neg",
-  "inv",
-  "sqrt",
-  "sqr",
-  "eql",
-  "add",
-  "sub",
-  "mul",
-  "pow",
-  "div",
-  "addN",
-  "subN",
-  "mulN",
-  "sqrN"
-];
-function validateField2(field) {
-  const initial = {
-    ORDER: "bigint",
-    MASK: "bigint",
-    BYTES: "number",
-    BITS: "number"
-  };
-  const opts = FIELD_FIELDS2.reduce((map, val) => {
-    map[val] = "function";
-    return map;
-  }, initial);
-  _validateObject(field, opts);
-  return field;
-}
-function FpPow(Fp2, num, power) {
-  if (power < _0n8)
-    throw new Error("invalid exponent, negatives unsupported");
-  if (power === _0n8)
-    return Fp2.ONE;
-  if (power === _1n8)
-    return num;
-  let p = Fp2.ONE;
-  let d = num;
-  while (power > _0n8) {
-    if (power & _1n8)
-      p = Fp2.mul(p, d);
-    d = Fp2.sqr(d);
-    power >>= _1n8;
-  }
-  return p;
-}
-function FpInvertBatch2(Fp2, nums, passZero = false) {
-  const inverted = new Array(nums.length).fill(passZero ? Fp2.ZERO : void 0);
-  const multipliedAcc = nums.reduce((acc, num, i) => {
-    if (Fp2.is0(num))
-      return acc;
-    inverted[i] = acc;
-    return Fp2.mul(acc, num);
-  }, Fp2.ONE);
-  const invertedAcc = Fp2.inv(multipliedAcc);
-  nums.reduceRight((acc, num, i) => {
-    if (Fp2.is0(num))
-      return acc;
-    inverted[i] = Fp2.mul(acc, inverted[i]);
-    return Fp2.mul(acc, num);
-  }, invertedAcc);
-  return inverted;
-}
-function FpLegendre2(Fp2, n) {
-  const p1mod2 = (Fp2.ORDER - _1n8) / _2n5;
-  const powered = Fp2.pow(n, p1mod2);
-  const yes = Fp2.eql(powered, Fp2.ONE);
-  const zero = Fp2.eql(powered, Fp2.ZERO);
-  const no = Fp2.eql(powered, Fp2.neg(Fp2.ONE));
-  if (!yes && !zero && !no)
-    throw new Error("invalid Legendre symbol result");
-  return yes ? 1 : zero ? 0 : -1;
-}
-function nLength2(n, nBitLength) {
-  if (nBitLength !== void 0)
-    anumber5(nBitLength);
-  const _nBitLength = nBitLength !== void 0 ? nBitLength : n.toString(2).length;
-  const nByteLength = Math.ceil(_nBitLength / 8);
-  return { nBitLength: _nBitLength, nByteLength };
-}
-function Field2(ORDER, bitLenOrOpts, isLE4 = false, opts = {}) {
-  if (ORDER <= _0n8)
-    throw new Error("invalid field: expected ORDER > 0, got " + ORDER);
-  let _nbitLength = void 0;
-  let _sqrt = void 0;
-  let modFromBytes = false;
-  let allowedLengths = void 0;
-  if (typeof bitLenOrOpts === "object" && bitLenOrOpts != null) {
-    if (opts.sqrt || isLE4)
-      throw new Error("cannot specify opts in two arguments");
-    const _opts = bitLenOrOpts;
-    if (_opts.BITS)
-      _nbitLength = _opts.BITS;
-    if (_opts.sqrt)
-      _sqrt = _opts.sqrt;
-    if (typeof _opts.isLE === "boolean")
-      isLE4 = _opts.isLE;
-    if (typeof _opts.modFromBytes === "boolean")
-      modFromBytes = _opts.modFromBytes;
-    allowedLengths = _opts.allowedLengths;
-  } else {
-    if (typeof bitLenOrOpts === "number")
-      _nbitLength = bitLenOrOpts;
-    if (opts.sqrt)
-      _sqrt = opts.sqrt;
-  }
-  const { nBitLength: BITS, nByteLength: BYTES } = nLength2(ORDER, _nbitLength);
-  if (BYTES > 2048)
-    throw new Error("invalid field: expected ORDER of <= 2048 bytes");
-  let sqrtP;
-  const f = Object.freeze({
-    ORDER,
-    isLE: isLE4,
-    BITS,
-    BYTES,
-    MASK: bitMask2(BITS),
-    ZERO: _0n8,
-    ONE: _1n8,
-    allowedLengths,
-    create: (num) => mod2(num, ORDER),
-    isValid: (num) => {
-      if (typeof num !== "bigint")
-        throw new Error("invalid field element: expected bigint, got " + typeof num);
-      return _0n8 <= num && num < ORDER;
-    },
-    is0: (num) => num === _0n8,
-    // is valid and invertible
-    isValidNot0: (num) => !f.is0(num) && f.isValid(num),
-    isOdd: (num) => (num & _1n8) === _1n8,
-    neg: (num) => mod2(-num, ORDER),
-    eql: (lhs, rhs) => lhs === rhs,
-    sqr: (num) => mod2(num * num, ORDER),
-    add: (lhs, rhs) => mod2(lhs + rhs, ORDER),
-    sub: (lhs, rhs) => mod2(lhs - rhs, ORDER),
-    mul: (lhs, rhs) => mod2(lhs * rhs, ORDER),
-    pow: (num, power) => FpPow(f, num, power),
-    div: (lhs, rhs) => mod2(lhs * invert2(rhs, ORDER), ORDER),
-    // Same as above, but doesn't normalize
-    sqrN: (num) => num * num,
-    addN: (lhs, rhs) => lhs + rhs,
-    subN: (lhs, rhs) => lhs - rhs,
-    mulN: (lhs, rhs) => lhs * rhs,
-    inv: (num) => invert2(num, ORDER),
-    sqrt: _sqrt || ((n) => {
-      if (!sqrtP)
-        sqrtP = FpSqrt2(ORDER);
-      return sqrtP(f, n);
-    }),
-    toBytes: (num) => isLE4 ? numberToBytesLE2(num, BYTES) : numberToBytesBE2(num, BYTES),
-    fromBytes: (bytes, skipValidation = true) => {
-      if (allowedLengths) {
-        if (!allowedLengths.includes(bytes.length) || bytes.length > BYTES) {
-          throw new Error("Field.fromBytes: expected " + allowedLengths + " bytes, got " + bytes.length);
-        }
-        const padded = new Uint8Array(BYTES);
-        padded.set(bytes, isLE4 ? 0 : padded.length - bytes.length);
-        bytes = padded;
-      }
-      if (bytes.length !== BYTES)
-        throw new Error("Field.fromBytes: expected " + BYTES + " bytes, got " + bytes.length);
-      let scalar = isLE4 ? bytesToNumberLE2(bytes) : bytesToNumberBE2(bytes);
-      if (modFromBytes)
-        scalar = mod2(scalar, ORDER);
-      if (!skipValidation) {
-        if (!f.isValid(scalar))
-          throw new Error("invalid field element: outside of range 0..ORDER");
-      }
-      return scalar;
-    },
-    // TODO: we don't need it here, move out to separate fn
-    invertBatch: (lst) => FpInvertBatch2(f, lst),
-    // We can't move this out because Fp6, Fp12 implement it
-    // and it's unclear what to return in there.
-    cmov: (a, b, c) => c ? b : a
-  });
-  return Object.freeze(f);
-}
-
-// node_modules/@noble/curves/esm/abstract/curve.js
-/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n9 = BigInt(0);
-var _1n9 = BigInt(1);
-function negateCt(condition, item) {
-  const neg = item.negate();
-  return condition ? neg : item;
-}
-function normalizeZ2(c, points) {
-  const invertedZs = FpInvertBatch2(c.Fp, points.map((p) => p.Z));
-  return points.map((p, i) => c.fromAffine(p.toAffine(invertedZs[i])));
-}
-function validateW2(W, bits) {
-  if (!Number.isSafeInteger(W) || W <= 0 || W > bits)
-    throw new Error("invalid window size, expected [1.." + bits + "], got W=" + W);
-}
-function calcWOpts(W, scalarBits) {
-  validateW2(W, scalarBits);
-  const windows = Math.ceil(scalarBits / W) + 1;
-  const windowSize = 2 ** (W - 1);
-  const maxNumber = 2 ** W;
-  const mask = bitMask2(W);
-  const shiftBy = BigInt(W);
-  return { windows, windowSize, mask, maxNumber, shiftBy };
-}
-function calcOffsets(n, window, wOpts) {
-  const { windowSize, mask, maxNumber, shiftBy } = wOpts;
-  let wbits = Number(n & mask);
-  let nextN = n >> shiftBy;
-  if (wbits > windowSize) {
-    wbits -= maxNumber;
-    nextN += _1n9;
-  }
-  const offsetStart = window * windowSize;
-  const offset = offsetStart + Math.abs(wbits) - 1;
-  const isZero = wbits === 0;
-  const isNeg = wbits < 0;
-  const isNegF = window % 2 !== 0;
-  const offsetF = offsetStart;
-  return { nextN, offset, isZero, isNeg, isNegF, offsetF };
-}
-function validateMSMPoints2(points, c) {
-  if (!Array.isArray(points))
-    throw new Error("array expected");
-  points.forEach((p, i) => {
-    if (!(p instanceof c))
-      throw new Error("invalid point at index " + i);
-  });
-}
-function validateMSMScalars2(scalars, field) {
-  if (!Array.isArray(scalars))
-    throw new Error("array of scalars expected");
-  scalars.forEach((s, i) => {
-    if (!field.isValid(s))
-      throw new Error("invalid scalar at index " + i);
-  });
-}
-var pointPrecomputes = /* @__PURE__ */ new WeakMap();
-var pointWindowSizes2 = /* @__PURE__ */ new WeakMap();
-function getW(P) {
-  return pointWindowSizes2.get(P) || 1;
-}
-function assert0(n) {
-  if (n !== _0n9)
-    throw new Error("invalid wNAF");
-}
-var wNAF = class {
-  // Parametrized with a given Point class (not individual point)
-  constructor(Point, bits) {
-    this.BASE = Point.BASE;
-    this.ZERO = Point.ZERO;
-    this.Fn = Point.Fn;
-    this.bits = bits;
-  }
-  // non-const time multiplication ladder
-  _unsafeLadder(elm, n, p = this.ZERO) {
-    let d = elm;
-    while (n > _0n9) {
-      if (n & _1n9)
-        p = p.add(d);
-      d = d.double();
-      n >>= _1n9;
-    }
-    return p;
-  }
-  /**
-   * Creates a wNAF precomputation window. Used for caching.
-   * Default window size is set by `utils.precompute()` and is equal to 8.
-   * Number of precomputed points depends on the curve size:
-   * 2^(𝑊−1) * (Math.ceil(𝑛 / 𝑊) + 1), where:
-   * - 𝑊 is the window size
-   * - 𝑛 is the bitlength of the curve order.
-   * For a 256-bit curve and window size 8, the number of precomputed points is 128 * 33 = 4224.
-   * @param point Point instance
-   * @param W window size
-   * @returns precomputed point tables flattened to a single array
-   */
-  precomputeWindow(point, W) {
-    const { windows, windowSize } = calcWOpts(W, this.bits);
-    const points = [];
-    let p = point;
-    let base = p;
-    for (let window = 0; window < windows; window++) {
-      base = p;
-      points.push(base);
-      for (let i = 1; i < windowSize; i++) {
-        base = base.add(p);
-        points.push(base);
-      }
-      p = base.double();
-    }
-    return points;
-  }
-  /**
-   * Implements ec multiplication using precomputed tables and w-ary non-adjacent form.
-   * More compact implementation:
-   * https://github.com/paulmillr/noble-secp256k1/blob/47cb1669b6e506ad66b35fe7d76132ae97465da2/index.ts#L502-L541
-   * @returns real and fake (for const-time) points
-   */
-  wNAF(W, precomputes, n) {
-    if (!this.Fn.isValid(n))
-      throw new Error("invalid scalar");
-    let p = this.ZERO;
-    let f = this.BASE;
-    const wo = calcWOpts(W, this.bits);
-    for (let window = 0; window < wo.windows; window++) {
-      const { nextN, offset, isZero, isNeg, isNegF, offsetF } = calcOffsets(n, window, wo);
-      n = nextN;
-      if (isZero) {
-        f = f.add(negateCt(isNegF, precomputes[offsetF]));
-      } else {
-        p = p.add(negateCt(isNeg, precomputes[offset]));
-      }
-    }
-    assert0(n);
-    return { p, f };
-  }
-  /**
-   * Implements ec unsafe (non const-time) multiplication using precomputed tables and w-ary non-adjacent form.
-   * @param acc accumulator point to add result of multiplication
-   * @returns point
-   */
-  wNAFUnsafe(W, precomputes, n, acc = this.ZERO) {
-    const wo = calcWOpts(W, this.bits);
-    for (let window = 0; window < wo.windows; window++) {
-      if (n === _0n9)
-        break;
-      const { nextN, offset, isZero, isNeg } = calcOffsets(n, window, wo);
-      n = nextN;
-      if (isZero) {
-        continue;
-      } else {
-        const item = precomputes[offset];
-        acc = acc.add(isNeg ? item.negate() : item);
-      }
-    }
-    assert0(n);
-    return acc;
-  }
-  getPrecomputes(W, point, transform) {
-    let comp = pointPrecomputes.get(point);
-    if (!comp) {
-      comp = this.precomputeWindow(point, W);
-      if (W !== 1) {
-        if (typeof transform === "function")
-          comp = transform(comp);
-        pointPrecomputes.set(point, comp);
-      }
-    }
-    return comp;
-  }
-  cached(point, scalar, transform) {
-    const W = getW(point);
-    return this.wNAF(W, this.getPrecomputes(W, point, transform), scalar);
-  }
-  unsafe(point, scalar, transform, prev) {
-    const W = getW(point);
-    if (W === 1)
-      return this._unsafeLadder(point, scalar, prev);
-    return this.wNAFUnsafe(W, this.getPrecomputes(W, point, transform), scalar, prev);
-  }
-  // We calculate precomputes for elliptic curve point multiplication
-  // using windowed method. This specifies window size and
-  // stores precomputed values. Usually only base point would be precomputed.
-  createCache(P, W) {
-    validateW2(W, this.bits);
-    pointWindowSizes2.set(P, W);
-    pointPrecomputes.delete(P);
-  }
-  hasCache(elm) {
-    return getW(elm) !== 1;
-  }
-};
-function pippenger(c, fieldN, points, scalars) {
-  validateMSMPoints2(points, c);
-  validateMSMScalars2(scalars, fieldN);
-  const plength = points.length;
-  const slength = scalars.length;
-  if (plength !== slength)
-    throw new Error("arrays of points and scalars must have equal length");
-  const zero = c.ZERO;
-  const wbits = bitLen2(BigInt(plength));
-  let windowSize = 1;
-  if (wbits > 12)
-    windowSize = wbits - 3;
-  else if (wbits > 4)
-    windowSize = wbits - 2;
-  else if (wbits > 0)
-    windowSize = 2;
-  const MASK = bitMask2(windowSize);
-  const buckets = new Array(Number(MASK) + 1).fill(zero);
-  const lastBits = Math.floor((fieldN.BITS - 1) / windowSize) * windowSize;
-  let sum = zero;
-  for (let i = lastBits; i >= 0; i -= windowSize) {
-    buckets.fill(zero);
-    for (let j = 0; j < slength; j++) {
-      const scalar = scalars[j];
-      const wbits2 = Number(scalar >> BigInt(i) & MASK);
-      buckets[wbits2] = buckets[wbits2].add(points[j]);
-    }
-    let resI = zero;
-    for (let j = buckets.length - 1, sumI = zero; j > 0; j--) {
-      sumI = sumI.add(buckets[j]);
-      resI = resI.add(sumI);
-    }
-    sum = sum.add(resI);
-    if (i !== 0)
-      for (let j = 0; j < windowSize; j++)
-        sum = sum.double();
-  }
-  return sum;
-}
-function createField2(order, field, isLE4) {
-  if (field) {
-    if (field.ORDER !== order)
-      throw new Error("Field.ORDER must match order: Fp == p, Fn == n");
-    validateField2(field);
-    return field;
-  } else {
-    return Field2(order, { isLE: isLE4 });
-  }
-}
-function _createCurveFields(type, CURVE, curveOpts = {}, FpFnLE) {
-  if (FpFnLE === void 0)
-    FpFnLE = type === "edwards";
-  if (!CURVE || typeof CURVE !== "object")
-    throw new Error(`expected valid ${type} CURVE object`);
-  for (const p of ["p", "n", "h"]) {
-    const val = CURVE[p];
-    if (!(typeof val === "bigint" && val > _0n9))
-      throw new Error(`CURVE.${p} must be positive bigint`);
-  }
-  const Fp2 = createField2(CURVE.p, curveOpts.Fp, FpFnLE);
-  const Fn2 = createField2(CURVE.n, curveOpts.Fn, FpFnLE);
-  const _b = type === "weierstrass" ? "b" : "d";
-  const params = ["Gx", "Gy", "a", _b];
-  for (const p of params) {
-    if (!Fp2.isValid(CURVE[p]))
-      throw new Error(`CURVE.${p} must be valid field element of CURVE.Fp`);
-  }
-  CURVE = Object.freeze(Object.assign({}, CURVE));
-  return { CURVE, Fp: Fp2, Fn: Fn2 };
-}
-
-// node_modules/@noble/curves/esm/abstract/edwards.js
-/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n10 = BigInt(0);
-var _1n10 = BigInt(1);
-var _2n6 = BigInt(2);
-var _8n5 = BigInt(8);
-function isEdValidXY2(Fp2, CURVE, x, y) {
-  const x2 = Fp2.sqr(x);
-  const y2 = Fp2.sqr(y);
-  const left = Fp2.add(Fp2.mul(CURVE.a, x2), y2);
-  const right = Fp2.add(Fp2.ONE, Fp2.mul(CURVE.d, Fp2.mul(x2, y2)));
-  return Fp2.eql(left, right);
-}
-function edwards2(params, extraOpts = {}) {
-  const validated = _createCurveFields("edwards", params, extraOpts, extraOpts.FpFnLE);
-  const { Fp: Fp2, Fn: Fn2 } = validated;
-  let CURVE = validated.CURVE;
-  const { h: cofactor } = CURVE;
-  _validateObject(extraOpts, {}, { uvRatio: "function" });
-  const MASK = _2n6 << BigInt(Fn2.BYTES * 8) - _1n10;
-  const modP = (n) => Fp2.create(n);
-  const uvRatio3 = extraOpts.uvRatio || ((u, v) => {
-    try {
-      return { isValid: true, value: Fp2.sqrt(Fp2.div(u, v)) };
-    } catch (e) {
-      return { isValid: false, value: _0n10 };
-    }
-  });
-  if (!isEdValidXY2(Fp2, CURVE, CURVE.Gx, CURVE.Gy))
-    throw new Error("bad curve params: generator point");
-  function acoord(title, n, banZero = false) {
-    const min = banZero ? _1n10 : _0n10;
-    aInRange2("coordinate " + title, n, min, MASK);
-    return n;
-  }
-  function aextpoint(other) {
-    if (!(other instanceof Point))
-      throw new Error("ExtendedPoint expected");
-  }
-  const toAffineMemo = memoized((p, iz) => {
-    const { X, Y, Z } = p;
-    const is0 = p.is0();
-    if (iz == null)
-      iz = is0 ? _8n5 : Fp2.inv(Z);
-    const x = modP(X * iz);
-    const y = modP(Y * iz);
-    const zz = Fp2.mul(Z, iz);
-    if (is0)
-      return { x: _0n10, y: _1n10 };
-    if (zz !== _1n10)
-      throw new Error("invZ was invalid");
-    return { x, y };
-  });
-  const assertValidMemo = memoized((p) => {
-    const { a, d } = CURVE;
-    if (p.is0())
-      throw new Error("bad point: ZERO");
-    const { X, Y, Z, T } = p;
-    const X2 = modP(X * X);
-    const Y2 = modP(Y * Y);
-    const Z2 = modP(Z * Z);
-    const Z4 = modP(Z2 * Z2);
-    const aX2 = modP(X2 * a);
-    const left = modP(Z2 * modP(aX2 + Y2));
-    const right = modP(Z4 + modP(d * modP(X2 * Y2)));
-    if (left !== right)
-      throw new Error("bad point: equation left != right (1)");
-    const XY = modP(X * Y);
-    const ZT = modP(Z * T);
-    if (XY !== ZT)
-      throw new Error("bad point: equation left != right (2)");
-    return true;
-  });
-  class Point {
-    constructor(X, Y, Z, T) {
-      this.X = acoord("x", X);
-      this.Y = acoord("y", Y);
-      this.Z = acoord("z", Z, true);
-      this.T = acoord("t", T);
-      Object.freeze(this);
-    }
-    static CURVE() {
-      return CURVE;
-    }
-    static fromAffine(p) {
-      if (p instanceof Point)
-        throw new Error("extended point not allowed");
-      const { x, y } = p || {};
-      acoord("x", x);
-      acoord("y", y);
-      return new Point(x, y, _1n10, modP(x * y));
-    }
-    // Uses algo from RFC8032 5.1.3.
-    static fromBytes(bytes, zip215 = false) {
-      const len = Fp2.BYTES;
-      const { a, d } = CURVE;
-      bytes = copyBytes5(_abytes2(bytes, len, "point"));
-      _abool2(zip215, "zip215");
-      const normed = copyBytes5(bytes);
-      const lastByte = bytes[len - 1];
-      normed[len - 1] = lastByte & ~128;
-      const y = bytesToNumberLE2(normed);
-      const max = zip215 ? MASK : Fp2.ORDER;
-      aInRange2("point.y", y, _0n10, max);
-      const y2 = modP(y * y);
-      const u = modP(y2 - _1n10);
-      const v = modP(d * y2 - a);
-      let { isValid, value: x } = uvRatio3(u, v);
-      if (!isValid)
-        throw new Error("bad point: invalid y coordinate");
-      const isXOdd = (x & _1n10) === _1n10;
-      const isLastByteOdd = (lastByte & 128) !== 0;
-      if (!zip215 && x === _0n10 && isLastByteOdd)
-        throw new Error("bad point: x=0 and x_0=1");
-      if (isLastByteOdd !== isXOdd)
-        x = modP(-x);
-      return Point.fromAffine({ x, y });
-    }
-    static fromHex(bytes, zip215 = false) {
-      return Point.fromBytes(ensureBytes("point", bytes), zip215);
-    }
-    get x() {
-      return this.toAffine().x;
-    }
-    get y() {
-      return this.toAffine().y;
-    }
-    precompute(windowSize = 8, isLazy = true) {
-      wnaf.createCache(this, windowSize);
-      if (!isLazy)
-        this.multiply(_2n6);
-      return this;
-    }
-    // Useful in fromAffine() - not for fromBytes(), which always created valid points.
-    assertValidity() {
-      assertValidMemo(this);
-    }
-    // Compare one point to another.
-    equals(other) {
-      aextpoint(other);
-      const { X: X1, Y: Y1, Z: Z1 } = this;
-      const { X: X2, Y: Y2, Z: Z2 } = other;
-      const X1Z2 = modP(X1 * Z2);
-      const X2Z1 = modP(X2 * Z1);
-      const Y1Z2 = modP(Y1 * Z2);
-      const Y2Z1 = modP(Y2 * Z1);
-      return X1Z2 === X2Z1 && Y1Z2 === Y2Z1;
-    }
-    is0() {
-      return this.equals(Point.ZERO);
-    }
-    negate() {
-      return new Point(modP(-this.X), this.Y, this.Z, modP(-this.T));
-    }
-    // Fast algo for doubling Extended Point.
-    // https://hyperelliptic.org/EFD/g1p/auto-twisted-extended.html#doubling-dbl-2008-hwcd
-    // Cost: 4M + 4S + 1*a + 6add + 1*2.
-    double() {
-      const { a } = CURVE;
-      const { X: X1, Y: Y1, Z: Z1 } = this;
-      const A = modP(X1 * X1);
-      const B = modP(Y1 * Y1);
-      const C = modP(_2n6 * modP(Z1 * Z1));
-      const D = modP(a * A);
-      const x1y1 = X1 + Y1;
-      const E = modP(modP(x1y1 * x1y1) - A - B);
-      const G = D + B;
-      const F = G - C;
-      const H = D - B;
-      const X3 = modP(E * F);
-      const Y3 = modP(G * H);
-      const T3 = modP(E * H);
-      const Z3 = modP(F * G);
-      return new Point(X3, Y3, Z3, T3);
-    }
-    // Fast algo for adding 2 Extended Points.
-    // https://hyperelliptic.org/EFD/g1p/auto-twisted-extended.html#addition-add-2008-hwcd
-    // Cost: 9M + 1*a + 1*d + 7add.
-    add(other) {
-      aextpoint(other);
-      const { a, d } = CURVE;
-      const { X: X1, Y: Y1, Z: Z1, T: T1 } = this;
-      const { X: X2, Y: Y2, Z: Z2, T: T2 } = other;
-      const A = modP(X1 * X2);
-      const B = modP(Y1 * Y2);
-      const C = modP(T1 * d * T2);
-      const D = modP(Z1 * Z2);
-      const E = modP((X1 + Y1) * (X2 + Y2) - A - B);
-      const F = D - C;
-      const G = D + C;
-      const H = modP(B - a * A);
-      const X3 = modP(E * F);
-      const Y3 = modP(G * H);
-      const T3 = modP(E * H);
-      const Z3 = modP(F * G);
-      return new Point(X3, Y3, Z3, T3);
-    }
-    subtract(other) {
-      return this.add(other.negate());
-    }
-    // Constant-time multiplication.
-    multiply(scalar) {
-      if (!Fn2.isValidNot0(scalar))
-        throw new Error("invalid scalar: expected 1 <= sc < curve.n");
-      const { p, f } = wnaf.cached(this, scalar, (p2) => normalizeZ2(Point, p2));
-      return normalizeZ2(Point, [p, f])[0];
-    }
-    // Non-constant-time multiplication. Uses double-and-add algorithm.
-    // It's faster, but should only be used when you don't care about
-    // an exposed private key e.g. sig verification.
-    // Does NOT allow scalars higher than CURVE.n.
-    // Accepts optional accumulator to merge with multiply (important for sparse scalars)
-    multiplyUnsafe(scalar, acc = Point.ZERO) {
-      if (!Fn2.isValid(scalar))
-        throw new Error("invalid scalar: expected 0 <= sc < curve.n");
-      if (scalar === _0n10)
-        return Point.ZERO;
-      if (this.is0() || scalar === _1n10)
-        return this;
-      return wnaf.unsafe(this, scalar, (p) => normalizeZ2(Point, p), acc);
-    }
-    // Checks if point is of small order.
-    // If you add something to small order point, you will have "dirty"
-    // point with torsion component.
-    // Multiplies point by cofactor and checks if the result is 0.
-    isSmallOrder() {
-      return this.multiplyUnsafe(cofactor).is0();
-    }
-    // Multiplies point by curve order and checks if the result is 0.
-    // Returns `false` is the point is dirty.
-    isTorsionFree() {
-      return wnaf.unsafe(this, CURVE.n).is0();
-    }
-    // Converts Extended point to default (x, y) coordinates.
-    // Can accept precomputed Z^-1 - for example, from invertBatch.
-    toAffine(invertedZ) {
-      return toAffineMemo(this, invertedZ);
-    }
-    clearCofactor() {
-      if (cofactor === _1n10)
-        return this;
-      return this.multiplyUnsafe(cofactor);
-    }
-    toBytes() {
-      const { x, y } = this.toAffine();
-      const bytes = Fp2.toBytes(y);
-      bytes[bytes.length - 1] |= x & _1n10 ? 128 : 0;
-      return bytes;
-    }
-    toHex() {
-      return bytesToHex3(this.toBytes());
-    }
-    toString() {
-      return `<Point ${this.is0() ? "ZERO" : this.toHex()}>`;
-    }
-    // TODO: remove
-    get ex() {
-      return this.X;
-    }
-    get ey() {
-      return this.Y;
-    }
-    get ez() {
-      return this.Z;
-    }
-    get et() {
-      return this.T;
-    }
-    static normalizeZ(points) {
-      return normalizeZ2(Point, points);
-    }
-    static msm(points, scalars) {
-      return pippenger(Point, Fn2, points, scalars);
-    }
-    _setWindowSize(windowSize) {
-      this.precompute(windowSize);
-    }
-    toRawBytes() {
-      return this.toBytes();
-    }
-  }
-  Point.BASE = new Point(CURVE.Gx, CURVE.Gy, _1n10, modP(CURVE.Gx * CURVE.Gy));
-  Point.ZERO = new Point(_0n10, _1n10, _1n10, _0n10);
-  Point.Fp = Fp2;
-  Point.Fn = Fn2;
-  const wnaf = new wNAF(Point, Fn2.BITS);
-  Point.BASE.precompute(8);
-  return Point;
-}
-var PrimeEdwardsPoint2 = class {
-  constructor(ep) {
-    this.ep = ep;
-  }
-  // Static methods that must be implemented by subclasses
-  static fromBytes(_bytes) {
-    notImplemented2();
-  }
-  static fromHex(_hex) {
-    notImplemented2();
-  }
-  get x() {
-    return this.toAffine().x;
-  }
-  get y() {
-    return this.toAffine().y;
-  }
-  // Common implementations
-  clearCofactor() {
-    return this;
-  }
-  assertValidity() {
-    this.ep.assertValidity();
-  }
-  toAffine(invertedZ) {
-    return this.ep.toAffine(invertedZ);
-  }
-  toHex() {
-    return bytesToHex3(this.toBytes());
-  }
-  toString() {
-    return this.toHex();
-  }
-  isTorsionFree() {
-    return true;
-  }
-  isSmallOrder() {
-    return false;
-  }
-  add(other) {
-    this.assertSame(other);
-    return this.init(this.ep.add(other.ep));
-  }
-  subtract(other) {
-    this.assertSame(other);
-    return this.init(this.ep.subtract(other.ep));
-  }
-  multiply(scalar) {
-    return this.init(this.ep.multiply(scalar));
-  }
-  multiplyUnsafe(scalar) {
-    return this.init(this.ep.multiplyUnsafe(scalar));
-  }
-  double() {
-    return this.init(this.ep.double());
-  }
-  negate() {
-    return this.init(this.ep.negate());
-  }
-  precompute(windowSize, isLazy) {
-    return this.init(this.ep.precompute(windowSize, isLazy));
-  }
-  /** @deprecated use `toBytes` */
-  toRawBytes() {
-    return this.toBytes();
-  }
-};
-function eddsa2(Point, cHash, eddsaOpts = {}) {
-  if (typeof cHash !== "function")
-    throw new Error('"hash" function param is required');
-  _validateObject(eddsaOpts, {}, {
-    adjustScalarBytes: "function",
-    randomBytes: "function",
-    domain: "function",
-    prehash: "function",
-    mapToCurve: "function"
-  });
-  const { prehash } = eddsaOpts;
-  const { BASE, Fp: Fp2, Fn: Fn2 } = Point;
-  const randomBytes6 = eddsaOpts.randomBytes || randomBytes5;
-  const adjustScalarBytes3 = eddsaOpts.adjustScalarBytes || ((bytes) => bytes);
-  const domain = eddsaOpts.domain || ((data, ctx, phflag) => {
-    _abool2(phflag, "phflag");
-    if (ctx.length || phflag)
-      throw new Error("Contexts/pre-hash are not supported");
-    return data;
-  });
-  function modN_LE(hash) {
-    return Fn2.create(bytesToNumberLE2(hash));
-  }
-  function getPrivateScalar(key) {
-    const len = lengths.secretKey;
-    key = ensureBytes("private key", key, len);
-    const hashed = ensureBytes("hashed private key", cHash(key), 2 * len);
-    const head = adjustScalarBytes3(hashed.slice(0, len));
-    const prefix = hashed.slice(len, 2 * len);
-    const scalar = modN_LE(head);
-    return { head, prefix, scalar };
-  }
-  function getExtendedPublicKey(secretKey) {
-    const { head, prefix, scalar } = getPrivateScalar(secretKey);
-    const point = BASE.multiply(scalar);
-    const pointBytes = point.toBytes();
-    return { head, prefix, scalar, point, pointBytes };
-  }
-  function getPublicKey(secretKey) {
-    return getExtendedPublicKey(secretKey).pointBytes;
-  }
-  function hashDomainToScalar(context = Uint8Array.of(), ...msgs) {
-    const msg = concatBytes3(...msgs);
-    return modN_LE(cHash(domain(msg, ensureBytes("context", context), !!prehash)));
-  }
-  function sign(msg, secretKey, options = {}) {
-    msg = ensureBytes("message", msg);
-    if (prehash)
-      msg = prehash(msg);
-    const { prefix, scalar, pointBytes } = getExtendedPublicKey(secretKey);
-    const r = hashDomainToScalar(options.context, prefix, msg);
-    const R = BASE.multiply(r).toBytes();
-    const k = hashDomainToScalar(options.context, R, pointBytes, msg);
-    const s = Fn2.create(r + k * scalar);
-    if (!Fn2.isValid(s))
-      throw new Error("sign failed: invalid s");
-    const rs = concatBytes3(R, Fn2.toBytes(s));
-    return _abytes2(rs, lengths.signature, "result");
-  }
-  const verifyOpts = { zip215: true };
-  function verify(sig, msg, publicKey, options = verifyOpts) {
-    const { context, zip215 } = options;
-    const len = lengths.signature;
-    sig = ensureBytes("signature", sig, len);
-    msg = ensureBytes("message", msg);
-    publicKey = ensureBytes("publicKey", publicKey, lengths.publicKey);
-    if (zip215 !== void 0)
-      _abool2(zip215, "zip215");
-    if (prehash)
-      msg = prehash(msg);
-    const mid = len / 2;
-    const r = sig.subarray(0, mid);
-    const s = bytesToNumberLE2(sig.subarray(mid, len));
-    let A, R, SB;
-    try {
-      A = Point.fromBytes(publicKey, zip215);
-      R = Point.fromBytes(r, zip215);
-      SB = BASE.multiplyUnsafe(s);
-    } catch (error) {
-      return false;
-    }
-    if (!zip215 && A.isSmallOrder())
-      return false;
-    const k = hashDomainToScalar(context, R.toBytes(), A.toBytes(), msg);
-    const RkA = R.add(A.multiplyUnsafe(k));
-    return RkA.subtract(SB).clearCofactor().is0();
-  }
-  const _size = Fp2.BYTES;
-  const lengths = {
-    secretKey: _size,
-    publicKey: _size,
-    signature: 2 * _size,
-    seed: _size
-  };
-  function randomSecretKey(seed = randomBytes6(lengths.seed)) {
-    return _abytes2(seed, lengths.seed, "seed");
-  }
-  function keygen(seed) {
-    const secretKey = utils.randomSecretKey(seed);
-    return { secretKey, publicKey: getPublicKey(secretKey) };
-  }
-  function isValidSecretKey(key) {
-    return isBytes5(key) && key.length === Fn2.BYTES;
-  }
-  function isValidPublicKey(key, zip215) {
-    try {
-      return !!Point.fromBytes(key, zip215);
-    } catch (error) {
-      return false;
-    }
-  }
-  const utils = {
-    getExtendedPublicKey,
-    randomSecretKey,
-    isValidSecretKey,
-    isValidPublicKey,
-    /**
-     * Converts ed public key to x public key. Uses formula:
-     * - ed25519:
-     *   - `(u, v) = ((1+y)/(1-y), sqrt(-486664)*u/x)`
-     *   - `(x, y) = (sqrt(-486664)*u/v, (u-1)/(u+1))`
-     * - ed448:
-     *   - `(u, v) = ((y-1)/(y+1), sqrt(156324)*u/x)`
-     *   - `(x, y) = (sqrt(156324)*u/v, (1+u)/(1-u))`
-     */
-    toMontgomery(publicKey) {
-      const { y } = Point.fromBytes(publicKey);
-      const size = lengths.publicKey;
-      const is25519 = size === 32;
-      if (!is25519 && size !== 57)
-        throw new Error("only defined for 25519 and 448");
-      const u = is25519 ? Fp2.div(_1n10 + y, _1n10 - y) : Fp2.div(y - _1n10, y + _1n10);
-      return Fp2.toBytes(u);
-    },
-    toMontgomerySecret(secretKey) {
-      const size = lengths.secretKey;
-      _abytes2(secretKey, size);
-      const hashed = cHash(secretKey.subarray(0, size));
-      return adjustScalarBytes3(hashed).subarray(0, size);
-    },
-    /** @deprecated */
-    randomPrivateKey: randomSecretKey,
-    /** @deprecated */
-    precompute(windowSize = 8, point = Point.BASE) {
-      return point.precompute(windowSize, false);
-    }
-  };
-  return Object.freeze({
-    keygen,
-    getPublicKey,
-    sign,
-    verify,
-    utils,
-    Point,
-    lengths
-  });
-}
-function _eddsa_legacy_opts_to_new(c) {
-  const CURVE = {
-    a: c.a,
-    d: c.d,
-    p: c.Fp.ORDER,
-    n: c.n,
-    h: c.h,
-    Gx: c.Gx,
-    Gy: c.Gy
-  };
-  const Fp2 = c.Fp;
-  const Fn2 = Field2(CURVE.n, c.nBitLength, true);
-  const curveOpts = { Fp: Fp2, Fn: Fn2, uvRatio: c.uvRatio };
-  const eddsaOpts = {
-    randomBytes: c.randomBytes,
-    adjustScalarBytes: c.adjustScalarBytes,
-    domain: c.domain,
-    prehash: c.prehash,
-    mapToCurve: c.mapToCurve
-  };
-  return { CURVE, curveOpts, hash: c.hash, eddsaOpts };
-}
-function _eddsa_new_output_to_legacy(c, eddsa3) {
-  const Point = eddsa3.Point;
-  const legacy = Object.assign({}, eddsa3, {
-    ExtendedPoint: Point,
-    CURVE: c,
-    nBitLength: Point.Fn.BITS,
-    nByteLength: Point.Fn.BYTES
-  });
-  return legacy;
-}
-function twistedEdwards(c) {
-  const { CURVE, curveOpts, hash, eddsaOpts } = _eddsa_legacy_opts_to_new(c);
-  const Point = edwards2(CURVE, curveOpts);
-  const EDDSA = eddsa2(Point, hash, eddsaOpts);
-  return _eddsa_new_output_to_legacy(c, EDDSA);
-}
-
-// node_modules/@noble/curves/esm/abstract/montgomery.js
-/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n11 = BigInt(0);
-var _1n11 = BigInt(1);
-var _2n7 = BigInt(2);
-function validateOpts2(curve) {
-  _validateObject(curve, {
-    adjustScalarBytes: "function",
-    powPminus2: "function"
-  });
-  return Object.freeze({ ...curve });
-}
-function montgomery2(curveDef) {
-  const CURVE = validateOpts2(curveDef);
-  const { P, type, adjustScalarBytes: adjustScalarBytes3, powPminus2, randomBytes: rand } = CURVE;
-  const is25519 = type === "x25519";
-  if (!is25519 && type !== "x448")
-    throw new Error("invalid type");
-  const randomBytes_ = rand || randomBytes5;
-  const montgomeryBits = is25519 ? 255 : 448;
-  const fieldLen = is25519 ? 32 : 56;
-  const Gu = is25519 ? BigInt(9) : BigInt(5);
-  const a24 = is25519 ? BigInt(121665) : BigInt(39081);
-  const minScalar = is25519 ? _2n7 ** BigInt(254) : _2n7 ** BigInt(447);
-  const maxAdded = is25519 ? BigInt(8) * _2n7 ** BigInt(251) - _1n11 : BigInt(4) * _2n7 ** BigInt(445) - _1n11;
-  const maxScalar = minScalar + maxAdded + _1n11;
-  const modP = (n) => mod2(n, P);
-  const GuBytes = encodeU(Gu);
-  function encodeU(u) {
-    return numberToBytesLE2(modP(u), fieldLen);
-  }
-  function decodeU(u) {
-    const _u = ensureBytes("u coordinate", u, fieldLen);
-    if (is25519)
-      _u[31] &= 127;
-    return modP(bytesToNumberLE2(_u));
-  }
-  function decodeScalar(scalar) {
-    return bytesToNumberLE2(adjustScalarBytes3(ensureBytes("scalar", scalar, fieldLen)));
-  }
-  function scalarMult(scalar, u) {
-    const pu = montgomeryLadder(decodeU(u), decodeScalar(scalar));
-    if (pu === _0n11)
-      throw new Error("invalid private or public key received");
-    return encodeU(pu);
-  }
-  function scalarMultBase(scalar) {
-    return scalarMult(scalar, GuBytes);
-  }
-  function cswap2(swap, x_2, x_3) {
-    const dummy = modP(swap * (x_2 - x_3));
-    x_2 = modP(x_2 - dummy);
-    x_3 = modP(x_3 + dummy);
-    return { x_2, x_3 };
-  }
-  function montgomeryLadder(u, scalar) {
-    aInRange2("u", u, _0n11, P);
-    aInRange2("scalar", scalar, minScalar, maxScalar);
-    const k = scalar;
-    const x_1 = u;
-    let x_2 = _1n11;
-    let z_2 = _0n11;
-    let x_3 = u;
-    let z_3 = _1n11;
-    let swap = _0n11;
-    for (let t = BigInt(montgomeryBits - 1); t >= _0n11; t--) {
-      const k_t = k >> t & _1n11;
-      swap ^= k_t;
-      ({ x_2, x_3 } = cswap2(swap, x_2, x_3));
-      ({ x_2: z_2, x_3: z_3 } = cswap2(swap, z_2, z_3));
-      swap = k_t;
-      const A = x_2 + z_2;
-      const AA = modP(A * A);
-      const B = x_2 - z_2;
-      const BB = modP(B * B);
-      const E = AA - BB;
-      const C = x_3 + z_3;
-      const D = x_3 - z_3;
-      const DA = modP(D * A);
-      const CB = modP(C * B);
-      const dacb = DA + CB;
-      const da_cb = DA - CB;
-      x_3 = modP(dacb * dacb);
-      z_3 = modP(x_1 * modP(da_cb * da_cb));
-      x_2 = modP(AA * BB);
-      z_2 = modP(E * (AA + modP(a24 * E)));
-    }
-    ({ x_2, x_3 } = cswap2(swap, x_2, x_3));
-    ({ x_2: z_2, x_3: z_3 } = cswap2(swap, z_2, z_3));
-    const z2 = powPminus2(z_2);
-    return modP(x_2 * z2);
-  }
-  const lengths = {
-    secretKey: fieldLen,
-    publicKey: fieldLen,
-    seed: fieldLen
-  };
-  const randomSecretKey = (seed = randomBytes_(fieldLen)) => {
-    abytes5(seed, lengths.seed);
-    return seed;
-  };
-  function keygen(seed) {
-    const secretKey = randomSecretKey(seed);
-    return { secretKey, publicKey: scalarMultBase(secretKey) };
-  }
-  const utils = {
-    randomSecretKey,
-    randomPrivateKey: randomSecretKey
-  };
-  return {
-    keygen,
-    getSharedSecret: (secretKey, publicKey) => scalarMult(secretKey, publicKey),
-    getPublicKey: (secretKey) => scalarMultBase(secretKey),
-    scalarMult,
-    scalarMultBase,
-    utils,
-    GuBytes: GuBytes.slice(),
-    lengths
-  };
-}
-
-// node_modules/@noble/curves/esm/ed25519.js
-/*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) */
-var _0n12 = /* @__PURE__ */ BigInt(0);
-var _1n12 = BigInt(1);
-var _2n8 = BigInt(2);
-var _3n4 = BigInt(3);
-var _5n4 = BigInt(5);
-var _8n6 = BigInt(8);
-var ed25519_CURVE_p2 = BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed");
-var ed25519_CURVE2 = /* @__PURE__ */ (() => ({
-  p: ed25519_CURVE_p2,
-  n: BigInt("0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed"),
-  h: _8n6,
-  a: BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec"),
-  d: BigInt("0x52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3"),
-  Gx: BigInt("0x216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a"),
-  Gy: BigInt("0x6666666666666666666666666666666666666666666666666666666666666658")
-}))();
-function ed25519_pow_2_252_32(x) {
-  const _10n = BigInt(10), _20n = BigInt(20), _40n = BigInt(40), _80n = BigInt(80);
-  const P = ed25519_CURVE_p2;
-  const x2 = x * x % P;
-  const b2 = x2 * x % P;
-  const b4 = pow22(b2, _2n8, P) * b2 % P;
-  const b5 = pow22(b4, _1n12, P) * x % P;
-  const b10 = pow22(b5, _5n4, P) * b5 % P;
-  const b20 = pow22(b10, _10n, P) * b10 % P;
-  const b40 = pow22(b20, _20n, P) * b20 % P;
-  const b80 = pow22(b40, _40n, P) * b40 % P;
-  const b160 = pow22(b80, _80n, P) * b80 % P;
-  const b240 = pow22(b160, _80n, P) * b80 % P;
-  const b250 = pow22(b240, _10n, P) * b10 % P;
-  const pow_p_5_8 = pow22(b250, _2n8, P) * x % P;
-  return { pow_p_5_8, b2 };
-}
-function adjustScalarBytes2(bytes) {
-  bytes[0] &= 248;
-  bytes[31] &= 127;
-  bytes[31] |= 64;
-  return bytes;
-}
-var ED25519_SQRT_M12 = /* @__PURE__ */ BigInt("19681161376707505956807079304988542015446066515923890162744021073123829784752");
-function uvRatio2(u, v) {
-  const P = ed25519_CURVE_p2;
-  const v3 = mod2(v * v * v, P);
-  const v7 = mod2(v3 * v3 * v, P);
-  const pow3 = ed25519_pow_2_252_32(u * v7).pow_p_5_8;
-  let x = mod2(u * v3 * pow3, P);
-  const vx2 = mod2(v * x * x, P);
-  const root1 = x;
-  const root2 = mod2(x * ED25519_SQRT_M12, P);
-  const useRoot1 = vx2 === u;
-  const useRoot2 = vx2 === mod2(-u, P);
-  const noRoot = vx2 === mod2(-u * ED25519_SQRT_M12, P);
-  if (useRoot1)
-    x = root1;
-  if (useRoot2 || noRoot)
-    x = root2;
-  if (isNegativeLE2(x, P))
-    x = mod2(-x, P);
-  return { isValid: useRoot1 || useRoot2, value: x };
-}
-var Fp = /* @__PURE__ */ (() => Field2(ed25519_CURVE2.p, { isLE: true }))();
-var Fn = /* @__PURE__ */ (() => Field2(ed25519_CURVE2.n, { isLE: true }))();
-var ed25519Defaults = /* @__PURE__ */ (() => ({
-  ...ed25519_CURVE2,
-  Fp,
-  hash: sha5122,
-  adjustScalarBytes: adjustScalarBytes2,
-  // dom2
-  // Ratio of u to v. Allows us to combine inversion and square root. Uses algo from RFC8032 5.1.3.
-  // Constant-time, u/√v
-  uvRatio: uvRatio2
-}))();
-var ed25519 = /* @__PURE__ */ (() => twistedEdwards(ed25519Defaults))();
-var x255192 = /* @__PURE__ */ (() => {
-  const P = Fp.ORDER;
-  return montgomery2({
-    P,
-    type: "x25519",
-    powPminus2: (x) => {
-      const { pow_p_5_8, b2 } = ed25519_pow_2_252_32(x);
-      return mod2(pow22(pow_p_5_8, _3n4, P) * b2, P);
-    },
-    adjustScalarBytes: adjustScalarBytes2
-  });
-})();
-var SQRT_M1 = ED25519_SQRT_M12;
-var SQRT_AD_MINUS_ONE = /* @__PURE__ */ BigInt("25063068953384623474111414158702152701244531502492656460079210482610430750235");
-var INVSQRT_A_MINUS_D = /* @__PURE__ */ BigInt("54469307008909316920995813868745141605393597292927456921205312896311721017578");
-var ONE_MINUS_D_SQ = /* @__PURE__ */ BigInt("1159843021668779879193775521855586647937357759715417654439879720876111806838");
-var D_MINUS_ONE_SQ = /* @__PURE__ */ BigInt("40440834346308536858101042469323190826248399146238708352240133220865137265952");
-var invertSqrt = (number) => uvRatio2(_1n12, number);
-var MAX_255B = /* @__PURE__ */ BigInt("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
-var bytes255ToNumberLE = (bytes) => ed25519.Point.Fp.create(bytesToNumberLE2(bytes) & MAX_255B);
-function calcElligatorRistrettoMap(r0) {
-  const { d } = ed25519_CURVE2;
-  const P = ed25519_CURVE_p2;
-  const mod3 = (n) => Fp.create(n);
-  const r = mod3(SQRT_M1 * r0 * r0);
-  const Ns = mod3((r + _1n12) * ONE_MINUS_D_SQ);
-  let c = BigInt(-1);
-  const D = mod3((c - d * r) * mod3(r + d));
-  let { isValid: Ns_D_is_sq, value: s } = uvRatio2(Ns, D);
-  let s_ = mod3(s * r0);
-  if (!isNegativeLE2(s_, P))
-    s_ = mod3(-s_);
-  if (!Ns_D_is_sq)
-    s = s_;
-  if (!Ns_D_is_sq)
-    c = r;
-  const Nt = mod3(c * (r - _1n12) * D_MINUS_ONE_SQ - D);
-  const s2 = s * s;
-  const W0 = mod3((s + s) * D);
-  const W1 = mod3(Nt * SQRT_AD_MINUS_ONE);
-  const W2 = mod3(_1n12 - s2);
-  const W3 = mod3(_1n12 + s2);
-  return new ed25519.Point(mod3(W0 * W3), mod3(W2 * W1), mod3(W1 * W3), mod3(W0 * W2));
-}
-function ristretto255_map(bytes) {
-  abytes5(bytes, 64);
-  const r1 = bytes255ToNumberLE(bytes.subarray(0, 32));
-  const R1 = calcElligatorRistrettoMap(r1);
-  const r2 = bytes255ToNumberLE(bytes.subarray(32, 64));
-  const R2 = calcElligatorRistrettoMap(r2);
-  return new _RistrettoPoint(R1.add(R2));
-}
-var _RistrettoPoint = class __RistrettoPoint extends PrimeEdwardsPoint2 {
-  constructor(ep) {
-    super(ep);
-  }
-  static fromAffine(ap) {
-    return new __RistrettoPoint(ed25519.Point.fromAffine(ap));
-  }
-  assertSame(other) {
-    if (!(other instanceof __RistrettoPoint))
-      throw new Error("RistrettoPoint expected");
-  }
-  init(ep) {
-    return new __RistrettoPoint(ep);
-  }
-  /** @deprecated use `import { ristretto255_hasher } from '@noble/curves/ed25519.js';` */
-  static hashToCurve(hex) {
-    return ristretto255_map(ensureBytes("ristrettoHash", hex, 64));
-  }
-  static fromBytes(bytes) {
-    abytes5(bytes, 32);
-    const { a, d } = ed25519_CURVE2;
-    const P = ed25519_CURVE_p2;
-    const mod3 = (n) => Fp.create(n);
-    const s = bytes255ToNumberLE(bytes);
-    if (!equalBytes3(Fp.toBytes(s), bytes) || isNegativeLE2(s, P))
-      throw new Error("invalid ristretto255 encoding 1");
-    const s2 = mod3(s * s);
-    const u1 = mod3(_1n12 + a * s2);
-    const u2 = mod3(_1n12 - a * s2);
-    const u1_2 = mod3(u1 * u1);
-    const u2_2 = mod3(u2 * u2);
-    const v = mod3(a * d * u1_2 - u2_2);
-    const { isValid, value: I } = invertSqrt(mod3(v * u2_2));
-    const Dx = mod3(I * u2);
-    const Dy = mod3(I * Dx * v);
-    let x = mod3((s + s) * Dx);
-    if (isNegativeLE2(x, P))
-      x = mod3(-x);
-    const y = mod3(u1 * Dy);
-    const t = mod3(x * y);
-    if (!isValid || isNegativeLE2(t, P) || y === _0n12)
-      throw new Error("invalid ristretto255 encoding 2");
-    return new __RistrettoPoint(new ed25519.Point(x, y, _1n12, t));
-  }
-  /**
-   * Converts ristretto-encoded string to ristretto point.
-   * Described in [RFC9496](https://www.rfc-editor.org/rfc/rfc9496#name-decode).
-   * @param hex Ristretto-encoded 32 bytes. Not every 32-byte string is valid ristretto encoding
-   */
-  static fromHex(hex) {
-    return __RistrettoPoint.fromBytes(ensureBytes("ristrettoHex", hex, 32));
-  }
-  static msm(points, scalars) {
-    return pippenger(__RistrettoPoint, ed25519.Point.Fn, points, scalars);
-  }
-  /**
-   * Encodes ristretto point to Uint8Array.
-   * Described in [RFC9496](https://www.rfc-editor.org/rfc/rfc9496#name-encode).
-   */
-  toBytes() {
-    let { X, Y, Z, T } = this.ep;
-    const P = ed25519_CURVE_p2;
-    const mod3 = (n) => Fp.create(n);
-    const u1 = mod3(mod3(Z + Y) * mod3(Z - Y));
-    const u2 = mod3(X * Y);
-    const u2sq = mod3(u2 * u2);
-    const { value: invsqrt } = invertSqrt(mod3(u1 * u2sq));
-    const D1 = mod3(invsqrt * u1);
-    const D2 = mod3(invsqrt * u2);
-    const zInv = mod3(D1 * D2 * T);
-    let D;
-    if (isNegativeLE2(T * zInv, P)) {
-      let _x = mod3(Y * SQRT_M1);
-      let _y = mod3(X * SQRT_M1);
-      X = _x;
-      Y = _y;
-      D = mod3(D1 * INVSQRT_A_MINUS_D);
-    } else {
-      D = D2;
-    }
-    if (isNegativeLE2(X * zInv, P))
-      Y = mod3(-Y);
-    let s = mod3((Z - Y) * D);
-    if (isNegativeLE2(s, P))
-      s = mod3(-s);
-    return Fp.toBytes(s);
-  }
-  /**
-   * Compares two Ristretto points.
-   * Described in [RFC9496](https://www.rfc-editor.org/rfc/rfc9496#name-equals).
-   */
-  equals(other) {
-    this.assertSame(other);
-    const { X: X1, Y: Y1 } = this.ep;
-    const { X: X2, Y: Y2 } = other.ep;
-    const mod3 = (n) => Fp.create(n);
-    const one = mod3(X1 * Y2) === mod3(Y1 * X2);
-    const two = mod3(Y1 * Y2) === mod3(X1 * X2);
-    return one || two;
-  }
-  is0() {
-    return this.equals(__RistrettoPoint.ZERO);
-  }
-};
-_RistrettoPoint.BASE = /* @__PURE__ */ (() => new _RistrettoPoint(ed25519.Point.BASE))();
-_RistrettoPoint.ZERO = /* @__PURE__ */ (() => new _RistrettoPoint(ed25519.Point.ZERO))();
-_RistrettoPoint.Fp = /* @__PURE__ */ (() => Fp)();
-_RistrettoPoint.Fn = /* @__PURE__ */ (() => Fn)();
-
-// node_modules/@noble/hashes/esm/sha256.js
-var sha2563 = sha2562;
-
-// src/keys.ts
-function generateKeyPair(privateKeyBytes) {
-  const privateKey = privateKeyBytes ?? x255192.utils.randomPrivateKey();
-  if (privateKey.byteLength !== 32) throw new Error("X25519 private keys must be 32 bytes");
-  return {
-    privateKey: toBase64Url(privateKey),
-    publicKey: toBase64Url(x255192.getPublicKey(privateKey))
-  };
-}
-function deviceIdFor(publicKey) {
-  const key = fromBase64Url(publicKey);
-  if (key.byteLength !== 32) throw new Error("X25519 public keys must be 32 bytes");
-  return `d-${toBase64Url(sha2563(key).slice(0, 16))}`;
-}
-function randomToken(bytes = 32) {
-  return toBase64Url(randomBytes4(bytes));
-}
-var BASE64_CHUNK = 8192;
-function toBase64Url(bytes) {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64url");
-  }
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK) {
-    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + BASE64_CHUNK));
-    binary += String.fromCharCode.apply(null, slice);
-  }
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-var BASE64URL_CHARS = /^[A-Za-z0-9_-]*$/;
-function fromBase64Url(value) {
-  const stripped = value.endsWith("=") ? value.length % 4 === 0 ? value.replace(/={1,2}$/, "") : null : value;
-  if (stripped === null || stripped.length % 4 === 1 || !BASE64URL_CHARS.test(stripped)) {
-    throw new Error("Invalid base64url string.");
-  }
-  if (typeof Buffer !== "undefined") {
-    const buf = Buffer.from(stripped, "base64url");
-    return buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength ? new Uint8Array(buf.buffer) : Uint8Array.from(buf);
-  }
-  const normalized = stripped.replaceAll("-", "+").replaceAll("_", "/");
-  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index);
-  return out;
 }
 
 // src/noise.ts
@@ -12213,7 +13599,7 @@ var NoiseIkSession = class {
       ...initiator ? { rs: Uint8Array.from(this.expectedRemoteStatic) } : {},
       cipher: activeCipher,
       hash: activeHash,
-      rng: options.random ?? randomBytes4
+      rng: options.random ?? randomBytes2
     });
     if (this.handshake.getName() !== NOISE_IK_PROTOCOL) {
       throw new NoiseSessionError("NOISE_SUITE_MISMATCH", "The Noise provider selected an unexpected cipher suite.");
@@ -12323,6 +13709,19 @@ var MAX_V2_CHANNELS = 6;
 var MAX_V2_CH_JSON_BYTES = 2048;
 var CONTROL_CHARS_RE2 = /[\u0000-\u001f\u007f]/;
 var PAIRING_SCHEME = "dsbot:";
+var LOOPBACK_HOSTS2 = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function isAllowedDshServer(server) {
+  let parsed;
+  try {
+    parsed = new URL(server);
+  } catch {
+    return false;
+  }
+  if (parsed.username !== "" || parsed.password !== "" || parsed.search !== "" || parsed.hash !== "") return false;
+  if (parsed.protocol === "https:") return parsed.host.length > 0;
+  if (parsed.protocol === "http:") return LOOPBACK_HOSTS2.has(parsed.hostname.toLowerCase());
+  return false;
+}
 function encodeHandshakeHello(hello) {
   return new TextEncoder().encode(JSON.stringify(checkHello(hello)));
 }
@@ -12392,7 +13791,10 @@ function sanitizePairingChannelHint(raw) {
   };
 }
 function pairingUri(offer) {
-  if (offer.device !== "browser" && offer.channels !== void 0 && offer.channels.length > 0) {
+  if (offer.protocol === "dsh-remote" && offer.device === "browser") {
+    throw new Error("DSH Remote pairing does not support browser devices.");
+  }
+  if (offer.protocol !== "dsh-remote" && offer.device !== "browser" && offer.channels !== void 0 && offer.channels.length > 0) {
     const cleanChannels = [];
     const seenIds = /* @__PURE__ */ new Set();
     for (const ch of offer.channels) {
@@ -12422,6 +13824,7 @@ function pairingUri(offer) {
   }
   const query = new URLSearchParams({
     v: "1",
+    ...offer.protocol === "dsh-remote" ? { proto: "dsh" } : {},
     server: offer.server,
     host: offer.hostDeviceId,
     key: offer.hostKey,
@@ -12429,7 +13832,7 @@ function pairingUri(offer) {
     name: offer.name
   });
   if (offer.device !== void 0) query.set("device", offer.device);
-  if (offer.device !== "browser" && offer.alt !== void 0 && offer.alt.length > 0) {
+  if (offer.protocol !== "dsh-remote" && offer.device !== "browser" && offer.alt !== void 0 && offer.alt.length > 0) {
     const seen = /* @__PURE__ */ new Set([offer.server]);
     let added = 0;
     for (const altUrl of offer.alt) {
@@ -12457,12 +13860,31 @@ function parsePairingUri(uri) {
     if (value === null || value.length === 0) throw new Error(`The pairing code has no ${name2}.`);
     return value;
   };
+  const proto = url.searchParams.get("proto");
+  if (proto !== null && proto !== "dsh") {
+    throw new Error("The pairing code uses an unsupported protocol.");
+  }
   const device = url.searchParams.get("device");
   if (device !== null && device !== "browser") throw new Error("The pairing device is invalid.");
   const hostDeviceId = field("host");
   const hostKey = field("key");
   const code = field("code");
   const name = (url.searchParams.get("name") ?? "").slice(0, MAX_NAME);
+  if (proto === "dsh") {
+    if (version !== "1") throw new Error("This is not a DS Bot pairing code.");
+    if (device === "browser") throw new Error("The pairing device is invalid.");
+    const server2 = field("server");
+    if (!isAllowedDshServer(server2)) throw new Error("The pairing code names an invalid Server.");
+    if (dshDeviceIdFor(hostKey) !== hostDeviceId) throw new Error("The pairing code does not match its computer.");
+    return {
+      protocol: "dsh-remote",
+      server: server2.replace(/\/+$/, ""),
+      hostDeviceId,
+      hostKey,
+      code,
+      name
+    };
+  }
   if (deviceIdFor(hostKey) !== hostDeviceId) throw new Error("The pairing code does not match its computer.");
   if (version === "2") {
     if (device === "browser") throw new Error("The pairing device is invalid.");
@@ -12621,1097 +14043,6 @@ function sameText(a, b) {
   for (let index = 0; index < Math.max(left.length, right.length); index += 1) diff |= (left[index] ?? 0) ^ (right[index] ?? 0);
   return diff === 0;
 }
-
-// src/secure-transport.ts
-var SecureTransport = class {
-  noise;
-  unsubscribeInner;
-  incoming = new SecureMessageCodec();
-  outgoing = new SecureMessageCodec();
-  closed = false;
-  sendTail = Promise.resolve();
-  inner;
-  identity;
-  host;
-  options;
-  remoteHello;
-  constructor(inner, identity, host, options = {}) {
-    this.inner = inner;
-    this.identity = identity;
-    this.host = host;
-    this.options = options;
-    if (host.identityKey.length === 0) throw new Error("The paired computer has no identity key.");
-  }
-  async connect(signal) {
-    if (signal?.aborted) throw linkAbortedError(signal.reason);
-    this.closed = false;
-    this.incoming.reset();
-    this.outgoing.reset();
-    await this.inner.connect(signal);
-    if (signal?.aborted) {
-      await this.inner.close().catch(() => void 0);
-      throw linkAbortedError(signal.reason);
-    }
-    const info = this.inner.connectionInfo();
-    if (info.localDeviceId !== this.identity.deviceId || info.remoteDeviceId !== this.host.deviceId) {
-      await this.inner.close().catch(() => void 0);
-      throw Object.assign(new Error("The Server connected this phone to a different device."), {
-        code: "PEER_IDENTITY_MISMATCH"
-      });
-    }
-    const noise = new NoiseIkSession({
-      role: "initiator",
-      localPrivateKey: this.identity.privateKey,
-      localPublicKey: this.identity.publicKey,
-      remotePublicKey: this.host.identityKey,
-      prologue: createNoisePrologue(info.connectionId, this.host.deviceId, this.identity.deviceId)
-    });
-    this.noise = noise;
-    try {
-      const localHello = {
-        ...this.options.hello,
-        features: this.options.hello?.features ?? [BINARY_RPC_FEATURE]
-      };
-      const reply = await waitForResponder(
-        this.inner,
-        noise,
-        encodeHandshakeHello(localHello),
-        this.options.handshakeTimeoutMs ?? 1e4,
-        signal
-      );
-      this.remoteHello = decodeHandshakeHello(reply);
-    } catch (error) {
-      noise.destroy();
-      this.noise = void 0;
-      await this.inner.close().catch(() => void 0);
-      throw error;
-    }
-  }
-  /** Noise counters and fragment ids are not re-entrant, so sends run one at a time. */
-  async send(data) {
-    const run = this.sendTail.then(() => this.sendNow(data));
-    this.sendTail = run.catch(() => void 0);
-    return run;
-  }
-  onMessage(cb) {
-    this.unsubscribeInner?.();
-    this.unsubscribeInner = this.inner.onMessage((data) => {
-      const noise = this.noise;
-      if (noise === void 0 || !noise.complete || this.closed) return;
-      let message;
-      try {
-        message = this.incoming.decode(noise.decrypt(data));
-      } catch {
-        void this.close();
-        return;
-      }
-      if (message !== void 0) cb(message);
-    });
-    return () => {
-      this.unsubscribeInner?.();
-      this.unsubscribeInner = void 0;
-    };
-  }
-  onClose(handler) {
-    return this.inner.onClose?.(handler) ?? (() => void 0);
-  }
-  get closeReason() {
-    return this.inner.closeReason;
-  }
-  probe(timeoutMs) {
-    this.inner.probe?.(timeoutMs);
-  }
-  async close() {
-    if (this.closed) return;
-    this.closed = true;
-    this.unsubscribeInner?.();
-    this.unsubscribeInner = void 0;
-    this.incoming.reset();
-    this.outgoing.reset();
-    this.noise?.destroy();
-    this.noise = void 0;
-    await this.inner.close();
-  }
-  getStats() {
-    return this.inner.getStats();
-  }
-  /** Whether both sides negotiated raw binary sidecar RPC payloads over Noise. */
-  supportsBinary() {
-    return this.remoteHello?.features?.includes(BINARY_RPC_FEATURE) === true;
-  }
-  /** What the computer said about itself in the handshake, such as its name. */
-  hostHello() {
-    return this.remoteHello;
-  }
-  async sendNow(data) {
-    const plaintextFrames = this.outgoing.encode(data);
-    try {
-      for (const plaintext of plaintextFrames) await this.inner.send(this.requireNoise().encrypt(plaintext));
-    } catch (error) {
-      await this.close().catch(() => void 0);
-      throw error;
-    }
-  }
-  requireNoise() {
-    if (this.noise === void 0 || !this.noise.complete || this.closed) throw new Error("The secure channel is not connected.");
-    return this.noise;
-  }
-};
-function linkAbortedError(reason) {
-  return Object.assign(
-    new Error("Link dial aborted", reason === void 0 ? void 0 : { cause: reason }),
-    { code: "LINK_ABORTED" }
-  );
-}
-async function waitForResponder(inner, noise, hello, timeoutMs, signal) {
-  if (signal?.aborted) throw linkAbortedError(signal.reason);
-  return await new Promise((resolve, reject) => {
-    let settled = false;
-    const onAbort = () => finish(linkAbortedError(signal?.reason));
-    const timer = setTimeout(
-      () => finish(Object.assign(new Error("The secure handshake timed out."), { code: "HANDSHAKE_TIMEOUT" })),
-      timeoutMs
-    );
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const unsubscribe = inner.onHandshake((step, data) => {
-      if (settled) return;
-      try {
-        if (step !== 2) throw new Error("The secure handshake arrived out of order.");
-        const reply = noise.readHandshake(data);
-        if (!noise.complete) throw new Error("The secure handshake did not complete.");
-        finish(void 0, reply);
-      } catch (error) {
-        finish(error instanceof Error ? error : new Error("The secure handshake failed."));
-      }
-    });
-    const finish = (error, reply = new Uint8Array()) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      unsubscribe();
-      unsubscribeClose?.();
-      if (error === void 0) resolve(reply);
-      else reject(error);
-    };
-    const unsubscribeClose = inner.onClose?.(() => finish(inner.closeReason ?? new Error("The link closed during the secure handshake.")));
-    inner.sendHandshake(1, noise.writeHandshake(hello)).catch((error) => {
-      finish(error instanceof Error ? error : new Error("The secure handshake failed."));
-    });
-  });
-}
-
-// src/fallback-dialer.ts
-var DIAL_BUDGETS = {
-  pair: {
-    totalMs: 25e3,
-    perScopeMs: { loopback: 2e3, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
-  },
-  foreground: {
-    totalMs: 22e3,
-    perScopeMs: { loopback: 1500, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
-  },
-  resume: {
-    totalMs: 6e3,
-    perScopeMs: { loopback: 1e3, lan: 1500, vpn: 2e3, wan: 3500, "local-radio": 2e3 }
-  },
-  keepalive: {
-    totalMs: 24e3,
-    perScopeMs: { loopback: 2e3, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
-  },
-  "periodic-sync": {
-    totalMs: 14e3,
-    perScopeMs: { loopback: 1500, lan: 2e3, vpn: 3e3, wan: 5e3, "local-radio": 3e3 }
-  }
-};
-var MIN_CHANNEL_BUDGET_MS = 600;
-var VPN_SHORT_PROBE_MS = 1500;
-var PERIODIC_SYNC_FAST_PATH_MAX_MS = 4e3;
-var TERMINAL_ALL_CODES = /* @__PURE__ */ new Set([
-  "PEER_IDENTITY_MISMATCH",
-  "NOT_PAIRED",
-  "DEVICE_REVOKED",
-  "PAIRING_REJECTED"
-]);
-var RATE_LIMITED_CHANNEL_CODES = /* @__PURE__ */ new Set([
-  "RATE_LIMITED",
-  "SERVER_FULL",
-  "HOST_BUSY",
-  "SLOW_CONSUMER"
-]);
-var CONFIG_BLOCKED_CODES = /* @__PURE__ */ new Set([
-  "ANDROID_RELAY_TLS_REQUIRED",
-  "INVALID_CHANNEL_CONFIG",
-  "DRIVER_UNAVAILABLE",
-  "WEB_REMOTE_UNSUPPORTED"
-]);
-var AggregateDialError = class extends Error {
-  code;
-  attempts;
-  authFailure;
-  allConfigBlocked;
-  allRateLimited;
-  lastFailureCode;
-  constructor(code, message, attempts, options = {}) {
-    super(message);
-    this.name = "AggregateDialError";
-    this.code = code;
-    this.attempts = attempts;
-    this.authFailure = options.authFailure;
-    this.allConfigBlocked = options.allConfigBlocked === true;
-    this.allRateLimited = options.allRateLimited === true;
-    this.lastFailureCode = options.lastFailureCode;
-  }
-};
-function resolveDialBudget(profile) {
-  return DIAL_BUDGETS[profile];
-}
-function classifyDialError(error, parentAborted = false) {
-  const code = typeof error?.code === "string" ? error.code : void 0;
-  const name = typeof error?.name === "string" ? error.name : void 0;
-  if (parentAborted || code === "LINK_ABORTED" || name === "AbortError") {
-    return { action: "Aborted", code: "LINK_ABORTED" };
-  }
-  if (code !== void 0 && TERMINAL_ALL_CODES.has(code)) {
-    return { action: "TerminalAll", code };
-  }
-  if (isAccountAuthError(error) && code !== void 0) {
-    return { action: "AuthRequiredChannel", code };
-  }
-  if (code !== void 0 && RATE_LIMITED_CHANNEL_CODES.has(code)) {
-    return { action: "RateLimitedChannel", code };
-  }
-  return { action: "SkipChannel", code: code ?? "SERVER_UNREACHABLE" };
-}
-function isCleartextWsChannel(ch) {
-  return isWsLinkDial(ch.dial) && ch.dial.url.trim().toLowerCase().startsWith("ws:");
-}
-function prefilterChannel(ch, driver, network, platform) {
-  if (!driver.supportedPlatforms.includes(platform.os)) {
-    return { eligible: false, reasonCode: "DRIVER_UNAVAILABLE" };
-  }
-  if (platform.os === "web") {
-    if (ch.scope === "local-radio") {
-      return { eligible: false, reasonCode: "DRIVER_UNAVAILABLE" };
-    }
-    if (ch.capabilities?.webRemote !== true) {
-      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
-    }
-    if (platform.pageProtocol === "https:" && isCleartextWsChannel(ch)) {
-      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
-    }
-    const wsLoopbackTarget = isWsLinkDial(ch.dial) && isLoopbackOrUnspecifiedHost(ch.dial.url);
-    if (ch.scope === "loopback" || wsLoopbackTarget) {
-      const loopbackPage = (platform.pageProtocol === "http:" || platform.pageProtocol === "https:") && typeof platform.pageHostname === "string" && isLoopbackHost(platform.pageHostname);
-      if (!loopbackPage) return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
-      if (isWsLinkDial(ch.dial) && !isLoopbackHost(ch.dial.url)) {
-        return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
-      }
-    }
-  }
-  if (ch.scope === "loopback" || ch.scope === "local-radio") {
-    return { eligible: true };
-  }
-  if (!network.known) {
-    return { eligible: true };
-  }
-  if (!network.online) {
-    return { eligible: false, reasonCode: "NETWORK_OFFLINE" };
-  }
-  if (ch.scope === "lan") {
-    if (!network.hasWifi && !network.hasEthernet) {
-      return { eligible: false, reasonCode: "SKIP_NETWORK_SCOPE" };
-    }
-    return { eligible: true };
-  }
-  if (ch.scope === "vpn") {
-    if (network.hasVpn) return { eligible: true };
-    const requiresVpnInterface = isWsLinkDial(ch.dial) && ch.dial.requiresVpnInterface === true;
-    if (requiresVpnInterface && !network.hasWifi && !network.hasEthernet) {
-      return { eligible: false, reasonCode: "SKIP_NETWORK_SCOPE" };
-    }
-    return { eligible: true, budgetCapMs: VPN_SHORT_PROBE_MS };
-  }
-  return { eligible: true };
-}
-function throwIfAborted(signal) {
-  if (signal?.aborted) {
-    throw Object.assign(
-      new Error("Link dial aborted", signal.reason === void 0 ? void 0 : { cause: signal.reason }),
-      { code: "LINK_ABORTED" }
-    );
-  }
-}
-function buildDialQueue(orderedChannels, registry, ctx, nowMs) {
-  const enabled = orderedChannels.filter((ch) => {
-    const localEnabled = ch.localEnabled;
-    return (localEnabled ?? ch.enabled) !== false;
-  });
-  if (ctx.profile !== "periodic-sync" || !ctx.fastPathHintChannelId || enabled.length <= 1) {
-    return { queue: enabled };
-  }
-  const hintIndex = enabled.findIndex((ch) => ch.id === ctx.fastPathHintChannelId);
-  if (hintIndex <= 0) {
-    return {
-      queue: enabled,
-      ...hintIndex === 0 ? { fastPathChannelId: enabled[0].id } : {}
-    };
-  }
-  const hint = enabled[hintIndex];
-  const cooldownUntil = ctx.cooldowns?.get(hint.id) ?? 0;
-  if (cooldownUntil > nowMs) return { queue: enabled };
-  const driver = registry.get(hint.driver);
-  if (driver === void 0 || driver.validateDescriptor(hint) !== null) return { queue: enabled };
-  if (!prefilterChannel(hint, driver, ctx.network, ctx.platform).eligible) return { queue: enabled };
-  const reordered = [hint, ...enabled.slice(0, hintIndex), ...enabled.slice(hintIndex + 1)];
-  return { queue: reordered, fastPathChannelId: hint.id };
-}
-function buildAggregateFailure(attempts, summary) {
-  const { authFailure, allConfigBlocked, allRateLimited, lastFailureCode } = summary;
-  if (authFailure !== void 0) {
-    const message2 = relayErrorMessage(
-      authFailure.code,
-      authFailure.error instanceof Error ? authFailure.error.message : void 0
-    );
-    return new AggregateDialError(authFailure.code, message2, attempts, {
-      authFailure,
-      allConfigBlocked,
-      allRateLimited,
-      lastFailureCode: authFailure.code
-    });
-  }
-  if (allConfigBlocked) {
-    const tlsBlocked = attempts.find((a) => a.code === "ANDROID_RELAY_TLS_REQUIRED");
-    const firstConfig = tlsBlocked ?? attempts.find((a) => a.code !== void 0 && CONFIG_BLOCKED_CODES.has(a.code));
-    const code = firstConfig?.code ?? "INVALID_CHANNEL_CONFIG";
-    const message2 = firstConfig?.message ?? "No configured channel can be dialed on this device.";
-    return new AggregateDialError(code, message2, attempts, {
-      allConfigBlocked: true,
-      allRateLimited: false,
-      lastFailureCode: code
-    });
-  }
-  if (allRateLimited) {
-    const code = lastFailureCode !== void 0 && RATE_LIMITED_CHANNEL_CODES.has(lastFailureCode) ? lastFailureCode : "RATE_LIMITED";
-    return new AggregateDialError(code, relayErrorMessage(code), attempts, {
-      allConfigBlocked: false,
-      allRateLimited: true,
-      lastFailureCode: code
-    });
-  }
-  const detail = lastFailureCode ?? attempts.at(-1)?.code;
-  const message = detail !== void 0 ? `All configured channels failed (${detail}).` : "All configured channels failed.";
-  return new AggregateDialError("ALL_CHANNELS_FAILED", message, attempts, {
-    allConfigBlocked: false,
-    allRateLimited: false,
-    ...detail !== void 0 ? { lastFailureCode: detail } : {}
-  });
-}
-function hasEligibleLaterChannel(queue, startIndex, registry, network, platform) {
-  for (let j = startIndex; j < queue.length; j += 1) {
-    const candidate = queue[j];
-    const driver = registry.get(candidate.driver);
-    if (driver === void 0 || !driver.supportedPlatforms.includes(platform.os)) continue;
-    if (driver.validateDescriptor(candidate) !== null) continue;
-    if (prefilterChannel(candidate, driver, network, platform).eligible) return true;
-  }
-  return false;
-}
-async function dialWithFallback(orderedChannels, registry, ctx) {
-  const now = ctx.now ?? Date.now;
-  const startedAt = now();
-  const budget = resolveDialBudget(ctx.profile);
-  const totalBudgetMs = ctx.totalBudgetMs ?? budget.totalMs;
-  const deadlineAt = startedAt + totalBudgetMs;
-  const attempts = [];
-  throwIfAborted(ctx.signal);
-  const { queue, fastPathChannelId } = buildDialQueue(orderedChannels, registry, ctx, startedAt);
-  if (queue.length === 0) {
-    throw new AggregateDialError(
-      "NO_DIALABLE_CHANNELS",
-      "No enabled channels are configured for this computer.",
-      attempts,
-      { allConfigBlocked: true }
-    );
-  }
-  let authFailure;
-  let configBlockedCount = 0;
-  let rateLimitedFailedCount = 0;
-  let rateLimitedSkippedCount = 0;
-  let lastFailureCode;
-  for (let i = 0; i < queue.length; i += 1) {
-    throwIfAborted(ctx.signal);
-    const ch = queue[i];
-    const attemptStart = now();
-    const driver = registry.get(ch.driver);
-    if (driver === void 0 || !driver.supportedPlatforms.includes(ctx.platform.os)) {
-      attempts.push({
-        channelId: ch.id,
-        type: ch.type,
-        driver: ch.driver,
-        outcome: "skipped",
-        code: "DRIVER_UNAVAILABLE",
-        durationMs: 0
-      });
-      configBlockedCount += 1;
-      continue;
-    }
-    const validationError = driver.validateDescriptor(ch);
-    if (validationError !== null) {
-      attempts.push({
-        channelId: ch.id,
-        type: ch.type,
-        driver: ch.driver,
-        outcome: "skipped",
-        code: "INVALID_CHANNEL_CONFIG",
-        message: validationError,
-        durationMs: 0
-      });
-      configBlockedCount += 1;
-      continue;
-    }
-    const precheck = prefilterChannel(ch, driver, ctx.network, ctx.platform);
-    if (!precheck.eligible) {
-      attempts.push({
-        channelId: ch.id,
-        type: ch.type,
-        driver: ch.driver,
-        outcome: "skipped",
-        code: precheck.reasonCode,
-        durationMs: 0
-      });
-      if (CONFIG_BLOCKED_CODES.has(precheck.reasonCode)) configBlockedCount += 1;
-      continue;
-    }
-    const cooldownUntil = ctx.cooldowns?.get(ch.id) ?? 0;
-    if (cooldownUntil > attemptStart && hasEligibleLaterChannel(queue, i + 1, registry, ctx.network, ctx.platform)) {
-      attempts.push({
-        channelId: ch.id,
-        type: ch.type,
-        driver: ch.driver,
-        outcome: "skipped",
-        code: "CHANNEL_COOLDOWN",
-        durationMs: 0
-      });
-      rateLimitedSkippedCount += 1;
-      continue;
-    }
-    const remainingMs = deadlineAt - now();
-    if (remainingMs < MIN_CHANNEL_BUDGET_MS) {
-      attempts.push({
-        channelId: ch.id,
-        type: ch.type,
-        driver: ch.driver,
-        outcome: "skipped",
-        code: "TOTAL_DEADLINE_EXCEEDED",
-        durationMs: 0
-      });
-      break;
-    }
-    let perChannelMs = Math.min(ch.timeoutMs ?? budget.perScopeMs[ch.scope], remainingMs);
-    if (precheck.budgetCapMs !== void 0) perChannelMs = Math.min(perChannelMs, precheck.budgetCapMs);
-    if (fastPathChannelId === ch.id && i === 0) {
-      perChannelMs = Math.min(perChannelMs, PERIODIC_SYNC_FAST_PATH_MAX_MS);
-    }
-    const perHandshakeMs = Math.min(perChannelMs, Math.max(500, Math.floor(perChannelMs * 0.6)));
-    const attemptController = new AbortController();
-    let timedOut = false;
-    const onParentAbort = () => attemptController.abort(ctx.signal?.reason);
-    ctx.signal?.addEventListener("abort", onParentAbort, { once: true });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      attemptController.abort(Object.assign(new Error(`Channel ${ch.id} timed out`), { code: "CONNECT_TIMEOUT" }));
-    }, perChannelMs);
-    timer.unref?.();
-    const emitAttempt = (event) => {
-      try {
-        ctx.onAttempt?.(event);
-      } catch {
-      }
-    };
-    const dialOnce = async (forceRefreshAuth) => {
-      let inner;
-      let client;
-      try {
-        inner = await driver.createTransport(ch, {
-          hostDeviceId: ctx.hostDeviceId,
-          hostKey: ctx.hostKey,
-          identity: ctx.identity,
-          handshakeTimeoutMs: perHandshakeMs,
-          probeCapacity: ctx.profile !== "periodic-sync" && ctx.profile !== "resume",
-          platform: ctx.platform,
-          signal: attemptController.signal,
-          forceRefreshAuth
-        });
-        if (attemptController.signal.aborted) {
-          await inner.close().catch(() => {
-          });
-          throw Object.assign(
-            new Error(timedOut ? `Channel ${ch.label || ch.id} timed out` : "Channel dial aborted"),
-            { code: timedOut ? "CONNECT_TIMEOUT" : "LINK_ABORTED" }
-          );
-        }
-        const secure = new SecureTransport(
-          inner,
-          ctx.identity,
-          { deviceId: ctx.hostDeviceId, identityKey: ctx.hostKey },
-          {
-            hello: {
-              ...ctx.clientName !== void 0 ? { name: ctx.clientName } : {},
-              ...ctx.pairingCode !== void 0 ? { pairingCode: ctx.pairingCode } : {}
-            },
-            handshakeTimeoutMs: perHandshakeMs
-          }
-        );
-        client = new RpcClient(secure, ctx.rpcTimeoutMs);
-        await client.connect(attemptController.signal);
-        if (ctx.signal?.aborted) {
-          await client.close().catch(() => {
-          });
-          throw Object.assign(new Error("Link dial aborted"), { code: "LINK_ABORTED" });
-        }
-        return client;
-      } catch (err) {
-        if (client !== void 0) await client.close().catch(() => {
-        });
-        else if (inner !== void 0) await inner.close().catch(() => {
-        });
-        throw err;
-      }
-    };
-    let invalidatedAuthForError;
-    let expiredAuthBeforeRetry;
-    try {
-      emitAttempt({ phase: "dialing", channel: ch, index: i, total: queue.length });
-      let connectedClient;
-      try {
-        connectedClient = await dialOnce(false);
-      } catch (firstErr) {
-        if (!attemptController.signal.aborted && isAccountAuthError(firstErr)) {
-          ctx.platform.invalidateRelayAuthInfo?.(ch);
-          invalidatedAuthForError = firstErr;
-          if (firstErr?.code === "ACCOUNT_AUTH_EXPIRED") {
-            expiredAuthBeforeRetry = firstErr;
-            connectedClient = await dialOnce(true);
-          } else {
-            throw firstErr;
-          }
-        } else {
-          throw firstErr;
-        }
-      }
-      const durationMs = Math.max(0, now() - attemptStart);
-      attempts.push({
-        channelId: ch.id,
-        type: ch.type,
-        driver: ch.driver,
-        outcome: "connected",
-        durationMs
-      });
-      emitAttempt({ phase: "connected", channel: ch, index: i, total: queue.length, durationMs });
-      return {
-        client: connectedClient,
-        channel: ch,
-        attempts,
-        elapsedMs: Math.max(0, now() - startedAt)
-      };
-    } catch (rawError) {
-      const parentAborted = ctx.signal?.aborted === true;
-      if (!parentAborted && isAccountAuthError(rawError) && rawError !== invalidatedAuthForError) {
-        ctx.platform.invalidateRelayAuthInfo?.(ch);
-      }
-      const rawClassification = classifyDialError(rawError, parentAborted);
-      let effectiveError = rawError;
-      let classification = rawClassification;
-      if (!parentAborted && rawClassification.action === "Aborted") {
-        const code = timedOut ? "CONNECT_TIMEOUT" : "SERVER_UNREACHABLE";
-        effectiveError = Object.assign(
-          new Error(
-            timedOut ? `Channel ${ch.label || ch.id} timed out` : `Channel ${ch.label || ch.id} aborted`,
-            { cause: rawError }
-          ),
-          { code }
-        );
-        classification = { action: "SkipChannel", code };
-      }
-      const durationMs = Math.max(0, now() - attemptStart);
-      attempts.push({
-        channelId: ch.id,
-        type: ch.type,
-        driver: ch.driver,
-        outcome: classification.action === "TerminalAll" ? "terminal" : "failed",
-        code: classification.code,
-        message: effectiveError instanceof Error ? effectiveError.message : String(effectiveError),
-        durationMs
-      });
-      emitAttempt({
-        phase: "failed",
-        channel: ch,
-        index: i,
-        total: queue.length,
-        code: classification.code,
-        durationMs
-      });
-      if (classification.action === "Aborted" || classification.action === "TerminalAll") {
-        const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError);
-        throw Object.assign(
-          new Error(message, { cause: effectiveError }),
-          { code: classification.code, attempts }
-        );
-      }
-      lastFailureCode = classification.code;
-      if (classification.action === "AuthRequiredChannel") {
-        authFailure ??= {
-          channelId: ch.id,
-          url: isWsLinkDial(ch.dial) ? ch.dial.url : void 0,
-          code: classification.code,
-          error: effectiveError
-        };
-      } else {
-        if (expiredAuthBeforeRetry !== void 0) {
-          authFailure ??= {
-            channelId: ch.id,
-            url: isWsLinkDial(ch.dial) ? ch.dial.url : void 0,
-            code: "ACCOUNT_AUTH_EXPIRED",
-            error: expiredAuthBeforeRetry
-          };
-        }
-        if (classification.action === "RateLimitedChannel") {
-          rateLimitedFailedCount += 1;
-        } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
-          configBlockedCount += 1;
-        }
-      }
-    } finally {
-      clearTimeout(timer);
-      ctx.signal?.removeEventListener("abort", onParentAbort);
-    }
-  }
-  const allConfigBlocked = configBlockedCount === queue.length;
-  const allRateLimited = authFailure === void 0 && rateLimitedFailedCount + rateLimitedSkippedCount === queue.length;
-  throw buildAggregateFailure(attempts, {
-    authFailure,
-    allConfigBlocked,
-    allRateLimited,
-    lastFailureCode
-  });
-}
-
-// src/host-tunnels.ts
-function makeTunnelKey(channelId, connectionId) {
-  return `${channelId}\0${connectionId}`;
-}
-var MAX_CALLS_PER_TUNNEL = 32;
-var MAX_EMIT_PENDING = 256;
-var DEFAULT_MAX_PENDING_TUNNELS = 32;
-var DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE = 4;
-function positiveLimit(value, fallback) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
-}
-function transitionHostStatus(current, next, apply, statusWaiters, onStatus) {
-  if (next === current) return;
-  apply(next);
-  for (const waiter of [...statusWaiters]) waiter();
-  statusWaiters.clear();
-  onStatus?.(next);
-}
-var HostTunnelController = class {
-  pendingTunnels = /* @__PURE__ */ new Map();
-  readyTunnels = /* @__PURE__ */ new Map();
-  options;
-  constructor(options) {
-    this.options = options;
-  }
-  /** Phones with a finished handshake across all channels (excludes tunnels awaiting step-2 delivery). */
-  connectedDevices() {
-    const devices = /* @__PURE__ */ new Set();
-    for (const tunnel of this.readyTunnels.values()) {
-      if (tunnel.readyNotified === false) continue;
-      devices.add(tunnel.deviceId);
-    }
-    return [...devices];
-  }
-  /** Active channel ID for each connected device (excludes tunnels awaiting step-2 delivery). */
-  connectedDeviceChannels() {
-    const result = /* @__PURE__ */ new Map();
-    for (const tunnel of this.readyTunnels.values()) {
-      if (tunnel.readyNotified === false) continue;
-      result.set(tunnel.deviceId, tunnel.channelId);
-    }
-    return result;
-  }
-  /** Ends every link of a device across all channels, e.g. when the user removes it. */
-  disconnect(deviceId) {
-    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
-      if (tunnel.deviceId === deviceId) this.options.dropTunnel(tunnel, "DEVICE_REVOKED");
-    }
-  }
-  /** Ends every pending and ready tunnel belonging to one channel. */
-  dropChannelTunnels(channelId, code) {
-    for (const tunnel of [...this.pendingTunnels.values(), ...this.readyTunnels.values()]) {
-      if (tunnel.channelId === channelId) this.options.dropTunnel(tunnel, code);
-    }
-  }
-  /** Tells every connected phone that something changed. Returning undefined from forDevice skips that device. */
-  emit(event, data, forDevice) {
-    let shared;
-    for (const tunnel of this.readyTunnels.values()) {
-      if (tunnel.readyNotified === false) continue;
-      if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
-        this.options.dropTunnel(tunnel, "SEND_FAILED");
-        continue;
-      }
-      let message;
-      if (forDevice === void 0) {
-        message = shared ??= encodeMessage(createMessage("event", { event, data }));
-      } else {
-        const deviceData = forDevice(tunnel.deviceId);
-        if (deviceData === void 0) continue;
-        message = encodeMessage(createMessage("event", { event, data: deviceData }));
-      }
-      tunnel.emitPending = (tunnel.emitPending ?? 0) + 1;
-      void this.sendSecure(tunnel, message).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED")).finally(() => {
-        if (tunnel.emitPending !== void 0) tunnel.emitPending -= 1;
-      });
-    }
-  }
-  tunnelFor(tunnelKey) {
-    return this.pendingTunnels.get(tunnelKey) ?? this.readyTunnels.get(tunnelKey);
-  }
-  readyLimit() {
-    return positiveLimit(this.options.maxTunnels, 16);
-  }
-  readyReservationUnion() {
-    const devices = new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId));
-    for (const tunnel of this.pendingTunnels.values()) {
-      if (tunnel.readyReserved === true) devices.add(tunnel.deviceId);
-    }
-    return devices;
-  }
-  reserveReadySlot(tunnel) {
-    const devices = this.readyReservationUnion();
-    if (!devices.has(tunnel.deviceId) && devices.size >= this.readyLimit()) return false;
-    tunnel.readyReserved = true;
-    return true;
-  }
-  releaseReadySlot(tunnel) {
-    tunnel.readyReserved = void 0;
-  }
-  notifyReadyCount() {
-    try {
-      this.options.onReadyCount?.(this.connectedDevices().length);
-    } catch {
-    }
-  }
-  makePendingRoom(deviceId) {
-    const perDevice = positiveLimit(this.options.maxPendingTunnelsPerDevice, DEFAULT_MAX_PENDING_TUNNELS_PER_DEVICE);
-    const sameDevice = [...this.pendingTunnels.values()].filter((tunnel) => tunnel.deviceId === deviceId);
-    for (let index = 0; index <= sameDevice.length - perDevice; index += 1) {
-      this.options.dropTunnel(sameDevice[index], "PENDING_EVICTED");
-    }
-    const maxPending = positiveLimit(this.options.maxPendingTunnels, DEFAULT_MAX_PENDING_TUNNELS);
-    while (this.pendingTunnels.size >= maxPending) {
-      const oldest = this.pendingTunnels.values().next().value;
-      if (oldest === void 0) break;
-      this.options.dropTunnel(oldest, "PENDING_EVICTED");
-    }
-  }
-  async serve(tunnel, message, binary) {
-    if (message.type !== "rpc.request" || tunnel.calls.has(message.id)) return;
-    const { method, params } = message.payload;
-    const requestId = message.id;
-    let reply;
-    let replyBinary;
-    if (typeof method !== "string" || method.length === 0) {
-      reply = createMessage("rpc.error", { requestId, code: "INVALID_REQUEST", message: "The call has no method." });
-    } else if (tunnel.calls.size >= MAX_CALLS_PER_TUNNEL) {
-      reply = createMessage("rpc.error", { requestId, code: "RATE_LIMITED", message: "Too many calls at once.", retryable: true });
-    } else {
-      const controller = new AbortController();
-      tunnel.calls.set(requestId, controller);
-      try {
-        const rawResult = await this.options.handle(method, params, {
-          deviceId: tunnel.deviceId,
-          signal: controller.signal,
-          ...binary !== void 0 ? { binary } : {},
-          supportsBinary: tunnel.binaryRpc
-        });
-        if (isBinaryReply(rawResult) && tunnel.binaryRpc) {
-          reply = createMessage("rpc.response", { requestId, result: rawResult.value ?? null });
-          replyBinary = rawResult.binary;
-        } else {
-          reply = createMessage("rpc.response", { requestId, result: (isBinaryReply(rawResult) ? rawResult.value : rawResult) ?? null });
-        }
-      } catch (error) {
-        const code = typeof error?.code === "string" ? error.code : "HOST_ERROR";
-        reply = createMessage("rpc.error", { requestId, code, message: error instanceof Error ? error.message : String(error) });
-      } finally {
-        tunnel.calls.delete(requestId);
-      }
-      if (controller.signal.aborted) return;
-    }
-    if (this.tunnelFor(tunnel.tunnelKey) !== tunnel) return;
-    await this.sendSecure(tunnel, encodeMessage(reply, replyBinary)).catch(() => this.options.dropTunnel(tunnel, "SEND_FAILED"));
-  }
-  /** Noise counters are not re-entrant, so each tunnel sends one message at a time. */
-  sendSecure(tunnel, data) {
-    const run = tunnel.sendTail.then(async () => {
-      for (const plaintext of tunnel.outgoing.encode(data)) {
-        if (this.tunnelFor(tunnel.tunnelKey) !== tunnel) {
-          throw new Error("The tunnel closed.");
-        }
-        const ciphertext = tunnel.noise.encrypt(plaintext);
-        await tunnel.carrier.sendCiphertext(ciphertext);
-      }
-    });
-    tunnel.sendTail = run.catch(() => void 0);
-    return run;
-  }
-};
-
-// src/host-hub.ts
-var DEFAULT_HANDSHAKE_TIMEOUT_MS = 15e3;
-var MAX_HUB_ID_LENGTH = 128;
-var CONTROL_CHARS_RE3 = /[\u0000-\u001f\u007f]/;
-var HubError = class extends Error {
-  code;
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-};
-function isValidHubId(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= MAX_HUB_ID_LENGTH && !CONTROL_CHARS_RE3.test(value);
-}
-var HostLinkHub = class {
-  hostDeviceId;
-  hostPublicKey;
-  options;
-  tunnels;
-  constructor(options) {
-    if (deviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
-      throw new Error("The computer's device id does not match its identity key.");
-    }
-    this.options = options;
-    this.hostDeviceId = options.identity.deviceId;
-    this.hostPublicKey = options.identity.publicKey;
-    this.tunnels = new HostTunnelController({
-      maxTunnels: options.maxTunnels,
-      maxPendingTunnels: options.maxPendingTunnels,
-      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
-      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code, true),
-      handle: (method, params, request) => this.options.handle(method, params, request),
-      onReadyCount: options.onReadyCount
-    });
-  }
-  acceptCarrierSession(carrier) {
-    if (!isValidHubId(carrier.channelId) || !isValidHubId(carrier.connectionId)) {
-      return { accepted: false, code: "INVALID_MESSAGE", message: "Invalid channel or connection identifier." };
-    }
-    if (!isValidHubId(carrier.clientDeviceId) || typeof carrier.clientIdentityKey !== "string") {
-      return { accepted: false, code: "INVALID_IDENTITY", message: "Invalid client identity." };
-    }
-    let validIdentity = false;
-    try {
-      validIdentity = deviceIdFor(carrier.clientIdentityKey) === carrier.clientDeviceId;
-    } catch {
-      validIdentity = false;
-    }
-    if (!validIdentity) {
-      return { accepted: false, code: "INVALID_IDENTITY", message: "Client device id does not match its identity key." };
-    }
-    const tunnelKey = makeTunnelKey(carrier.channelId, carrier.connectionId);
-    if (this.tunnels.tunnelFor(tunnelKey) !== void 0) {
-      return { accepted: false, code: "INVALID_MESSAGE", message: "Connection identifier is already in use." };
-    }
-    let admitted = false;
-    try {
-      admitted = this.options.admits(carrier.clientDeviceId, carrier.clientIdentityKey) === true;
-    } catch {
-      admitted = false;
-    }
-    if (!admitted) {
-      return { accepted: false, code: "NOT_PAIRED", message: "NOT_PAIRED" };
-    }
-    this.tunnels.makePendingRoom(carrier.clientDeviceId);
-    const { identity } = this.options;
-    const tunnel = {
-      tunnelKey,
-      channelId: carrier.channelId,
-      connectionId: carrier.connectionId,
-      carrier,
-      binaryRpc: false,
-      deviceId: carrier.clientDeviceId,
-      identityKey: carrier.clientIdentityKey,
-      noise: new NoiseIkSession({
-        role: "responder",
-        localPrivateKey: identity.privateKey,
-        localPublicKey: identity.publicKey,
-        remotePublicKey: carrier.clientIdentityKey,
-        // Keep the raw connectionId in the Noise prologue for wire parity with SecureTransport.
-        prologue: createNoisePrologue(carrier.connectionId, identity.deviceId, carrier.clientDeviceId)
-      }),
-      stage: "accepted",
-      readyNotified: false,
-      incoming: new SecureMessageCodec(),
-      outgoing: new SecureMessageCodec(),
-      sendTail: Promise.resolve(),
-      calls: /* @__PURE__ */ new Map()
-    };
-    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
-    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
-      tunnel.handshakeTimer = setTimeout(() => {
-        tunnel.handshakeTimer = void 0;
-        if (tunnel.stage !== "ready" || tunnel.readyNotified === false) {
-          this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT", true);
-        }
-      }, handshakeTimeoutMs);
-      tunnel.handshakeTimer.unref?.();
-    }
-    this.tunnels.pendingTunnels.set(tunnelKey, tunnel);
-    const intake = {
-      onHandshake: (step, data) => {
-        void this.handleHandshake(tunnel, step, data);
-      },
-      onCiphertext: (ciphertext) => {
-        this.handleCiphertext(tunnel, ciphertext);
-      },
-      onClosed: () => {
-        this.dropTunnel(tunnel, void 0, false);
-      }
-    };
-    return { accepted: true, intake };
-  }
-  connectedDevices() {
-    return this.tunnels.connectedDevices();
-  }
-  connectedDeviceChannels() {
-    return this.tunnels.connectedDeviceChannels();
-  }
-  /** Broadcasts an event to ready tunnels across all channels. Returning undefined from forDevice skips that device. */
-  emit(event, data, forDevice) {
-    this.tunnels.emit(event, data, forDevice);
-  }
-  /** Atomically disconnects every pending and ready tunnel of a device across all channels. */
-  disconnect(deviceId) {
-    this.tunnels.disconnect(deviceId);
-  }
-  /** Drops every pending and ready tunnel belonging to a single channel. */
-  dropChannelTunnels(channelId, code = "CHANNEL_STOPPED") {
-    this.tunnels.dropChannelTunnels(channelId, code);
-  }
-  /** Drops every pending and ready tunnel across all channels. */
-  stopAll(code = "CHANNEL_STOPPED") {
-    for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) {
-      this.dropTunnel(tunnel, code, true);
-    }
-  }
-  async handleHandshake(tunnel, step, data) {
-    if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
-    try {
-      if (step !== 1 || tunnel.stage !== "accepted") {
-        throw new HubError("INVALID_MESSAGE", "Handshake out of order.");
-      }
-      tunnel.stage = "handshake";
-      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(data));
-      if (!this.tunnels.reserveReadySlot(tunnel)) {
-        throw new HubError("HOST_BUSY", "The computer has no free phone slot.");
-      }
-      let allowed;
-      try {
-        if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
-        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
-      } catch {
-        this.dropTunnel(tunnel, "HANDSHAKE_FAILED", true);
-        return;
-      }
-      if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
-      if (!allowed) throw new HubError("NOT_PAIRED", "The phone is not paired.");
-      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
-      const replyHello = {
-        ...this.options.name === void 0 ? {} : { name: this.options.name },
-        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
-      };
-      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
-      const replacing = [...this.tunnels.readyTunnels.values()].filter(
-        (existing) => existing.deviceId === tunnel.deviceId && existing.tunnelKey !== tunnel.tunnelKey
-      );
-      const replacedChannelId = replacing[0]?.channelId;
-      this.tunnels.pendingTunnels.delete(tunnel.tunnelKey);
-      this.tunnels.releaseReadySlot(tunnel);
-      tunnel.stage = "ready";
-      this.tunnels.readyTunnels.set(tunnel.tunnelKey, tunnel);
-      let hsSent;
-      try {
-        hsSent = Promise.resolve(tunnel.carrier.sendHandshake(2, reply));
-      } catch (err) {
-        hsSent = Promise.reject(err);
-      }
-      tunnel.sendTail = hsSent.catch(() => void 0);
-      await hsSent;
-      if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel) return;
-      if (tunnel.handshakeTimer !== void 0) {
-        clearTimeout(tunnel.handshakeTimer);
-        tunnel.handshakeTimer = void 0;
-      }
-      tunnel.readyNotified = true;
-      this.tunnels.notifyReadyCount();
-      for (const existing of replacing) {
-        this.dropTunnel(existing, "CONNECTION_REPLACED", true);
-      }
-      try {
-        this.options.onDeviceConnected?.({
-          deviceId: tunnel.deviceId,
-          channelId: tunnel.channelId,
-          ...replacedChannelId !== void 0 ? { replacedChannelId } : {}
-        });
-      } catch {
-      }
-    } catch (error) {
-      this.dropTunnel(tunnel, error instanceof HubError ? error.code : "HANDSHAKE_FAILED", true);
-    }
-  }
-  handleCiphertext(tunnel, ciphertext) {
-    if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel || tunnel.stage !== "ready") {
-      this.dropTunnel(tunnel, "INVALID_MESSAGE", true);
-      return;
-    }
-    try {
-      const plain = tunnel.incoming.decode(tunnel.noise.decrypt(ciphertext));
-      if (plain === void 0) return;
-      const { message, binary } = decodeMessageWithBinary(plain);
-      void this.tunnels.serve(tunnel, message, binary);
-    } catch {
-      this.dropTunnel(tunnel, "INVALID_MESSAGE", true);
-    }
-  }
-  dropTunnel(tunnel, code, notifyCarrier) {
-    const wasPending = this.tunnels.pendingTunnels.get(tunnel.tunnelKey) === tunnel;
-    const wasReady = this.tunnels.readyTunnels.get(tunnel.tunnelKey) === tunnel;
-    if (!wasPending && !wasReady) return;
-    if (tunnel.handshakeTimer !== void 0) {
-      clearTimeout(tunnel.handshakeTimer);
-      tunnel.handshakeTimer = void 0;
-    }
-    this.tunnels.releaseReadySlot(tunnel);
-    const wasNotifiedReady = wasReady && tunnel.readyNotified === true;
-    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.tunnelKey);
-    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.tunnelKey);
-    if (wasNotifiedReady) this.tunnels.notifyReadyCount();
-    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
-    tunnel.calls.clear();
-    tunnel.noise.destroy();
-    tunnel.incoming.reset();
-    tunnel.outgoing.reset();
-    if (notifyCarrier) {
-      try {
-        tunnel.carrier.close(code, code);
-      } catch {
-      }
-    }
-  }
-};
 
 // src/socket-close.ts
 var closeStates = /* @__PURE__ */ new WeakMap();
@@ -14935,54 +15266,2038 @@ function isNormalSocketClose(accepted, info) {
   return false;
 }
 
-// src/transport.ts
-var BaseTransport = class {
-  handlers = /* @__PURE__ */ new Set();
-  closeHandlers = /* @__PURE__ */ new Set();
-  onMessage(cb) {
-    this.handlers.add(cb);
-    return () => this.handlers.delete(cb);
-  }
-  onClose(cb) {
-    this.closeHandlers.add(cb);
-    return () => this.closeHandlers.delete(cb);
-  }
-  emit(data) {
-    for (const handler of this.handlers) handler(data);
-  }
-  emitClose() {
-    for (const handler of this.closeHandlers) handler();
-  }
-};
-var nextSends = /* @__PURE__ */ new WeakMap();
-async function waitForRelayCapacity(socket, wireBytes = 0) {
-  const started = Date.now();
-  let waitMs = 25;
-  while ((socket.bufferedAmount ?? 0) > 512 * 1024) {
-    const elapsed = Date.now() - started;
-    if (socket.readyState !== 1 || elapsed > 1e4) throw new Error("Relay consumer is too slow or disconnected");
-    const sleepMs = Math.min(waitMs, Math.max(1, 1e4 - elapsed));
-    await new Promise((resolve) => setTimeout(resolve, sleepMs));
-    waitMs = Math.min(waitMs * 2, 200);
-  }
-  if (wireBytes > 0) {
-    const now = Date.now();
-    const due = Math.max(now, nextSends.get(socket) ?? now);
-    const interval = Math.max(1e3 / (MAX_RELAY_FRAMES_PER_SECOND - 1), 1e3 * wireBytes / (MAX_RELAY_BYTES_PER_SECOND - MAX_RELAY_FRAME_BYTES));
-    nextSends.set(socket, due + interval);
-    if (due > now) await new Promise((resolve) => setTimeout(resolve, Math.ceil(due - now)));
-  }
-  if (socket.readyState !== 1) throw new Error("Relay transport closed");
-}
-
-// src/host.ts
+// src/dsh-host.ts
 var SERVER_SILENCE_MS = 75e3;
+var HOST_DATA_WAKE_GRACE_MS = 35e3;
 var HOST_WATCHDOG_INTERVAL_MS = 1e4;
 var HOST_PROBE_SILENCE_MS = 35e3;
 var HOST_PROBE_TIMEOUT_MS = 15e3;
+var HANDSHAKE_TIMEOUT_MS = 15e3;
 var SOCKET_CLOSE_DEADLINE_MS = 1e3;
-var EMPTY_ERROR_CLOSE_GRACE_MS = 50;
 var TunnelError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+var DshHostLink = class {
+  serverUrl;
+  api;
+  options;
+  now;
+  tunnels;
+  socket;
+  limits = {};
+  supportsRelayAttach = false;
+  cachedRoute;
+  running = false;
+  loopDone;
+  wake;
+  endAttempt;
+  currentStatus = "stopped";
+  lastError;
+  lastErrorCode;
+  lastDiagnostic;
+  lastAuthError;
+  forceRefreshNext = false;
+  currentAttemptToken;
+  lastRefreshedAccessToken;
+  immediateReconnect = false;
+  statusWaiters = /* @__PURE__ */ new Set();
+  constructor(options) {
+    if (dshDeviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
+      throw new Error("The computer's DSH device id does not match its identity key.");
+    }
+    this.serverUrl = normalizeDshServerUrl(options.serverUrl);
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    this.api = new DshApiClient(this.serverUrl, { fetch: options.fetch });
+    this.tunnels = new HostTunnelController({
+      maxTunnels: options.maxTunnels,
+      maxPendingTunnels: options.maxPendingTunnels,
+      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
+      handle: (method, params, request) => this.options.handle(method, params, request),
+      onReadyCount: options.onReadyCount
+    });
+  }
+  get status() {
+    return this.currentStatus;
+  }
+  get error() {
+    return this.lastError;
+  }
+  get errorCode() {
+    return this.lastErrorCode;
+  }
+  get diagnostic() {
+    return this.lastDiagnostic;
+  }
+  get authError() {
+    return this.lastAuthError;
+  }
+  reconnectNow() {
+    this.lastErrorCode = void 0;
+    this.lastAuthError = void 0;
+    this.forceRefreshNext = false;
+    this.currentAttemptToken = void 0;
+    this.lastRefreshedAccessToken = void 0;
+    this.cachedRoute = void 0;
+    if (!this.running) return;
+    this.immediateReconnect = true;
+    if (this.wake !== void 0) {
+      this.wake();
+      return;
+    }
+    const socket = this.socket;
+    this.endAttempt?.();
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "reconnect", SOCKET_CLOSE_DEADLINE_MS);
+  }
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.loopDone = this.loop();
+  }
+  async stop() {
+    this.running = false;
+    this.wake?.();
+    const socket = this.socket;
+    this.endAttempt?.();
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "stop", SOCKET_CLOSE_DEADLINE_MS);
+    await this.loopDone;
+    this.loopDone = void 0;
+  }
+  async waitOnline(timeoutMs = 1e4) {
+    const started = this.now();
+    while (this.currentStatus !== "online") {
+      const left = timeoutMs - (this.now() - started);
+      if (left <= 0) throw new Error("The computer did not reach the Server in time.");
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          this.statusWaiters.delete(done);
+          resolve();
+        };
+        const timer = setTimeout(done, left);
+        this.statusWaiters.add(done);
+      });
+    }
+  }
+  connectedDevices() {
+    return this.tunnels.connectedDevices();
+  }
+  disconnect(deviceId) {
+    this.tunnels.disconnect(deviceId);
+  }
+  emit(event, data, forDevice) {
+    this.tunnels.emit(event, data, forDevice);
+  }
+  setStatus(status) {
+    try {
+      transitionHostStatus(this.currentStatus, status, (next) => {
+        this.currentStatus = next;
+      }, this.statusWaiters, this.options.onStatus);
+    } catch {
+    }
+  }
+  reportDiagnostic(entry) {
+    const diagnostic = { ...entry, at: this.now() };
+    this.lastDiagnostic = diagnostic;
+    try {
+      this.options.onError?.(diagnostic);
+    } catch {
+    }
+  }
+  async loop() {
+    const [min, max] = this.options.retryMs ?? [1e3, 6e4];
+    let delay = min;
+    while (this.running) {
+      this.immediateReconnect = false;
+      this.setStatus("connecting");
+      const { reachedServer, reroute } = await this.connectOnce().catch(() => ({ reachedServer: false, reroute: false }));
+      this.dropAll();
+      if (!this.running) break;
+      if (this.immediateReconnect) {
+        this.immediateReconnect = false;
+        this.lastErrorCode = void 0;
+        this.lastAuthError = void 0;
+        delay = min;
+        continue;
+      }
+      this.setStatus("offline");
+      const capacityBackoff = isRelayBackoffCode(this.lastErrorCode);
+      if (reachedServer && !capacityBackoff) delay = min;
+      if (capacityBackoff) delay = Math.min(max, Math.max(delay, min * 5));
+      const waitMs = this.forceRefreshNext || reroute ? min : this.lastAuthError === "ACCOUNT_AUTH_REQUIRED" || this.lastAuthError === "ACCOUNT_AUTH_INVALID" || this.lastAuthError === "DEVICE_REVOKED" ? max : delay;
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          if (this.wake === done) this.wake = void 0;
+          resolve();
+        };
+        const timer = setTimeout(done, waitMs * (0.8 + Math.random() * 0.4));
+        this.wake = done;
+      });
+      delay = this.forceRefreshNext || reroute || this.immediateReconnect ? min : Math.min(delay * 2, max);
+    }
+    this.setStatus("stopped");
+  }
+  async connectOnce() {
+    const forceRefresh = this.forceRefreshNext;
+    this.forceRefreshNext = false;
+    this.currentAttemptToken = void 0;
+    const preAbort = new AbortController();
+    const abortPre = () => preAbort.abort();
+    this.endAttempt = abortPre;
+    let creds;
+    try {
+      creds = await this.options.getCredentials({ forceRefresh, signal: preAbort.signal });
+    } catch (error) {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      if (!this.running || this.immediateReconnect || preAbort.signal.aborted) {
+        return { reachedServer: false, reroute: false };
+      }
+      const code = error instanceof DshApiError ? error.code : "SERVER_UNREACHABLE";
+      const msg = error instanceof Error ? error.message : String(error);
+      this.recordAuthOrServerError(code, msg, { kind: "error", accepted: false, url: sanitizeRelayUrl(this.serverUrl) });
+      return { reachedServer: false, reroute: false };
+    }
+    if (!this.running || this.immediateReconnect || preAbort.signal.aborted) {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      return { reachedServer: false, reroute: false };
+    }
+    if (!creds || typeof creds.accessToken !== "string" || creds.accessToken.trim() === "") {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      this.recordAuthOrServerError("ACCOUNT_AUTH_REQUIRED", "Sign in with your DS Bot account to use this Relay Server.");
+      return { reachedServer: false, reroute: false };
+    }
+    if (creds.deviceId !== this.options.identity.deviceId) {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      this.recordAuthOrServerError("ACCOUNT_AUTH_INVALID", "Your DS Bot session is no longer valid. Sign in again.");
+      return { reachedServer: false, reroute: false };
+    }
+    this.currentAttemptToken = creds.accessToken;
+    if (forceRefresh) {
+      this.lastRefreshedAccessToken = creds.accessToken;
+    } else if (this.lastRefreshedAccessToken !== void 0 && this.lastRefreshedAccessToken !== creds.accessToken) {
+      this.lastRefreshedAccessToken = void 0;
+    }
+    let wsUrl;
+    try {
+      const route = await this.resolveHostRoute(creds.accessToken, preAbort.signal);
+      wsUrl = route.wsUrl;
+    } catch (error) {
+      if (this.endAttempt === abortPre) this.endAttempt = void 0;
+      if (!this.running || this.immediateReconnect || preAbort.signal.aborted) {
+        return { reachedServer: false, reroute: false };
+      }
+      this.cachedRoute = void 0;
+      if (error instanceof DshApiError) {
+        const mapped = isDshExplicitTerminalAuthError(error) ? error.code : error.status === 401 ? "AUTH_EXPIRED" : error.serverCode === void 0 && isDshTerminalAuthCode(error.code) ? "SERVER_UNREACHABLE" : error.code;
+        this.recordAuthOrServerError(mapped, error.message, { kind: "error", accepted: false, url: sanitizeRelayUrl(this.serverUrl) });
+      } else {
+        const message = error instanceof Error ? error.message : "Could not resolve relay gateway.";
+        this.lastAuthError = void 0;
+        this.lastErrorCode = void 0;
+        this.lastError = message;
+        this.reportDiagnostic({ kind: "error", message, accepted: false, url: sanitizeRelayUrl(this.serverUrl) });
+      }
+      return { reachedServer: false, reroute: false };
+    }
+    if (this.endAttempt === abortPre) this.endAttempt = void 0;
+    if (!this.running || this.immediateReconnect || preAbort.signal.aborted) {
+      return { reachedServer: false, reroute: false };
+    }
+    const accessToken = creds.accessToken;
+    const sanitizedUrl = sanitizeRelayUrl(wsUrl);
+    return await new Promise((resolve) => {
+      let accepted = false;
+      let reroute = false;
+      let ended = false;
+      let attemptReported = false;
+      let lastHeard = this.now();
+      let lastTick = lastHeard;
+      let probeAt = 0;
+      let suspendGraceUsed = false;
+      let socket;
+      try {
+        socket = this.options.createSocket?.(wsUrl) ?? new WebSocket(wsUrl);
+        socket.binaryType = "arraybuffer";
+      } catch (error) {
+        const info = extractSocketErrorDetails(error);
+        const message = formatSocketErrorMessage(info);
+        this.lastError = message;
+        this.reportDiagnostic({ kind: "error", message, ...info.code ? { code: info.code } : {}, accepted: false, url: sanitizedUrl });
+        resolve({ reachedServer: false, reroute: false });
+        return;
+      }
+      this.socket = socket;
+      this.limits = {};
+      this.supportsRelayAttach = false;
+      let watchdog;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        if (watchdog !== void 0) clearInterval(watchdog);
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        if (this.socket === socket) this.socket = void 0;
+        if (this.endAttempt === end) this.endAttempt = void 0;
+        if (!accepted || reroute) this.cachedRoute = void 0;
+        resolve({ reachedServer: accepted, reroute });
+      };
+      this.endAttempt = end;
+      const closeAndEnd = () => {
+        end();
+        closeSocketWithHardDeadline(socket, 1e3, "close", SOCKET_CLOSE_DEADLINE_MS);
+      };
+      const reportProtocolError = (error) => {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = sanitizeSocketDiagnosticText(rawMessage) || "The Server rejected the connection.";
+        this.lastAuthError = void 0;
+        this.lastErrorCode = void 0;
+        this.lastError = message;
+        attemptReported = true;
+        this.reportDiagnostic({ kind: "protocol", message, accepted, url: sanitizedUrl });
+        closeAndEnd();
+      };
+      const probeServer = (now) => {
+        if (this.socket !== socket || socket.readyState !== 1) {
+          closeAndEnd();
+          return;
+        }
+        probeAt = now;
+        try {
+          this.sendControl("ping", { nonce: String(now) });
+        } catch {
+          this.lastError = "The Server connection failed.";
+          attemptReported = true;
+          this.reportDiagnostic({ kind: "error", message: this.lastError, accepted, url: sanitizedUrl });
+          closeAndEnd();
+        }
+      };
+      const watchdogIntervalMs = this.options.watchdogIntervalMs ?? HOST_WATCHDOG_INTERVAL_MS;
+      const suspendJumpMs = Math.max(HOST_WATCHDOG_INTERVAL_MS * 3, watchdogIntervalMs * 3);
+      watchdog = setInterval(() => {
+        const now = this.now();
+        const tickGap = now - lastTick;
+        lastTick = now;
+        if (!accepted) {
+          if (now - lastHeard > SERVER_SILENCE_MS) {
+            this.lastError = "The Server did not answer in time.";
+            attemptReported = true;
+            this.reportDiagnostic({ kind: "watchdog", code: "HANDSHAKE_TIMEOUT", message: this.lastError, accepted: false, url: sanitizedUrl });
+            closeAndEnd();
+          }
+          return;
+        }
+        if (tickGap >= suspendJumpMs && !suspendGraceUsed) {
+          suspendGraceUsed = true;
+          const wakeGraceUntil = now + HOST_DATA_WAKE_GRACE_MS;
+          for (const tunnel of [...this.tunnels.readyTunnels.values(), ...this.tunnels.pendingTunnels.values()]) {
+            if (!tunnel.dataReady || tunnel.dataSocket === void 0) continue;
+            tunnel.dataWakeGraceUntil = Math.max(tunnel.dataWakeGraceUntil, wakeGraceUntil);
+          }
+          probeServer(now);
+          return;
+        }
+        if (probeAt > 0) {
+          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS) {
+            this.lastError = "The Server stopped answering.";
+            attemptReported = true;
+            this.reportDiagnostic({ kind: "watchdog", code: "PING_TIMEOUT", message: this.lastError, accepted: true, url: sanitizedUrl });
+            closeAndEnd();
+            return;
+          }
+        } else if (now - lastHeard >= HOST_PROBE_SILENCE_MS) {
+          probeServer(now);
+        }
+        for (const tunnel of [...this.tunnels.readyTunnels.values(), ...this.tunnels.pendingTunnels.values()]) {
+          if (!tunnel.dataReady || tunnel.dataSocket === void 0) continue;
+          const silentExpired = now >= tunnel.dataWakeGraceUntil && now - tunnel.lastDataHeard >= SERVER_SILENCE_MS;
+          if (tunnel.dataSocket.readyState !== 1 || silentExpired) {
+            this.dropTunnel(tunnel, void 0);
+          }
+        }
+      }, watchdogIntervalMs);
+      watchdog.unref?.();
+      socket.onopen = () => {
+        if (this.socket !== socket || socket.readyState !== 1) return;
+        try {
+          this.sendControl("hello", {
+            role: "host",
+            deviceId: this.options.identity.deviceId,
+            accessToken,
+            protocols: [PROTOCOL_VERSION],
+            capabilities: [...DSH_CONTROL_CAPABILITIES],
+            clientVersion: this.options.clientVersion ?? "ds-bot"
+          });
+        } catch (error) {
+          reportProtocolError(error);
+        }
+      };
+      socket.onmessage = (event) => {
+        lastHeard = this.now();
+        probeAt = 0;
+        suspendGraceUsed = false;
+        if (typeof event.data !== "string") {
+          reportProtocolError(new Error("Control frames must be text."));
+          return;
+        }
+        let frame;
+        try {
+          frame = decodeDshFrame(event.data, this.limits, "control");
+        } catch (error) {
+          reportProtocolError(error);
+          return;
+        }
+        if (frame.type === "hello.ack") {
+          try {
+            this.acceptHello(frame.payload);
+          } catch (error) {
+            reportProtocolError(error);
+            return;
+          }
+          accepted = true;
+          attemptReported = false;
+          this.lastError = void 0;
+          this.lastErrorCode = void 0;
+          this.lastDiagnostic = void 0;
+          this.lastAuthError = void 0;
+          this.forceRefreshNext = false;
+          this.lastRefreshedAccessToken = void 0;
+          this.setStatus("online");
+          return;
+        }
+        if (!accepted) {
+          if (frame.type === "error") {
+            const payload = frame.payload;
+            const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "AUTH_INVALID";
+            const rawMessage = typeof payload.message === "string" ? payload.message : void 0;
+            attemptReported = true;
+            this.recordAuthOrServerError(code, rawMessage, { kind: "protocol", accepted: false, url: sanitizedUrl });
+            closeAndEnd();
+            return;
+          }
+          reportProtocolError(new Error("The Server did not answer hello first."));
+          return;
+        }
+        let shouldClose = false;
+        try {
+          shouldClose = this.handleFrame(frame, sanitizedUrl);
+        } catch (error) {
+          reportProtocolError(error);
+          return;
+        }
+        if (shouldClose) {
+          attemptReported = true;
+          closeAndEnd();
+        }
+      };
+      socket.onerror = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end();
+          return;
+        }
+        if (ended || attemptReported) return;
+        const info = extractSocketErrorDetails(event);
+        const message = formatSocketErrorMessage(info);
+        this.lastAuthError = void 0;
+        this.lastErrorCode = void 0;
+        this.lastError = message;
+        attemptReported = true;
+        this.reportDiagnostic({
+          kind: "error",
+          message,
+          ...info.code ? { code: info.code } : {},
+          ...info.detail ? { detail: info.detail } : {},
+          accepted,
+          url: sanitizedUrl
+        });
+        end();
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+      };
+      socket.onclose = (event) => {
+        if (!this.running || this.immediateReconnect) {
+          end();
+          return;
+        }
+        const closeInfo = extractSocketCloseDetails(event);
+        if (closeInfo.closeCode === 1013 && closeInfo.closeReason === "rediscover gateway") {
+          reroute = true;
+          this.cachedRoute = void 0;
+          end();
+          return;
+        }
+        if (!attemptReported) {
+          if (closeInfo.closeCode === 4004) {
+            attemptReported = true;
+            this.recordAuthOrServerError("DEVICE_REVOKED", "This computer was disconnected from the official relay. Sign in again.", {
+              kind: "close",
+              closeCode: 4004,
+              closeReason: closeInfo.closeReason,
+              wasClean: closeInfo.wasClean,
+              accepted,
+              url: sanitizedUrl
+            });
+          } else if (closeInfo.closeCode === 4001) {
+            attemptReported = true;
+            this.recordAuthOrServerError("AUTH_EXPIRED", "Your DS Bot session expired. Sign in again.", {
+              kind: "close",
+              closeCode: 4001,
+              closeReason: closeInfo.closeReason,
+              wasClean: closeInfo.wasClean,
+              accepted,
+              url: sanitizedUrl
+            });
+          } else if (!accepted || !isNormalSocketClose(true, closeInfo)) {
+            const message = formatSocketCloseMessage(closeInfo);
+            this.lastAuthError = void 0;
+            this.lastErrorCode = void 0;
+            this.lastError = message;
+            attemptReported = true;
+            this.reportDiagnostic({
+              kind: "close",
+              message,
+              ...closeInfo.closeCode !== void 0 ? { code: `WS_CLOSE_${closeInfo.closeCode}`, closeCode: closeInfo.closeCode } : {},
+              ...closeInfo.closeReason !== void 0 ? { closeReason: closeInfo.closeReason } : {},
+              ...closeInfo.wasClean !== void 0 ? { wasClean: closeInfo.wasClean } : {},
+              accepted,
+              url: sanitizedUrl
+            });
+          }
+        }
+        end();
+      };
+    });
+  }
+  async resolveHostRoute(accessToken, signal) {
+    if (this.cachedRoute !== void 0 && this.now() - this.cachedRoute.at < DSH_GATEWAY_CACHE_MS) {
+      return this.cachedRoute.route;
+    }
+    const route = await this.api.routeHost(accessToken, signal);
+    this.cachedRoute = { route, at: this.now() };
+    return route;
+  }
+  acceptHello(payload) {
+    if (payload.protocol !== PROTOCOL_VERSION) throw new Error("The Server chose an unsupported protocol.");
+    const negotiated = acceptNegotiatedCapabilities(DSH_CONTROL_CAPABILITIES, payload.capabilities);
+    if (!negotiated.includes(RELAY_CAPABILITY)) {
+      throw new Error("The Server does not relay.");
+    }
+    this.supportsRelayAttach = negotiated.includes(DSH_RELAY_ATTACH_CAPABILITY);
+    this.limits = sanitizeDshFrameLimits(payload);
+  }
+  recordAuthOrServerError(code, rawMessage, diag) {
+    const sanitizedCode = sanitizeSocketDiagnosticText(code, 64) || "ERROR";
+    const sanitizedRaw = typeof rawMessage === "string" ? sanitizeSocketDiagnosticText(rawMessage) : "";
+    let mappedAuth;
+    if (isDshAuthExpiredCode(sanitizedCode)) {
+      const localSessionExpired = sanitizedCode === "ACCOUNT_AUTH_EXPIRED" && this.currentAttemptToken === void 0;
+      const rejectedRefreshedToken = this.currentAttemptToken !== void 0 && this.lastRefreshedAccessToken !== void 0 && this.currentAttemptToken === this.lastRefreshedAccessToken;
+      if (localSessionExpired) {
+        this.forceRefreshNext = false;
+        this.lastRefreshedAccessToken = void 0;
+        mappedAuth = "ACCOUNT_AUTH_EXPIRED";
+      } else if (!rejectedRefreshedToken) {
+        this.forceRefreshNext = true;
+        mappedAuth = "ACCOUNT_AUTH_EXPIRED";
+      } else {
+        this.forceRefreshNext = false;
+        this.lastRefreshedAccessToken = void 0;
+        mappedAuth = "ACCOUNT_AUTH_INVALID";
+      }
+    } else if (sanitizedCode === "DEVICE_REVOKED") {
+      this.forceRefreshNext = false;
+      mappedAuth = "DEVICE_REVOKED";
+    } else if (sanitizedCode === "ACCOUNT_AUTH_REQUIRED") {
+      this.forceRefreshNext = false;
+      mappedAuth = "ACCOUNT_AUTH_REQUIRED";
+    } else if (isDshTerminalAuthCode(sanitizedCode)) {
+      this.forceRefreshNext = false;
+      mappedAuth = "ACCOUNT_AUTH_INVALID";
+    } else {
+      this.forceRefreshNext = false;
+      mappedAuth = void 0;
+    }
+    const message = relayErrorMessage(mappedAuth ?? sanitizedCode, sanitizedRaw !== "" ? sanitizedRaw : void 0);
+    this.lastErrorCode = mappedAuth ?? sanitizedCode;
+    this.lastError = message;
+    this.lastAuthError = mappedAuth;
+    if (diag !== void 0) {
+      this.reportDiagnostic({ ...diag, code: this.lastErrorCode, message });
+    }
+    if (mappedAuth !== void 0) {
+      try {
+        this.options.onAuthError?.(mappedAuth, message);
+      } catch {
+      }
+    }
+  }
+  handleFrame(frame, sanitizedUrl) {
+    const payload = frame.payload;
+    if (frame.type === "ping") {
+      this.sendControl("pong", payload);
+      return false;
+    }
+    if (frame.type === "pong") return false;
+    if (frame.type === "connect.incoming") {
+      this.incoming(payload);
+      return false;
+    }
+    if (frame.type === "error") {
+      if (typeof payload.connectionId === "string") {
+        const tunnel2 = this.tunnels.tunnelFor(payload.connectionId);
+        if (tunnel2 !== void 0) this.dropTunnel(tunnel2, void 0);
+        return false;
+      }
+      const code = typeof payload.code === "string" && payload.code !== "" ? payload.code : "ERROR";
+      const rawMessage = typeof payload.message === "string" ? payload.message : void 0;
+      this.recordAuthOrServerError(code, rawMessage, { kind: "protocol", accepted: true, url: sanitizedUrl });
+      return true;
+    }
+    if (frame.type === "transport.selected") {
+      const selected = payload;
+      const tunnel2 = typeof selected.connectionId === "string" ? this.tunnels.tunnelFor(selected.connectionId) : void 0;
+      if (tunnel2 === void 0) return false;
+      if (selected.transport !== "relay") {
+        this.dropTunnel(tunnel2, "TRANSPORT_UNSUPPORTED");
+        return false;
+      }
+      if (tunnel2.relayAssignment !== void 0 && tunnel2.dataSocket === void 0 && !tunnel2.dataReady) {
+        this.openDataSocket(tunnel2);
+      }
+      if ((tunnel2.relayAssignment === void 0 || tunnel2.dataReady) && tunnel2.pendingHandshake !== void 0) {
+        const pending = tunnel2.pendingHandshake;
+        tunnel2.pendingHandshake = void 0;
+        void this.completeHandshake(tunnel2, pending);
+      }
+      return false;
+    }
+    if (frame.type !== "secure.handshake" && frame.type !== "relay") return false;
+    const tunnel = typeof payload.connectionId === "string" ? this.tunnels.tunnelFor(payload.connectionId) : void 0;
+    if (tunnel === void 0) return false;
+    try {
+      if (payload.targetDeviceId !== this.options.identity.deviceId) {
+        throw new TunnelError("INVALID_MESSAGE", "Frame for another device.");
+      }
+      if (frame.type === "secure.handshake") {
+        this.handleHandshake(tunnel, payload);
+      } else {
+        if (tunnel.relayAssignment !== void 0 && tunnel.dataReady) return false;
+        this.handleRelay(tunnel, payload);
+      }
+    } catch (error) {
+      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
+    }
+    return false;
+  }
+  incoming(payload) {
+    const { connectionId, clientDeviceId, clientIdentityKey } = payload;
+    if (typeof connectionId !== "string" || connectionId.length === 0) return;
+    const reject = (code) => this.sendControl("connect.rejected", { connectionId, code, message: code });
+    let validKey = false;
+    try {
+      validKey = typeof clientIdentityKey === "string" && dshDeviceIdFor(clientIdentityKey) === clientDeviceId;
+    } catch {
+    }
+    if (!validKey || this.tunnels.tunnelFor(connectionId) !== void 0) {
+      reject("INVALID_MESSAGE");
+      return;
+    }
+    let admitted = false;
+    try {
+      admitted = this.options.admits(clientDeviceId, clientIdentityKey) === true;
+    } catch {
+    }
+    if (!admitted) {
+      reject("NOT_PAIRED");
+      return;
+    }
+    this.tunnels.makePendingRoom(clientDeviceId);
+    const { identity } = this.options;
+    const relayAssignment = this.supportsRelayAttach ? extractDshRelayAssignment(payload, this.serverUrl) : void 0;
+    const getActiveSocket = () => tunnel.relayAssignment !== void 0 ? tunnel.dataReady ? tunnel.dataSocket : void 0 : this.socket;
+    const carrier = {
+      channelId: "dsh-remote",
+      connectionId,
+      clientDeviceId,
+      clientIdentityKey,
+      sendHandshake: async (step, data) => {
+        this.sendControl("secure.handshake", {
+          connectionId,
+          targetDeviceId: clientDeviceId,
+          step,
+          data: toBase64Url(data)
+        });
+      },
+      sendCiphertext: async (ciphertext) => {
+        const socket = getActiveSocket();
+        if (socket === void 0 || socket.readyState !== WebSocket.OPEN) {
+          throw new Error("The Server connection is not open.");
+        }
+        const frame = encodeControlFrame(createControlFrame("relay", {
+          connectionId,
+          targetDeviceId: clientDeviceId,
+          counter: tunnel.counter,
+          ciphertext: toBase64Url(ciphertext)
+        }), this.limits);
+        await waitForRelayCapacity(socket, utf8ByteLength(frame));
+        const current = getActiveSocket();
+        if (current !== socket || current.readyState !== WebSocket.OPEN || this.tunnels.tunnelFor(connectionId) !== tunnel) {
+          throw new Error("The tunnel closed.");
+        }
+        tunnel.counter += 1;
+        current.send(frame);
+      },
+      close: (code) => {
+        this.dropTunnel(tunnel, code);
+      }
+    };
+    const tunnel = {
+      tunnelKey: connectionId,
+      channelId: "dsh-remote",
+      connectionId,
+      carrier,
+      binaryRpc: false,
+      deviceId: clientDeviceId,
+      identityKey: clientIdentityKey,
+      noise: new NoiseIkSession({
+        role: "responder",
+        localPrivateKey: identity.privateKey,
+        localPublicKey: identity.publicKey,
+        remotePublicKey: clientIdentityKey,
+        prologue: createNoisePrologue(connectionId, identity.deviceId, clientDeviceId)
+      }),
+      stage: "accepted",
+      incoming: new SecureMessageCodec(),
+      outgoing: new SecureMessageCodec(),
+      counter: 0,
+      lastCounter: -1,
+      sendTail: Promise.resolve(),
+      calls: /* @__PURE__ */ new Map(),
+      relayAssignment,
+      dataReady: false,
+      lastDataHeard: this.now(),
+      dataWakeGraceUntil: 0
+    };
+    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
+      tunnel.handshakeTimer = setTimeout(() => {
+        tunnel.handshakeTimer = void 0;
+        if (tunnel.stage !== "ready") this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT");
+      }, handshakeTimeoutMs);
+      tunnel.handshakeTimer.unref?.();
+    }
+    this.tunnels.pendingTunnels.set(connectionId, tunnel);
+    this.sendControl("connect.accepted", { connectionId });
+    if (relayAssignment !== void 0) {
+      this.openDataSocket(tunnel);
+    }
+  }
+  openDataSocket(tunnel) {
+    const assignment = tunnel.relayAssignment;
+    if (assignment === void 0 || tunnel.dataSocket !== void 0) return;
+    let dataSocket;
+    try {
+      dataSocket = this.options.createSocket?.(assignment.relayEndpoint) ?? new WebSocket(assignment.relayEndpoint);
+      dataSocket.binaryType = "arraybuffer";
+    } catch {
+      this.dropTunnel(tunnel, "DATA_ATTACH_FAILED");
+      return;
+    }
+    tunnel.dataSocket = dataSocket;
+    const attachTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+    if (Number.isFinite(attachTimeoutMs) && attachTimeoutMs > 0) {
+      tunnel.dataAttachTimer = setTimeout(() => {
+        tunnel.dataAttachTimer = void 0;
+        if (tunnel.dataSocket === dataSocket && !tunnel.dataReady) {
+          this.dropTunnel(tunnel, "DATA_ATTACH_TIMEOUT");
+        }
+      }, attachTimeoutMs);
+      tunnel.dataAttachTimer.unref?.();
+    }
+    dataSocket.onopen = () => {
+      if (tunnel.dataSocket !== dataSocket || this.tunnels.tunnelFor(tunnel.connectionId) !== tunnel) return;
+      try {
+        dataSocket.send(encodeDshFrame(createDshFrame("relay.attach", {
+          connectionId: tunnel.connectionId,
+          deviceId: this.options.identity.deviceId,
+          peerDeviceId: tunnel.deviceId,
+          ticket: assignment.relayTicket
+        }), this.limits));
+      } catch {
+        this.dropTunnel(tunnel, "DATA_ATTACH_FAILED");
+      }
+    };
+    dataSocket.onmessage = (event) => {
+      if (tunnel.dataSocket !== dataSocket || this.tunnels.tunnelFor(tunnel.connectionId) !== tunnel) return;
+      tunnel.lastDataHeard = this.now();
+      tunnel.dataWakeGraceUntil = 0;
+      try {
+        if (typeof event.data !== "string") throw new TunnelError("INVALID_MESSAGE", "Relay data frames must be text.");
+        const frame = decodeDshFrame(event.data, this.limits, "relay-data");
+        if (frame.type === "relay.ready") {
+          if (frame.payload.connectionId !== tunnel.connectionId || assignment.relayEpoch !== void 0 && frame.payload.epoch !== assignment.relayEpoch) {
+            throw new TunnelError("INVALID_MESSAGE", "Relay data assignment mismatch.");
+          }
+          if (tunnel.dataAttachTimer !== void 0) {
+            clearTimeout(tunnel.dataAttachTimer);
+            tunnel.dataAttachTimer = void 0;
+          }
+          tunnel.dataReady = true;
+          if (tunnel.pendingHandshake !== void 0) {
+            const pending = tunnel.pendingHandshake;
+            tunnel.pendingHandshake = void 0;
+            void this.completeHandshake(tunnel, pending);
+          }
+          return;
+        }
+        if (frame.type === "ping") {
+          dataSocket.send(encodeDshFrame(createDshFrame("pong", frame.payload), this.limits));
+          return;
+        }
+        if (frame.type === "pong") return;
+        if (frame.type === "relay") {
+          if (!tunnel.dataReady) throw new TunnelError("INVALID_MESSAGE", "Relay data frame received before relay.ready.");
+          if (frame.payload.targetDeviceId !== this.options.identity.deviceId) {
+            throw new TunnelError("INVALID_MESSAGE", "Frame for another device.");
+          }
+          this.handleRelay(tunnel, frame.payload);
+          return;
+        }
+        if (frame.type === "relay.detach" || frame.type === "error") {
+          this.dropTunnel(tunnel, void 0);
+        }
+      } catch (error) {
+        this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
+      }
+    };
+    dataSocket.onerror = () => {
+      if (tunnel.dataSocket === dataSocket) this.dropTunnel(tunnel, tunnel.dataReady ? void 0 : "DATA_ATTACH_FAILED");
+    };
+    dataSocket.onclose = () => {
+      if (tunnel.dataSocket === dataSocket) this.dropTunnel(tunnel, tunnel.dataReady ? void 0 : "DATA_ATTACH_FAILED");
+    };
+  }
+  handleHandshake(tunnel, payload) {
+    if (tunnel.stage === "ready") return;
+    if (payload.step !== 1 || tunnel.stage !== "accepted" || typeof payload.data !== "string") {
+      throw new TunnelError("INVALID_MESSAGE", "Handshake out of order.");
+    }
+    if (tunnel.relayAssignment !== void 0 && !tunnel.dataReady) {
+      if (tunnel.pendingHandshake === void 0) {
+        tunnel.pendingHandshake = payload;
+      }
+      return;
+    }
+    void this.completeHandshake(tunnel, payload);
+  }
+  async completeHandshake(tunnel, payload) {
+    try {
+      if (tunnel.stage !== "accepted") return;
+      tunnel.stage = "handshake";
+      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)));
+      if (!this.tunnels.reserveReadySlot(tunnel)) throw new TunnelError("HOST_BUSY", "The computer has no free phone slot.");
+      let allowed;
+      try {
+        if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
+        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
+      } catch (error) {
+        this.dropTunnel(tunnel, "HANDSHAKE_FAILED");
+        throw error;
+      }
+      if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return;
+      if (!allowed) throw new TunnelError("NOT_PAIRED", "The phone is not paired.");
+      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
+      const replyHello = {
+        ...this.options.name === void 0 ? {} : { name: this.options.name },
+        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
+      };
+      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
+      if (tunnel.handshakeTimer !== void 0) {
+        clearTimeout(tunnel.handshakeTimer);
+        tunnel.handshakeTimer = void 0;
+      }
+      const replacing = [...this.tunnels.readyTunnels.values()].filter((existing) => existing.deviceId === tunnel.deviceId);
+      this.tunnels.pendingTunnels.delete(tunnel.connectionId);
+      this.tunnels.releaseReadySlot(tunnel);
+      tunnel.stage = "ready";
+      this.tunnels.readyTunnels.set(tunnel.connectionId, tunnel);
+      this.sendControl("secure.handshake", {
+        connectionId: tunnel.connectionId,
+        targetDeviceId: tunnel.deviceId,
+        step: 2,
+        data: toBase64Url(reply)
+      });
+      this.tunnels.notifyReadyCount();
+      for (const existing of replacing) this.dropTunnel(existing, "CONNECTION_REPLACED");
+    } catch (error) {
+      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : "HANDSHAKE_FAILED");
+    }
+  }
+  handleRelay(tunnel, payload) {
+    if (tunnel.stage !== "ready" || payload.connectionId !== tunnel.connectionId || !Number.isSafeInteger(payload.counter) || payload.counter <= tunnel.lastCounter || typeof payload.ciphertext !== "string") {
+      throw new TunnelError("INVALID_MESSAGE", "Relay frame out of order.");
+    }
+    tunnel.lastCounter = payload.counter;
+    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)));
+    if (plain === void 0) return;
+    const { message, binary } = decodeMessageWithBinary(plain);
+    void this.tunnels.serve(tunnel, message, binary);
+  }
+  dropTunnel(tunnel, code) {
+    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel;
+    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel;
+    if (!wasPending && !wasReady) return;
+    if (tunnel.handshakeTimer !== void 0) {
+      clearTimeout(tunnel.handshakeTimer);
+      tunnel.handshakeTimer = void 0;
+    }
+    if (tunnel.dataAttachTimer !== void 0) {
+      clearTimeout(tunnel.dataAttachTimer);
+      tunnel.dataAttachTimer = void 0;
+    }
+    const dataSocket = tunnel.dataSocket;
+    tunnel.dataSocket = void 0;
+    tunnel.dataReady = false;
+    tunnel.pendingHandshake = void 0;
+    if (dataSocket !== void 0) {
+      dataSocket.onopen = null;
+      dataSocket.onmessage = null;
+      dataSocket.onerror = null;
+      dataSocket.onclose = null;
+      closeSocketWithHardDeadline(dataSocket, 1e3, "drop", SOCKET_CLOSE_DEADLINE_MS);
+    }
+    this.tunnels.releaseReadySlot(tunnel);
+    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId);
+    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId);
+    if (wasReady) this.tunnels.notifyReadyCount();
+    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
+    tunnel.calls.clear();
+    tunnel.noise.destroy();
+    tunnel.incoming.reset();
+    tunnel.outgoing.reset();
+    if (code !== void 0) {
+      try {
+        this.sendControl("connect.rejected", { connectionId: tunnel.connectionId, code, message: code });
+      } catch {
+      }
+    }
+  }
+  dropAll() {
+    for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) {
+      this.dropTunnel(tunnel, void 0);
+    }
+  }
+  sendControl(type, payload) {
+    if (this.socket?.readyState !== 1) throw new Error("The Server connection is not open.");
+    this.socket.send(encodeDshFrame(createDshFrame(type, payload), this.limits));
+  }
+};
+
+// src/rpc-client.ts
+var RpcClientError = class extends Error {
+  code;
+  constructor(code, message, options) {
+    super(message, options);
+    this.code = code;
+    this.name = "RpcClientError";
+  }
+};
+var RpcClient = class {
+  pending = /* @__PURE__ */ new Map();
+  eventHandlers = /* @__PURE__ */ new Set();
+  closeHandlers = /* @__PURE__ */ new Set();
+  unsubscribeTransport;
+  unsubscribeClose;
+  closeNotified = false;
+  transport;
+  timeoutMs;
+  constructor(transport, timeoutMs = 3e4) {
+    this.transport = transport;
+    this.timeoutMs = timeoutMs;
+  }
+  async connect(signal) {
+    if (this.unsubscribeTransport !== void 0) return;
+    if (signal?.aborted) {
+      throw Object.assign(
+        new Error("Link dial aborted", signal.reason === void 0 ? void 0 : { cause: signal.reason }),
+        { code: "LINK_ABORTED" }
+      );
+    }
+    this.closeNotified = false;
+    this.unsubscribeTransport = this.transport.onMessage((data) => this.handleMessage(data));
+    this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose());
+    try {
+      await this.transport.connect(signal);
+    } catch (error) {
+      this.unsubscribeTransport();
+      this.unsubscribeTransport = void 0;
+      this.unsubscribeClose?.();
+      this.unsubscribeClose = void 0;
+      throw error;
+    }
+  }
+  supportsBinary() {
+    return this.transport.supportsBinary?.() === true;
+  }
+  rpc(method, params, options = {}) {
+    return this.sendRpc(method, params, void 0, false, options);
+  }
+  rpcBinary(method, params, binary, options = {}) {
+    if (binary !== void 0 && !this.supportsBinary()) {
+      return Promise.reject(new RpcClientError("RPC_ABORTED", `RPC ${method} requires binary support`));
+    }
+    return this.sendRpc(method, params, binary, true, options);
+  }
+  sendRpc(method, params, binary, binaryResult, options) {
+    const { signal } = options;
+    if (signal?.aborted) return Promise.reject(rpcAbortedError(method, signal.reason));
+    const timeoutMs = validTimeout(options.timeoutMs) ?? this.timeoutMs;
+    const request = createRpcRequest(method, params);
+    const result = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.rejectPending(request.id, new RpcClientError("RPC_TIMEOUT", `RPC ${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      const pending = { method, binaryResult, resolve, reject, timer };
+      if (signal !== void 0) {
+        const onAbort = () => {
+          if (this.pending.get(request.id) === pending) this.rejectPending(request.id, rpcAbortedError(method, signal.reason));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        pending.removeAbort = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.pending.set(request.id, pending);
+    });
+    try {
+      this.transport.send(encodeMessage(request, binary)).catch((error) => this.rejectPending(request.id, sendError(error)));
+    } catch (error) {
+      this.rejectPending(request.id, sendError(error));
+    }
+    return result;
+  }
+  onEvent(handler) {
+    this.eventHandlers.add(handler);
+    return () => this.eventHandlers.delete(handler);
+  }
+  onClose(handler) {
+    this.closeHandlers.add(handler);
+    if (this.closeNotified) {
+      queueMicrotask(() => {
+        if (this.closeHandlers.has(handler)) handler();
+      });
+    }
+    return () => this.closeHandlers.delete(handler);
+  }
+  get closeReason() {
+    return this.transport.closeReason;
+  }
+  getStats() {
+    return this.transport.getStats();
+  }
+  probe(timeoutMs) {
+    this.transport.probe?.(timeoutMs);
+  }
+  async close() {
+    this.unsubscribeTransport?.();
+    this.unsubscribeTransport = void 0;
+    this.unsubscribeClose?.();
+    this.unsubscribeClose = void 0;
+    this.rejectAll((pending) => new RpcClientError("CLIENT_CLOSED", `RPC ${pending.method} ended because the client closed`));
+    this.notifyClose();
+    await this.transport.close();
+  }
+  handleTransportClose() {
+    this.rejectAll((pending) => new RpcClientError("TRANSPORT_CLOSED", `RPC ${pending.method} ended because the link closed`));
+    this.notifyClose();
+  }
+  handleMessage(data) {
+    const { message, binary } = decodeMessageWithBinary(data);
+    if (message.type === "rpc.response") {
+      const payload = message.payload;
+      const pending = this.takePending(payload.requestId);
+      if (pending !== void 0) {
+        pending.resolve(pending.binaryResult ? { result: payload.result, binary } : payload.result);
+      }
+    } else if (message.type === "rpc.error") {
+      const payload = message.payload;
+      this.takePending(payload.requestId)?.reject(Object.assign(new Error(payload.message), { code: payload.code, source: "rpc" }));
+    } else if (message.type === "event") {
+      for (const handler of this.eventHandlers) handler(message.payload);
+    }
+  }
+  takePending(requestId) {
+    const pending = this.pending.get(requestId);
+    if (pending === void 0) return void 0;
+    this.pending.delete(requestId);
+    clearTimeout(pending.timer);
+    pending.removeAbort?.();
+    return pending;
+  }
+  rejectPending(requestId, error) {
+    this.takePending(requestId)?.reject(error);
+  }
+  rejectAll(createError) {
+    for (const requestId of [...this.pending.keys()]) {
+      const pending = this.takePending(requestId);
+      if (pending !== void 0) pending.reject(createError(pending));
+    }
+  }
+  notifyClose() {
+    if (this.closeNotified) return;
+    this.closeNotified = true;
+    for (const handler of this.closeHandlers) handler();
+  }
+};
+function rpcAbortedError(method, reason) {
+  return new RpcClientError("RPC_ABORTED", `RPC ${method} was aborted`, reason === void 0 ? void 0 : { cause: reason });
+}
+function validTimeout(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 2147483647 ? value : void 0;
+}
+function sendError(error) {
+  return error instanceof Error ? error : new Error("link send failed", { cause: error });
+}
+
+// src/secure-transport.ts
+var SecureTransport = class {
+  noise;
+  unsubscribeInner;
+  incoming = new SecureMessageCodec();
+  outgoing = new SecureMessageCodec();
+  closed = false;
+  sendTail = Promise.resolve();
+  inner;
+  identity;
+  host;
+  options;
+  remoteHello;
+  constructor(inner, identity, host, options = {}) {
+    this.inner = inner;
+    this.identity = identity;
+    this.host = host;
+    this.options = options;
+    if (host.identityKey.length === 0) throw new Error("The paired computer has no identity key.");
+  }
+  async connect(signal) {
+    if (signal?.aborted) throw linkAbortedError(signal.reason);
+    this.closed = false;
+    this.incoming.reset();
+    this.outgoing.reset();
+    await this.inner.connect(signal);
+    if (signal?.aborted) {
+      await this.inner.close().catch(() => void 0);
+      throw linkAbortedError(signal.reason);
+    }
+    const info = this.inner.connectionInfo();
+    if (info.localDeviceId !== this.identity.deviceId || info.remoteDeviceId !== this.host.deviceId) {
+      await this.inner.close().catch(() => void 0);
+      throw Object.assign(new Error("The Server connected this phone to a different device."), {
+        code: "PEER_IDENTITY_MISMATCH"
+      });
+    }
+    const noise = new NoiseIkSession({
+      role: "initiator",
+      localPrivateKey: this.identity.privateKey,
+      localPublicKey: this.identity.publicKey,
+      remotePublicKey: this.host.identityKey,
+      prologue: createNoisePrologue(info.connectionId, this.host.deviceId, this.identity.deviceId)
+    });
+    this.noise = noise;
+    try {
+      const localHello = {
+        ...this.options.hello,
+        features: this.options.hello?.features ?? [BINARY_RPC_FEATURE]
+      };
+      const reply = await waitForResponder(
+        this.inner,
+        noise,
+        encodeHandshakeHello(localHello),
+        this.options.handshakeTimeoutMs ?? 1e4,
+        signal
+      );
+      this.remoteHello = decodeHandshakeHello(reply);
+    } catch (error) {
+      noise.destroy();
+      this.noise = void 0;
+      await this.inner.close().catch(() => void 0);
+      throw error;
+    }
+  }
+  /** Noise counters and fragment ids are not re-entrant, so sends run one at a time. */
+  async send(data) {
+    const run = this.sendTail.then(() => this.sendNow(data));
+    this.sendTail = run.catch(() => void 0);
+    return run;
+  }
+  onMessage(cb) {
+    this.unsubscribeInner?.();
+    this.unsubscribeInner = this.inner.onMessage((data) => {
+      const noise = this.noise;
+      if (noise === void 0 || !noise.complete || this.closed) return;
+      let message;
+      try {
+        message = this.incoming.decode(noise.decrypt(data));
+      } catch {
+        void this.close();
+        return;
+      }
+      if (message !== void 0) cb(message);
+    });
+    return () => {
+      this.unsubscribeInner?.();
+      this.unsubscribeInner = void 0;
+    };
+  }
+  onClose(handler) {
+    return this.inner.onClose?.(handler) ?? (() => void 0);
+  }
+  get closeReason() {
+    return this.inner.closeReason;
+  }
+  probe(timeoutMs) {
+    this.inner.probe?.(timeoutMs);
+  }
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.unsubscribeInner?.();
+    this.unsubscribeInner = void 0;
+    this.incoming.reset();
+    this.outgoing.reset();
+    this.noise?.destroy();
+    this.noise = void 0;
+    await this.inner.close();
+  }
+  getStats() {
+    return this.inner.getStats();
+  }
+  /** Whether both sides negotiated raw binary sidecar RPC payloads over Noise. */
+  supportsBinary() {
+    return this.remoteHello?.features?.includes(BINARY_RPC_FEATURE) === true;
+  }
+  /** What the computer said about itself in the handshake, such as its name. */
+  hostHello() {
+    return this.remoteHello;
+  }
+  async sendNow(data) {
+    const plaintextFrames = this.outgoing.encode(data);
+    try {
+      for (const plaintext of plaintextFrames) await this.inner.send(this.requireNoise().encrypt(plaintext));
+    } catch (error) {
+      await this.close().catch(() => void 0);
+      throw error;
+    }
+  }
+  requireNoise() {
+    if (this.noise === void 0 || !this.noise.complete || this.closed) throw new Error("The secure channel is not connected.");
+    return this.noise;
+  }
+};
+function linkAbortedError(reason) {
+  return Object.assign(
+    new Error("Link dial aborted", reason === void 0 ? void 0 : { cause: reason }),
+    { code: "LINK_ABORTED" }
+  );
+}
+async function waitForResponder(inner, noise, hello, timeoutMs, signal) {
+  if (signal?.aborted) throw linkAbortedError(signal.reason);
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => finish(linkAbortedError(signal?.reason));
+    const timer = setTimeout(
+      () => finish(Object.assign(new Error("The secure handshake timed out."), { code: "HANDSHAKE_TIMEOUT" })),
+      timeoutMs
+    );
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const unsubscribe = inner.onHandshake((step, data) => {
+      if (settled) return;
+      try {
+        if (step !== 2) throw new Error("The secure handshake arrived out of order.");
+        const reply = noise.readHandshake(data);
+        if (!noise.complete) throw new Error("The secure handshake did not complete.");
+        finish(void 0, reply);
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error("The secure handshake failed."));
+      }
+    });
+    const finish = (error, reply = new Uint8Array()) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      unsubscribe();
+      unsubscribeClose?.();
+      if (error === void 0) resolve(reply);
+      else reject(error);
+    };
+    const unsubscribeClose = inner.onClose?.(() => finish(inner.closeReason ?? new Error("The link closed during the secure handshake.")));
+    inner.sendHandshake(1, noise.writeHandshake(hello)).catch((error) => {
+      finish(error instanceof Error ? error : new Error("The secure handshake failed."));
+    });
+  });
+}
+
+// src/fallback-dialer.ts
+var DIAL_BUDGETS = {
+  pair: {
+    totalMs: 25e3,
+    perScopeMs: { loopback: 2e3, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
+  },
+  foreground: {
+    totalMs: 22e3,
+    perScopeMs: { loopback: 1500, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
+  },
+  resume: {
+    totalMs: 6e3,
+    perScopeMs: { loopback: 1e3, lan: 1500, vpn: 2e3, wan: 3500, "local-radio": 2e3 }
+  },
+  keepalive: {
+    totalMs: 24e3,
+    perScopeMs: { loopback: 2e3, lan: 2500, vpn: 4e3, wan: 8e3, "local-radio": 4e3 }
+  },
+  "periodic-sync": {
+    totalMs: 14e3,
+    perScopeMs: { loopback: 1500, lan: 2e3, vpn: 3e3, wan: 5e3, "local-radio": 3e3 }
+  }
+};
+var MIN_CHANNEL_BUDGET_MS = 600;
+var VPN_SHORT_PROBE_MS = 1500;
+var PERIODIC_SYNC_FAST_PATH_MAX_MS = 4e3;
+var TERMINAL_ALL_CODES = /* @__PURE__ */ new Set([
+  "PEER_IDENTITY_MISMATCH",
+  "NOT_PAIRED",
+  "DEVICE_REVOKED",
+  "PAIRING_REJECTED"
+]);
+var RATE_LIMITED_CHANNEL_CODES = /* @__PURE__ */ new Set([
+  "RATE_LIMITED",
+  "SERVER_FULL",
+  "HOST_BUSY",
+  "SLOW_CONSUMER"
+]);
+var CONFIG_BLOCKED_CODES = /* @__PURE__ */ new Set([
+  "ANDROID_RELAY_TLS_REQUIRED",
+  "INVALID_CHANNEL_CONFIG",
+  "DRIVER_UNAVAILABLE",
+  "WEB_REMOTE_UNSUPPORTED"
+]);
+var AggregateDialError = class extends Error {
+  code;
+  attempts;
+  authFailure;
+  allConfigBlocked;
+  allRateLimited;
+  lastFailureCode;
+  constructor(code, message, attempts, options = {}) {
+    super(message);
+    this.name = "AggregateDialError";
+    this.code = code;
+    this.attempts = attempts;
+    this.authFailure = options.authFailure;
+    this.allConfigBlocked = options.allConfigBlocked === true;
+    this.allRateLimited = options.allRateLimited === true;
+    this.lastFailureCode = options.lastFailureCode;
+  }
+};
+function resolveDialBudget(profile) {
+  return DIAL_BUDGETS[profile];
+}
+function classifyDialError(error, parentAborted = false) {
+  const code = typeof error?.code === "string" ? error.code : void 0;
+  const name = typeof error?.name === "string" ? error.name : void 0;
+  if (parentAborted || code === "LINK_ABORTED" || name === "AbortError") {
+    return { action: "Aborted", code: "LINK_ABORTED" };
+  }
+  if (code !== void 0 && TERMINAL_ALL_CODES.has(code)) {
+    return { action: "TerminalAll", code };
+  }
+  if (isAccountAuthError(error) && code !== void 0) {
+    return { action: "AuthRequiredChannel", code };
+  }
+  if (code !== void 0 && RATE_LIMITED_CHANNEL_CODES.has(code)) {
+    return { action: "RateLimitedChannel", code };
+  }
+  return { action: "SkipChannel", code: code ?? "SERVER_UNREACHABLE" };
+}
+function isCleartextWsChannel(ch) {
+  return isWsLinkDial(ch.dial) && ch.dial.url.trim().toLowerCase().startsWith("ws:");
+}
+function prefilterChannel(ch, driver, network, platform) {
+  if (!driver.supportedPlatforms.includes(platform.os)) {
+    return { eligible: false, reasonCode: "DRIVER_UNAVAILABLE" };
+  }
+  if (platform.os === "web") {
+    if (ch.scope === "local-radio") {
+      return { eligible: false, reasonCode: "DRIVER_UNAVAILABLE" };
+    }
+    if (ch.capabilities?.webRemote !== true) {
+      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+    }
+    if (platform.pageProtocol === "https:" && isCleartextWsChannel(ch)) {
+      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+    }
+    const wsLoopbackTarget = isWsLinkDial(ch.dial) && isLoopbackOrUnspecifiedHost(ch.dial.url);
+    if (ch.scope === "loopback" || wsLoopbackTarget) {
+      const loopbackPage = (platform.pageProtocol === "http:" || platform.pageProtocol === "https:") && typeof platform.pageHostname === "string" && isLoopbackHost(platform.pageHostname);
+      if (!loopbackPage) return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+      if (isWsLinkDial(ch.dial) && !isLoopbackHost(ch.dial.url)) {
+        return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+      }
+    }
+  }
+  if (ch.scope === "loopback" || ch.scope === "local-radio") {
+    return { eligible: true };
+  }
+  if (!network.known) {
+    return { eligible: true };
+  }
+  if (!network.online) {
+    return { eligible: false, reasonCode: "NETWORK_OFFLINE" };
+  }
+  if (ch.scope === "lan") {
+    if (!network.hasWifi && !network.hasEthernet) {
+      return { eligible: false, reasonCode: "SKIP_NETWORK_SCOPE" };
+    }
+    return { eligible: true };
+  }
+  if (ch.scope === "vpn") {
+    if (network.hasVpn) return { eligible: true };
+    const requiresVpnInterface = isWsLinkDial(ch.dial) && ch.dial.requiresVpnInterface === true;
+    if (requiresVpnInterface && !network.hasWifi && !network.hasEthernet) {
+      return { eligible: false, reasonCode: "SKIP_NETWORK_SCOPE" };
+    }
+    return { eligible: true, budgetCapMs: VPN_SHORT_PROBE_MS };
+  }
+  return { eligible: true };
+}
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw Object.assign(
+      new Error("Link dial aborted", signal.reason === void 0 ? void 0 : { cause: signal.reason }),
+      { code: "LINK_ABORTED" }
+    );
+  }
+}
+function buildDialQueue(orderedChannels, registry, ctx, nowMs) {
+  const enabled = orderedChannels.filter((ch) => {
+    const localEnabled = ch.localEnabled;
+    return (localEnabled ?? ch.enabled) !== false;
+  });
+  if (ctx.profile !== "periodic-sync" || !ctx.fastPathHintChannelId || enabled.length <= 1) {
+    return { queue: enabled };
+  }
+  const hintIndex = enabled.findIndex((ch) => ch.id === ctx.fastPathHintChannelId);
+  if (hintIndex <= 0) {
+    return {
+      queue: enabled,
+      ...hintIndex === 0 ? { fastPathChannelId: enabled[0].id } : {}
+    };
+  }
+  const hint = enabled[hintIndex];
+  const cooldownUntil = ctx.cooldowns?.get(hint.id) ?? 0;
+  if (cooldownUntil > nowMs) return { queue: enabled };
+  const driver = registry.get(hint.driver);
+  if (driver === void 0 || driver.validateDescriptor(hint) !== null) return { queue: enabled };
+  if (!prefilterChannel(hint, driver, ctx.network, ctx.platform).eligible) return { queue: enabled };
+  const reordered = [hint, ...enabled.slice(0, hintIndex), ...enabled.slice(hintIndex + 1)];
+  return { queue: reordered, fastPathChannelId: hint.id };
+}
+function buildAggregateFailure(attempts, summary) {
+  const { authFailure, allConfigBlocked, allRateLimited, lastFailureCode } = summary;
+  if (authFailure !== void 0) {
+    const message2 = relayErrorMessage(
+      authFailure.code,
+      authFailure.error instanceof Error ? authFailure.error.message : void 0
+    );
+    return new AggregateDialError(authFailure.code, message2, attempts, {
+      authFailure,
+      allConfigBlocked,
+      allRateLimited,
+      lastFailureCode: authFailure.code
+    });
+  }
+  if (allConfigBlocked) {
+    const tlsBlocked = attempts.find((a) => a.code === "ANDROID_RELAY_TLS_REQUIRED");
+    const firstConfig = tlsBlocked ?? attempts.find((a) => a.code !== void 0 && CONFIG_BLOCKED_CODES.has(a.code));
+    const code = firstConfig?.code ?? "INVALID_CHANNEL_CONFIG";
+    const message2 = firstConfig?.message ?? "No configured channel can be dialed on this device.";
+    return new AggregateDialError(code, message2, attempts, {
+      allConfigBlocked: true,
+      allRateLimited: false,
+      lastFailureCode: code
+    });
+  }
+  if (allRateLimited) {
+    const code = lastFailureCode !== void 0 && RATE_LIMITED_CHANNEL_CODES.has(lastFailureCode) ? lastFailureCode : "RATE_LIMITED";
+    return new AggregateDialError(code, relayErrorMessage(code), attempts, {
+      allConfigBlocked: false,
+      allRateLimited: true,
+      lastFailureCode: code
+    });
+  }
+  const detail = lastFailureCode ?? attempts.at(-1)?.code;
+  const message = detail !== void 0 ? `All configured channels failed (${detail}).` : "All configured channels failed.";
+  return new AggregateDialError("ALL_CHANNELS_FAILED", message, attempts, {
+    allConfigBlocked: false,
+    allRateLimited: false,
+    ...detail !== void 0 ? { lastFailureCode: detail } : {}
+  });
+}
+function hasEligibleLaterChannel(queue, startIndex, registry, network, platform) {
+  for (let j = startIndex; j < queue.length; j += 1) {
+    const candidate = queue[j];
+    const driver = registry.get(candidate.driver);
+    if (driver === void 0 || !driver.supportedPlatforms.includes(platform.os)) continue;
+    if (driver.validateDescriptor(candidate) !== null) continue;
+    if (prefilterChannel(candidate, driver, network, platform).eligible) return true;
+  }
+  return false;
+}
+async function dialWithFallback(orderedChannels, registry, ctx) {
+  const now = ctx.now ?? Date.now;
+  const startedAt = now();
+  const budget = resolveDialBudget(ctx.profile);
+  const totalBudgetMs = ctx.totalBudgetMs ?? budget.totalMs;
+  const deadlineAt = startedAt + totalBudgetMs;
+  const attempts = [];
+  throwIfAborted(ctx.signal);
+  const { queue, fastPathChannelId } = buildDialQueue(orderedChannels, registry, ctx, startedAt);
+  if (queue.length === 0) {
+    throw new AggregateDialError(
+      "NO_DIALABLE_CHANNELS",
+      "No enabled channels are configured for this computer.",
+      attempts,
+      { allConfigBlocked: true }
+    );
+  }
+  let authFailure;
+  let configBlockedCount = 0;
+  let rateLimitedFailedCount = 0;
+  let rateLimitedSkippedCount = 0;
+  let lastFailureCode;
+  for (let i = 0; i < queue.length; i += 1) {
+    throwIfAborted(ctx.signal);
+    const ch = queue[i];
+    const attemptStart = now();
+    const driver = registry.get(ch.driver);
+    if (driver === void 0 || !driver.supportedPlatforms.includes(ctx.platform.os)) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: "DRIVER_UNAVAILABLE",
+        durationMs: 0
+      });
+      configBlockedCount += 1;
+      continue;
+    }
+    const validationError = driver.validateDescriptor(ch);
+    if (validationError !== null) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: "INVALID_CHANNEL_CONFIG",
+        message: validationError,
+        durationMs: 0
+      });
+      configBlockedCount += 1;
+      continue;
+    }
+    const precheck = prefilterChannel(ch, driver, ctx.network, ctx.platform);
+    if (!precheck.eligible) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: precheck.reasonCode,
+        durationMs: 0
+      });
+      if (CONFIG_BLOCKED_CODES.has(precheck.reasonCode)) configBlockedCount += 1;
+      continue;
+    }
+    const cooldownUntil = ctx.cooldowns?.get(ch.id) ?? 0;
+    if (cooldownUntil > attemptStart && hasEligibleLaterChannel(queue, i + 1, registry, ctx.network, ctx.platform)) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: "CHANNEL_COOLDOWN",
+        durationMs: 0
+      });
+      rateLimitedSkippedCount += 1;
+      continue;
+    }
+    const remainingMs = deadlineAt - now();
+    if (remainingMs < MIN_CHANNEL_BUDGET_MS) {
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "skipped",
+        code: "TOTAL_DEADLINE_EXCEEDED",
+        durationMs: 0
+      });
+      break;
+    }
+    let perChannelMs = Math.min(ch.timeoutMs ?? budget.perScopeMs[ch.scope], remainingMs);
+    if (precheck.budgetCapMs !== void 0) perChannelMs = Math.min(perChannelMs, precheck.budgetCapMs);
+    if (fastPathChannelId === ch.id && i === 0) {
+      perChannelMs = Math.min(perChannelMs, PERIODIC_SYNC_FAST_PATH_MAX_MS);
+    }
+    const perHandshakeMs = Math.min(perChannelMs, Math.max(500, Math.floor(perChannelMs * 0.6)));
+    const attemptController = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => attemptController.abort(ctx.signal?.reason);
+    ctx.signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort(Object.assign(new Error(`Channel ${ch.id} timed out`), { code: "CONNECT_TIMEOUT" }));
+    }, perChannelMs);
+    timer.unref?.();
+    const emitAttempt = (event) => {
+      try {
+        ctx.onAttempt?.(event);
+      } catch {
+      }
+    };
+    const dialOnce = async (forceRefreshAuth) => {
+      let inner;
+      let client;
+      try {
+        inner = await driver.createTransport(ch, {
+          hostDeviceId: ctx.hostDeviceId,
+          hostKey: ctx.hostKey,
+          identity: ctx.identity,
+          handshakeTimeoutMs: perHandshakeMs,
+          probeCapacity: ctx.profile !== "periodic-sync" && ctx.profile !== "resume",
+          platform: ctx.platform,
+          signal: attemptController.signal,
+          forceRefreshAuth
+        });
+        if (attemptController.signal.aborted) {
+          await inner.close().catch(() => {
+          });
+          throw Object.assign(
+            new Error(timedOut ? `Channel ${ch.label || ch.id} timed out` : "Channel dial aborted"),
+            { code: timedOut ? "CONNECT_TIMEOUT" : "LINK_ABORTED" }
+          );
+        }
+        const secure = new SecureTransport(
+          inner,
+          ctx.identity,
+          { deviceId: ctx.hostDeviceId, identityKey: ctx.hostKey },
+          {
+            hello: {
+              ...ctx.clientName !== void 0 ? { name: ctx.clientName } : {},
+              ...ctx.pairingCode !== void 0 ? { pairingCode: ctx.pairingCode } : {}
+            },
+            handshakeTimeoutMs: perHandshakeMs
+          }
+        );
+        client = new RpcClient(secure, ctx.rpcTimeoutMs);
+        await client.connect(attemptController.signal);
+        if (ctx.signal?.aborted) {
+          await client.close().catch(() => {
+          });
+          throw Object.assign(new Error("Link dial aborted"), { code: "LINK_ABORTED" });
+        }
+        if (attemptController.signal.aborted || timedOut) {
+          await client.close().catch(() => {
+          });
+          throw Object.assign(
+            new Error(timedOut ? `Channel ${ch.label || ch.id} timed out` : "Channel dial aborted"),
+            { code: timedOut ? "CONNECT_TIMEOUT" : "LINK_ABORTED" }
+          );
+        }
+        return client;
+      } catch (err) {
+        if (client !== void 0) await client.close().catch(() => {
+        });
+        else if (inner !== void 0) await inner.close().catch(() => {
+        });
+        throw err;
+      }
+    };
+    let invalidatedAuthForError;
+    let expiredAuthBeforeRetry;
+    try {
+      emitAttempt({ phase: "dialing", channel: ch, index: i, total: queue.length });
+      let connectedClient;
+      try {
+        connectedClient = await dialOnce(false);
+      } catch (firstErr) {
+        if (!attemptController.signal.aborted && isAccountAuthError(firstErr)) {
+          ctx.platform.invalidateRelayAuthInfo?.(ch);
+          invalidatedAuthForError = firstErr;
+          if (firstErr?.code === "ACCOUNT_AUTH_EXPIRED") {
+            expiredAuthBeforeRetry = firstErr;
+            connectedClient = await dialOnce(true);
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+      const durationMs = Math.max(0, now() - attemptStart);
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: "connected",
+        durationMs
+      });
+      emitAttempt({ phase: "connected", channel: ch, index: i, total: queue.length, durationMs });
+      return {
+        client: connectedClient,
+        channel: ch,
+        attempts,
+        elapsedMs: Math.max(0, now() - startedAt)
+      };
+    } catch (rawError) {
+      const parentAborted = ctx.signal?.aborted === true;
+      if (!parentAborted && isAccountAuthError(rawError) && rawError !== invalidatedAuthForError) {
+        ctx.platform.invalidateRelayAuthInfo?.(ch);
+      }
+      const rawClassification = classifyDialError(rawError, parentAborted);
+      let effectiveError = rawError;
+      let classification = rawClassification;
+      if (!parentAborted && rawClassification.action === "Aborted") {
+        const code = timedOut ? "CONNECT_TIMEOUT" : "SERVER_UNREACHABLE";
+        effectiveError = Object.assign(
+          new Error(
+            timedOut ? `Channel ${ch.label || ch.id} timed out` : `Channel ${ch.label || ch.id} aborted`,
+            { cause: rawError }
+          ),
+          { code }
+        );
+        classification = { action: "SkipChannel", code };
+      }
+      const durationMs = Math.max(0, now() - attemptStart);
+      attempts.push({
+        channelId: ch.id,
+        type: ch.type,
+        driver: ch.driver,
+        outcome: classification.action === "TerminalAll" ? "terminal" : "failed",
+        code: classification.code,
+        message: effectiveError instanceof Error ? effectiveError.message : String(effectiveError),
+        durationMs
+      });
+      emitAttempt({
+        phase: "failed",
+        channel: ch,
+        index: i,
+        total: queue.length,
+        code: classification.code,
+        durationMs
+      });
+      if (classification.action === "Aborted" || classification.action === "TerminalAll") {
+        const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError);
+        throw Object.assign(
+          new Error(message, { cause: effectiveError }),
+          { code: classification.code, attempts }
+        );
+      }
+      lastFailureCode = classification.code;
+      if (classification.action === "AuthRequiredChannel") {
+        authFailure ??= {
+          channelId: ch.id,
+          url: isWsLinkDial(ch.dial) ? ch.dial.url : void 0,
+          code: classification.code,
+          error: effectiveError
+        };
+      } else {
+        if (expiredAuthBeforeRetry !== void 0) {
+          authFailure ??= {
+            channelId: ch.id,
+            url: isWsLinkDial(ch.dial) ? ch.dial.url : void 0,
+            code: "ACCOUNT_AUTH_EXPIRED",
+            error: expiredAuthBeforeRetry
+          };
+        }
+        if (classification.action === "RateLimitedChannel") {
+          rateLimitedFailedCount += 1;
+        } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
+          configBlockedCount += 1;
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+      ctx.signal?.removeEventListener("abort", onParentAbort);
+    }
+  }
+  const allConfigBlocked = configBlockedCount === queue.length;
+  const allRateLimited = authFailure === void 0 && rateLimitedFailedCount + rateLimitedSkippedCount === queue.length;
+  throw buildAggregateFailure(attempts, {
+    authFailure,
+    allConfigBlocked,
+    allRateLimited,
+    lastFailureCode
+  });
+}
+
+// src/host-hub.ts
+var DEFAULT_HANDSHAKE_TIMEOUT_MS = 15e3;
+var MAX_HUB_ID_LENGTH = 128;
+var CONTROL_CHARS_RE3 = /[\u0000-\u001f\u007f]/;
+var HubError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+function isValidHubId(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_HUB_ID_LENGTH && !CONTROL_CHARS_RE3.test(value);
+}
+var HostLinkHub = class {
+  hostDeviceId;
+  hostPublicKey;
+  options;
+  tunnels;
+  constructor(options) {
+    if (deviceIdFor(options.identity.publicKey) !== options.identity.deviceId) {
+      throw new Error("The computer's device id does not match its identity key.");
+    }
+    this.options = options;
+    this.hostDeviceId = options.identity.deviceId;
+    this.hostPublicKey = options.identity.publicKey;
+    this.tunnels = new HostTunnelController({
+      maxTunnels: options.maxTunnels,
+      maxPendingTunnels: options.maxPendingTunnels,
+      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code, true),
+      handle: (method, params, request) => this.options.handle(method, params, request),
+      onReadyCount: options.onReadyCount
+    });
+  }
+  acceptCarrierSession(carrier) {
+    if (!isValidHubId(carrier.channelId) || !isValidHubId(carrier.connectionId)) {
+      return { accepted: false, code: "INVALID_MESSAGE", message: "Invalid channel or connection identifier." };
+    }
+    if (!isValidHubId(carrier.clientDeviceId) || typeof carrier.clientIdentityKey !== "string") {
+      return { accepted: false, code: "INVALID_IDENTITY", message: "Invalid client identity." };
+    }
+    let validIdentity = false;
+    try {
+      validIdentity = deviceIdFor(carrier.clientIdentityKey) === carrier.clientDeviceId;
+    } catch {
+      validIdentity = false;
+    }
+    if (!validIdentity) {
+      return { accepted: false, code: "INVALID_IDENTITY", message: "Client device id does not match its identity key." };
+    }
+    const tunnelKey = makeTunnelKey(carrier.channelId, carrier.connectionId);
+    if (this.tunnels.tunnelFor(tunnelKey) !== void 0) {
+      return { accepted: false, code: "INVALID_MESSAGE", message: "Connection identifier is already in use." };
+    }
+    let admitted = false;
+    try {
+      admitted = this.options.admits(carrier.clientDeviceId, carrier.clientIdentityKey) === true;
+    } catch {
+      admitted = false;
+    }
+    if (!admitted) {
+      return { accepted: false, code: "NOT_PAIRED", message: "NOT_PAIRED" };
+    }
+    this.tunnels.makePendingRoom(carrier.clientDeviceId);
+    const { identity } = this.options;
+    const tunnel = {
+      tunnelKey,
+      channelId: carrier.channelId,
+      connectionId: carrier.connectionId,
+      carrier,
+      binaryRpc: false,
+      deviceId: carrier.clientDeviceId,
+      identityKey: carrier.clientIdentityKey,
+      noise: new NoiseIkSession({
+        role: "responder",
+        localPrivateKey: identity.privateKey,
+        localPublicKey: identity.publicKey,
+        remotePublicKey: carrier.clientIdentityKey,
+        // Keep the raw connectionId in the Noise prologue for wire parity with SecureTransport.
+        prologue: createNoisePrologue(carrier.connectionId, identity.deviceId, carrier.clientDeviceId)
+      }),
+      stage: "accepted",
+      readyNotified: false,
+      incoming: new SecureMessageCodec(),
+      outgoing: new SecureMessageCodec(),
+      sendTail: Promise.resolve(),
+      calls: /* @__PURE__ */ new Map()
+    };
+    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
+      tunnel.handshakeTimer = setTimeout(() => {
+        tunnel.handshakeTimer = void 0;
+        if (tunnel.stage !== "ready" || tunnel.readyNotified === false) {
+          this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT", true);
+        }
+      }, handshakeTimeoutMs);
+      tunnel.handshakeTimer.unref?.();
+    }
+    this.tunnels.pendingTunnels.set(tunnelKey, tunnel);
+    const intake = {
+      onHandshake: (step, data) => {
+        void this.handleHandshake(tunnel, step, data);
+      },
+      onCiphertext: (ciphertext) => {
+        this.handleCiphertext(tunnel, ciphertext);
+      },
+      onClosed: () => {
+        this.dropTunnel(tunnel, void 0, false);
+      }
+    };
+    return { accepted: true, intake };
+  }
+  connectedDevices() {
+    return this.tunnels.connectedDevices();
+  }
+  connectedDeviceChannels() {
+    return this.tunnels.connectedDeviceChannels();
+  }
+  /** Broadcasts an event to ready tunnels across all channels. Returning undefined from forDevice skips that device. */
+  emit(event, data, forDevice) {
+    this.tunnels.emit(event, data, forDevice);
+  }
+  /** Atomically disconnects every pending and ready tunnel of a device across all channels. */
+  disconnect(deviceId) {
+    this.tunnels.disconnect(deviceId);
+  }
+  /** Drops every pending and ready tunnel belonging to a single channel. */
+  dropChannelTunnels(channelId, code = "CHANNEL_STOPPED") {
+    this.tunnels.dropChannelTunnels(channelId, code);
+  }
+  /** Drops every pending and ready tunnel across all channels. */
+  stopAll(code = "CHANNEL_STOPPED") {
+    for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) {
+      this.dropTunnel(tunnel, code, true);
+    }
+  }
+  async handleHandshake(tunnel, step, data) {
+    if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+    try {
+      if (step !== 1 || tunnel.stage !== "accepted") {
+        throw new HubError("INVALID_MESSAGE", "Handshake out of order.");
+      }
+      tunnel.stage = "handshake";
+      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(data));
+      if (!this.tunnels.reserveReadySlot(tunnel)) {
+        throw new HubError("HOST_BUSY", "The computer has no free phone slot.");
+      }
+      let allowed;
+      try {
+        if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello);
+      } catch {
+        this.dropTunnel(tunnel, "HANDSHAKE_FAILED", true);
+        return;
+      }
+      if (this.tunnels.pendingTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+      if (!allowed) throw new HubError("NOT_PAIRED", "The phone is not paired.");
+      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true;
+      const replyHello = {
+        ...this.options.name === void 0 ? {} : { name: this.options.name },
+        ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
+      };
+      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
+      const replacing = [...this.tunnels.readyTunnels.values()].filter(
+        (existing) => existing.deviceId === tunnel.deviceId && existing.tunnelKey !== tunnel.tunnelKey
+      );
+      const replacedChannelId = replacing[0]?.channelId;
+      this.tunnels.pendingTunnels.delete(tunnel.tunnelKey);
+      this.tunnels.releaseReadySlot(tunnel);
+      tunnel.stage = "ready";
+      this.tunnels.readyTunnels.set(tunnel.tunnelKey, tunnel);
+      let hsSent;
+      try {
+        hsSent = Promise.resolve(tunnel.carrier.sendHandshake(2, reply));
+      } catch (err) {
+        hsSent = Promise.reject(err);
+      }
+      tunnel.sendTail = hsSent.catch(() => void 0);
+      await hsSent;
+      if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+      if (tunnel.handshakeTimer !== void 0) {
+        clearTimeout(tunnel.handshakeTimer);
+        tunnel.handshakeTimer = void 0;
+      }
+      tunnel.readyNotified = true;
+      this.tunnels.notifyReadyCount();
+      for (const existing of replacing) {
+        this.dropTunnel(existing, "CONNECTION_REPLACED", true);
+      }
+      try {
+        this.options.onDeviceConnected?.({
+          deviceId: tunnel.deviceId,
+          channelId: tunnel.channelId,
+          ...replacedChannelId !== void 0 ? { replacedChannelId } : {}
+        });
+      } catch {
+      }
+    } catch (error) {
+      this.dropTunnel(tunnel, error instanceof HubError ? error.code : "HANDSHAKE_FAILED", true);
+    }
+  }
+  handleCiphertext(tunnel, ciphertext) {
+    if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel || tunnel.stage !== "ready") {
+      this.dropTunnel(tunnel, "INVALID_MESSAGE", true);
+      return;
+    }
+    try {
+      const plain = tunnel.incoming.decode(tunnel.noise.decrypt(ciphertext));
+      if (plain === void 0) return;
+      const { message, binary } = decodeMessageWithBinary(plain);
+      void this.tunnels.serve(tunnel, message, binary);
+    } catch {
+      this.dropTunnel(tunnel, "INVALID_MESSAGE", true);
+    }
+  }
+  dropTunnel(tunnel, code, notifyCarrier) {
+    const wasPending = this.tunnels.pendingTunnels.get(tunnel.tunnelKey) === tunnel;
+    const wasReady = this.tunnels.readyTunnels.get(tunnel.tunnelKey) === tunnel;
+    if (!wasPending && !wasReady) return;
+    if (tunnel.handshakeTimer !== void 0) {
+      clearTimeout(tunnel.handshakeTimer);
+      tunnel.handshakeTimer = void 0;
+    }
+    this.tunnels.releaseReadySlot(tunnel);
+    const wasNotifiedReady = wasReady && tunnel.readyNotified === true;
+    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.tunnelKey);
+    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.tunnelKey);
+    if (wasNotifiedReady) this.tunnels.notifyReadyCount();
+    for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
+    tunnel.calls.clear();
+    tunnel.noise.destroy();
+    tunnel.incoming.reset();
+    tunnel.outgoing.reset();
+    if (notifyCarrier) {
+      try {
+        tunnel.carrier.close(code, code);
+      } catch {
+      }
+    }
+  }
+};
+
+// src/host.ts
+var SERVER_SILENCE_MS2 = 75e3;
+var HOST_WATCHDOG_INTERVAL_MS2 = 1e4;
+var HOST_PROBE_SILENCE_MS2 = 35e3;
+var HOST_PROBE_TIMEOUT_MS2 = 15e3;
+var SOCKET_CLOSE_DEADLINE_MS2 = 1e3;
+var EMPTY_ERROR_CLOSE_GRACE_MS = 50;
+var TunnelError2 = class extends Error {
   code;
   constructor(code, message) {
     super(message);
@@ -15074,7 +17389,7 @@ var HostLink = class {
     }
     const socket = this.socket;
     this.endAttempt?.();
-    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "reconnect", SOCKET_CLOSE_DEADLINE_MS);
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "reconnect", SOCKET_CLOSE_DEADLINE_MS2);
   }
   start() {
     if (this.running) return;
@@ -15086,7 +17401,7 @@ var HostLink = class {
     this.wake?.();
     const socket = this.socket;
     this.endAttempt?.();
-    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "stop", SOCKET_CLOSE_DEADLINE_MS);
+    if (socket !== void 0) closeSocketWithHardDeadline(socket, 1e3, "stop", SOCKET_CLOSE_DEADLINE_MS2);
     await this.loopDone;
     this.loopDone = void 0;
   }
@@ -15252,7 +17567,7 @@ var HostLink = class {
       } catch (error) {
         if (socket !== void 0 && socket !== null && typeof socket === "object") {
           try {
-            closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+            closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS2);
           } catch {
           }
         }
@@ -15388,7 +17703,7 @@ var HostLink = class {
           }
         }
         end();
-        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS2);
       };
       const closeAndEnd = () => {
         if (pendingEmptyError && !attemptReported) {
@@ -15397,7 +17712,7 @@ var HostLink = class {
         }
         closing = true;
         end();
-        closeSocketWithHardDeadline(socket, 1e3, "close", SOCKET_CLOSE_DEADLINE_MS);
+        closeSocketWithHardDeadline(socket, 1e3, "close", SOCKET_CLOSE_DEADLINE_MS2);
       };
       const reportProtocolError = (error) => {
         const info = extractSocketErrorDetails(error);
@@ -15477,7 +17792,7 @@ var HostLink = class {
         const tickGap = now - lastTick;
         lastTick = now;
         if (!accepted) {
-          if (now - lastHeard > SERVER_SILENCE_MS) {
+          if (now - lastHeard > SERVER_SILENCE_MS2) {
             const message = "The Server did not answer in time.";
             this.clearAuthError();
             this.lastErrorCode = void 0;
@@ -15488,13 +17803,13 @@ var HostLink = class {
           }
           return;
         }
-        if (tickGap >= HOST_WATCHDOG_INTERVAL_MS * 3 && !suspendGraceUsed) {
+        if (tickGap >= HOST_WATCHDOG_INTERVAL_MS2 * 3 && !suspendGraceUsed) {
           suspendGraceUsed = true;
           probeServer(now);
           return;
         }
         if (probeAt > 0) {
-          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS) {
+          if (now - Math.max(lastHeard, probeAt) >= HOST_PROBE_TIMEOUT_MS2) {
             const message = "The Server stopped answering.";
             this.clearAuthError();
             this.lastErrorCode = void 0;
@@ -15505,8 +17820,8 @@ var HostLink = class {
           }
           return;
         }
-        if (now - lastHeard >= HOST_PROBE_SILENCE_MS) probeServer(now);
-      }, HOST_WATCHDOG_INTERVAL_MS);
+        if (now - lastHeard >= HOST_PROBE_SILENCE_MS2) probeServer(now);
+      }, HOST_WATCHDOG_INTERVAL_MS2);
       watchdog.unref?.();
       socket.onopen = () => {
         if (this.socket !== socket || socket.readyState !== 1) return;
@@ -15647,7 +17962,7 @@ var HostLink = class {
             url: sanitizedUrl
           });
           end();
-          closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+          closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS2);
           return;
         }
         this.clearAuthError();
@@ -15692,7 +18007,7 @@ var HostLink = class {
           this.reportDiagnostic(localEntry, reportEntry);
         }
         end();
-        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS);
+        closeSocketWithHardDeadline(socket, 1e3, "error", SOCKET_CLOSE_DEADLINE_MS2);
       };
       socket.onclose = (event) => {
         if (!this.running || this.immediateReconnect) {
@@ -15779,12 +18094,12 @@ var HostLink = class {
     if (session === void 0) return;
     try {
       if (!session.binaryRelay || session.stage !== "ready" || decoded.counter <= session.lastCounter) {
-        throw new TunnelError("INVALID_MESSAGE", "Relay frame out of order.");
+        throw new TunnelError2("INVALID_MESSAGE", "Relay frame out of order.");
       }
       session.lastCounter = decoded.counter;
       session.intake?.onCiphertext(decoded.ciphertext);
     } catch (error) {
-      this.dropSession(session, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
+      this.dropSession(session, error instanceof TunnelError2 ? error.code : "INVALID_MESSAGE");
     }
   }
   clearAuthError() {
@@ -15876,23 +18191,23 @@ var HostLink = class {
     const session = typeof payload.connectionId === "string" ? this.sessions.get(payload.connectionId) : void 0;
     if (session === void 0) return false;
     try {
-      if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError("INVALID_MESSAGE", "Frame for another device.");
+      if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError2("INVALID_MESSAGE", "Frame for another device.");
       if (frame.type === "secure.handshake") {
         const hs = payload;
         if (!Number.isSafeInteger(hs.step) || typeof hs.data !== "string") {
-          throw new TunnelError("INVALID_MESSAGE", "Handshake out of order.");
+          throw new TunnelError2("INVALID_MESSAGE", "Handshake out of order.");
         }
         session.intake?.onHandshake(hs.step, fromBase64Url(hs.data));
       } else {
         const relay = payload;
         if (session.stage !== "ready" || !Number.isSafeInteger(relay.counter) || relay.counter <= session.lastCounter || typeof relay.ciphertext !== "string") {
-          throw new TunnelError("INVALID_MESSAGE", "Relay frame out of order.");
+          throw new TunnelError2("INVALID_MESSAGE", "Relay frame out of order.");
         }
         session.lastCounter = relay.counter;
         session.intake?.onCiphertext(fromBase64Url(relay.ciphertext));
       }
     } catch (error) {
-      this.dropSession(session, error instanceof TunnelError ? error.code : "INVALID_MESSAGE");
+      this.dropSession(session, error instanceof TunnelError2 ? error.code : "INVALID_MESSAGE");
     }
     return false;
   }
@@ -16038,8 +18353,8 @@ function toUint8Array(raw) {
 var _utf8ToBytes = (str) => Uint8Array.from(str.split("").map((c) => c.charCodeAt(0)));
 var sigma16 = _utf8ToBytes("expand 16-byte k");
 var sigma32 = _utf8ToBytes("expand 32-byte k");
-var sigma16_322 = u323(sigma16);
-var sigma32_322 = u323(sigma32);
+var sigma16_322 = u32(sigma16);
+var sigma32_322 = u32(sigma32);
 function rotl2(a, b) {
   return a << b | a >>> 32 - b;
 }
@@ -16053,10 +18368,10 @@ var U32_EMPTY2 = new Uint32Array();
 function runCipher2(core, sigma, key, nonce, data, output, counter, rounds) {
   const len = data.length;
   const block = new Uint8Array(BLOCK_LEN2);
-  const b32 = u323(block);
+  const b32 = u32(block);
   const isAligned = isAligned323(data) && isAligned323(output);
-  const d32 = isAligned ? u323(data) : U32_EMPTY2;
-  const o32 = isAligned ? u323(output) : U32_EMPTY2;
+  const d32 = isAligned ? u32(data) : U32_EMPTY2;
+  const o32 = isAligned ? u32(output) : U32_EMPTY2;
   for (let pos = 0; pos < len; counter++) {
     core(sigma, key, nonce, b32, counter, rounds);
     if (counter >= MAX_COUNTER2)
@@ -16081,22 +18396,22 @@ function runCipher2(core, sigma, key, nonce, data, output, counter, rounds) {
   }
 }
 function createCipher2(core, opts) {
-  const { allowShortKeys, extendNonceFn, counterLength, counterRight, rounds } = checkOpts3({ allowShortKeys: false, counterLength: 8, counterRight: false, rounds: 20 }, opts);
+  const { allowShortKeys, extendNonceFn, counterLength, counterRight, rounds } = checkOpts({ allowShortKeys: false, counterLength: 8, counterRight: false, rounds: 20 }, opts);
   if (typeof core !== "function")
     throw new Error("core must be a function");
-  anumber4(counterLength);
-  anumber4(rounds);
-  abool3(counterRight);
-  abool3(allowShortKeys);
+  anumber2(counterLength);
+  anumber2(rounds);
+  abool(counterRight);
+  abool(allowShortKeys);
   return (key, nonce, data, output, counter = 0) => {
-    abytes4(key);
-    abytes4(nonce);
-    abytes4(data);
+    abytes2(key);
+    abytes2(nonce);
+    abytes2(data);
     const len = data.length;
     if (output === void 0)
       output = new Uint8Array(len);
-    abytes4(output);
-    anumber4(counter);
+    abytes2(output);
+    anumber2(counter);
     if (counter < 0 || counter >= MAX_COUNTER2)
       throw new Error("arx: counter overflow");
     if (output.length < len)
@@ -16106,7 +18421,7 @@ function createCipher2(core, opts) {
     let k;
     let sigma;
     if (l === 32) {
-      toClean.push(k = copyBytes4(key));
+      toClean.push(k = copyBytes2(key));
       sigma = sigma32_322;
     } else if (l === 16 && allowShortKeys) {
       k = new Uint8Array(32);
@@ -16118,12 +18433,12 @@ function createCipher2(core, opts) {
       throw new Error(`arx: invalid 32-byte key, got length=${l}`);
     }
     if (!isAligned323(nonce))
-      toClean.push(nonce = copyBytes4(nonce));
-    const k32 = u323(k);
+      toClean.push(nonce = copyBytes2(nonce));
+    const k32 = u32(k);
     if (extendNonceFn) {
       if (nonce.length !== 24)
         throw new Error(`arx: extended nonce must be 24 bytes`);
-      extendNonceFn(sigma, k32, u323(nonce.subarray(0, 16)), k32);
+      extendNonceFn(sigma, k32, u32(nonce.subarray(0, 16)), k32);
       nonce = nonce.subarray(16);
     }
     const nonceNcLen = 16 - counterLength;
@@ -16135,9 +18450,9 @@ function createCipher2(core, opts) {
       nonce = nc3;
       toClean.push(nonce);
     }
-    const n32 = u323(nonce);
+    const n32 = u32(nonce);
     runCipher2(core, sigma, k32, n32, data, output, counter, rounds);
-    clean3(...toClean);
+    clean2(...toClean);
     return output;
   };
 }
@@ -16154,8 +18469,8 @@ var Poly13052 = class {
     this.pad = new Uint16Array(8);
     this.pos = 0;
     this.finished = false;
-    key = toBytes(key);
-    abytes4(key, 32);
+    key = toBytes2(key);
+    abytes2(key, 32);
     const t0 = u8to162(key, 0);
     const t1 = u8to162(key, 2);
     const t2 = u8to162(key, 4);
@@ -16331,12 +18646,12 @@ var Poly13052 = class {
       f = (h[i] + pad[i] | 0) + (f >>> 16) | 0;
       h[i] = f & 65535;
     }
-    clean3(g);
+    clean2(g);
   }
   update(data) {
-    aexists3(this);
-    data = toBytes(data);
-    abytes4(data);
+    aexists2(this);
+    data = toBytes2(data);
+    abytes2(data);
     const { buffer, blockLen } = this;
     const len = data.length;
     for (let pos = 0; pos < len; ) {
@@ -16357,11 +18672,11 @@ var Poly13052 = class {
     return this;
   }
   destroy() {
-    clean3(this.h, this.r, this.buffer, this.pad);
+    clean2(this.h, this.r, this.buffer, this.pad);
   }
   digestInto(out) {
-    aexists3(this);
-    aoutput3(out, this);
+    aexists2(this);
+    aoutput2(out, this);
     this.finished = true;
     const { buffer, h } = this;
     let { pos } = this;
@@ -16388,7 +18703,7 @@ var Poly13052 = class {
   }
 };
 function wrapConstructorWithKey(hashCons) {
-  const hashC = (msg, key) => hashCons(key).update(toBytes(msg)).digest();
+  const hashC = (msg, key) => hashCons(key).update(toBytes2(msg)).digest();
   const tmp = hashCons(new Uint8Array(32));
   hashC.outputLen = tmp.outputLen;
   hashC.blockLen = tmp.blockLen;
@@ -16588,10 +18903,10 @@ function computeTag2(fn, key, nonce, data, AAD) {
   if (AAD)
     updatePadded2(h, AAD);
   updatePadded2(h, data);
-  const num = u64Lengths2(data.length, AAD ? AAD.length : 0, true);
+  const num = u64Lengths(data.length, AAD ? AAD.length : 0, true);
   h.update(num);
   const res = h.digest();
-  clean3(authKey, num);
+  clean2(authKey, num);
   return res;
 }
 var _poly1305_aead2 = (xorStream) => (key, nonce, AAD) => {
@@ -16599,17 +18914,17 @@ var _poly1305_aead2 = (xorStream) => (key, nonce, AAD) => {
   return {
     encrypt(plaintext, output) {
       const plength = plaintext.length;
-      output = getOutput2(plength + tagLength, output, false);
+      output = getOutput(plength + tagLength, output, false);
       output.set(plaintext);
       const oPlain = output.subarray(0, -tagLength);
       xorStream(key, nonce, oPlain, oPlain, 1);
       const tag = computeTag2(xorStream, key, nonce, oPlain, AAD);
       output.set(tag, plength);
-      clean3(tag);
+      clean2(tag);
       return output;
     },
     decrypt(ciphertext, output) {
-      output = getOutput2(ciphertext.length - tagLength, output, false);
+      output = getOutput(ciphertext.length - tagLength, output, false);
       const data = ciphertext.subarray(0, -tagLength);
       const passedTag = ciphertext.subarray(-tagLength);
       const tag = computeTag2(xorStream, key, nonce, data, AAD);
@@ -16617,13 +18932,13 @@ var _poly1305_aead2 = (xorStream) => (key, nonce, AAD) => {
         throw new Error("invalid tag");
       output.set(ciphertext.subarray(0, -tagLength));
       xorStream(key, nonce, output, output, 1);
-      clean3(tag);
+      clean2(tag);
       return output;
     }
   };
 };
-var chacha20poly13052 = /* @__PURE__ */ wrapCipher2({ blockSize: 64, nonceLength: 12, tagLength: 16 }, _poly1305_aead2(chacha202));
-var xchacha20poly1305 = /* @__PURE__ */ wrapCipher2({ blockSize: 64, nonceLength: 24, tagLength: 16 }, _poly1305_aead2(xchacha20));
+var chacha20poly13052 = /* @__PURE__ */ wrapCipher({ blockSize: 64, nonceLength: 12, tagLength: 16 }, _poly1305_aead2(chacha202));
+var xchacha20poly1305 = /* @__PURE__ */ wrapCipher({ blockSize: 64, nonceLength: 24, tagLength: 16 }, _poly1305_aead2(xchacha20));
 
 // node_modules/@noble/hashes/esm/hmac.js
 var HMAC = class extends Hash {
@@ -16631,8 +18946,8 @@ var HMAC = class extends Hash {
     super();
     this.finished = false;
     this.destroyed = false;
-    ahash2(hash);
-    const key = toBytes2(_key);
+    ahash(hash);
+    const key = toBytes(_key);
     this.iHash = hash.create();
     if (typeof this.iHash.update !== "function")
       throw new Error("Expected instance of class which extends utils.Hash");
@@ -16648,16 +18963,16 @@ var HMAC = class extends Hash {
     for (let i = 0; i < pad.length; i++)
       pad[i] ^= 54 ^ 92;
     this.oHash.update(pad);
-    clean4(pad);
+    clean(pad);
   }
   update(buf) {
-    aexists4(this);
+    aexists(this);
     this.iHash.update(buf);
     return this;
   }
   digestInto(out) {
-    aexists4(this);
-    abytes5(out, this.outputLen);
+    aexists(this);
+    abytes(out, this.outputLen);
     this.finished = true;
     this.iHash.digestInto(out);
     this.oHash.update(out);
@@ -16695,16 +19010,16 @@ hmac2.create = (hash, key) => new HMAC(hash, key);
 
 // node_modules/@noble/hashes/esm/hkdf.js
 function extract(hash, ikm, salt) {
-  ahash2(hash);
+  ahash(hash);
   if (salt === void 0)
     salt = new Uint8Array(hash.outputLen);
-  return hmac2(hash, toBytes2(salt), toBytes2(ikm));
+  return hmac2(hash, toBytes(salt), toBytes(ikm));
 }
 var HKDF_COUNTER = /* @__PURE__ */ Uint8Array.from([0]);
 var EMPTY_BUFFER = /* @__PURE__ */ Uint8Array.of();
 function expand(hash, prk, info, length = 32) {
-  ahash2(hash);
-  anumber5(length);
+  ahash(hash);
+  anumber(length);
   const olen = hash.outputLen;
   if (length > 255 * olen)
     throw new Error("Length should be <= 255*HashLen");
@@ -16723,7 +19038,7 @@ function expand(hash, prk, info, length = 32) {
   }
   HMAC2.destroy();
   HMACTmp.destroy();
-  clean4(T, HKDF_COUNTER);
+  clean(T, HKDF_COUNTER);
   return okm.slice(0, length);
 }
 var hkdf = (hash, ikm, salt, info, length) => expand(hash, extract(hash, ikm, salt), info, length);
@@ -16889,16 +19204,16 @@ function sealPushEnvelope(hostPrivateKey, hostPublicKey, recipientPublicKey, pay
     throw new Error("Invalid host identity keys.");
   }
   if (recipientPub.byteLength !== X25519_KEY_BYTES) throw new Error("Invalid recipient public key.");
-  const derivedHostPub = x255192.getPublicKey(hostPriv);
+  const derivedHostPub = x25519.getPublicKey(hostPriv);
   if (!constantTimeEqual2(derivedHostPub, hostPub)) throw new Error("Host key pair mismatch.");
   const hostDeviceId = deviceIdFor(hostPublicKey);
   const plaintext = new TextEncoder().encode(JSON.stringify(payload));
   if (plaintext.byteLength > MAX_PUSH_PLAINTEXT_BYTES) throw new Error("Push payload exceeds size limit.");
-  const ephPriv = ephemeralPrivateKey ?? x255192.utils.randomPrivateKey();
+  const ephPriv = ephemeralPrivateKey ?? x25519.utils.randomPrivateKey();
   if (ephPriv.byteLength !== X25519_KEY_BYTES) throw new Error("Invalid ephemeral private key.");
-  const ephPub = x255192.getPublicKey(ephPriv);
-  const es = x255192.getSharedSecret(ephPriv, recipientPub);
-  const ss = x255192.getSharedSecret(hostPriv, recipientPub);
+  const ephPub = x25519.getPublicKey(ephPriv);
+  const es = x25519.getSharedSecret(ephPriv, recipientPub);
+  const ss = x25519.getSharedSecret(hostPriv, recipientPub);
   const header = new Uint8Array(SEAL_HEADER_BYTES);
   header[0] = PUSH_SEAL_VERSION;
   header.set(ephPub, 1);
@@ -16934,8 +19249,8 @@ function openPushEnvelope(recipientPrivateKey, recipientPublicKey, expectedHostP
   const header = sealed.subarray(0, SEAL_HEADER_BYTES);
   const ephPub = sealed.subarray(1, SEAL_HEADER_BYTES);
   const ciphertext = sealed.subarray(SEAL_HEADER_BYTES);
-  const es = x255192.getSharedSecret(recipientPriv, ephPub);
-  const ss = x255192.getSharedSecret(recipientPriv, hostPub);
+  const es = x25519.getSharedSecret(recipientPriv, ephPub);
+  const ss = x25519.getSharedSecret(recipientPriv, hostPub);
   const { key, nonce, aad } = deriveSealKeys(es, ss, header, ephPub, hostPub, recipientPub, envelope.h);
   const plaintext = chacha20poly13052(key, nonce, aad).decrypt(ciphertext);
   const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintext));
@@ -16984,7 +19299,7 @@ function deriveSealKeys(es, ss, header, ephPub, hostPub, recipientPub, hostDevic
   const salt = concatBytes4(ephPub, recipientPub);
   const hostBytes = new TextEncoder().encode(hostDeviceId);
   const info = concatBytes4(concatBytes4(new TextEncoder().encode("ds-bot-push-v2:"), hostPub), hostBytes);
-  const material = hkdf(sha2563, ikm, salt, info, 44);
+  const material = hkdf(sha2562, ikm, salt, info, 44);
   return {
     key: material.subarray(0, 32),
     nonce: material.subarray(32, 44),
@@ -17107,6 +19422,7 @@ var RelayTransport = class extends BaseTransport {
           () => this.failConnection(Object.assign(new Error("Relay control handshake timed out"), { code: "SERVER_UNREACHABLE" })),
           this.options.handshakeTimeoutMs ?? 1e4
         );
+        this.handshakeTimer.unref?.();
         const socket = this.socket;
         const stale = () => this.socket !== socket;
         let ended = false;
@@ -17249,6 +19565,7 @@ var RelayTransport = class extends BaseTransport {
           }
           if (now - this.lastHeard >= silenceMs) this.probeNow(now);
         }, watchdogIntervalMs);
+        watchdog.unref?.();
       });
     } catch (error) {
       if (abortedBySignal || signal?.aborted) {
@@ -17349,6 +19666,7 @@ var RelayTransport = class extends BaseTransport {
       if (this.socket !== socket || this.probeAt === 0) return;
       this.endCurrent?.(Object.assign(new Error("The Server stopped answering"), { code: "SERVER_UNREACHABLE" }));
     }, Math.max(0, limit));
+    this.probeTimer.unref?.();
   }
   clearProbe() {
     this.probeAt = 0;
@@ -17803,7 +20121,7 @@ var SERVER_VERSION = "ds-bot-direct/0.1.0";
 var HEARTBEAT_MS = 25e3;
 var HELLO_TIMEOUT_MS = 1e4;
 var CONNECT_TIMEOUT_MS = 15e3;
-var SOCKET_CLOSE_DEADLINE_MS2 = 250;
+var SOCKET_CLOSE_DEADLINE_MS3 = 250;
 var LIMITS = {
   maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
   maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES
@@ -18505,7 +20823,7 @@ Connection: close\r
   }
   gracefulClosePeer(peer, closeCode, reason) {
     this.cleanupPeer(peer);
-    closeSocketWithHardDeadline(peer.ws, closeCode, reason, SOCKET_CLOSE_DEADLINE_MS2);
+    closeSocketWithHardDeadline(peer.ws, closeCode, reason, SOCKET_CLOSE_DEADLINE_MS3);
   }
   cleanupPeer(peer) {
     if (!this.peers.has(peer)) return;
@@ -18551,8 +20869,19 @@ export {
   CHANNEL_DRIVER_RE,
   CHANNEL_ID_RE,
   ClientChannelRegistry,
+  DEFAULT_DSH_SERVER,
+  DSH_CONTROL_CAPABILITIES,
+  DSH_GATEWAY_CACHE_MS,
+  DSH_GATEWAY_DISCOVERY_CAPABILITY,
+  DSH_RELAY_ATTACH_CAPABILITY,
+  DSH_WS_PATH,
   DeviceRegistry,
   DirectHostLink,
+  DshApiClient,
+  DshApiError,
+  DshCredentialManager,
+  DshHostLink,
+  DshRemoteTransport,
   HostLink,
   HostLinkHub,
   HostTunnelController,
@@ -18586,23 +20915,30 @@ export {
   acceptNegotiatedCapabilities,
   classifyDialError,
   classifyHostScope,
+  clearDshClientRouteCache,
   clearRelayCapacityProbeCache,
   controlFrameTypes,
   createControlFrame,
+  createDshFrame,
   createMessage,
   createNoisePrologue,
   createRpcRequest,
   decodeBinaryRelayFrame,
   decodeControlFrame,
+  decodeDshFrame,
   decodeHandshakeHello,
   decodeMessage,
   decodeMessageWithBinary,
   deviceIdFor,
   dialWithFallback,
+  dshDefaultWsUrl,
+  dshDeviceIdFor,
   encodeBinaryRelayFrame,
   encodeControlFrame,
+  encodeDshFrame,
   encodeHandshakeHello,
   encodeMessage,
+  extractDshRelayAssignment,
   extractHttpCapacityCode,
   extractSocketCloseDetails,
   extractSocketErrorDetails,
@@ -18614,6 +20950,12 @@ export {
   isAccountAuthError,
   isBinaryReply,
   isChannelNetworkScope,
+  isDshAuthExpiredCode,
+  isDshDeviceId,
+  isDshExplicitTerminalAuthError,
+  isDshLoopbackHost,
+  isDshServerUrl,
+  isDshTerminalAuthCode,
   isLocalRelayHost,
   isLoopbackHost,
   isLoopbackOrUnspecifiedHost,
@@ -18628,9 +20970,12 @@ export {
   makeTunnelKey,
   mergeHostChannels,
   messageTypes,
+  normalizeDshPlatform,
+  normalizeDshServerUrl,
   normalizeHost,
   openPushEnvelope,
   pairingUri,
+  parseDshGatewayRoute,
   parsePairingUri,
   parsePushEnvelope,
   prefilterChannel,
@@ -18645,6 +20990,7 @@ export {
   sanitizeChannelDescriptor,
   sanitizeChannelDescriptors,
   sanitizeChannelDialSpec,
+  sanitizeDshFrameLimits,
   sanitizeRelayUrl,
   sanitizeSocketDiagnosticText,
   sealPushEnvelope,
@@ -18653,6 +20999,7 @@ export {
   utf8ByteLength,
   uuidBytesToHex,
   uuidToBytes,
+  validateDshRelayEndpoint,
   validateWsChannelUrl,
   waitForRelayCapacity,
   withBinary

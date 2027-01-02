@@ -1,15 +1,9 @@
 // The tools Code Mode itself puts at top level. The benchmark measures these same definitions.
-export const RUN_CODE_DESCRIPTION = [
-  'Execute JavaScript/TypeScript with top-level `await` in an isolated sandbox to orchestrate multiple tool calls, loops, branches, and parallel reads in one turn.',
-  'Only values passed to `text()`, `console.*`, `image()`, `notify()`, or returned from the script reach you; intermediate tool outputs stay inside the script.',
-  'Use `store(key, value, desc?)` / `load(key)` / `storeKeys()` for cross-turn state, and `ALL_TOOLS` / `searchTools(q)` / `describeTool(name)` for in-script tool introspection.',
-  'Pass multiline file bodies, patches, or scripts via the `inputs` object or leading/interleaved `// @input: name <<\'TAG\'` blocks and read them as `inputs.<name>`.',
-  'Prefix `// @script: {"startInBackground": true}` to launch a long job immediately and inspect or stop it later with `wait_for_script`.',
-].join(' ')
+export const RUN_CODE_DESCRIPTION = 'Execute JavaScript/TypeScript with top-level `await` in an isolated QuickJS sandbox to batch tool calls, parse/filter data, and run multi-step workflows in one turn. See the Code Mode section in the system prompt for `tools.*` bindings, `api()`, `store()`, `inputs`, and output rules.'
 
-export const WAIT_FOR_SCRIPT_DESCRIPTION = 'Observe, check status of, or stop a running `run_code` script by its `toolCallId` (supports unambiguous ID prefixes). Use `action: "wait"` (default) to wait for completion or progress, `"status"` for an immediate snapshot, or `"kill"` to cancel the script and its active calls.'
+export const WAIT_FOR_SCRIPT_DESCRIPTION = 'Observe, check status of, or stop a running `run_code` script by `toolCallId` (supports unambiguous ID prefix). `action`: `"wait"` (default), `"status"`, or `"kill"`.'
 
-export const TOOL_SEARCH_DESCRIPTION = 'Search and inspect the tools that are only listed by name (Bot, group, capability, connector, schedule and Watch management, MCP servers, browser, office, computer) for use inside `run_code`. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.'
+export const TOOL_SEARCH_DESCRIPTION = 'Search unlisted tools (MCP, browser, office, schedules, management) and return TypeScript signatures for `run_code`. Prefer in-script `await api(...)` when batching lookup with work.'
 
 export const runCodeSchema = () => ({
   name: 'run_code',

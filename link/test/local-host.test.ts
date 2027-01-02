@@ -120,6 +120,8 @@ test('normalizeHost, isLoopbackHost, isLoopbackOrUnspecifiedHost, isTailscaleCgn
   assert.equal(isLoopbackHost('127.42.0.1'), true)
   assert.equal(isLoopbackHost('ws://localhost:8789/v1/link'), true)
   assert.equal(isLoopbackHost('[::1]'), true)
+  assert.equal(isLoopbackHost('ws://[::ffff:127.0.0.1]:8789/v1/link'), true)
+  assert.equal(isLoopbackHost('ws://[::127.0.0.1]:8789/v1/link'), true)
   assert.equal(isLoopbackHost('0.0.0.0'), false)
   assert.equal(isLoopbackHost('192.168.1.10'), false)
 
@@ -134,6 +136,7 @@ test('normalizeHost, isLoopbackHost, isLoopbackOrUnspecifiedHost, isTailscaleCgn
   assert.equal(isLoopbackOrUnspecifiedHost('ws://192.168.1.42:8789/v1/link'), false)
 
   assert.equal(isTailscaleCgnatHost('ws://100.64.10.20:8789/v1/link'), true)
+  assert.equal(isTailscaleCgnatHost('ws://[::ffff:100.64.1.2]:8789/v1/link'), true)
   assert.equal(isTailscaleCgnatHost('100.128.0.1'), false)
 
   assert.equal(classifyHostScope('ws://127.0.0.1:8789/v1/link'), 'loopback')
@@ -145,8 +148,12 @@ test('normalizeHost, isLoopbackHost, isLoopbackOrUnspecifiedHost, isTailscaleCgn
   assert.equal(classifyHostScope('ws://[::ffff:127.0.0.1]:8789/v1/link'), 'loopback')
   assert.equal(classifyHostScope('ws://[::127.0.0.1]:8789/v1/link'), 'loopback')
   assert.equal(classifyHostScope('ws://100.77.1.2:8789/v1/link'), 'vpn')
+  assert.equal(classifyHostScope('ws://[::ffff:100.64.1.2]:8789/v1/link'), 'vpn')
   assert.equal(classifyHostScope('ws://192.168.1.42:8789/v1/link'), 'lan')
+  assert.equal(classifyHostScope('ws://[::ffff:192.168.1.10]:8789/v1/link'), 'lan')
+  assert.equal(classifyHostScope('ws://[::ffff:10.0.0.5]:8789/v1/link'), 'lan')
   assert.equal(classifyHostScope('ws://[fd00::1]:8789/v1/link'), 'lan')
+  assert.equal(classifyHostScope('ws://[::ffff:8.8.8.8]:8789/v1/link'), 'wan')
   assert.equal(classifyHostScope('wss://relay.dsbot.app/v1/link'), 'wan')
   assert.equal(classifyHostScope(''), 'wan')
 })

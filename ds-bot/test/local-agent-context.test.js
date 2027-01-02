@@ -615,14 +615,14 @@ test('a note the CLI could not write: the part still moves on, with the package'
 test('a busy DSH maintenance owner defers local compaction without scheduling a switch', async t => {
   const { Context } = await import('@deepseek-ai/cordis')
   const { SessionId } = await import('@deepseek-ai/dsh-session')
-  const { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } = await import('@deepseek-ai/dsh-agent-loop-testkit')
+  const { createTestAgent, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } = await import('@deepseek-ai/dsh-agent-loop-testkit')
   const ctx = new Context()
   const held = Promise.withResolvers()
   let work
   t.after(async () => { held.resolve(); await work; await ctx.fiber.dispose() })
   await mountAgentLoopTestDependencies(ctx)
   await mountAgentLoopTestHarness(ctx)
-  const actual = await ctx.agentLoop.create(SessionId('busy-maintenance'), { provider: 'test', model: 'test' })
+  const actual = await createTestAgent(ctx, SessionId('busy-maintenance'), { provider: 'test', model: 'test' })
   work = actual.runMaintenance(() => held.promise)
   const run = localPart({ context: { used: 220_000, size: 262_000, compactions: 0 }, decision: 'compact', after: { used: 30_000 } })
   const agent = await run.rt.resolveAgent('s1')
@@ -1260,6 +1260,8 @@ test('channel run-stats replaces distorted cumulative DSH contextPressure with C
     contextWindow: 200_000,
   })
   const rendered = runStatsOf(res.value)
+  assert.equal(rendered.find(item => item.key === 'turns'), undefined)
+  assert.equal(rendered.find(item => item.key === 'speed'), undefined)
   const ctxItem = rendered.find(item => item.key === 'context')
   assert.equal(ctxItem?.text, 'Context 21%')
   assert.equal(ctxItem?.title, '42.0K of 200.0K tokens of context in use')

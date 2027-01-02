@@ -7,7 +7,7 @@ import {
   type ChannelDialSpec,
   type ChannelNetworkScope,
 } from './channels.ts'
-import { deviceIdFor, fromBase64Url, randomToken, toBase64Url } from './keys.ts'
+import { deviceIdFor, dshDeviceIdFor, fromBase64Url, randomToken, toBase64Url } from './keys.ts'
 
 export const BINARY_RPC_FEATURE = 'binary-rpc'
 
@@ -44,9 +44,12 @@ export interface PairingChannelHint {
   priority?: number
 }
 
+export type PairingProtocol = 'link' | 'dsh-remote'
+
 /** What the computer's pairing QR code carries to the phone. */
 export interface PairingOffer {
   device?: 'browser'
+  protocol?: 'dsh-remote'
   server: string
   /** Up to 2 optional compact fallback `ws:`/`wss:` URLs (`v=1` extension; never emitted for browser offers). */
   alt?: string[]
@@ -66,6 +69,16 @@ const MAX_V2_CHANNELS = 6
 const MAX_V2_CH_JSON_BYTES = 2048
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/
 const PAIRING_SCHEME = 'dsbot:'
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+
+function isAllowedDshServer(server: string): boolean {
+  let parsed: URL
+  try { parsed = new URL(server) } catch { return false }
+  if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') return false
+  if (parsed.protocol === 'https:') return parsed.host.length > 0
+  if (parsed.protocol === 'http:') return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+  return false
+}
 
 export function encodeHandshakeHello(hello: HandshakeHello): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(checkHello(hello)))
@@ -142,7 +155,10 @@ function sanitizePairingChannelHint(raw: unknown): PairingChannelHint | null {
 }
 
 export function pairingUri(offer: PairingOffer): string {
-  if (offer.device !== 'browser' && offer.channels !== undefined && offer.channels.length > 0) {
+  if (offer.protocol === 'dsh-remote' && offer.device === 'browser') {
+    throw new Error('DSH Remote pairing does not support browser devices.')
+  }
+  if (offer.protocol !== 'dsh-remote' && offer.device !== 'browser' && offer.channels !== undefined && offer.channels.length > 0) {
     const cleanChannels: PairingChannelHint[] = []
     const seenIds = new Set<string>()
     for (const ch of offer.channels) {
@@ -173,6 +189,7 @@ export function pairingUri(offer: PairingOffer): string {
 
   const query = new URLSearchParams({
     v: '1',
+    ...(offer.protocol === 'dsh-remote' ? { proto: 'dsh' } : {}),
     server: offer.server,
     host: offer.hostDeviceId,
     key: offer.hostKey,
@@ -180,8 +197,8 @@ export function pairingUri(offer: PairingOffer): string {
     name: offer.name,
   })
   if (offer.device !== undefined) query.set('device', offer.device)
-  // Browser offers stay single-origin and never include fallback `alt` URLs.
-  if (offer.device !== 'browser' && offer.alt !== undefined && offer.alt.length > 0) {
+  // Browser and DSH Remote offers stay single-origin and never include fallback `alt` URLs.
+  if (offer.protocol !== 'dsh-remote' && offer.device !== 'browser' && offer.alt !== undefined && offer.alt.length > 0) {
     const seen = new Set<string>([offer.server])
     let added = 0
     for (const altUrl of offer.alt) {
@@ -210,12 +227,33 @@ export function parsePairingUri(uri: string): PairingOffer {
     if (value === null || value.length === 0) throw new Error(`The pairing code has no ${name}.`)
     return value
   }
+  const proto = url.searchParams.get('proto')
+  if (proto !== null && proto !== 'dsh') {
+    throw new Error('The pairing code uses an unsupported protocol.')
+  }
   const device = url.searchParams.get('device')
   if (device !== null && device !== 'browser') throw new Error('The pairing device is invalid.')
   const hostDeviceId = field('host')
   const hostKey = field('key')
   const code = field('code')
   const name = (url.searchParams.get('name') ?? '').slice(0, MAX_NAME)
+
+  if (proto === 'dsh') {
+    if (version !== '1') throw new Error('This is not a DS Bot pairing code.')
+    if (device === 'browser') throw new Error('The pairing device is invalid.')
+    const server = field('server')
+    if (!isAllowedDshServer(server)) throw new Error('The pairing code names an invalid Server.')
+    if (dshDeviceIdFor(hostKey) !== hostDeviceId) throw new Error('The pairing code does not match its computer.')
+    return {
+      protocol: 'dsh-remote',
+      server: server.replace(/\/+$/, ''),
+      hostDeviceId,
+      hostKey,
+      code,
+      name,
+    }
+  }
+
   if (deviceIdFor(hostKey) !== hostDeviceId) throw new Error('The pairing code does not match its computer.')
 
   if (version === '2') {
@@ -373,6 +411,9 @@ export class DeviceRegistry {
       return false
     }
     this.pairing = undefined
+    // Keep pairings keyed strictly by deviceId so a phone paired over both direct/custom
+    // relay (`d-...`) and official DSH Remote (UUIDv8) can coexist and switch modes without
+    // losing authorization or UnifiedPush registration on the other transport.
     this.devices.set(deviceId, { deviceId, identityKey, name: hello.name ?? '', pairedAt: this.now(), kind })
     this.onChange?.(this.list())
     return true
