@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { symlinkSync, writeFileSync } from 'node:fs'
+import { realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import * as approvalReviewExports from '../src/host/approval-review.js'
 import { analyzeShell, hardFloorShell, matrixDecision, parseInspection, parseReview, redactSensitive, reviewContext, scanShell, verifyAuthorization } from '../src/host/approval-review.js'
@@ -154,10 +154,13 @@ for (const command of ['npm test', 'npm run build', 'pnpm test', 'pnpm run build
   })
 }
 
-test('end to end: an escalated ordinary build still allows once — escalation never raises risk alone', async t => {
-  const { ask, outcome } = setupV2(t, { events: [] })
+test('end to end: even a low-risk unsandboxed build requires a human answer', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { events: [] })
   const result = ask({ command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'danger-full-access' } })
-  assert.equal(await outcome(result), 'allowed-once')
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'policy-manual')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
 })
 
 for (const command of ['npm ci --ignore-scripts --no-audit --no-fund', 'pnpm install --frozen-lockfile --ignore-scripts']) {
@@ -200,6 +203,28 @@ test('end to end: a benign file write allows once with bound targets', async t =
   assert.equal(payload.action.targets[0].path.endsWith('notes.txt'), true)
   assert.equal(payload.action.content.content, 'release notes draft')
   assert.equal(rt.approvalReviewsView()[0].reasonCode, 'policy-allowed')
+})
+
+test('end to end: edit payloads preserve replace_all and the real file cwd', async t => {
+  const payloads = []
+  for (const replaceAll of [false, true]) {
+    const { rt, ask, calls, waitManual, project } = setupV2(t, { reply: review({ risk: 'high', auth: 'unknown' }) })
+    const file = resolve(project, 'replace.txt')
+    writeFileSync(file, 'x x x')
+    const result = ask({
+      toolName: 'edit',
+      args: { file_path: file, old_string: 'x', new_string: 'y', replace_all: replaceAll, sandbox_permissions: 'danger-full-access', justification: 'test replacement scope' },
+    })
+    const entry = await waitManual()
+    const action = payloadOf(calls[0]).action
+    assert.equal(action.replace_all, replaceAll)
+    assert.equal(action.cwd.replaceAll('\\', '/'), realpathSync(project).replaceAll('\\', '/'))
+    assert.equal(action.targets[0].path.replaceAll('\\', '/'), realpathSync(file).replaceAll('\\', '/'))
+    payloads.push(action)
+    rt.answerApproval(entry.id, 'reject')
+    assert.equal(await result, 'rejected')
+  }
+  assert.notDeepEqual(payloads[0], payloads[1], 'single and global replacement are distinct review actions')
 })
 
 test('end to end: a workspace-external ordinary write can still be low risk', async t => {
@@ -688,8 +713,11 @@ test('inspect_context returns only trusted user lines of this context', async t 
 // ---------- the pipeline: capture, validate, settle ----------
 
 test('the review payload carries composite and escalation facts', async t => {
-  const { ask, calls, outcome } = setupV2(t, { events: [] })
+  const { rt, ask, calls, outcome, waitManual } = setupV2(t, { events: [] })
   const result = ask({ command: 'echo ok && npm test', args: { command: 'echo ok && npm test', sandbox_permissions: 'danger-full-access' } })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'policy-manual')
+  rt.answerApproval(entry.id, 'allow')
   assert.equal(await outcome(result), 'allowed-once')
   const payload = payloadOf(calls[0])
   assert.equal(payload.action.analysis.composite, true, 'the analysis tells the model this is a composition')
@@ -1118,6 +1146,24 @@ test('native write evidence carries cwd so inspections use the action directory'
   const evidence = payloadOf(calls[1]).evidence[0].result
   assert.notEqual(evidence?.error, 'the action directory is unavailable')
   assert.equal(evidence.exists, false)
+})
+
+test('native file evidence and absolute inspections use the same canonical directory through a workspace symlink', async t => {
+  let file
+  const { ask, calls, directories, outcome, project, scratch } = setupV2(t, {
+    script: ({ round }) => round === 0 ? inspect('inspect_target', file) : review(),
+  })
+  const link = join(scratch, 'workspace')
+  symlinkSync(project, link, process.platform === 'win32' ? 'junction' : 'dir')
+  directories.b = link
+  writeFileSync(join(project, 'report.md'), 'The report.')
+  file = realpathSync(join(project, 'report.md'))
+  const result = ask({ toolName: 'write', args: { file_path: './report.md', content: 'requested' } })
+  assert.equal(await outcome(result), 'allowed-once')
+  const { action } = payloadOf(calls[0])
+  assert.equal(action.cwd.replaceAll('\\', '/'), realpathSync(project).replaceAll('\\', '/'))
+  assert.equal(action.targets[0].path.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
+  assert.equal(payloadOf(calls[1]).evidence[0].result.text, 'The report.')
 })
 
 test('inspect_project marks oversize .pnpmfile.cjs as incomplete and parses SCP/github lockfile sources', async t => {

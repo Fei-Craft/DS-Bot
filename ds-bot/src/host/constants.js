@@ -97,6 +97,7 @@ export const TEAM_TOOLS = [
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector', 'retry_connector',
   'mcp_search', 'mcp_call',
   'open_canvas', 'open_reader', 'come_back',
+  'authorize_pending_escalation',
   'watch', 'unwatch', 'list_watches', 'read_event',
 ]
 // Team-meta, memory, and status-inspection tools do not count as external work progress
@@ -107,7 +108,7 @@ export const NON_WORK_TOOLS = new Set([
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
   'read_own_chat', 'read_group_chat', 'come_back',
   'list_secrets', 'list_capabilities', 'list_connectors', 'mcp_search',
-  'list_watches', 'read_event', 'tool_search',
+  'list_watches', 'read_event', 'tool_search', 'authorize_pending_escalation',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
 

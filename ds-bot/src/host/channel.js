@@ -1159,18 +1159,27 @@ export function install(rt) {
         Object.assign(state.prefs, before)
         throw error
       }
-      if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
+      const grantChanged = (before.botEscalationGrant === true) !== (state.prefs.botEscalationGrant === true)
+      if (grantChanged || secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
       if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
       if (before.learning !== state.prefs.learning) rt.learningChanged?.()
+      if (grantChanged) {
+        rt.syncScopedTools?.()
+        rt.notifyLocalAgentToolsChanged?.()
+      }
       // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
       await rt.save()
     } else {
       const saved = await saveTransactionalPrefs(() => applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests))
       secretChanges = saved.secretChanges
       addedWorkerRefs = saved.addedWorkerRefs
-      if (secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
+      if (saved.grantChanged || secretChanges.approvalModelChanged) rt.cancelApprovalReviews?.({})
       if (saved.memoryReviewChanged) rt.memoryReviewChanged?.()
       if (saved.learningChanged) rt.learningChanged?.()
+      if (saved.grantChanged) {
+        rt.syncScopedTools?.()
+        rt.notifyLocalAgentToolsChanged?.()
+      }
     }
     if (hasWorkerUpdate) {
       rt.syncLocalAgentRoutes?.()
@@ -1206,6 +1215,7 @@ export function install(rt) {
     let addedWorkerRefs = []
     let memoryReviewChanged = false
     let learningChanged = false
+    let grantChanged = false
     const restorePrefs = (snapshot) => {
       for (const key of Object.keys(state.prefs)) delete state.prefs[key]
       Object.assign(state.prefs, snapshot)
@@ -1232,6 +1242,7 @@ export function install(rt) {
         addedWorkerRefs = workerModelRefs(state.prefs.workerConfig).filter(ref => !prevRefs.has(ref))
         memoryReviewChanged = before.memoryReview !== state.prefs.memoryReview
         learningChanged = before.learning !== state.prefs.learning
+        grantChanged = (before.botEscalationGrant === true) !== (state.prefs.botEscalationGrant === true)
         return () => restorePrefs(before)
       },
       commit: () => {
@@ -1241,7 +1252,7 @@ export function install(rt) {
         }
       },
     })
-    return { secretChanges, addedWorkerRefs, memoryReviewChanged, learningChanged }
+    return { secretChanges, addedWorkerRefs, memoryReviewChanged, learningChanged, grantChanged }
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the
@@ -1452,6 +1463,11 @@ export function install(rt) {
       approvalModelChanged = true
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
+    }
+    if (body.botEscalationGrant !== undefined) {
+      if (body.botEscalationGrant === true) state.prefs.botEscalationGrant = true
+      else if (body.botEscalationGrant === false || body.botEscalationGrant === null) delete state.prefs.botEscalationGrant
+      else throw invalid('Bot-to-Bot workspace-write grants must be on or off')
     }
     if (body.workerConfig !== undefined || body.workerChange !== undefined) {
       try {

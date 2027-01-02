@@ -21,6 +21,7 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'open_browser',
   'mail_send',
   'approve_agent_action',
+  'authorize_pending_escalation',
   // Team dispatch and coordination
   ...WORKER_TOOLS,
   'delegate_work',

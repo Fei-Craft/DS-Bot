@@ -204,6 +204,7 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'open_canvas',
   'open_reader',
   'approve_agent_action',
+  'authorize_pending_escalation',
   'prepare_ds_bot_issue',
   'team_task_create',
   'team_task_get',

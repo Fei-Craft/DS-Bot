@@ -148,6 +148,8 @@ export interface HostRuntime {
   attachFoldedMcpToToolStep: any
   /** @owner src/host/delivery.js */
   attachLong: any
+  /** @owner src/host/approvals.js */
+  authorizePendingEscalation: any
   /** @owner src/host/store.js */
   autoRoomName: any
   /** @owner src/host/memory.js */

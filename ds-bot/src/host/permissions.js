@@ -178,8 +178,8 @@ export function install(rt) {
           throw error
         }
         for (const { id } of applied) if (rt.state?.approvalPolicies) delete rt.state.approvalPolicies[id]
-        cancelReviews()
         bot.permission = wanted
+        cancelReviews()
         request.applied = wanted
         request.seq = mine
         return Promise.all([...current.keys()].map(async id => {
@@ -199,8 +199,8 @@ export function install(rt) {
     const groupRequests = new Map(groupSessions().map(id => [id, roomRequests.get(roomOfSession(id))]))
     // The preset is written before its first await: a request still being applied
     // then reads the one asked for last.
-    cancelReviews()
     bot.permission = wanted
+    cancelReviews()
     // The preset for one Session is read once its agent resolves: undefined once a
     // newer request exists, so a superseded request writes no more Sessions — every
     // Session the Bot has ends at the value the newest request actually applied.
@@ -261,9 +261,9 @@ export function install(rt) {
     if (wanted === room.permission) return false
     const request = {}
     roomRequests.set(room, request)
-    rt.cancelApprovalReviews?.({ roomId: room.id })
     if (wanted === undefined) delete room.permission
     else room.permission = wanted
+    rt.cancelApprovalReviews?.({ roomId: room.id })
     const service = presets()
     if (service === undefined) return true
     const members = Object.entries(room.sessions ?? {}).map(([id, sessionId]) => ({ id, sessionId, seq: requests.get(id)?.seq }))

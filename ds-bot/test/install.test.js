@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { reviewContext } from '../src/host/approval-review.js'
+import { review, setupV2 } from './approval-v2-helpers.js'
 
 let rt
 function start(state, { config = {}, services } = {}) {
@@ -346,6 +347,108 @@ test('apply registers listeners and effects in a fixed order', (t) => {
   ])
 })
 
+test('changing workspace-write grants refreshes tools and invalidates approval reviews', async t => {
+  const { rt, call, stop } = start()
+  t.after(stop)
+  await call('state')
+  rt.save = async () => {}
+  const calls = []
+  rt.cancelApprovalReviews = filter => calls.push(['cancel', filter, rt.state.prefs.botEscalationGrant === true])
+  rt.syncScopedTools = () => calls.push(['sync', rt.state.prefs.botEscalationGrant === true])
+  rt.notifyLocalAgentToolsChanged = () => calls.push(['notify', rt.state.prefs.botEscalationGrant === true])
+  assert.equal((await call('set-prefs', { botEscalationGrant: true })).ok, true)
+  assert.deepEqual(calls.splice(0), [['cancel', {}, true], ['sync', true], ['notify', true]])
+  assert.equal((await call('set-prefs', { botEscalationGrant: true })).ok, true)
+  assert.equal((await call('set-prefs', {})).ok, true)
+  assert.equal((await call('set-prefs', { botEscalationGrant: 'yes' })).ok, false)
+  assert.deepEqual(calls, [])
+  assert.equal((await call('set-prefs', { botEscalationGrant: false })).ok, true)
+  assert.deepEqual(calls, [['cancel', {}, false], ['sync', false], ['notify', false]])
+})
+
+test('the grant tool cancels its in-flight review without settling the original approval', { timeout: 5000 }, async t => {
+  const { rt, stop } = start()
+  t.after(stop)
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const approval = setupV2(t, {
+    nativeMode: 'read-only',
+    executorSession: 'child',
+    prefs: { botEscalationGrant: true },
+    script: ({ args }) => args.system.includes('second, independent review')
+      ? { text: JSON.stringify({ outcome: 'covered', rationale: 'Matches the action.' }), hold: held }
+      : review({ risk: 'high' }),
+  })
+  rt.authorizePendingEscalation = approval.rt.authorizePendingEscalation
+  const pending = approval.ask({ command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'workspace-write' } })
+  const entry = await approval.waitManual()
+  const tool = rt.teamTools.find(def => def.name === 'authorize_pending_escalation')
+  const controller = new AbortController()
+  const grant = tool.execute({ approval_id: entry.id, scope: 'the exact build' }, { agent: { id: 'm' }, signal: controller.signal })
+  await approval.waitForCalls(2)
+  controller.abort()
+  const out = await grant
+  assert.match(out, /superseded/)
+  assert.match(out, /remains pending/)
+  assert.equal(approval.calls[1].signal.aborted, true)
+  assert.equal(approval.rt.approvalsView()[0].secondReview.phase, 'manual')
+  assert.equal(approval.rt.approvalReviewsView()[0].outcome, 'superseded')
+  release()
+  approval.rt.answerApproval(entry.id, 'reject')
+  assert.equal(await pending, 'rejected')
+
+  const alreadyAborted = approval.ask({ callId: 'already-aborted', command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'workspace-write' } })
+  const next = await approval.waitManual()
+  await assert.rejects(tool.execute({ approval_id: next.id, scope: 'the exact build' }, {
+    agent: { id: 'm' }, signal: AbortSignal.abort(),
+  }), /cancelled before review started/i)
+  assert.equal(approval.rt.approvalsView()[0].secondReview.phase, 'awaiting-grant', 'an already-aborted caller does not burn the awaiting-grant candidate')
+  assert.equal(approval.calls.length, 3, 'an already aborted grant does not call the second reviewer')
+  assert.equal(approval.rt.approvalReviewsView().some(item => item.id === next.id), false, 'an already-aborted caller writes no terminal audit')
+  approval.rt.answerApproval(next.id, 'reject')
+  assert.equal(await alreadyAborted, 'rejected')
+})
+
+test('the grant tool reports a failed original request as failed rather than settled separately', async t => {
+  const { rt, stop } = start()
+  t.after(stop)
+  rt.authorizePendingEscalation = () => ({
+    ok: true, approvalId: 'a1', status: 'second-review',
+    completion: Promise.resolve({ outcome: 'failed', reviewed: false, reasonCode: 'request-failed' }),
+  })
+  const tool = rt.teamTools.find(def => def.name === 'authorize_pending_escalation')
+  const out = await tool.execute({ approval_id: 'a1', scope: 'the exact build' }, { agent: { id: 'm' }, signal: new AbortController().signal })
+  assert.match(out, /original approval request failed/)
+  assert.doesNotMatch(out, /settled separately/)
+})
+
+test('authorize_pending_escalation stays hidden for non-Main own-chat Bots even when enabled', async t => {
+  const { rt, call, stop } = start({
+    version: 1,
+    mainBotId: 'm1',
+    bots: {
+      m1: { id: 'm1', name: 'Chief', role: 'lead', appliedModel: 'mock/default', instructions: '', createdAt: 1 },
+      b2: { id: 'b2', name: 'Helper', role: 'helper', appliedModel: 'mock/default', instructions: '', createdAt: 2 },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Dev', members: ['m1', 'b2'], admin: 'b2', sessions: { m1: 'g-m1', b2: 'g-b2' }, createdAt: 3 },
+    },
+    prefs: { botEscalationGrant: true },
+  })
+  t.after(stop)
+  await call('state')
+  rt.chatOwners.set('m1', 'm1')
+  rt.chatOwners.set('b2', 'b2')
+  rt.groupOwners.set('g-b2', { roomId: 'r1', botId: 'b2' })
+  rt.taskOwners.set('t-b2', { botId: 'b2', roomId: 'r1', taskId: 'task-1' })
+
+  assert.equal(rt.hiddenTeamToolsFor('m1').has('authorize_pending_escalation'), false, 'Main Bot own-chat sees grant tool when enabled')
+  assert.equal(rt.hiddenTeamToolsFor('b2').has('authorize_pending_escalation'), true, 'non-Main own-chat hides grant tool even when enabled')
+  assert.equal(rt.hiddenTeamToolsFor('g-b2').has('authorize_pending_escalation'), false, 'group session keeps grant tool visible when enabled')
+  assert.equal(rt.hiddenTeamToolsFor('t-b2').has('authorize_pending_escalation'), false, 'group task session keeps grant tool visible when enabled')
+})
+
 test('the client channel answers from the saved state', async (t) => {
   const { call, stop } = start({
     version: 1,
@@ -406,6 +509,12 @@ test('the client channel answers from the saved state', async (t) => {
   assert.equal('enterToSend' in (await call('set-prefs', { enterToSend: true })).value, false)
   await call('set-prefs', { enterToSend: false })
   assert.equal('enterToSend' in (await call('set-prefs', { enterToSend: null })).value, false)
+  // Bot-to-Bot workspace-write grants stay off unless the user turns them on.
+  assert.equal((await call('set-prefs', { botEscalationGrant: true })).value.botEscalationGrant, true)
+  assert.equal('botEscalationGrant' in (await call('set-prefs', { botEscalationGrant: false })).value, false)
+  await call('set-prefs', { botEscalationGrant: true })
+  assert.equal('botEscalationGrant' in (await call('set-prefs', { botEscalationGrant: null })).value, false)
+  assert.deepEqual((await call('set-prefs', { botEscalationGrant: 'yes' })).error, { code: 'bot/invalid', message: 'Bot-to-Bot workspace-write grants must be on or off', details: {} })
   // A refusal from the team code keeps its message for the user.
   assert.deepEqual((await call('delete-bot', { id: 'nobody' })).error, { code: 'bot/refused', message: 'Unknown Bot', details: {} })
   // Off the Desktop profile there are no Bot browsers.
