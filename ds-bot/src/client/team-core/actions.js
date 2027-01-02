@@ -1187,7 +1187,8 @@ export function createBrowserController({
       const now = resolveTarget()
       return Boolean(now && now.ownerId === target.ownerId && now.isClassic === target.isClassic)
     }
-    const panelIntentHolds = () => targetHolds() && mode() === initialMode && chat() === initialChat
+    const seq = pendingOpenSeq
+    const panelIntentHolds = () => pendingOpenSeq === seq && targetHolds() && mode() === initialMode && chat() === initialChat
     return { targetHolds, panelIntentHolds }
   }
 
@@ -1203,8 +1204,7 @@ export function createBrowserController({
       clearPendingOpen()
       const seq = pendingOpenSeq
       const uiAtRequest = ui.getSnapshot()
-      const { panelIntentHolds } = browserOpenGuards(inst, target, () => ownerOf(id))
-      const stillValid = () => pendingOpenSeq === seq && panelIntentHolds()
+      const { panelIntentHolds: stillValid } = browserOpenGuards(inst, target, () => ownerOf(id))
 
       const commit = (browsers) => {
         if (!stillValid()) return null
@@ -1269,7 +1269,7 @@ export function createBrowserController({
           for (const source of [surface, shown]) {
             if (typeof source?.subscribe !== 'function') continue
             offs.push(source.subscribe(() => {
-              if (pendingOpenSeq === seq && !panelIntentHolds()) clearPendingOpen()
+              if (pendingOpenSeq === seq && !stillValid()) clearPendingOpen()
             }))
           }
           cleanup = () => { for (const off of offs) off() }

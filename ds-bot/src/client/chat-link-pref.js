@@ -7,8 +7,7 @@ export function desktopChatLinkOpeningAvailable(roster, bridge = globalThis.dsBo
 }
 
 const NO_STORAGE = {}
-let fallbackStorage = null
-let fallbackValue = null
+const FALLBACK_KEY = Symbol.for('dsb:link-pref')
 
 function resolveStorage(storage) {
   if (storage !== undefined) return storage ?? NO_STORAGE
@@ -21,7 +20,8 @@ function resolveStorage(storage) {
 
 export function readChatLinkOpening(storage) {
   const store = resolveStorage(storage)
-  if (store === fallbackStorage && fallbackValue !== null) return fallbackValue
+  const fb = globalThis[FALLBACK_KEY]
+  if (fb && fb.store === store) return fb.value
   try {
     return store?.getItem?.(CHAT_LINK_OPENING) === 'system' ? 'system' : 'sidebar'
   } catch {
@@ -37,8 +37,7 @@ export function subscribeChatLinkOpening(listener) {
   listeners.add(listener)
   const onStorage = event => {
     if (event?.key === null || event?.key === undefined || event.key === CHAT_LINK_OPENING) {
-      fallbackStorage = null
-      fallbackValue = null
+      delete globalThis[FALLBACK_KEY]
       listener()
     }
   }
@@ -56,15 +55,11 @@ export function writeChatLinkOpening(value, storage) {
   try {
     if (typeof store?.setItem !== 'function') throw new Error('storage unavailable')
     store.setItem(CHAT_LINK_OPENING, next)
-    if (store === fallbackStorage) {
-      fallbackStorage = null
-      fallbackValue = null
-    }
+    if (globalThis[FALLBACK_KEY]?.store === store) delete globalThis[FALLBACK_KEY]
   } catch {
     // Storage unavailable (quota/privacy): keep an in-memory value scoped to this storage
     // instance so the settings switch and click interceptor stay in sync during the session.
-    fallbackStorage = store
-    fallbackValue = next
+    globalThis[FALLBACK_KEY] = { store, value: next }
   }
   for (const listener of [...listeners]) {
     try { listener() } catch { /* listener failure must not block saving */ }

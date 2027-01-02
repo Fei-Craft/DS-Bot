@@ -43686,7 +43686,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         }
         await closeTab(target.ownerId, tabId).catch(() => {
         });
-        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive) && tabs.getSnapshot()[target.ownerId]?.active !== prevActive) {
+        const activeAfterClose = tabs.getSnapshot()[target.ownerId]?.active;
+        if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive) && (activeAfterClose === tabId || !activeAfterClose)) {
           activate(target.ownerId, prevActive);
         }
         const remainingIds = tabs.getSnapshot()[target.ownerId]?.ids;
@@ -45114,7 +45115,8 @@ function createBrowserController({
       const now3 = resolveTarget();
       return Boolean(now3 && now3.ownerId === target.ownerId && now3.isClassic === target.isClassic);
     };
-    const panelIntentHolds = () => targetHolds() && mode() === initialMode && chat() === initialChat;
+    const seq = pendingOpenSeq;
+    const panelIntentHolds = () => pendingOpenSeq === seq && targetHolds() && mode() === initialMode && chat() === initialChat;
     return { targetHolds, panelIntentHolds };
   }
   const actions = {};
@@ -45126,8 +45128,7 @@ function createBrowserController({
       clearPendingOpen();
       const seq = pendingOpenSeq;
       const uiAtRequest = ui.getSnapshot();
-      const { panelIntentHolds } = browserOpenGuards(inst, target, () => ownerOf(id));
-      const stillValid = () => pendingOpenSeq === seq && panelIntentHolds();
+      const { panelIntentHolds: stillValid } = browserOpenGuards(inst, target, () => ownerOf(id));
       const commit = (browsers) => {
         if (!stillValid()) return null;
         const result = prepareTabs(browsers);
@@ -45181,7 +45182,7 @@ function createBrowserController({
           for (const source of [surface, shown]) {
             if (typeof source?.subscribe !== "function") continue;
             offs.push(source.subscribe(() => {
-              if (pendingOpenSeq === seq && !panelIntentHolds()) clearPendingOpen();
+              if (pendingOpenSeq === seq && !stillValid()) clearPendingOpen();
             }));
           }
           cleanup = () => {
@@ -119591,8 +119592,7 @@ function desktopChatLinkOpeningAvailable(roster, bridge3 = globalThis.dsBotApp) 
   return roster?.browser === true && typeof bridge3?.setSidebarLinkContext === "function";
 }
 var NO_STORAGE = {};
-var fallbackStorage = null;
-var fallbackValue = null;
+var FALLBACK_KEY = /* @__PURE__ */ Symbol.for("dsb:link-pref");
 function resolveStorage(storage) {
   if (storage !== void 0) return storage ?? NO_STORAGE;
   try {
@@ -119603,7 +119603,8 @@ function resolveStorage(storage) {
 }
 function readChatLinkOpening(storage) {
   const store = resolveStorage(storage);
-  if (store === fallbackStorage && fallbackValue !== null) return fallbackValue;
+  const fb = globalThis[FALLBACK_KEY];
+  if (fb && fb.store === store) return fb.value;
   try {
     return store?.getItem?.(CHAT_LINK_OPENING) === "system" ? "system" : "sidebar";
   } catch {
@@ -119617,8 +119618,7 @@ function subscribeChatLinkOpening(listener) {
   listeners5.add(listener);
   const onStorage = (event) => {
     if (event?.key === null || event?.key === void 0 || event.key === CHAT_LINK_OPENING) {
-      fallbackStorage = null;
-      fallbackValue = null;
+      delete globalThis[FALLBACK_KEY];
       listener();
     }
   };
@@ -119635,13 +119635,9 @@ function writeChatLinkOpening(value, storage) {
   try {
     if (typeof store?.setItem !== "function") throw new Error("storage unavailable");
     store.setItem(CHAT_LINK_OPENING, next);
-    if (store === fallbackStorage) {
-      fallbackStorage = null;
-      fallbackValue = null;
-    }
+    if (globalThis[FALLBACK_KEY]?.store === store) delete globalThis[FALLBACK_KEY];
   } catch {
-    fallbackStorage = store;
-    fallbackValue = next;
+    globalThis[FALLBACK_KEY] = { store, value: next };
   }
   for (const listener of [...listeners5]) {
     try {
@@ -144805,15 +144801,30 @@ function rectsOverlap(a, b2) {
 }
 
 // src/shared/sidebar-link-url.js
-var LOOPBACK2 = /* @__PURE__ */ new Set(["localhost", "0.0.0.0", "[::1]", "[::]", "[::ffff:7f00:1]", "[::ffff:0:0]"]);
 var MENTION_HOSTS = /* @__PURE__ */ new Set(["bots.local", "bot.mention.invalid"]);
-var hostName = (url) => url.hostname.replace(/\.$/u, "").toLowerCase();
+var hostName = (url) => canonicalizeHost(url.hostname);
+function isLoopbackOrUnspecifiedHost(host) {
+  if (!host) return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host === "0.0.0.0" || host.startsWith("127.")) return true;
+  const v6 = parseIpv6Bytes(host);
+  if (!v6) return false;
+  for (let i = 0; i < 8; i += 1) if (v6[i] !== 0) return false;
+  const isAllZero = v6.every((b2) => b2 === 0);
+  if (isAllZero) return true;
+  const isLoopbackV6 = v6.slice(0, 15).every((b2) => b2 === 0) && v6[15] === 1;
+  if (isLoopbackV6) return true;
+  const isV4Mapped = v6[8] === 0 && v6[9] === 0 && v6[10] === 255 && v6[11] === 255;
+  const isV4Compat = v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0;
+  const isV4Translated = v6[8] === 255 && v6[9] === 255 && v6[10] === 0 && v6[11] === 0;
+  if (!isV4Mapped && !isV4Compat && !isV4Translated) return false;
+  return v6[12] === 127 || v6[12] === 0 && v6[13] === 0 && v6[14] === 0 && v6[15] === 0;
+}
 function isAppHost(url, origin) {
   if (!URL.canParse(origin)) return false;
   const base = new URL(origin);
   if (url.port !== base.port) return false;
   const name = hostName(url);
-  return name === hostName(base) || LOOPBACK2.has(name) || name.endsWith(".localhost") || name.startsWith("127.") || /^\[::(?:ffff:)?7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/u.test(name);
+  return name === hostName(base) || isLoopbackOrUnspecifiedHost(name);
 }
 var credentialFree = (url) => url.username === "" && url.password === "";
 function isBlockedSidebarAddress(url, origin) {

@@ -252,6 +252,7 @@ test('sidebar link loading retries and notifies the native menu watcher after re
 
 test('handleChatLinkClick prevents native navigation while sidebar-links chunk is still loading and fails closed on load failure', async () => {
   const { openSafeExternalLink } = await import('../ui/src/sidebar-links.js')
+  const { writeChatLinkOpening } = await import('../../ds-bot/src/client/chat-link-pref.js')
   const source = readFileSync(new URL('../ui/src/sidebar-link-ui.js', import.meta.url), 'utf8')
     .replace(/^import .*$/gm, '')
     .replaceAll('export function ', 'function ')
@@ -329,6 +330,40 @@ test('handleChatLinkClick prevents native navigation while sidebar-links chunk i
   resolveChunk()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(dispatched, [['https://example.com/early', 'b1']])
+
+  // Case 1a: Pre-chunk fast path respects in-memory preference fallback when localStorage.setItem fails.
+  const prevStorage = globalThis.localStorage
+  const brokenStorage = {
+    getItem: () => 'system',
+    setItem: () => { throw new Error('QuotaExceededError') },
+  }
+  globalThis.localStorage = brokenStorage
+  try {
+    writeChatLinkOpening('sidebar', brokenStorage)
+    let resolveFallback
+    const fallbackDispatched = []
+    const fbKey = Symbol.for('dsb:link-pref')
+    const { handleChatLinkClick: handleFallback } = runInNewContext(
+      `${source}\n;({ handleChatLinkClick })`,
+      {
+        URL,
+        Promise,
+        Symbol,
+        globalThis: { dsBotApp: { setSidebarLinkContext() {} }, location: { origin: 'http://127.0.0.1:4123' }, localStorage: brokenStorage, [fbKey]: globalThis[fbKey] },
+        createChunkLoader: () => () => new Promise(resolve => { resolveFallback = () => resolve({ onChatLinkClick: (e, c) => { fallbackDispatched.push([e.target.getAttribute('href'), c.sessionId]); return true } }) }),
+        noteClientError: () => {},
+      },
+    )
+    const evFallback = makeEvent('https://example.com/fallback-pref')
+    assert.equal(handleFallback(evFallback, makeCtx().ctx), true)
+    assert.equal(evFallback.defaultPrevented, true)
+    resolveFallback()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(fallbackDispatched, [['https://example.com/fallback-pref', 'b1']])
+  } finally {
+    delete globalThis[Symbol.for('dsb:link-pref')]
+    globalThis.localStorage = prevStorage
+  }
 
   // Case 1b: If context changes while chunk loads (onChatLinkClick returns false), safe URLs open
   // externally via canonical openSafeExternalLink while blocked URLs report error and never open externally.

@@ -726,6 +726,21 @@ test('a stalled download-fallback open settles at the navigation bound so the pa
     assert.equal(ui.getSnapshot().view, 'details')
     assert.equal((await ctl.actions.browserOpenUrlResult('a', 'https://example.org/', true)).ok, false)
     assert.equal(tabId, pendingTab, 'disabled browser does not create another native tab')
+
+    // Calling cancelPendingOpen (e.g. from openPanel) cancels a pending downloadFallback open
+    // so neither the 8s provisional timer nor final completion hijacks ui.view back to 'browser'.
+    roster.set({ ...roster.getSnapshot(), browser: true })
+    ui.set({ details: 'a', view: 'details' })
+    const canceledByOpenPanel = ctl.actions.browserOpenUrlResult('a', 'https://example.net/', true)
+    await tick()
+    ctl.cancelPendingOpen()
+    ui.set({ details: 'a', view: 'workspace' })
+    t.mock.timers.tick(8_000)
+    await tick()
+    assert.equal(ui.getSnapshot().view, 'workspace', 'canceled downloadFallback provisional reveal must not hijack restored panel')
+    release(true)
+    assert.deepEqual(await canceledByOpenPanel, { ok: true })
+    assert.equal(ui.getSnapshot().view, 'workspace', 'canceled downloadFallback completion must not hijack restored panel')
   } finally {
     stop()
   }

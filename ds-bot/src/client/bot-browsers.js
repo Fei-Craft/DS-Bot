@@ -846,8 +846,9 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
           }))
         }
         await closeTab(target.ownerId, tabId).catch(() => {})
+        const activeAfterClose = tabs.getSnapshot()[target.ownerId]?.active
         if (wasActive && prevActive && tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)
-          && tabs.getSnapshot()[target.ownerId]?.active !== prevActive) {
+          && (activeAfterClose === tabId || !activeAfterClose)) {
           activate(target.ownerId, prevActive)
         }
         const remainingIds = tabs.getSnapshot()[target.ownerId]?.ids

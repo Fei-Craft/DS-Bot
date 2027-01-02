@@ -82,9 +82,11 @@ export function handleChatLinkClick(event, ctx) {
   const loading = loadSidebarLinks()
   const href = pendingMarkdownHref(event)
   if (!href) return false
-  let pref = 'sidebar'
-  try { pref = globalThis.localStorage?.getItem?.('ds-bot:chat-link-opening') === 'system' ? 'system' : 'sidebar' } catch {}
-  if (pref !== 'sidebar') return false
+  try {
+    const store = globalThis.localStorage
+    const fb = globalThis[Symbol.for('dsb:link-pref')]
+    if ((fb?.store === store ? fb.value : store?.getItem?.('ds-bot:chat-link-opening')) === 'system') return false
+  } catch {}
   const s = ctx?.snapshots
   const roster = s?.roster?.()
   const shown = s?.shown?.()

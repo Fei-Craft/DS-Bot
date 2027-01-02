@@ -25,6 +25,7 @@ const entryCode = `
   export { h, createRoot, flushSync, MarkdownText }
   export { interceptChatLinkClick, onClassicPreviewClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge } from './ui/src/sidebar-links.js'
   export { CHAT_LINK_OPENING, readChatLinkOpening, writeChatLinkOpening } from '../ds-bot/src/client/chat-link-pref.js'
+  export { isAppHost } from '../ds-bot/src/shared/sidebar-link-url.js'
   export { indexRoster } from '../ds-bot/src/client/sources.js'
   export function ChatFlow({ botId, actions, origin, preference, children }) {
     return h('div', {
@@ -58,7 +59,7 @@ const {
   h, createRoot, flushSync, MarkdownText, ChatFlow,
   interceptChatLinkClick, onClassicPreviewClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge,
   CHAT_LINK_OPENING, readChatLinkOpening, writeChatLinkOpening,
-  indexRoster,
+  indexRoster, isAppHost,
 } = mod
 
 const ORIGIN = 'http://127.0.0.1:4123'
@@ -340,6 +341,8 @@ test('unsafe URLs are never routed to the sidebar or its external fallback', asy
     'http://[64:ff9b::169.254.169.254]/x',
     'http://[::ffff:127.0.0.2]:4123/',
     'http://[::127.0.0.1]:4123/',
+    'http://[::ffff:0:7f00:1]:4123/',
+    'http://[::ffff:0:0:0]:4123/',
     'https://bots.local/b1',
     'https://bot.mention.invalid/b1',
     'javascript:alert(1)',
@@ -352,6 +355,8 @@ test('unsafe URLs are never routed to the sidebar or its external fallback', asy
   assert.equal(sidebarLinkUrl('https://example.com/\u0001', ORIGIN), null)
   assert.equal(sidebarLinkUrl('https://example.com/'), null)
   assert.equal(sidebarLinkUrl('https://example.com/', ORIGIN), 'https://example.com/')
+  assert.equal(isAppHost({ hostname: '[::1%25lo]', port: '4123' }, ORIGIN), true, 'IPv6 loopback with zone id must match app host')
+  assert.equal(isAppHost({ hostname: '[::ffff:0:7f00:1%25eth0]', port: '4123' }, ORIGIN), true, 'SIIT IPv4-translated loopback with zone id must match app host')
 
   const { actions, calls } = actionsWith()
   for (const href of ['http://user:pass@example.com/x', 'http://169.254.169.254/', 'http://127.0.0.1:4123/']) {

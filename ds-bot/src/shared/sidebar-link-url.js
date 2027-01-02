@@ -1,19 +1,31 @@
-import { isMetadataHost } from './browser-url-policy.js'
+import { canonicalizeHost, isMetadataHost, parseIpv6Bytes } from './browser-url-policy.js'
 
-const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]', '[::ffff:0:0]'])
 const MENTION_HOSTS = new Set(['bots.local', 'bot.mention.invalid'])
-const hostName = url => url.hostname.replace(/\.$/u, '').toLowerCase()
+const hostName = url => canonicalizeHost(url.hostname)
+
+function isLoopbackOrUnspecifiedHost(host) {
+  if (!host) return false
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0' || host.startsWith('127.')) return true
+  const v6 = parseIpv6Bytes(host)
+  if (!v6) return false
+  for (let i = 0; i < 8; i += 1) if (v6[i] !== 0) return false
+  const isAllZero = v6.every(b => b === 0)
+  if (isAllZero) return true
+  const isLoopbackV6 = v6.slice(0, 15).every(b => b === 0) && v6[15] === 1
+  if (isLoopbackV6) return true
+  const isV4Mapped = v6[8] === 0 && v6[9] === 0 && v6[10] === 0xff && v6[11] === 0xff
+  const isV4Compat = v6[8] === 0 && v6[9] === 0 && v6[10] === 0 && v6[11] === 0
+  const isV4Translated = v6[8] === 0xff && v6[9] === 0xff && v6[10] === 0 && v6[11] === 0
+  if (!isV4Mapped && !isV4Compat && !isV4Translated) return false
+  return v6[12] === 127 || (v6[12] === 0 && v6[13] === 0 && v6[14] === 0 && v6[15] === 0)
+}
 
 export function isAppHost(url, origin) {
   if (!URL.canParse(origin)) return false
   const base = new URL(origin)
   if (url.port !== base.port) return false
   const name = hostName(url)
-  return name === hostName(base)
-    || LOOPBACK.has(name)
-    || name.endsWith('.localhost')
-    || name.startsWith('127.')
-    || /^\[::(?:ffff:)?7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/u.test(name)
+  return name === hostName(base) || isLoopbackOrUnspecifiedHost(name)
 }
 
 export const credentialFree = url => url.username === '' && url.password === ''

@@ -11,7 +11,7 @@ function parseIpv4Parts(host) {
   return parts.every(n => n >= 0 && n <= 255) ? parts : null
 }
 
-function parseIpv6Bytes(address) {
+export function parseIpv6Bytes(address) {
   if (!address || !address.includes(':')) return null
   const halves = address.split('::')
   if (halves.length > 2) return null
@@ -48,7 +48,7 @@ function parseIpv6Bytes(address) {
   return bytes
 }
 
-function canonicalizeHost(hostname) {
+export function canonicalizeHost(hostname) {
   const bare = String(hostname ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/u, '').replace(/\.$/u, '')
   if (!bare) return ''
   try {
