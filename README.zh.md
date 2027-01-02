@@ -4,7 +4,7 @@
 
 **官网：[dsbot.app](https://dsbot.app)** · [English](README.md) | 中文 · [文档导航](docs/README.md) · [愿景](docs/vision.zh.md) · [已知问题](docs/known-issues.zh.md) · [参与开发](CONTRIBUTING.zh.md)
 
-![版本](https://img.shields.io/badge/版本-v0.4.15-blue) ![DSH](https://img.shields.io/badge/DSH-0.4.0--rc.1-4D6BFE) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
+![版本](https://img.shields.io/badge/版本-v0.5.0-blue) ![DSH](https://img.shields.io/badge/DSH-0.4.0--rc.1-4D6BFE) ![许可](https://img.shields.io/badge/许可-Apache_2.0-green)
 
 DS Bot 是一个基于 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（简称 DSH）的开源项目，提供独立桌面应用和 DSH 插件两种形态。它将 DSH 转化为一支持久化的 Bot 团队，你可以创建、交流并与它们一起工作。
 
@@ -51,7 +51,7 @@ npx @deepseek-ai/dsh@0.4.0-rc.1 web
 
 **回收站（默认关闭）**：在 `bot` 的 `config` 里写 `recycleBin: true` 并重启后，Bot 用 `rm`、`del`、`Remove-Item` 或补丁里的 `Delete File` 删除工作目录中的文件时，文件会移到数据目录的 `trash/`，而不是直接删除。不写这一项或设为 `false` 时，仍是原来的直接删除。详见 [ds-bot/README.md](ds-bot/README.md#configuration)。
 
-**设置**打开就是一个输入框：用自己的话说想改什么，逐项看清改动，一起应用或撤销。右侧按钮在同一个输入框下展开所有设置页，从**概览**开始（待处理事项、团队卡片、近 7 天用量）；在任意页面按 `⌘K` / `Ctrl+K` 回到输入框，直达任意设置项、Bot、群聊或模型。**通用**在「通用 / 快捷键」页签间切换，其余多分区大类在一页内滚动并附顶部锚点：
+**设置**默认打开完整设置页并停在**概览**（待处理事项、团队卡片、近 7 天用量），顶部保留统一输入框：可以直接搜索，也可以用自己的话说想改什么、逐项看清改动后一起应用或撤销。若偏好简洁输入条，可在**设置 → 通用**关闭「默认展开完整设置页」；在任意页面按 `⌘K` / `Ctrl+K` 回到输入框，直达任意设置项、Bot、群聊或模型。**通用**在「通用 / 快捷键」页签间切换，其余多分区大类在一页内滚动并附顶部锚点：
 
 - **账号**：DS Bot 云账号与 DSH 账号
 - **通用**与**外观**（通用 · 快捷键；实时预览、8 种界面语言、主题、布局与动效）
@@ -70,9 +70,9 @@ npx @deepseek-ai/dsh@0.4.0-rc.1 web
 
 ### Bot
 
-每个 Bot 都是持久化身份，对外始终只有一条连续对话——没有会话列表，也不用手动切会话或开新会话。上下文快满时系统自动压缩或换段，历史记录持续可读可搜。每个 Bot 拥有自己保存的配置（模型、思考强度、指令、工作文件夹和权限预设），不同于 DSH 的安装 profile。
+每个 Bot 都是持久化身份，对外始终只有一条连续对话——没有会话列表，也不用手动切会话或开新会话。上下文快满时系统自动压缩或换段，历史记录持续可读可搜。隔了很久再来聊新的事，Bot 会自己换到新的一段；接着原来的事聊，就留在原处（默认 8 小时，在**设置 → 通用 → 高级**里改）。每个 Bot 拥有自己保存的配置（模型、思考强度、指令、工作文件夹和权限预设），不同于 DSH 的安装 profile。
 
-**工作模式**默认是**直接执行**。使用内置模型的 Bot 可以选择**路由模式**，每项独立工作在单独的工作会话中执行，主对话仍能接话。确认切换后开启新段，旧记录保留。在**设置 → 通用 → Worker 路由配置**里可以指定团队默认执行器，并为不同模型和本地 Agent 设置命名档位。单个 Bot 可以另选默认执行器。
+**工作模式**默认是**直接执行**。使用内置模型的 Bot 可以选择**路由模式**，每项独立工作在单独的工作会话中执行，主对话仍能接话。确认切换后开启新段，旧记录保留。在**设置 → 通用 → 工作会话**里可以指定团队默认执行器，并为不同模型和本地 Agent 设置命名档位。单个 Bot 可以另选默认执行器。
 
 每个 Worker 都有独立的 DSH 会话。使用本地 Agent 档位时，现有适配器连接 CLI 自己的会话，追问延续原任务，不共享主对话历史。每个 Bot 同时最多运行 4 项，团队合计 8 项，其余工作自动排队。单批接受 2–16 项，更大的批次需要拆分。主对话换段不会取消工作，也不会改变结果的接收方。
 
@@ -131,7 +131,7 @@ Main Bot 是你的团队总管，拥有创建和修改其他 Bot、管理群聊�
 - **设置 → 扩展 → 连接器**：接入 GitHub、X、Gmail、QQ 邮箱、163 等邮箱及远程 MCP 服务（支持浏览器 OAuth 登录或固定 Header/Key），或从 Claude Desktop、Cursor、VS Code 导入配置。凭据存在受保护/可加密的密钥库中（**设置 → 工具 → 密钥**，可选接入 1Password CLI），发邮件默认需要确认。
 - **设置 → 工具 → 能力**：管理团队共享的 MCP 服务、技能和能力包。每个 Bot 可按项设为**常驻**（每轮加载）、**清单**（提示词仅占一行索引，任务需要时由 Bot 用 `use_pack` / `drop_pack` 按会话装卸）或**关**；Bot 添加的本地命令必须经你批准才能运行。
 - **设置 → 扩展 → 插件**：管理内置插件（如 Bot Browser）、浏览插件目录并启用界面或主题扩展。详见 [`docs/plugin-development.md`](docs/plugin-development.md)。
-- **代码模式**：Bot 把多次工具调用合并到一个脚本里完成，不常用的工具按需查找。默认开启（**Layered**），每个 Bot 可以换别的模式或关闭。要对没有单独设置过模式的 Bot 全部关闭，在当前 profile 的 `bot` 行（`cordis.patch.yml`）中设置 `config.codeMode.enabled: false` 并重启。详见 [`docs/plans/2026-12-21-code-mode-v3.md`](docs/plans/2026-12-21-code-mode-v3.md)。
+- **代码模式**：Bot 在单次脚本中编排工具调用，交互/控制类工具保持直调，长尾工具通过 `tool_search` 按需查找。默认开启，作为 DS Bot 唯一的工具执行架构（无需在界面中切换模式）。如需在宿主机层临时关闭排查兼容问题，可在当前 profile 的 `bot` 行（`cordis.patch.yml`）中设置 `config.codeMode.enabled: false` 并重启。详见 [`docs/plans/2026-12-21-code-mode-v3.md`](docs/plans/2026-12-21-code-mode-v3.md)。
 
 ### 联网搜索与 DeepSeek 服务
 

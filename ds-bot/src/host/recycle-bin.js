@@ -656,7 +656,7 @@ function scanCommand(command, tool = 'bash') {
     const stdinRedirs = redirections.filter(r => r.fd === 0)
     if (stdinRedirs.length === 0) return
     for (let idx = start; idx < end; idx += 1) {
-      segments[idx].redirections = [...stdinRedirs, ...segments[idx].redirections]
+      segments[idx].groupRedirections = [...stdinRedirs, ...(segments[idx].groupRedirections ?? [])]
     }
   }
   const popGroup = (expectedKind) => {
@@ -1374,12 +1374,7 @@ function interpreterScriptSource(name, rest) {
   return { stdin: true }
 }
 
-function stdinRedirect({ redirections, piped }, inheritedStdin) {
-  const opaque = { opaqueInput: true }
-  const initial = piped ? opaque : inheritedStdin
-  if (!redirections?.length) return initial
-  const sources = new Map()
-  if (initial !== undefined) sources.set(0, initial)
+function applyRedirections(sources, redirections, opaque) {
   for (const redirect of redirections) {
     if (redirect.herestring || redirect.heredoc) sources.set(redirect.fd, redirect)
     else if (redirect.duplicate && /^\d+-?$/.test(redirect.text)) {
@@ -1392,6 +1387,17 @@ function stdinRedirect({ redirections, piped }, inheritedStdin) {
       if (redirect.stderr) sources.set(2, opaque)
     }
   }
+}
+
+function stdinRedirect({ redirections, groupRedirections, piped }, inheritedStdin) {
+  const opaque = { opaqueInput: true }
+  if (!groupRedirections?.length && !redirections?.length) return piped ? opaque : inheritedStdin
+  const sources = new Map()
+  if (inheritedStdin !== undefined) sources.set(0, inheritedStdin)
+  // Bash precedence: outer group default < direct pipeline input < command's own redirections.
+  if (groupRedirections?.length) applyRedirections(sources, groupRedirections, opaque)
+  if (piped) sources.set(0, opaque)
+  if (redirections?.length) applyRedirections(sources, redirections, opaque)
   return sources.get(0)
 }
 

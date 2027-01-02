@@ -3293,3 +3293,20 @@ test('terminal_open inspects args and concurrent terminal_send calls serialize p
   assert.equal(secondDelegated, false, 'combined split rm command must not be delegated')
   assert.equal(existsSync(victim), true)
 })
+
+test('inner pipeline overrides outer group stdin redirection so piped nested shells cannot bypass recycle bin', () => {
+  // Inner pipe overrides outer group here-string in Bash: `bash` reads the piped `rm`, not `'echo ok'`.
+  const pipedInGroup = classifyCommand("(echo 'rm secret.txt' | bash) <<< 'echo ok'", { tool: 'bash' })
+  assert.equal(pipedInGroup.action, 'refuse', 'outer group <<< must not mask inner pipeline into bash')
+
+  const bracePiped = classifyCommand("{ echo 'rm secret.txt' | bash; } <<< 'echo ok'", { tool: 'bash' })
+  assert.equal(bracePiped.action, 'refuse', 'outer brace-group <<< must not mask inner pipeline into bash')
+
+  // Nested group redirections: inner group here-string overrides outer group here-string.
+  const nestedGroup = classifyCommand("((bash) <<< 'rm secret.txt') <<< 'echo ok'", { tool: 'bash' })
+  assert.notEqual(nestedGroup.action, 'passthrough', 'inner group <<< rm must not be masked by outer group <<< echo ok')
+
+  // Command's own local redirection still overrides both inner pipeline and outer group default.
+  const localOverridesPipe = classifyCommand("(echo 'rm secret.txt' | bash <<< 'echo ok') <<< 'rm other.txt'", { tool: 'bash' })
+  assert.equal(localOverridesPipe.action, 'passthrough', 'command local <<< echo ok overrides inner pipe and outer group')
+})
