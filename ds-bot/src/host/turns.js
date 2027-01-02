@@ -462,7 +462,7 @@ export function install(rt) {
 
   const forgetIdleTurn = (id, entry) => {
     if (entry.turn === undefined && entry.carry === undefined && entry.pending === undefined
-      && entry.pendingUserInput !== true && !entry.roomDeliveries?.size) live.delete(id)
+      && entry.pendingUserInput !== true && !entry.roomDeliveries?.size && !entry.claimed?.length) live.delete(id)
   }
 
   // Between turn/end and inbox admission neither the old turn nor the queue owns the call.
@@ -2523,6 +2523,9 @@ export function install(rt) {
 
   const isBareHandoff = info => info?.handoff === true && info.resume !== true
   const isNoticeOrHandoff = info => info?.handoffNotice === true || isBareHandoff(info)
+  // Room claims recorded before a shared handoff/notice message still own the exchange
+  // until they are admitted; they must survive the handoff turn's own end.
+  const preHandoffRoomClaims = new WeakSet()
   // A notice borrows the exchange id for cleanup, but never answers the forwarded call.
   const distinctTurnSource = (info, source) => source.exchangeId !== info?.exchangeId
     || (source.role === 'room' && isNoticeOrHandoff(info))
@@ -2598,27 +2601,37 @@ export function install(rt) {
         const folder = rt.sessionFolder?.(agent.session)
         let opened = false
         let bareHandoffSource
-        const hasBareHandoffEvent = activeEvents.slice(1).some(ev => ev?.type === 'user/message' && isBareHandoff(ev.data?.source))
         for (const ev of activeEvents.slice(1)) {
           if (ev?.type === 'user/message') {
             const source = ev.data?.source
             if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) continue
             entry.hadUserMessage = true
             if (isBareHandoff(source)) {
-              if (!opened) bareHandoffSource = source
-              else if (entry.backgroundNotice && !entry.info) entry.info = { ...source, handoffNotice: true }
+              if (!opened) {
+                if (bareHandoffSource && bareHandoffSource.exchangeId !== source.exchangeId) {
+                  rt.noteOrphanedHandoffExchange?.(sessionId, bareHandoffSource)
+                }
+                bareHandoffSource = source
+              } else if (entry.backgroundNotice && !entry.info) entry.info = { ...source, handoffNotice: true }
               else rt.noteOrphanedHandoffExchange?.(sessionId, source)
             } else if (backgroundNotice(source) && !opened && isGroupMemberSession(sessionId, bareHandoffSource)) {
               opened = true
               entry.opened = true
               entry.answers = true
               // The live path only marks a standalone notice when it does not continue the
-              // member's active room work. After a reload the attribution maps are empty, so
-              // fall back to the member's active room work from the persisted work state.
-              const continuesWork = bareHandoffSource === undefined && !hasBareHandoffEvent && entry.info === undefined
-                && (noticeWorkIdFor(sessionId, source, ev) !== undefined || rt.activeRoomBatchKey?.(sessionId) !== undefined)
+              // member's active room work. Attribution is process-local, so a reload only
+              // keeps the work reply when the notice still names that work; otherwise the
+              // notice must stay isolated instead of taking over an unrelated active work.
+              const continuesWork = entry.info === undefined && noticeWorkIdFor(sessionId, source, ev) !== undefined
               entry.backgroundNotice = !continuesWork
-              if (bareHandoffSource) entry.info = { ...bareHandoffSource, handoffNotice: true }
+              if (bareHandoffSource) {
+                if (continuesWork) {
+                  rt.noteOrphanedHandoffExchange?.(sessionId, bareHandoffSource)
+                  bareHandoffSource = undefined
+                } else {
+                  entry.info = { ...bareHandoffSource, handoffNotice: true }
+                }
+              }
             } else if (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND) {
               entry.opened = true
               entry.answers = true
@@ -3346,11 +3359,11 @@ export function install(rt) {
     if (info == null || info.kind !== SOURCE_KIND || info.role !== 'room') return undefined
     if (typeof info.exchangeId !== 'string' || info.exchangeId === '') return undefined
     if (typeof info.roomId !== 'string' || info.roomId === '') return undefined
-    const owner = rt.groupOwners.get(sessionId)
+    const owner = groupMemberOwner(sessionId, info)
     if (owner === undefined) return undefined
     const waiter = roomWaiters.get(info.exchangeId)
     if (waiter === undefined) return undefined
-    if (waiter.sessionId !== sessionId
+    if (!ownsRoomWaiter(waiter, sessionId, owner)
       || waiter.botId !== owner.botId
       || waiter.roomId !== owner.roomId
       || waiter.roomId !== info.roomId) {
@@ -3368,7 +3381,7 @@ export function install(rt) {
   )
   const claimTrigger = (sessionId, entry, info, { touchWaiter = true } = {}) => {
     entry.info = info
-    if (rt.groupOwners.has(sessionId)) {
+    if (groupMemberOwner(sessionId, info) !== undefined) {
       if (info.role === 'room') {
         roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
         const matched = matchRoomWaiterForClaim(sessionId, info)
@@ -4286,7 +4299,9 @@ export function install(rt) {
     if (source.coordWorkId !== undefined && (typeof source.exchangeId !== 'string' || source.exchangeId === '')) return
     const entry = liveOf(id)
     const list = entry.claimed ??= []
-    if (source.exchangeId !== undefined && list.some(item => item.exchangeId === source.exchangeId)) return
+    const isHandoffLike = item => item?.role === 'handoff' || item?.handoff === true || item?.handoffNotice === true
+    if (source.exchangeId !== undefined && list.some(item => item.exchangeId === source.exchangeId
+      && !(source.role === 'room' && isHandoffLike(item)))) return
     list.push(source)
   })
 
@@ -4783,10 +4798,16 @@ export function install(rt) {
       }
     }
     if (source?.kind === SOURCE_KIND && Array.isArray(entry.claimed) && entry.claimed.length > 0) {
+      const keepRoomClaims = source?.role === 'handoff' || source?.handoff === true || source?.handoffNotice === true
       if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
-        entry.claimed = entry.claimed.filter(item => item.exchangeId !== source.exchangeId)
+        entry.claimed = entry.claimed.filter(item => item.exchangeId !== source.exchangeId || (keepRoomClaims && item.role === 'room'))
+        if (keepRoomClaims) {
+          for (const item of entry.claimed) {
+            if (item.exchangeId === source.exchangeId && item.role === 'room') preHandoffRoomClaims.add(item)
+          }
+        }
       } else {
-        const idx = entry.claimed.findIndex(item => typeof item.exchangeId !== 'string' || item.exchangeId === '')
+        const idx = entry.claimed.findIndex(item => (typeof item.exchangeId !== 'string' || item.exchangeId === '') && !(keepRoomClaims && item.role === 'room'))
         if (idx !== -1) entry.claimed.splice(idx, 1)
       }
     }
@@ -4880,13 +4901,20 @@ export function install(rt) {
       // A notice wakes the turn in either order, without adopting the handoff's work.
       // A standalone notice that continues the member's active room work is an
       // ordinary work reply, not a handoff notice: it settles the work and its files.
-      const continuesWork = entry.info === undefined && noticeWorkIdFor(id, source, event) !== undefined
+      // The same applies when a bare handoff opened the turn first.
+      const continuesWork = (entry.info === undefined || isBareHandoff(entry.info))
+        && noticeWorkIdFor(id, source, event) !== undefined
       entry.backgroundNotice = (!entry.answers || entry.backgroundNotice) && !continuesWork
       entry.opened = true
       entry.answers = true
       if (isBareHandoff(entry.info)) {
         unmarkExchangeTurn(id, entry.turn)
-        entry.info = { ...entry.info, handoffNotice: true }
+        if (continuesWork) {
+          rt.noteOrphanedHandoffExchange?.(id, entry.info)
+          entry.info = undefined
+        } else {
+          entry.info = { ...entry.info, handoffNotice: true }
+        }
       }
       if (activity[id] === undefined) setActivity(id, 'thinking')
     } else if (isHumanUserInput && Number.isInteger(event.data?.turn) && !groupOwner && !rt.taskOwners?.has(id)) {
@@ -5494,7 +5522,7 @@ export function install(rt) {
     entry.lastSwitched = snap.switched
     entry.askedBackWork = undefined
     entry.lastAskedBackWork = snap.askedBackWork
-    entry.claimed = []
+    entry.claimed = (entry.claimed ?? []).filter(item => preHandoffRoomClaims.has(item))
     entry.claimedUser = []
     entry.replayingLostTurn = false
     entry.joined = []
@@ -6267,9 +6295,12 @@ export function install(rt) {
       ? { ...rawFailure, code: rawFailure.code === REQUEST_TOO_LARGE ? REQUEST_TOO_LARGE : 'CONTEXT_WINDOW_EXCEEDED' }
       : rawFailure
     // A host reload replays pre-step claims. Do not terminate their durable calls.
-    const claimedRoomSources = reason?.reason?.kind === 'disposed' ? [] : snap.claimed.filter(
+    const uncommittedRoomSources = reason?.reason?.kind === 'disposed' ? [] : snap.claimed.filter(
       source => source?.role === 'room' && distinctTurnSource(snap.info, source),
     )
+    const claimedRoomSources = isNoticeOrHandoff(snap.info)
+      ? uncommittedRoomSources.filter(source => !preHandoffRoomClaims.has(source))
+      : uncommittedRoomSources
     if (!snap.switched) {
       for (const source of snap.claimed) {
         if (typeof source?.exchangeId === 'string' && source.exchangeId !== '') {

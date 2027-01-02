@@ -1727,3 +1727,233 @@ for (const mode of ['bare', 'handoffNotice']) {
     assert.notEqual(rt.coordDb.getWork(work.workId).status, 'done')
   })
 }
+
+// R12: findings from the 03:59 Auto-Review on f7001130.
+
+test('R12: a work-continuing notice reply keeps its work while an earlier orphaned handoff is flushed during publication', async t => {
+  const { host, callMessage, work } = await openLongDelegation(t)
+  const { rt } = host
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-r12-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'report.txt')
+  writeFileSync(path, 'report')
+  host.emitScoped('gb', 'subagent/start', { id: 'sub1', runId: 'r1', provider: 'spawn', local: true })
+  const progress = t.mock.method(rt, 'lateRoomReply')
+  host.finish('gb', 'Waiting for the subagent')
+  await settle(() => progress.mock.callCount() === 1, 3000, 'turn 1 late reply started')
+  await progress.mock.calls[0].result
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+  assert.equal(rt.noteOrphanedHandoffExchange('gb', handoffFor(callMessage.source.exchangeId)), true)
+  let orphanResolved = 0
+  rt.roomWaiters.set(callMessage.source.exchangeId, { slot: { workId: work.workId }, resolve: () => { orphanResolved += 1 }, fail: () => {} })
+  host.emitScoped('gb', 'subagent/end', { id: 'sub1', runId: 'r1', provider: 'spawn', local: true, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'reviewed' }] })
+  host.beginWithSource('gb', { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent sub1 finished.', senderSessionId: 'sub1' })
+  host.emit('gb', 'deliverables/presented', { files: [{ path }] })
+  host.finish('gb', 'Subagent reviewed the report')
+  await settle(() => rt.coordDb.getWork(work.workId).status !== 'running', 3000, 'notice settles the work')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+  const line = rt.roomOf('r1').log.find(l => l.text?.includes('Subagent reviewed the report'))
+  assert.ok(line, 'the continuing notice reply must reach the room')
+  assert.ok(line.presented?.some(file => file.path === path), 'presented files must stay with the reply')
+  await settle(() => orphanResolved === 1, 3000, 'orphaned handoff settles after publishing')
+  assert.equal(host.warnings.some(w => w.includes('late room reply dropped because work')), false, 'publication must not be preempted by orphan cleanup')
+})
+
+test('R12: a non-room continuation queued for a work keeps it alive during orphan cleanup', async t => {
+  const { host, bare, work } = await switchedCall(t)
+  const { rt } = host
+  rt.liveOf('gb-2').later = [{ info: { kind: SOURCE_KIND, role: 'answer', work: work.workId, exchangeId: 'follow-up' } }]
+  assert.ok(rt.noteOrphanedHandoffExchange('gb-2', bare))
+  await rt.flushOrphanedHandoffExchanges('r1', 'b')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+})
+
+for (const kind of ['subagent-settled', 'tool-jobs']) {
+  for (const handoffFirst of [true, false]) {
+    test('R12: a work-continuing ' + kind + ' notice ' + (handoffFirst ? 'after' : 'before') + ' a bare handoff settles the work and keeps its files', async t => {
+      const { host, callMessage, work } = await openLongDelegation(t)
+      const { rt } = host
+      const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-r12-'))
+      t.after(() => rmSync(dir, { recursive: true, force: true }))
+      const path = join(dir, 'report.txt')
+      writeFileSync(path, 'report')
+      if (kind === 'subagent-settled') {
+        host.emitScoped('gb', 'subagent/start', { id: 'sub1', runId: 'r1', provider: 'spawn', local: true })
+        host.finish('gb', 'Waiting for the subagent')
+        await settle(() => rt.roomOf('r1').log.some(line => line.text?.includes('Waiting for the subagent')), 3000, 'turn 1 progress')
+        host.emitScoped('gb', 'subagent/end', { id: 'sub1', runId: 'r1', provider: 'spawn', local: true, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'reviewed' }] })
+      } else {
+        host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'j1', toolCall: { callId: 'k1' } })
+        host.finish('gb', undefined, { kind: 'aborted', reason: { kind: 'user' } })
+        await new Promise(resolve => setImmediate(resolve))
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+      host.emit('gb', 'deliverables/presented', { files: [{ path }] })
+      await forwardWriterCall(host, callMessage)
+      const bare = handoffFor(callMessage.source.exchangeId)
+      const notice = kind === 'subagent-settled'
+        ? { kind, form: 'notice', summary: 'Background subagent sub1 finished.', senderSessionId: 'sub1' }
+        : { kind, form: 'notice', jobId: 'j1' }
+      host.beginWithSource('gb-2', handoffFirst ? bare : notice)
+      host.emit('gb-2', 'user/message', { source: handoffFirst ? notice : bare, content: [] })
+      host.finish('gb-2', 'Background work finished')
+      await settle(() => rt.coordDb.getWork(work.workId).status !== 'running', 3000, 'notice settles the work')
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+      const line = rt.roomOf('r1').log.find(l => l.text?.includes('Background work finished'))
+      assert.ok(line, 'the continuing notice reply must reach the room')
+      assert.ok(line.presented?.some(file => file.path === path), 'presented files must stay with the reply')
+    })
+  }
+}
+
+test('R12: a claim on an archived member part records room activity instead of own-chat exchange turns', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await startHost(t)
+  const { rt } = host
+  host.round('archived-claim', host.say('@Writer report'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const source = host.agentOf('gb').calls[0].source
+  const waiter = rt.roomWaiters.get(source.exchangeId)
+  assert.ok(waiter, 'the round waiter must exist')
+  host.emit('gb', 'turn/start', { turn: 1 })
+  await switchWriterPart(host)
+  const activity = t.mock.method(waiter, 'recordActivity')
+  const touched = t.mock.method(waiter, 'touchOnClaim')
+  host.emit('gb', 'user/message', { source, content: [{ type: 'text', text: 'Forwarded call' }] })
+  assert.equal(activity.mock.callCount(), 1)
+  assert.equal(activity.mock.calls[0].arguments[0], 1)
+  assert.equal(touched.mock.callCount(), 1)
+  assert.equal(rt.state.exchangeTurns?.gb, undefined, 'archived member claims must not persist own-chat exchange turns')
+})
+
+test('R12: a forwarded claim resets the original part\'s room waiter timer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await startHost(t)
+  const { rt } = host
+  host.round('forwarded-claim', host.say('@Writer report'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const source = host.agentOf('gb').calls[0].source
+  const waiter = rt.roomWaiters.get(source.exchangeId)
+  assert.ok(waiter, 'the round waiter must exist')
+  assert.equal(waiter.sessionId, 'gb')
+  await switchWriterPart(host)
+  const touched = t.mock.method(waiter, 'touchOnClaim')
+  host.emit('gb-2', 'turn/start', { turn: 1 })
+  host.emit('gb-2', 'user/message', { source, content: [{ type: 'text', text: 'Forwarded call' }] })
+  assert.equal(touched.mock.callCount(), 1)
+})
+
+test('R12: reload adoption records the first of two bare handoffs before any opening message', async t => {
+  const { host, rt, exchangeId, waiter, workId } = await waitingWriter(t, { acknowledge: false })
+  rt.live.clear()
+  const agent = host.agentOf('gb-2')
+  agent.status = 'running'
+  agent.session.snapshotEvents = () => [
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'user/message', data: { content: [], source: handoffFor(exchangeId) } },
+    { type: 'user/message', data: { content: [], source: handoffFor('second-exchange') } },
+  ]
+  host.ctx.get('agents').list = () => [agent]
+  await rt.adoptLiveTurnMaps()
+  assert.equal(rt.live.get('gb-2')?.info?.exchangeId, 'second-exchange')
+  const resolved = t.mock.method(waiter, 'resolve')
+  await rt.flushOrphanedHandoffExchanges('r1', 'b')
+  assert.equal(rt.roomWaiters.has(exchangeId), false)
+  assert.equal(resolved.mock.callCount(), 1)
+  assert.equal(rt.coordDb.getWork(workId).status, 'needs_verification')
+})
+
+test('R12: reload adoption keeps an unrelated standalone notice from settling active work or taking its files', async t => {
+  const { host, work } = await openLongDelegation(t)
+  const { rt, ctx } = host
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-r12-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'report.txt')
+  writeFileSync(path, 'report')
+  rt.live.clear()
+  const agent = host.agentOf('gb')
+  agent.status = 'running'
+  agent.session.snapshotEvents = () => [
+    { type: 'turn/start', time: Date.now(), data: { turn: 2 } },
+    { type: 'user/message', time: Date.now(), data: { content: [{ type: 'text', text: 'task' }], source: { kind: 'agent-message', form: 'notice', summary: 'Unrelated background notice.' } } },
+  ]
+  const origGet = ctx.get?.bind(ctx)
+  ctx.get = name => (name === 'agents' ? { list: () => [agent] } : origGet?.(name))
+  await rt.adoptLiveTurnMaps()
+  ctx.get = origGet
+  assert.equal(rt.live.get('gb')?.backgroundNotice, true, 'an unrelated standalone notice must stay isolated after reload')
+  host.emit('gb', 'deliverables/presented', { files: [{ path }] })
+  host.emit('gb', 'assistant/message', { message: { content: [{ type: 'text', text: 'Unrelated background notice' }] } })
+  host.emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await settle(() => host.agentOf('r1').calls.some(m => JSON.stringify(m.content).includes('Unrelated background notice')), 3000, 'notice text reaches the room')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'running', 'an unrelated notice must not settle active room work')
+  const post = host.agentOf('r1').calls.find(m => JSON.stringify(m.content).includes('Unrelated background notice'))
+  assert.ok(post, 'the notice text still reaches the room')
+  assert.equal(post.source.presented, undefined, 'the unrelated notice must not take buffered files')
+})
+
+// R13: reviewer blockers on the DSH claim-before-user-message order and archived claims.
+
+for (const mode of ['error', 'aborted']) {
+  test('R13: shared-exchange bare handoff ' + mode + ' under DSH claim-before-user-message order keeps work running and delivers the real answer once', async t => {
+    const { host, rt, exchangeId, workId } = await waitingWriter(t, { acknowledge: false })
+    rt.live.get('gb').switched = true
+    const roomSource = { ...host.agentOf('gb').calls.at(-1).source }
+    const bare = handoffFor(exchangeId)
+    const handoffMsg = { id: 'm-h1', role: 'user', content: [{ type: 'text', text: '[Handoff]' }], source: bare }
+    const fwdMsg = { id: 'm-fwd', role: 'user', content: [{ type: 'text', text: 'forwarded task' }], source: roomSource }
+    const agent2 = host.agentOf('gb-2')
+    agent2.inbox.nextTurn.push(handoffMsg, fwdMsg)
+    host.emit('gb-2', 'turn/start', { turn: 1 })
+    const fireClaimed = msg => {
+      for (const listener of host.ctx.listeners.get('agent/inbox/claimed') ?? []) listener({ agent: agent2, message: msg, turn: 1 })
+    }
+    fireClaimed(handoffMsg)
+    fireClaimed(fwdMsg)
+    agent2.inbox.nextTurn.length = 0
+    host.emit('gb-2', 'user/message', { content: handoffMsg.content, source: bare })
+    host.emit('gb-2', 'turn/end', { turn: 1, reason: mode === 'error' ? { kind: 'error', error: { code: 'API_ERROR', message: 'provider down' } } : { kind: 'aborted', reason: { kind: 'user' } } })
+    for (let i = 0; i < 12; i += 1) await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rt.coordDb.getWork(workId).status, 'running', 'the handoff turn must leave the shared work for the forwarded call')
+    host.beginWithSource('gb-2', roomSource, 'forwarded room call retry')
+    host.finish('gb-2', 'REAL_SHARED_ANSWER_R13')
+    await settle(() => rt.coordDb.getWork(workId).status !== 'running', 3000, 'real answer settles work')
+    assert.equal(rt.coordDb.getWork(workId).status, 'done')
+    const ledgerLines = rt.roomOf('r1').log.filter(l => l.text?.includes('REAL_SHARED_ANSWER_R13'))
+    const posted = host.agentOf('r1').calls.filter(m => JSON.stringify(m.content).includes('REAL_SHARED_ANSWER_R13'))
+    assert.equal(ledgerLines.length + posted.length, 1, 'the real answer must reach the room exactly once')
+  })
+}
+
+test('R13: archived part keeps a claimed call while an in-flight room delivery settles and delivers the real answer once', async t => {
+  const { host, bare, callMessage, work } = await switchedCall(t)
+  const { rt } = host
+  assert.equal(rt.noteOrphanedHandoffExchange('gb-2', bare), true)
+  const turnYSource = { ...callMessage.source, exchangeId: 'turn-y-exchange' }
+  host.beginWithSource('gb', turnYSource)
+  const pending = Promise.withResolvers()
+  const origDeliver = rt.deliver
+  rt.deliver = args => args.retried === true ? pending.promise : origDeliver(args)
+  try {
+    host.finish('gb', "I'll check the logs.")
+    const agentGb = host.agentOf('gb')
+    for (const listener of host.ctx.listeners.get('agent/inbox/claimed') ?? []) {
+      listener({ agent: agentGb, message: callMessage, turn: 1 })
+    }
+    assert.equal(rt.live.get('gb')?.claimed?.length, 1, 'the claimed call must be recorded before delivery settles')
+    pending.resolve()
+    for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'running', 'the claimed call must keep the work running while pre-step forwarding is pending')
+    host.beginWithSource('gb-2', callMessage.source, 'forwarded room call X')
+    host.finish('gb-2', 'REAL_ARCHIVED_ANSWER_R13')
+    await settle(() => rt.coordDb.getWork(work.workId).status !== 'running', 3000, 'real answer settles work')
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+    const ledgerLines = rt.roomOf('r1').log.filter(l => l.text?.includes('REAL_ARCHIVED_ANSWER_R13'))
+    const posted = host.agentOf('r1').calls.filter(m => JSON.stringify(m.content).includes('REAL_ARCHIVED_ANSWER_R13'))
+    assert.equal(ledgerLines.length + posted.length, 1, 'the real answer must reach the room exactly once')
+  } finally {
+    rt.deliver = origDeliver
+    pending.resolve()
+  }
+})

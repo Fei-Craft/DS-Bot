@@ -6841,6 +6841,20 @@ export function install(rt) {
 
   // turn/end clears the live entry before the reply or failure finishes publishing.
   const publishingRoomExchanges = new Set()
+  // The publishing turn can name a different exchange (or none) than the orphaned
+  // handoff bound to the same work; keep that work protected until publishing ends.
+  const publishingRoomWorks = new Map()
+  const publishRoomWork = (workId) => {
+    if (typeof workId !== 'string' || workId === '') return
+    publishingRoomWorks.set(workId, (publishingRoomWorks.get(workId) ?? 0) + 1)
+  }
+  const releaseRoomWork = (workId) => {
+    if (typeof workId !== 'string' || workId === '') return
+    const count = publishingRoomWorks.get(workId)
+    if (count === undefined) return
+    if (count <= 1) publishingRoomWorks.delete(workId)
+    else publishingRoomWorks.set(workId, count - 1)
+  }
   const missedExchanges = new Set()
   const rememberMissedExchange = (exchangeId) => {
     if (typeof exchangeId !== 'string' || exchangeId === '') return
@@ -6918,11 +6932,14 @@ export function install(rt) {
   )
   const isExchangeActiveOrQueued = (exchangeId, roomId, botId, workId) => {
     if (typeof exchangeId !== 'string' || exchangeId === '') return false
-    if (publishingRoomExchanges.has(exchangeId) || rt.hasPendingPartSwitch?.(botId, roomId)) return true
+    if (publishingRoomExchanges.has(exchangeId)
+      || (workId !== undefined && publishingRoomWorks.has(workId))
+      || rt.hasPendingPartSwitch?.(botId, roomId)) return true
     const owns = source => source && !(source.handoff === true && source.resume !== true)
-      && (source.exchangeId === exchangeId || (workId !== undefined && source.role === 'room'
+      && (source.exchangeId === exchangeId || (workId !== undefined && (
         // Forwarding can retain the original key, while a queued follow-up has a new one.
-        && (source.workId ?? source.work) === workId))
+        (source.role === 'room' && (source.workId ?? source.work) === workId)
+        || source.work === workId)))
     const holds = turn => owns(turn?.info) || turn?.joined?.some(item => owns(item?.info))
       || turn?.later?.some(item => owns(item?.info))
     const room = roomId !== undefined ? rt.roomOf(roomId) : undefined
@@ -13027,6 +13044,8 @@ export function install(rt) {
     finalizeLateTurnDelivery(info?.exchangeId)
     enterLate(room.id, sessionId)
     if (info?.exchangeId !== undefined) publishingRoomExchanges.add(info.exchangeId)
+    const publishingWorkId = activeWorkIdForSession(sessionId, info)
+    publishRoomWork(publishingWorkId)
     let keepExplicit = false
     const externalInviteReply = externalInviteByExchange(info?.exchangeId) !== undefined
     const turnTrust = isSessionTurnTainted(sessionId, turn) ? 'external_untrusted' : undefined
@@ -13296,6 +13315,7 @@ export function install(rt) {
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (!keepExplicit && info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
       publishingRoomExchanges.delete(info?.exchangeId)
+      releaseRoomWork(publishingWorkId)
       leaveLate(room.id, sessionId)
       void flushOrphanedHandoffExchanges(room.id, member.id).catch(error => rt.warn('ds-bot: flushing orphaned handoff exchanges in %s failed: %s', room.name, error))
       settleAfterLateReply(room)
