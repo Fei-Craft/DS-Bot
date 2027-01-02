@@ -4,7 +4,7 @@ import { ChatsIcon, CheckIcon, ClockIcon, CloseIcon, GoalIcon, MicIcon, Papercli
 import { lineIcon } from './line-icon.js'
 // composer.js ships in the eager bundle; keep MonitorIcon's path local so importing
 // icons-more from the composer never pulls the ds-bot-on-demand chunk into first load.
-const ScreenShareMonitorIcon = lineIcon(['M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z', 'M8 17.5h4', 'M10 14.5v3'])
+export const ScreenShareMonitorIcon = lineIcon(['M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z', 'M8 17.5h4', 'M10 14.5v3'])
 import { canSetGoal } from './goal-model.js'
 import { BotMark } from './mark.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'

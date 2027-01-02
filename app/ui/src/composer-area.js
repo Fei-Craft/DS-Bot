@@ -3,7 +3,7 @@ import { EMPTY_LIST, NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK, NO_CONN_HOOK }
 import { createChunkLoader, createLazyGate } from './retryable-lazy.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
+import { ComposerPlus, ComposerVoice, ScreenShareMonitorIcon } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
   clearDraftIfContentMatches,
@@ -26,15 +26,6 @@ import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowUpIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
-// composer-area is in the eager bundle; MonitorIcon lives in icons-more (on-demand
-// chunk), so inline its 20x20 paths here instead of pulling icons-more into start
-// or adding a new cross-package import from ds-bot/src/client/line-icon.js.
-function ScreenShareMonitorIcon() {
-  return h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-    h('path', { d: 'M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z' }),
-    h('path', { d: 'M8 17.5h4' }),
-    h('path', { d: 'M10 14.5v3' }))
-}
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
@@ -150,6 +141,10 @@ export function attachmentLimitsOf(roster) {
   }
 }
 const isDisconnected = state => (state?.status ?? 'connected') !== 'connected'
+const tooManyImagesText = count => t('Too many images (max {count})', { count })
+const fileTooLargeText = bytes => t('File too large (max {size})', { size: fileSizeText(bytes) })
+const draftSaveFailedText = () => t('Could not save draft — kept in failed sends.')
+const draftChangedText = () => t('Message not sent because the draft changed. Send it again.')
 
 const MemoDesktopQueueDock = memo(DesktopQueueDock)
 const MemoSubagentReadOnlyBar = memo(SubagentReadOnlyBar)
@@ -1349,10 +1344,10 @@ export const Composer = memo(function Composer({
       return
     }
     const { next, oversizedBytes, overBudgetBytes, overImageCount, overImageBytes } = buildAttachmentEntries(list, extraMeta)
-    if (overImageCount > 0) setError(t('Too many images (max {count})', { count: overImageCount }))
+    if (overImageCount > 0) setError(tooManyImagesText(overImageCount))
     else if (overImageBytes > 0) setError(t('Images too large (max {size} total)', { size: fileSizeText(overImageBytes) }))
-    else if (oversizedBytes > 0) setError(t('File too large (max {size})', { size: fileSizeText(oversizedBytes) }))
-    else if (overBudgetBytes > 0) setError(t('File too large (max {size})', { size: fileSizeText(overBudgetBytes) }))
+    else if (oversizedBytes > 0) setError(fileTooLargeText(oversizedBytes))
+    else if (overBudgetBytes > 0) setError(fileTooLargeText(overBudgetBytes))
     else if (skippedDirs > 0) setError(t('Folders cannot be attached as files'))
     else if (next.length > 0) setError(null)
     if (next.length > 0) {
@@ -1638,7 +1633,7 @@ export const Composer = memo(function Composer({
             ...(pendingMeta ? { pendingSend: pendingMeta } : {}),
           })
           if (!lastDraftPersisted) {
-            setError(t('Could not save draft — kept in failed sends.'))
+            setError(draftSaveFailedText())
             return
           }
         }
@@ -1659,12 +1654,12 @@ export const Composer = memo(function Composer({
       const usedCost = currentItems.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
       const addCost = incomingItems.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
       if (usedCost + addCost > limits.maxBatchBytes) {
-        setError(t('File too large (max {size})', { size: fileSizeText(limits.maxBatchBytes) }))
+        setError(fileTooLargeText(limits.maxBatchBytes))
         return
       }
       const totalImages = currentItems.filter(i => i.isImage).length + incomingItems.filter(i => i.isImage).length
       if (limits.maxImagesPerMessage !== null && totalImages > limits.maxImagesPerMessage) {
-        setError(t('Too many images (max {count})', { count: limits.maxImagesPerMessage }))
+        setError(tooManyImagesText(limits.maxImagesPerMessage))
         return
       }
       const totalImageBytes = [...currentItems, ...incomingItems].reduce((sum, item) => sum + (item.isImage && Number.isFinite(item.size) ? item.size : 0), 0)
@@ -1750,7 +1745,7 @@ export const Composer = memo(function Composer({
             canKeepIdentity,
           })
         }
-        setError(t('Could not save draft — kept in failed sends.'))
+        setError(draftSaveFailedText())
         return
       }
       if (willChangeReactState) skipNextSaveRef.current = true
@@ -2345,7 +2340,7 @@ export const Composer = memo(function Composer({
           const frame = await loadScreenShareModule()
           if (!mountedRef.current || chatKeyRef.current !== originChatKey) return
           if (draftEditSeqRef.current !== seq) {
-            setError(t('Message not sent because the draft changed. Send it again.'))
+            setError(draftChangedText())
             return
           }
           let shot = null
@@ -2355,7 +2350,7 @@ export const Composer = memo(function Composer({
           const now = screenShare.getSnapshot()
           if (!mountedRef.current || chatKeyRef.current !== originChatKey) return
           if (draftEditSeqRef.current !== seq) {
-            setError(t('Message not sent because the draft changed. Send it again.'))
+            setError(draftChangedText())
             return
           }
           if (sessionIdRef.current !== originSessionId || (shot !== null && (now.generation !== gen || now.phase !== 'live' || now.chatId !== originChatId))) {
@@ -2365,7 +2360,7 @@ export const Composer = memo(function Composer({
           if (shot !== null) {
             const built = buildAttachmentEntries([shot.file])
             if (built.next.length === 0 || !built.next[0]?.isImage || built.overImageCount || built.overImageBytes || built.oversizedBytes || built.overBudgetBytes) {
-              setError(built.overImageCount ? t('Too many images (max {count})', { count: built.overImageCount })
+              setError(built.overImageCount ? tooManyImagesText(built.overImageCount)
                 : t('Screen share too large. Pause sharing.'))
               return
             }

@@ -134908,6 +134908,9 @@ var GoArrow = () => (0, import_react142.createElement)("svg", { width: 14, heigh
 var MEMORY_NOTICE_MS = 3200;
 var noNews = (select) => select({});
 var noConn = () => null;
+var TAIL_ATTR = "data-bt-following-tail";
+var TO_BOTTOM_SEL = "[data-bt-to-bottom]";
+var isDesktopDoc = () => typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop");
 function useMemoryNotice(ids, useMemoryNews) {
   const seen = useMemoryNews((map) => Math.max(0, ...ids.map((id) => map?.[id]?.seen ?? 0)));
   const [shown, setShown] = (0, import_react142.useState)(false);
@@ -134967,7 +134970,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       lastMounted = mounted2;
       mountedRef.current?.(mounted2);
     };
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) {
+    if (isDesktopDoc()) {
       setPortal(null);
       report(false);
       return void 0;
@@ -135189,7 +135192,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   });
   const suppressOpeningSep = cleanHistory && cleanHistoryMounted;
   (0, import_react142.useEffect)(() => {
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (isDesktopDoc()) return void 0;
     const next = !suppressOpeningSep && opening ? JSON.stringify(opening) : "";
     const style = document.body?.style;
     if (!style) return void 0;
@@ -135329,7 +135332,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const changed = useNews((map) => latestMemoryChange(map, memoryIds));
   const placeholderText = name ? t("Message {name}", { name }) : t("Message");
   (0, import_react142.useEffect)(() => {
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return;
+    if (isDesktopDoc()) return;
     const style = document.body?.style;
     if (!style) return;
     const next = JSON.stringify(placeholderText);
@@ -135353,7 +135356,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   (0, import_react142.useEffect)(() => actions.watchAgentTerminals?.(sessionId), [sessionId]);
   const isRoomHeader = Boolean(room2);
   (0, import_react142.useEffect)(() => {
-    if (!isRoomHeader || typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (!isRoomHeader || isDesktopDoc()) return void 0;
     document.body.dataset.btRoom = "";
     return () => {
       delete document.body.dataset.btRoom;
@@ -135361,7 +135364,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   }, [isRoomHeader]);
   const tintColor = bot === void 0 ? void 0 : bot.color ?? "gray";
   (0, import_react142.useEffect)(() => {
-    if (tintColor === void 0 || typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (tintColor === void 0 || isDesktopDoc()) return void 0;
     const { dataset, style } = document.body;
     if (!dataset || !style?.setProperty) return void 0;
     for (const [name2, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name2, value);
@@ -135579,11 +135582,11 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
 function pinWatch() {
   let button = null;
   return (scroller) => {
-    const following = scroller.getAttribute?.("data-bt-following-tail");
+    const following = scroller.getAttribute?.(TAIL_ATTR);
     if (following === "true") return false;
     if (following === "false") return true;
     if (button?.isConnected && (scroller.contains(button) || scroller.parentElement?.contains(button))) return true;
-    button = scroller.querySelector?.("[data-bt-to-bottom]") ?? scroller.parentElement?.querySelector?.("[data-bt-to-bottom]") ?? null;
+    button = scroller.querySelector?.(TO_BOTTOM_SEL) ?? scroller.parentElement?.querySelector?.(TO_BOTTOM_SEL) ?? null;
     return button !== null;
   };
 }
@@ -135619,12 +135622,12 @@ function useTranscriptView(headRef) {
     });
     const bindScrollerObserver = (scroller) => {
       observer2.disconnect();
-      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.("data-bt-following-tail"));
+      watchedHasTailAttr = Boolean(scroller?.hasAttribute?.(TAIL_ATTR));
       if (!scroller) return;
       if (watchedHasTailAttr) {
-        observer2.observe(scroller, { attributes: true, attributeFilter: ["data-bt-following-tail", "style"] });
+        observer2.observe(scroller, { attributes: true, attributeFilter: [TAIL_ATTR, "style"] });
       } else {
-        observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-bt-following-tail", "style"] });
+        observer2.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: [TAIL_ATTR, "style"] });
       }
     };
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
@@ -135648,7 +135651,7 @@ function useTranscriptView(headRef) {
         }
         layoutDirty = true;
       } else if (scroller) {
-        const hasTailAttr = Boolean(scroller.hasAttribute?.("data-bt-following-tail"));
+        const hasTailAttr = Boolean(scroller.hasAttribute?.(TAIL_ATTR));
         if (hasTailAttr !== watchedHasTailAttr) bindScrollerObserver(scroller);
         if (headNode !== watchedHead) {
           if (watchedHead) ro?.unobserve?.(watchedHead);
@@ -135771,7 +135774,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const toLatest = () => {
     const scroller = document.querySelector("[data-bt-scroll]");
     const scope = scroller?.closest?.("[data-bt-center]") ?? scroller?.parentElement ?? document;
-    const back = scope?.querySelector?.("[data-bt-to-bottom]");
+    const back = scope?.querySelector?.(TO_BOTTOM_SEL);
     if (back) back.click();
     else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   };
