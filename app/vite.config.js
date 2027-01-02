@@ -111,7 +111,6 @@ const appResolved = new Map([
   ['qrcode-generator', toVitePath(fileURLToPath(import.meta.resolve('qrcode-generator')))],
   ['@dagrejs/dagre', toVitePath(fileURLToPath(import.meta.resolve('@dagrejs/dagre')))],
   ['jsonrepair', toVitePath(fileURLToPath(import.meta.resolve('jsonrepair')))],
-  ['@xyflow/react', toVitePath(fileURLToPath(import.meta.resolve('@xyflow/react')))],
   ['mafs', toVitePath(fileURLToPath(import.meta.resolve('mafs')))],
   ['maplibre-gl', toVitePath(fileURLToPath(import.meta.resolve('maplibre-gl')))],
   ['ds-bot/deep-view/fence-languages', toVitePath(resolve(here, '../ds-bot/src/deep-view/fence-languages.js'))],
@@ -296,7 +295,7 @@ async function extractEagerCss() {
     write: false,
     treeShaking: true,
     logLevel: 'silent',
-    external: ['react', 'react-dom', '@deepseek-ai/*', 'qrcode-generator', '@dagrejs/dagre', 'jsonrepair', '@xyflow/react', 'mafs', 'maplibre-gl'],
+    external: ['react', 'react-dom', '@deepseek-ai/*', 'qrcode-generator', '@dagrejs/dagre', 'jsonrepair', 'mafs', 'maplibre-gl'],
     plugins: [{
       name: 'stub-deep-view-react',
       setup(bundler) {
@@ -473,7 +472,13 @@ export default defineConfig({
     emptyOutDir: true,
     chunkSizeWarningLimit: 2048,
     rolldownOptions: {
-      treeshake: { moduleSideEffects: [{ test: ON_DEMAND_CLIENT, sideEffects: false }] },
+      treeshake: {
+        moduleSideEffects: [
+          { test: ON_DEMAND_CLIENT, sideEffects: false },
+          // Drop the unused LaTeX export from Mafs. Direct Markdown imports still use KaTeX.
+          { test: /node_modules[\\/]katex[\\/]dist[\\/]katex\.mjs$/, sideEffects: false },
+        ],
+      },
       output: {
         codeSplitting: {
           // `$initial`: a group for the first load takes only what the start code imports.
@@ -482,21 +487,14 @@ export default defineConfig({
             { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
             { name: 'vendor-markdown', test: /node_modules[\\/](react-markdown|remark-|rehype-|micromark(?!-util-symbol[\\/]lib[\\/]types\.js)|mdast-|hast-|unist-|unified|vfile|property-information|comma-separated-tokens|space-separated-tokens)/, priority: 25 },
             { name: 'vendor-xterm', test: /node_modules[\\/]@xterm[\\/]/, priority: 24 },
-            { name: 'vendor-xyflow', test: /node_modules[\\/]@xyflow[\\/]/, priority: 24 },
             { name: 'vendor-mafs', test: /node_modules[\\/]mafs[\\/]/, priority: 24 },
             { name: 'vendor-maplibre', test: /node_modules[\\/]maplibre-gl[\\/]/, priority: 24 },
             { name: 'vendor-deep-view', test: /node_modules[\\/](@dagrejs[\\/]dagre|jsonrepair)[\\/]/, priority: 23 },
             {
               name: 'ds-bot-core',
               tags: ['$initial'],
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /(?:ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states|file-chunks|im-platforms))|app[\\/]ui[\\/]src[\\/](?:primitives|json-block|retryable-lazy|error-boundary))\.js$/,
               priority: 15,
-            },
-            {
-              name: 'ui-primitives',
-              tags: ['$initial'],
-              test: /app[\\/]ui[\\/]src[\\/](?:primitives|json-block|retryable-lazy|error-boundary)\.js$/,
-              priority: 14,
             },
           ],
         },

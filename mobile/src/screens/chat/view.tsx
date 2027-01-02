@@ -10,6 +10,7 @@ import { t } from '../../ui/i18n.ts'
 import { DeepViewButton, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { DotsIcon } from '../../ui/icons.tsx'
 import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
+import { FlowNode } from './flow.tsx'
 import { Markdown, Selecting, registerDeepViewFenceRenderer } from './markdown.tsx'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
@@ -123,7 +124,7 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, settledAnswer,
 // Inputs seed the formula scope with their declared values.
 function collectInputs(blueprint: unknown, into = new Map<string, unknown>()): Map<string, unknown> {
   for (const node of walk(blueprint)) {
-    if (node?.id !== undefined && ['slider', 'number', 'choice', 'toggle', 'input'].includes(String(node.type))) {
+    if (node?.id !== undefined && ['slider', 'number', 'choice', 'toggle', 'input', 'flow'].includes(String(node.type))) {
       into.set(String(node.id), inputDefault(node))
     }
   }
@@ -347,13 +348,15 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, se
         </View>
       )
     }
-    case 'flow':
+    case 'flow': {
+      const id = typeof n.id === 'string' ? n.id : ''
+      return <FlowNode key={id} node={n} p={p} selected={inputs.get(id)}
+        onSelect={readOnly || !id ? undefined : value => setInputs(prev => new Map(prev).set(id, value))} />
+    }
     case 'math':
     case 'map': {
       const caption = n.caption !== undefined ? String(val(n.caption) ?? '') : (n.label !== undefined ? String(val(n.label) ?? '') : '')
-      const summary = n.type === 'flow'
-        ? t('{nodes} nodes · {edges} edges', { nodes: Array.isArray(n.nodes) ? n.nodes.length : 0, edges: Array.isArray(n.edges) ? n.edges.length : 0 })
-        : n.type === 'math'
+      const summary = n.type === 'math'
           ? t('{count} curves', { count: Array.isArray(n.curves) ? n.curves.length : 0 })
           : t('{count} locations', { count: Array.isArray(n.locations) ? n.locations.length : 0 })
       return (
