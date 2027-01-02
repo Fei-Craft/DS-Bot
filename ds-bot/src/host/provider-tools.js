@@ -75,14 +75,14 @@ const isUserSecretCallback = info => info?.role === 'secret' && !info.roomId && 
 function isUserOriginatedTurn(rt, id, botId, { requireActive = false } = {}) {
   if (rt.forDuty?.(id) === true || rt.startedItself?.(id) === true || rt.askedByOwn?.(id) === true) return false
   const entry = rt.live?.get?.(id)
+  if (entry?.userInput === true || entry?.info?.byUser === true || isUserSecretCallback(entry?.info)) return true
   if (entry?.info !== undefined) {
     if (rt.isHiddenBotWorkTurn?.(botId, entry.info) === true) return false
-    if (entry.userInput !== true && entry.info.byUser !== true && !isUserSecretCallback(entry.info)) return false
+    return false
   }
   if (entry?.turn !== undefined) {
-    if (entry.userInput === true || entry.info?.byUser === true || isUserSecretCallback(entry.info)) return true
     if (typeof rt.userSaidIn === 'function') return rt.userSaidIn(id) === true
-    return entry.info === undefined
+    return true
   }
   if (requireActive && typeof rt.userSaidIn === 'function') return rt.userSaidIn(id) === true
   return true

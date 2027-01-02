@@ -240,12 +240,16 @@ test('provider tools enforce user turn origin, global prefs assignments, catalog
   })
   const { call, ref, refs } = adminTools(rt)
 
-  // 1. Turn origin gating: peer requests, scheduled tasks, duty turns, and non-user turns are rejected.
+  // 1. Turn origin gating: peer requests, scheduled tasks, duty turns, and non-user turns are rejected,
+  // while mid-turn user interruption promotes a hidden peer-request turn to user-originated.
   rt.live = new Map([['chat', { turn: 1, userInput: false, info: { role: 'request', audience: 'bot' } }]])
   rt.isHiddenBotWorkTurn = (_botId, info) => info?.role === 'request'
   rt.userSaidIn = id => rt.live.get(id)?.userInput === true
   assert.match(await call('gateway', 'list'), /Only a Main/)
   assert.match(await call('provider_key', 'clear', { provider: 'lan' }), /Only a Main/)
+
+  rt.live.set('chat', { turn: 1, userInput: true, info: { role: 'request', audience: 'bot' } })
+  assert.equal(JSON.parse(await call('gateway', 'list')).providers.some(p => p.id === 'lan'), true)
 
   rt.live.set('chat', { turn: 2, userInput: false, info: { role: 'schedule' } })
   assert.match(await call('gateway', 'remove', { provider: 'lan' }), /Only a Main/)
