@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, createElement as h, Fragment, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChatRows, Shimmer } from '../../../ds-bot/src/client/cells.js'
 import { isHiddenTurn } from '../../../ds-bot/src/client/text.js'
@@ -943,6 +943,22 @@ const TRANSCRIPT_ROSTER_FIELDS = [
 
 const loadFileRefMenu = createChunkLoader(() => import('./file-ref-menu.js'), 'file-ref-menu')
 const LazyFileRefMenu = createRetryableLazy(loadFileRefMenu, m => m.FileRefMenu)
+
+export class FileRefMenuBoundary extends Component {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidCatch() {
+    this.props.onError?.()
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -2674,11 +2690,17 @@ export const Transcript = memo(function Transcript({
       onClick: scrollToBottom,
     }, h(ArrowDownIcon)) : null,
     fileRefMenu
-      ? h(Suspense, { fallback: null }, h(LazyFileRefMenu, {
+      ? h(FileRefMenuBoundary, {
+        onError: () => {
+          LazyFileRefMenu.reset()
+          closeFileRefMenu()
+          actions?.notice?.(t('Could not reveal this file'))
+        },
+      }, h(Suspense, { fallback: null }, h(LazyFileRefMenu, {
         target: fileRefMenu,
         onNotice: actions?.notice,
         onClose: closeFileRefMenu,
         shouldIgnoreScroll: e => e?.target === scrollerRef.current && isProgrammaticScroll(scrollerRef.current),
-      }))
+      })))
       : null)
 })

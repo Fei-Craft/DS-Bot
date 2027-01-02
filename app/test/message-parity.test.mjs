@@ -30,7 +30,7 @@ const entryCode = `
   export { parseFileTarget, parseLocalFileHref, isInlineCodeFilePath, extractUserFileRefs, extractProseFileRefs, matchFileMention } from './ui/src/file-references.js'
   export { UserMessageText, tokenizeUserText, copyableUserText } from './ui/src/user-text.js'
   export { SessionTranscript } from './ui/src/session-chat.js'
-  export { adaptRoomItem, Transcript, canRevealFileRefLocally, isRevealableFileRefPath } from './ui/src/chat-transcript.js'
+  export { adaptRoomItem, Transcript, FileRefMenuBoundary, canRevealFileRefLocally, isRevealableFileRefPath } from './ui/src/chat-transcript.js'
   export { FileRefMenu } from './ui/src/file-ref-menu.js'
   export { buildSessionRows } from './ui/src/session-transcript.js'
   export { feedbackErrorMessage } from './ui/src/classic-feedback.js'
@@ -3097,5 +3097,38 @@ test('Transcript keeps FileRefMenu open during async streaming pinTail scroll wh
     else window.dsBotApp = prevWindowBridge
     if (prevSandboxBridge === undefined) delete sandbox.dsBotApp
     else sandbox.dsBotApp = prevSandboxBridge
+  }
+})
+
+test('FileRefMenuBoundary isolates lazy menu load errors without crashing the surrounding transcript', () => {
+  const { FileRefMenuBoundary } = mod.exports
+  let errorCount = 0
+  let shouldThrow = true
+  function ThrowingMenu() {
+    if (shouldThrow) throw new Error('ChunkLoadError: file-ref-menu')
+    return React.createElement('div', { 'data-menu-ok': '' }, 'menu-ready')
+  }
+  const prevError = console.error
+  console.error = () => {}
+  let view
+  try {
+    view = mountDom(React.createElement('div', { 'data-transcript-shell': '' },
+      React.createElement('span', { 'data-msg': '' }, 'still-alive'),
+      React.createElement(FileRefMenuBoundary, { onError: () => { errorCount += 1 } },
+        React.createElement(ThrowingMenu))))
+    assert.equal(errorCount, 1, 'boundary reports failure via onError')
+    assert.ok(view.host.querySelector('[data-msg]'), 'surrounding transcript stays mounted')
+    assert.equal(view.host.querySelector('[data-menu-ok]'), null, 'failing child renders nothing')
+    shouldThrow = false
+    view.update(React.createElement('div', { 'data-transcript-shell': '' },
+      React.createElement('span', { 'data-msg': '' }, 'still-alive')))
+    view.update(React.createElement('div', { 'data-transcript-shell': '' },
+      React.createElement('span', { 'data-msg': '' }, 'still-alive'),
+      React.createElement(FileRefMenuBoundary, { onError: () => { errorCount += 1 } },
+        React.createElement(ThrowingMenu))))
+    assert.ok(view.host.querySelector('[data-menu-ok]'), 'subsequent mount renders cleanly after recovery')
+  } finally {
+    view?.unmount()
+    console.error = prevError
   }
 })
