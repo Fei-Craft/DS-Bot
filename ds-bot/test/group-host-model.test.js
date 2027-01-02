@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -49,7 +49,7 @@ async function start() {
     sessionController: {
       create: async () => ({ sessionId: `s${++sessions}` }),
       resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
-      selectModel: async ({ sessionId, provider, model }) => { selected.push(`${sessionId}:${provider}/${model}`) },
+      selectModel: async ({ sessionId, provider, model, reasoningEffort }) => { selected.push(`${sessionId}:${provider}/${model}${reasoningEffort === undefined ? '' : `:${reasoningEffort}`}`) },
     },
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
@@ -60,7 +60,7 @@ async function start() {
     await ctx.dispose()
     rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { rt, selected, stop }
+  return { rt, ctx, home, selected, stop }
 }
 
 test('a new group chat\'s own Session is put on the team default model', async (t) => {
@@ -68,6 +68,555 @@ test('a new group chat\'s own Session is put on the team default model', async (
   t.after(stop)
   const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
   assert.ok(selected.includes(`${room.id}:deepseek/v4-flash`), `selections: ${selected.join(', ')}`)
+})
+
+// #1300: the model of a group's own Session is the user's pick, saved on the group, so a
+// later sync applies it again instead of deriving another route.
+test("a group chat's own model is saved on the group and survives a later sync", async (t) => {
+  const { rt, selected, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  selected.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+  assert.deepEqual(reply, {
+    ok: true, value: { ref: 'deepseek/v4-flash', effort: null, revision: rt.state.revision },
+  })
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash`])
+  selected.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [])
+})
+
+test('a group model the provider stops serving leaves the group on the derived route again', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+  ctx.llm.listModels = async () => [{ id: 'v4-pro', name: 'v4-pro' }]
+  rt.dropCatalog()
+  selected.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-pro`])
+})
+
+test('a group model that loses its API key falls back to a usable route', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'other' }]
+  ctx.llm.listModels = async provider => provider === 'deepseek' ? [{ id: 'v4-flash' }] : [{ id: 'vision' }]
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })).ok, true)
+  rt.missingKeys = async () => new Set(['deepseek'])
+  rt.dropCatalog()
+  selected.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [`${room.id}:other/vision`])
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
+})
+
+test('a thinking level picked for the group is saved and applied to its own Session', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high', name: 'High' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  selected.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'High' })
+  assert.deepEqual(reply, {
+    ok: true, value: { ref: 'deepseek/v4-flash', effort: 'high', revision: rt.state.revision },
+  })
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash:high`])
+  // The model's own level stays when a later pick names no level.
+  selected.length = 0
+  await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: null })
+  assert.equal(rt.roomOf(room.id).effort, undefined)
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash`])
+})
+
+test('a member model write can return the roster revision needed to acknowledge it', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  const before = rt.state.revision
+  const reply = await rt.channelCall('update-bot', { id: 'a', model: 'deepseek/v4-pro', withRevision: true })
+  assert.equal(reply.ok, true)
+  assert.equal(reply.value.model, 'deepseek/v4-pro')
+  assert.ok(reply.value.revision > before)
+  assert.equal(reply.value.revision, rt.state.revision)
+})
+
+test('an explicit off pick supersedes the group route’s old off refusal', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const ref = 'deepseek/v4-flash'
+  rt.state.effortRefusals = { [ref]: { at: Date.now(), fingerprint: null } }
+  assert.notEqual(rt.offRefusalOf('deepseek', 'v4-flash'), undefined)
+  selected.length = 0
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref, effort: 'off' })).ok, true)
+  assert.deepEqual(selected, [`${room.id}:${ref}:off`])
+  assert.equal(rt.state.effortRefusals[ref], undefined)
+})
+
+test('a refused Session selection leaves the previously saved model and level in place', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'high' })).ok, true)
+  const selectModel = ctx.sessionController.selectModel
+  ctx.sessionController.selectModel = async (selection) => {
+    if (selection.model === 'v4-pro') throw Object.assign(new Error('Model unavailable'), { code: 'session/model-unavailable' })
+    return selectModel(selection)
+  }
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro', effort: null })
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.message, 'Model unavailable')
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+  selected.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [])
+})
+
+test('a local agent route is refused for a group, and one stored earlier is ignored', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'local-claude-code' }]
+  ctx.llm.listModels = async (provider) => (provider === 'local-claude-code' ? [{ id: 'default', name: 'Default' }] : [{ id: 'v4-flash', name: 'v4-flash' }])
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  rt.isLocalAgentRef = ref => String(ref ?? '').startsWith('local-')
+  rt.dropCatalog()
+  selected.length = 0
+  const refused = await rt.channelCall('room-model', { roomId: room.id, ref: 'local-claude-code/default' })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.code, 'bot/invalid')
+  assert.equal(rt.roomOf(room.id).model, undefined)
+  assert.deepEqual(selected, [])
+  // A ref stored before the check is ignored instead of pinning the group to a CLI.
+  const live = rt.roomOf(room.id)
+  live.model = 'local-claude-code/default'
+  selected.length = 0
+  await rt.selectRoomSession(rt.sessionOfRoom(live), live, { force: true })
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash`])
+})
+
+test('a group deleted while its model resolves is never written to', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  selected.length = 0
+  const listModels = ctx.llm.listModels
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let held = false
+  ctx.llm.listModels = async (provider) => {
+    if (held) return listModels(provider)
+    held = true
+    await gate
+    return listModels(provider)
+  }
+  const pending = rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+  for (let tick = 0; tick < 1000 && !held; tick += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(held, true, 'the model lookup must be in flight')
+  await rt.deleteRoom(room.id)
+  release()
+  const reply = await pending
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.code, 'bot/not-found')
+  assert.equal(rt.roomOf(room.id), undefined)
+  assert.deepEqual(selected.filter(entry => entry.startsWith(`${room.id}:`)), [])
+})
+
+test('a group whose deletion is in progress cannot accept a model pick', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const { promise: archiving, resolve: started } = Promise.withResolvers()
+  const { promise: hold, resolve: release } = Promise.withResolvers()
+  ctx.workspaceRegistry.archiveSession = async () => { started(); await hold }
+  const deletion = rt.deleteRoom(room.id)
+  try {
+    await archiving
+    assert.ok(rt.roomOf(room.id))
+    selected.length = 0
+    const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+    assert.equal(reply.error.code, 'bot/not-found')
+    assert.deepEqual(selected, [])
+  } finally {
+    release()
+    await deletion
+  }
+})
+
+test('a group deleted during the model save does not report success', async (t) => {
+  const { rt, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const save = rt.save
+  rt.save = async (options) => {
+    await save(options)
+    if (options?.syncRename && options.beforeCommit) await rt.deleteRoom(room.id)
+  }
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+  assert.equal(reply.error.code, 'bot/not-found')
+  assert.equal(rt.roomOf(room.id), undefined)
+})
+
+test('saving a group model is atomic with its witness, and a failed save restores the Session', async (t) => {
+  const { rt, ctx, home, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const flash = 'deepseek/v4-flash'
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: flash, effort: 'high' })).ok, true)
+  const saved = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  const prior = saved()
+  const save = rt.save
+  rt.save = async (options) => {
+    if (!options?.required) return save(options)
+    return save({ ...options, beforeCommit: () => { throw Object.assign(new Error('disk write failed'), { code: 'EIO' }) } })
+  }
+  selected.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro', effort: null })
+  assert.equal(reply.ok, false)
+  assert.equal(rt.roomOf(room.id).model, flash)
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+  assert.deepEqual(rt.state.sessionModelSelections[room.id], prior.sessionModelSelections[room.id])
+  assert.deepEqual(saved(), prior)
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-pro`, `${room.id}:${flash}:high`])
+})
+
+test('a failed group model save restores the prior effort with no cached selection for a live Session', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }] } })
+  const { id } = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: id, ref: 'deepseek/v4-flash', effort: 'high' })).ok, true)
+  ctx.emit('agent/disposed', { agent: { id } })
+  ctx.sessions.get = sessionId => sessionId === id ? { id } : undefined
+  const save = rt.save
+  rt.save = async (options) => {
+    if (options?.required) throw new Error('disk write failed')
+    return save(options)
+  }
+  selected.length = 0
+  assert.equal((await rt.channelCall('room-model', { roomId: id, ref: 'deepseek/v4-pro', effort: null })).ok, false)
+  assert.deepEqual(selected, [`${id}:deepseek/v4-pro`, `${id}:deepseek/v4-flash:high`])
+})
+
+test('overlapping room picks inherit effort from the earlier committed pick', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }] } })
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const save = rt.save
+  const { promise: saving, resolve: started } = Promise.withResolvers()
+  const { promise: held, resolve: release } = Promise.withResolvers()
+  rt.save = async (options) => {
+    if (options?.required) { started(); await held }
+    return save(options)
+  }
+  selected.length = 0
+  const first = rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'high' })
+  await saving
+  const second = rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
+  release()
+  const firstReply = await first
+  assert.equal(firstReply.ok, true)
+  const secondReply = await second
+  assert.deepEqual(secondReply, { ok: true, value: { ref: 'deepseek/v4-pro', effort: 'high', revision: rt.state.revision } })
+  assert.ok(firstReply.value.revision < secondReply.value.revision)
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash:high`, `${room.id}:deepseek/v4-pro:high`])
+})
+
+test('deletion during DSH selection still restores the profile default and refuses the pick', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const previous = { provider: 'deepseek', model: 'v4-flash' }
+  let profile = previous
+  const get = ctx.get
+  ctx.get = name => name === 'agentDefaultModel' ? {
+    currentSelection: () => profile,
+    saveSelection: async (selection) => { profile = selection },
+  } : get(name)
+  ctx.sessionController.selectModel = async ({ provider, model }) => {
+    profile = { provider, model }
+    await rt.deleteRoom(room.id)
+  }
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
+  assert.equal(reply.error.code, 'bot/not-found')
+  assert.deepEqual(profile, previous)
+  assert.equal(rt.state.sessionModelSelections?.[room.id], undefined)
+})
+
+test('the group model endpoint refuses a bad pick before it writes anything', async (t) => {
+  const { rt, selected, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  selected.length = 0
+  assert.deepEqual(await rt.channelCall('room-model', { roomId: 'gone', ref: 'deepseek/v4-flash' }), {
+    ok: false, error: { code: 'bot/not-found', message: 'Unknown group chat', details: {} },
+  })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: '  ' })).error.code, 'bot/invalid')
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/gone' })).error.code, 'bot/refused')
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'max' })).error.code, 'bot/refused')
+  assert.equal(rt.roomOf(room.id).model, undefined)
+  assert.equal(rt.roomOf(room.id).effort, undefined)
+  assert.deepEqual(selected, [])
+})
+
+test('a text-only group pick saves on the room without pinning the group Session off an image-capable route', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'other' }]
+  ctx.llm.listModels = async (provider) => provider === 'deepseek'
+    ? [{ id: 'text-only', name: 'text-only' }]
+    : [{ id: 'vision', name: 'vision' }]
+  ctx.llm.resolveModelInfo = async (provider, model) => (
+    provider === 'deepseek' && model === 'text-only'
+      ? { inputModalities: ['text'], reasoning: { efforts: [{ id: 'high' }] } }
+      : { inputModalities: ['text', 'image'] }
+  )
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  rt.dropCatalog()
+  selected.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/text-only', effort: 'high' })
+  assert.equal(reply.ok, true)
+  assert.equal(reply.value.ref, 'deepseek/text-only')
+  assert.equal(reply.value.effort, 'high')
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/text-only')
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+  // DSH validates the text-only pick (and effort), then the group's own DSH Session stays
+  // on the image-capable route so group image uploads keep working.
+  assert.deepEqual(selected, [`${room.id}:deepseek/text-only:high`, `${room.id}:other/vision`])
+  selected.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [])
+})
+
+test('a refused text-only group pick is rejected even when an image-capable fallback route exists', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'other' }]
+  ctx.llm.listModels = async (provider) => provider === 'deepseek'
+    ? [{ id: 'text-only', name: 'text-only' }]
+    : [{ id: 'vision', name: 'vision' }]
+  ctx.llm.resolveModelInfo = async (provider, model) => (
+    provider === 'deepseek' && model === 'text-only'
+      ? { inputModalities: ['text'], reasoning: { efforts: [{ id: 'high' }] } }
+      : { inputModalities: ['text', 'image'] }
+  )
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'other/vision' })).ok, true)
+  const selectModel = ctx.sessionController.selectModel
+  ctx.sessionController.selectModel = async (selection) => {
+    if (selection.model === 'text-only') throw Object.assign(new Error('Model unavailable'), { code: 'session/model-unavailable' })
+    return selectModel(selection)
+  }
+  rt.dropCatalog()
+  selected.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/text-only', effort: 'high' })
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.message, 'Model unavailable')
+  assert.equal(rt.roomOf(room.id).model, 'other/vision')
+  assert.equal(rt.roomOf(room.id).effort, undefined)
+  assert.deepEqual(selected, [])
+})
+
+test('switching a group model without effort drops an unsupported previous room.effort', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'plain' }]
+  ctx.llm.resolveModelInfo = async (_provider, model) => (
+    model === 'v4-flash' ? { reasoning: { efforts: [{ id: 'high' }] } } : {}
+  )
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'high' })).ok, true)
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+  selected.length = 0
+  const switched = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/plain' })
+  assert.deepEqual(switched, {
+    ok: true, value: { ref: 'deepseek/plain', effort: null, revision: rt.state.revision },
+  })
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/plain')
+  assert.equal(rt.roomOf(room.id).effort, undefined)
+  assert.deepEqual(selected, [`${room.id}:deepseek/plain`])
+})
+
+test('setRoomModel commit writes to the live room object if state.rooms was replaced before save', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  const save = rt.save
+  let replaced = false
+  rt.save = async (options) => {
+    if (options?.required && !replaced) {
+      replaced = true
+      rt.state.rooms[room.id] = { ...rt.state.rooms[room.id] }
+    }
+    return save(options)
+  }
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
+  assert.equal(reply.ok, true)
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-pro')
+})
+
+// A group pick mutates the live Session through `agent.model.select` before it persists the
+// room. A later flush or guard failure must still roll the Session back to its previous route.
+function roomAgentSelects(ctx) {
+  const picked = []
+  const agents = new Map()
+  ctx.llm.resolveCallConfig = async selection => selection
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    let agent = agents.get(sessionId)
+    if (agent === undefined) {
+      agent = {
+        id: sessionId,
+        session: { id: sessionId },
+        model: { select: selection => picked.push(`${selection.provider}/${selection.model}`) },
+      }
+      agents.set(sessionId, agent)
+    }
+    return { agent }
+  }
+  return picked
+}
+
+test('a group model pick whose Session flush fails after agent.model.select rolls the live Session back', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  const picked = roomAgentSelects(ctx)
+  const flush = ctx.sessions.flush
+  ctx.sessions.flush = async (session) => {
+    if (picked.at(-1) === 'deepseek/v4-pro') throw new Error('flush failed')
+    return flush(session)
+  }
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })).ok, true)
+  picked.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
+  assert.equal(reply.ok, false)
+  assert.match(reply.error.message, /flush failed/)
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
+  assert.deepEqual(picked, ['deepseek/v4-pro', 'deepseek/v4-flash'])
+  picked.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(picked, [])
+})
+
+test('a failed group model rollback keeps the live group Session queued for the next sync', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  const picked = roomAgentSelects(ctx)
+  const flush = ctx.sessions.flush
+  let failing = false
+  ctx.sessions.flush = async (session) => {
+    if (failing) throw new Error('flush failed')
+    return flush(session)
+  }
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })).ok, true)
+  picked.length = 0
+  failing = true
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
+  assert.equal(reply.ok, false)
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
+  assert.deepEqual(picked, ['deepseek/v4-pro', 'deepseek/v4-flash'])
+  failing = false
+  picked.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(picked, ['deepseek/v4-flash'])
+})
+
+test('a group model pick whose post-select guard fails rolls the live Session back', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  const picked = roomAgentSelects(ctx)
+  const readOnly = rt.readOnly
+  let lockedLeft = 0
+  rt.readOnly = () => {
+    if (lockedLeft > 0) {
+      lockedLeft -= 1
+      return 'The Bot team is open in another dsh.'
+    }
+    return readOnly()
+  }
+  const flush = ctx.sessions.flush
+  ctx.sessions.flush = async (session) => {
+    await flush(session)
+    // Another dsh takes the team file while the pick is being selected: the guard after the
+    // selection now refuses the group, even though the live Session was already switched.
+    if (picked.at(-1) === 'deepseek/v4-pro') lockedLeft = 2
+  }
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })).ok, true)
+  picked.length = 0
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.code, 'bot/read-only')
+  assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
+  assert.deepEqual(picked, ['deepseek/v4-pro', 'deepseek/v4-flash'])
+  picked.length = 0
+  await rt.syncRoomSessions()
+  assert.deepEqual(picked, [])
+})
+
+test('update-bot compare-and-set rejects stale batch model writes during concurrent single-member edit', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [
+    { id: 'v4-flash', name: 'v4-flash' },
+    { id: 'v4-pro', name: 'v4-pro' },
+  ]
+  ctx.llm.resolveModelInfo = async () => ({
+    reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] },
+  })
+  rt.dropCatalog()
+  // Start a single-member edit on Bot b that stalls inside applyModel after mutating live bot.model.
+  let releaseApply
+  const applyStarted = new Promise(resolve => {
+    const origApply = rt.applyModel
+    rt.applyModel = async (bot, ...rest) => {
+      if (bot.id === 'b' && bot.model === 'deepseek/v4-pro') {
+        resolve()
+        await new Promise(done => { releaseApply = done })
+      }
+      return origApply(bot, ...rest)
+    }
+  })
+  const singleEdit = rt.channelCall('update-bot', { id: 'b', model: 'deepseek/v4-pro' })
+  await applyStarted
+  assert.equal(rt.botOf('b').model, 'deepseek/v4-pro', 'live bot already reflects concurrent single-member edit')
+
+  // A concurrent group batch still carrying the pre-edit snapshot (v4-flash) fails atomically with bot/conflict.
+  const staleBatch = await rt.channelCall('update-bot', {
+    id: 'b',
+    model: 'deepseek/v4-flash',
+    effort: 'high',
+    withRevision: true,
+    expectedModel: 'deepseek/v4-flash',
+    expectedEffort: null,
+  })
+  assert.equal(staleBatch.ok, false)
+  assert.equal(staleBatch.error.code, 'bot/conflict')
+  assert.equal(rt.botOf('b').model, 'deepseek/v4-pro', 'stale batch write must not overwrite concurrent edit')
+
+  releaseApply()
+  assert.equal((await singleEdit).ok, true)
+  assert.equal(rt.botOf('b').model, 'deepseek/v4-pro')
 })
 
 test('ensureGroupMemberSession awaits pending retryModel before waking an existing group member Session', async (t) => {
@@ -1023,4 +1572,195 @@ test('superseded retryModel whose guard flips false during selectOnAgent skips a
     'retryModel must re-loop and apply the newer v4-max selection',
   )
   assert.equal(rt.state.sessionModelSelections?.[groupMemberSid]?.resolved?.model, 'v4-max')
+})
+
+test('explicit text-only group pick succeeds cleanly when current shared provider catalog fails, without partial disk saves on refusal', async (t) => {
+  const { rt, ctx, home, selected, stop } = await start()
+  t.after(stop)
+  let deepseekDown = false
+  let otherHasVision = false
+  let refuseOtherText = false
+  const sessionModels = new Map()
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'other' }]
+  ctx.llm.listModels = async (provider) => {
+    if (provider === 'deepseek') {
+      if (deepseekDown) throw new Error('deepseek catalog unavailable')
+      return [{ id: 'v4-flash', name: 'v4-flash', inputModalities: ['text', 'image'] }]
+    }
+    return otherHasVision
+      ? [
+          { id: 'text-only', name: 'Text Only', inputModalities: ['text'] },
+          { id: 'vision', name: 'Vision', inputModalities: ['text', 'image'] },
+        ]
+      : [{ id: 'text-only', name: 'Text Only', inputModalities: ['text'] }]
+  }
+  ctx.llm.resolveModelInfo = async (_provider, model) => (
+    model === 'text-only' ? { inputModalities: ['text'] } : { inputModalities: ['text', 'image'] }
+  )
+  const origSelect = ctx.sessionController.selectModel
+  ctx.sessionController.selectModel = async (sel) => {
+    if (refuseOtherText && sel.provider === 'other' && sel.model === 'text-only') {
+      throw Object.assign(new Error('Refused by session'), { code: 'session/model-unavailable' })
+    }
+    sessionModels.set(sel.sessionId, { provider: sel.provider, model: sel.model })
+    return origSelect(sel)
+  }
+  ctx.sessionController.resolveAgent = async (sessionId) => ({
+    agent: {
+      id: sessionId,
+      session: {
+        id: sessionId,
+        requestHeader: () => {
+          const cur = sessionModels.get(sessionId)
+          return cur ? { config: cur } : undefined
+        },
+      },
+      followup() {},
+    },
+  })
+
+  // Both members (a, b) and the group Session start on shared provider 'deepseek'.
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal(sessionModels.get(room.id)?.provider, 'deepseek')
+
+  // Provider 'deepseek' stops listing models.
+  deepseekDown = true
+  rt.dropCatalog()
+  selected.length = 0
+
+  // 1. Background sync still defers while the room Session is already aligned to the failed shared provider.
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [], 'background sync must still defer on failed shared provider')
+  assert.equal(rt.roomOf(room.id).model, undefined)
+
+  // 2. If an explicit text-only pick is refused by DSH, neither live room nor saved state.json changes.
+  refuseOtherText = true
+  const savedBeforeRefusal = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  const refused = await rt.channelCall('room-model', { roomId: room.id, ref: 'other/text-only' })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.message, 'Refused by session')
+  assert.equal(rt.roomOf(room.id).model, undefined, 'live room.model must stay unchanged on refused pick')
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id].model,
+    savedBeforeRefusal.rooms[room.id].model,
+    'state.json must not persist room.model when explicit pick fails',
+  )
+  refuseOtherText = false
+
+  // 3. With no healthy image-capable route, an explicit healthy text-only pick switches to other/text-only cleanly.
+  selected.length = 0
+  const okTextOnly = await rt.channelCall('room-model', { roomId: room.id, ref: 'other/text-only' })
+  assert.equal(okTextOnly.ok, true, JSON.stringify(okTextOnly))
+  assert.equal(okTextOnly.value.ref, 'other/text-only')
+  assert.equal(rt.roomOf(room.id).model, 'other/text-only')
+  assert.deepEqual(selected, [`${room.id}:other/text-only`])
+  const savedAfterTextOnly = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(savedAfterTextOnly.rooms[room.id].model, 'other/text-only')
+  assert.deepEqual(savedAfterTextOnly.sessionModelSelections[room.id]?.resolved, { provider: 'other', model: 'text-only' })
+
+  // 4. When another healthy image-capable model exists (other/vision) while deepseek is still down and the
+  //    room Session is on deepseek, picking other/text-only validates other/text-only, applies other/vision
+  //    to preserve group image uploads, and saves other/text-only cleanly on disk.
+  sessionModels.set(room.id, { provider: 'deepseek', model: 'v4-flash' })
+  otherHasVision = true
+  rt.dropCatalog()
+  selected.length = 0
+  const okWithVision = await rt.channelCall('room-model', { roomId: room.id, ref: 'other/text-only' })
+  assert.equal(okWithVision.ok, true, JSON.stringify(okWithVision))
+  assert.equal(rt.roomOf(room.id).model, 'other/text-only')
+  assert.deepEqual(selected, [`${room.id}:other/text-only`, `${room.id}:other/vision`])
+  const savedAfterVision = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(savedAfterVision.rooms[room.id].model, 'other/text-only')
+  assert.deepEqual(savedAfterVision.sessionModelSelections[room.id]?.resolved, { provider: 'other', model: 'vision' })
+})
+
+test('readCatalog pre-fetches reasoning efforts for room.model even when no Bot uses it, and read-only resolveCallConfig validates text-only room picks without mutating live Session twice', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+
+  const agentSelects = []
+  const resolveCalls = []
+  let refuseTextOnlyConfig = false
+  const agents = new Map()
+  const ensureAgent = (id) => {
+    if (!agents.has(id)) {
+      let current = { provider: 'visionp', model: 'vision-chat' }
+      agents.set(id, {
+        id,
+        session: { id, requestHeader: () => ({ config: current }) },
+        model: {
+          current: () => current,
+          select: (sel) => {
+            agentSelects.push(`${id}:${sel.provider}/${sel.model}`)
+            current = { ...sel }
+          },
+        },
+        followup() {},
+      })
+    }
+    return agents.get(id)
+  }
+
+  ctx.agents = { get: id => ensureAgent(id) }
+  ctx.sessions = { flush: async () => true }
+  ctx.sessionController.resolveAgent = async (sessionId) => ({ agent: ensureAgent(sessionId) })
+  ctx.llm.listProviders = () => [
+    { id: 'visionp', name: 'Vision Provider' },
+    { id: 'textp', name: 'Text Provider' },
+  ]
+  ctx.llm.listModels = async (provider) => {
+    if (provider === 'visionp') return [{ id: 'vision-chat', name: 'Vision Chat', inputModalities: ['text', 'image'] }]
+    return [{ id: 'reasoner', name: 'Reasoner', inputModalities: ['text'] }]
+  }
+  ctx.llm.resolveModelInfo = async (provider, model) => {
+    if (provider === 'textp' && model === 'reasoner') {
+      return {
+        id: 'reasoner',
+        inputModalities: ['text'],
+        reasoning: {
+          defaultEffort: 'medium',
+          efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }],
+        },
+      }
+    }
+    return { id: 'vision-chat', inputModalities: ['text', 'image'] }
+  }
+  ctx.llm.resolveCallConfig = async (sel) => {
+    resolveCalls.push(`${sel.provider}/${sel.model}${sel.reasoningEffort ? `:${sel.reasoningEffort}` : ''}`)
+    if (refuseTextOnlyConfig && sel.provider === 'textp' && sel.model === 'reasoner') {
+      throw Object.assign(new Error('Text model refused by config'), { code: 'session/model-unavailable' })
+    }
+    return {}
+  }
+
+  // Create a group whose members run on visionp/vision-chat (no Bot uses textp/reasoner).
+  rt.state.bots.a.model = 'visionp/vision-chat'
+  rt.state.bots.b.model = 'visionp/vision-chat'
+  const room = await rt.createRoom({ name: 'Team', members: ['a', 'b'] })
+
+  // 1. When resolveCallConfig rejects the text-only pick, agent.model.select is NEVER called.
+  agentSelects.length = 0
+  resolveCalls.length = 0
+  refuseTextOnlyConfig = true
+  const rejected = await rt.channelCall('room-model', { roomId: room.id, ref: 'textp/reasoner', effort: 'high' })
+  assert.equal(rejected.ok, false)
+  assert.deepEqual(agentSelects, [], 'refused text-only pick must not mutate live group Session')
+
+  // 2. When resolveCallConfig accepts the text-only pick, live group Session is mutated ONLY ONCE
+  //    (directly to image-capable visionp/vision-chat, never first to textp/reasoner).
+  refuseTextOnlyConfig = false
+  agentSelects.length = 0
+  resolveCalls.length = 0
+  const accepted = await rt.channelCall('room-model', { roomId: room.id, ref: 'textp/reasoner', effort: 'high' })
+  assert.equal(accepted.ok, true, JSON.stringify(accepted))
+  assert.ok(resolveCalls.includes('textp/reasoner:high'), 'text-only pick and effort must be validated via resolveCallConfig')
+  assert.deepEqual(agentSelects, [`${room.id}:visionp/vision-chat`], 'live group Session must be mutated strictly once for the final image-capable route')
+  assert.equal(rt.roomOf(room.id).model, 'textp/reasoner')
+  assert.equal(rt.roomOf(room.id).effort, 'high')
+
+  // 3. readCatalog() pre-fetches reasoning efforts for room.model ('textp/reasoner') even though no Bot uses it.
+  rt.dropCatalog()
+  const entries = await rt.catalog({ fresh: true })
+  const roomModelEntry = entries.find(e => e.ref === 'textp/reasoner')
+  assert.ok(roomModelEntry?.reasoning?.efforts?.some(e => e.id === 'high'), 'readCatalog must pre-fetch reasoning efforts for room.model')
 })

@@ -105,6 +105,14 @@ export function roomRoutes(rt, ch) {
         return ch.view()
       },
     },
+    // A group chat's own Session is not a Bot, so update-bot cannot reach it.
+    'room-model': {
+      handler: async ({ body }) => {
+        await rt.load()
+        const pick = await rt.setRoomModel(String(body.roomId ?? ''), body.ref, body.effort)
+        return { ...pick, revision: rt.state.revision }
+      },
+    },
     // The user ticks, removes, or clears completed shared to-dos in the group's
     // details; members read and change the same list with the group_todo tool.
     'room-todo': {

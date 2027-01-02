@@ -974,7 +974,10 @@ test('a PTC group relay shows its replies from the sub-call, live and after relo
   })
   const overview = find(drawer, node => node.type?.name === 'GroupOverview')
   const member = find(overview.type(overview.props), node => node.type?.name === 'MemberRow' && node.props.member.id === chief.id)
-  const memberButton = find(member.type(member.props), node => node.props.className === 'bt-member-open')
+  const memberTree = member.type(member.props)
+  const memberButton = find(memberTree, node => node.props.className === 'bt-member-open')
+  const memberModelMenu = find(memberTree, node => node.type?.name === 'ModelMenu')
+  assert.equal(memberModelMenu.props.label, 'Modelo para Chief')
   assert.deepEqual([typing.props.title, typing.props['aria-label'], memberButton.props.title], [
     'Ver la actividad de grupo de Chief',
     'Chief está escribiendo… · Ver la actividad de grupo de Chief',

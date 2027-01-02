@@ -380,8 +380,7 @@ export function install(rt) {
     return record
   }
   rt.offRefusalOf = offRefusalOf
-  // An explicit user pick of any thinking level for the route (the Bot's settings,
-  // which is the only surface Bot sessions take levels from) retires the refusal
+  // An explicit user pick of any thinking level for the route retires the refusal
   // record: the user owns the level choice, and a later genuine refusal re-records
   // itself on the next failure.
   rt.noteUserEffortEdit = (ref) => {
@@ -1304,6 +1303,7 @@ export function install(rt) {
     const workers = state.prefs?.workerConfig
     const used = new Set([
       ...Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel, bot.workerModel]),
+      ...Object.values(state.rooms ?? {}).map(room => room?.model),
       workers?.defaultModel, ...(workers?.profiles ?? []).map(profile => profile.model),
     ].filter(Boolean))
     if (!localReasoning) {
@@ -1607,13 +1607,51 @@ export function install(rt) {
     return !reasoning?.efforts?.some(effort => effort.id === current.reasoningEffort)
   }
 
+  // Read-only validation matching `selectOnAgent` when DSH exposes `resolveCallConfig`:
+  // verifies provider, listed model, and call config (including reasoningEffort) without
+  // mutating or flushing the live Session. Returns `true` when read-only validation ran,
+  // or `false` when the host lacks `resolveCallConfig` (caller falls back to `selectSessionModel`).
+  async function validateSelectionRoute(route, { modelScope, beforeSelect } = {}) {
+    const service = llm()
+    if (typeof service?.resolveCallConfig !== 'function') return false
+    const check = async () => {
+      beforeSelect?.()
+      if (!service.listProviders().some(entry => entry.id === route.provider)) {
+        throw Object.assign(new Error('Select an available model before sending a message.'), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      let models
+      try {
+        models = await service.listModels(route.provider)
+      } catch (error) {
+        throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      if (!Array.isArray(models) || !models.some(entry => entry.id === route.model)) {
+        throw Object.assign(new Error('Select an available model before sending a message.'), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      const selected = {
+        provider: route.provider,
+        model: route.model,
+        ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+      }
+      try {
+        await service.resolveCallConfig(selected)
+      } catch (error) {
+        if (typeof error?.code === 'string' && error.code.startsWith('session/')) throw error
+        throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
+      }
+      beforeSelect?.()
+      return true
+    }
+    return withSessionModelScope(route.provider, route.model, modelScope, check)
+  }
+
   // Select a Bot Session's model directly through the documented Agent model API
   // (`agent.model.select`), mirroring DSH's `sessionController.selectModel` validation
   // without calling `agentDefaultModel.saveSelection` — so a Bot's model never writes
   // through to the user's profile default model or races with Cordis HMR writes (#606).
   // Returns `undefined` when the host does not expose `agent.model.select` / `resolveCallConfig`,
   // letting `selectSessionModel` fall back to `sessionController.selectModel`.
-  async function selectOnAgent(sessionId, route, { guard, onWriteGeneration } = {}) {
+  async function selectOnAgent(sessionId, route, { guard, onWriteGeneration, beforeSelect, onSelect } = {}) {
     const service = llm()
     if (typeof service?.resolveCallConfig !== 'function') return undefined
     bumpWriteGeneration(sessionId, onWriteGeneration)
@@ -1647,13 +1685,17 @@ export function install(rt) {
       }
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
       if (guard !== undefined && !guard()) return { superseded: true }
-      const beforeSelect = agent.model.current?.() ?? sessionSelections.get(sessionId) ?? stepSelections.get(sessionId)
+      beforeSelect?.()
+      const prevSelection = agent.model.current?.() ?? sessionSelections.get(sessionId) ?? stepSelections.get(sessionId)
       bumpWriteGeneration(sessionId, onWriteGeneration)
+      // Report the mutation boundary itself: everything before `agent.model.select`
+      // leaves the live Session untouched, while a flush or later check may fail after it.
+      onSelect?.()
       withActiveWriteListener(sessionId, onWriteGeneration, () => {
         agent.model.select(selected)
       })
-      if (beforeSelect?.provider && beforeSelect?.model
-        && (beforeSelect.provider !== selected.provider || beforeSelect.model !== selected.model)) {
+      if (prevSelection?.provider && prevSelection?.model
+        && (prevSelection.provider !== selected.provider || prevSelection.model !== selected.model)) {
         abortPendingRetries(sessionId)
       }
       const sessions = serviceOf(ctx, 'sessions')
@@ -1665,7 +1707,7 @@ export function install(rt) {
     return typeof rt.withSessionLease === 'function' ? rt.withSessionLease(sessionId, run) : run()
   }
 
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, guard, onWriteGeneration } = {}) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, guard, onWriteGeneration, beforeSelect, persist = true, onSelect } = {}) {
     if (readOnly()) return Promise.resolve()
     const run = selecting.then(async () => {
       if (llm() === undefined || readOnly()) return
@@ -1699,18 +1741,24 @@ export function install(rt) {
       let direct = false
       const select = async () => {
         try {
+          beforeSelect?.()
           bumpWriteGeneration(sessionId, onWriteGeneration)
-          const applied = await selectOnAgent(sessionId, route, { guard, onWriteGeneration })
+          const applied = await selectOnAgent(sessionId, route, { guard, onWriteGeneration, beforeSelect, onSelect })
           if (applied !== undefined) {
             direct = true
             return applied
           }
           if (llm() === undefined || readOnly()) return { selected: route }
           if (guard !== undefined && !guard()) return { superseded: true }
-          return await withActiveWriteListener(sessionId, onWriteGeneration, () => ctx.sessionController.selectModel({
+          beforeSelect?.()
+          const result = await withActiveWriteListener(sessionId, onWriteGeneration, () => ctx.sessionController.selectModel({
             sessionId, provider, model,
             ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
           }))
+          // selectModel resolves only after it recorded the selection on the live Session;
+          // a rejection is a validation refusal that leaves the Session untouched.
+          onSelect?.()
+          return result
         } catch (error) {
           if (rt.isCorruptSessionError?.(error)) {
             throw await rt.decorateCorruptSessionError(sessionId, error)
@@ -1730,7 +1778,9 @@ export function install(rt) {
       const previousSelection = sessionSelections.get(sessionId)
       const witnessedBefore = state.sessionModelSelections?.[sessionId]
       const saved = result?.selected ?? route
-      recordSelection(sessionId, route, saved, { onWriteGeneration })
+      if (!direct && before?.provider && before?.model && !sameSelection(before, saved)) {
+        await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
+      }
       if (!direct) {
         const priorKnown = fallbackBefore
           ?? previousSelection
@@ -1742,10 +1792,11 @@ export function install(rt) {
           abortPendingRetries(sessionId)
         }
       }
-      if (!direct && before?.provider && before?.model && !sameSelection(before, saved)) {
-        await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
+      beforeSelect?.()
+      if (persist) {
+        recordSelection(sessionId, route, saved, { onWriteGeneration })
+        await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
       }
-      await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
       if (llm() === undefined || (guard !== undefined && !guard())) return result
       sessionSelections.set(sessionId, { provider, model, reasoningEffort })
       return result
@@ -2118,10 +2169,12 @@ export function install(rt) {
 
   // A group's own Session never asks the model (groups.js synthesizes its relay step),
   // but DSH resolves its selection for attachment admission (MODEL_DOES_NOT_SUPPORT_IMAGES)
-  // and per-session provider integrations (such as regional account/quota badges). When all
-  // members share one provider, reflect that provider before falling back to the team
-  // default while preserving image admission whenever an image-capable route exists (#4542).
-  async function roomModel(sessionId, room = rt.roomOf?.(sessionId), { scopes = new Map() } = {}) {
+  // and per-session provider integrations (such as regional account/quota badges). An
+  // explicit image-capable group pick wins while the catalog serves it; a text-only group
+  // pick stays saved on the room while an image-capable route is preserved when available,
+  // and when all members share one provider, reflect that provider before falling back to
+  // the team default (#1300, #4542).
+  async function roomModel(sessionId, room = rt.roomOf?.(sessionId), { scopes = new Map(), requirePicked = false } = {}) {
     const { entries, failed } = await listedCatalog()
     const fallback = pickBotDefault(entries)
     const defaultFallback = pickDefault(entries)
@@ -2130,6 +2183,13 @@ export function install(rt) {
     const usableByRef = new Map(usable.map(entry => [entry.ref, entry]))
     const local = answerable(keyed(entries).filter(entry => isLocal(entry.ref)))
     const localByRef = new Map(local.map(entry => [entry.ref, entry]))
+    // A local agent route is never a group's own pick (setRoomModel refuses one), so a ref
+    // stored before that check is ignored instead of locking the picker onto a CLI.
+    const picked = typeof room?.model === 'string' && room.model !== '' && !isLocal(room.model) ? room.model : undefined
+    const pickedEntry = picked === undefined ? undefined : usableByRef.get(picked)
+    const pickedUsable = picked !== undefined && (pickedEntry !== undefined || (failed.has(splitRef(picked)?.provider) && !refused.has(picked)))
+    if (requirePicked && !pickedUsable) throw new Error(`Model ${room?.model} is not available`)
+    if (pickedUsable && (pickedEntry === undefined || await acceptsImages(pickedEntry))) return { ref: picked, retry: false }
 
     const memberRoutes = []
     for (const id of room?.members ?? []) {
@@ -2165,10 +2225,11 @@ export function install(rt) {
       // Preserve an existing room Session already aligned to the shared provider while
       // its catalog or workspace listing is transiently unavailable; fresh Sessions still
       // fall back to a healthy image-capable route and keep a retry so they realign once
-      // the provider recovers.
+      // the provider recovers. Explicit user picks (`requirePicked`) must never defer
+      // behind a stale shared provider that the group is switching away from.
       if (failed.has(sharedProvider)) {
         deferred = true
-        if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+        if (!requirePicked && await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
       } else {
         const rankedShared = rankRoomEntries(memberRoutes)
         const sharedMemberImage = await firstRoomModel(rankedShared, sessionId, room, probeOptions)
@@ -2181,7 +2242,7 @@ export function install(rt) {
         if (sameProviderLocal.ref !== undefined) return { ref: sameProviderLocal.ref, retry: false }
         if (sharedMemberImage.unknown || sameProviderLocal.unknown) {
           deferred = true
-          if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+          if (!requirePicked && await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
         }
       }
     }
@@ -2195,12 +2256,13 @@ export function install(rt) {
     if (memberLocal.ref !== undefined) return { ref: memberLocal.ref, retry: deferred }
     const anyLocal = await firstRoomModel(local, sessionId, room, probeOptions)
     if (anyLocal.ref !== undefined) return { ref: anyLocal.ref, retry: deferred }
+    if (pickedUsable) return { ref: picked, retry: deferred }
     if (sharedProvider !== undefined && !deferred) {
       const sharedText = await firstRoomModel(rankRoomEntries(memberRoutes), sessionId, room, { requireImage: false, scopes })
       if (sharedText.ref !== undefined) return { ref: sharedText.ref, retry: false }
       if (sharedText.unknown) {
         deferred = true
-        if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+        if (!requirePicked && await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
       }
     }
     return { ref: fallback, retry: deferred }
@@ -2213,22 +2275,42 @@ export function install(rt) {
   const roomRetry = new Map()
   const roomSelecting = new Map()
   const missingRoomSessions = new Set()
+  const roomSelections = new Map()
+  async function withRoomSelection(roomId, select) {
+    const pending = (roomSelections.get(roomId) ?? Promise.resolve()).catch(() => {}).then(select)
+    roomSelections.set(roomId, pending)
+    try { return await pending }
+    finally { if (roomSelections.get(roomId) === pending) roomSelections.delete(roomId) }
+  }
   // Active task or group member Sessions (not the foreground chat) whose Session is gone:
   // their model cannot be applied again this run, and they do not set `bot.sessionMissing`.
   const goneParts = new Set()
-  async function selectRoomSession(sessionId, room = rt.roomOf?.(sessionId), { force = false } = {}) {
+  function selectRoomSession(sessionId, room = rt.roomOf?.(sessionId), { force = false } = {}) {
+    const select = () => applyRoomSelection(sessionId, room, { force })
+    return room === undefined ? select() : withRoomSelection(room.id, select)
+  }
+  async function roomSelectionRoute(sessionId, room, ref, explicitEffort) {
+    const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
+    const effort = explicitEffort ?? await desiredEffort({ effort: room?.effort }, ref, modelScope)
+    const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
+    return { route, modelScope }
+  }
+  async function applyRoomSelection(sessionId, room, { force = false, beforeSelect, explicitEffort, persist = true, onSelect } = {}) {
+    beforeSelect?.()
     if (readOnly()) return
     const roomGone = () => room !== undefined
+      && beforeSelect === undefined
       && (rt.deletingRooms?.has(room.id) === true || (rt.roomOf !== undefined && rt.roomOf(room.id) !== room))
     const prior = roomSelecting.get(sessionId)
     const run = (prior ?? Promise.resolve()).then(async () => {
+      beforeSelect?.()
       if (readOnly() || llm() === undefined) return
       if (roomGone()) {
         roomRetry.delete(sessionId)
         return
       }
       if (missingRoomSessions.has(sessionId)) {
-        if (!force) {
+        if (!force && beforeSelect === undefined) {
           roomRetry.delete(sessionId)
           return
         }
@@ -2237,27 +2319,43 @@ export function install(rt) {
       const forced = force === true || roomRetry.get(sessionId) === true
       try {
         const scopes = new Map()
-        const { ref, retry } = await roomModel(sessionId, room, { scopes })
+        const { ref, retry } = await roomModel(sessionId, room, { scopes, requirePicked: beforeSelect !== undefined })
+        beforeSelect?.()
         if (readOnly() || llm() === undefined) return
         if (roomGone()) {
           roomRetry.delete(sessionId)
           return
         }
         if (ref === undefined) {
+          if (beforeSelect !== undefined) throw new Error(`Model ${room?.model} is not available`)
           if (retry || forced) roomRetry.set(sessionId, forced)
           return
         }
-        const route = splitRef(ref)
+        if (beforeSelect !== undefined && room?.model !== undefined && ref !== room.model) {
+          // Validate the requested text-only pick (and its effort) with DSH before saving
+          // room.model, without mutating or flushing the live group Session twice when
+          // read-only validation (`resolveCallConfig`) is available.
+          const { route: pickedRoute, modelScope: pickedScope } = await roomSelectionRoute(sessionId, room, room.model, explicitEffort)
+          const validatedReadOnly = await validateSelectionRoute(pickedRoute, { modelScope: pickedScope, beforeSelect })
+          if (!validatedReadOnly) {
+            await selectSessionModel(sessionId, pickedRoute, { force: true, modelScope: pickedScope, beforeSelect, persist: false, onSelect })
+          }
+          beforeSelect()
+        }
+        // The level the user picked for the group, while the model it runs on serves it.
+        const modelScope = isLocal(ref)
+          ? await roomLocalScope(scopes, sessionId, room, ref)
+          : await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
+        const effort = (ref === room?.model ? explicitEffort : undefined) ?? await desiredEffort({ effort: room?.effort }, ref, modelScope)
+        const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
         const applied = sessionSelections.get(sessionId)
         if (!forced && applied !== undefined && sameSelection(applied, route)) {
           if (retry) roomRetry.set(sessionId, false)
           else roomRetry.delete(sessionId)
-          return
+          return { requested: route, resolved: route }
         }
-        const modelScope = isLocal(ref)
-          ? await roomLocalScope(scopes, sessionId, room, ref)
-          : { cwd: room?.workDir }
-        await selectSessionModel(sessionId, route, { force: forced, modelScope })
+        const result = await selectSessionModel(sessionId, route, { force: forced, modelScope, beforeSelect, persist, onSelect })
+        beforeSelect?.()
         if (llm() === undefined || readOnly()) return
         if (roomGone()) {
           roomRetry.delete(sessionId)
@@ -2265,7 +2363,9 @@ export function install(rt) {
         }
         if (retry) roomRetry.set(sessionId, forced)
         else roomRetry.delete(sessionId)
+        return { requested: route, resolved: result?.selected ?? route }
       } catch (error) {
+        if (beforeSelect !== undefined) throw error
         if (isMissingSessionError(error)) {
           roomRetry.delete(sessionId)
           missingRoomSessions.add(sessionId)
@@ -2279,7 +2379,7 @@ export function install(rt) {
     const settled = run.catch(() => {})
     roomSelecting.set(sessionId, settled)
     try {
-      await run
+      return await run
     } finally {
       if (roomSelecting.get(sessionId) === settled) roomSelecting.delete(sessionId)
     }
@@ -2291,6 +2391,111 @@ export function install(rt) {
     for (const sessionId of roomRetry.keys()) if (!current.has(sessionId)) roomRetry.delete(sessionId)
     for (const sessionId of missingRoomSessions) if (!current.has(sessionId)) missingRoomSessions.delete(sessionId)
     for (const room of rooms) await selectRoomSession(rt.sessionOfRoom(room), room)
+  }
+
+  // The model of a group's own Session, which no Bot owns: the pick is saved on the group
+  // only after the Session accepts it, so a refused pick leaves the group as it was.
+  function setRoomModel(roomId, ref, effort) {
+    const id = rt.roomOf?.(roomId)?.id ?? roomId
+    return withRoomSelection(id, () => setRoomModelInner(id, ref, effort))
+  }
+  async function setRoomModelInner(roomId, ref, effort) {
+    const wanted = String(ref ?? '').trim()
+    if (wanted === '') throw Object.assign(new Error('Choose a model'), { code: 'bot/invalid' })
+    // A local agent route is not a pick for a group: the picker has no way back from one.
+    if (isLocal(wanted)) throw Object.assign(new Error('Choose a model API for a group chat'), { code: 'bot/invalid' })
+    let sessionId
+    const live = () => {
+      const room = rt.roomOf?.(roomId)
+      if (room === undefined || rt.deletingRooms?.has(room.id)) throw Object.assign(new Error('Unknown group chat'), { code: 'bot/not-found' })
+      if (sessionId !== undefined && rt.sessionOfRoom(room) !== sessionId) {
+        throw Object.assign(new Error('This group has moved to a new Session'), { code: 'bot/stale' })
+      }
+      const reason = rt.readOnly?.()
+      if (reason !== undefined) throw Object.assign(new Error(reason), { code: 'bot/read-only' })
+      if (llm() === undefined) throw new Error('DS Bot is shutting down')
+      return room
+    }
+    const initial = live()
+    sessionId = rt.sessionOfRoom(initial)
+    const modelRef = await resolveModel(wanted, { cwd: initial.workDir })
+    const modelScope = await sessionModelScope(sessionId, { cwd: live().workDir }, modelRef)
+    live()
+    const level = effort === undefined ? undefined
+      : effort === null || (typeof effort === 'string' && effort.trim() === '') ? null
+      : await resolveEffort(modelRef, effort, modelScope)
+    const inheritedEffort = level === undefined && live().effort !== undefined
+      ? ((await reasoningOf(modelRef, modelScope))?.efforts?.some(item => item.id === live().effort) ? live().effort : undefined)
+      : undefined
+    const room = live()
+    const candidate = { ...room, model: modelRef, effort: level === undefined ? inheritedEffort : level ?? undefined }
+    const previous = sessionSelections.get(sessionId) ?? await recordedSelection(sessionId)
+    const writePick = (target, model, effort) => {
+      target.model = model
+      if (effort === undefined) delete target.effort
+      else target.effort = effort
+    }
+    let committed = false
+    let sessionTouched = false
+    try {
+      const selection = await applyRoomSelection(sessionId, candidate, {
+        force: true, beforeSelect: live, explicitEffort: level, persist: false,
+        onSelect: () => { sessionTouched = true },
+      })
+      if (selection?.requested === undefined || selection?.resolved === undefined) {
+        throw new Error(`Model ${modelRef} could not be applied`)
+      }
+      sessionTouched = true
+      await rt.save({
+        required: true,
+        syncRename: true,
+        beforeCommit: live,
+        stage: () => {
+          const target = live()
+          const { model: oldModel, effort: oldEffort } = target
+          const witnesses = state.sessionModelSelections
+          const oldSelection = witnesses?.[sessionId]
+          const oldRefusal = state.effortRefusals?.[modelRef]
+          writePick(target, candidate.model, candidate.effort)
+          state.sessionModelSelections ??= {}
+          state.sessionModelSelections[sessionId] = selection
+          if (level !== undefined && oldRefusal !== undefined) delete state.effortRefusals[modelRef]
+          return () => {
+            writePick(target, oldModel, oldEffort)
+            if (oldModel === undefined) delete target.model
+            if (witnesses === undefined) delete state.sessionModelSelections
+            else if (oldSelection === undefined) delete witnesses[sessionId]
+            else witnesses[sessionId] = oldSelection
+            if (oldRefusal !== undefined) state.effortRefusals[modelRef] = oldRefusal
+          }
+        },
+        commit: () => {
+          writePick(live(), candidate.model, candidate.effort)
+          recordSelection(sessionId, selection.requested, selection.resolved)
+          if (level !== undefined) rt.noteUserEffortEdit(modelRef)
+          committed = true
+        },
+      })
+    } catch (error) {
+      if (!committed && sessionTouched) {
+        roomRetry.set(sessionId, true)
+        try {
+          const restored = live()
+          const ref = previous === undefined ? (await roomModel(sessionId, restored)).ref : `${previous.provider}/${previous.model}`
+          if (ref !== undefined) {
+            const { route, modelScope } = previous === undefined
+              ? await roomSelectionRoute(sessionId, restored, ref)
+              : { route: previous, modelScope: await sessionModelScope(sessionId, { cwd: restored.workDir }, ref) }
+            await selectSessionModel(sessionId, route, { force: true, modelScope, beforeSelect: live, persist: false })
+            roomRetry.delete(sessionId)
+          }
+        } catch (rollbackError) {
+          rt.warn('ds-bot: model rollback for the group Session %s failed: %s', sessionId, rollbackError)
+        }
+      }
+      throw error
+    }
+    return { ref: modelRef, effort: live().effort ?? null }
   }
 
   // A provider may register after the plugin starts; a greeting waits for its Bot's
@@ -2711,7 +2916,7 @@ export function install(rt) {
     hostClosing: () => llm() === undefined,
     catalog, prepareStateCatalog, cachedCatalog: () => answerable(visibleCatalog()), cachedDefault: () => pickDefault(visibleCatalog()),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
-    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel,
+    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, setRoomModel, waitForModel, syncModels, retryModel, reapplyModel,
     noteSessionModelRetry: (botId, sessionId, force) => {
       const bot = state.bots?.[botId]
       if (bot !== undefined) syncApplyTargetEpoch(botId, bot.model, bot.effort)

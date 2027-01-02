@@ -1062,6 +1062,19 @@ export function install(rt) {
         || ['layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode)) ? true
       : (() => { throw new Error('Code Mode is always on per Bot; set config.codeMode.enabled: false in cordis.patch.yml to disable it at the host level') })()
     checkAccess()
+    // Compare-and-set guard for batch model updates: reject atomically if a concurrent
+    // single-member edit changed the live Bot's model or thinking level before commit.
+    const hasExpectedModel = Object.hasOwn(patch, 'expectedModel') && patch.expectedModel !== undefined
+    const hasExpectedEffort = Object.hasOwn(patch, 'expectedEffort') && patch.expectedEffort !== undefined
+    const checkExpectedModelState = () => {
+      if (hasExpectedModel && (bot.model ?? null) !== (patch.expectedModel ?? null)) {
+        throw Object.assign(new Error(`${bot.name}'s model changed before this update ran`), { code: 'bot/conflict' })
+      }
+      if (hasExpectedEffort && (bot.effort ?? null) !== (patch.expectedEffort ?? null)) {
+        throw Object.assign(new Error(`${bot.name}'s thinking level changed before this update ran`), { code: 'bot/conflict' })
+      }
+    }
+    checkExpectedModelState()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
     const presetBefore = bot.agentPreset
@@ -1114,6 +1127,7 @@ export function install(rt) {
     // What a Bot runs on changes only from its settings, after the user confirmed: every
     // conversation of the Bot starts a new part for it. A Bot without a model runs on the
     // one it last ran on, and one that never ran runs on DS Bot's models.
+    checkExpectedModelState()
     const engineBefore = rt.engineOf === undefined ? undefined : rt.engineOfBot(bot) ?? 'model'
     if (modelRef === null && engineBefore !== undefined && engineBefore !== 'model') throw new Error(`${bot.name} runs on a local agent and keeps a model of it`)
     const engineChanged = !!modelRef && engineBefore !== undefined && rt.engineOf(modelRef) !== engineBefore
@@ -1171,6 +1185,7 @@ export function install(rt) {
         const verifyPrivacy = moving || extraDirs !== undefined || flag !== undefined ? await checkPrivacy(true) : undefined
         if (liveBot(id) !== bot) throw new Error('Unknown Bot')
         checkAccess()
+        checkExpectedModelState()
         checkName()
         // A model lookup can start before a concurrent mode switch and
         // return after it. Recheck before applying any prepared changes.

@@ -28,7 +28,8 @@ export function botRoutes(rt, ch) {
     'update-bot': {
       handler: async ({ body }) => {
         await rt.load()
-        return await rt.updateBot(body.id, body)
+        const bot = await rt.updateBot(body.id, body)
+        return body.withRevision === true ? { ...bot, revision: rt.state.revision } : bot
       },
     },
     'set-all-work-mode': {

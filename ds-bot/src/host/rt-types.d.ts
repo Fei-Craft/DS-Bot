@@ -1924,6 +1924,8 @@ export interface HostRuntime {
   setProviderKey: any
   /** @owner src/host/resolved-views.js */
   setResolvedViews: any
+  /** @owner src/host/models.js */
+  setRoomModel: any
   /** @owner src/host/permissions.js */
   setRoomPermission: any
   /** @owner src/host/roster.js */
