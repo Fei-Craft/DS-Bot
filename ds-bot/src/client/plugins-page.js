@@ -892,12 +892,22 @@ function InstalledSummary({ plugins, count, onClick }) {
 }
 
 // `only`: one plugin by itself, for the Settings input.
-export function PluginsPage({ roster, actions, Section, Row, only = null, initialFilter = null, openEnginePlugins = null, windowPlugins = null, engineDiagnostics = null, ownWindow = Boolean(globalThis.dsBotApp), viewCache }) {
+export function PluginsPage({ roster, actions, Section, Row, only = null, initialFilter = null, openEnginePlugins = null, windowPlugins = null, engineDiagnostics = null, ownWindow = Boolean(globalThis.dsBotApp), viewCache, onDismissTour = null, onLocalSubview = null }) {
   const [view, setView] = useState(() => viewCache?.current ?? null)
   const [loading, setLoading] = useState(view === null)
   const [error, setError] = useState('')
   const [pendingApproval, setPendingApproval] = useState(null)
   const [subview, setSubview] = useState(null) // null | 'add' | 'installed' | { plugin: id }
+  const inLocalSubview = subview !== null || pendingApproval !== null || error !== ''
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('plugins', inLocalSubview)
+    return () => onLocalSubview('plugins', false)
+  }, [onLocalSubview, inLocalSubview])
+  const openSubview = useCallback((next) => {
+    if (next) onDismissTour?.()
+    setSubview(next)
+  }, [onDismissTour])
   const [category, setCategory] = useState(initialFilter === 'browser' ? 'browser' : 'all')
   const [sourceFilter, setSourceFilter] = useState('all')
   const [query, setQuery] = useState('')
@@ -984,7 +994,10 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
       .catch((failure) => {
         if (!aliveRef.current || seq !== seqRef.current) throw failure
         const handled = onError?.(failure) === true
-        if (!handled) setError(hostText(failure?.message ?? String(failure)))
+        if (!handled) {
+          onDismissTour?.()
+          setError(hostText(failure?.message ?? String(failure)))
+        }
         throw failure
       })
       .finally(() => {
@@ -1000,6 +1013,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         const pending = failure?.details?.pendingBuilds
         if (Array.isArray(pending) && pending.length > 0) {
           pendingTriggered = true
+          onDismissTour?.()
           setPendingApproval({ body, busyKey, packages: pending, onApprovedSuccess, onClearError })
           return true
         }
@@ -1322,7 +1336,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
-              onOpen: id => setSubview({ plugin: id }),
+              onOpen: id => openSubview({ plugin: id }),
               onActivateSlot: handleActivateSlot,
               onInstall: handleInstall,
               onToggle: handleToggle,
@@ -1339,7 +1353,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
-              onOpen: id => setSubview({ plugin: id }),
+              onOpen: id => openSubview({ plugin: id }),
               onActivateSlot: handleActivateSlot,
               onInstall: handleInstall,
               onToggle: handleToggle,
@@ -1360,7 +1374,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
-        onOpen: id => setSubview({ plugin: id }),
+        onOpen: id => openSubview({ plugin: id }),
         onActivateSlot: handleActivateSlot,
         onInstall: handleInstall,
         onToggle: handleToggle,
@@ -1381,7 +1395,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
 
   return h('div', { className: 'bt-plugins-page', 'aria-busy': loading || undefined },
     banners,
-    h('div', { className: 'bt-plg-bar' },
+    h('div', { className: 'bt-plg-bar', 'data-tour': 'plugins-bar' },
       // Two filters that show the same list are no choice (unless deep-linked into a specific filter).
       showCategories ? h('div', { className: 'bt-plg-cats', role: 'group', 'aria-label': t('Categories') },
         availableCategories.map(([id, label]) => h('button', {
@@ -1394,13 +1408,14 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         h(InstalledSummary, {
           plugins: activeInstalledIcons,
           count: installedAll.length,
-          onClick: () => setSubview('installed'),
+          onClick: () => openSubview('installed'),
         }),
         h('button', {
           type: 'button',
           className: 'bt-soft bt-soft-sm bt-with-icon',
+          'data-tour': 'plugins-custom',
           disabled: readOnly,
-          onClick: () => { if (!readOnly) setSubview('add') },
+          onClick: () => { if (!readOnly) openSubview('add') },
         }, h(PlusIcon), t('Custom')))),
     showToolbar ? h('div', { className: 'bt-plg-toolbar' },
       showInlineSearch ? h('div', { className: 'bt-plg-search' },
@@ -1430,7 +1445,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     loading && !view
       ? h(DelayedLoading, null, h('p', { className: 'bt-plg-empty' }, t('Loading…')))
       : [
-        showBrowserSection ? h('section', { key: 'browser-slot', className: 'bt-plg-section bt-plg-browser-sec' },
+        showBrowserSection ? h('section', { key: 'browser-slot', className: 'bt-plg-section bt-plg-browser-sec', 'data-tour': 'plugins-browser' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser control'))),
           stagePlugin && !normalizedQuery && sourceFilter === 'all' ? h(BrowserStage, {
@@ -1457,7 +1472,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
             onRetry: handleRetry,
             onUseBotBrowser: handleUseBotBrowser,
             retryDisabled: readOnly || busyId !== null,
-            onOpen: id => setSubview({ plugin: id }),
+            onOpen: id => openSubview({ plugin: id }),
           }) : null,
           (() => {
             const stageDisplayed = Boolean(stagePlugin && !normalizedQuery && sourceFilter === 'all')
@@ -1473,7 +1488,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
                 managerAvailable: view?.managerAvailable === true,
                 busyId,
                 readOnly,
-                onOpen: id => setSubview({ plugin: id }),
+                onOpen: id => openSubview({ plugin: id }),
                 onActivateSlot: handleActivateSlot,
                 onInstall: handleInstall,
                 onToggle: handleToggle,
@@ -1492,14 +1507,14 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
-              onOpen: id => setSubview({ plugin: id }),
+              onOpen: id => openSubview({ plugin: id }),
               onActivateSlot: handleActivateSlot,
               onInstall: handleInstall,
               onToggle: handleToggle,
               onCopy: handleCopy,
               onConsent: handleConsent,
             })))) : null,
-        recommendedDiscover.length > 0 ? h('section', { key: 'recommended', className: 'bt-plg-section', 'data-section': 'recommended' },
+        recommendedDiscover.length > 0 ? h('section', { key: 'recommended', className: 'bt-plg-section', 'data-section': 'recommended', 'data-tour': 'plugins-catalog' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Recommended'))),
           h('div', { className: 'bt-plg-grid' },
@@ -1509,7 +1524,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
-              onOpen: id => setSubview({ plugin: id }),
+              onOpen: id => openSubview({ plugin: id }),
               onActivateSlot: handleActivateSlot,
               onInstall: handleInstall,
               onToggle: handleToggle,
@@ -1527,7 +1542,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               managerAvailable: view?.managerAvailable === true,
               busyId,
               readOnly,
-              onOpen: id => setSubview({ plugin: id }),
+              onOpen: id => openSubview({ plugin: id }),
               onActivateSlot: handleActivateSlot,
               onInstall: handleInstall,
               onToggle: handleToggle,
