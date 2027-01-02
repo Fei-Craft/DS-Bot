@@ -148,6 +148,22 @@ test('CodeModeRegistry runs QuickJS-ng WASM end-to-end without DSH ptcRuntime an
   assert.deepEqual(starts.map(e => e.data.name).sort(), ['mcp__github__list_issues', 'read'])
 })
 
+test('run_code preserves the structured return type shown by tool_search (#4920)', async t => {
+  const { register, run } = await bootV2(t)
+  register('invoice_lookup', {
+    output: {
+      schema: { type: 'object', properties: { amount: { type: 'number', required: true } }, additionalProperties: false },
+      render: () => [],
+    },
+  })
+  const search = await run([call('tool_search', { query: 'invoice_lookup' })])
+  const script = await run([call('run_code', { code: 'text(describeTool("invoice_lookup"))' })])
+  for (const result of [search, script]) {
+    assert.equal(result.results[0].result.isError, false)
+    assert.match(textOf(result), /Promise<\{ amount: number \}>/)
+  }
+})
+
 test('single Code Mode keeps control-plane tools top-level direct and routes data/MCP tools through run_code', async t => {
   const { ctx, register, run, agent } = await bootV2(t)
   register('ask_user', { execute: async () => 'asked' })

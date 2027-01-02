@@ -160,9 +160,10 @@ function formatFailureMessage(err, statementAt, directTools = null, scriptCode =
   return message
 }
 
-function freezeBindingSchema(value) {
-  if (value === null || typeof value !== 'object') return value
-  for (const child of Object.values(value)) freezeBindingSchema(child)
+function freezeBindingSchema(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== 'object' || seen.has(value)) return value
+  seen.add(value)
+  for (const child of Object.values(value)) freezeBindingSchema(child, seen)
   return Object.freeze(value)
 }
 
@@ -856,12 +857,13 @@ export class CodeModeRegistry extends NativeToolRegistry {
         }
         let snapshot
         try {
-        const admittedMap = self.bindings(exec.agent, exec.toolStep)
-        // Auto-review needs the schema bound to this script. Detach before freezing
-        // so the registry's live definitions remain untouched.
-        const admittedSchemas = Array.from(admittedMap.values(), def => freezeBindingSchema(projectToolSchema(def, true)))
-        const schemaByName = new Map(admittedSchemas.map(s => [s.name, s]))
-        const bindings = buildBindings(admittedSchemas)
+        const admittedDefs = [...self.bindings(exec.agent, exec.toolStep).values()]
+        // Preflight and auto-review share a detached input schema. The catalog
+        // needs the full definitions because projection drops the return type.
+        const schemaByName = new Map(admittedDefs.map(def => [
+          def.name, freezeBindingSchema(projectToolSchema(def, true)),
+        ]))
+        const bindings = buildBindings(admittedDefs)
         const unloadedPacks = self.getUnloadedPacks(sessionId)
 
         // 3. Single-pass TypeScript erasure + zero-side-effect static preflight + taint-tracking dry-run oracle.
@@ -886,7 +888,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
         if (!check.ok) {
           throw new Error(check.message)
         }
-        const catalog = buildToolCatalog(admittedSchemas, { bindings })
+        const catalog = buildToolCatalog(admittedDefs, { bindings })
         const allTools = buildAllToolsList(catalog)
         const toolDocs = self.#buildToolDocsMap(catalog)
         const searchTexts = buildToolSearchTexts(catalog)
