@@ -370,7 +370,7 @@ export function createPresentedDownloads(rt, {
         headers: {
           ...BASE_HEADERS,
           'content-type': 'application/octet-stream',
-          'content-disposition': buildPresentedContentDisposition(entry.name),
+          'content-disposition': buildPresentedContentDisposition(fresh.name),
           'content-length': String(entry.size),
         },
       })

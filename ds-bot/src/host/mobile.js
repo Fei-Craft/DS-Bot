@@ -277,7 +277,7 @@ const liveThroughSeqOf = (agent) => {
 const ROOM_SIGNAL_MS = 150
 // Non-revision pending items (approvals, browser holds) coalesce briefly into one `live` signal.
 const LIVE_SIGNAL_MS = 50
-const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut'])
+const ROUND_EVENTS = new Set(['done', 'stopped', 'working', 'approval', 'failed', 'missed', 'lookup', 'resumed', 'cut', 'worker'])
 const POST_HEADER = /^\[Group post from [^\r\n]*\]\r?\n/
 // Distinguishes user items projected from DSH session `user/message` events from
 // user rows projected from the group ledger (`rowsOf(range)` -> `replyItem`), without
@@ -369,6 +369,7 @@ function replyItem(reply, id, extra = {}) {
     ...(reply.code ? { code: reply.code } : {}),
     ...(reply.status !== undefined ? { status: reply.status } : {}),
     ...(reply.requestId ? { requestId: reply.requestId } : {}),
+    ...(reply.workerId ? { workerId: reply.workerId } : {}),
     time, ...extra,
   }
 }
@@ -1568,12 +1569,13 @@ export function install(rt) {
         // Match markdownImage privacy: in group context no private Bot's folder (not
         // even the presenter's own workDir) is exposed; in DM only other private Bots'
         // folders are closed to the session's Bot.
-        const privateSelf = room !== undefined ? undefined : (memberBotId ?? botId)
+        const sourceRoomId = executionRoomId(rt, sessionId, { includePast: true })
+        const privateSelf = (room !== undefined || sourceRoomId !== undefined) ? undefined : (memberBotId ?? botId)
         if (await rt.isPrivatePathBlocked?.(realPath, privateSelf)) throw unavailable()
         const path = realPath
         const info = await stat(path).catch(() => undefined)
         if (info?.isFile() !== true) throw unavailable()
-        const name = typeof file.name === 'string' && file.name !== '' ? file.name : nameOf(path)
+        const name = typeof file.name === 'string' && file.name !== '' ? file.name : nameOf(file.path)
         return { path, name, size: info.size, version: fileVersionOf(info), info, file, room }
       }
       if (page.hasMore !== true) break

@@ -17,7 +17,7 @@ Tested with DSH `0.4.0-rc.1` (Desktop app, DSH Desktop, and DSH Web).
 | `ds-bot` (`plugin.js` → `index.js`) | Main Bot team host plugin + client UI (`./client` → `client.js`) |
 | `ds-bot/web-search` (`web-search.js`) | `auto` web-search provider (independent of Bot team code) |
 | `ds-bot/web-fetch` (`web-fetch.js`) | `auto` tiered HTTP + isolated-browser web-fetch provider |
-| `ds-bot/code-mode` (`code-mode.js`) | Script execution sandbox for DSH 0.2.2, on by default (`config.codeMode.enabled: false` turns it off for Bots without a mode of their own). On DSH 0.3.0 the log says it is off, and Bots call their tools directly |
+| `ds-bot/code-mode` (`code-mode.js`) | Single-architecture Code Mode sandbox for DSH 0.4, on by default (`config.codeMode.enabled: false` disables it at the host level). Control-plane tools stay direct; hot data tools run in `run_code`; long-tail tools discover on demand via `tool_search` |
 | `ds-bot/plugin-sdk` (`src/host/plugins/sdk.js`) | SDK for external Bot plugins and custom browser providers (`./browser-provider`) |
 | `ds-bot/deep-view/{core,react,fence-languages}` | Vendored Deep View blueprint engine used by `show_view` and desktop UI |
 | `ds-bot` CLI (`bin/ds-bot-cli.mjs`) | `mcp` (stdio bridge), `send`, `bots`, `groups`, `run`, `event`, `health`, `doctor`, `repair-session` (`ds-bot-mcp` alias preserved) |
@@ -70,8 +70,7 @@ All options are optional and live under the `bot` entry in the profile's `cordis
     # browserExecutablePath: ...      # explicit Chromium/Chrome/Edge path
     # playwrightUrl: ...              # optional remote Playwright server URL
     codeMode:
-      enabled: true                   # false: Bots call tools directly, unless a Bot has its own Code Mode setting
-      mode: layered                   # layered (default) | hybrid | script | code-only
+      enabled: true                   # false: host-level escape hatch to disable Code Mode by default
     memory: true                      # false disables memory tools, sections, and panel
     memoryReview: true                # false disables post-turn automatic memory review
     # initiativeTimes:                # pace of the work Bots do by themselves, in ms (defaults shown)

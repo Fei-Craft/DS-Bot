@@ -246,8 +246,9 @@ export function normalizeFileLinks(text) {
     }
 
     if (ch === ']' && !isEscaped(text, i)) {
-      const isImage = openLabels.pop() === true
-      if (text[i + 1] === '(') {
+      const hasOpenLabel = openLabels.length > 0
+      const isImage = hasOpenLabel && openLabels.pop() === true
+      if (hasOpenLabel && text[i + 1] === '(') {
         const destStart = skipLinkWs(text, i + 2)
         let destInnerStart = destStart
         let destInnerEnd = -1

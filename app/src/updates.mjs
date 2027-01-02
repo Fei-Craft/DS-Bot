@@ -3,7 +3,34 @@
 // main.mjs asks the questions, in the dialog.update.* copy of start/text.mjs.
 
 import { release as osRelease } from 'node:os'
+import {
+  classifyUpdateError,
+  cleanReleaseVersion,
+  compareVersionDesc,
+  defaultUpdateChannel,
+  formatUpdateError,
+  isEligibleUpdate,
+  isHttpsUrl,
+  isNewer,
+  isSameVersion,
+  makeHttpStatusError,
+  normalizeUpdateChannel,
+  parseVersion,
+  resolveGitHubAssetFromWebFallback,
+} from './update-feed-helpers.mjs'
 import { installChannelAwareProvider } from './updater-channel-provider.mjs'
+
+export {
+  classifyUpdateError,
+  cleanReleaseVersion,
+  compareVersionDesc,
+  defaultUpdateChannel,
+  isEligibleUpdate,
+  isNewer,
+  isSameVersion,
+  normalizeUpdateChannel,
+  parseVersion,
+}
 
 const CHECK_EVERY_MS = 4 * 60 * 60_000
 const DEFAULT_IN_FLIGHT_WAIT_MS = 15_000
@@ -216,86 +243,6 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280, local
   return out.join('\n')
 }
 
-export function parseVersion(version) {
-  if (typeof version !== 'string') return null
-  const value = version.replace(/^v/u, '')
-  const separator = value.indexOf('-')
-  const core = separator < 0 ? value : value.slice(0, separator)
-  const pre = separator < 0 ? null : value.slice(separator + 1).split('.')
-  const parts = core.split('.')
-  if (parts.length > 3 || parts.some(part => !/^\d+$/u.test(part)) || pre?.some(part => !/^[0-9A-Za-z-]+$/u.test(part))) return null
-  return {
-    core: [0, 1, 2].map(index => (index < parts.length ? BigInt(parts[index]) : 0n)),
-    pre,
-  }
-}
-
-export function normalizeUpdateChannel(value) {
-  if (typeof value !== 'string') return null
-  const normalized = value.trim().toLowerCase()
-  return normalized === 'stable' || normalized === 'alpha' ? normalized : null
-}
-
-export function defaultUpdateChannel(current) {
-  const parsed = parseVersion(current)
-  return parsed !== null && parsed.pre !== null ? 'alpha' : 'stable'
-}
-
-/**
- * Decide whether `candidate` is a safe, monotonic update from `current` on `channel`.
- * Follows standard SemVer ordering (`0.4.10-alpha.5 < 0.4.10`):
- * - Stable channel never installs prereleases. Switching back from an Alpha build
- *   (e.g. `0.4.10-alpha.5`) may land on the same-core stable release (`0.4.10`) or any
- *   higher stable release, but never on a lower one.
- * - Alpha channel installs any strictly newer SemVer version, including newer
- *   prereleases and the same-core stable promotion.
- */
-export function isEligibleUpdate(candidate, current, channel) {
-  const cand = parseVersion(candidate)
-  const cur = parseVersion(current)
-  if (cand === null || cur === null) return false
-  const resolved = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
-  if (resolved === 'stable' && cand.pre !== null) return false
-  return isNewer(candidate, current)
-}
-
-export function isNewer(candidate, current) {
-  const newer = parseVersion(candidate)
-  const older = parseVersion(current)
-  if (newer === null || older === null) return false
-  for (let index = 0; index < 3; index += 1) {
-    if (newer.core[index] !== older.core[index]) return newer.core[index] > older.core[index]
-  }
-  if (newer.pre === null) return older.pre !== null
-  if (older.pre === null) return false
-  for (let index = 0; index < Math.max(newer.pre.length, older.pre.length); index += 1) {
-    const left = newer.pre[index]
-    const right = older.pre[index]
-    if (left === undefined) return false
-    if (right === undefined) return true
-    if (left === right) continue
-    const leftNumeric = /^\d+$/u.test(left)
-    const rightNumeric = /^\d+$/u.test(right)
-    if (leftNumeric && rightNumeric) return BigInt(left) > BigInt(right)
-    if (leftNumeric !== rightNumeric) return !leftNumeric
-    return left > right
-  }
-  return false
-}
-
-export function isSameVersion(left, right) {
-  const a = parseVersion(left)
-  const b = parseVersion(right)
-  if (a === null || b === null) return false
-  return !isNewer(left, right) && !isNewer(right, left)
-}
-
-export function compareVersionDesc(left, right) {
-  if (isNewer(left, right)) return -1
-  if (isNewer(right, left)) return 1
-  return 0
-}
-
 /**
  * Lowest historical release eligible for automatic in-app rollback:
  * - v0.4.0 introduced `update-prefs.json` (`autoUpdate: false` honored on startup so old
@@ -343,12 +290,6 @@ export function isMinimumSystemVersionSatisfied(updateInfo, currentOs = osReleas
   return true
 }
 
-export function cleanReleaseVersion(value) {
-  if (typeof value !== 'string') return null
-  const clean = value.trim().replace(/^v/u, '')
-  return parseVersion(clean) !== null ? clean : null
-}
-
 const ROLLBACK_CACHE_TTL_MS = 10 * 60_000
 const MIN_STABLE_ROLLBACK_ENTRIES = 3
 
@@ -370,7 +311,7 @@ export async function fetchGitHubReleasesPages({
     throw new Error('Update feed URL must use HTTPS (or loopback HTTP)')
   }
   const response = await fetch(feed, { headers, signal })
-  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
+  if (!response.ok) throw await makeHttpStatusError(response)
   if (validateUrl && response.url && !validateUrl(response.url)) {
     throw new Error('Update feed redirected to an untrusted URL')
   }
@@ -469,6 +410,8 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
   let asked
   let checkSeq = 0
   let latest = Promise.resolve(null)
+  let feedEtagCache = null
+  let latestEtagCache = null
   const holder = stateHolder(log, { phase: auto ? 'checking' : 'idle', autoUpdate: auto, channel: activeChannel })
   const set = (next) => { holder.set({ ...next, autoUpdate: auto, channel: activeChannel }) }
   const run = ({ manual = false } = {}) => {
@@ -477,62 +420,151 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
     set({ phase: 'checking' })
     latest = (async () => {
       try {
-        const response = await fetch(feed, {
-          headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
-        })
-        if (seq !== checkSeq) return null
-        if (!response.ok) {
-          log.error(`DS Bot: update check failed: HTTP ${String(response.status)}`)
-          set({ phase: 'failed' })
-          return null
-        }
-        const releases = await response.json()
-        if (seq !== checkSeq) return null
-        if (!Array.isArray(releases)) {
-          log.error('DS Bot: update check failed: releases response is not an array')
-          set({ phase: 'failed' })
-          return null
-        }
-        const allowPrerelease = channelForCheck === 'alpha'
         let found
-        let sawCurrentOrNewerStable = false
-        const consider = (release) => {
-          if (release === null || typeof release !== 'object' || release.draft === true) return
-          const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
-          const parsedVer = parseVersion(version)
-          if (parsedVer === null) return
-          if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) return
-          const validHttpsPage = isHttpsPage(release.html_url)
-          if (release.prerelease !== true && parsedVer.pre === null && validHttpsPage
-            && parseVersion(current) !== null && !isNewer(current, version)) {
-            sawCurrentOrNewerStable = true
+        let releases = null
+        let apiError = null
+        let apiSecurityFailure = false
+
+        try {
+          const cachedFeed = feedEtagCache !== null && feedEtagCache.feed === feed ? feedEtagCache : null
+          const reqHeaders = { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` }
+          if (cachedFeed !== null) reqHeaders['if-none-match'] = cachedFeed.etag
+          const response = await fetch(feed, { headers: reqHeaders })
+          if (seq !== checkSeq) return null
+          if (isHttpsUrl(feed) && response.url && !isHttpsUrl(response.url)) {
+            apiSecurityFailure = true
+            throw new Error('Update feed redirected to an untrusted URL')
           }
-          if (release.prerelease === true && !allowPrerelease) return
-          if (!isEligibleUpdate(version, current, channelForCheck)) return
-          if (!validHttpsPage) {
-            log.error('DS Bot: update check failed: release page URL is not HTTPS')
-            return
-          }
-          const notes = summarizeReleaseNotes(release.body, { locale })
-          if (found === undefined || isNewer(version, found.version)) {
-            found = { version, page: release.html_url, ...(notes ? { notes } : {}) }
-          }
-        }
-        for (const release of releases) consider(release)
-        if (!sawCurrentOrNewerStable && feed === RELEASES_URL && releases.length >= 100) {
-          try {
-            const latestResponse = await fetch(LATEST_RELEASE_API_URL, {
-              headers: { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` },
-            })
-            if (seq !== checkSeq) return null
-            if (latestResponse.ok) {
-              const latestRelease = await latestResponse.json()
-              if (seq !== checkSeq) return null
-              consider(latestRelease)
+          if (response.status === 304 && cachedFeed !== null) {
+            releases = cachedFeed.releases
+            const refreshedEtag = response.headers?.get?.('etag')
+            if (typeof refreshedEtag === 'string' && refreshedEtag.trim() !== '') {
+              feedEtagCache = { feed, etag: refreshedEtag.trim(), releases }
             }
-          } catch {
+          } else if (!response.ok) {
+            throw await makeHttpStatusError(response)
+          } else {
+            const parsed = await response.json()
             if (seq !== checkSeq) return null
-            // Non-fatal: keep page-1 result if the secondary /releases/latest lookup fails.
+            if (!Array.isArray(parsed)) throw new Error('releases response is not an array')
+            releases = parsed
+            const nextEtag = response.headers?.get?.('etag')
+            if (typeof nextEtag === 'string' && nextEtag.trim() !== '') {
+              feedEtagCache = { feed, etag: nextEtag.trim(), releases }
+            } else {
+              feedEtagCache = null
+            }
+          }
+        } catch (error) {
+          if (seq !== checkSeq) return null
+          if (apiSecurityFailure || feed !== RELEASES_URL) throw error
+          apiError = error instanceof Error ? error : new Error(String(error))
+        }
+
+        if (apiError !== null) {
+          const fallback = await resolveGitHubAssetFromWebFallback({
+            current,
+            channel: channelForCheck,
+            assetNameForVersion: assetName,
+            fetch,
+            apiError,
+            isStale: () => seq !== checkSeq,
+          })
+          if (fallback.stale || seq !== checkSeq) return null
+          if (fallback.found) {
+            const notes = summarizeReleaseNotes(fallback.found.releaseNotes, { locale })
+            found = {
+              version: fallback.found.version,
+              page: fallback.found.page,
+              ...(notes ? { notes } : {}),
+            }
+          }
+        } else {
+          const allowPrerelease = channelForCheck === 'alpha'
+          let sawCurrentOrNewerStable = false
+          const consider = (release) => {
+            if (release === null || typeof release !== 'object' || release.draft === true) return
+            const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/u, '') : ''
+            const parsedVer = parseVersion(version)
+            if (parsedVer === null) return
+            if (!Array.isArray(release.assets) || !release.assets.some(entry => entry?.name === assetName(version))) return
+            const validHttpsPage = isHttpsPage(release.html_url)
+            if (release.prerelease !== true && parsedVer.pre === null && validHttpsPage
+              && parseVersion(current) !== null && !isNewer(current, version)) {
+              sawCurrentOrNewerStable = true
+            }
+            if (release.prerelease === true && !allowPrerelease) return
+            if (!isEligibleUpdate(version, current, channelForCheck)) return
+            if (!validHttpsPage) {
+              log.error('DS Bot: update check failed: release page URL is not HTTPS')
+              return
+            }
+            const notes = summarizeReleaseNotes(release.body, { locale })
+            if (found === undefined || isNewer(version, found.version)) {
+              found = { version, page: release.html_url, ...(notes ? { notes } : {}) }
+            }
+          }
+          for (const release of releases) consider(release)
+          if (!sawCurrentOrNewerStable && feed === RELEASES_URL && releases.length >= 100) {
+            let latestApiError = null
+            let latestSecurityFailure = false
+            try {
+              const latestHeaders = { accept: 'application/vnd.github+json', 'user-agent': `DS-Bot/${current}` }
+              if (latestEtagCache !== null) latestHeaders['if-none-match'] = latestEtagCache.etag
+              const latestResponse = await fetch(LATEST_RELEASE_API_URL, { headers: latestHeaders })
+              if (seq !== checkSeq) return null
+              if (latestResponse.url && !isAllowedFeedUrl(latestResponse.url)) {
+                latestSecurityFailure = true
+              } else if (latestResponse.status === 304 && latestEtagCache !== null) {
+                const refreshedEtag = latestResponse.headers?.get?.('etag')
+                if (typeof refreshedEtag === 'string' && refreshedEtag.trim() !== '') {
+                  latestEtagCache = { etag: refreshedEtag.trim(), release: latestEtagCache.release }
+                }
+                consider(latestEtagCache.release)
+              } else if (latestResponse.ok) {
+                const latestRelease = await latestResponse.json()
+                if (seq !== checkSeq) return null
+                const nextLatestEtag = latestResponse.headers?.get?.('etag')
+                if (typeof nextLatestEtag === 'string' && nextLatestEtag.trim() !== '') {
+                  latestEtagCache = { etag: nextLatestEtag.trim(), release: latestRelease }
+                } else {
+                  latestEtagCache = null
+                }
+                consider(latestRelease)
+              } else if (latestResponse.status !== 404) {
+                latestApiError = await makeHttpStatusError(latestResponse)
+              }
+            } catch (error) {
+              if (seq !== checkSeq) return null
+              latestApiError = error instanceof Error ? error : new Error(String(error))
+            }
+
+            if (latestApiError !== null && !latestSecurityFailure) {
+              try {
+                const fallback = await resolveGitHubAssetFromWebFallback({
+                  current,
+                  channel: 'stable',
+                  assetNameForVersion: assetName,
+                  fetch,
+                  apiError: latestApiError,
+                  isStale: () => seq !== checkSeq,
+                })
+                if (fallback.stale || seq !== checkSeq) return null
+                if (fallback.found && (found === undefined || isNewer(fallback.found.version, found.version))) {
+                  const notes = summarizeReleaseNotes(fallback.found.releaseNotes, { locale })
+                  found = {
+                    version: fallback.found.version,
+                    page: fallback.found.page,
+                    ...(notes ? { notes } : {}),
+                  }
+                }
+              } catch (fallbackError) {
+                if (seq !== checkSeq) return null
+                // Fail closed when page 1 neither proved up-to-date nor found an update,
+                // so a 304 + rate-limited /releases/latest never falsely reports `current`.
+                if (found === undefined) throw fallbackError
+              }
+            }
           }
         }
         if (found === undefined) {
@@ -554,8 +586,9 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
         return found
       } catch (error) {
         if (seq !== checkSeq) return null
-        log.error(`DS Bot: update check failed: ${error instanceof Error ? error.message : String(error)}`)
-        set({ phase: 'failed' })
+        log.error(`DS Bot: update check failed: ${formatUpdateError(error)}`)
+        const errorKind = classifyUpdateError(error)
+        set({ phase: 'failed', failedStage: 'check', ...(errorKind ? { errorKind } : {}) })
         return null
       }
     })()
@@ -935,7 +968,7 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
     if (currentState.phase !== 'downloaded') setDownloadedState()
     return true
   }
-  const recoverFailedDownload = (currentState) => {
+  const recoverFailedDownload = (currentState, error = null) => {
     if (restoreReadyUpdate(currentState)) return
     if (readyDownload.upgrading && currentState.phase === 'downloading'
       && typeof currentState.version === 'string' && currentState.version !== '') {
@@ -952,13 +985,15 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
       })
       return
     }
+    const failedStage = currentState.phase === 'downloading' ? 'download' : 'check'
+    const errorKind = classifyUpdateError(error)
     readyDownload.finishUpgrade()
-    set({ phase: 'failed' })
+    set({ phase: 'failed', failedStage, ...(errorKind ? { errorKind } : {}) })
   }
-  const settleFailure = () => {
+  const settleFailure = (error = null) => {
     const currentState = holder.state()
     if (currentState.phase === 'checking' || (currentState.phase === 'downloading' && !manualDownload)) {
-      recoverFailedDownload(currentState)
+      recoverFailedDownload(currentState, error)
     }
   }
   let restoredIsUpdateAvailable = null
@@ -1217,12 +1252,13 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
       // preserved staged forward update cannot silently install on quit behind the error.
       rollbackFailed = true
       syncQuitInstall()
-      log.error(`DS Bot: rollback to ${failedVersion} failed: ${error instanceof Error ? error.message : String(error)}`)
-      set({ phase: 'failed', action: 'rollback', version: failedVersion })
+      log.error(`DS Bot: rollback to ${failedVersion} failed: ${formatUpdateError(error)}`)
+      const errorKind = classifyUpdateError(error)
+      set({ phase: 'failed', action: 'rollback', version: failedVersion, ...(errorKind ? { errorKind } : {}) })
       return
     }
-    log.error(`DS Bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
-    recoverFailedDownload(holder.state())
+    log.error(`DS Bot: update failed: ${formatUpdateError(error)}`)
+    recoverFailedDownload(holder.state(), error)
   }
   const onUpdateCancelled = () => {
     const activeMacRollback = rollbackState !== null && rollbackState.seq === checkSeq && rollbackState.started === true
@@ -1279,7 +1315,7 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
           if (stopped || seq !== checkSeq) return null
           if (!settledCancel && cancelling === pendingCancel) {
             log.warn?.('DS Bot: timed out waiting for cancelled update download; waiting for cancellation to settle before checking')
-            settleFailure()
+            settleFailure(Object.assign(new Error('Timed out waiting for cancelled update download'), { code: 'ETIMEDOUT' }))
             void pendingCancel.finally(() => {
               if (!stopped && seq === checkSeq) run({ waitInFlight: true })
             })
@@ -1319,7 +1355,7 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
       if (reused !== null) {
         checks.restore(entry, reused)
         if (!stopped && seq === checkSeq) {
-          settleFailure()
+          settleFailure(Object.assign(new Error('Timed out waiting for previous update check'), { code: 'ETIMEDOUT' }))
           if (!reused.settled) {
             void reused.promise.then(() => {
               if (!stopped && seq === checkSeq) run({ waitInFlight: true })
@@ -1384,11 +1420,11 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
       if (canTransitionFound) set({ phase: 'available', version, canDownload: true })
       return null
     }
-    latest = startCheck().catch(() => {
+    latest = startCheck().catch((error) => {
       if (stopped || seq !== checkSeq) return null
       activeCancel = null
       activeDownload = null
-      settleFailure()
+      settleFailure(error)
       return null
     })
   }
@@ -1454,7 +1490,7 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
           if (stopped || seq !== checkSeq || token.cancelled || holder.state().phase !== 'downloading') return
           if (!settledCancel && cancelling === pendingCancel) {
             log.warn?.('DS Bot: timed out waiting for cancelled update download; aborting manual download retry')
-            recoverFailedDownload(holder.state())
+            recoverFailedDownload(holder.state(), Object.assign(new Error('Timed out waiting for cancelled update download'), { code: 'ETIMEDOUT' }))
             return
           }
         }
@@ -1463,8 +1499,8 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
         await updater.downloadUpdate(token)
       } catch (error) {
         if (!stopped && seq === checkSeq && !token.cancelled && holder.state().phase === 'downloading') {
-          log.error(`DS Bot: update failed: ${error instanceof Error ? error.message : String(error)}`)
-          recoverFailedDownload(holder.state())
+          log.error(`DS Bot: update failed: ${formatUpdateError(error)}`)
+          recoverFailedDownload(holder.state(), error)
         }
       } finally {
         if (activeCancel === token) activeCancel = null
@@ -1715,8 +1751,9 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
           if (readyDownload.hasEligible()) readyDownload.finishUpgrade()
           rollbackFailed = true
           syncQuitInstall()
-          log.error(`DS Bot: rollback to ${cleanTarget} failed: ${error instanceof Error ? error.message : String(error)}`)
-          set({ phase: 'failed', action: 'rollback', version: cleanTarget })
+          log.error(`DS Bot: rollback to ${cleanTarget} failed: ${formatUpdateError(error)}`)
+          const errorKind = classifyUpdateError(error)
+          set({ phase: 'failed', action: 'rollback', version: cleanTarget, ...(errorKind ? { errorKind } : {}) })
         }
       } finally {
         if (activeCancel === token) activeCancel = null
