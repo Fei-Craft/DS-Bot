@@ -1238,7 +1238,10 @@ export function install(rt) {
     )
     const perProvider = await Promise.all(listedProviders.map(async (provider) => {
       try {
-        const models = await service.listModels(provider.id)
+        const rawModels = await service.listModels(provider.id)
+        const models = rt.isLocalAgentRoute?.(provider.id) && typeof rt.localAgentCatalogModels === 'function'
+          ? rt.localAgentCatalogModels(provider.id, rawModels)
+          : rawModels
         return { provider, models, failed: false }
       } catch (error) {
         rt.warn?.('ds-bot: models of %s not listed: %s', provider.id, error)
@@ -1255,13 +1258,15 @@ export function install(rt) {
       const rawProviderName = typeof provider.name === 'string' ? provider.name.trim() : ''
       const providerName = displayNameOf(provider.id, rawProviderName === '' ? provider.id : rawProviderName)
       for (const model of models) {
+        const ref = `${provider.id}/${model.id}`
         entries.push({
-          ref: `${provider.id}/${model.id}`,
+          ref,
           provider: provider.id,
           providerName,
           id: model.id,
           name: model.name ?? model.id,
           ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),
+          ...(isLocal(ref) && model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
         })
       }
     }
@@ -1397,7 +1402,17 @@ export function install(rt) {
     const scoped = workspaceModels(ref, scope)
     const known = scoped === undefined ? await service.listModels(provider).catch(() => []) : await scoped
     const probed = scoped === undefined && !known.some(entry => entry.id === model)
-    const served = probed ? await rt.localAgentModels(provider) : known
+    // A model DS Bot has not seen yet re-asks this one route once (merging with
+    // any in-flight probe) instead of rejecting a just-published model. Only a
+    // transient LOCAL_AGENT_BUSY falls back to passive probing; an already-failed
+    // CLI refresh falls back to cached listModels without spawning the CLI twice.
+    const served = probed
+      ? await rt.localAgentModels(provider, { refresh: true }).catch((error) => (
+          error?.code === 'LOCAL_AGENT_BUSY'
+            ? rt.localAgentModels(provider).catch(() => known)
+            : service.listModels(provider).catch(() => known)
+        ))
+      : known
     if (served.some(entry => entry.id === model)) {
       if (probed) dropCatalog()
       return ref
@@ -1696,6 +1711,14 @@ export function install(rt) {
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
       selectedSessions.add(sessionId)
+      if (workspaceModels(`${provider}/${model}`, modelScope) === undefined && isLocal(`${provider}/${model}`) && model !== 'default' && typeof rt.localAgentModels === 'function') {
+        const currentModels = await llm()?.listModels(provider).catch(() => [])
+        if (Array.isArray(currentModels) && !currentModels.some(entry => entry.id === model)) {
+          await rt.localAgentModels(provider, { read: true }).catch(() => undefined)
+          if (llm() === undefined || readOnly()) return
+          if (guard !== undefined && !guard()) return undefined
+        }
+      }
       let direct = false
       const select = async () => {
         try {
@@ -2706,6 +2729,85 @@ export function install(rt) {
   }, 'ds-bot: auxiliary llm retry')
   const assembleLlm = options => assembleLlmStream(ctx, options, { signal: lifetime.signal, backoff: rt.config?.llmRetryBackoff })
 
+  // Replaces one local-agent route's catalog entries with the list its adapter
+  // just produced. A complete read would list every provider and resolve
+  // reasoning for every used model, which can start unrelated CLIs, so the
+  // refresh path only touches this route. Returns whether the visible entries
+  // changed so the caller can publish a live feed.
+  async function updateLocalAgentCatalog(route, models) {
+    const service = llm()
+    if (service === undefined || closing) return false
+    if (typeof route !== 'string' || route === '' || !Array.isArray(models)) return false
+    if (rt.isLocalAgentRoute?.(route) !== true) return false
+    const target = catalogCache.value.length > 0 ? catalogCache.value : catalogPreview
+    if (!Array.isArray(target)) {
+      // Nothing to patch yet: still invalidate in-flight snapshots sampled
+      // before this probe so the next full read uses the fresh list.
+      droppedAt = ++catalogReads
+      catalogPending = undefined
+      previewPending = undefined
+      return false
+    }
+    const previous = target.filter(entry => entry.provider === route)
+    const provider = service.listProviders().find(entry => entry.id === route)
+    if (provider === undefined && previous.length === 0) return false
+    const rawProviderName = typeof provider?.name === 'string' ? provider.name.trim() : ''
+    const providerName = displayNameOf(route, rawProviderName === '' ? route : rawProviderName)
+    const previousById = new Map(previous.map(entry => [entry.id, entry]))
+    const next = []
+    if (provider !== undefined) {
+      const seen = new Set()
+      for (const model of models) {
+        const id = model?.id
+        if (typeof id !== 'string' || id === '' || seen.has(id)) continue
+        seen.add(id)
+        const ref = `${route}/${id}`
+        const prev = previousById.get(id)
+        const entry = {
+          ref,
+          provider: route,
+          providerName,
+          id,
+          name: model.name ?? id,
+          ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),
+        }
+        if (prev?.needsKey === true) entry.needsKey = true
+        // The fresh list is authoritative: a model it still carries without
+        // `reasoning` has had its levels revoked, so the old value must not be
+        // carried over (that would also hide the change from the live feed).
+        // Models absent from the fresh list leave the catalog altogether.
+        if (model.reasoning !== undefined) entry.reasoning = model.reasoning
+        next.push(entry)
+      }
+    }
+    const changed = JSON.stringify(previous) !== JSON.stringify(next)
+    for (const key of reasoningCache.keys()) {
+      if (splitRef(key)?.provider === route) reasoningCache.delete(key)
+    }
+    if (changed) {
+      // Any older complete read still in flight must not overwrite this update.
+      droppedAt = ++catalogReads
+      catalogPending = undefined
+      previewPending = undefined
+      const out = []
+      let inserted = false
+      for (const entry of target) {
+        if (entry.provider === route) {
+          if (!inserted) {
+            out.push(...next)
+            inserted = true
+          }
+          continue
+        }
+        out.push(entry)
+      }
+      if (!inserted) out.push(...next)
+      if (target === catalogCache.value) catalogCache = { ...catalogCache, value: out }
+      else catalogPreview = out
+    }
+    return changed
+  }
+
   Object.assign(rt, {
     // Work that starts while the host runs can ask whether the host is still there.
     hostClosing: () => llm() === undefined,
@@ -2718,5 +2820,6 @@ export function install(rt) {
       noteSessionRetry(botId, sessionId, force)
     },
     routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
+    updateLocalAgentCatalog,
   })
 }

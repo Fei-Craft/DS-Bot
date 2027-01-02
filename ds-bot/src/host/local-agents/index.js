@@ -3,8 +3,10 @@
 // one DSH LLM adapter for the routes it found, keeps the custom agents and the
 // Session→CLI-session map in state, and serves the Settings page.
 import { mkdtempSync, realpathSync, statSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
@@ -287,6 +289,7 @@ export function install(rt, {
   async function scan(options) {
     await refreshDirs(options)
     if (disposed) return []
+    const dropped = []
     for (const route of Object.keys(ENGINES)) {
       const spec = ENGINES[route]
       const path = findEngineExecutable(spec, locateExecutable)
@@ -304,8 +307,18 @@ export function install(rt, {
       } else {
         found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path, { platform }) })
       }
+      // A changed, missing or reappearing CLI invalidates every route it serves:
+      // old catalog evidence came from a binary that is no longer at this path.
+      if (prev !== undefined
+        || adapter.modelCache.has(route)
+        || profileRoutesOfBase(route).some(profileRoute => adapter.modelCache.has(profileRoute))) {
+        dropped.push(route)
+      }
     }
     applyRoutes()
+    // Apply the route change before syncing the emptied models: an uninstalled
+    // CLI must purge its catalog entries instead of writing a ghost CLI default.
+    for (const route of dropped) await dropBaseModels(route)
     return [...found.values()]
   }
   // Antigravity is the first engine whose credential chain itself depends on
@@ -317,19 +330,22 @@ export function install(rt, {
   // the credential-mode fingerprint a cached/in-flight answer belongs to.
   const signInCheckFingerprint = check => JSON.stringify(check ?? null)
 
-  async function probeEntryVersion(entry, { force = false, fresh = false, probeRound } = {}) {
+  async function probeEntryVersion(entry, { force = false, fresh = false, revalidate = false, probeRound } = {}) {
     if (entry === undefined) return undefined
     const spec = ENGINES[entry.route]
+    const hardInvalidate = force || fresh
     const cached = cachedVersionOf(entry)
     // A failed probe keeps the last confirmed version usable for ordinary
     // consumers when the executable on disk is unchanged. Retry it after the
     // failure TTL instead of hiding the cached version while the next probe is in flight.
-    if (!force && !fresh && cached !== undefined && entry.versionFailedAt === undefined) return cached
-    if (!force && !fresh && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return cached
+    // `revalidate` is a soft background re-check: keep the last-known version in
+    // place (and join an in-flight probe) while bypassing the TTL early returns.
+    if (!hardInvalidate && !revalidate && cached !== undefined && entry.versionFailedAt === undefined) return cached
+    if (!hardInvalidate && !revalidate && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return cached
     const currentCheckFingerprint = entry.signedInCheckFingerprint
       ?? signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: cached }))
     const alreadyInRound = probeRound !== undefined && entry.versionProbeRound === probeRound && entry.versionProbe !== undefined
-    if ((force || fresh || entry.versionProbe === undefined) && !alreadyInRound) {
+    if ((hardInvalidate || entry.versionProbe === undefined) && !alreadyInRound) {
       if (entry.signInFingerprintBeforeVersionProbe === undefined) entry.signInFingerprintBeforeVersionProbe = currentCheckFingerprint
       const checkFingerprintBeforeProbe = entry.signInFingerprintBeforeVersionProbe
       const epoch = ++nextProbeEpoch
@@ -346,12 +362,19 @@ export function install(rt, {
           const endFp = executableFingerprint(entry.path)
           let confirmed
           if (result?.version !== undefined && endFp === startFp) {
+            const prevConfirmed = entry.lastConfirmedVersion
             entry.version = result.version
+            entry.lastConfirmedVersion = result.version
             entry.versionFingerprint = endFp
             entry.supportsFork = versionSupportsFork(spec.kind, result.version)
             delete entry.versionFailedAt
             delete entry.versionFailedFingerprint
             confirmed = true
+            // Only a confirmed change between two real versions expires models;
+            // a failed probe is never treated as a change. Comparing against
+            // `lastConfirmedVersion` preserves the baseline across failed or
+            // overlapping probes and mid-probe binary swaps.
+            if (prevConfirmed !== undefined && prevConfirmed !== result.version) expireBaseModels(entry.route)
           } else {
             // A transient failure must not erase the last confirmed version for the
             // same executable on disk: callers needing a live answer use this probe's
@@ -468,12 +491,18 @@ export function install(rt, {
       const probe = Promise.resolve()
         .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, platform, signal: controller.signal }))
         .catch(() => null)
-        .then((result) => {
+        .then(async (result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
           const currentCheck = signedInFor(spec, baseFound.path, { platform, version: cachedVersionOf(baseFound) })
           if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
+          const prevConfirmed = entry.lastSignedIn
           entry.signedIn = result
           entry.signedInAt = now()
+          if (typeof result === 'boolean') entry.lastSignedIn = result
+          if (typeof prevConfirmed === 'boolean' && typeof result === 'boolean' && prevConfirmed !== result) {
+            adapter.dropModelCache(route)
+            await refreshCatalogForRoute(route).catch(() => {})
+          }
         })
         .finally(() => {
           if (entry.signInProbe === probe) {
@@ -529,15 +558,21 @@ export function install(rt, {
           const probe = Promise.resolve()
             .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
-            .then((result) => {
+            .then(async (result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
               if (entry.versionEpoch !== versionEpochAtCheck || (!forceVersion && cachedVersionOf(entry) !== versionForCheck)) {
                 const currentCheck = signedInFor(spec, entry.path, { platform, version: cachedVersionOf(entry) })
                 if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
               }
+              const prevConfirmed = entry.lastSignedIn
               entry.signedIn = result
               entry.signedInAt = now()
               entry.signedInCheckFingerprint = checkFingerprint
+              if (typeof result === 'boolean') entry.lastSignedIn = result
+              if (typeof prevConfirmed === 'boolean' && typeof result === 'boolean' && prevConfirmed !== result) {
+                adapter.dropModelCache(entry.route)
+                await refreshCatalogForRoute(entry.route).catch(() => {})
+              }
             })
             .finally(() => {
               if (entry.signInProbe === probe) {
@@ -742,8 +777,37 @@ export function install(rt, {
     })
   }
 
+  // Sends one route's freshly accepted models into the host catalog and wakes
+  // open menus when the visible list changed. Never a full catalog rebuild:
+  // that would resolve reasoning for every used model and can start other CLIs.
+  const syncLocalAgentModels = async (route, models) => {
+    if (disposed) return false
+    const changed = await rt.updateLocalAgentCatalog?.(route, registeredRoutes.has(route) ? models : [])
+    if (changed === true && !disposed) rt.publishFeed?.('live', {})
+    return changed === true
+  }
+  const refreshCatalogForRoute = async (route) => {
+    if (disposed) return
+    const models = adapter.withConfirmedEmptyReasoning(route, await adapter.listModels(route).catch(() => []))
+    if (!disposed) await syncLocalAgentModels(route, models)
+  }
+  const profileRoutesOfBase = baseRoute => store().profiles
+    .filter(profile => profile?.baseRoute === baseRoute && isValidProfileId(profile?.id))
+    .map(profile => profileRoute(baseRoute, profile.id))
+  const expireBaseModels = (baseRoute) => {
+    adapter.expireModelCache(baseRoute)
+    for (const route of profileRoutesOfBase(baseRoute)) adapter.expireModelCache(route)
+  }
+  const dropBaseModels = async (baseRoute) => {
+    for (const route of [baseRoute, ...profileRoutesOfBase(baseRoute)]) {
+      adapter.dropModelCache(route)
+      await refreshCatalogForRoute(route).catch(() => {})
+    }
+  }
+
   const adapter = new LocalAgentAdapter({
     rt,
+    onModelsUpdated: syncLocalAgentModels,
     home: rt.home,
     customAgents,
     profiles,
@@ -1283,10 +1347,29 @@ export function install(rt, {
   }
 
   // One CLI's models: the first look starts that CLI, later ones read what it said.
-  const localAgentModels = route => (registeredRoutes.has(route) ? adapter.probeModels(route) : Promise.resolve([]))
+  // `refresh: true` waits for a fresh probe (used for an unknown model).
+  const localAgentModels = (route, options) => {
+    if (!registeredRoutes.has(route)) return Promise.resolve([])
+    if (options?.read === true || options?.refresh === true) {
+      return adapter.readModels(route, { refresh: options?.refresh === true })
+    }
+    return adapter.probeModels(route)
+  }
+  // Where a Session without a custom workDir runs: createSession falls back to
+  // ensureWorkspace(), which registers and creates defaultTeamFolder() when the
+  // registry has no team entry yet. Probe there, never in tmpdir().
+  async function defaultWorkspaceCwd() {
+    const team = rt.teamFolder?.()
+    if (team !== undefined) return team
+    const fallback = resolve(rt.defaultTeamFolder?.() ?? tmpdir())
+    await mkdir(fallback, { recursive: true }).catch(() => {})
+    return fallback
+  }
   const localAgentWorkspaceModels = (route, model, cwd, options) => {
     if (!registeredRoutes.has(route) || !adapter.specOf(route)?.modelScopedThoughtLevels) return undefined
-    return adapter.modelsInWorkspace(route, model, cwd ?? rt.teamFolder?.() ?? tmpdir(), options)
+    const resolved = cwd ?? rt.teamFolder?.()
+    if (resolved !== undefined) return adapter.modelsInWorkspace(route, model, resolved, options)
+    return defaultWorkspaceCwd().then(path => adapter.modelsInWorkspace(route, model, path, options))
   }
 
   const resolveQuotaTarget = (route) => {
@@ -1402,10 +1485,11 @@ export function install(rt, {
         return freshList()
       }
       case 'local-agent-refresh': {
-        adapter.dropModelCache()
+        // Mark model lists stale instead of clearing them: the page refresh
+        // must not start every CLI at once; each route re-probes on next use.
+        adapter.expireModelCaches()
         manager.clearIdentityCache()
         await scan({ force: true })
-        await rt.catalog?.({ fresh: true })
         const list = await freshList({ forceSignIn: true, forceVersion: true })
         const refreshEntry = (entry) => {
           if (isCustomRoute(entry.route)) {
@@ -1433,10 +1517,42 @@ export function install(rt, {
         for (const profile of list.profiles) refreshEntry(profile)
         return list
       }
+      case 'local-agent-workspace-keys': {
+        if (body?.workDir !== undefined && typeof body.workDir !== 'string') throw invalid('workDir must be a string')
+        let cwd
+        if (body?.workDir !== undefined) {
+          try { cwd = await rt.cleanWorkDir(body.workDir) } catch { cwd = undefined }
+          cwd ??= await defaultWorkspaceCwd()
+        }
+        return adapter.workspaceModelKeys(cwd)
+      }
       case 'local-agent-models': {
-        const models = await localAgentModels(String(body.route ?? ''))
-        await rt.catalog?.({ fresh: true })
-        return models
+        if (body?.refresh !== undefined && typeof body.refresh !== 'boolean') throw invalid('refresh must be a boolean')
+        if (body?.workDir !== undefined && typeof body.workDir !== 'string') throw invalid('workDir must be a string')
+        const route = typeof body?.route === 'string' ? body.route : ''
+        if (!registeredRoutes.has(route)) {
+          if (body?.refresh === true) throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
+          return []
+        }
+        const refresh = body?.refresh === true
+        const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
+        const entry = found.get(baseRoute)
+        const revalidate = entry === undefined ? undefined : () => probeEntryVersion(entry, { revalidate: true })
+        if (body.workDir !== undefined && adapter.specOf(route)?.modelScopedThoughtLevels) {
+          let cwd
+          try { cwd = await rt.cleanWorkDir(body.workDir) } catch { cwd = undefined }
+          cwd ??= await defaultWorkspaceCwd()
+          const stale = adapter.isWorkspaceModelCacheStale(route, cwd) === true
+          const beforeRefresh = (refresh || stale) ? revalidate : undefined
+          if (body.withWorkspaceMeta === true) {
+            return adapter.selectableModelsInWorkspaceWithKey(route, cwd, { refresh, beforeRefresh })
+          }
+          return adapter.selectableModelsInWorkspace(route, cwd, { refresh, beforeRefresh })
+        }
+        if ((refresh || adapter.isModelCacheStale(route) === true) && revalidate !== undefined) {
+          return adapter.readModels(route, { refresh, beforeRefresh: revalidate })
+        }
+        return adapter.readModels(route, { refresh })
       }
       case 'local-agent-quota': {
         const route = typeof body?.route === 'string' ? body.route : ''
@@ -1493,7 +1609,7 @@ export function install(rt, {
         const secretEnvChanged = prevSupportsSecretEnv !== (clean.supportsSecretEnv === true)
         Object.assign(entry, clean)
         if (clean.supportsSecretEnv !== true) delete entry.supportsSecretEnv
-        adapter.dropModelCache(route)
+        if (launchChanged || secretEnvChanged) adapter.dropModelCache(route)
         if (launchChanged) {
           dropPersistedWindows(route)
           adapter.dropWindows(route)
@@ -1507,6 +1623,7 @@ export function install(rt, {
           )
         }
         await rt.save()
+        await refreshCatalogForRoute(route)
         return { ...entry, route }
       }
       case 'local-agent-remove': {
@@ -1522,6 +1639,7 @@ export function install(rt, {
         applyRoutes()
         await adapter.closeRoute(route, 'the local agent was removed', { code: 'LOCAL_AGENT_MISSING' })
         await rt.save()
+        await refreshCatalogForRoute(route)
         return customView()
       }
       case 'local-agent-profile-add': {
@@ -1625,9 +1743,10 @@ export function install(rt, {
             if (dirChanged) clearRouteSessions(route)
             clearProfileProbe(route)
             manager.clearIdentityCache(route)
+            adapter.dropModelCache(route)
             await probeProfileSignIn(entry, { force: true })
           }
-          await rt.catalog?.({ fresh: true })
+          await refreshCatalogForRoute(route)
           await rt.save()
         } catch (error) {
           entry.name = snapshot.name
@@ -1696,7 +1815,7 @@ export function install(rt, {
           await adapter.closeRoute(route, 'the local agent profile was removed', { code: 'LOCAL_AGENT_MISSING' })
           clearRouteSessions(route)
           applyRoutes()
-          await rt.catalog?.({ fresh: true })
+          await refreshCatalogForRoute(route)
           await rt.save()
         } catch (error) {
           if (!store().profiles.includes(entry)) store().profiles.splice(Math.min(index, store().profiles.length), 0, entry)
@@ -1765,7 +1884,7 @@ export function install(rt, {
     if (split !== null) {
       clearProfileProbe(route)
       if (typeof outcome?.signedIn === 'boolean') {
-        profileProbes.set(route, { signedIn: outcome.signedIn, signedInAt: now() })
+        profileProbes.set(route, { signedIn: outcome.signedIn, signedInAt: now(), lastSignedIn: outcome.signedIn })
       } else {
         const entry = store().profiles.find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
         if (entry !== undefined) await probeProfileSignIn(entry, { force: true }).catch(() => {})
@@ -1783,11 +1902,12 @@ export function install(rt, {
           const seedCheck = signedInFor(ENGINES[route], entry.path, { platform, version: seedVersion })
           entry.signedIn = outcome.signedIn
           entry.signedInAt = now()
+          entry.lastSignedIn = outcome.signedIn
           if (seedCheck !== undefined) entry.signedInCheckFingerprint = signInCheckFingerprint(seedCheck)
         }
       }
     }
-    await rt.catalog?.({ fresh: true }).catch(() => {})
+    await refreshCatalogForRoute(route).catch(() => {})
     // The invalidation is not done until the dropped sessions are on disk. The
     // save's failure propagates to the login/logout that raised it: it must
     // never publish `complete` or release the route gate while the in-memory
@@ -2074,6 +2194,8 @@ export function install(rt, {
     isLocalAgentRoute, isLocalAgentRef, engineOf, engineOfBot, localAgentOf, isLocalAgentSession,
     localAgentCapability,
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,
+    localAgentCatalogModels: (route, models) => adapter.withConfirmedEmptyReasoning(route, models),
+    localAgentWorkspaceModelsKey: () => adapter.workspaceModelsKey(),
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),

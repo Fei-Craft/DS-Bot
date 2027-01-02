@@ -1151,6 +1151,8 @@ export interface HostRuntime {
   /** @owner src/host/local-agents/index.js */
   localAgentCapability: any
   /** @owner src/host/local-agents/index.js */
+  localAgentCatalogModels: any
+  /** @owner src/host/local-agents/index.js */
   localAgentCompact: any
   /** @owner src/host/local-agents/index.js */
   localAgentContext: any
@@ -1174,6 +1176,8 @@ export interface HostRuntime {
   localAgentTools: any
   /** @owner src/host/local-agents/index.js */
   localAgentWorkspaceModels: any
+  /** @owner src/host/local-agents/index.js */
+  localAgentWorkspaceModelsKey: any
   /** @owner src/host/feed.js */
   localFeedClientCount: any
   /** @owner src/host/threads.js */
@@ -2150,6 +2154,8 @@ export interface HostRuntime {
   updateBot: any
   /** @owner src/host/update.js */
   updateCheck: any
+  /** @owner src/host/models.js */
+  updateLocalAgentCatalog: any
   /** @owner src/host/update.js */
   updateRollback: any
   /** @owner src/host/roster.js */

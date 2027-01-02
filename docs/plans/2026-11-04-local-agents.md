@@ -177,8 +177,18 @@ handling, so they do not mix in one model list.
   default model and the first-model card list DS Bot models only.
 - Listing the team state, the models, or the local agents starts no CLI. A
   local agent Bot's own model menu, or picking a CLI's card when creating a
-  Bot, asks that one CLI for its models once; later looks read that answer
-  until the user refreshes the local agents.
+  Bot, asks that one CLI for its models once and reuses that list while it is
+  fresh: 15 minutes for a successful listing. An expired warm list is shown at
+  once and re-probed for that one route in the background; a failed re-probe
+  keeps the last good list and waits 60 seconds before retrying (updated
+  2026-12-19; the refresh request waits for a fresh probe and surfaces a
+  failure without clearing the old list). Claude Code serves a static list and
+  is never re-probed on this timer. The model menu offers a per-CLI refresh
+  button for the one route; the Local agents page's Refresh marks every list
+  stale without starting every CLI at once. A confirmed CLI version or
+  sign-in change, a profile/config/custom-command change, or a path
+  change/removal invalidates or expires the affected route's models so the
+  menu never keeps serving another identity's list.
 - A fallback never crosses modes. A model no longer served falls back within
   its mode. A local agent Bot whose CLI is gone stays on that CLI and says so.
 

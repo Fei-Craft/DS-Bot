@@ -72,7 +72,7 @@ export function RunModeCard({ bot, roster, actions, run, Card: CardBox = Card, d
   }
   const open = staged !== null
   const modelMenu = h(ModelMenu, {
-    bot, roster, actions, run, disabled: disabled || confirming, allowEngineSwitch: bot.workMode !== 'router',
+    bot, roster, actions, run, workDir: bot.workDir ?? '', disabled: disabled || confirming, allowEngineSwitch: bot.workMode !== 'router',
     onStageEngineSwitch: next => { if (!confirming) setStaged(next ?? null) },
   })
   return h(CardBox, { title: t('Model') },

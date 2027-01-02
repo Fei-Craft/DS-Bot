@@ -177,11 +177,11 @@ export function imRoutes(rt) {
 
 export function localAgentRoutes(rt) {
   const names = [
-    'local-agents', 'local-agent-models', 'local-agent-quota', 'local-agent-quotas',
+    'local-agents', 'local-agent-models', 'local-agent-workspace-keys', 'local-agent-quota', 'local-agent-quotas',
     'local-agent-refresh', 'local-agent-add', 'local-agent-update', 'local-agent-remove',
     'local-agent-profile-add', 'local-agent-profile-update', 'local-agent-profile-remove',
   ]
-  const readOnly = new Set(['local-agents', 'local-agent-models', 'local-agent-quota', 'local-agent-quotas'])
+  const readOnly = new Set(['local-agents', 'local-agent-models', 'local-agent-workspace-keys', 'local-agent-quota', 'local-agent-quotas'])
   return Object.fromEntries(names.map(endpoint => [
     endpoint,
     {
