@@ -9,8 +9,9 @@
 // The index is derived from the Session logs: a part catches up when it is read, an
 // ended part is sealed once it is complete, and deleting the file only costs a rebuild.
 // Without SQLite, read_own_chat falls back to scanning the logs directly.
-import { statSync } from 'node:fs'
-import { mkdir, unlink } from 'node:fs/promises'
+import { readFileSync, statSync } from 'node:fs'
+import { mkdir, rm, unlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { ANCHOR_LINE_MAX, HISTORY_PAGE, HISTORY_PAGES_MAX, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, OWN_CHAT_BRIEF, OWN_CHAT_LINE_MAX, OWN_CHAT_READ, OWN_CHAT_SEARCH, VAULT_SHELL_TOOL } from './constants.js'
 import { formatOwnChatBrief, isReplacementToolResult } from './context-pack.js'
@@ -18,6 +19,7 @@ import { imChannelNameOfSource } from './context-messages.js'
 import { excerpt, textOf } from './text.js'
 import { isMissingSessionError } from './threads.js'
 import { readSessionEventsPage } from './services.js'
+import { replaceFile } from './files.js'
 
 const INDEX_VERSION = 8
 const VIA_SCANS_MAX = 100
@@ -550,6 +552,11 @@ export function install(rt) {
         deleteToolCalls: db.prepare('DELETE FROM tool_calls WHERE session = ?'),
         deleteToolOutputs: db.prepare('DELETE FROM tool_outputs WHERE session = ?'),
         deleteToolMarks: db.prepare('DELETE FROM tool_marks WHERE session = ?'),
+        sessionHasRows: db.prepare(`SELECT EXISTS(SELECT 1 FROM messages WHERE session = ?)
+          + EXISTS(SELECT 1 FROM tool_outputs WHERE session = ?)
+          + EXISTS(SELECT 1 FROM tool_calls WHERE session = ?)
+          + EXISTS(SELECT 1 FROM marks WHERE session = ?)
+          + EXISTS(SELECT 1 FROM tool_marks WHERE session = ?) AS n`),
         before: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?'),
         from: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? ORDER BY seq LIMIT ?'),
         between: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? AND seq <= ? ORDER BY seq LIMIT ?'),
@@ -574,6 +581,8 @@ export function install(rt) {
     timer.unref?.()
     return () => {
       clearInterval(timer)
+      offLoaded?.()
+      offRefresh?.()
       disposed = true
       const pending = indexOpening
       indexOpening = undefined
@@ -695,6 +704,7 @@ export function install(rt) {
   // or persist degraded tool rows / stale tool marks.
   const sessionOps = new Map()
   const forgetGen = new Map()
+  const purgedSessions = new Set()
   function withSessionLock(sessionId, run) {
     const prev = sessionOps.get(sessionId) ?? Promise.resolve()
     const next = prev.then(run, run)
@@ -717,7 +727,7 @@ export function install(rt) {
     const running = catchingUp.get(part.sessionId)
     if (running) return running
     const job = withSessionLock(part.sessionId, async () => {
-      if (disposed || index !== chatIndex) return
+      if (disposed || index !== chatIndex || purgedSessions.has(part.sessionId)) return
       const mark = index.mark.get(part.sessionId)
       if (mark?.sealed) return
       const gen = forgetGen.get(part.sessionId) ?? 0
@@ -766,6 +776,10 @@ export function install(rt) {
           const via = entry.who === 'user' ? entry.via ?? imChannelNameOfSource(event.data?.source) ?? '' : ''
           if (entry.text !== '') index.insert(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.who, via)
         }
+        if (purgedSessions.has(part.sessionId)) {
+          index.db.exec('ROLLBACK')
+          return
+        }
         index.setMark.run(part.sessionId, last, keep ? 1 : 0, seal ? 1 : 0, turn)
         if (syncTools) index.setToolMark.run(part.sessionId, last, seal ? 1 : 0)
         index.db.exec('COMMIT')
@@ -788,7 +802,7 @@ export function install(rt) {
     const running = catchingUpTools.get(part.sessionId)
     if (running) return running
     const job = withSessionLock(part.sessionId, async () => {
-      if (disposed || index !== chatIndex) return
+      if (disposed || index !== chatIndex || purgedSessions.has(part.sessionId)) return
       const mark = index.toolMark.get(part.sessionId)
       if (mark?.sealed) return
       const gen = forgetGen.get(part.sessionId) ?? 0
@@ -1091,14 +1105,20 @@ export function install(rt) {
       let tools = null
       let errors = null
       if (index !== null && !disposed && index === chatIndex) {
-        messages = msgCap < 0 ? 0 : (index.countMessages.get(part.sessionId, msgCap)?.n ?? 0)
-        if (toolCap < 0) {
+        if (purgedSessions.has(part.sessionId)) {
+          messages = 0
           tools = 0
           errors = 0
         } else {
-          const counts = index.countTools.get(part.sessionId, toolCap)
-          tools = counts?.total ?? 0
-          errors = counts?.errors ?? 0
+          messages = msgCap < 0 ? 0 : (index.countMessages.get(part.sessionId, msgCap)?.n ?? 0)
+          if (toolCap < 0) {
+            tools = 0
+            errors = 0
+          } else {
+            const counts = index.countTools.get(part.sessionId, toolCap)
+            tools = counts?.total ?? 0
+            errors = counts?.errors ?? 0
+          }
         }
       }
       return {
@@ -1128,6 +1148,7 @@ export function install(rt) {
           const idx = endedIndexes[next]
           next += 1
           const notePreview = await notePreviewOfAsync(parts[idx])
+          if (purgedSessions.has(parts[idx].sessionId)) continue
           partSummaries[idx].hasNote = notePreview !== undefined
           partSummaries[idx].notePreview = notePreview
         }
@@ -1135,6 +1156,19 @@ export function install(rt) {
       await Promise.all(
         Array.from({ length: Math.min(OVERVIEW_NOTE_CONCURRENCY, endedIndexes.length) }, worker),
       )
+    }
+    // A clear that landed while the note previews awaited must not leak its counts or
+    // handoff note preview.
+    for (let i = 0; i < parts.length; i += 1) {
+      if (!purgedSessions.has(parts[i].sessionId)) continue
+      const summary = partSummaries[i]
+      summary.hasNote = false
+      summary.notePreview = undefined
+      if (summary.messages !== null) {
+        summary.messages = 0
+        summary.tools = 0
+        summary.errors = 0
+      }
     }
     let tasks = []
     let groups = []
@@ -1175,6 +1209,9 @@ export function install(rt) {
       return { error: `${taskId !== undefined ? `Background task "${taskId}"` : roomId !== undefined ? 'Your history in that group' : 'Your own chat'} has no part ${targetNumber}.`, failedParts: [] }
     }
     const { index, hidden, failedParts } = await indexedParts(botId, askingId, { roomId, taskId, includeTools, partNumber: targetNumber })
+    if (purgedSessions.has(part.sessionId)) {
+      return { part, totalParts: parts.length, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater: false, failedParts }
+    }
     const maxSeq = maxVisibleSeqOf(part, hidden)
     if (maxSeq < 0) return { part, totalParts: parts.length, lines: [], hasEarlier: false, hasLater: false, failedParts }
 
@@ -1221,7 +1258,7 @@ export function install(rt) {
     }
 
     await backfillImVia(index, entries.filter(item => item.kind === 'message').map(item => item.row))
-    if (disposed || index !== chatIndex) {
+    if (disposed || index !== chatIndex || purgedSessions.has(part.sessionId)) {
       return {
         part,
         totalParts: parts.length,
@@ -1271,6 +1308,8 @@ export function install(rt) {
   }
 
   async function scanBrowsePart(part, parts, { group, maxSeq, beforeSeq, afterSeq, limit, includeTools }) {
+    const emptyPage = (failed = false, hasLater = false) => ({ part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater, capped: false, failed })
+    if (purgedSessions.has(part.sessionId)) return emptyPage()
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
     const allEntries = []
     let failed = false
@@ -1289,14 +1328,17 @@ export function install(rt) {
             ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
             maxMessages: 1,
           }, signal)
+          if (purgedSessions.has(part.sessionId)) return emptyPage()
           hasLater = probe.records.length > 0 || probe.hasMore === true
         } catch (error) {
+          if (purgedSessions.has(part.sessionId)) return emptyPage()
           if (error?.code !== 'session/not-found' && error?.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') {
             failed = true
             rt.warn('ds-bot: probing %s without index failed: %s', part.sessionId, error)
           }
         }
-        return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater, capped: false, failed }
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
+        return emptyPage(failed, hasLater)
       }
       try {
         const probe = await readSessionEventsPage(ctx.sessionController, {
@@ -1304,15 +1346,15 @@ export function install(rt) {
           ...(knownThroughSeq === undefined ? {} : { throughSeq: knownThroughSeq }),
           maxMessages: 1,
         }, signal)
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
         const probed = Number.isInteger(probe.cursor) ? probe.cursor : probe.records.at(-1)?.event?.seq
         if (Number.isInteger(probed)) {
           realCursor = knownThroughSeq === undefined ? probed : Math.min(knownThroughSeq, probed)
           scanThroughSeq = Math.min(realCursor, beforeSeq)
         }
       } catch (error) {
-        if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
-          return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater: false, capped: false, failed: false }
-        }
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
+        if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return emptyPage()
         failed = true
         rt.warn('ds-bot: probing %s without index failed: %s', part.sessionId, error)
       }
@@ -1322,19 +1364,24 @@ export function install(rt) {
     if (!failed) {
       try {
         for await (const line of rt.partLines(part.sessionId, signal, { group, pages: HISTORY_SCAN_PAGES, read: msgRead, throughSeq: scanThroughSeq })) {
+          if (purgedSessions.has(part.sessionId)) return emptyPage()
           allEntries.push({ seq: line.seq, line: `[${parts.length > 1 ? `part ${part.number} ` : ''}#${line.seq} · ${rt.clock(line.time)}] ${excerpt(line.text, '', OWN_CHAT_LINE_MAX)}` })
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
         failed = true
         rt.warn('ds-bot: browsing %s without index failed: %s', part.sessionId, error)
       }
+      if (purgedSessions.has(part.sessionId)) return emptyPage()
     }
     if (includeTools && !failed) {
       const events = []
       try {
         for await (const event of eventsBackwards(part.sessionId, signal, HISTORY_SCAN_PAGES, toolRead, scanThroughSeq)) {
+          if (purgedSessions.has(part.sessionId)) return emptyPage()
           events.push(event)
         }
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
         events.reverse()
         const callMeta = new Map()
         for (const event of events) {
@@ -1363,10 +1410,13 @@ export function install(rt) {
           }
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) return emptyPage()
         failed = true
         rt.warn('ds-bot: scanning tool activity for %s failed: %s', part.sessionId, error)
       }
+      if (purgedSessions.has(part.sessionId)) return emptyPage()
     }
+    if (purgedSessions.has(part.sessionId)) return emptyPage()
     allEntries.sort((a, b) => a.seq - b.seq)
     const inRange = allEntries.filter(item =>
       (!Number.isInteger(beforeSeq) || item.seq < beforeSeq)
@@ -1411,16 +1461,24 @@ export function install(rt) {
     const scopedParts = Number.isInteger(partNumber) ? parts.filter(part => part.number === partNumber) : parts
     if (scopedParts.length === 0) return { lines: [], every: true, error: `No part ${partNumber}.`, failedParts }
     const sessions = scopedParts.map(part => part.sessionId)
-    await backfillSessionsImVia(index, sessions)
+    // Cleared sessions whose index rows are still present (the purge is pending) must
+    // be excluded before the SQL LIMIT: filtering them afterwards lets their rows fill
+    // the quota and drop matches from the live sessions in the same scope.
+    let liveSessions = sessions.filter(sessionId => !purgedSessions.has(sessionId))
+    if (liveSessions.length === 0) return { lines: [], every: true, failedParts }
+    await backfillSessionsImVia(index, liveSessions)
     if (disposed || index !== chatIndex) {
       const scanned = await scanOwnChat(botId, query, cappedLimit, askingId, { roomId, taskId, partNumber })
       return { lines: scanned.lines, every: true, failedParts: [...new Set([...failedParts, ...scanned.failedParts])] }
     }
+    // A clear that landed while the backfill awaited must not leak its rows.
+    liveSessions = liveSessions.filter(sessionId => !purgedSessions.has(sessionId))
+    if (liveSessions.length === 0) return { lines: [], every: true, failedParts }
     const bounds = scopedParts
-      .filter(part => Number.isInteger(part.throughSeq))
+      .filter(part => Number.isInteger(part.throughSeq) && !purgedSessions.has(part.sessionId))
       .map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
     const run = (wanted, max) => {
-      const { sql, args } = termQuery(wanted, sessions, max, hidden, bounds)
+      const { sql, args } = termQuery(wanted, liveSessions, max, hidden, bounds)
       return index.db.prepare(sql).all(...args)
     }
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
@@ -1470,7 +1528,7 @@ export function install(rt) {
       }
     }
     await backfillImVia(index, rows)
-    return { lines: rows.sort(byTime).map(row => rowLine(parts, row, highlightTerms)), every, failedParts }
+    return { lines: rows.filter(row => !purgedSessions.has(row.session)).sort(byTime).map(row => rowLine(parts, row, highlightTerms)), every, failedParts }
   }
 
   // Searches or filters historical tool calls and outputs across authorized parts,
@@ -1488,12 +1546,14 @@ export function install(rt) {
     const scopedParts = Number.isInteger(partNumber) ? parts.filter(part => part.number === partNumber) : parts
     if (scopedParts.length === 0) return { lines: [], every: true, error: `No part ${partNumber}.`, failedParts }
     const sessions = scopedParts.map(part => part.sessionId)
+    const liveSessions = sessions.filter(sessionId => !purgedSessions.has(sessionId))
+    if (liveSessions.length === 0) return { lines: [], every: true, failedParts }
     const bounds = scopedParts
-      .filter(part => Number.isInteger(part.throughSeq))
+      .filter(part => Number.isInteger(part.throughSeq) && !purgedSessions.has(part.sessionId))
       .map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
     const filterOpts = { bounds, tool, file, onlyErrors }
     const run = (wanted, max) => {
-      const { sql, args } = toolTermQuery(wanted, sessions, { ...filterOpts, limit: max })
+      const { sql, args } = toolTermQuery(wanted, liveSessions, { ...filterOpts, limit: max })
       return index.db.prepare(sql).all(...args)
     }
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
@@ -1557,16 +1617,19 @@ export function install(rt) {
     const failedParts = []
     const sessions = scoped.map(part => part.sessionId)
     for (const part of [...scoped].reverse()) {
+      if (purgedSessions.has(part.sessionId)) continue
       const events = []
       try {
         for await (const event of eventsBackwards(part.sessionId, signal, HISTORY_SCAN_PAGES, undefined, part.throughSeq)) {
           events.push(event)
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) continue
         rt.warn('ds-bot: scanning tool calls for %s failed: %s', part.sessionId, error)
         failedParts.push(part.number)
         continue
       }
+      if (purgedSessions.has(part.sessionId)) continue
       events.reverse()
       const callMeta = new Map()
       for (const event of events) {
@@ -1591,11 +1654,12 @@ export function install(rt) {
         }
       }
     }
+    const liveCandidates = candidates.filter(row => !purgedSessions.has(row.session))
     const byTime = (a, b) => (a.time - b.time) || (sessions.indexOf(a.session) - sessions.indexOf(b.session)) || (a.seq - b.seq)
     const byNewest = (a, b) => (b.time - a.time) || (sessions.indexOf(b.session) - sessions.indexOf(a.session)) || (b.seq - a.seq)
     const rankPartial = (wanted) => {
       const scored = []
-      for (const row of candidates) {
+      for (const row of liveCandidates) {
         let count = 0
         for (const term of wanted) {
           if (row.haystack.includes(term)) count += 1
@@ -1608,9 +1672,9 @@ export function install(rt) {
     let every = true
     let highlightTerms = terms
     if (terms.length === 0) {
-      rows = [...candidates].sort(byNewest).slice(0, limit)
+      rows = [...liveCandidates].sort(byNewest).slice(0, limit)
     } else {
-      rows = candidates.filter(row => terms.every(term => row.haystack.includes(term))).sort(byNewest).slice(0, limit)
+      rows = liveCandidates.filter(row => terms.every(term => row.haystack.includes(term))).sort(byNewest).slice(0, limit)
       if (rows.length === 0 && terms.length > 1) {
         every = false
         rows = rankPartial(terms)
@@ -1655,6 +1719,7 @@ export function install(rt) {
     }
     const rows = []
     for (const part of [...parts].reverse()) {
+      if (purgedSessions.has(part.sessionId)) continue
       let below = hidden?.session === part.sessionId ? hidden.from : Number.MAX_SAFE_INTEGER
       if (Number.isInteger(part.throughSeq)) below = Math.min(below, part.throughSeq + 1)
       if (below <= 0) continue
@@ -1662,7 +1727,7 @@ export function install(rt) {
       if (rows.length >= limit) break
     }
     await backfillImVia(index, rows)
-    return rows.reverse().map(row => rowLine(parts, row))
+    return rows.filter(row => !purgedSessions.has(row.session)).reverse().map(row => rowLine(parts, row))
   }
 
   // The messages around an anchor, in its part. Supports character `offset` pagination
@@ -1687,6 +1752,7 @@ export function install(rt) {
     const start = Number.isInteger(offset) && offset > 0 ? offset : 0
     const hintSuffix = scopeHintSuffix({ roomId, taskId })
     const exactAnchor = `${parts.length > 1 ? `part ${part.number} ` : ''}#${seq}`
+    if (purgedSessions.has(part.sessionId)) return { part, exact: false, lines: [], failedParts }
 
     // Paginated continuation of a single long anchored message.
     if (start > 0) {
@@ -1694,6 +1760,7 @@ export function install(rt) {
       const row = index.exact.get(part.sessionId, seq)
       if (row === undefined) return { part, exact: false, lines: [], failedParts }
       await backfillImVia(index, [row])
+      if (disposed || index !== chatIndex || purgedSessions.has(part.sessionId)) return { part, exact: false, lines: [], failedParts }
       const full = formatMessageBody(row)
       const header = `[${anchorOf(parts, row)} · ${rt.clock(row.time)}]`
       if (start >= full.length) {
@@ -1722,6 +1789,7 @@ export function install(rt) {
         : index.between.all(part.sessionId, seq, maxSeq, AROUND_LINES + 1)
     const rows = [...beforeRows, ...fromRows]
     await backfillImVia(index, rows)
+    const visibleRows = rows.filter(row => !purgedSessions.has(row.session))
     const formatRow = (row) => {
       if (row.seq !== seq) return rowLine(parts, row, [], OWN_CHAT_LINE_MAX)
       const full = formatMessageBody(row)
@@ -1729,7 +1797,7 @@ export function install(rt) {
       const slice = full.slice(0, ANCHOR_LINE_MAX)
       return `[${anchorOf(parts, row)} · ${rt.clock(row.time)}] ${slice}\n… (showing characters 0–${ANCHOR_LINE_MAX} of ${full.length}; pass around: ${JSON.stringify(exactAnchor)}, offset: ${ANCHOR_LINE_MAX}${hintSuffix} to read more)`
     }
-    return { part, exact: rows.some(row => row.seq === seq), lines: rows.map(formatRow), failedParts }
+    return { part, exact: visibleRows.some(row => row.seq === seq), lines: visibleRows.map(formatRow), failedParts }
   }
 
   // Recalls the full saved output of an earlier tool call by callId across the
@@ -1815,12 +1883,14 @@ export function install(rt) {
     const pinnedPart = pinnedNumber !== undefined ? parts[pinnedNumber - 1] : undefined
     if (index !== null && !disposed && index === chatIndex) {
       let row
-      if (pinnedPart !== undefined) {
+      if (pinnedPart !== undefined && purgedSessions.has(pinnedPart.sessionId)) {
+        row = undefined
+      } else if (pinnedPart !== undefined) {
         row = index.db.prepare(
           'SELECT call_id, session, seq, time, name, ok, args, text FROM tool_outputs WHERE call_id = ? AND session = ? AND seq = ? LIMIT 1'
         ).get(id, pinnedPart.sessionId, pinnedSeq)
       } else {
-        const sessions = parts.map(part => part.sessionId)
+        const sessions = parts.map(part => part.sessionId).filter(sessionId => !purgedSessions.has(sessionId))
         const where = ['call_id = ?', sessions.length === 1 ? 'session = ?' : 'session IN (SELECT value FROM json_each(?))']
         const args = [id, sessions.length === 1 ? sessions[0] : JSON.stringify(sessions)]
         for (const part of parts) {
@@ -1829,11 +1899,11 @@ export function install(rt) {
             args.push(part.sessionId, part.throughSeq)
           }
         }
-        row = index.db.prepare(
+        row = sessions.length === 0 ? undefined : index.db.prepare(
           `SELECT call_id, session, seq, time, name, ok, args, text FROM tool_outputs WHERE ${where.join(' AND ')} ORDER BY time DESC, seq DESC LIMIT 1`
         ).get(...args)
       }
-      if (row !== undefined) return { ...formatHit(parts, row), failedParts }
+      if (row !== undefined && !purgedSessions.has(row.session)) return { ...formatHit(parts, row), failedParts }
       // When SQLite caught up every targeted part cleanly with zero failures, avoid an
       // expensive redundant log scan for a nonexistent call_id.
       if (failedParts.length === 0) return { found: false, failedParts }
@@ -1844,6 +1914,7 @@ export function install(rt) {
     const scanParts = pinnedPart !== undefined ? [pinnedPart] : [...parts].reverse()
     const mergedFailedParts = [...failedParts]
     for (const part of scanParts) {
+      if (purgedSessions.has(part.sessionId)) continue
       let matchedResult
       let matchedName
       let matchedArgs = ''
@@ -1864,10 +1935,12 @@ export function install(rt) {
           }
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) continue
         rt.warn('ds-bot: scanning tool output %s in %s failed: %s', id, part.sessionId, error)
         if (!mergedFailedParts.includes(part.number)) mergedFailedParts.push(part.number)
         continue
       }
+      if (purgedSessions.has(part.sessionId)) continue
       if (matchedResult !== undefined) {
         return {
           ...formatHit(parts, {
@@ -1895,25 +1968,31 @@ export function install(rt) {
     const parts = Number.isInteger(partNumber) ? allParts.filter(part => part.number === partNumber) : allParts
     const group = isGroupScope(botId, roomId, taskId)
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
-    const lines = []
+    const collected = []
     const failedParts = []
     let capped = false
     for (const part of [...parts].reverse()) {
+      if (purgedSessions.has(part.sessionId)) continue
       const read = {}
+      let purged = false
       try {
         for await (const line of rt.partLines(part.sessionId, signal, { group, pages: HISTORY_SCAN_PAGES, read, throughSeq: part.throughSeq })) {
+          if (purgedSessions.has(part.sessionId)) { purged = true; break }
           if (wanted !== '' && !line.text.toLowerCase().includes(wanted)) continue
-          lines.push(`[${allParts.length > 1 ? `part ${part.number} · ` : ''}${rt.clock(line.time)}] ${excerpt(line.text, wanted)}`)
-          if (lines.length >= limit) break
+          collected.push({ session: part.sessionId, text: `[${allParts.length > 1 ? `part ${part.number} · ` : ''}${rt.clock(line.time)}] ${excerpt(line.text, wanted)}` })
+          if (collected.length >= limit) break
         }
       } catch (error) {
+        if (purgedSessions.has(part.sessionId)) continue
         rt.warn('ds-bot: scanning %s without index failed: %s', part.sessionId, error)
         failedParts.push(part.number)
         continue
       }
+      if (purged || purgedSessions.has(part.sessionId)) continue
       capped ||= read.capped === true && read.complete !== true
-      if (lines.length >= limit) break
+      if (collected.length >= limit) break
     }
+    const lines = collected.filter(entry => !purgedSessions.has(entry.session)).map(entry => entry.text)
     return { lines: [...lines.reverse(), ...(capped ? ['(Older messages were not searched.)'] : [])], failedParts }
   }
 
@@ -1946,6 +2025,180 @@ export function install(rt) {
     }
   }
 
+  // Cleared sessions whose index rows could not be deleted (SQLite busy, index closed,
+  // rebuild failed). Kept in a small file beside the index so the next host load retries
+  // the deletion instead of leaving cleared messages in chat-index.sqlite forever.
+  const pendingPurgePath = join(home, 'chat-index-purge.json')
+  let pendingPurges
+  // Set when deleted rows could not be followed by the FTS rebuild/optimize. It is
+  // persisted beside the ids so the next retry rebuilds even though the rows are gone.
+  let pendingRebuild = false
+  const validPendingIds = value => (Array.isArray(value) ? value.filter(id => typeof id === 'string' && id !== '') : [])
+  // Reads the pending purge file without using the cache; another host sharing this
+  // home may have written ids or a rebuild request since this process last looked.
+  const readPendingPurgeFileSync = () => {
+    try {
+      const parsed = JSON.parse(readFileSync(pendingPurgePath, 'utf8'))
+      if (Array.isArray(parsed)) return { ids: validPendingIds(parsed), rebuild: false }
+      return { ids: validPendingIds(parsed?.ids), rebuild: parsed?.rebuild === true }
+    } catch {
+      return { ids: [], rebuild: false }
+    }
+  }
+  const mergePendingPurgesFromDisk = () => {
+    pendingPurges ??= new Set()
+    const disk = readPendingPurgeFileSync()
+    for (const id of disk.ids) pendingPurges.add(id)
+    if (disk.rebuild) pendingRebuild = true
+    return disk
+  }
+  let pendingPurgeWrites = Promise.resolve()
+  // What this process last wrote to the purge file, so a concurrent host's additions
+  // can be told apart from this process's own earlier snapshot.
+  let lastWrittenPendingIds = new Set()
+  let lastWrittenRebuild = false
+  function writePendingPurges() {
+    const write = async () => {
+      const ids = [...(pendingPurges ?? [])]
+      const rebuild = pendingRebuild
+      let temp
+      try {
+        if (ids.length === 0 && !rebuild) {
+          await rm(pendingPurgePath, { force: true })
+          lastWrittenPendingIds = new Set()
+          lastWrittenRebuild = false
+          return
+        }
+        await mkdir(home, { recursive: true })
+        temp = `${pendingPurgePath}.${process.pid}.${randomUUID()}.tmp`
+        const payload = rebuild ? { ids, rebuild: true } : ids
+        await writeFile(temp, JSON.stringify(payload), 'utf8')
+        await replaceFile(temp, pendingPurgePath)
+        temp = undefined
+        lastWrittenPendingIds = new Set(ids)
+        lastWrittenRebuild = rebuild
+      } catch (error) {
+        if (temp !== undefined) await rm(temp, { force: true }).catch(() => {})
+        rt.warn('ds-bot: pending chat index purges not saved: %s', error)
+      }
+    }
+    const next = pendingPurgeWrites.then(write, write)
+    pendingPurgeWrites = next.catch(() => {})
+    return next
+  }
+
+  async function purgeChatIndexSessions(sessionIds) {
+    const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : [sessionIds]).filter(id => typeof id === 'string' && id !== ''))]
+    mergePendingPurgesFromDisk()
+    const pending = pendingPurges
+    for (const id of ids) pending.add(id)
+    if (pending.size === 0 && !pendingRebuild) return []
+    for (const id of pending) {
+      purgedSessions.add(id)
+      forgetGen.set(id, (forgetGen.get(id) ?? 0) + 1)
+    }
+    if (rt.readOnly?.() !== undefined) {
+      // The pending ids must survive a read-only window: the purge file is a plain file
+      // beside the index, writable even when the team state is not, and the next store
+      // load retries whatever it holds.
+      await writePendingPurges()
+      rt.warn('ds-bot: host is read-only; %d cleared part(s) stay pending for the chat index until the next retry: %s', pending.size, [...pending].join(', '))
+      return [...pending]
+    }
+    await writePendingPurges()
+    const index = await openIndex()
+    if (disposed || index === null || index !== chatIndex) {
+      rt.warn('ds-bot: chat index is unavailable; %d cleared part(s) stay pending until the next purge', pending.size)
+      return [...pending]
+    }
+    const targets = [...pending]
+    let removed = 0
+    let deletedRows = 0
+    const failed = new Set()
+    for (const id of targets) {
+      await withSessionLock(id, async () => {
+        if (disposed || index !== chatIndex) { failed.add(id); return }
+        try {
+          // Stale pending ids whose rows are long gone (a retried purge after a crash)
+          // must not open a write transaction or trigger a rebuild for nothing.
+          if (index.sessionHasRows.get(id, id, id, id, id).n === 0) return
+        } catch (error) {
+          failed.add(id)
+          rt.warn('ds-bot: clearing chat index rows for %s failed: %s', id, error)
+          return
+        }
+        try {
+          index.db.exec('BEGIN IMMEDIATE')
+          // The FTS tables are external-content: write their 'delete' commands from the
+          // rows themselves in the same transaction, so a skipped or failed rebuild can
+          // never leave cleared text matchable in lines/tool_lines.
+          index.db.prepare("INSERT INTO lines(lines, rowid, text, via, session, seq, time, who) SELECT 'delete', id, text, COALESCE(via, ''), session, seq, time, who FROM messages WHERE session = ?").run(id)
+          index.deleteSessionToolLines.run(id)
+          deletedRows += index.db.prepare('DELETE FROM messages WHERE session = ?').run(id).changes
+          deletedRows += index.db.prepare('DELETE FROM tool_outputs WHERE session = ?').run(id).changes
+          deletedRows += index.db.prepare('DELETE FROM tool_calls WHERE session = ?').run(id).changes
+          deletedRows += index.db.prepare('DELETE FROM marks WHERE session = ?').run(id).changes
+          deletedRows += index.db.prepare('DELETE FROM tool_marks WHERE session = ?').run(id).changes
+          index.db.exec('COMMIT')
+          removed += 1
+          commitsSinceCheckpoint += 1
+          maybeCheckpoint(index)
+        } catch (error) {
+          try { index.db.exec('ROLLBACK') } catch {}
+          failed.add(id)
+          rt.warn('ds-bot: clearing chat index rows for %s failed: %s', id, error)
+        }
+      })
+    }
+    let rebuiltHere = false
+    if (disposed || index !== chatIndex) {
+      for (const id of targets) failed.add(id)
+    } else if (deletedRows > 0 || pendingRebuild) {
+      // One rebuild+optimize for the whole batch: per-session FTS5 rebuilds block the
+      // event loop once per cleared segment and repeat identical full-table work.
+      try {
+        index.db.exec("INSERT INTO lines(lines) VALUES('rebuild')")
+        index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('rebuild')")
+        index.db.exec("INSERT INTO lines(lines) VALUES('optimize')")
+        index.db.exec("INSERT INTO tool_lines(tool_lines) VALUES('optimize')")
+        pendingRebuild = false
+        rebuiltHere = true
+      } catch (error) {
+        pendingRebuild = true
+        for (const id of targets) failed.add(id)
+        rt.warn('ds-bot: rebuilding the chat index after a clear failed: %s', error)
+      }
+    }
+    for (const id of targets) if (!failed.has(id)) pending.delete(id)
+    // Keep ids or a rebuild request another host wrote while this purge ran, without
+    // re-adding the targets this pass just finished removing.
+    const diskAfter = readPendingPurgeFileSync()
+    const targetSet = new Set(targets)
+    for (const id of diskAfter.ids) {
+      if (!lastWrittenPendingIds.has(id) && !targetSet.has(id)) pending.add(id)
+    }
+    if (!rebuiltHere && diskAfter.rebuild && !lastWrittenRebuild) pendingRebuild = true
+    await writePendingPurges()
+    if (pending.size > 0) rt.warn('ds-bot: %d cleared part(s) keep index rows pending retry: %s', pending.size, [...pending].join(', '))
+    else if (pendingRebuild) rt.warn('ds-bot: the chat index rebuild stays pending retry after a clear')
+    return [...failed]
+  }
+
+  const retryPendingPurges = () => {
+    if (rt.readOnly?.() !== undefined) return
+    void purgeChatIndexSessions([]).catch((error) => rt.warn('ds-bot: retrying pending chat index purges failed: %s', error))
+  }
+  const offLoaded = rt.onStoreLoaded?.(({ readOnly } = {}) => {
+    if (readOnly === true || rt.readOnly?.() !== undefined) return
+    retryPendingPurges()
+  })
+  // A read-only host skips the load retry; when it takes over as the writer, consume
+  // the pending purge file (written by a read-only clear or an earlier crash) then.
+  const offRefresh = rt.onRefresh?.(({ writable = true, tookOver = false } = {}) => {
+    if (!tookOver || !writable) return
+    retryPendingPurges()
+  })
+
   const checkpointChatIndex = opts => (disposed || !chatIndex ? undefined : checkpointWal(chatIndex.db, { walPath: `${indexPath}-wal`, ...opts }))
   const chatIndexStats = () => ({ sessionOps: sessionOps.size, forgetGen: forgetGen.size })
 
@@ -1959,6 +2212,7 @@ export function install(rt) {
     aroundOwnChat,
     recallToolOutput,
     forgetChatIndexSession,
+    purgeChatIndexSessions,
     checkpointChatIndex,
     chatIndexStats,
     partIndex,

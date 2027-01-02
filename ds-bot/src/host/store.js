@@ -623,16 +623,19 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       }
     })
   }
+  // Resolves true only when every targeted note file is confirmed gone (unlinked or
+  // absent); a failed unlink or a missing write lease resolves false so callers that
+  // track cleanup can retry.
   const deleteSegmentNotes = (sessionIds) => {
     const raw = Array.isArray(sessionIds) ? sessionIds : [sessionIds]
     const ids = [...new Set(raw.map(sessionIdOf).filter(Boolean))]
-    if (ids.length === 0) return Promise.resolve()
+    if (ids.length === 0) return Promise.resolve(true)
     for (const sid of ids) {
       deleteCachedNote(sid)
       for (const mutated of preloadMutationTrackers) mutated.add(sid)
     }
     const lease = teamWriteLease()
-    if (lease === undefined) return Promise.resolve()
+    if (lease === undefined) return Promise.resolve(false)
     return Promise.all(ids.map((sid) => {
       // Set the privacy-safe Infinity tombstone immediately on enqueue so synchronous reads
       // cannot resurrect the old on-disk note while the async unlink is still in flight.
@@ -644,7 +647,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
           assertTeamWriteLease(lease, 'segment note delete')
         } catch {
           if (noteSeq.get(sid) === seq) noteMissing.delete(sid)
-          return
+          return false
         }
         let deleteFailed = false
         await unlink(join(notesDir, segmentNoteFile(sid))).catch((error) => {
@@ -660,8 +663,9 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
           deleteCachedNote(sid)
           markNoteMissing(sid, deleteFailed)
         }
+        return !deleteFailed
       })
-    })).then(() => {})
+    })).then(results => results.every(Boolean))
   }
   const allStateSegments = () => {
     const list = []
@@ -2431,6 +2435,7 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
       if (botId === undefined) continue
       botNames.set(botId, typeof bot?.name === 'string' ? bot.name : '')
       indexPast(bot.segments, { botId })
+      indexPast((bot.retiredChatSessions ?? []).map(sessionId => ({ sessionId })), { botId })
       const currentSid = chatOf(botId)
       if (sessionIdOf(currentSid) !== undefined) {
         chatOwners.set(currentSid, botId)
@@ -2608,9 +2613,9 @@ export function install(rt, { shutdownDrainTimeoutMs: explicitDrainTimeoutMs } =
   // answered by a message) stays in the chat, read-only: by the Session where it
   // was asked, its call id and how it closed. A card answered on the card shows
   // on its reply message.
-  const closeCard = (sessionId, card, outcome, input) => {
+  const closeCard = (sessionId, card, outcome, input, { record = true } = {}) => {
     cardClosedRegistry.emit({ sessionId, card, outcome, input })
-    if (typeof card?.callId !== 'string') return
+    if (!record || typeof card?.callId !== 'string') return
     const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
     state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }
     const exact = closedCardKeys(card)

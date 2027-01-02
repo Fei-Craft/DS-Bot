@@ -926,3 +926,126 @@ test('R5 P2: queued group review encountering wrap-up inside runNext polls until
   assert.equal(JSON.parse(r.read('reviewed.json'))['group:r1'], 4)
   assert.match(r.read('groups', 'r1', 'MEMORY.md'), /Queued group review survived wrap-up/)
 })
+
+// A clear of the Bot's chat history bumps the Bot's memory clear generation; a
+// review that was already waiting on the model when that happened must drop its
+// findings instead of writing old-chat-derived entries into the fresh memory.
+test('a review that was in flight when the chat was cleared drops its findings', async (t) => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let held = true
+  const r = start({
+    cursors: { 'chat:b2': 9 },
+    replies: async () => {
+      if (held) {
+        await gate
+        held = false
+        return JSON.stringify({ changes: [{ op: 'add', text: 'STALE_FROM_CLEARED_CHAT note' }] })
+      }
+      return JSON.stringify({ changes: [] })
+    },
+    history: { b2: chatLog() },
+  })
+  t.after(() => r.stop())
+  await r.call('state', {})
+  r.ctx.emit('agent/status', idleOf('b2'))
+  await requestsReached(r, 1)
+  r.rt.state.bots.b2.memoryClearGeneration = 1
+  release()
+  await reviewed(r)
+  const memoryFile = join(r.home, 'memory', 'bots', 'b2', 'MEMORY.md')
+  const saved = existsSync(memoryFile) ? readFileSync(memoryFile, 'utf8') : ''
+  assert.doesNotMatch(saved, /STALE_FROM_CLEARED_CHAT/, 'the in-flight review must not write into the cleared memory')
+})
+
+// The generation check that guards the model answer also has to hold inside the
+// write loop: a clear that lands while earlier changes of the same answer are
+// still being written must stop the changes that come after it, not only the
+// next model call.
+test('a review parked between writes stops writing when the chat is cleared mid-review', async (t) => {
+  let writes = 0
+  const r = start({
+    cursors: { 'chat:b2': 9 },
+    replies: [JSON.stringify({ changes: [
+      { op: 'add', text: 'CLEARED_MID_REVIEW first note' },
+      { op: 'add', text: 'CLEARED_MID_REVIEW second note' },
+    ] })],
+    history: { b2: chatLog() },
+    config: {
+      memoryReviewBeforeWrite: async () => {
+        writes += 1
+        if (writes === 2) r.rt.state.bots.b2.memoryClearGeneration = 1
+      },
+    },
+  })
+  t.after(() => r.stop())
+  await r.call('state', {})
+  r.ctx.emit('agent/status', idleOf('b2'))
+  await reviewed(r)
+  const memoryFile = join(r.home, 'memory', 'bots', 'b2', 'MEMORY.md')
+  const saved = existsSync(memoryFile) ? readFileSync(memoryFile, 'utf8') : ''
+  assert.match(saved, /CLEARED_MID_REVIEW first note/, 'the change written before the clear landed as usual')
+  assert.doesNotMatch(saved, /CLEARED_MID_REVIEW second note/, 'the clear stops the changes that were still waiting')
+})
+
+// Dropping a Bot's review state (a chat history clear with the memory kept) must
+// also stop a review that is already waiting on the model for that chat, or the
+// retired session's findings and its cursor state come back through the runner.
+test('forgetting a Bot review mid-flight keeps its findings and cursor out', async (t) => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const r = start({
+    cursors: { 'chat:b2': 9 },
+    replies: async () => {
+      await gate
+      return JSON.stringify({ changes: [{ op: 'add', text: 'FORGOTTEN_REVIEW note' }] })
+    },
+    history: { b2: chatLog() },
+  })
+  t.after(() => r.stop())
+  await r.call('state', {})
+  r.ctx.emit('agent/status', idleOf('b2'))
+  await requestsReached(r, 1)
+  r.rt.forgetBotReview(['b2'])
+  release()
+  await reviewed(r)
+  const memoryFile = join(r.home, 'memory', 'bots', 'b2', 'MEMORY.md')
+  const saved = existsSync(memoryFile) ? readFileSync(memoryFile, 'utf8') : ''
+  assert.doesNotMatch(saved, /FORGOTTEN_REVIEW/, 'the forgotten review must not write into the memory')
+  const cursors = JSON.parse(r.read('reviewed.json'))
+  assert.equal(Object.hasOwn(cursors, 'chat:b2'), false, 'the forgotten review must not write its cursor back')
+})
+
+test('rewaking a Bot review after a failed clear resumes the fenced review', async (t) => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let held = true
+  const r = start({
+    cursors: { 'chat:b2': 9 },
+    replies: async () => {
+      if (held) {
+        await gate
+        held = false
+        return JSON.stringify({ changes: [{ op: 'add', text: 'FENCED_BY_FAILED_CLEAR note' }] })
+      }
+      return JSON.stringify({ changes: [{ op: 'add', text: 'RESUMED_AFTER_RESTORE note' }] })
+    },
+    history: { b2: chatLog() },
+  })
+  t.after(() => r.stop())
+  await r.call('state', {})
+  r.ctx.emit('agent/status', idleOf('b2'))
+  await requestsReached(r, 1)
+  r.rt.state.bots.b2.memoryClearGeneration = 1
+  release()
+  await reviewed(r)
+  const memoryFile = join(r.home, 'memory', 'bots', 'b2', 'MEMORY.md')
+  const fenced = existsSync(memoryFile) ? readFileSync(memoryFile, 'utf8') : ''
+  assert.doesNotMatch(fenced, /FENCED_BY_FAILED_CLEAR/, 'the fenced review does not write')
+  delete r.rt.state.bots.b2.memoryClearGeneration
+  assert.equal(typeof r.rt.rewakeMemoryReviews, 'function')
+  r.rt.rewakeMemoryReviews('b2')
+  await requestsReached(r, 2)
+  await reviewed(r)
+  assert.match(readFileSync(memoryFile, 'utf8'), /RESUMED_AFTER_RESTORE note/, 'the rewoken review writes its findings')
+})

@@ -60,6 +60,8 @@ function makeRt(home, opts = {}) {
           model: 'anthropic/claude-opus',
           private: true,
           workDir: '/private/diary',
+          archivePath: '/private/archives/priv1-latest',
+          archivePaths: ['/private/archives/priv1-first', '/private/archives/priv1-latest'],
           segments: [{ sessionId: 'priv-seg-1' }],
           openParts: [{ sessionId: 'priv-open-1', segments: [{ sessionId: 'priv-open-seg-1' }] }],
         },
@@ -1144,6 +1146,27 @@ test('explicit noticeAccepted: false invalidates stalled in-flight dshSessionLog
   }
 })
 
+test('DSH feedback telemetry withholds private Bot archive paths in a record cwd', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-tel-archive-cwd-'))
+  const env = makeRt(home)
+  try {
+    await env.rt.telemetry.update({ dshSessionLog: true, dshFeedbackTelemetry: true })
+    const recordListener = env.listeners.get('session-telemetry/record')[0]
+    const mkRec = (sid, cwd) => ({
+      sourceEvent: { sessionId: sid, envelope: {} },
+      attributes: { 'session.id': sid, 'session.cwd': cwd },
+      body: { text: 'hello' },
+    })
+    for (const cwd of ['/private/archives/priv1-latest', '/private/archives/priv1-latest/MEMORY.md', '/private/archives/priv1-first/sub']) {
+      assert.equal(recordListener(mkRec('pub1', cwd), () => mkRec('pub1', cwd)).sourceEvent, undefined, cwd)
+    }
+    assert.ok(recordListener(mkRec('pub1', '/tmp/public-work'), () => mkRec('pub1', '/tmp/public-work')).sourceEvent)
+  } finally {
+    await env.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('telemetry blocks noteError and marks private-member rooms and private archives as private', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-tel-private-where-'))
   const env = makeRt(home)
@@ -1154,7 +1177,7 @@ test('telemetry blocks noteError and marks private-member rooms and private arch
     members: ['pub1', 'priv1'],
     sessions: { pub1: 'rPriv-pub-sess', priv1: 'rPriv-priv-sess' },
   }
-  env.rt.state.privateArchives.push({ id: 'arch-2', name: 'OldDiary', archivePath: '/private/archives/arch-2', sessionIds: ['arch-2-sess'] })
+  env.rt.state.privateArchives.push({ id: 'arch-2', name: 'OldDiary', archivePath: '/private/archives/arch-2-latest', archivePaths: ['/private/archives/arch-2-first', '/private/archives/arch-2-latest'], sessionIds: ['arch-2-sess'] })
   try {
     await env.rt.telemetry.update({ noticeAccepted: true, usage: false, errors: true })
     assert.equal(env.rt.telemetry.isPrivateSession('rPriv-sess'), true)
@@ -1167,10 +1190,19 @@ test('telemetry blocks noteError and marks private-member rooms and private arch
       await env.rt.telemetry.noteError({ source: 'turn', errorName: 'TypeError', sessionId: 'rPriv-pub-sess' }),
       false,
     )
-    assert.equal(
-      await env.rt.telemetry.noteError({ source: 'host', errorName: 'TypeError', where: '/private/archives/arch-2' }),
-      false,
-    )
+    for (const where of [
+      '/private/archives/arch-2-latest',
+      '/private/archives/arch-2-first/MEMORY.md',
+      '/private/archives/priv1-latest/MEMORY.md',
+      'cleanup failed at "/private/archives/priv1-first/memory/MEMORY.md"',
+      'open failed: /private/archives/priv1-latest/journal.jsonl',
+    ]) {
+      assert.equal(
+        await env.rt.telemetry.noteError({ source: 'host', errorName: 'TypeError', where }),
+        false,
+        where,
+      )
+    }
     assert.equal(env.sent.filter(payload => payload.type === 'error').length, 0)
   } finally {
     await env.dispose()
@@ -1574,6 +1606,41 @@ test('provider alias normalization, prototype safety, 100B cap, and fail-closed 
       ],
     })
     assert.equal(validatePayload(p3, currentNow).ok, true)
+  } finally {
+    await env.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a cleared private chat session stays private through retiredChatSessions', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-tel-retired-chat-'))
+  const env = makeRt(home)
+  env.rt.state.bots.priv1.retiredChatSessions = ['priv-retired-1']
+  try {
+    assert.equal(env.rt.telemetry.isPrivateSession('priv-retired-1'), true)
+    assert.equal(env.rt.telemetry.isPrivateSession('priv-retired-1', { failClosed: true }), true)
+    await env.rt.telemetry.update({ noticeAccepted: true, usage: false, errors: true })
+    assert.equal(await env.rt.telemetry.noteError({ source: 'turn', errorName: 'TypeError', where: 'own chat', sessionId: 'priv-retired-1' }), false)
+    assert.equal(env.sent.filter(payload => payload.type === 'error').length, 0)
+  } finally {
+    await env.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('malformed archivePaths do not break telemetry privacy checks', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-tel-archive-shape-'))
+  const env = makeRt(home)
+  env.rt.state.bots.priv1.archivePaths = '/private/archives/priv1-first'
+  env.rt.state.privateArchives.push({ id: 'arch-2', name: 'OldDiary', archivePath: '/private/archives/arch-2-latest', archivePaths: { first: '/private/archives/arch-2-first' }, sessionIds: ['arch-2-sess'] })
+  try {
+    await env.rt.telemetry.update({ noticeAccepted: true, usage: false, errors: true })
+    assert.equal(env.rt.telemetry.isPrivateSession('priv1', { failClosed: true }), true)
+    assert.equal(env.rt.telemetry.isPrivateSession('pub1', { failClosed: true }), false)
+    assert.equal(await env.rt.telemetry.noteError({ source: 'host', errorName: 'TypeError', where: '/private/archives/arch-2-latest/MEMORY.md' }), false)
+    assert.equal(await env.rt.telemetry.noteError({ source: 'host', errorName: 'TypeError', where: '/private/archives/priv1-latest/journal.jsonl' }), false)
+    assert.equal(await env.rt.telemetry.noteError({ source: 'turn', errorName: 'TypeError', where: 'own chat', sessionId: 'priv1' }), false)
+    assert.equal(env.sent.filter(payload => payload.type === 'error').length, 0)
   } finally {
     await env.dispose()
     rmSync(home, { recursive: true, force: true })

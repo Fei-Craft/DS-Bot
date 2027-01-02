@@ -1048,6 +1048,9 @@ export function install(rt) {
     if (patch.private !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can make ${bot.name} private or open`)
     }
+    if (patch.private !== undefined && rt.isClearingBot?.(id) === true) {
+      throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+    }
     // The preset belongs to the user alone: no Bot may choose it for itself or another
     // one through update_bot.
     if (patch.agentPreset !== undefined && actorId !== undefined) {
@@ -1177,6 +1180,11 @@ export function install(rt) {
         checkRouterModel()
         if ((patch.section !== undefined || patch.sectionId !== undefined) && id !== state.mainBotIds[0]) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
+        }
+        // A clear that started mid-update must not land half-applied: the fields
+        // mutated below would sit unrolled-back until a later save persisted them.
+        if (flag !== undefined && rt.isClearingBot?.(id) === true) {
+          throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
         }
         verifyPrivacy?.()
         permissionRestarts = permission?.apply()
@@ -2420,6 +2428,9 @@ export function install(rt) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
+    if (rt.isClearingBot?.(id) === true) {
+      throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
+    }
     deleting.add(id)
     try {
       sentKickoffs.delete(id)
@@ -2439,7 +2450,39 @@ export function install(rt) {
       const archived = rt.archiveBotMemory(id)
       const current = rt.chatOf(id)
       // Questions and exchange turns are kept per Session, so every part of the chat is cleared.
-      const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts])
+      // Retired chat sessions from an earlier clear join the cascade: their pending
+      // cleanup records, caches and armed scheduled tasks must not outlive the Bot.
+      const parts = new Set([id, current, ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot), ...workerParts, ...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : [])])
+      // A failed switch or clear can leave an unowned fresh part recorded only as
+      // `freshId` on a switching record. Once that record is deleted with the Bot,
+      // nothing else can archive or release it, so fold it into the cascade unless
+      // another Bot or room holds it.
+      const heldByTeam = (sessionId) => {
+        for (const other of Object.values(state.bots ?? {})) {
+          if (other === bot || other?.id === id) continue
+          if (other?.sessionId === sessionId) return true
+          if ((other?.segments ?? []).some(segment => segment?.sessionId === sessionId)) return true
+          for (const task of other?.tasks ?? []) {
+            if (task?.sessionId === sessionId) return true
+            if ((task?.segments ?? []).some(segment => segment?.sessionId === sessionId)) return true
+          }
+        }
+        for (const room of Object.values(state.rooms ?? {})) {
+          if (room?.sessionId === sessionId) return true
+          if (Object.values(room?.sessions ?? {}).includes(sessionId)) return true
+          if ((room?.parts ?? []).some(segment => segment?.sessionId === sessionId)) return true
+          for (const segments of Object.values(room?.segments ?? {})) {
+            if ((segments ?? []).some(segment => segment?.sessionId === sessionId)) return true
+          }
+        }
+        return false
+      }
+      for (const [sid, owner] of Object.entries(state.switching ?? {})) {
+        if (owner?.botId !== id) continue
+        const freshId = owner.freshId
+        if (typeof freshId !== 'string' || freshId === '' || freshId === sid) continue
+        if (!parts.has(freshId) && !heldByTeam(freshId)) parts.add(freshId)
+      }
       // `archiving` stands until the archive's path is known: the memory may already be
       // there, and no region of its own closes it yet.
       const closedArchive = bot.private === true ? {
@@ -2447,6 +2490,8 @@ export function install(rt) {
         name: bot.name,
         ...(bot.workDir === undefined ? {} : { workDir: bot.workDir }),
         sessionIds: [...parts, ...rt.groupSessionsOf(id), ...retiredTaskSessionIds(bot)],
+        ...(bot.archivePath === undefined ? {} : { archivePath: bot.archivePath }),
+        ...(Array.isArray(bot.archivePaths) && bot.archivePaths.length > 0 ? { archivePaths: [...bot.archivePaths] } : {}),
         archiving: true,
       } : undefined
       await rt.releaseBot(id, [...parts, ...rt.groupSessionsOf(id)])

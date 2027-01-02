@@ -493,6 +493,10 @@ test('user-facing host errors translate across all non-English locales', () => {
     'The speech provider is registering',
     'This DSH has no credential store.',
     "DS Bot cannot tell the DeepSeek key from another server's: custom base URL is set",
+    // clear chat history
+    'This Bot is being deleted. Try again after it finishes.',
+    'This chat is being cleared. Send the message again after it finishes.',
+    'This chat was just cleared. Send the message again after it finishes.',
   ]
   const mock = fakeLocale('zh')
   const off = installLocale(mock)

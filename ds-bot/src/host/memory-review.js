@@ -768,11 +768,15 @@ export function installReview(rt, memory) {
   }
 
   // `home` is the memory the review keeps what it finds in: the keeper's own, or its
-  // group's. `teamWrites` says whether the keeper may also write the team's.
-  async function applyReview({ keeper, name, home, numbered, changes, source, teamWrites, signal }) {
+  // group's. `teamWrites` says whether the keeper may also write the team's. `alive`
+  // says the review's target is still the one it read for: a chat history clear moves
+  // the keeper's memory generation or drops its review state mid-write, and the
+  // changes still queued behind that moment must never land in the fresh memory.
+  async function applyReview({ keeper, name, home, numbered, changes, source, teamWrites, signal, alive }) {
     const actor = { id: keeper.id, name: keeper.name, auto: true }
     const done = []
     const counts = () => ({ kept: done.length, changed: done.filter(result => result.changed).length })
+    const gone = () => signal.aborted || !reviewOn() || (typeof alive === 'function' && !alive()) || rt.botOf(keeper.id) === undefined
     let failed
     // Exact-identity match so review edits/removals never pass bare hex IDs through
     // fuzzy user-facing `matchEntries` (avoiding exact-text or whole-word collisions).
@@ -782,7 +786,7 @@ export function installReview(rt, memory) {
     const order = change => ({ remove: 0, edit: 1 })[String(change?.op)] ?? 2
     for (const change of changes.toSorted((a, b) => order(a) - order(b))) {
       // A keeper deleted mid-review keeps no more changes, its team ones included.
-      if (signal.aborted || !reviewOn() || rt.botOf(keeper.id) === undefined) return counts()
+      if (gone()) return counts()
       // Its role may change mid-review too, so each change asks again.
       const team = teamWrites()
       const op = String(change?.op ?? '')
@@ -828,12 +832,13 @@ export function installReview(rt, memory) {
       // deletion archive the memory while the loop is parked here, where the
       // write queue is empty and the earlier changes are durable.
       if (beforeWrite !== undefined) await beforeWrite(change)
+      if (gone()) return counts()
       try {
         if (op === 'add') done.push(await addEntry({ scope, topic, text, meta, actor, label, signal }))
         else if (op === 'edit') done.push(await replaceEntry({ scope, topic: target.file.topic, match: targetMatch(target), text, meta, actor, label, signal }))
         else if (op === 'remove') done.push(await removeEntry({ scope, topic: target.file.topic, match: targetMatch(target), actor, label, signal }))
       } catch (failure) {
-        if (signal.aborted || !reviewOn() || failure?.code === GONE) return counts()
+        if (gone() || failure?.code === GONE) return counts()
         // The change is named by its text and where it was headed, so the
         // diagnostics say what was not kept, not only why.
         const held = op === 'remove' ? `the removal of "${clip(target.text, 160)}"` : `the entry "${clip(text, 160)}"`
@@ -951,6 +956,8 @@ export function installReview(rt, memory) {
     }
   }
   function noteFailure(key, meta, seen) {
+    // A key a clear or archive dropped stays dead: no failure record, no retry timer.
+    if (droppedKeys.has(key)) return
     const prior = reviewFailures.get(key)
     // Failure continuity keys on the stuck cursor position `since`, never on the
     // batch's far end: new messages arriving while the cursor cannot move must
@@ -996,9 +1003,13 @@ export function installReview(rt, memory) {
   async function reviewChat(seen, signal, attempt) {
     const bot = rt.botOf(reviewOf(seen.sessionId)?.botId ?? seen.botId)
     if (bot === undefined) return
+    const clearGeneration = bot.memoryClearGeneration ?? 0
+    const droppedAt = droppedGeneration(seen.key)
     const canReview = () => {
       const current = rt.botOf(bot.id)
-      return current !== undefined && current.failures?.[seen.sessionId]?.code !== INPUT_CONTENT_BLOCKED
+      return current !== undefined && (current.memoryClearGeneration ?? 0) === clearGeneration
+        && droppedGeneration(seen.key) === droppedAt
+        && current.failures?.[seen.sessionId]?.code !== INPUT_CONTENT_BLOCKED
     }
     if (!canReview()) return
     const since = (await cursorsAsync())[seen.key]
@@ -1077,7 +1088,9 @@ export function installReview(rt, memory) {
   // finds, `keeper` the Bot whose model reads, `who` whose memory it is. `alive` says
   // whether the keeper, and the group, are still there to keep it.
   async function reviewBatch({ key, since, batch, attempt, keeper, name, home, teamWrites, group = false, who, tag, alive, next, retrySeen, signal }) {
-    const interrupted = () => signal.aborted || !reviewOn()
+    // A key dropped while this batch ran retires it mid-flight: no cursor write and
+    // no re-enqueue may follow.
+    const interrupted = () => signal.aborted || !reviewOn() || droppedKeys.has(key)
     if (interrupted()) return
     // A batch was read from here: the failure metadata tracks the session's farthest
     // known seq (`farEnd`) so windowed failures whose cursor is capped at `windowMax`
@@ -1242,7 +1255,7 @@ export function installReview(rt, memory) {
       }
       // The limit is what one answer may hold, not a cut of the one the model
       // gave: every change in it is kept or set aside, none is dropped.
-      const { kept, changed } = await applyReview({ keeper, name, home, numbered, changes, source: batch.source(read), teamWrites, signal })
+      const { kept, changed } = await applyReview({ keeper, name, home, numbered, changes, source: batch.source(read), teamWrites, signal, alive })
       if (interrupted() || !alive()) return
       // An answer that kept all one answer may hold may have left some out, so
       // the same lines are read again, a few times at most, while each pass
@@ -1304,7 +1317,7 @@ export function installReview(rt, memory) {
   // when a busy conversation was skipped instead of executed — chains one, or the
   // review that only waits in the line would never run.
   function queueReview(seen) {
-    if (stopped || !reviewOn()) return
+    if (stopped || !reviewOn() || droppedKeys.has(seen.key)) return
     const prior = reviewQueue.get(seen.key)
     if (prior !== undefined) {
       if (seen.room !== undefined) reviewQueue.set(seen.key, { ...seen, room: joinLogs(prior.room, seen.room) })
@@ -1320,6 +1333,10 @@ export function installReview(rt, memory) {
       if (signal.aborted) return
       let waited = reviewQueue.get(seen.key)
       if (waited === undefined) return
+      if (droppedKeys.has(waited.key)) {
+        reviewQueue.delete(seen.key)
+        return
+      }
       if (waited.catchup === true && lastCatchupRan && catchupSpacingMs > 0) {
         // Keep the entry in reviewQueue while pausing so memoryReviews() stays exact,
         // concurrent group logs still merge, and a newly started turn preserves the snapshot.
@@ -1385,6 +1402,10 @@ export function installReview(rt, memory) {
   /** @type {Map<string, ReturnType<typeof reviewOf>>} */
   const turnOwners = new Map()
 
+  /** @type {Map<string, number>} Review keys whose state a forget dropped mid-flight; the count rises on every drop, so a running review can tell its key was retired and stop before it writes findings or its cursor back. */
+  const droppedKeys = new Map()
+  const droppedGeneration = key => droppedKeys.get(key) ?? 0
+
   const dropReviewKeys = (keys, sessionIds) => {
     for (const id of sessionIds) {
       turnOwners.delete(id)
@@ -1392,6 +1413,7 @@ export function installReview(rt, memory) {
     }
     if (keys.length === 0) return
     for (const key of keys) {
+      droppedKeys.set(key, (droppedKeys.get(key) ?? 0) + 1)
       clearReviewTimer(key)
       clearFailure(key)
       overflowed.delete(key)
@@ -1421,6 +1443,9 @@ export function installReview(rt, memory) {
     const ids = [...new Set(sessionIds.filter(Boolean))]
     dropReviewKeys(roomId === undefined ? [] : [`group:${roomId}`], ids)
   }
+
+  // Set inside the review-enabled block below; a no-op when review is off.
+  let requeueBotReviews = () => {}
 
   if (config.memoryReview !== false) {
     const delay = config.memoryReviewDelayMs ?? REVIEW_DELAY_MS
@@ -1565,7 +1590,28 @@ export function installReview(rt, memory) {
       activeSessions.clear()
       turnOwners.clear()
     }, 'ds-bot: memory review')
+    // A clear that failed leaves the Bot's memory in place: resume the reviews its
+    // generation fence stopped, including task sessions the startup catch-up skips.
+    requeueBotReviews = (botId) => {
+      if (stopped || !reviewOn() || rt.readOnly() !== undefined) return
+      const bot = rt.botOf?.(botId)
+      if (bot === undefined) return
+      const sessions = new Set([
+        rt.chatOf?.(botId),
+        ...(bot.segments ?? []).map(segment => segment?.sessionId),
+        ...(bot.tasks ?? []).flatMap(task => [task?.sessionId, ...(task?.segments ?? []).map(segment => segment?.sessionId)]),
+      ].filter(id => typeof id === 'string' && id !== ''))
+      for (const [sessionId, owner] of rt.taskOwners ?? []) {
+        if (owner?.botId === botId && owner.roomId === undefined) sessions.add(sessionId)
+      }
+      for (const sessionId of sessions) {
+        const seen = reviewOf(sessionId)
+        // Group reviews are not fenced by the Bot's memory clear generation.
+        if (seen === undefined || seen.roomId !== undefined) continue
+        if (!reviewBusy(seen)) queueReview(seen)
+      }
+    }
   }
 
-  return { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview }
+  return { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview, rewakeBotReviews: requeueBotReviews }
 }

@@ -466,6 +466,7 @@ export function install(rt) {
       || (Array.isArray(part?.segments) && part.segments.some(seg => seg?.sessionId === sessionId)))) return true
     if (Array.isArray(bot.tasks) && bot.tasks.some(task => task?.sessionId === sessionId)) return true
     if (Array.isArray(bot.retiredTasks) && bot.retiredTasks.some(task => task?.sessionId === sessionId)) return true
+    if (Array.isArray(bot.retiredChatSessions) && bot.retiredChatSessions.includes(sessionId)) return true
     return false
   }
 
@@ -476,9 +477,16 @@ export function install(rt) {
       if (isPathWithin(cwd, bot.workDir)) return true
       if (isPathWithin(cwd, join(home, 'memory', 'bots', bot.id))) return true
       if (isPathWithin(cwd, join(home, 'browser-profiles', bot.id))) return true
+      if (isPathWithin(cwd, bot.archivePath)) return true
+      for (const path of Array.isArray(bot.archivePaths) ? bot.archivePaths : []) {
+        if (isPathWithin(cwd, path)) return true
+      }
     }
     for (const archive of rt.state?.privateArchives ?? []) {
       if (isPathWithin(cwd, archive?.archivePath)) return true
+      for (const path of Array.isArray(archive?.archivePaths) ? archive.archivePaths : []) {
+        if (isPathWithin(cwd, path)) return true
+      }
     }
     return false
   }
@@ -960,8 +968,8 @@ export function install(rt) {
         if (typeof term !== 'string' || term === '') continue
         if (where === term || where.includes(`"${term}"`)) return true
       }
-      if (typeof archive?.archivePath === 'string' && archive.archivePath !== '' && where.includes(archive.archivePath)) {
-        return true
+      for (const archivePath of [archive?.archivePath, ...(Array.isArray(archive?.archivePaths) ? archive.archivePaths : [])]) {
+        if (typeof archivePath === 'string' && archivePath !== '' && where.includes(archivePath)) return true
       }
     }
     for (const bot of Object.values(rt.state?.bots ?? {})) {
@@ -969,6 +977,9 @@ export function install(rt) {
       for (const term of [bot?.id, bot?.name]) {
         if (typeof term !== 'string' || term === '') continue
         if (where === term || where.includes(`"${term}"`)) return true
+      }
+      for (const archivePath of [bot?.archivePath, ...(Array.isArray(bot?.archivePaths) ? bot.archivePaths : [])]) {
+        if (typeof archivePath === 'string' && archivePath !== '' && where.includes(archivePath)) return true
       }
     }
     return false

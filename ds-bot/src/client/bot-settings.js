@@ -19,7 +19,7 @@ import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
 import { useMemoryCount } from './memory-panel.js'
 import { SPRING_SHAPE, SPRING_TAP, spring, useGlide, useLinger } from './motion.js'
 import { ChatBackgroundSection } from './appearance-page.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
 import { WorkMode } from './work-mode.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
@@ -209,6 +209,92 @@ export function deleteConsequences(bot, roster) {
   return [t('{names} will have no admin.', { names: orphaned.map(room => room.name).join(', ') })]
 }
 
+export function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
+  const [busy, setBusy] = useState(false)
+  const [clearMemory, setClearMemory] = useState(false)
+  const memoryAvailable = roster?.memory !== false
+  const [error, setError] = useState('')
+  const [partial, setPartial] = useState(undefined)
+  const [cleanupPending, setCleanupPending] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    setBusy(false)
+    setClearMemory(false)
+    setError('')
+    setPartial(undefined)
+    setCleanupPending(false)
+  }, [open, bot.id])
+  const close = () => {
+    if (busy) return
+    onClose?.()
+    if (partial || cleanupPending) actions.closeSettings?.()
+  }
+  const confirm = async () => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await actions.sideCall('clear-bot-history', { botId: bot.id, ...(memoryAvailable && clearMemory ? { clearMemory: true } : {}) })
+      setBusy(false)
+      const memoryPartial = memoryAvailable && clearMemory && result?.memoryCleared === false
+      const pendingCleanup = result?.cleanupPending === true
+      if (memoryPartial || pendingCleanup) {
+        // The chat is already wiped: land the user in the fresh session and say so,
+        // instead of leaving the destructive confirm above the untouched memory.
+        actions.openSession?.(result?.sessionId ?? bot.id)
+        setPartial(memoryPartial
+          ? (result?.memoryClearFailure ?? (result?.memoryArchived === true ? 'cutoff' : 'in-place'))
+          : undefined)
+        setCleanupPending(pendingCleanup)
+        return
+      }
+      onClose?.()
+      actions.closeSettings?.()
+      actions.openSession?.(result?.sessionId ?? bot.id)
+    } catch (failure) {
+      setBusy(false)
+      setError(hostText(failure?.message ?? String(failure)))
+    }
+  }
+  return h(Dialog, {
+    open,
+    variant: 'confirm',
+    portal: true,
+    title: partial || cleanupPending ? t('Chat history cleared') : t('Clear chat history?'),
+    onClose: close,
+    busy,
+    footer: partial || cleanupPending ? [
+      h('button', { key: 'close', type: 'button', className: 'bt-soft bt-soft-sm', onClick: close }, t('Close')),
+    ] : [
+      h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: close }, t('Cancel')),
+      h('button', { key: 'confirm', type: 'button', className: 'bt-soft bt-soft-sm bt-danger-btn', disabled: busy, onClick: () => { void confirm() } }, busy ? t('Clearing…') : t('Clear chat history')),
+    ],
+  },
+  partial || cleanupPending
+    ? [
+      partial ? h('p', { key: 'memory', style: { margin: 0 } },
+        partial === 'registration'
+          ? t("The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.")
+          : partial === 'journal'
+            ? t("The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.")
+            : partial === 'rollback'
+              ? t("The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.")
+              : partial === 'cutoff'
+                ? t("The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.")
+                : t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.")) : null,
+      cleanupPending ? h('p', { key: 'cleanup', style: { margin: 0 } }, t('The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.')) : null]
+    : h('div', { style: { padding: '10px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 } },
+      h('p', { style: { margin: 0 } }, t('This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.')),
+      memoryAvailable ? h(SwitchRow, {
+        label: t('Also clear long-term memory'),
+        hint: t("Also delete this Bot's saved notes and long-term memory."),
+        on: clearMemory,
+        disabled: busy,
+        onChange: setClearMemory,
+      }) : null,
+      error !== '' ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null))
+}
+
 // A Bot's settings as grouped cards: who it is (avatar, name, label), what it runs on
 // (model), what it does (instructions), its memory and tasks, its Main Bot role, its
 // sidebar place, and copies.
@@ -219,6 +305,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const [confirming, setConfirming] = useState(false)
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const [savingPreset, setSavingPreset] = useState(false)
+  const [clearOpen, setClearOpen] = useState(false)
   const closeEditor = useCallback(() => setEditing(false), [])
   useEffect(() => {
     if (!confirming) return undefined
@@ -241,7 +328,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     setSavingPreset(true)
     void Promise.resolve(run(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false))
   }
-  const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id))))
+  const duplicate = () => (readOnly ? undefined : run(actions.sideCall('duplicate-bot', { id: bot.id }).then(copy => actions.openSession(copy.id))))
   const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
   const modelNote = modelHint(bot, roster)
   // DSH settings can change the model list at any time; the hint should match it.
@@ -334,11 +421,15 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
       bot.private === true ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row', disabled: readOnly, onClick: duplicate },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Duplicate')), h('span', { className: 'bt-set-hint' }, t('A copy with the same job and model, and fresh memory.'))),
         h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))),
+      h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', disabled: readOnly, onClick: () => { if (!readOnly) setClearOpen(true) } },
+        h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Clear chat history'))),
+        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))),
       isMainBot ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', disabled: readOnly, 'data-confirm': confirming || undefined, onClick: remove },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, confirming ? t('Delete {name}?', { name: bot.name }) : t('Delete Bot')),
           confirming ? h('span', { className: 'bt-set-hint' }, [t('Click again to delete. Its chats are archived.'), ...deleteConsequences(bot, roster)].join(' ')) : null),
-        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))))
+        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))),
+    h(ClearHistoryDialog, { open: clearOpen, bot, roster, actions, onClose: () => setClearOpen(false) }))
 }
 
 export const BOT_SETTINGS_CSS = `

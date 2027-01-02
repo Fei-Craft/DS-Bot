@@ -2477,10 +2477,9 @@ test('readOnly roster disables mutating controls across all Settings pages while
         updateRoom: () => Promise.resolve(),
         deleteBot: () => Promise.resolve(),
         deleteRoom: () => Promise.resolve(),
-        duplicateBot: () => Promise.resolve({ id: 'copy' }),
         setFlags: () => Promise.resolve(),
         setChatBackground: () => Promise.resolve(),
-        releasePrivate: () => Promise.resolve(),
+        sideCall: (endpoint) => Promise.resolve(endpoint === 'duplicate-bot' ? { id: 'copy' } : {}),
         folders: () => Promise.resolve({ team: '/work', data: '/data' }),
         presets: () => Promise.resolve({ presets: [] }),
         providers: () => Promise.resolve({

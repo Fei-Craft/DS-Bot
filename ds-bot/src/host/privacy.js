@@ -5239,6 +5239,7 @@ export function install(rt) {
   // and its groups. A deleted Bot's archive lists them itself.
   const sessionsOf = bot => [...new Set([bot.id, ...(bot.sessionIds ?? [
     rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId),
+    ...(bot.retiredChatSessions ?? []),
     ...openSessions(bot), ...retiredTaskSessionIds(bot), ...rt.groupSessionsOf(bot.id),
     ...coordSessionsOf(bot.id),
   ])])]
@@ -5494,6 +5495,7 @@ export function install(rt) {
     join(rt.home, 'side', `${bot.id}.json`),
     join(rt.home, 'btw', bot.id),
     bot.archivePath,
+    ...(Array.isArray(bot.archivePaths) ? bot.archivePaths : []),
     ...sessionsOf(bot).map(scriptLogOwnerDir).filter(Boolean).map(dir => join(rt.home, 'script-logs', dir)),
     ...dshDataRoots().flatMap(root => sessionsOf(bot).map(id => join(root, 'office-kit', 'outputs', officeKitOwnerDir(id)))),
   ].filter(Boolean).map(dir => spellings(dir, memo))).then(list => list.flat())

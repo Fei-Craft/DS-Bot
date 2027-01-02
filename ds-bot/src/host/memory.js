@@ -25,7 +25,7 @@
 // provider's prefix cache holds; a fresh part, or a checkpoint (which breaks the cache
 // anyway), freezes it anew.
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { appendFile, mkdir, open as openFile, readdir, readFile, rename, stat, truncate, unlink } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { setImmediate as yieldToLoop } from 'node:timers/promises'
@@ -40,7 +40,7 @@ import { stableCacheKey } from './cache-key.js'
 import { inside, pendingPath, read as readPending, readAsync as readPendingAsync, record as pendingRecord, relativePath, serialize as serializePending } from './memory-pending.js'
 import { linesFor } from './steward.js'
 import { estimateTokens, splitRef, stripReasoning, textOf, unquote } from './text.js'
-import { EMPTY_MAIN, GONE, DENIED, MAIN, MEMORY_LIMITS, NO_MATCH, RECENT_REMOVAL, REFUSED, ROUTED, addLink, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, fitWindow, formatEntry, insertEntry, isEmptyTopic, isExpired, isPinned, joinLines, looksSecret, matchEntries, newEntryId, parseAsk, parseMemory, promptEntry, readdMatch, TEAM_SHARED, removeLink, splitMeta, squash, topicAbout, WINDOW_SHARE, wordsOf } from './memory-entries.js'
+import { EMPTY_MAIN, GONE, DENIED, MAIN, MEMORY_LIMITS, NO_MATCH, RECENT_REMOVAL, REFUSED, ROUTED, addLink, bodySize, cleanDay, cleanEntry, cleanTopic, entryId, fitWindow, formatEntry, insertEntry, isEmptyTopic, isExpired, isPinned, joinLines, looksSecret, matchEntries, memoryId as safeId, newEntryId, parseAsk, parseMemory, promptEntry, readdMatch, TEAM_SHARED, removeLink, splitMeta, squash, topicAbout, WINDOW_SHARE, wordsOf } from './memory-entries.js'
 import { entryWords, pickRecalled, rankEntries } from './memory-search.js'
 import { GROUP_HEADING, GROUP_MEMORY_SOURCE, GROUP_REVIEW_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE, RECALL_HEADING, RECALL_NOTE, SUMMARY_SYSTEM, UPDATE_HEADING, UPDATE_NOTE, askRequest, askSystem, groupNote, groupSummaryRequest, memoryRules, summaryRequest, teamRule } from './memory-copy.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
@@ -147,11 +147,529 @@ export function install(rt) {
   const journalPath = join(root, 'journal.jsonl')
   // The half-written row of the change log, kept beside it as the evidence it is.
   const tornPath = join(root, 'journal.torn')
+  // Archive cutoff rows that could not be appended when their memory moved. The row is
+  // the boundary memory-history and memory-restore read, so it is retried from the
+  // shared log's next write or read, whether or not the moved directory still exists.
+  const pendingArchiveRowsPath = join(root, 'archive-rows-pending.json')
+  let pendingArchiveRows
+  let pendingArchiveRowsRead
+  // Rows whose cutoff could not be appended and are held in this process until the
+  // shared log takes them or the pending file is written. They live apart from the
+  // disk queue so a pending file that is damaged or cannot be read never drops a row.
+  const heldArchiveRows = []
+  // Archive rollback intents whose pending row must not be journaled or used as a
+  // cutoff until the rollback finishes (keyed by row id).
+  const unresolvedRollbackIntents = new Map()
+  // Bot memory directories whose rollback intent has not restored the directory yet;
+  // writes must not create a fresh directory over the archived memory meanwhile.
+  const unresolvedRollbackDirs = new Map()
+  // Set when an intent file or the archive folder could not be read transiently:
+  // pending archive rows wait for a later recovery instead of being journaled.
+  let rollbackIntentsBlocked = false
+  // Set when an intent file or the intent folder could not be read at all, so the
+  // Bot memory its rollback targets is unknown: every Bot memory write waits.
+  let rollbackTargetsUnknown = false
+  const rollbackPendingFor = (dir) => {
+    if (rollbackTargetsUnknown) return true
+    const target = resolve(dir)
+    for (const pending of unresolvedRollbackDirs.values()) {
+      if (resolve(pending) === target) return true
+    }
+    return false
+  }
+  const mergeArchiveRows = (...lists) => {
+    const rows = []
+    const seen = new Set()
+    for (const list of lists) {
+      for (const row of list ?? []) {
+        if (row == null || typeof row !== 'object' || row.op !== 'archive') continue
+        if (typeof row.id === 'string' && row.id !== '') {
+          if (seen.has(row.id)) continue
+          seen.add(row.id)
+        }
+        rows.push(row)
+      }
+    }
+    return rows
+  }
+  const archiveRowKey = row => (typeof row?.id === 'string' && row.id !== '' ? `id:${row.id}` : row)
+  const rememberHeldArchiveRow = (row) => {
+    if (row == null || typeof row !== 'object' || row.op !== 'archive') return
+    if (typeof row.id === 'string' && row.id !== '' && heldArchiveRows.some(held => held.id === row.id)) return
+    heldArchiveRows.push(row)
+  }
+  // A cutoff row whose archive was rolled back must not be journaled later: the
+  // memory it would cut off is still active.
+  const forgetPendingArchiveRow = (row) => {
+    const key = archiveRowKey(row)
+    for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
+      if (archiveRowKey(heldArchiveRows[index]) === key) heldArchiveRows.splice(index, 1)
+    }
+    if (pendingArchiveRows !== undefined) pendingArchiveRows = pendingArchiveRows.filter(entry => archiveRowKey(entry) !== key)
+  }
+  // Whether the shared log already holds this cutoff row: journalRow can fail after
+  // appending it (fsync error or a lost lease). Returns undefined when it cannot tell.
+  const journalHasArchiveRow = async (row) => {
+    const { path } = journalFor(row.scope, row.op)
+    let info
+    try {
+      info = await stat(path)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false
+      return undefined
+    }
+    if (!info.isFile()) return false
+    try {
+      const { bytes } = await journalTailAsync(path)
+      return findJournalRowSpan(bytes, row.id) !== undefined
+    } catch {
+      return undefined
+    }
+  }
+  // Removes this row from the pending queue file on disk, so a rollback cannot leave a
+  // persisted cutoff behind. Returns true only when the file is known not to hold it.
+  const removePendingArchiveRowFromDisk = async (row, lease) => {
+    const key = archiveRowKey(row)
+    const checkLease = () => { if (lease !== undefined) assertWriteLease(lease, 'memory/archive/pending') }
+    let rows
+    try {
+      rows = await readPendingArchiveRowsFile()
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.damaged === true) {
+        checkLease()
+        return true
+      }
+      try {
+        const info = await stat(pendingArchiveRowsPath)
+        if (!info.isFile()) {
+          checkLease()
+          return true
+        }
+      } catch (statError) {
+        if (statError?.code === 'ENOENT') {
+          checkLease()
+          return true
+        }
+      }
+      return false
+    }
+    const remaining = rows.filter(entry => archiveRowKey(entry) !== key)
+    if (remaining.length === rows.length) {
+      checkLease()
+      return true
+    }
+    let temp
+    try {
+      checkLease()
+      if (remaining.length === 0) {
+        await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        await syncDir(root).catch(error => { if (error?.code !== 'ENOENT') throw error })
+      } else {
+        await mkdir(root, { recursive: true })
+        temp = join(root, `.${basename(pendingArchiveRowsPath).slice(0, 32)}.${process.pid}.${randomUUID()}.tmp`)
+        await writeFileFlushed(temp, JSON.stringify(remaining), 'utf8')
+        await replaceFile(temp, pendingArchiveRowsPath, checkLease, { sync: leaseAware() })
+        temp = undefined
+        await syncDir(root)
+      }
+      pendingArchiveRows = remaining
+      return true
+    } catch (error) {
+      if (temp !== undefined) await unlink(temp).catch(() => {})
+      rt.warn('ds-bot: pending memory archive rows could not be rewritten after rollback: %s', error)
+      return false
+    }
+  }
+  const archiveRollbacksDir = join(root, 'archive-rollbacks')
+  const archiveRollbackPathOf = (id) => join(archiveRollbacksDir, `${safeId(id)}.json`)
+  // Written before an archive is moved back so a crash between moving the directory
+  // back and removing the queue row leaves a recoverable intent, not a live memory
+  // hidden by a stale cutoff. A private Bot's intent keeps only a hash of the archive
+  // folder name, like its redacted journal row.
+  const writeArchiveRollbackIntent = async (row, archivePath, dir, lease, { private: privateBot = false } = {}) => {
+    const file = archiveRollbackPathOf(row.id)
+    const archiveRel = relativePath(root, archivePath)
+    const payload = {
+      id: row.id,
+      dir: relativePath(root, dir),
+      time: row.time,
+      ...(privateBot
+        ? { archiveHash: createHash('sha256').update(archiveRel).digest('hex') }
+        : { archive: archiveRel }),
+    }
+    let temp
+    let written = false
+    const checkLease = () => assertWriteLease(lease, 'memory/archive/rollback-intent')
+    try {
+      checkLease()
+      await mkdir(archiveRollbacksDir, { recursive: true })
+      temp = join(archiveRollbacksDir, `.${safeId(row.id)}.${process.pid}.${randomUUID()}.tmp`)
+      await writeFileFlushed(temp, JSON.stringify(payload), 'utf8')
+      await replaceFile(temp, file, checkLease, { sync: leaseAware() })
+      temp = undefined
+      written = true
+      // The intent is on disk from here: register it so in-memory queues and the
+      // reported outcome stay aligned with what recovery would do.
+      unresolvedRollbackIntents.set(row.id, file)
+      unresolvedRollbackDirs.set(row.id, resolve(dir))
+      await syncDir(archiveRollbacksDir)
+      checkLease()
+      return file
+    } catch (error) {
+      if (temp !== undefined) await unlink(temp).catch(() => {})
+      if (written) {
+        // The intent is already on disk: withdraw it so recovery cannot complete a
+        // rollback the caller is about to abandon, or report it as created.
+        try {
+          await unlink(file).catch(cleanupError => { if (cleanupError?.code !== 'ENOENT') throw cleanupError })
+          await syncDir(archiveRollbacksDir).catch(() => {})
+          unresolvedRollbackIntents.delete(row.id)
+          unresolvedRollbackDirs.delete(row.id)
+          rt.warn('ds-bot: archive rollback intent for %s not kept: %s', row.id, error)
+          return undefined
+        } catch (cleanupError) {
+          rt.warn('ds-bot: archive rollback intent for %s is on disk but unconfirmed: %s', row.id, cleanupError)
+          return file
+        }
+      }
+      rt.warn('ds-bot: archive rollback intent for %s not saved: %s', row.id, error)
+      return undefined
+    }
+  }
+  const discardArchiveRollbackIntent = async (id, lease) => {
+    const file = unresolvedRollbackIntents.get(id) ?? archiveRollbackPathOf(id)
+    try {
+      if (lease !== undefined) assertWriteLease(lease, 'memory/archive/rollback-intent')
+      await unlink(file).catch(error => { if (error?.code !== 'ENOENT') throw error })
+      await syncDir(archiveRollbacksDir).catch(error => { if (error?.code !== 'ENOENT') throw error })
+      unresolvedRollbackIntents.delete(id)
+      unresolvedRollbackDirs.delete(id)
+      return true
+    } catch (error) {
+      rt.warn('ds-bot: archive rollback intent for %s could not be cleared: %s', id, error)
+      return false
+    }
+  }
+  // Marks the intent cancelled atomically so a failed rename is never completed by
+  // recovery and a crash mid-cancel cannot leave the old valid intent behind.
+  const cancelArchiveRollbackIntent = async (id, lease) => {
+    const file = unresolvedRollbackIntents.get(id) ?? archiveRollbackPathOf(id)
+    const checkLease = () => { if (lease !== undefined) assertWriteLease(lease, 'memory/archive/rollback-intent') }
+    let temp
+    try {
+      checkLease()
+      await mkdir(archiveRollbacksDir, { recursive: true })
+      temp = join(archiveRollbacksDir, `.${safeId(id)}.cancel.${process.pid}.${randomUUID()}.tmp`)
+      await writeFileFlushed(temp, JSON.stringify({ id, cancelled: true }), 'utf8')
+      await replaceFile(temp, file, checkLease, { sync: leaseAware() })
+      temp = undefined
+      await syncDir(archiveRollbacksDir)
+      unresolvedRollbackIntents.delete(id)
+      unresolvedRollbackDirs.delete(id)
+      return true
+    } catch (error) {
+      if (temp !== undefined) await unlink(temp).catch(() => {})
+      rt.warn('ds-bot: archive rollback intent for %s could not be cancelled: %s', id, error)
+      return false
+    }
+  }
+  const resolveRollbackArchivePath = async (intent) => {
+    if (typeof intent.archive === 'string') {
+      // A hostile or corrupted intent must not block writes forever: an archive
+      // path outside the memory root is not a rollback this host can perform, so
+      // report it as absent and let the caller drop the intent file.
+      try {
+        return inside(root, intent.archive)
+      } catch {
+        return undefined
+      }
+    }
+    if (typeof intent.archiveHash !== 'string') return undefined
+    let names
+    try {
+      names = await readdir(join(root, 'archive'))
+    } catch (error) {
+      if (error?.code === 'ENOENT') return undefined
+      throw error
+    }
+    for (const name of names) {
+      const candidate = join(root, 'archive', name)
+      if (createHash('sha256').update(relativePath(root, candidate)).digest('hex') === intent.archiveHash) return candidate
+    }
+    return undefined
+  }
+  // An intent file another host resolved and removed must not keep blocking this
+  // process: drop registrations whose file left the directory. Files still on
+  // disk (parsed or not) keep their registrations.
+  const dropStaleIntentRegistrations = (seen) => {
+    for (const id of [...unresolvedRollbackIntents.keys()]) {
+      if (!seen.has(`${safeId(id)}.json`)) {
+        unresolvedRollbackIntents.delete(id)
+        unresolvedRollbackDirs.delete(id)
+        // The file's gone: another host resolved the intent and removed its row
+        // from the queue file too. Drop the stale mirror/held copies and the
+        // read cache, or the unsuppressed row would journal a cutoff against
+        // the restored memory and resurrect on disk.
+        forgetPendingArchiveRow({ id, op: 'archive' })
+        pendingArchiveRowsRead = undefined
+      }
+    }
+  }
+  const recoverArchiveRollbacks = async (lease) => {
+    rollbackIntentsBlocked = false
+    rollbackTargetsUnknown = false
+    const seenIntentFiles = new Set()
+    let names
+    try {
+      names = await readdir(archiveRollbacksDir)
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        dropStaleIntentRegistrations(seenIntentFiles)
+        return
+      }
+      rollbackIntentsBlocked = true
+      rollbackTargetsUnknown = true
+      rt.warn('ds-bot: archive rollback intents could not be read: %s', error)
+      return
+    }
+    const dropIntentFile = async (path) => {
+      try {
+        await unlink(path).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        return true
+      } catch (error) {
+        rollbackIntentsBlocked = true
+        rt.warn('ds-bot: archive rollback intent %s could not be removed: %s', path, error)
+        return false
+      }
+    }
+    for (const name of names) {
+      if (!name.endsWith('.json') || name.startsWith('.')) continue
+      seenIntentFiles.add(name)
+      const file = join(archiveRollbacksDir, name)
+      let text
+      try {
+        text = await readFile(file, 'utf8')
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue
+        // A transient read error is not a missing or damaged intent: keep the file
+        // and leave the pending rows for a later recovery.
+        rollbackIntentsBlocked = true
+        rollbackTargetsUnknown = true
+        rt.warn('ds-bot: archive rollback intent %s could not be read: %s', file, error)
+        continue
+      }
+      let intent
+      try {
+        intent = JSON.parse(text)
+      } catch {
+        intent = undefined
+      }
+      if (intent?.cancelled === true) {
+        if (await dropIntentFile(file) && typeof intent.id === 'string') {
+          unresolvedRollbackIntents.delete(intent.id)
+          unresolvedRollbackDirs.delete(intent.id)
+        }
+        continue
+      }
+      if (typeof intent?.id !== 'string' || typeof intent?.dir !== 'string'
+        || (typeof intent.archive !== 'string' && typeof intent.archiveHash !== 'string')) {
+        if (await dropIntentFile(file) && typeof intent?.id === 'string') {
+          unresolvedRollbackIntents.delete(intent.id)
+          unresolvedRollbackDirs.delete(intent.id)
+        }
+        continue
+      }
+      let dir
+      try {
+        dir = inside(root, intent.dir)
+      } catch {
+        if (await dropIntentFile(file)) {
+          unresolvedRollbackIntents.delete(intent.id)
+          unresolvedRollbackDirs.delete(intent.id)
+        }
+        continue
+      }
+      // Register as soon as the intent is parsed: until the file is removed, its row
+      // must stay suppressed and writes to the rollback directory must wait.
+      unresolvedRollbackIntents.set(intent.id, file)
+      unresolvedRollbackDirs.set(intent.id, resolve(dir))
+      try {
+        assertWriteLease(lease, 'memory/recover')
+        if (!await existsStrictAsync(dir)) {
+          const archive = await resolveRollbackArchivePath(intent)
+          if (archive === undefined || !await existsStrictAsync(archive)) {
+            // Neither the live directory nor its archive exists: the intent can never
+            // restore anything, so drop it only after the file is really gone.
+            if (await dropIntentFile(file)) {
+              unresolvedRollbackIntents.delete(intent.id)
+              unresolvedRollbackDirs.delete(intent.id)
+            }
+            continue
+          }
+          await mkdir(dirname(dir), { recursive: true })
+          assertWriteLease(lease, 'memory/recover')
+          await rename(archive, dir)
+          // Sync both directory entries before dropping the intent or queue row.
+          assertWriteLease(lease, 'memory/recover')
+          await syncDir(dirname(dir))
+          if (dirname(archive) !== dirname(dir)) {
+            assertWriteLease(lease, 'memory/recover')
+            await syncDir(dirname(archive))
+          }
+        }
+        if (!await existsStrictAsync(dir)) continue
+        // The memory directory is active again: allow writes and drop the pending row.
+        unresolvedRollbackDirs.delete(intent.id)
+        assertWriteLease(lease, 'memory/recover')
+        const cleaned = await removePendingArchiveRowFromDisk({ id: intent.id, op: 'archive' }, lease)
+        if (!cleaned) continue
+        // The pending queue read can await and lose the lease: do not unlink the
+        // intent without the fence, or the next writer's recovery misses it.
+        assertWriteLease(lease, 'memory/recover')
+        forgetPendingArchiveRow({ id: intent.id })
+        await unlink(file).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        await syncDir(archiveRollbacksDir).catch(() => {})
+        unresolvedRollbackIntents.delete(intent.id)
+      } catch (error) {
+        // The intent file is still on disk and actionable: keep its row suppressed and
+        // the directory blocked until a later recovery restores it.
+        rt.warn('ds-bot: memory archive rollback of %s did not finish: %s', intent.id, error)
+      }
+    }
+    dropStaleIntentRegistrations(seenIntentFiles)
+  }
+  const parsePendingArchiveRows = (text) => {
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      throw Object.assign(new Error(`pending archive rows file is not valid JSON: ${error.message}`), { cause: error, damaged: true })
+    }
+    if (!Array.isArray(parsed)) throw Object.assign(new Error('pending archive rows file does not hold an array'), { damaged: true })
+    return parsed.filter(row => row != null && typeof row === 'object' && row.op === 'archive')
+  }
+  const readPendingArchiveRowsFile = async () => {
+    let text
+    try {
+      text = await readFile(pendingArchiveRowsPath, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return []
+      throw error
+    }
+    return parsePendingArchiveRows(text)
+  }
+  const readDiskPendingArchiveRows = async () => {
+    if (pendingArchiveRows !== undefined) return pendingArchiveRows
+    pendingArchiveRowsRead ??= readPendingArchiveRowsFile()
+    try {
+      const rows = await pendingArchiveRowsRead
+      pendingArchiveRows ??= rows
+      return pendingArchiveRows
+    } catch (error) {
+      // A transient read failure or a damaged file must not be cached as an empty queue:
+      // keep the file untouched and let the next read/recovery retry or report it.
+      pendingArchiveRowsRead = undefined
+      return unreadable(pendingArchiveRowsPath, error)
+    }
+  }
+  // Everything waiting to be journaled: the queue file's rows plus the rows held in
+  // this process, whether or not the file could be read.
+  const readPendingArchiveRows = async () => mergeArchiveRows(await readDiskPendingArchiveRows(), heldArchiveRows)
+  // A damaged queue file is kept beside the new one as evidence instead of being
+  // overwritten. A directory or permission block in its place is left untouched.
+  const quarantinePendingArchiveRows = (checkLease) => {
+    const backup = `${pendingArchiveRowsPath}.corrupt-${Date.now()}`
+    // Check and rename without yielding between them: a damaged queue file is not
+    // touched once the write lease is gone.
+    checkLease()
+    try {
+      renameSync(pendingArchiveRowsPath, backup)
+    } catch (error) {
+      rt.warn('ds-bot: damaged pending memory archive rows file could not be kept aside: %s', error)
+      return false
+    }
+    rt.warn('ds-bot: damaged pending memory archive rows file kept as %s', backup)
+    return true
+  }
+  // The row keys this process last wrote to the queue file, so a persist can tell
+  // its own rows apart from rows another host appended meanwhile.
+  let lastWrittenPendingKeys = new Set()
+  // Returns whether the pending rows are now durable on disk. On failure the in-memory
+  // queues (and any file already on disk) are left as they were, so the next recovery
+  // or persist retries the same rows instead of dropping them.
+  const persistPendingArchiveRows = async (lease, dropKeys) => {
+    let temp
+    const checkLease = () => { if (lease !== undefined) assertWriteLease(lease, 'memory/archive/pending') }
+    try {
+      checkLease()
+      let diskRows
+      if (pendingArchiveRows !== undefined) {
+        // A foreign host may have appended rows since this mirror was read: merge
+        // the additions instead of letting the stale mirror overwrite the file.
+        let diskNow = null
+        try {
+          diskNow = parsePendingArchiveRows(await readFile(pendingArchiveRowsPath, 'utf8'))
+        } catch (error) {
+          if (error?.damaged === true && !quarantinePendingArchiveRows(checkLease)) throw error
+        }
+        diskRows = diskNow === null ? pendingArchiveRows
+          : mergeArchiveRows(pendingArchiveRows, diskNow.filter(row => !lastWrittenPendingKeys.has(archiveRowKey(row))))
+      } else {
+        try {
+          diskRows = await readPendingArchiveRowsFile()
+        } catch (error) {
+          if (error?.code !== 'ENOENT') {
+            if (error?.damaged !== true || !quarantinePendingArchiveRows(checkLease)) throw error
+          }
+          diskRows = []
+        }
+      }
+      // Rows the caller already journaled leave the queue even when a foreign
+      // host's file copy just came back with the merge.
+      const rows = mergeArchiveRows(diskRows, heldArchiveRows)
+        .filter(row => !(dropKeys !== undefined && dropKeys.has(archiveRowKey(row))))
+      checkLease()
+      if (rows.length === 0) {
+        await unlink(pendingArchiveRowsPath).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        await syncDir(root).catch(error => { if (error?.code !== 'ENOENT') throw error })
+      } else {
+        await mkdir(root, { recursive: true })
+        temp = join(root, `.${basename(pendingArchiveRowsPath).slice(0, 32)}.${process.pid}.${randomUUID()}.tmp`)
+        await writeFileFlushed(temp, JSON.stringify(rows), 'utf8')
+        checkLease()
+        await replaceFile(temp, pendingArchiveRowsPath, checkLease, { sync: leaseAware() })
+        temp = undefined
+        await syncDir(root)
+      }
+      // Only the rows this write included leave the in-memory queue: a row another
+      // caller queued while the file was being written must stay until it is saved.
+      const persistedKeys = new Set(rows.map(archiveRowKey))
+      lastWrittenPendingKeys = persistedKeys
+      pendingArchiveRows = rows
+      for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
+        if (persistedKeys.has(archiveRowKey(heldArchiveRows[index]))) heldArchiveRows.splice(index, 1)
+      }
+      return true
+    } catch (error) {
+      if (temp !== undefined) await unlink(temp).catch(() => {})
+      rt.warn('ds-bot: pending memory archive rows not saved: %s', error)
+      return false
+    }
+  }
+  // Archive cutoff rows still waiting for the shared log: history and restore honor
+  // them even while the append is blocked, so a cleared memory cannot show or restore
+  // its pre-clear records.
+  const pendingArchiveCutoffs = async () => {
+    const usable = row => row?.op === 'archive' && !(typeof row.id === 'string' && unresolvedRollbackIntents.has(row.id))
+    try {
+      return (await readPendingArchiveRows()).filter(usable)
+    } catch {
+      return heldArchiveRows.filter(usable)
+    }
+  }
   const dayFormat = new Intl.DateTimeFormat('en-CA', { ...(config.timeZone ? { timeZone: config.timeZone } : {}), year: 'numeric', month: '2-digit', day: '2-digit' })
   const today = () => dayFormat.format(Date.now())
 
-  // Ids are Session ids; anything else becomes a hash, so no id can leave the folder.
-  const safeId = id => (/^[\w-]{1,128}$/.test(id) ? id : createHash('sha256').update(String(id)).digest('hex').slice(0, 32))
   const TEAM = { kind: 'team' }
   const ownScope = botId => ({ kind: 'bot', botId })
   const groupScope = roomId => ({ kind: 'group', roomId })
@@ -201,6 +719,17 @@ export function install(rt) {
       return true
     } catch {
       return false
+    }
+  }
+  // Like existsAsync, but only a missing path counts as absent: a transient stat
+  // error must not look like a missing directory or archive.
+  const existsStrictAsync = async (path) => {
+    try {
+      await stat(path)
+      return true
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false
+      throw error
     }
   }
   const statSizeAsync = async (path) => {
@@ -1065,10 +1594,11 @@ export function install(rt) {
     }
   }
 
-  async function droppedInFileAsync(path, cutoff, kind, key) {
+  async function droppedInFileAsync(path, cutoff, kind, key, pendingCutoff) {
     const sig = await signatureOfAsync(path)
     if (sig === undefined) return []
-    const cached = droppedCache.get(`${path}::${key ?? ''}`)
+    const cacheKey = `${path}::${key ?? ''}::${pendingCutoff ?? ''}`
+    const cached = droppedCache.get(cacheKey)
     if (cached?.sig === sig && cached.window === cutoff) return cached.entries
     let scanned = []
     try {
@@ -1116,13 +1646,17 @@ export function install(rt) {
       }
     } else {
       for (const row of scanned) {
-        if (row.op !== 'remove' || !fresh(row) || restored.has(row.id)) continue
         if (key !== undefined && row.scope !== undefined && row.scope !== key) continue
+        // An archive row (or a pending archive cutoff) ends this scope's history: what
+        // was removed before the memory was cleared is not a recent removal any more.
+        if (row.op === 'archive' && (key === undefined || row.scope === key)) break
+        if (row.op !== 'remove' || !fresh(row) || restored.has(row.id)) continue
+        if (pendingCutoff !== undefined && typeof row.time === 'string' && row.time !== '' && row.time <= pendingCutoff) continue
         note(row.before, undefined)
       }
     }
     if (droppedCache.size > 64) droppedCache.clear()
-    droppedCache.set(`${path}::${key ?? ''}`, { sig, window: cutoff, entries })
+    droppedCache.set(cacheKey, { sig, window: cutoff, entries })
     return entries
   }
 
@@ -1132,8 +1666,16 @@ export function install(rt) {
     const key = scopeKey(scope)
     const paths = new Set(await botJournalPathsAsync(key.startsWith('bot:') ? key.slice(4) : undefined))
     const retired = join(dirOf(scope), 'retired.jsonl')
+    const pendingCutoffs = new Map()
+    for (const row of await pendingArchiveCutoffs()) {
+      const time = String(row.time ?? '')
+      if (time === '' || typeof row.scope !== 'string') continue
+      const prior = pendingCutoffs.get(row.scope)
+      if (prior === undefined || time > prior) pendingCutoffs.set(row.scope, time)
+    }
+    const pendingCutoff = pendingCutoffs.get(key)
     const tasks = [
-      ...[...paths].map(path => droppedInFileAsync(path, cutoff, 'journal', path === journalPath ? key : undefined).catch(() => [])),
+      ...[...paths].map(path => droppedInFileAsync(path, cutoff, 'journal', path === journalPath ? key : undefined, pendingCutoff).catch(() => [])),
       droppedInFileAsync(retired, cutoff, 'retired').catch(() => []),
     ]
     return (await Promise.all(tasks)).flat()
@@ -1252,6 +1794,41 @@ export function install(rt) {
   async function recoverPending() {
     if (!canWriteNow()) return
     const lease = captureWriteLease('memory/recover')
+    await recoverArchiveRollbacks(lease)
+    let archiveRows
+    try {
+      archiveRows = await readPendingArchiveRows()
+    } catch (error) {
+      // A damaged queue file with nothing held in memory blocks the recovery (the file
+      // is evidence the user must repair); rows held in memory can still land.
+      if (heldArchiveRows.length === 0) throw error
+      rt.warn('ds-bot: pending archive rows file is unreadable; retrying the rows held in memory: %s', error)
+      archiveRows = mergeArchiveRows(heldArchiveRows)
+    }
+    archiveRows = archiveRows.filter(row => !(typeof row?.id === 'string' && unresolvedRollbackIntents.has(row.id)))
+    // An intent or archive folder that could not be read leaves the queue untouched
+    // this round so no cutoff is committed against a memory still waiting to roll back.
+    if (!rollbackIntentsBlocked && archiveRows.length > 0) {
+      const journaledKeys = new Set()
+      for (const row of archiveRows) {
+        try {
+          await journalRow(row, lease)
+          journaledKeys.add(archiveRowKey(row))
+        } catch {
+          // Not landed: stays queued for the next recovery.
+        }
+      }
+      // Rows suppressed by an unresolved rollback intent stay queued until their
+      // intent resolves, or a lost intent file would lose the cutoff row with it.
+      if (journaledKeys.size > 0) {
+        const done = row => journaledKeys.has(archiveRowKey(row))
+        if (pendingArchiveRows !== undefined) pendingArchiveRows = pendingArchiveRows.filter(row => !done(row))
+        for (let index = heldArchiveRows.length - 1; index >= 0; index -= 1) {
+          if (done(heldArchiveRows[index])) heldArchiveRows.splice(index, 1)
+        }
+        await persistPendingArchiveRows(lease, journaledKeys)
+      }
+    }
     const record = await readPendingAsync(root)
     if (record === undefined) return
     const pendingFile = pendingPath(root)
@@ -1332,6 +1909,9 @@ export function install(rt) {
     const gone = [scope.kind === 'bot' ? scope.botId : undefined, botActor].some(id => id !== undefined && rt.botOf(id) === undefined)
     if (gone) throw Object.assign(new Error('That Bot has been deleted'), { code: GONE })
     if (scope.kind === 'group' && rt.roomOf(scope.roomId) === undefined) throw Object.assign(new Error('That group chat has been deleted'), { code: GONE })
+    if (scope.kind === 'bot' && rollbackPendingFor(dirOf(scope))) {
+      throw Object.assign(new Error('This Bot\'s memory is waiting for an interrupted rollback. Try again shortly.'), { code: REFUSED })
+    }
     const denied = botActor === undefined ? undefined : writeDenied(scope, botActor)
     if (denied !== undefined) throw Object.assign(new Error(denied), { code: DENIED })
   }
@@ -1706,14 +2286,23 @@ export function install(rt) {
     return { changed: true, file: old.file, message: `Removed from ${label} (${fileName(old.file)}): "${old.text}", all of it, so save again with bot_remember any part that is still true. The change log keeps a copy.${empty ? ` The topic [[${old.file.topic}]] was empty, so it is gone too.` : ''}` }
   }
 
-  // A deleted Bot's memory moves to the archive, whole.
-  function archiveBotMemory(botId) {
+  // A deleted Bot's memory moves to the archive, whole. `onCutoffLost` is called when
+  // the memory moved but its cutoff row could be neither journaled nor saved to the
+  // pending queue, nor moved back.
+  function archiveBotMemory(botId, { sessions: extraSessions = [], private: privateOverride, reviewSessions, onCutoffLost } = {}) {
     const bot = rt.botOf(botId)
-    const sessions = [botId, rt.chatOf(botId), ...(bot?.segments ?? []).map(segment => segment.sessionId), ...(bot?.tasks ?? []).map(task => task.sessionId), ...openSessions(bot), ...rt.groupSessionsOf(botId)].filter(Boolean)
+    const sessions = [botId, rt.chatOf(botId), ...(bot?.segments ?? []).map(segment => segment.sessionId), ...(bot?.tasks ?? []).map(task => task.sessionId), ...openSessions(bot), ...rt.groupSessionsOf(botId), ...extraSessions].filter(Boolean)
     for (const sessionId of sessions) renewMemory(sessionId)
-    forgetBotReview?.(sessions)
+    // A deleted Bot retires every review key that wrote its memory. A clear only retires
+    // the chat parts it actually removed: its fresh part, live task sessions and group
+    // member sessions keep writing the memory that follows them, so their keys must stay.
+    const retiring = reviewSessions === undefined ? sessions : reviewSessions
+    forgetBotReview?.([...new Set(retiring.filter(id => typeof id === 'string' && id !== ''))])
     forgetTidyScope?.(scopeKey(ownScope(botId)))
     const dir = dirOf(ownScope(botId))
+    // The caller may pin the privacy state it saw at entry: a Bot flipped public while
+    // the archive ran must still get a redacted row, never a named one.
+    const privateBot = privateOverride === true || bot?.private === true || rt.isPrivate(botId)
     summaries.delete(botId)
     summaryFailures.delete(botId)
     if (news.delete(botId)) rt.bumpLive?.('memoryNews')
@@ -1728,6 +2317,14 @@ export function install(rt) {
       // A change that was interrupted is finished first, so the archive holds it.
       await recoverPending()
       assertWriteLease(lease, 'memory/archive')
+      // An interrupted rollback whose intent could not finish (or could not even be
+      // read) owns this directory: moving it now would orphan the archived memory
+      // that recovery is about to restore, so report the clear as not completed.
+      if (rollbackPendingFor(dir)) {
+        rt.warn('ds-bot: memory of %s not archived while an interrupted rollback is pending', bot?.name ?? botId)
+        onCutoffLost?.(undefined, 'rollback')
+        return
+      }
       await unlink(join(root, 'summaries', `${safeId(botId)}.json`)).catch(() => {})
       if (!await existsAsync(dir)) {
         mainCache.delete(dir)
@@ -1740,15 +2337,115 @@ export function install(rt) {
       await mkdir(join(root, 'archive'), { recursive: true })
       assertWriteLease(lease, 'memory/archive')
       await rename(dir, join(root, 'archive', name))
+      const archivePath = join(root, 'archive', name)
       mainCache.delete(dir)
       recallCache.delete(dir)
       tailsRead.delete(join(dir, 'journal.jsonl'))
-      await pruneSnapshotsAsync()
-      // The memory is in the archive from here: a log row that cannot be written must not
-      // hide where it went, which the privacy guard needs to keep a private archive closed.
-      await journalRow({ id: randomUUID(), time: nextRowTime(), op: 'archive', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user', botName: bot?.name, to: `archive/${name}` }, lease)
-        .catch(error => rt.warn('ds-bot: archive of the memory of %s not logged: %s', bot?.name ?? botId, error))
-      return join(root, 'archive', name)
+      // The memory is in the archive from here: a log row or snapshot cleanup that
+      // cannot finish must not hide where it went, which the privacy guard needs to
+      // keep a private archive closed.
+      try {
+        await pruneSnapshotsAsync()
+      } catch (error) {
+        rt.warn('ds-bot: memory snapshot cleanup after archiving %s failed: %s', bot?.name ?? botId, error)
+      }
+      // A private Bot's row keeps only its scope: the shared log never names it or its folder.
+      const archiveRow = {
+        id: randomUUID(), time: nextRowTime(), op: 'archive', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user',
+        ...(privateBot ? {} : { botName: bot?.name, to: `archive/${name}` }),
+      }
+      try {
+        await journalRow(archiveRow, lease)
+      } catch (error) {
+        // The cutoff row is held in this process first, then written to the pending
+        // queue, and flushed by the next recovery, which every history and restore read
+        // runs first — the row needs only the shared log, not the moved directory.
+        rememberHeldArchiveRow(archiveRow)
+        let queued = false
+        try {
+          queued = await persistPendingArchiveRows(lease)
+        } catch (queueError) {
+          rt.warn('ds-bot: archive cutoff row of %s could not be queued: %s', bot?.name ?? botId, queueError)
+        }
+        if (!queued) {
+          // A cutoff held only in memory is lost on restart, and the cleared memory's
+          // history would come back: move the memory back so the clear reports failure
+          // and can be retried. The write lease is checked before touching anything on
+          // disk, and an intent file makes the rename-then-drop-queue-row order
+          // recoverable across a crash.
+          let inJournal
+          let leaseHeld = true
+          try {
+            assertWriteLease(lease, 'memory/archive/rollback')
+          } catch (leaseError) {
+            leaseHeld = false
+            rt.warn('ds-bot: memory of %s cannot be rolled back after losing the write lease: %s', bot?.name ?? botId, leaseError)
+          }
+          if (leaseHeld) inJournal = await journalHasArchiveRow(archiveRow)
+          let rolledBack = false
+          let intentPending = false
+          if (leaseHeld && inJournal === false && !await existsAsync(dir)) {
+            const intent = await writeArchiveRollbackIntent(archiveRow, archivePath, dir, lease, { private: privateBot })
+            if (intent !== undefined) {
+              try {
+                assertWriteLease(lease, 'memory/archive/rollback')
+                await rename(archivePath, dir)
+                rolledBack = true
+              } catch (rollbackError) {
+                rt.warn('ds-bot: memory of %s moved to archive but could not be moved back: %s', bot?.name ?? botId, rollbackError)
+                let cancelled = await cancelArchiveRollbackIntent(archiveRow.id, lease)
+                if (!cancelled) cancelled = await cancelArchiveRollbackIntent(archiveRow.id, lease)
+                if (!cancelled) {
+                  intentPending = true
+                  rt.warn('ds-bot: rollback intent for the memory of %s could not be cancelled; recovery will move the memory back: %s', bot?.name ?? botId, rollbackError)
+                }
+              }
+            }
+          }
+          if (rolledBack) {
+            unresolvedRollbackIntents.set(archiveRow.id, archiveRollbackPathOf(archiveRow.id))
+            unresolvedRollbackDirs.delete(archiveRow.id)
+            forgetPendingArchiveRow(archiveRow)
+            mainCache.delete(dir)
+            recallCache.delete(dir)
+            tailsRead.delete(join(dir, 'journal.jsonl'))
+            let dirsSynced = true
+            try {
+              assertWriteLease(lease, 'memory/archive/rollback')
+              await syncDir(dirname(dir))
+              if (dirname(archivePath) !== dirname(dir)) {
+                assertWriteLease(lease, 'memory/archive/rollback')
+                await syncDir(dirname(archivePath))
+              }
+            } catch (syncError) {
+              dirsSynced = false
+              rt.warn('ds-bot: archive rollback of the memory of %s not synced: %s', bot?.name ?? botId, syncError)
+            }
+            if (dirsSynced) {
+              let queueCleared = false
+              try {
+                assertWriteLease(lease, 'memory/archive/rollback')
+                queueCleared = await removePendingArchiveRowFromDisk(archiveRow, lease)
+              } catch {
+                queueCleared = false
+              }
+              if (queueCleared) await discardArchiveRollbackIntent(archiveRow.id, lease)
+              else rt.warn('ds-bot: archive rollback of the memory of %s left its queue row for recovery', bot?.name ?? botId)
+            } else {
+              rt.warn('ds-bot: archive rollback of the memory of %s left its intent for recovery', bot?.name ?? botId)
+            }
+            rt.warn('ds-bot: archive of the memory of %s not logged and the cutoff row could not be saved; the memory stays in place: %s', bot?.name ?? botId, error)
+            return
+          }
+          onCutoffLost?.(archiveRow, intentPending ? 'rollback' : inJournal === true ? 'journal' : 'pending')
+          if (intentPending) rt.warn('ds-bot: archive of the memory of %s not logged and its rollback intent stays pending for recovery: %s', bot?.name ?? botId, error)
+          else if (inJournal === true) rt.warn('ds-bot: archive of the memory of %s not logged cleanly; its cutoff row is already in the change log, so the archive is kept and reported uncleared: %s', bot?.name ?? botId, error)
+          else rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is held in memory only until the pending queue can be written: %s', bot?.name ?? botId, error)
+        } else {
+          rt.warn('ds-bot: archive of the memory of %s not logged; the cutoff row is queued for retry: %s', bot?.name ?? botId, error)
+        }
+      }
+      return archivePath
     }).catch(error => rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error))
   }
 
@@ -4112,8 +4809,17 @@ export function install(rt) {
     const { page, hasMore, undone } = await settled(async () => {
       const keys = new Set(Object.values(panel.scopes).map(scopeKey))
       const seenUndone = new Set()
+      const archivedAt = new Map()
       const collected = []
       let order = 0
+      // A cutoff row still waiting for the shared log (a full or blocked log) already
+      // ends the memory it archived: its pre-clear rows must not surface meanwhile.
+      for (const row of await pendingArchiveCutoffs()) {
+        if (!keys.has(row.scope)) continue
+        const time = String(row.time ?? '')
+        const prior = archivedAt.get(row.scope)
+        if (prior === undefined || cmpTime(time, prior) > 0) archivedAt.set(row.scope, time)
+      }
       const streams = (await journalPathsOfAsync(panel)).map(path => ({ iter: reverseJournalChunksAsync(path), done: false, minTime: undefined }))
       let dirty = false
       const ensureSorted = () => {
@@ -4154,8 +4860,15 @@ export function install(rt) {
             const time = String(row.time ?? '')
             if (time !== '' && (chunkMin === undefined || time < chunkMin)) chunkMin = time
             if (!keys.has(row.scope)) continue
+            if (row.op === 'archive') {
+              const prior = archivedAt.get(row.scope)
+              if (prior === undefined || cmpTime(time, prior) > 0) archivedAt.set(row.scope, time)
+              continue
+            }
             if (typeof row.restored === 'string') seenUndone.add(row.restored)
             if (row.op === 'add' || row.op === 'remove' || row.op === 'replace') {
+              const cutoff = archivedAt.get(row.scope)
+              if (cutoff !== undefined && cmpTime(time, cutoff) <= 0) continue
               collected.push({ row, order: order++ })
               dirty = true
             }
@@ -4164,6 +4877,13 @@ export function install(rt) {
         }
       } finally {
         await Promise.all(streams.map(stream => stream.iter.return?.()))
+      }
+      // A scope's archive row can surface after the scope's older rows when the
+      // logs are read in reverse together, so the enqueue-time cutoff misses them;
+      // the final map filters the page before it is sliced.
+      for (let index = collected.length - 1; index >= 0; index -= 1) {
+        const cutoff = archivedAt.get(collected[index].row.scope)
+        if (cutoff !== undefined && cmpTime(String(collected[index].row.time ?? ''), cutoff) <= 0) collected.splice(index, 1)
       }
       const slice = sliceAfterBefore() ?? []
       return {
@@ -4212,11 +4932,14 @@ export function install(rt) {
       const row = rows.find(record => record.id === id)
       if (row === undefined) throw new Error('That change is not in the change log of this memory.')
       if (rows.some(record => record.restored === id)) throw new Error('That change is already restored.')
+      const pendingArchives = (await pendingArchiveCutoffs()).filter(record => record.scope === row.scope)
+      const archived = rows.find(record => record.op === 'archive' && record.scope === row.scope && cmpTime(String(record.time ?? ''), String(row.time ?? '')) >= 0)
+        ?? pendingArchives.find(record => cmpTime(String(record.time ?? ''), String(row.time ?? '')) >= 0)
+      if (archived !== undefined) throw new Error('An archived memory cannot be restored from the change log.')
       const scope = journalScope(row.scope)
       if (scope === undefined || !flatFile(row.file)) {
         throw new Error('That change is not a change that can be restored.')
       }
-      if (row.op === 'archive') throw new Error('An archived memory cannot be restored from the change log.')
       if (row.op !== 'add' && row.op !== 'remove' && row.op !== 'replace') {
         throw new Error('That change is not a change that can be restored.')
       }
@@ -4322,7 +5045,7 @@ export function install(rt) {
     return await memoryView(panelBody(panel))
   }
 
-  const { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview } = installReview(rt, { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesTeam, labelOf, fileName, today, writeText, settled, loadScope, loadScopeAsync, addEntry, replaceEntry, removeEntry, entryProblem, secretEntry, reviewShot, languageNow, taskOwnerOf, groupMemoryMask })
+  const { memoryReviews, memoryReviewChanged, forgetBotReview, forgetGroupReview, rewakeBotReviews } = installReview(rt, { root, reviewOn, mainLimit, TEAM, ownScope, groupScope, keeperOf, writesTeam, labelOf, fileName, today, writeText, settled, loadScope, loadScopeAsync, addEntry, replaceEntry, removeEntry, entryProblem, secretEntry, reviewShot, languageNow, taskOwnerOf, groupMemoryMask })
 
   async function teamCoreLinesAsync(budget = 3_000) {
     if (budget <= 0) return []
@@ -4351,6 +5074,21 @@ export function install(rt) {
     const entries = await searchEntriesAsync(ownScope(botId)).catch(() => [])
     return entries.filter(entry => !isExpired(entry, day)).length
   }
+
+  // Whether a Bot has no own memory folder or entries, checked in the memory
+  // writer's line so concurrent writes that already ran are taken into account.
+  const botMemoryEmpty = (botId) => queued(async () => {
+    if (rt.botOf(botId) === undefined) return true
+    // A memory rolled back by recovery (or one whose rollback intent cannot be read
+    // yet) is still the Bot's memory on disk: it is not empty.
+    if (rollbackPendingFor(dirOf(ownScope(botId)))) return false
+    // An unreadable memory is not an empty one: let the error reach the caller's
+    // fail-closed check instead of reporting the memory cleared.
+    if (await existsStrictAsync(dirOf(ownScope(botId)))) return false
+    const day = today()
+    const entries = await searchEntriesAsync(ownScope(botId))
+    return entries.filter(entry => !isExpired(entry, day)).length === 0
+  })
 
   const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, auxiliaryShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, usableWindowFor, groupMemoryMask, readdGuarded: readdGuardedAsync, teamCoreLinesAsync })
 
@@ -4426,7 +5164,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount,
+    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryReviews, learningMemoryLines, botMemoryEntryCount, botMemoryEmpty, forgetBotReview,
     memoryEdit: body => withMemoryProjection(body, () => memoryEdit(body)),
     memoryAdd: body => withMemoryProjection(body, () => memoryAdd(body)),
     hasGroupMemory: roomId => existsSync(dirOf(groupScope(roomId))) || existsSync(summaryPath(roomId)),
@@ -4434,7 +5172,7 @@ export function install(rt) {
       const roomId = roomIdOf(sessionId) ?? rt.roomOwners?.get(sessionId)
       return roomId === undefined ? message : projectMemoryMessage(roomId, message)
     },
-    memoryReviewEnabled: reviewOn, memoryReviewChanged,
+    memoryReviewEnabled: reviewOn, memoryReviewChanged, rewakeMemoryReviews: rewakeBotReviews,
     memoryNews: () => Object.fromEntries([...news].map(([id, entry]) => [id, rt.roomOf(id) === undefined ? entry : { ...entry, text: projectMemory(id, entry.text) }])),
     botShot, auxiliaryShot, usableWindowFor, tidyMemoryNow: tidyNow, tidyMemoryTick: tidyTick, pruneMemorySnapshots: pruneSnapshotsAsync,
   })

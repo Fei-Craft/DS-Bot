@@ -189,6 +189,8 @@ export interface HostRuntime {
   /** @owner src/host/roster.js */
   bootstrap: any
   /** @owner src/host/memory.js */
+  botMemoryEmpty: any
+  /** @owner src/host/memory.js */
   botMemoryEntryCount: any
   /** @owner src/host/store.js */
   botOf: any
@@ -372,6 +374,12 @@ export interface HostRuntime {
   clearActivity: any
   /** @owner src/host/parts.js */
   clearAutoSwitchChain: any
+  /** @owner src/host/btw.js */
+  clearBotChatCards: any
+  /** @owner src/host/parts.js */
+  clearBotHistory: any
+  /** @owner src/host/side.js */
+  clearBotSideChats: any
   /** @owner src/host/session-recovery.js */
   clearCorruptSession: any
   /** @owner src/host/roster.js */
@@ -708,6 +716,8 @@ export interface HostRuntime {
   forgetBotPermissions: any
   /** @owner src/host/requests.js */
   forgetBotRequests: any
+  /** @owner src/host/memory.js */
+  forgetBotReview: any
   /** @owner src/host/room-reports.js */
   forgetBotRoomReports: any
   /** @owner src/host/secrets.js */
@@ -976,6 +986,10 @@ export interface HostRuntime {
   isCheckingContext: any
   /** @owner src/host/session-pool.js */
   isCheckingIdleActivity: any
+  /** @owner src/host/parts.js */
+  isClearingBot: any
+  /** @owner src/host/parts.js */
+  isClearingSession: any
   /** @owner src/host/parts.js */
   isCompactingPart: any
   /** @owner src/host/computer/index.js */
@@ -1506,6 +1520,8 @@ export interface HostRuntime {
   publishFeed: any
   /** @owner src/host/feed.js */
   publishLocalFeed: any
+  /** @owner src/host/chat-index.js */
+  purgeChatIndexSessions: any
   /** @owner src/host/secrets.js */
   purgeGroupTombstones: any
   /** @owner src/host/secrets.js */
@@ -1746,6 +1762,8 @@ export interface HostRuntime {
   returnAddress: any
   /** @owner src/host/initiative.js */
   returnOf: any
+  /** @owner src/host/memory.js */
+  rewakeMemoryReviews: any
   /** @owner src/host/events/index.js */
   rollbackEventsPreStep: any
   /** @owner src/host/groups.js */

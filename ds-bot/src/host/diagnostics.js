@@ -1615,7 +1615,7 @@ export function install(rt) {
       addSession(owner?.id, '[private Bot]')
       addSession(owner?.sessionId, '[private Bot]')
       try { addSession(rt.chatOf?.(owner?.id), '[private Bot]') } catch {}
-      for (const key of ['segments', 'openParts', 'tasks', 'retiredTasks']) addObjectSessions(owner?.[key], '[private Bot]')
+      for (const key of ['segments', 'openParts', 'tasks', 'retiredTasks', 'retiredChatSessions']) addObjectSessions(owner?.[key], '[private Bot]')
       try {
         for (const sessionId of rt.groupSessionsOf?.(owner?.id) ?? []) addSession(sessionId, '[private Bot]')
       } catch {}
@@ -1744,12 +1744,17 @@ export function install(rt) {
         for (const segment of part?.segments ?? []) add(segment?.workDir, '[bot workspace]')
       }
       for (const segment of bot?.segments ?? []) add(segment?.workDir, '[bot workspace]')
+      add(bot?.archivePath, '[private archive]')
+      for (const path of Array.isArray(bot?.archivePaths) ? bot.archivePaths : []) add(path, '[private archive]')
     }
     for (const room of Object.values(rt.state?.rooms ?? {})) {
       add(room?.workDir, '[group workspace]')
       for (const dir of Object.values(room?.memberDirs ?? {})) add(dir, '[bot workspace]')
     }
-    for (const archive of rt.state?.privateArchives ?? []) add(archive?.archivePath, '[private archive]')
+    for (const archive of rt.state?.privateArchives ?? []) {
+      add(archive?.archivePath, '[private archive]')
+      for (const path of Array.isArray(archive?.archivePaths) ? archive.archivePaths : []) add(path, '[private archive]')
+    }
     return paths
   }
 
@@ -1820,8 +1825,14 @@ export function install(rt) {
         if (typeof term !== 'string' || term === '') continue
         if (value === term || value.includes(`"${term}"`)) return true
       }
-      if (typeof archive?.archivePath === 'string' && archive.archivePath !== '' && value.includes(archive.archivePath)) {
-        return true
+      for (const archivePath of [archive?.archivePath, ...(Array.isArray(archive?.archivePaths) ? archive.archivePaths : [])]) {
+        if (typeof archivePath === 'string' && archivePath !== '' && value.includes(archivePath)) return true
+      }
+    }
+    for (const bot of Object.values(rt.state?.bots ?? {})) {
+      if (bot?.private !== true && rt.isPrivate?.(bot.id) !== true) continue
+      for (const archivePath of [bot?.archivePath, ...(Array.isArray(bot?.archivePaths) ? bot.archivePaths : [])]) {
+        if (typeof archivePath === 'string' && archivePath !== '' && value.includes(archivePath)) return true
       }
     }
     for (const term of [...info.botIds, ...info.botNames]) {

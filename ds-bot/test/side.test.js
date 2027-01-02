@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -368,8 +370,8 @@ test('a chat answering one question refuses a second, and recent skips it', asyn
 
 test('recent reuses the most recently updated quiet chat', async (t) => {
   const chats = [
-    { id: 'older', botId: 'b1', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'old', answer: 'a', status: 'done', createdAt: 1, finishedAt: 2 }] },
-    { id: 'newer', botId: 'b1', createdAt: 2, updatedAt: 5, entries: [{ id: 'e2', question: 'new', answer: 'b', status: 'done', createdAt: 4, finishedAt: 5 }] },
+    { id: 'older', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'old', answer: 'a', status: 'done', createdAt: 1, finishedAt: 2 }] },
+    { id: 'newer', botId: 'b1', sessionId: 's-now', createdAt: 2, updatedAt: 5, entries: [{ id: 'e2', question: 'new', answer: 'b', status: 'done', createdAt: 4, finishedAt: 5 }] },
   ]
   const env = await setup({ side: { b1: chats }, gate: true })
   t.after(() => env.stop())
@@ -649,3 +651,577 @@ test('a side question retries transient TRANSPORT failures and stops immediately
   assert.equal(entry.answer, 'Clean answer.')
 })
 
+
+test('a chat being cleared refuses new side questions until clearing ends', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt } = h
+  const asked = await rt.sideNew({ sessionId: 's-now' })
+  await rt.sideAsk({ sessionId: 's-now', chatId: asked.chatId, text: 'before clear' })
+  assert.equal(chatsOf(rt, 'b1').length, 1)
+  rt.isClearingBot = () => true
+  await assert.rejects(rt.sideNew({ sessionId: 's-now' }), error => error?.code === 'bot/busy')
+  await assert.rejects(rt.sideAsk({ sessionId: 's-now', chatId: asked.chatId, text: 'during clear' }), error => error?.code === 'bot/busy')
+  rt.isClearingBot = () => false
+  await rt.sideAsk({ sessionId: 's-now', chatId: asked.chatId, text: 'after clear' })
+  await rt.sideJoin(chatOf(rt, asked.chatId).entries.at(-1).id)
+  assert.equal(chatsOf(rt, 'b1').length, 1, 'the chat keeps working once clearing ends')
+})
+
+test('a clear that starts while a side chat is being read does not create a ghost chat', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt } = h
+  const made = await rt.sideNew({ sessionId: 's-now' })
+  await rt.sideAsk({ sessionId: 's-now', chatId: made.chatId, text: 'before clear' })
+  const chatsBefore = chatsOf(rt, 'b1').length
+  const fileBefore = chatsFile(h.home)
+  const outcomes = [false, false, true]
+  rt.isClearingBot = () => (outcomes.length > 0 ? outcomes.shift() : true)
+  await assert.rejects(rt.sideNew({ sessionId: 's-now' }), error => error?.code === 'bot/busy')
+  assert.equal(chatsOf(rt, 'b1').length, chatsBefore, 'no chat is created once the clear has started')
+  assert.deepEqual(chatsFile(h.home), fileBefore, 'the saved chats are untouched')
+})
+
+test('a side question that races the clear fails instead of returning a dead entry', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt } = h
+  const made = await rt.sideNew({ sessionId: 's-now' })
+  const origSave = rt.save
+  let flipped = false
+  rt.save = async (...args) => {
+    const out = await origSave(...args)
+    if (!flipped) {
+      flipped = true
+      rt.isClearingBot = () => true
+    }
+    return out
+  }
+  await assert.rejects(rt.sideAsk({ sessionId: 's-now', chatId: made.chatId, text: 'racing the clear' }), error => error?.code === 'bot/busy')
+  rt.isClearingBot = () => false
+  const chat = chatOf(rt, made.chatId)
+  assert.equal((chat.entries ?? []).length, 0, 'the racing entry does not stay in the chat')
+  assert.equal(chatsFile(h.home).at(-1).entries.length, 0, 'the saved file has no racing entry either')
+})
+
+test('a side question whose list a completed clear detached is refused as busy, not orphaned', async (t) => {
+  const h = await setup({ side: { b1: [{ id: 'chat', botId: 'b1', createdAt: 1, updatedAt: 10, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }] } })
+  t.after(h.stop)
+  const { rt, home } = h
+  await rt.sideView()
+  const asking = rt.sideAsk({ sessionId: 's-now', chatId: 'chat', text: 'racing the completed clear' })
+  asking.catch(() => {})
+  await rt.clearBotSideChats('b1')
+  await assert.rejects(asking, error => error?.code === 'bot/busy')
+  assert.equal(chatsOf(rt, 'b1').length, 0, 'the cleared side chats stay gone')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'no orphan entry or file is written after the clear')
+})
+
+test('a side question whose chat switched to a new part while it was being prepared is refused as stale', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt } = h
+  const made = await rt.sideNew({ sessionId: 's-now' })
+  const first = await rt.sideAsk({ sessionId: 's-now', chatId: made.chatId, text: 'before switch' })
+  await rt.sideJoin(first.entryId)
+  const origResolve = rt.resolveAgent
+  let raced = false
+  rt.resolveAgent = async (...args) => {
+    if (!raced) {
+      raced = true
+      rt.state.bots.b1.sessionId = 's-next'
+      rt.chatOwners.set('s-next', 'b1')
+    }
+    return origResolve(...args)
+  }
+  await assert.rejects(rt.sideAsk({ sessionId: 's-now', chatId: made.chatId, text: 'racing the part switch' }), error => error?.code === 'bot/stale')
+  const chat = chatOf(rt, made.chatId)
+  assert.equal((chat.entries ?? []).length, 1, 'the stale entry does not stay in the chat')
+})
+
+test('a side new chat whose save races a completed clear is refused and leaves no ghost chat', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt, home } = h
+  const origSave = rt.save
+  let raced = false
+  rt.save = async (...args) => {
+    const out = await origSave(...args)
+    if (!raced) {
+      raced = true
+      await rt.clearBotSideChats('b1')
+    }
+    return out
+  }
+  await assert.rejects(rt.sideNew({ sessionId: 's-now' }), error => error?.code === 'bot/busy')
+  assert.equal(chatsOf(rt, 'b1').length, 0, 'the cleared side chats stay gone')
+  assert.equal(existsSync(join(home, 'side', 'b1.json')), false, 'the racing new chat is not saved back')
+})
+
+test('side chats that cannot be deleted do not come back from the file', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'chat', botId: 'b1', createdAt: 1, updatedAt: 10, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  rmSync(join(home, 'side', 'b1.json'), { force: true })
+  mkdirSync(join(home, 'side', 'b1.json'))
+  await rt.clearBotSideChats('b1')
+  assert.equal(chatsOf(rt, 'b1').length, 0, 'the in-memory chats are gone even when the file cannot be removed')
+})
+
+test('a scoped side-chat clear keeps a concurrently created fresh chat and writes no ghost', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'Old?', answer: 'Yes', status: 'done', createdAt: 3 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  assert.equal(chatsOf(rt, 'b1').length, 1)
+  const origSave = rt.save
+  let raced = false
+  rt.save = async (...args) => {
+    const out = await origSave(...args)
+    if (!raced) {
+      raced = true
+      await rt.clearBotSideChats('b1', ['s-old'])
+    }
+    return out
+  }
+  const made = await rt.sideNew({ sessionId: 's-now' })
+  rt.save = origSave
+  assert.equal(raced, true, 'the clear ran while sideNew was persisting')
+  const chats = chatsOf(rt, 'b1')
+  assert.deepEqual(chats.map(chat => chat.id), [made.chatId], 'the old chat is removed and the fresh chat stays')
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), [made.chatId], 'no ghost chat is written to disk')
+})
+
+test('a scoped side-chat clear keeps an entry being persisted for the fresh chat', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'Old?', answer: 'Yes', status: 'done', createdAt: 3 }] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 2, entries: [] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  assert.equal(chatsOf(rt, 'b1').length, 2)
+  const origSave = rt.save
+  let raced = false
+  rt.save = async (...args) => {
+    const out = await origSave(...args)
+    if (!raced) {
+      raced = true
+      await rt.clearBotSideChats('b1', ['s-old'])
+    }
+    return out
+  }
+  const asked = await rt.sideAsk({ sessionId: 's-now', chatId: 'fresh', text: 'fresh question' })
+  rt.save = origSave
+  await rt.sideJoin(asked.entryId)
+  assert.equal(raced, true, 'the clear ran while sideAsk was persisting')
+  const chats = chatsOf(rt, 'b1')
+  assert.deepEqual(chats.map(chat => chat.id), ['fresh'], 'the old chat is removed and the fresh chat stays')
+  assert.deepEqual(chats[0].entries.map(entry => entry.id), [asked.entryId], 'the fresh entry survives')
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['fresh'], 'no old chat is left on disk')
+  assert.deepEqual(chatsFile(home)[0].entries.map(entry => entry.id), [asked.entryId], 'no ghost answering entry is left on disk')
+})
+
+test('a scoped side-chat clear whose file cannot be removed still rewrites an empty list', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'chat-old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home, ctx } = h
+  assert.equal(chatsOf(rt, 'b1').length, 1)
+  rmSync(join(home, 'side', 'b1.json'), { force: true })
+  mkdirSync(join(home, 'side', 'b1.json'))
+  writeFileSync(join(home, 'side', 'b1.json', 'keep.txt'), 'blocked')
+  const warnings = []
+  const origWarn = ctx.logger.warn
+  ctx.logger.warn = (...args) => warnings.push(args.map(String).join(' '))
+  try {
+    await rt.clearBotSideChats('b1', ['s-old'])
+  } finally {
+    ctx.logger.warn = origWarn
+  }
+  assert.equal(chatsOf(rt, 'b1').length, 1, 'the chat is restored in memory so the failed clear can be retried')
+  assert.ok(warnings.some(line => line.includes('side chats of b1 not removed')), warnings.join('\n'))
+  assert.ok(warnings.some(line => line.includes('side chats of b1 not saved')), `the empty list rewrite was attempted: ${warnings.join('\n')}`)
+})
+
+test('a scoped side-chat clear retries the disk write after a failed save', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'Old?', answer: 'Yes', status: 'done', createdAt: 3 }] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 2, entries: [] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  assert.equal(chatsOf(rt, 'b1').length, 2)
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  const first = await rt.clearBotSideChats('b1', ['s-old'])
+  chmodSync(sideDir, 0o755)
+  assert.equal(first, false, 'the failed write is reported')
+  assert.equal(chatsOf(rt, 'b1').length, 2, 'the removed old chat is put back so a retry sees it')
+  const second = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(second, true)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'])
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['fresh'], 'the retry removes the old chat from disk')
+})
+
+test('a scoped side-chat clear whose delete fails puts the chats back and retries', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'Old?', answer: 'Yes', status: 'done', createdAt: 3 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  assert.equal(chatsOf(rt, 'b1').length, 1)
+  const file = join(home, 'side', 'b1.json')
+  rmSync(file, { force: true })
+  mkdirSync(file)
+  writeFileSync(join(file, 'keep.txt'), 'blocked')
+  const first = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(first, false, 'the failed delete is reported')
+  assert.equal(chatsOf(rt, 'b1').length, 1, 'the chat is restored for the retry')
+  rt.state.bots.b1.retiredChatSessions = ['s-old']
+  assert.equal(chatsOf(rt, 'b1').length, 0, 'a restored chat whose Session was retired stays hidden from the panel')
+  rmSync(file, { recursive: true, force: true })
+  writeFileSync(file, JSON.stringify([{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [] }]))
+  const second = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(second, true)
+  assert.equal(chatsOf(rt, 'b1').length, 0)
+  assert.equal(existsSync(file), false, 'the retry removes the old chat file left on disk')
+})
+
+test('a scoped side-chat clear reads the disk file even while the Bot clear guard is held', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'chat-old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  // A Bot unknown to this host's cache (e.g. created on the previous writer) whose
+  // file exists on disk while the clear guard is active.
+  rt.state.bots.b2 = { id: 'b2', sessionId: 's-b2', name: 'Second', capabilities: [], color: 'deepseek', createdAt: 2 }
+  writeFileSync(join(home, 'side', 'b2.json'), JSON.stringify([
+    { id: 'chat-old', botId: 'b2', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] },
+  ]))
+  const realClearing = rt.isClearingBot
+  rt.isClearingBot = (botId) => botId === 'b2' || realClearing?.(botId) === true
+  try {
+    const ok = await rt.clearBotSideChats('b2', ['s-old'])
+    assert.equal(ok, true)
+  } finally {
+    rt.isClearingBot = realClearing
+  }
+  assert.equal(existsSync(join(home, 'side', 'b2.json')), false, 'the on-disk side chats are removed despite the clearing guard')
+  assert.equal(chatsOf(rt, 'b2').length, 0)
+})
+
+test('sideAsk skips restored retired chats for recent and rejects them by chatId', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 10, entries: [{ id: 'e-old', question: 'Old?', answer: 'Yes', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  rt.state.bots.b1.retiredChatSessions = ['s-old']
+  const explicit = await rt.sideAsk({ sessionId: 's-now', chatId: 'old', text: 'explicit on retired' }).then(() => null, error => error)
+  assert.ok(explicit, 'an explicit retired chatId is refused')
+  assert.match(explicit.message, /no longer here/)
+  const stale = chatsFile(home).find(chat => chat.id === 'old')
+  assert.equal(stale.entries.length, 1, 'the retired chat takes no new entry')
+
+  const asked = await rt.sideAsk({ sessionId: 's-now', recent: true, text: 'fresh question' })
+  assert.notEqual(asked.chatId, 'old', 'recent does not reuse the retired restored chat')
+  await rt.sideJoin(asked.entryId)
+  const file = chatsFile(home)
+  const old = file.find(chat => chat.id === 'old')
+  assert.equal(old.entries.length, 1, 'the retired chat is untouched')
+  const fresh = file.find(chat => chat.id === asked.chatId)
+  assert.equal(fresh.sessionId, 's-now', 'the new chat is bound to the current Session')
+  assert.equal(fresh.entries.length, 1)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), [asked.chatId], 'only the live chat is visible')
+})
+
+test('sideNew refuses a Session that stops being current while the side-chat file is read', async (t) => {
+  const h = await setup({ side: { b2: [] } })
+  t.after(h.stop)
+  const { rt, home } = h
+  rt.state.bots.b2 = { id: 'b2', sessionId: 's-b2old', name: 'Second', capabilities: [], color: 'deepseek', createdAt: 2 }
+  rt.chatOwners.set('s-b2old', 'b2')
+  const origClearing = rt.isClearingBot
+  let calls = 0
+  rt.isClearingBot = (botId) => {
+    if (botId === 'b2') {
+      calls += 1
+      if (calls === 2) {
+        rt.state.bots.b2.sessionId = 's-b2fresh'
+        rt.chatOwners.set('s-b2fresh', 'b2')
+      }
+    }
+    return origClearing?.(botId) === true
+  }
+  try {
+    const error = await rt.sideNew({ sessionId: 's-b2old' }).then(() => null, failure => failure)
+    assert.equal(error?.code, 'bot/stale', `the orphan side chat is refused as stale: ${error?.code} ${error?.message}`)
+  } finally {
+    rt.isClearingBot = origClearing
+  }
+  assert.deepEqual(chatsFile(home, 'b2'), [], 'no orphan chat is written to disk')
+})
+
+test('sideNew refuses a Session that stops being current while its chat is persisted', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt, home } = h
+  const origSave = rt.save
+  let raced = false
+  rt.save = async (...args) => {
+    const out = await origSave(...args)
+    if (!raced) {
+      raced = true
+      rt.state.bots.b1.sessionId = 's-next'
+      rt.chatOwners.set('s-next', 'b1')
+    }
+    return out
+  }
+  try {
+    const error = await rt.sideNew({ sessionId: 's-now' }).then(() => null, failure => failure)
+    assert.equal(raced, true)
+    assert.equal(error?.code, 'bot/stale', 'the chat bound to the old Session is refused')
+  } finally {
+    rt.save = origSave
+  }
+  assert.deepEqual(chatsFile(home), [], 'the orphan chat is removed from disk')
+})
+
+test('a scoped side-chat clear recovers stale answering entries before caching the remaining chats', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt, home } = h
+  rt.state.bots.b2 = { id: 'b2', sessionId: 's-b2fresh', name: 'Second', capabilities: [], color: 'deepseek', createdAt: 2 }
+  rt.chatOwners.set('s-b2fresh', 'b2')
+  mkdirSync(join(home, 'side'), { recursive: true })
+  writeFileSync(join(home, 'side', 'b2.json'), JSON.stringify([
+    { id: 'old', botId: 'b2', sessionId: 's-b2old', createdAt: 1, updatedAt: 2, entries: [] },
+    { id: 'fresh', botId: 'b2', sessionId: 's-b2fresh', createdAt: 1, updatedAt: 3, entries: [{ id: 'stale-entry', question: 'q', answer: '', status: 'answering', createdAt: 4 }] },
+  ]))
+  const ok = await rt.clearBotSideChats('b2', ['s-b2old'])
+  assert.equal(ok, true)
+  const file = chatsFile(home, 'b2')
+  assert.deepEqual(file.map(chat => chat.id), ['fresh'])
+  assert.equal(file[0].entries[0].status, 'failed', 'the stale answering entry is failed on disk')
+  assert.equal(file[0].entries[0].error, 'DS Bot restarted before this answer finished.')
+  assert.equal(chatsOf(rt, 'b2')[0].entries[0].status, 'failed', 'the cached list holds the recovered entry')
+})
+
+test('a deferred scoped side-chat clear shares the live list with a concurrent sideNew', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt, home } = h
+  rt.state.bots.b2 = { id: 'b2', sessionId: 's-b2fresh', name: 'Second', capabilities: [], color: 'deepseek', createdAt: 2 }
+  rt.chatOwners.set('s-b2fresh', 'b2')
+  mkdirSync(join(home, 'side'), { recursive: true })
+  writeFileSync(join(home, 'side', 'b2.json'), JSON.stringify([
+    { id: 'old', botId: 'b2', sessionId: 's-b2old', createdAt: 1, updatedAt: 2, entries: [] },
+  ]))
+  const [cleared, created] = await Promise.all([
+    rt.clearBotSideChats('b2', ['s-b2old']),
+    rt.sideNew({ sessionId: 's-b2fresh' }),
+  ])
+  assert.equal(cleared, true)
+  assert.ok(created.chatId)
+  const file = chatsFile(home, 'b2')
+  assert.deepEqual(file.map(chat => chat.id), [created.chatId], 'the fresh chat survives the deferred clear on disk')
+  assert.equal(file[0].sessionId, 's-b2fresh')
+  assert.deepEqual(chatsOf(rt, 'b2').map(chat => chat.id), [created.chatId], 'the fresh chat stays in the live list')
+})
+
+test('legacy side chats without a sessionId are retired while a clear is pending, and kept otherwise', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'legacy', botId: 'b1', createdAt: 1, updatedAt: 2, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['legacy'], 'a legacy chat stays visible before any clear')
+  rt.state.bots.b1.retiredChatSessions = ['s-old']
+  assert.deepEqual(chatsOf(rt, 'b1'), [], 'the legacy chat is hidden while retired sessions exist')
+  const refused = await rt.sideAsk({ sessionId: 's-now', chatId: 'legacy', text: 'follow-up' }).then(() => null, error => error)
+  assert.ok(refused, 'the legacy chat is refused while a clear is pending')
+  assert.match(refused.message, /no longer here/)
+  assert.equal(chatsFile(home)[0].entries.length, 1, 'the legacy chat takes no new entry')
+  delete rt.state.bots.b1.retiredChatSessions
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['legacy'], 'the legacy chat is visible again with no retired sessions')
+})
+
+test('a failed scoped side-chat clear does not resurrect a chat sideClose removed meanwhile', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    gate: true,
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 3, entries: [] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  const asked = await rt.sideAsk({ sessionId: 's-now', chatId: 'old', text: 'hold' })
+  while (h.gates.length === 0) await new Promise(resolve => setTimeout(resolve, 0))
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  const closing = rt.sideClose({ chatId: 'old' })
+  const clearing = rt.clearBotSideChats('b1', ['s-old'])
+  await closing
+  const cleared = await clearing
+  chmodSync(sideDir, 0o755)
+  assert.equal(cleared, false, 'the failed write is reported')
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'], 'the chat sideClose removed is not restored')
+  assert.ok(!rt.sideView().b1.some(chat => chat.id === 'old'))
+  await rt.sideJoin(asked.entryId)
+})
+
+test('sideClose called after a scoped clear starts still keeps the chat closed when the clear fails', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    gate: true,
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 3, entries: [] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  await rt.sideAsk({ sessionId: 's-now', chatId: 'old', text: 'hold' })
+  while (h.gates.length === 0) await new Promise(resolve => setTimeout(resolve, 0))
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  const clearing = rt.clearBotSideChats('b1', ['s-old'])
+  const closing = rt.sideClose({ chatId: 'old' })
+  await closing
+  const cleared = await clearing
+  chmodSync(sideDir, 0o755)
+  assert.equal(cleared, false)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'], 'the closed chat is not restored by the failed clear')
+})
+
+test('a failed whole-Bot side-chat clear does not cache an empty list over the saved file', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  const first = await rt.clearBotSideChats('b1')
+  chmodSync(sideDir, 0o755)
+  assert.equal(first, false)
+  assert.equal(existsSync(join(sideDir, 'b1.json')), true, 'the old file stayed on disk')
+  const second = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(second, true)
+  assert.equal(existsSync(join(sideDir, 'b1.json')), false, 'the scoped retry finds the saved file on disk and removes it')
+})
+
+test('a scoped side-chat clear disk re-check keeps a concurrently created fresh chat', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'CANARY_OLD_SIDE', answer: 'a', status: 'done', createdAt: 3 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  const sideDir = join(home, 'side')
+  const sideFile = join(sideDir, 'b1.json')
+  // Leave the cache empty while the file still holds the old chat: a failed sideClose write.
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  await rt.sideClose({ chatId: 'old' })
+  chmodSync(sideDir, 0o755)
+  assert.deepEqual(chatsOf(rt, 'b1'), [], 'the failed close emptied the cache only')
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['old'], 'the old chat is still on disk')
+  const realReadFile = fsp.readFile
+  let armed = true
+  let releaseRead
+  let readCaptured
+  const captured = new Promise(resolve => { readCaptured = resolve })
+  const release = new Promise(resolve => { releaseRead = resolve })
+  fsp.readFile = async (path, ...rest) => {
+    if (armed && path === sideFile) {
+      armed = false
+      const bytes = await realReadFile(path, ...rest)
+      readCaptured()
+      await release
+      return bytes
+    }
+    return realReadFile(path, ...rest)
+  }
+  syncBuiltinESMExports()
+  try {
+    const clearing = rt.clearBotSideChats('b1', ['s-old'])
+    await captured
+    const created = await rt.sideNew({ sessionId: 's-now' })
+    releaseRead()
+    const cleared = await clearing
+    assert.equal(cleared, true)
+    assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), [created.chatId], 'the fresh chat stays in the live list')
+    assert.deepEqual(chatsFile(home).map(chat => chat.id), [created.chatId], 'the fresh chat survives on disk')
+    assert.equal(readFileSync(sideFile, 'utf8').includes('CANARY_OLD_SIDE'), false, 'the old chat is gone from disk')
+  } finally {
+    armed = false
+    releaseRead()
+    fsp.readFile = realReadFile
+    syncBuiltinESMExports()
+  }
+})
+
+test('a scoped side-chat clear removes a closed chat still on disk while another chat stays cached', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const h = await setup({
+    side: {
+      b1: [
+        { id: 'old', botId: 'b1', sessionId: 's-old', createdAt: 1, updatedAt: 2, entries: [{ id: 'e-old', question: 'CANARY_OLD_SIDE', answer: 'a', status: 'done', createdAt: 3 }] },
+        { id: 'fresh', botId: 'b1', sessionId: 's-now', createdAt: 1, updatedAt: 3, entries: [{ id: 'e-fresh', question: 'fresh q', answer: 'fresh a', status: 'done', createdAt: 5 }] },
+      ],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  const sideDir = join(home, 'side')
+  chmodSync(sideDir, 0o555)
+  t.after(() => { try { chmodSync(sideDir, 0o755) } catch {} })
+  await rt.sideClose({ chatId: 'old' })
+  chmodSync(sideDir, 0o755)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'], 'the cache dropped the closed chat')
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['old', 'fresh'], 'the failed close left the old chat on disk')
+  const cleared = await rt.clearBotSideChats('b1', ['s-old'])
+  assert.equal(cleared, true)
+  assert.deepEqual(chatsOf(rt, 'b1').map(chat => chat.id), ['fresh'], 'the cached fresh chat stays')
+  assert.deepEqual(chatsFile(home).map(chat => chat.id), ['fresh'], 'the stale closed chat is removed from disk')
+  assert.equal(readFileSync(join(sideDir, 'b1.json'), 'utf8').includes('CANARY_OLD_SIDE'), false)
+})

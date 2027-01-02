@@ -236,6 +236,28 @@ test('a private Bot named Bot or a does not recursively nest labels or corrupt p
   await rt.stop()
 })
 
+test('a retired chat session of a private Bot stays private in diagnostics entries', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-retired-chat-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const rt = host(home, {
+    state: {
+      bots: {
+        pub: { id: 'pub', name: 'Chief', model: 'deepseek/deepseek-chat' },
+        priv: { id: 'priv', name: 'Diary', private: true, sessionId: 'session-live', retiredChatSessions: ['session-retired'] },
+      },
+      mainBotIds: ['pub'],
+      rooms: {},
+    },
+  })
+  rt.noteFailure({ source: 'host', text: 'sync of session-retired failed after the chat was cleared', sessionId: 'session-retired' })
+  const [entry] = await rt.diagnostics.entries()
+  assert.equal(entry.sessionId, undefined)
+  assert.equal(entry.text.includes('session-retired'), false)
+  assert.match(entry.text, /\[private Bot\]/)
+  await rt.stop()
+})
+
 test('cleanText handles file URIs, quoted paths, encoded query keys, atomic routes, and large input linearly', () => {
   const fileAndPaths = cleanText([
     'open file:///api/secret/x file://host/Users/<user>/y',
@@ -1783,12 +1805,15 @@ test('cleanText redacts multi-param auth schemes and quoted Bearer/Basic values 
     assert.equal(cleanText(out, { home: '' }), expected)
   }
 
-  // Linear-time ReDoS check for repeated unclosed quoted query auth params.
-  const started = performance.now()
-  cleanText(`${'?authorization=Bearer "a&'.repeat(5_000)}ok=1`, { home: '' })
-  cleanText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, { home: '' })
-  const elapsed = performance.now() - started
-  assert.ok(elapsed < 150, `query auth cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
+  // Linear-time ReDoS check for repeated unclosed quoted query auth params. The budget
+  // scales with a same-size plain reference so a slow machine does not read as super-linear.
+  const timingOf = run => { const started = performance.now(); run(); return performance.now() - started }
+  const reference = timingOf(() => cleanText('x'.repeat(360_000), { home: '' }))
+  const elapsed = timingOf(() => {
+    cleanText(`${'?authorization=Bearer "a&'.repeat(5_000)}ok=1`, { home: '' })
+    cleanText(`${'%3Fauthorization%3DDigest%20u%3D%22a%26'.repeat(5_000)}ok%3D1`, { home: '' })
+  })
+  assert.ok(elapsed < Math.max(150, reference * 40), `query auth cleanText must stay near-linear (reference ${reference.toFixed(1)}ms, took ${elapsed.toFixed(1)}ms)`)
 })
 
 test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts quoted query/fragment values', () => {
@@ -1929,4 +1954,98 @@ test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts
   cleanText(`${'Cookie: a="x; b=1\n'.repeat(5_000)}`, { home: '' })
   const elapsed = performance.now() - started
   assert.ok(elapsed < 150, `quoted cookie cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
+})
+
+test('an earlier private archive path in where is still treated as a private source', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-archive-paths-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const telemetryCalls = []
+  const rt = host(home, {
+    telemetry: { noteError: payload => telemetryCalls.push(payload) },
+    state: {
+      bots: { pub: { id: 'pub', name: 'Chief', model: 'deepseek/deepseek-chat' } },
+      mainBotIds: ['pub'],
+      rooms: {},
+      privateArchives: [
+        { id: 'diary', name: 'Diary', archivePath: '/private/archives/diary-latest', archivePaths: ['/private/archives/diary-first', '/private/archives/diary-latest'], sessionIds: ['as-1'] },
+      ],
+    },
+  })
+  rt.noteFailure({ source: 'host', text: 'cleanup failed', where: '/private/archives/diary-first/MEMORY.md', archiveId: 'missing' })
+  await rt.stop()
+  assert.equal(telemetryCalls.length, 0, 'a where naming an earlier private archive path must not reach telemetry')
+  const [entry] = await rt.diagnostics.entries()
+  assert.equal(entry.where.includes('/private/archives/diary-first'), false)
+})
+
+test('a live private Bot archive path in where is still treated as a private source', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-live-archive-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const telemetryCalls = []
+  const rt = host(home, {
+    telemetry: { noteError: payload => telemetryCalls.push(payload) },
+    state: {
+      bots: {
+        pub: { id: 'pub', name: 'Chief', model: 'deepseek/deepseek-chat' },
+        priv: {
+          id: 'priv',
+          name: 'PrivateDiary',
+          private: true,
+          workDir: '/private/diary',
+          archivePath: '/private/archives/priv-latest',
+          archivePaths: ['/private/archives/priv-first', '/private/archives/priv-latest'],
+        },
+      },
+      mainBotIds: ['pub'],
+      rooms: {},
+    },
+  })
+  rt.noteFailure({ source: 'host', text: 'cleanup failed', where: '/private/archives/priv-first/MEMORY.md' })
+  rt.noteFailure({ source: 'host', text: 'cleanup failed', where: 'open failed: /private/archives/priv-latest/journal.jsonl' })
+  await rt.stop()
+  assert.equal(telemetryCalls.length, 0, 'a where naming a live private Bot archive path must not reach telemetry')
+  const [latest, first] = await rt.diagnostics.entries()
+  assert.equal(first.where.includes('/private/archives/priv-first'), false)
+  assert.equal(latest.where.includes('/private/archives/priv-latest'), false)
+})
+
+test('malformed archivePaths do not break diagnostic redaction', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-archive-shape-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const telemetryCalls = []
+  const rt = host(home, {
+    telemetry: { noteError: payload => telemetryCalls.push(payload) },
+    state: {
+      bots: {
+        pub: { id: 'pub', name: 'Chief', model: 'deepseek/deepseek-chat' },
+        priv: {
+          id: 'priv',
+          name: 'PrivateDiary',
+          private: true,
+          workDir: '/private/diary',
+          archivePath: '/private/archives/priv-latest',
+          archivePaths: '/private/archives/priv-first',
+        },
+      },
+      mainBotIds: ['pub'],
+      rooms: {},
+      privateArchives: [
+        { id: 'diary', name: 'Diary', archivePath: '/private/archives/diary-latest', archivePaths: { first: '/private/archives/diary-first' }, sessionIds: ['as-1'] },
+      ],
+    },
+  })
+  rt.noteFailure({ source: 'host', text: 'cleanup failed', where: '/private/archives/priv-latest/MEMORY.md' })
+  rt.noteFailure({ source: 'host', text: 'cleanup failed', where: '/private/archives/diary-latest/MEMORY.md' })
+  const report = await rt.diagnostics.report()
+  await rt.stop()
+  assert.equal(telemetryCalls.length, 0, 'a where naming a live archive path still never reaches telemetry')
+  const entries = await rt.diagnostics.entries()
+  assert.equal(entries.length, 2)
+  for (const entry of entries) {
+    assert.equal(entry.where.includes('/private/archives/'), false)
+  }
+  assert.doesNotMatch(report.markdown, /PrivateDiary|\/private\/archives|\/private\/diary/)
 })

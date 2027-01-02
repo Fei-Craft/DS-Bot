@@ -15,7 +15,7 @@
 // word, and where the rest is. Input that arrives meanwhile waits and moves along.
 // read_own_chat searches every part, the condensed messages included.
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants as fsConstants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -23,6 +23,7 @@ import { replaceFile, replaceFileSync } from './files.js'
 import { createTrackedMap } from './live-versions.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
+import { memoryId } from './memory-entries.js'
 import { isProviderGateRewritten } from './provider-gate.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
@@ -4205,6 +4206,16 @@ export function install(rt) {
 
   const isSwitchingStalled = owner => owner?.stalled === true
   const isCleanupOnlySwitching = owner => owner?.archiveOnly === true || owner?.orphanOnly === true
+  // A cleanup-only record left behind by clearBotHistory: marked at commit with
+  // `cleared`, or recognized on older state through the Bot's retired chat list.
+  const isClearRetiredSwitching = (sessionId, owner) => {
+    if (owner == null) return false
+    if (owner.cleared === true) return true
+    if (owner.archiveOnly !== true && owner.orphanOnly !== true) return false
+    if (owner.botId === undefined) return false
+    const bot = rt.botOf?.(owner.botId)
+    return Array.isArray(bot?.retiredChatSessions) && bot.retiredChatSessions.includes(sessionId)
+  }
   const isStalledSwitchingEntry = (sessionId) => {
     const owner = state.switching?.[sessionId]
     return owner != null && !isCleanupOnlySwitching(owner) && owner.stalled === true
@@ -4247,7 +4258,7 @@ export function install(rt) {
     }
     for (const exId of ids) rt.forgetDelivery(exId)
   }
-  const hasActiveSwitchingEntries = () => Object.values(state.switching ?? {}).some(owner => owner != null && !isSwitchingStalled(owner))
+  const hasActiveSwitchingEntries = () => Object.entries(state.switching ?? {}).some(([sessionId, owner]) => owner != null && (!isSwitchingStalled(owner) || isClearRetiredSwitching(sessionId, owner)))
   const formatSwitchError = (error, fallback = 'part switch failed') => (
     String(error?.message ?? error ?? fallback).replace(/\s+/g, ' ').trim().slice(0, 300) || fallback
   )
@@ -4325,6 +4336,20 @@ export function install(rt) {
     if (typeof error?.code === 'string' && error.code !== '') owner.lastErrorCode = error.code
     else delete owner.lastErrorCode
     if (isSwitchingExhausted(owner)) {
+      // A clear's retired part must not be abandoned forever: a backend that comes
+      // back later (schedules attach, archive lock released) still needs its old part
+      // archived and its schedules moved. Keep it retryable on the slow background
+      // cadence instead of leaving it permanently stalled.
+      if (isClearRetiredSwitching(sessionId, owner)) {
+        const newlyExhausted = owner.cleanupExhausted !== true
+        delete owner.stalled
+        delete owner.stalledAt
+        if (newlyExhausted) {
+          owner.cleanupExhausted = true
+          rt.warn('ds-bot: retired cleared part %s keeps retrying cleanup in the background after %d attempt(s): %s', sessionId, owner.attempts, owner.lastError)
+        }
+        return { stalled: false }
+      }
       const newlyStalled = owner.stalled !== true
       owner.stalled = true
       owner.stalledAt = Date.now()
@@ -4977,7 +5002,7 @@ export function install(rt) {
     const units = []
     const targets = new Map()
     for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
-      if (!includeStalled && isSwitchingStalled(owner)) continue
+      if (!includeStalled && isSwitchingStalled(owner) && !isClearRetiredSwitching(sessionId, owner)) continue
       if (heldBackKeyOf(sessionId, owner) !== key) continue
       const target = threadTargetOf(sessionId, owner)
       if (target === sessionId) {
@@ -5055,7 +5080,7 @@ export function install(rt) {
   function heldBack({ keys: filterKeys, retryStalled = false } = {}) {
     const keys = new Set()
     for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
-      if (!retryStalled && isSwitchingStalled(owner)) continue
+      if (!retryStalled && isSwitchingStalled(owner) && !isClearRetiredSwitching(sessionId, owner)) continue
       const key = heldBackKeyOf(sessionId, owner)
       if (filterKeys !== undefined && !filterKeys.has(key)) continue
       keys.add(key)
@@ -5180,7 +5205,7 @@ export function install(rt) {
     for (const [sessionId, owner] of Object.entries(state.switching ?? {})) {
       const stalled = isSwitchingStalled(owner)
       if (isCleanupOnlySwitching(owner)) {
-        if (!retryStalled && stalled) continue
+        if (!retryStalled && stalled && !isClearRetiredSwitching(sessionId, owner)) continue
         if (unit?.key !== undefined && heldBackKeyOf(sessionId, owner) !== unit.key) continue
         const cleanupTarget = threadTargetOf(sessionId, owner)
         if (unit?.kind === 'same' && sessionId !== unit.sessionId) continue
@@ -5212,9 +5237,17 @@ export function install(rt) {
           } else {
             const hasLiveCleanupTarget = typeof cleanupTarget === 'string' && cleanupTarget !== '' && cleanupTarget !== sessionId
             const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
+            // The record's Bot is gone: migrating schedules to it would arm tasks on a
+            // dead target, and the cold inbox of a deleted Bot's part is unreadable.
+            const ownerBotGone = owner.botId !== undefined && rt.botOf(owner.botId) === undefined
+            // A cleared record stays cleanup-only: its Session is retired for good, so
+            // late inbox arrivals from an old part must not turn it back into a normal
+            // forwarding source.
             const skipArchiveOnlyInbox = !hasLiveCleanupTarget
               || owner.missing === true
               || owner.sourceCorrupt === true
+              || ownerBotGone
+              || isClearRetiredSwitching(sessionId, owner)
             if (hasActivePastForwards(sessionId)) {
               noteDeferredPastForward(sessionId, { retryStalled })
               retryNeeded = true
@@ -5295,7 +5328,7 @@ export function install(rt) {
               if (!hasPending) {
                 hasPending = pendingForwardableInbox(ctx.get?.('agents')?.get?.(sessionId), owner).length > 0
               }
-              if (hasPending && hasLiveCleanupTarget) {
+              if (hasPending && hasLiveCleanupTarget && !isClearRetiredSwitching(sessionId, owner)) {
                 delete owner.archiveOnly
                 delete owner.stalled
                 delete owner.stalledAt
@@ -5308,11 +5341,118 @@ export function install(rt) {
                 continue
               }
             }
+            // A clear that was interrupted after its commit left these caches uncleaned:
+            // the retiring part's approvals, snapshots, notes and session caches must not
+            // survive it, however the archive retry reached this point.
+            try { rt.cancelApprovals?.(sessionId) } catch {}
+            rt.renewMemory?.(sessionId)
+            rt.clearCorruptSession?.(sessionId)
+            forgetSessionParts(sessionId)
+            rt.forgetSessionTurn?.(sessionId)
+            rt.forgetSessionModel?.(sessionId)
+            rt.forgetSessionChanges?.(sessionId)
+            rt.forgetHeldSteps?.(sessionId)
+            try { await rt.deleteSegmentNotes?.([sessionId]) } catch (error) { rt.warn('ds-bot: segment notes of retired part %s not deleted: %s', sessionId, error) }
+            if (isClearRetiredSwitching(sessionId, owner)) {
+              try { await rt.deleteResolvedViews?.([sessionId]) } catch (error) { rt.warn('ds-bot: resolved views of retired cleared part %s not deleted: %s', sessionId, error) }
+            }
+            // A clear interrupted after its commit also left the Bot-level artifacts and
+            // the notes bound to the old Session behind; replay them idempotently here.
+            const clearedRetired = isClearRetiredSwitching(sessionId, owner)
+            if (clearedRetired) {
+              if (hasLiveCleanupTarget) {
+                try { await rt.moveSilentNotes?.(sessionId, cleanupTarget) } catch (error) { rt.warn('ds-bot: silent notes of retired cleared part %s not moved: %s', sessionId, error) }
+              }
+              const clearBot = ownerBotGone ? undefined : rt.botOf(owner.botId)
+              if (clearBot !== undefined) {
+                // Every cleared part of a multi-part clear runs the same scoped sweep
+                // until one succeeds; only that record then marks its siblings before the
+                // archive retry, or a later part would replay the sweep over artifacts
+                // the user created in the fresh chat since.
+                const siblings = Object.entries(state.switching ?? {}).filter(([sid, entry]) => (
+                  entry != null && sid !== sessionId && entry.botId === owner.botId && isClearRetiredSwitching(sid, entry)
+                ))
+                // Only this record's own marker skips its sweep: a sibling carrying the
+                // marker may belong to an earlier clear that never finished archiving,
+                // and its marker must not hide the old parts of a newer clear. The sweep
+                // is scoped to retired Sessions and safe to repeat.
+                if (owner.botCleanupDone !== true) {
+                  // Scope the replay to the Sessions this clear retired. Artifacts of the
+                  // fresh chat created since the clear (even when the marker was never
+                  // saved) are outside it and stay, so a crash or a failed marker save
+                  // cannot wipe them.
+                  const clearedSids = new Set()
+                  for (const [sid, entry] of Object.entries(state.switching ?? {})) {
+                    if (entry != null && entry.botId === owner.botId && isClearRetiredSwitching(sid, entry)) clearedSids.add(sid)
+                  }
+                  for (const sid of Array.isArray(clearBot.retiredChatSessions) ? clearBot.retiredChatSessions : []) {
+                    if (typeof sid === 'string' && sid !== '') clearedSids.add(sid)
+                  }
+                  clearedSids.delete(cleanupTarget)
+                  const scopedSids = [...clearedSids]
+                  let sweepOk = true
+                  try { rt.retireForegroundNotes?.(clearBot.id, cleanupTarget) } catch (error) { sweepOk = false; rt.warn('ds-bot: foreground notes of cleared Bot %s not retired: %s', clearBot.name, error) }
+                  try { if (!await clearOwnChatTail(clearBot.id, scopedSids)) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: chat tail of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { if ((await rt.clearBotChatCards?.(clearBot.id, scopedSids)) === false) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: aside cards of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { if ((await rt.clearBotSideChats?.(clearBot.id, scopedSids)) === false) sweepOk = false } catch (error) { sweepOk = false; rt.warn('ds-bot: side chats of cleared Bot %s not removed: %s', clearBot.name, error) }
+                  try { if ((await rt.deleteSegmentNotes?.(scopedSids)) === false) { sweepOk = false; rt.warn('ds-bot: segment notes of cleared Bot %s not deleted', clearBot.name) } } catch (error) { sweepOk = false; rt.warn('ds-bot: segment notes of cleared Bot %s not deleted: %s', clearBot.name, error) }
+                  if (!sweepOk) {
+                    // Leave the record pending so the next pass retries the scoped sweep.
+                    const { stalled } = recordSwitchingFailure(sessionId, owner, new Error('Bot-level cleanup incomplete'), { surfaceOnStall: false })
+                    if (!stalled) retryNeeded = true
+                    await rt.save().catch(() => {})
+                    rt.warn('ds-bot: Bot-level cleanup of cleared parts of %s will be retried', clearBot.name)
+                    continue
+                  }
+                  // Only a record whose sweep succeeded marks its siblings: an
+                  // already-marked record from an earlier clear must not mark the newer
+                  // clear's records as done without their sweep.
+                  owner.botCleanupDone = true
+                  for (const [, sibling] of siblings) {
+                    if (sibling.botCleanupDone !== true) sibling.botCleanupDone = true
+                  }
+                  await rt.save({ required: true }).catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
+                }
+              }
+              if (Array.isArray(owner.pendingCards) && owner.pendingCards.length > 0) {
+                closeClearedPendingCards(sessionId, owner.pendingCards, 'retired cleared part')
+                delete owner.pendingCards
+                await rt.save().catch(() => {})
+              }
+            }
+            const finishSchedules = ownerBotGone
+              ? undefined
+              : await rt.moveSchedules?.(sessionId, cleanupTarget, { stopActivity: true, resolveTarget: () => threadTargetOf(sessionId, owner) })
             try {
               await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
             } catch (archiveError) {
               if (!isSessionArchiveTerminal(sessionId, archiveError)) throw archiveError
             }
+            // The record may carry an unowned freshId left by an earlier failed switch
+            // that the clear preserved. Retire it with the old part, or keep only the
+            // orphan in the record so the next heldBack retry archives it.
+            if (typeof owner.freshId === 'string' && owner.freshId !== '' && owner.freshId !== sessionId) {
+              const orphanPending = await retireOrphanFresh(sessionId, owner)
+              if (orphanPending) {
+                // The schedules already moved off this part: finish their bookkeeping
+                // before the record degrades to orphanOnly, whose retries never call
+                // moveSchedules or finishSchedules again.
+                try { await finishSchedules?.() } catch (error) { rt.warn('ds-bot: schedule cleanup of retired part %s did not persist: %s', sessionId, error) }
+                state.switching[sessionId] = {
+                  botId: owner.botId,
+                  ...(owner.roomId !== undefined ? { roomId: owner.roomId } : {}),
+                  orphanOnly: true,
+                  ...(clearedRetired ? { cleared: true } : {}),
+                  ...(owner.botCleanupDone === true ? { botCleanupDone: true } : {}),
+                  freshId: owner.freshId,
+                  since: Date.now(),
+                }
+                scheduleHeldBackRetry()
+                await rt.save().catch(() => {})
+                continue
+              }
+            }
+            await finishSchedules?.().catch(error => rt.warn('ds-bot: schedule cleanup of retired part %s did not persist: %s', sessionId, error))
             rt.forgetLocalAgentSession?.(sessionId)
             rt.releaseSession?.(sessionId, { reason: 'group-new-part' })
             switchFailures.delete(sessionId)
@@ -5322,8 +5462,11 @@ export function install(rt) {
           }
         } catch (error) {
           if (unloaded(error)) return { driftedKeys, driftedSameKey, wokeSessions }
-          const { stalled: cleanupStalled } = recordSwitchingFailure(sessionId, owner, error, { surfaceOnStall: false })
-          if (!cleanupStalled) retryNeeded = true
+          if (error?.code === 'schedule/pending') rt.warn('ds-bot: retired part %s waits for the schedule service before its archive retry', sessionId)
+          else {
+            const { stalled: cleanupStalled } = recordSwitchingFailure(sessionId, owner, error, { surfaceOnStall: false })
+            if (!cleanupStalled) retryNeeded = true
+          }
           await rt.save().catch(() => {})
           rt.warn('ds-bot: retired group part %s was not archived yet: %s', sessionId, error)
         } finally {
@@ -6132,7 +6275,7 @@ export function install(rt) {
 
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, blockedRoomCursor: recoveryRoomCursor, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, rested = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
-    if (place === undefined || switches.has(agent.id) || readOnly()) return false
+    if (place === undefined || switches.has(agent.id) || clearingSessions.has(agent.id) || readOnly()) return false
     if (!manualClean && !allowStalled && isStalledSwitchingEntry(agent.id)) return false
     if (idle && !isAgentIdle(agent)) return false
     if (idle && (!hard || manualClean)) {
@@ -6608,6 +6751,18 @@ export function install(rt) {
   // earlier part's route. That route is what its last request used, which misses a model
   // the user picked since. A group's own Session has no Bot: see selectRoomSession.
   async function freshRoute(bot, session, sessionId, cwd) {
+    const wantedModel = bot.model
+    const wantedEffort = bot.effort
+    const picked = await routeFor(bot, session, sessionId, cwd)
+    // A model or level saved while the lookups above ran lands on this same Bot
+    // object, which no staleness check compares; resolve once more against what
+    // the Bot holds now, as the recovery path does after the switch.
+    const live = rt.botOf(bot.id)
+    if (live === undefined || (live.model === wantedModel && live.effort === wantedEffort)) return picked
+    return (await routeFor(live, session, sessionId, cwd)) ?? picked
+  }
+
+  async function routeFor(bot, session, sessionId, cwd) {
     const desired = await rt.desiredModel(bot)
     const inherited = desired === undefined ? session?.requestHeader?.()?.config : undefined
     const ref = desired ?? (inherited?.provider && inherited?.model ? `${inherited.provider}/${inherited.model}` : undefined)
@@ -7547,6 +7702,16 @@ export function install(rt) {
     try {
       await rt.load()
       agent = payload.agent
+      // A scheduled wake for a part whose cleanup-only switch record is retiring it must
+      // not start a turn in it: the record's tasks move to the kept part afterwards and
+      // the delivery floor re-delivers there. User input keeps the pre-existing
+      // semantics: it aborts a pending clear or waits in the switch machinery.
+      const retiringRecord = state.switching?.[agent.id]
+      if (retiringRecord !== undefined && isCleanupOnlySwitching(retiringRecord)
+        && (payload.messages?.length ?? 0) > 0
+        && payload.messages.every(message => message?.source?.kind === 'schedule')) {
+        return { kind: 'reject' }
+      }
       // A raw user-authored prompt must never be consumed by a background task: the
       // bot-tasks consumption guard (#2231) captures or parks it first and strips it
       // from the step's messages, so nothing below can forward, park, or carry it as
@@ -10313,6 +10478,74 @@ export function install(rt) {
       }
     }
   }
+  function closeClearedPendingCards(sessionId, cards, label = 'cleared part') {
+    for (const { kind, card } of Array.isArray(cards) ? cards : []) {
+      try {
+        rt.closeCard?.(sessionId, card, 'dismissed', undefined, { record: false })
+      } catch (error) {
+        rt.warn('ds-bot: pending %s of %s %s not closed: %s', kind, label, sessionId, error)
+      }
+      try {
+        rt.resolveUserQuestionWait?.({ sessionId, kind, cardId: card?.id, callId: card?.callId, status: 'cancelled', resolution: { dismissed: true } })
+      } catch (error) {
+        rt.warn('ds-bot: pending %s of %s %s not resolved: %s', kind, label, sessionId, error)
+      }
+    }
+  }
+  // Scoped removal of a Bot's saved tail: only the file naming one of the retired
+  // Sessions goes, and no temp file is swept (a concurrent fresh-session write may own
+  // one). The checks run again synchronously right before the unlink, so a tail the
+  // fresh chat replaced meanwhile is never removed.
+  const removeScopedTailArtifact = async (botId, lease, targets) => {
+    const path = safeTailFile(botId)
+    if (path === undefined) return
+    let guard
+    try {
+      guard = await openTailDir({ create: false, check: () => assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true }), tighten: false })
+      if (guard === undefined) return
+      assertTailWriteAllowed(lease, botId, undefined, undefined, { allowDeleting: true })
+      guard.assertSame()
+      const pendingNow = pendingTailSnapshots.get(botId)
+      if (pendingNow !== undefined && !targets.has(pendingNow.sessionId)) return
+      let savedSession
+      try {
+        const parsed = JSON.parse(readFileSync(path, 'utf8'))
+        savedSession = typeof parsed?.session === 'string' ? parsed.session : undefined
+      } catch { /* missing or unreadable: nothing names a fresh Session */ }
+      if (savedSession !== undefined && savedSession !== '' && !targets.has(savedSession)) return
+      rmSync(path, { force: true })
+    } catch (error) {
+      if (error?.code !== TAIL_DIR_LINK) throw error
+    } finally {
+      await guard?.close()
+    }
+  }
+  // `sessionIds` limits the clear to the retired parts: the saved tail file belongs to
+  // whichever Session last wrote it, so a fresh Session's tail written after a clear
+  // is kept when a late retry replays the cleanup. Without it the whole Bot is cleared.
+  const clearOwnChatTail = async (botId, sessionIds = []) => {
+    const lease = captureTailLease()
+    const targets = new Set((Array.isArray(sessionIds) ? sessionIds : []).filter(id => typeof id === 'string' && id !== ''))
+    const scoped = targets.size > 0
+    const pendingSnapshot = pendingTailSnapshots.get(botId)
+    if (pendingSnapshot === undefined || !scoped || targets.has(pendingSnapshot.sessionId)) pendingTailSnapshots.delete(botId)
+    const bot = rt.botOf?.(botId)
+    const ids = scoped
+      ? new Set([botId, ...targets])
+      : new Set([botId, ...(bot?.segments ?? []).map(seg => seg?.sessionId)].filter(Boolean))
+    for (const id of ids) clearTailState(id)
+    const pending = tailWrites.get(botId)
+    if (pending !== undefined) await pending
+    if (lease === undefined) return true
+    try {
+      if (scoped) await removeScopedTailArtifact(botId, lease, targets)
+      else await removeTailArtifacts(botId, lease)
+      return true
+    } catch (error) {
+      if (!tailsDisposed && !isExpectedTailAbort(error)) rt.warn('ds-bot: chat tail for %s not removed: %s', botId, error)
+      return false
+    }
+  }
   rt.onBotDelete?.(dropBotTail)
   const offTailAdopted = rt.onAdopted?.(() => {
     tails.clear()
@@ -11863,6 +12096,8 @@ export function install(rt) {
   // keeps the Bot's continuous conversation intact. Never mutates or deletes the raw
   // corrupt log file on disk.
   const recoveringMissing = new Map()
+  const clearingBots = new Map()
+  const clearingSessions = new Set()
   async function recoverMissingSession(botId) {
     await rt.load()
     if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
@@ -12005,7 +12240,613 @@ export function install(rt) {
     const live = rt.live?.get(sessionId)
     return live !== undefined && live.userInput !== true && isHiddenBotInputSource(live.info)
   }
-  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, noteTextAsync, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
+  async function clearBotHistory(botId, { clearMemory = false } = {}) {
+    const requestedId = typeof botId === 'string' ? botId.trim() : ''
+    if (clearingBots.has(requestedId)) {
+      throw Object.assign(new Error('This chat is already being cleared'), { code: 'bot/busy' })
+    }
+    const token = Symbol('clearBotHistory')
+    clearingBots.set(requestedId, token)
+    let markedSids = []
+    try {
+      await rt.load()
+      if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
+      const bot = rt.botOf(requestedId)
+      if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
+      if (rt.deletingBots?.has(bot.id) === true) {
+        throw Object.assign(new Error('This Bot is being deleted. Try again after it finishes.'), { code: 'bot/busy' })
+      }
+      const currentId = rt.chatOf(bot.id)
+      const busyTurn = () => Object.assign(new Error('Wait for the current turn to finish before starting a new part'), { code: 'bot/busy' })
+      if (switches.has(currentId) || hasPendingPartSwitch(bot.id, undefined)) {
+        throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
+      }
+      if (rt.isCheckingContext?.(currentId) === true || rt.isCompactingPart?.(currentId) === true) throw busyTurn()
+      let agent
+      try {
+        agent = await rt.resolveAgent(currentId)
+      } catch (error) {
+        if (!isLostGroupSessionError(error)) throw error
+        agent = undefined
+      }
+      const signals = activeWorkSignals(agent ?? { id: currentId })
+      if (agent === undefined) {
+        if (signals.hasLiveActivity || signals.hasDelegatedWorkWait) throw busyTurn()
+      } else {
+        if (!isAgentIdle(agent)) throw busyTurn()
+        if (signals.hasDelegatedWorkWait && signals.reasons.length === 1 && signals.reasons[0] === 'waiting-work') {
+          throw Object.assign(new Error('Wait for the delegated work to finish before starting a new part'), { code: 'bot/busy' })
+        }
+        if (signals.hasLiveActivity || (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0) > 0) throw busyTurn()
+      }
+      const oldSids = [...new Set([currentId, ...(bot.segments ?? []).map(segment => segment?.sessionId)].filter(id => typeof id === 'string' && id !== ''))]
+      const oldSidSet = new Set(oldSids)
+      for (const sid of oldSids) clearingSessions.add(sid)
+      markedSids = oldSids
+      const pendingCards = []
+      for (const sid of oldSids) {
+        if (state.questions != null && Object.hasOwn(state.questions, sid)) pendingCards.push({ sessionId: sid, kind: 'question', card: state.questions[sid] })
+        if (state.views != null && Object.hasOwn(state.views, sid)) pendingCards.push({ sessionId: sid, kind: 'view', card: state.views[sid] })
+      }
+      const dir = rt.workDirOf({ botId: bot.id })
+      const presetAtCreation = bot.agentPreset
+      const permissionAtClear = bot.permission
+      const archiveUnusedFresh = freshId => ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
+        .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', bot.name, error))
+      let freshId
+      const modelAtClearSelect = bot.model
+      const effortAtClearSelect = bot.effort
+      let freshModelApplied = true
+      try {
+        freshId = await rt.createSession(bot.name, { dir, bot })
+        clearingSessions.add(freshId)
+        markedSids = [...oldSids, freshId]
+        const picked = await freshRoute(bot, agent?.session, freshId, dir)
+        freshModelApplied = picked === undefined ? true : await selectRoute({ name: bot.name }, freshId, picked)
+        await rt.applyPermission(bot, freshId, undefined)
+          .catch(error => rt.warn('ds-bot: permission for the new part of %s not applied: %s', bot.name, error))
+      } catch (error) {
+        if (freshId !== undefined) await archiveUnusedFresh(freshId)
+        throw error
+      }
+      const isStale = () => readOnly() || rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== currentId || bot.permission !== permissionAtClear
+      const staleError = () => Object.assign(new Error('This chat changed while it was being cleared. Try again.'), { code: 'bot/stale' })
+      // Inputs that reached the old chat while the fresh part was created abort the clear
+      // instead of being cleared with it: sends are refused by now, but IM bridges, peers,
+      // and scheduled wakes do not all pass through sendUser.
+      const busyAgain = async () => {
+        if (switches.has(currentId) || hasPendingPartSwitch(bot.id, undefined)) return true
+        if (rt.isCheckingContext?.(currentId) === true || rt.isCompactingPart?.(currentId) === true) return true
+        let agent
+        try {
+          agent = await rt.resolveAgent(currentId)
+        } catch (error) {
+          return !isLostGroupSessionError(error)
+        }
+        if (agent === undefined) return false
+        const signals = activeWorkSignals(agent)
+        return !isAgentIdle(agent) || signals.hasLiveActivity || signals.hasDelegatedWorkWait || (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0) > 0
+      }
+      const busyNow = () => {
+        if (switches.has(currentId) || hasPendingPartSwitch(bot.id, undefined)) return true
+        if (rt.isCheckingContext?.(currentId) === true || rt.isCompactingPart?.(currentId) === true) return true
+        const agent = ctx.get?.('agents')?.get?.(currentId)
+        if (agent === undefined) return false
+        const signals = activeWorkSignals(agent)
+        return !isAgentIdle(agent) || signals.hasLiveActivity || signals.hasDelegatedWorkWait || (agent.inbox?.nextStep?.length ?? 0) + (agent.inbox?.nextTurn?.length ?? 0) > 0
+      }
+      if (isStale() || busyNow() || await busyAgain()) {
+        await archiveUnusedFresh(freshId)
+        throw staleError()
+      }
+      const snapshotValue = (object, key, { array = false } = {}) => {
+        const had = Object.hasOwn(object, key)
+        const value = object[key]
+        const copy = array && Array.isArray(value) ? [...value] : undefined
+        return () => {
+          if (!had) {
+            delete object[key]
+            return
+          }
+          object[key] = value
+          if (copy !== undefined) {
+            value.length = 0
+            value.push(...copy)
+          }
+        }
+      }
+      const snapshot = () => {
+        const undo = []
+        const snap = (object, key, options) => {
+          if (object != null) undo.push(snapshotValue(object, key, options))
+        }
+        for (const key of ['sessionId', 'segments', 'cacheAffinitySessionId', 'cacheAffinityId', 'foregroundNoteGeneration', 'agentPresetDefaultPending', 'failures', 'blocked', 'sessionMissing', 'retiredChatSessions', 'memoryClearGeneration']) {
+          snap(bot, key, { array: key === 'segments' || key === 'agentPresetDefaultPending' || key === 'retiredChatSessions' })
+        }
+        if (bot.failures != null) {
+          const failures = bot.failures
+          const entries = oldSids.map(sid => [sid, Object.hasOwn(failures, sid), failures[sid]])
+          undo.push(() => {
+            for (const [sid, had, value] of entries) {
+              if (had) failures[sid] = value
+              else delete failures[sid]
+            }
+          })
+        }
+        for (const task of bot.tasks ?? []) {
+          if (Array.isArray(task?.inheritedSegments)) snap(task, 'inheritedSegments', { array: true })
+        }
+        for (const key of ['switching', 'questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']) {
+          const map = state[key]
+          if (map == null) continue
+          for (const sid of oldSids) snap(map, sid)
+        }
+        return () => {
+          for (const restore of undo) restore()
+        }
+      }
+      const since = Date.now()
+      const memoryClearGenerationBefore = bot.memoryClearGeneration
+      // The switching records the clear is about to overwrite: a prior cleanup-only
+      // entry can carry an unowned freshId whose archive retry must not be lost.
+      const priorSwitching = new Map(oldSids.map(sid => [sid, state.switching[sid]]))
+      const apply = () => {
+        bot.sessionId = freshId
+        bot.segments = []
+        delete bot.cacheAffinitySessionId
+        delete bot.cacheAffinityId
+        bot.foregroundNoteGeneration = freshId
+        finishPresetClear(bot, currentId, presetAtCreation !== undefined ? freshId : undefined)
+        for (const sid of oldSids) if (sid !== currentId) finishPresetClear(bot, sid)
+        if (bot.failures != null) {
+          for (const sid of oldSids) delete bot.failures[sid]
+          if (Object.keys(bot.failures).length === 0) delete bot.failures
+        }
+        if (bot.blocked?.roomId === undefined && oldSidSet.has(bot.blocked?.sessionId)) delete bot.blocked
+        if (oldSidSet.has(bot.sessionMissing)) delete bot.sessionMissing
+        for (const task of bot.tasks ?? []) {
+          if (!Array.isArray(task?.inheritedSegments)) continue
+          const kept = task.inheritedSegments.filter(segment => !oldSidSet.has(segment?.sessionId))
+          if (kept.length === 0) delete task.inheritedSegments
+          else task.inheritedSegments = kept
+        }
+        bot.retiredChatSessions = [...new Set([...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : []), ...oldSids])]
+        if (clearMemory === true) bot.memoryClearGeneration = (bot.memoryClearGeneration ?? 0) + 1
+        for (const sid of oldSids) {
+          // A prior failed switch may have left an unowned fresh part on this record.
+          // It must survive the overwrite so a later heldBack retry can still retire it.
+          const prior = priorSwitching.get(sid)
+          const priorFreshId = typeof prior?.freshId === 'string' && prior.freshId !== '' && prior.freshId !== sid ? prior.freshId : undefined
+          // Keep just enough of any open card to close/resolve its waiter if a crash
+          // interrupts the inline cleanup after the state no longer holds the card.
+          const pendingCards = []
+          if (state.questions?.[sid] != null) pendingCards.push({ kind: 'question', card: { id: state.questions[sid].id, callId: state.questions[sid].callId } })
+          if (state.views?.[sid] != null) pendingCards.push({ kind: 'view', card: { id: state.views[sid].id, callId: state.views[sid].callId } })
+          state.switching[sid] = {
+            botId: bot.id,
+            archiveOnly: true,
+            cleared: true,
+            since,
+            ...(priorFreshId !== undefined ? { freshId: priorFreshId } : {}),
+            ...(pendingCards.length > 0 ? { pendingCards } : {}),
+          }
+          for (const key of ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']) {
+            if (state[key] != null) delete state[key][sid]
+          }
+        }
+      }
+      let commitCalled = false
+      let staleOnCommit = false
+      const commit = () => {
+        if (commitCalled) return
+        commitCalled = true
+        if (isStale()) {
+          staleOnCommit = true
+          return
+        }
+        apply()
+      }
+      if (isStale() || busyNow() || await busyAgain()) {
+        await archiveUnusedFresh(freshId)
+        throw staleError()
+      }
+      try {
+        await rt.save({
+          required: true,
+          syncRename: true,
+          beforeCommit() {
+            if (isStale() || busyNow()) throw staleError()
+          },
+          stage() {
+            if (isStale() || busyNow()) throw staleError()
+            const undo = snapshot()
+            try {
+              apply()
+            } catch (error) {
+              undo()
+              throw error
+            }
+            return undo
+          },
+          commit,
+        })
+      } catch (error) {
+        // A save rejected after commit() ran already published freshId as the chat
+        // pointer; archiving it then would strand the Bot on an archived Session.
+        if (!commitCalled) await archiveUnusedFresh(freshId)
+        throw error?.code === 'bot/stale' ? staleError() : error
+      }
+      if (!commitCalled) commit()
+      if (staleOnCommit) {
+        if (readOnly()) {
+          rt.warn('ds-bot: stale clear of %s happened while read-only; the fresh part stays live', bot.name)
+        } else {
+          try {
+            await rt.save({ required: true, syncRename: true })
+            // Only recycle the fresh part once disk points away from it again: archiving
+            // it after a failed compensating save would strand the chat pointer.
+            await archiveUnusedFresh(freshId)
+          } catch {
+            rt.warn('ds-bot: stale clear of %s could not re-sync state; the fresh part stays live', bot.name)
+          }
+        }
+        throw staleError()
+      }
+      // Like a part switch: a model or effort changed while the fresh part's route was
+      // selected, or the selection failed, must not leave the new chat on the old route.
+      const modelDriftedDuringClear = bot.model !== modelAtClearSelect || bot.effort !== effortAtClearSelect
+      if (!freshModelApplied || modelDriftedDuringClear) {
+        rt.noteSessionModelRetry?.(bot.id, freshId, true)
+        if (modelDriftedDuringClear) await rt.retryModel?.(bot.id, freshId).catch(() => {})
+      }
+      // The old parts' schedules and per-part caches go before every other cleanup: a
+      // task firing in the cleanup window must not write a retired part, and a schedule
+      // move that waits for the service must not skip the cache cleanup either, because
+      // heldBack's archive retry replays nothing else.
+      const finishBySid = new Map()
+      for (const oldSid of oldSids) {
+        try { await rt.moveSilentNotes?.(oldSid, freshId) } catch (error) { rt.warn('ds-bot: silent notes of cleared part %s not moved: %s', oldSid, error) }
+        try { rt.cancelApprovals?.(oldSid) } catch {}
+        rt.renewMemory?.(oldSid)
+        rt.clearCorruptSession?.(oldSid)
+        forgetSessionParts(oldSid)
+        rt.forgetSessionTurn?.(oldSid)
+        rt.forgetSessionModel?.(oldSid)
+        rt.forgetSessionChanges?.(oldSid)
+        rt.forgetHeldSteps?.(oldSid)
+        try {
+          finishBySid.set(oldSid, await rt.moveSchedules?.(oldSid, freshId, { stopActivity: true, resolveTarget: () => rt.chatOf(bot.id) }))
+        } catch (error) {
+          if (error?.code === 'schedule/pending') {
+            rt.warn('ds-bot: schedules of cleared part %s wait for the schedule service', oldSid)
+          } else {
+            rt.warn('ds-bot: schedules of cleared part %s not moved yet: %s', oldSid, error)
+            if (state.switching[oldSid] !== undefined) {
+              const record = state.switching[oldSid]
+              const { stalled } = recordSwitchingFailure(oldSid, record, error, { surfaceOnStall: false })
+              if (!stalled) scheduleHeldBackRetry()
+            }
+          }
+        }
+      }
+      const cleanupFailed = (label, error) => rt.warn('ds-bot: clearing chat history of %s: %s failed: %s', bot.name, label, error)
+      // The review state of the cleared parts goes before the memory itself moves:
+      // an in-flight review must be dead and its cursor gone before the wipe, or it
+      // writes cleared-chat findings into the fresh memory afterwards. Live task and
+      // group sessions are not part of the cleared chat and keep their review keys;
+      // a memory clear fences their in-flight reviews through `memoryClearGeneration`
+      // while their cursors stay, so they resume reviewing new lines afterwards.
+      const forgetSids = oldSids
+      try { rt.forgetBotReview?.(forgetSids) } catch (error) { cleanupFailed('memory review', error) }
+      let memoryCleared = false
+      let memoryClearFailure
+      let moved = false
+      let registeredLatePrivate = false
+      if (clearMemory === true) {
+        // A private Bot's memory must never sit unregistered in the shared archive: hold
+        // the archive root closed while the move runs, then pin the path on the Bot so the
+        // privacy guard keeps treating the moved directory as its region. Earlier clear
+        // archives stay registered in `archivePaths`: a second clear must not orphan the
+        // first archive's protection. The guard is persisted before the move, so a crash
+        // between the rename and the final save keeps the root closed until the retry.
+        const hadMemory = (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) > 0
+          || existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
+        const verifyMemoryEmpty = async () => typeof rt.botMemoryEmpty === 'function'
+          ? rt.botMemoryEmpty(bot.id).catch(() => false)
+          : !existsSync(join(rt.home, 'memory', 'bots', memoryId(bot.id)))
+            && (await rt.botMemoryEntryCount?.(bot.id).catch(() => 0)) === 0
+        let cleared = false
+        let registrationSaved = true
+        let guardFailed = false
+        let cutoffLost = false
+        let cutoffLostReason
+        // The privacy state is fixed at entry: an update-bot flipping the Bot public
+        // while the guard save or the move runs must never leave the guard set or the
+        // moved archive unregistered. The guard is armed even when no memory directory
+        // exists yet: a concurrent writer (a live task's bot_remember or the Memory
+        // panel) may create it behind the queued archive, and the move must never run
+        // without the guard already persisted on disk.
+        const archivePrivate = bot.private === true
+        if (archivePrivate) {
+          bot.archiving = true
+          try {
+            await rt.save({ required: true })
+          } catch (error) {
+            guardFailed = true
+            delete bot.archiving
+            rt.warn('ds-bot: archive guard for %s not saved; %s: %s', bot.name, hadMemory ? 'the memory stays in place' : 'there is no memory to move', error)
+          }
+        }
+        // The Bot leaves `state.bots` only through deleteBot, which refuses to run while
+        // this clear holds `clearingBots`; should the Bot still have moved to
+        // `state.privateArchives`, the archive path is registered there instead of on the
+        // detached object so the privacy guard keeps the moved directory closed.
+        const archiveOwner = () => (rt.botOf(bot.id) === bot
+          ? bot
+          : (state.privateArchives ?? []).find(entry => entry.id === bot.id))
+        if (!guardFailed) {
+          try {
+            const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, {
+              sessions: oldSids,
+              private: archivePrivate,
+              reviewSessions: oldSids,
+              onCutoffLost: (_row, reason) => { cutoffLost = true; cutoffLostReason = reason },
+            })
+            moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
+            // A Bot flipped private while the archive ran must still register the moved
+            // folder so the privacy guard keeps treating it as its region.
+            const nowPrivate = archivePrivate || archiveOwner()?.private === true || rt.isPrivate?.(bot.id) === true
+            registeredLatePrivate = moved && nowPrivate && !archivePrivate
+            if (moved && nowPrivate) {
+              const owner = archiveOwner()
+              if (owner === undefined) {
+                registrationSaved = false
+                rt.warn('ds-bot: cleared memory archive of %s has nowhere to register: %s', bot.name, memoryArchivePath)
+              } else {
+                owner.archivePath = memoryArchivePath
+                owner.archivePaths = [...new Set([...(Array.isArray(owner.archivePaths) ? owner.archivePaths : []), memoryArchivePath])]
+              }
+            }
+            // A concurrent writer can create memory after the snapshot above: when
+            // nothing moved, only report cleared after the memory queue confirms empty.
+            cleared = moved ? !cutoffLost : hadMemory ? false : await verifyMemoryEmpty()
+          } catch (error) {
+            rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
+          } finally {
+            if (archivePrivate || registeredLatePrivate) {
+              const owner = archiveOwner()
+              if (owner !== undefined) delete owner.archiving
+              else delete bot.archiving
+              try {
+                await rt.save({ required: true })
+              } catch (error) {
+                registrationSaved = false
+                if (moved) {
+                  const closed = archiveOwner()
+                  if (closed !== undefined) closed.archiving = true
+                  else bot.archiving = true
+                } else {
+                  // Nothing moved, so the guard on disk is stale. Converge the disk to
+                  // memory by saving again instead of restoring a guard nothing needs.
+                  try {
+                    await rt.save({ required: true })
+                  } catch (retryError) {
+                    rt.warn('ds-bot: stale archive guard of %s stays on disk until the next save: %s', bot.name, retryError)
+                  }
+                }
+                rt.warn('ds-bot: cleared memory registration of %s not saved: %s', bot.name, error)
+              }
+            }
+          }
+        } else if (!hadMemory) {
+          // The guard save failed, but there was no memory to move and the archive was
+          // skipped: report cleared only if a concurrent writer did not create one in
+          // the meantime.
+          if (await verifyMemoryEmpty()) cleared = true
+        }
+        memoryCleared = cleared && registrationSaved
+        if (clearMemory === true && !memoryCleared) {
+          memoryClearFailure = !moved
+            ? (cutoffLost && cutoffLostReason === 'rollback' ? 'rollback' : 'in-place')
+            : !registrationSaved
+              ? 'registration'
+              : cutoffLost
+                ? (cutoffLostReason === 'journal' ? 'journal' : cutoffLostReason === 'rollback' ? 'rollback' : 'cutoff')
+                : 'in-place'
+        }
+        if (clearMemory === true && !moved) {
+          // Nothing was archived (including a Bot with no memory to clear): restore the
+          // review fence so in-flight reviews are not dropped by a clear that moved
+          // nothing, and wake the ones that stopped.
+          if (memoryClearGenerationBefore === undefined) delete bot.memoryClearGeneration
+          else bot.memoryClearGeneration = memoryClearGenerationBefore
+          try {
+            await rt.save({ required: true })
+          } catch (error) {
+            rt.warn('ds-bot: restored memory clear generation of %s not saved: %s', bot.name, error)
+          }
+          try {
+            rt.rewakeMemoryReviews?.(bot.id)
+          } catch (error) {
+            rt.warn('ds-bot: memory reviews of %s not woken after failed clear: %s', bot.name, error)
+          }
+        }
+      }
+      // The commit claims any card a raced answer put back while the clear was in
+      // flight. Close those waiters now (the entry-snapshot cards close below) and
+      // drop the replay copy so a later heldBack retry does not close them twice.
+      let cardsChanged = false
+      for (const oldSid of oldSids) {
+        const replay = state.switching[oldSid]?.pendingCards
+        if (replay !== undefined) {
+          const snapshotKeys = new Set(pendingCards.filter(entry => entry.sessionId === oldSid).map(entry => `${entry.kind}:${entry.card?.id}`))
+          closeClearedPendingCards(oldSid, replay.filter(entry => !snapshotKeys.has(`${entry.kind}:${entry.card?.id}`)))
+          delete state.switching[oldSid].pendingCards
+          cardsChanged = true
+        }
+      }
+      if (cardsChanged) await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup state not saved: %s', error))
+      let botSweepOk = true
+      try {
+        rt.retireForegroundNotes?.(bot.id, freshId)
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('foreground notes', error)
+      }
+      try {
+        if (!await clearOwnChatTail(bot.id, oldSids)) botSweepOk = false
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('chat tail', error)
+      }
+      try {
+        const unpurged = await rt.purgeChatIndexSessions?.(oldSids)
+        if (Array.isArray(unpurged) && unpurged.length > 0) rt.warn('ds-bot: cleared chat index rows of %s stay pending for retry: %s', bot.name, unpurged.join(', '))
+      } catch (error) { cleanupFailed('chat index', error) }
+      try {
+        if ((await rt.deleteSegmentNotes?.(oldSids)) === false) {
+          botSweepOk = false
+          cleanupFailed('segment notes', new Error('segment note files were not deleted'))
+        }
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('segment notes', error)
+      }
+      try {
+        if ((await rt.deleteResolvedViews?.(oldSids)) === false) botSweepOk = false
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('resolved views', error)
+      }
+      try {
+        if ((await rt.clearBotChatCards?.(bot.id, oldSids)) === false) botSweepOk = false
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('aside cards', error)
+      }
+      try {
+        if ((await rt.clearBotSideChats?.(bot.id, oldSids)) === false) botSweepOk = false
+      } catch (error) {
+        botSweepOk = false
+        cleanupFailed('side chats', error)
+      }
+      // Mark the pending cleared records only when the Bot-level sweep really ran, so
+      // a later heldBack archive retry repeats it over any artifact that failed here.
+      // Persist now, before the archive loop can fail and retry.
+      let cleanupMarked = false
+      if (botSweepOk) {
+        for (const oldSid of oldSids) {
+          const record = state.switching[oldSid]
+          if (record?.cleared === true && record.botCleanupDone !== true) {
+            record.botCleanupDone = true
+            cleanupMarked = true
+          }
+        }
+      } else {
+        rt.warn('ds-bot: Bot-level cleanup of cleared parts of %s incomplete; leaving the retry marker unset', bot.name)
+      }
+      if (cleanupMarked) await rt.save({ required: true }).catch(error => rt.warn('ds-bot: cleared chat cleanup marker not saved: %s', error))
+      let changed = false
+      for (const oldSid of oldSids) {
+        if (!finishBySid.has(oldSid)) continue
+        const finishSchedules = finishBySid.get(oldSid)
+        let archivedOk = false
+        try {
+          await ctx.workspaceRegistry.archiveSession(oldSid, { stopActivity: true })
+          archivedOk = true
+        } catch (error) {
+          if (isSessionArchiveTerminal(oldSid, error)) {
+            archivedOk = true
+          } else {
+            rt.warn('ds-bot: cleared chat part %s not archived yet: %s', oldSid, error)
+            if (state.switching[oldSid] !== undefined) {
+              const { stalled } = recordSwitchingFailure(oldSid, state.switching[oldSid], error, { surfaceOnStall: false })
+              if (!stalled) scheduleHeldBackRetry()
+            }
+          }
+        }
+        if (archivedOk) {
+          // A prior failed switch can have left an unowned fresh part on this record:
+          // retire it with the record, or hand it to heldBack as a retryable orphan.
+          let orphanPending = false
+          const prior = priorSwitching.get(oldSid)
+          if (prior !== undefined && typeof prior.freshId === 'string' && prior.freshId !== '' && prior.freshId !== oldSid) {
+            orphanPending = await retireOrphanFresh(oldSid, prior)
+            if (orphanPending) {
+              // Finish the schedule bookkeeping of the move that already ran before the
+              // record degrades to orphanOnly, whose retries never call finishSchedules.
+              try { await finishSchedules?.() } catch (error) { rt.warn('ds-bot: schedule cleanup of cleared part %s did not persist: %s', oldSid, error) }
+              state.switching[oldSid] = {
+                botId: bot.id,
+                orphanOnly: true,
+                cleared: true,
+                ...(state.switching[oldSid]?.botCleanupDone === true ? { botCleanupDone: true } : {}),
+                freshId: prior.freshId,
+                since: Date.now(),
+              }
+              scheduleHeldBackRetry()
+            }
+          }
+          if (!orphanPending) {
+            try { await finishSchedules?.() } catch (error) { rt.warn('ds-bot: schedule cleanup of cleared part %s did not persist: %s', oldSid, error) }
+            if (botSweepOk) {
+              rt.forgetLocalAgentSession?.(oldSid)
+              rt.releaseSession?.(oldSid, { reason: 'part-switched' })
+              switchFailures.delete(oldSid)
+              delete state.switching[oldSid]
+            } else if (state.switching[oldSid] !== undefined) {
+              // Keep the cleared record so heldBack retries the Bot-level sweep.
+              delete state.switching[oldSid].botCleanupDone
+              scheduleHeldBackRetry()
+            }
+          }
+          changed = true
+        }
+      }
+      if (changed) {
+        await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup state not saved: %s', error))
+      }
+      for (const { sessionId, kind, card } of pendingCards) {
+        closeClearedPendingCards(sessionId, [{ kind, card }])
+      }
+      rt.notifyLive?.()
+      return {
+        sessionId: freshId,
+        memoryCleared,
+        clearedParts: oldSids.length,
+        ...(clearMemory === true ? { memoryArchived: moved } : {}),
+        ...(memoryClearFailure !== undefined ? { memoryClearFailure } : {}),
+        ...(botSweepOk ? {} : { cleanupPending: true }),
+      }
+    } finally {
+      if (clearingBots.get(requestedId) === token) clearingBots.delete(requestedId)
+      for (const sid of markedSids) clearingSessions.delete(sid)
+    }
+  }
+
+  // Cleared chats keep their retired sessions in the Bot state, so a chat index purge
+  // that a crash or a read-only window interrupted before it ran is retried from the
+  // state itself on every store load, and again when this host takes over as the writer:
+  // the pending file alone cannot know those ids, and a read-only host skips load.
+  const retryRetiredChatPurges = () => {
+    if (readOnly()) return
+    const retired = new Set()
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (Array.isArray(bot.retiredChatSessions)) {
+        for (const sid of bot.retiredChatSessions) {
+          if (typeof sid === 'string' && sid !== '') retired.add(sid)
+        }
+      }
+    }
+    if (retired.size === 0) return
+    void rt.purgeChatIndexSessions?.([...retired])?.catch(error => rt.warn('ds-bot: retrying retired chat index purges failed: %s', error))
+  }
+  rt.onStoreLoaded?.(retryRetiredChatPurges)
+  rt.onRefresh?.(({ writable = true, tookOver = false } = {}) => {
+    if (!tookOver || !writable) return
+    retryRetiredChatPurges()
+  })
+  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, noteTextAsync, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), isClearingSession: id => clearingSessions.has(id), isClearingBot: id => clearingBots.has(typeof id === 'string' ? id.trim() : id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery, clearBotHistory })
 }
 
 export function partsRoutes(rt) {
@@ -12026,6 +12867,13 @@ export function partsRoutes(rt) {
           }
         }
         return rt.recoverGroupNewPart(roomId, botIds === undefined ? {} : { botIds })
+      },
+    },
+    'clear-bot-history': {
+      handler: async ({ body }) => {
+        const botId = typeof body?.botId === 'string' ? body.botId.trim() : ''
+        if (botId === '') throw Object.assign(new Error('Unknown Bot'), { code: 'bot/invalid' })
+        return rt.clearBotHistory(botId, { clearMemory: body?.clearMemory === true })
       },
     },
   }

@@ -38,7 +38,7 @@ function mount(privateArchives) {
   slots = []
   const released = []
   const props = {
-    roster: { privateArchives }, actions: { releasePrivate: (id) => { released.push(id); return Promise.resolve() } },
+    roster: { privateArchives }, actions: { sideCall: (endpoint, payload) => { assert.equal(endpoint, 'private-release'); released.push(payload.id); return Promise.resolve() } },
     run: fn => fn, Section: 'Section', Row: 'Row',
   }
   const render = () => {

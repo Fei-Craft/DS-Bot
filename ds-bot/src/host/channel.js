@@ -417,6 +417,7 @@ export function install(rt) {
   const findUserQuestionWaits = ({ kind, cardId, callId, includeClosed = false, exactCardOnly = false }) => {
     const db = existingCoord()
     if (!db || db.readonly || db.isClosed?.()) return { db, matches: [] }
+    if (typeof db.findUserQuestionWaitsByCard !== 'function') return { db, matches: [] }
     const matches = db.findUserQuestionWaitsByCard({
       cardKind: kind,
       cardId,
@@ -547,7 +548,7 @@ export function install(rt) {
     // `sessionId` is the Bot's current own-chat part; `parts` its earlier ones.
     // `waiting`: the Bot holds its greeting until the user picks its model or fixes
     // what failed it. `blocked`: the facts of a failure only the user can fix (turns.js).
-    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, ...bot }) => {
+    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, retiredChatSessions: _retiredChats, memoryClearGeneration: _memoryClearGeneration, archivePath: _archivePath, archivePaths: _archivePaths, archiving: _archiving, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
       const workers = rt.publicWorkersOf?.(bot.id)
@@ -2520,6 +2521,33 @@ export function install(rt) {
     }
   }
 
+  // A part a clear retired: the clear's transaction put it in retiredChatSessions and
+  // it stays there for the Bot's lifetime.
+  const retiredByClear = sessionId => {
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (Array.isArray(bot.retiredChatSessions) && bot.retiredChatSessions.includes(sessionId)) return true
+    }
+    return false
+  }
+  // A card answer is a prompt into the Session, so a clear in progress or a part it
+  // retired must refuse it the same way `sendUser` does; the check is repeated after
+  // every await before anything is written to the Session or saved.
+  const answerClearingError = (sessionId) => {
+    const botId = rt.chatOwners?.get?.(sessionId)
+    if (rt.isClearingSession?.(sessionId) === true
+      || (botId !== undefined && rt.isClearingBot?.(botId) === true)) {
+      return Object.assign(new Error('This chat is being cleared. Answer the card again after it finishes.'), { code: 'bot/busy' })
+    }
+    if (retiredByClear(sessionId)) {
+      return Object.assign(new Error('This chat was just cleared. Answer the card again after it finishes.'), { code: 'bot/busy' })
+    }
+    return undefined
+  }
+  const assertAnswerable = (sessionId) => {
+    const error = answerClearingError(sessionId)
+    if (error !== undefined) throw error
+  }
+
   async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', canSteer, ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
@@ -2527,6 +2555,11 @@ export function install(rt) {
     const transition = rt.workModeTransition?.(rt.chatOwners.get(resolveTarget()))
     if (transition) await transition
     const sessionId = resolveTarget()
+    const clearingBotId = rt.chatOwners?.get?.(sessionId) ?? (typeof ref === 'string' ? rt.botOf?.(ref)?.id : undefined)
+    if (rt.isClearingSession?.(sessionId) === true
+      || (clearingBotId !== undefined && rt.isClearingBot?.(clearingBotId) === true)) {
+      throw Object.assign(new Error('This chat is being cleared. Send the message again after it finishes.'), { code: 'bot/busy' })
+    }
     const reconcileCommittedRoomRetry = async (sid, { skipColdRecovery = false } = {}) => {
       if (typeof sid !== 'string' || sid === '') return
       const roomId = rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId ?? rt.roomOf?.(sid)?.id
@@ -2687,6 +2720,13 @@ export function install(rt) {
             await ensureVisibleIfNeeded()
             effectiveMode = 'queue'
           }
+          // The clear markers were checked once at entry; uploads and capability waits
+          // can outlast a whole clear. A retired part must not take a prompt at the
+          // last moment.
+          if (rt.isClearingSession?.(sessionId) === true || retiredByClear(sessionId)
+            || (clearingBotId !== undefined && rt.isClearingBot?.(clearingBotId) === true)) {
+            throw Object.assign(new Error('This chat was just cleared. Send the message again after it finishes.'), { code: 'bot/busy' })
+          }
           beforePrompt?.()
           const timeZone = validPromptTimeZone(providedTimeZone)
           await ctx.sessionController.prompt({
@@ -2732,6 +2772,7 @@ export function install(rt) {
   // earlier part of its own chat means the current one.
   async function answerQuestion(sessionRef, questionId, answer, requestId) {
     const sessionId = ownThreadTarget(sessionRef) ?? sessionRef
+    assertAnswerable(sessionId)
     const question = rt.own(state.questions, sessionId)
     if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
     const reply = questionReply(question, answer)
@@ -2743,6 +2784,7 @@ export function install(rt) {
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
+        assertAnswerable(sessionId)
         await rt.sendDirectContinuation({
           sessionId,
           workId: coordinationSource.coordWorkId,
@@ -2754,12 +2796,31 @@ export function install(rt) {
       } else {
         await rt.ensureCapabilities(sessionId, { visible: true })
         const agent = await rt.resolveAgent(sessionId)
+        assertAnswerable(sessionId)
         await rt.drainPendingNotes?.(sessionId, { agent })
+        assertAnswerable(sessionId)
         agent.followup(createUserMessage({ content, source }))
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      state.questions[sessionId] ??= question
+      // Only a committed clear owns the card for good: while a clear is merely in
+      // progress (or fails), the claimed card goes back so a waiter is not stranded.
+      if (retiredByClear(sessionId)) {
+        // The committed clear owns the claimed card: settle its waiter the way
+        // closeClearedPendingCards does, or the ask stays pending for good.
+        try {
+          rt.closeCard?.(sessionId, question, 'dismissed', undefined, { record: false })
+        } catch (closeError) {
+          rt.warn('ds-bot: pending question of %s not closed: %s', sessionId, closeError)
+        }
+        try {
+          rt.resolveUserQuestionWait?.({ sessionId, kind: 'question', cardId: questionId, callId: question.callId, status: 'cancelled', resolution: { dismissed: true } })
+        } catch (waitError) {
+          rt.warn('ds-bot: pending question of %s not resolved: %s', sessionId, waitError)
+        }
+      } else {
+        state.questions[sessionId] ??= question
+      }
       throw error
     }
     resolveUserQuestionWait({
@@ -2776,6 +2837,7 @@ export function install(rt) {
 
   async function answerView(sessionRef, viewId, action, values, requestId) {
     const sessionId = ownThreadTarget(sessionRef) ?? sessionRef
+    assertAnswerable(sessionId)
     const pending = rt.own(state.views, sessionId)
     if (pending === undefined || pending.id !== viewId) throw Object.assign(new Error('This view is no longer open'), { code: 'bot/stale' })
     const checked = validateViewAnswer(pending.view, action, values)
@@ -2786,20 +2848,26 @@ export function install(rt) {
     // Claim the view before queueing so a second answer is refused.
     delete state.views[sessionId]
     let consumed = false
+    let issueStarted = false
     let issueReportResult
     try {
       await rt.ensureCapabilities(sessionId, { visible: true })
       const agent = await rt.resolveAgent(sessionId)
+      assertAnswerable(sessionId)
       if (pending.issueDraft !== undefined && action === PUBLISH_ISSUE && checked.confirmed === true) {
         // Persist the claim before sending a write that cannot be safely retried.
+        assertAnswerable(sessionId)
         await rt.save({ required: true })
         consumed = true
+        assertAnswerable(sessionId)
+        issueStarted = true
         issueReportResult = await rt.settleIssueReport(sessionId, pending.issueDraft)
         reply.text = JSON.stringify({ ...JSON.parse(reply.text), issueReportResult })
       }
       const content = [{ type: 'text', text: reply.text }]
       const source = { ...reply.source, ...coordinationSource, ...(requestId === undefined ? {} : { rpcId: requestId }) }
       if (coordinationSource.coordDirectContinuation === true && typeof rt.sendDirectContinuation === 'function') {
+        assertAnswerable(sessionId)
         await rt.sendDirectContinuation({
           sessionId,
           workId: coordinationSource.coordWorkId,
@@ -2810,11 +2878,42 @@ export function install(rt) {
         })
       } else {
         await rt.drainPendingNotes?.(sessionId, { agent })
+        assertAnswerable(sessionId)
         agent.followup(createUserMessage({ content, source }))
         await ctx.sessions.flush(agent.session)
       }
     } catch (error) {
-      if (!consumed) state.views[sessionId] ??= pending
+      const retired = retiredByClear(sessionId)
+      if (retired) {
+        // The committed clear owns the claimed view: close the card the way
+        // closeClearedPendingCards does.
+        try {
+          rt.closeCard?.(sessionId, pending, 'dismissed', undefined, { record: false })
+        } catch (closeError) {
+          rt.warn('ds-bot: pending view of %s not closed: %s', sessionId, closeError)
+        }
+        // An already-published issue keeps its real outcome for the work; a
+        // dismissal would invite a duplicate publish.
+        const published = consumed && issueStarted && issueReportResult !== undefined
+        try {
+          rt.resolveUserQuestionWait?.(published
+            ? { sessionId, kind: 'view', cardId: viewId, callId: pending.callId, status: 'resolved', resolution: { action, values, issueReportResult } }
+            : { sessionId, kind: 'view', cardId: viewId, callId: pending.callId, status: 'cancelled', resolution: { dismissed: true } })
+        } catch (waitError) {
+          rt.warn('ds-bot: pending view of %s not resolved: %s', sessionId, waitError)
+        }
+      } else if (!consumed || !issueStarted) {
+        state.views[sessionId] ??= pending
+        if (consumed) {
+          // Undo the persisted claim too, so a restart keeps the card when the clear
+          // did not commit and the issue was never published.
+          try {
+            await rt.save()
+          } catch (saveError) {
+            rt.warn('ds-bot: restored view card of %s not saved: %s', sessionId, saveError)
+          }
+        }
+      }
       throw error
     }
     resolveUserQuestionWait({

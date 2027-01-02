@@ -17,7 +17,7 @@ export function KeptPrivateSection({ roster, actions, run, Section, Row }) {
     if (readOnly) return
     if (confirming !== entry.id) { setConfirming(entry.id); return }
     setConfirming(null)
-    void run(actions.releasePrivate(entry.id))
+    void run(actions.sideCall('private-release', { id: entry.id }))
   }
   return h(Section, { title: t('Closed after deletion · {count}', { count: kept.length }) },
     kept.map(entry => h(Row, {

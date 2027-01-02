@@ -1053,6 +1053,23 @@ var init_zh = __esm({
       "A copy with the same job and model, and fresh memory.": "复制分工和模型，记忆从零开始。",
       "Delete {name}?": "删除 {name}？",
       "Delete Bot": "删除 Bot",
+      "Clear chat history": "清空聊天记录",
+      "Clear chat history?": "清空聊天记录？",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "这会永久删除此聊天中的所有消息，包括更早的段落、工具调用和附件。此操作无法撤销。",
+      "Also clear long-term memory": "同时清空长期记忆",
+      "Chat history cleared": "聊天记录已清空",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "聊天已清空，但其长期记忆没能删除。记忆保留在原处，可在该 Bot 的记忆页管理。",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "聊天已清空，其长期记忆已移入归档，但记忆历史的截止记录未能保存。重启后已归档的记忆可能会重新出现在历史记录中。",
+      "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "聊天已清空，但其长期记忆的回滚仍在等待处理，恢复时记忆会重新回到该 Bot。本次不视为已清空。",
+      "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "聊天已清空，但部分侧聊、旁聊卡片或聊天尾文件尚未移除，DS Bot 会在后台重试清理。",
+      "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "聊天已清空，其长期记忆已移入归档，但变更日志的写入未能确认。已归档的记忆不会出现在历史记录中。",
+      "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "聊天已清空，其长期记忆已移入归档，但归档无法登记到该 Bot。归档会保留在磁盘上并保持关闭，直到下次保存。",
+      "Also delete this Bot's saved notes and long-term memory.": "同时删除该 Bot 保存的笔记和长期记忆。",
+      "Clearing…": "正在清空…",
+      "This chat is already being cleared": "这个聊天正在清空",
+      "This chat changed while it was being cleared. Try again.": "清空时聊天发生了变化，请重试。",
+      "This conversation is already moving to a new part": "这个对话正在换到新的一段",
+      "DS Bot is read-only in this window": "当前窗口为只读",
       "Click again to delete. Its chats are archived.": "再点一次删除，它的对话会归档。",
       "{names} will have no admin.": "{names} 将没有管理员。",
       "Pick a model and {name} can start.": "选好模型，{name} 就能开始工作。",
@@ -4072,7 +4089,15 @@ var init_zh = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "插件「$1」未安装在当前配置中。"],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "插件「$1」已在引擎插件中停用。"],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"],
+      [/^This chat is being cleared\. Try again after it finishes\.$/, "这个聊天正在清空，请等清空完成后再试。"],
+      [/^This chat is being cleared\. Send the message again after it finishes\.$/, "这个聊天正在清空，请在清空完成后重新发送消息。"],
+      [/^This chat was just cleared\. Send the message again after it finishes\.$/, "这个聊天刚被清空，请在清空完成后重新发送消息。"],
+      [/^This Bot is being deleted\. Try again after it finishes\.$/, "这个 Bot 正在删除，请等删除完成后再试。"],
+      [/^This chat changed while the side question was being prepared\. Try again\.$/, "准备侧问时聊天发生了变化，请重试。"],
+      [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "这个聊天正在清空，请在清空完成后重新回答卡片。"],
+      [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "这个聊天刚被清空，请在清空完成后重新回答卡片。"],
+      [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "这个 Bot 的记忆正在等待一次被中断的回滚，请稍后再试。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -5912,6 +5937,23 @@ var init_ja = __esm({
       "A copy with the same job and model, and fresh memory.": "役割とモデルを引き継ぎ、メモリを初期化したコピーを作成します。",
       "Delete {name}?": "{name} を削除しますか？",
       "Delete Bot": "Bot を削除",
+      "Clear chat history": "チャット履歴を消去",
+      "Clear chat history?": "チャット履歴を消去しますか？",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "このチャットのすべてのメッセージ（以前のパート、ツール呼び出し、添付ファイルを含む）が完全に削除されます。元に戻すことはできません。",
+      "Also clear long-term memory": "長期記憶も消去",
+      "Chat history cleared": "チャット履歴を消去しました",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "チャットは消去されましたが、長期記憶を削除できませんでした。記憶はそのまま残り、この Bot のメモリページから管理できます。",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "チャットは消去され、長期記憶はアーカイブへ移動されましたが、履歴の区切りを保存できませんでした。再起動後、アーカイブされた記憶が履歴に再び表示される可能性があります。",
+      "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "チャットは消去されましたが、長期記憶のロールバックは保留中で、復旧時に Bot へ戻ります。クリア済みとしては報告されません。",
+      "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "チャットは消去されましたが、一部のサイドチャット、カード、チャットテールファイルをまだ削除できませんでした。DS Bot がバックグラウンドでクリーンアップを再試行します。",
+      "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "チャットは消去され、長期記憶はアーカイブへ移動されましたが、変更ログの書き込みを確認できませんでした。アーカイブされた記憶は履歴に表示されません。",
+      "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "チャットは消去され、長期記憶はアーカイブへ移動されましたが、アーカイブをこの Bot に登録できませんでした。アーカイブはディスク上に残り、次回保存まで閉じられたままになります。",
+      "Also delete this Bot's saved notes and long-term memory.": "この Bot の保存済みメモと長期記憶も削除します。",
+      "Clearing…": "消去中…",
+      "This chat is already being cleared": "このチャットはすでに消去中です",
+      "This chat changed while it was being cleared. Try again.": "消去中にチャットが変更されました。もう一度お試しください。",
+      "This conversation is already moving to a new part": "この会話はすでに新しいパートへ移動中です",
+      "DS Bot is read-only in this window": "このウィンドウは読み取り専用です",
       "Click again to delete. Its chats are archived.": "もう一度クリックすると削除します。チャット履歴はアーカイブされます。",
       "{names} will have no admin.": "{names} の管理者がいなくなります。",
       "Pick a model and {name} can start.": "モデルを選択すると {name} が稼働できるようになります。",
@@ -9308,7 +9350,15 @@ var init_ja = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "プラグイン「$1」はこのプロファイルにインストールされていません。"],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "プラグイン「$1」はエンジンプラグインで無効になっています。"],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"],
+      [/^This chat is being cleared\. Try again after it finishes\.$/, "このチャットは消去中です。完了してからもう一度お試しください。"],
+      [/^This chat is being cleared\. Send the message again after it finishes\.$/, "このチャットは消去中です。完了してからメッセージをもう一度送信してください。"],
+      [/^This chat was just cleared\. Send the message again after it finishes\.$/, "このチャットは先ほど消去されました。完了してからメッセージをもう一度送信してください。"],
+      [/^This Bot is being deleted\. Try again after it finishes\.$/, "この Bot は削除中です。完了してからもう一度お試しください。"],
+      [/^This chat changed while the side question was being prepared\. Try again\.$/, "サイド質問の準備中にチャットが変更されました。もう一度お試しください。"],
+      [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "このチャットは消去中です。完了してからカードにもう一度回答してください。"],
+      [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "このチャットは先ほど消去されました。完了してからカードにもう一度回答してください。"],
+      [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "この Bot のメモリは中断されたロールバックを待っています。しばらくしてからもう一度お試しください。"]
     ];
     DSH_JA = {
       "common": {
@@ -11083,6 +11133,23 @@ var init_ko = __esm({
       "A copy with the same job and model, and fresh memory.": "동일한 역할과 모델을 가지며 메모리는 초기화된 사본을 만듭니다.",
       "Delete {name}?": "{name}을(를) 삭제하시겠습니까?",
       "Delete Bot": "Bot 삭제",
+      "Clear chat history": "채팅 기록 지우기",
+      "Clear chat history?": "채팅 기록을 지울까요?",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "이 채팅의 모든 메시지(이전 단계, 도구 호출, 첨부 파일 포함)가 영구적으로 삭제됩니다. 되돌릴 수 없습니다.",
+      "Also clear long-term memory": "장기 기억도 지우기",
+      "Chat history cleared": "채팅 기록이 삭제되었습니다",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "채팅은 삭제되었지만 장기 기억을 삭제하지 못했습니다. 기억은 그대로 남아 있으며 이 Bot의 기억 페이지에서 관리할 수 있습니다.",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "채팅은 삭제되고 장기 기억은 보관소로 이동되었지만 기억 기록의 기준점을 저장하지 못했습니다. 재시작 후 보관된 기억이 기록에 다시 나타날 수 있습니다.",
+      "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "채팅은 삭제되었지만 장기 기억의 롤백이 아직 대기 중이며 복구 시 Bot으로 돌아옵니다. 삭제 완료로 보고되지 않습니다.",
+      "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "채팅은 삭제되었지만 일부 사이드 채팅, 카드 또는 채팅 테일 파일을 아직 제거하지 못했습니다. DS Bot이 백그라운드에서 정리를 다시 시도합니다.",
+      "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "채팅은 삭제되고 장기 기억은 보관소로 이동되었지만 변경 로그 쓰기를 확인하지 못했습니다. 보관된 기억은 기록에 표시되지 않습니다.",
+      "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "채팅은 삭제되고 장기 기억은 보관소로 이동되었지만 보관소를 이 Bot에 등록하지 못했습니다. 보관소는 디스크에 남아 다음 저장까지 닫힌 상태로 유지됩니다.",
+      "Also delete this Bot's saved notes and long-term memory.": "이 Bot이 저장한 메모와 장기 기억도 삭제합니다.",
+      "Clearing…": "지우는 중…",
+      "This chat is already being cleared": "이 채팅은 이미 지우는 중입니다",
+      "This chat changed while it was being cleared. Try again.": "지우는 중에 채팅이 변경되었습니다. 다시 시도하세요.",
+      "This conversation is already moving to a new part": "이 대화는 이미 새 단계로 이동 중입니다",
+      "DS Bot is read-only in this window": "이 창은 읽기 전용입니다",
       "Click again to delete. Its chats are archived.": "삭제하려면 한 번 더 클릭하세요. 대화 내역은 보관됩니다.",
       "{names} will have no admin.": "{names}에 관리자가 없어집니다.",
       "Pick a model and {name} can start.": "모델을 선택하면 {name}이(가) 작업을 시작할 수 있습니다.",
@@ -14513,7 +14580,15 @@ var init_ko = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
-      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.']
+      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.'],
+      [/^This chat is being cleared\. Try again after it finishes\.$/, "이 채팅은 삭제 중입니다. 완료된 후 다시 시도하세요."],
+      [/^This chat is being cleared\. Send the message again after it finishes\.$/, "이 채팅은 삭제 중입니다. 완료된 후 메시지를 다시 보내세요."],
+      [/^This chat was just cleared\. Send the message again after it finishes\.$/, "이 채팅은 방금 삭제되었습니다. 완료된 후 메시지를 다시 보내세요."],
+      [/^This Bot is being deleted\. Try again after it finishes\.$/, "이 Bot은 삭제 중입니다. 완료된 후 다시 시도하세요."],
+      [/^This chat changed while the side question was being prepared\. Try again\.$/, "사이드 질문을 준비하는 동안 채팅이 변경되었습니다. 다시 시도하세요."],
+      [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "이 채팅은 삭제 중입니다. 완료된 후 카드에 다시 답하세요."],
+      [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "이 채팅은 방금 삭제되었습니다. 완료된 후 카드에 다시 답하세요."],
+      [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "이 Bot의 기억이 중단된 롤백을 기다리고 있습니다. 잠시 후 다시 시도하세요."]
     ];
     DSH_KO = {
       common: {
@@ -16288,6 +16363,23 @@ var init_es = __esm({
       "A copy with the same job and model, and fresh memory.": "Una copia con la misma función y modelo, y la memoria limpia.",
       "Delete {name}?": "¿Eliminar a {name}?",
       "Delete Bot": "Eliminar Bot",
+      "Clear chat history": "Borrar historial del chat",
+      "Clear chat history?": "¿Borrar el historial del chat?",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Esto borra permanentemente todos los mensajes de este chat, incluidas las partes anteriores, llamadas a herramientas y adjuntos. No se puede deshacer.",
+      "Also clear long-term memory": "Borrar también la memoria a largo plazo",
+      "Chat history cleared": "Historial del chat borrado",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "El chat se borró, pero su memoria a largo plazo no se pudo eliminar. La memoria permanece; gestiónala desde la página de memoria de este Bot.",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "El chat se borró y su memoria a largo plazo se movió al archivo, pero no se pudo guardar el corte del historial. Tras reiniciar, la memoria archivada puede volver a aparecer en el historial.",
+      "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "El chat se borró, pero la reversión de su memoria a largo plazo sigue pendiente y la memoria volverá al Bot al recuperarse. No se informa como borrada.",
+      "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "El chat se borró, pero algunos chats laterales, tarjetas o archivos de cola del chat aún no se pudieron eliminar. DS Bot reintentará la limpieza en segundo plano.",
+      "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "El chat se borró y su memoria a largo plazo se movió al archivo, pero no se pudo confirmar la escritura del registro de cambios. La memoria archivada permanece fuera del historial.",
+      "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "El chat se borró y su memoria a largo plazo se movió al archivo, pero el archivo no se pudo registrar en este Bot. El archivo permanece en disco y cerrado hasta la próxima vez que se guarde.",
+      "Also delete this Bot's saved notes and long-term memory.": "También elimina las notas guardadas y la memoria a largo plazo de este Bot.",
+      "Clearing…": "Borrando…",
+      "This chat is already being cleared": "Este chat ya se está borrando",
+      "This chat changed while it was being cleared. Try again.": "El chat cambió mientras se borraba. Inténtalo de nuevo.",
+      "This conversation is already moving to a new part": "Esta conversación ya se está moviendo a una nueva parte",
+      "DS Bot is read-only in this window": "Esta ventana es de solo lectura",
       "Click again to delete. Its chats are archived.": "Haz clic de nuevo para eliminar. Sus chats se archivarán.",
       "{names} will have no admin.": "Sin administrador: {names}.",
       "Pick a model and {name} can start.": "Elige un modelo y {name} podrá empezar.",
@@ -19718,7 +19810,15 @@ var init_es = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "El plugin «$1» no está instalado en este perfil."],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "El plugin «$1» está desactivado en Plugins del motor."],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."],
+      [/^This chat is being cleared\. Try again after it finishes\.$/, "Este chat se está borrando. Inténtalo de nuevo cuando termine."],
+      [/^This chat is being cleared\. Send the message again after it finishes\.$/, "Este chat se está borrando. Vuelve a enviar el mensaje cuando termine."],
+      [/^This chat was just cleared\. Send the message again after it finishes\.$/, "Este chat se acaba de borrar. Vuelve a enviar el mensaje cuando termine."],
+      [/^This Bot is being deleted\. Try again after it finishes\.$/, "Este Bot se está eliminando. Inténtalo de nuevo cuando termine."],
+      [/^This chat changed while the side question was being prepared\. Try again\.$/, "El chat cambió mientras se preparaba la pregunta lateral. Inténtalo de nuevo."],
+      [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "Este chat se está borrando. Vuelve a responder la tarjeta cuando termine."],
+      [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "Este chat se acaba de borrar. Vuelve a responder la tarjeta cuando termine."],
+      [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "La memoria de este Bot está esperando una reversión interrumpida. Inténtalo de nuevo en un momento."]
     ];
     DSH_ES = {
       common: {
@@ -21482,6 +21582,23 @@ var init_fr = __esm({
       "A copy with the same job and model, and fresh memory.": "Crée une copie avec le même rôle et le même modèle, mais une mémoire vierge.",
       "Delete {name}?": "Supprimer {name} ?",
       "Delete Bot": "Supprimer le Bot",
+      "Clear chat history": "Effacer l’historique du chat",
+      "Clear chat history?": "Effacer l’historique du chat ?",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Cela supprime définitivement tous les messages de ce chat, y compris les parties précédentes, les appels d’outils et les pièces jointes. Action irréversible.",
+      "Also clear long-term memory": "Effacer aussi la mémoire à long terme",
+      "Chat history cleared": "Historique du chat effacé",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Le chat a été effacé, mais sa mémoire à long terme n’a pas pu être supprimée. La mémoire reste en place ; gérez-la depuis la page de mémoire de ce Bot.",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "Le chat a été effacé et sa mémoire à long terme déplacée dans les archives, mais la borne de l’historique n’a pas pu être enregistrée. Après un redémarrage, la mémoire archivée peut réapparaître dans l’historique.",
+      "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "Le chat a été effacé, mais l’annulation de sa mémoire à long terme est toujours en attente et la mémoire reviendra au Bot lors de la récupération. Elle n’est pas signalée comme effacée.",
+      "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "Le chat a été effacé, mais certains chats latéraux, cartes ou fichiers de fin de chat n’ont pas encore pu être supprimés. DS Bot réessaiera le nettoyage en arrière-plan.",
+      "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "Le chat a été effacé et sa mémoire à long terme déplacée dans les archives, mais l’écriture du journal des modifications n’a pas pu être confirmée. La mémoire archivée reste hors de l’historique.",
+      "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "Le chat a été effacé et sa mémoire à long terme déplacée dans les archives, mais les archives n’ont pas pu être enregistrées pour ce Bot. Les archives restent sur le disque et fermées jusqu’à la prochaine sauvegarde.",
+      "Also delete this Bot's saved notes and long-term memory.": "Supprime aussi les notes enregistrées et la mémoire à long terme de ce Bot.",
+      "Clearing…": "Effacement…",
+      "This chat is already being cleared": "Ce chat est déjà en cours d’effacement",
+      "This chat changed while it was being cleared. Try again.": "Le chat a changé pendant l’effacement. Réessayez.",
+      "This conversation is already moving to a new part": "Cette conversation est déjà en cours de déplacement vers une nouvelle partie",
+      "DS Bot is read-only in this window": "Cette fenêtre est en lecture seule",
       "Click again to delete. Its chats are archived.": "Cliquez à nouveau pour supprimer. Ses discussions seront archivées.",
       "{names} will have no admin.": "Sans admin ensuite : {names}.",
       "Pick a model and {name} can start.": "Choisissez un modèle pour que {name} puisse commencer.",
@@ -24878,7 +24995,15 @@ var init_fr = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "L’extension « $1 » n’est pas installée dans ce profil."],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "L’extension « $1 » est désactivée dans Extensions du moteur."],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."],
+      [/^This chat is being cleared\. Try again after it finishes\.$/, "Ce chat est en cours d’effacement. Réessayez une fois terminé."],
+      [/^This chat is being cleared\. Send the message again after it finishes\.$/, "Ce chat est en cours d’effacement. Renvoyez le message une fois terminé."],
+      [/^This chat was just cleared\. Send the message again after it finishes\.$/, "Ce chat vient d’être effacé. Renvoyez le message une fois terminé."],
+      [/^This Bot is being deleted\. Try again after it finishes\.$/, "Ce Bot est en cours de suppression. Réessayez une fois terminé."],
+      [/^This chat changed while the side question was being prepared\. Try again\.$/, "Le chat a changé pendant la préparation de la question latérale. Réessayez."],
+      [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "Ce chat est en cours d’effacement. Répondez à nouveau à la carte une fois terminé."],
+      [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "Ce chat vient d’être effacé. Répondez à nouveau à la carte une fois terminé."],
+      [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "La mémoire de ce Bot attend une annulation interrompue. Réessayez dans un instant."]
     ];
     DSH_FR = {
       "common": {
@@ -26653,6 +26778,23 @@ var init_de = __esm({
       "A copy with the same job and model, and fresh memory.": "Eine Kopie mit derselben Aufgabe und demselben Modell, aber leerem Gedächtnis.",
       "Delete {name}?": "{name} löschen?",
       "Delete Bot": "Bot löschen",
+      "Clear chat history": "Chatverlauf löschen",
+      "Clear chat history?": "Chatverlauf löschen?",
+      "This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.": "Dadurch werden alle Nachrichten in diesem Chat dauerhaft gelöscht, einschließlich früherer Teile, Tool-Aufrufe und Anhänge. Dies kann nicht rückgängig gemacht werden.",
+      "Also clear long-term memory": "Auch Langzeitgedächtnis löschen",
+      "Chat history cleared": "Chatverlauf gelöscht",
+      "The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.": "Der Chat wurde gelöscht, aber sein Langzeitgedächtnis konnte nicht gelöscht werden. Das Gedächtnis bleibt bestehen; verwalten Sie es über die Gedächtnisseite dieses Bots.",
+      "The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.": "Der Chat wurde gelöscht und sein Langzeitgedächtnis ins Archiv verschoben, aber die Trennmarke für den Verlauf konnte nicht gespeichert werden. Nach einem Neustart kann das archivierte Gedächtnis wieder im Verlauf erscheinen.",
+      "The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.": "Der Chat wurde gelöscht, aber der Rollback seines Langzeitgedächtnisses steht noch aus und wird bei der Wiederherstellung zum Bot zurückkehren. Er wird nicht als gelöscht gemeldet.",
+      "The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.": "Der Chat wurde gelöscht, aber einige Seitenchats, Karten oder Chat-Tail-Dateien konnten noch nicht entfernt werden. DS Bot versucht die Bereinigung im Hintergrund erneut.",
+      "The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.": "Der Chat wurde gelöscht und sein Langzeitgedächtnis ins Archiv verschoben, aber der Schreibvorgang ins Änderungsprotokoll konnte nicht bestätigt werden. Das archivierte Gedächtnis bleibt aus dem Verlauf heraus.",
+      "The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.": "Der Chat wurde gelöscht und sein Langzeitgedächtnis ins Archiv verschoben, aber das Archiv konnte nicht für diesen Bot registriert werden. Das Archiv bleibt auf der Festplatte und geschlossen bis zum nächsten Speichern.",
+      "Also delete this Bot's saved notes and long-term memory.": "Löscht auch die gespeicherten Notizen und das Langzeitgedächtnis dieses Bots.",
+      "Clearing…": "Wird gelöscht…",
+      "This chat is already being cleared": "Dieser Chat wird bereits gelöscht",
+      "This chat changed while it was being cleared. Try again.": "Der Chat hat sich beim Löschen geändert. Versuche es erneut.",
+      "This conversation is already moving to a new part": "Dieses Gespräch wechselt bereits zu einem neuen Teil",
+      "DS Bot is read-only in this window": "Dieses Fenster ist schreibgeschützt",
       "Click again to delete. Its chats are archived.": "Zum Löschen erneut klicken. Seine Chats werden archiviert.",
       "{names} will have no admin.": "Danach ohne Admin: {names}.",
       "Pick a model and {name} can start.": "Wähle ein Modell, damit {name} starten kann.",
@@ -30083,7 +30225,15 @@ var init_de = __esm({
       // Plugins (plugins/index.js on the host)
       [/^Plugin "(.+)" is not installed in this profile\.$/, "Das Plugin „$1“ ist in diesem Profil nicht installiert."],
       [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "Das Plugin „$1“ ist in den Engine-Plugins deaktiviert."],
-      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."]
+      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."],
+      [/^This chat is being cleared\. Try again after it finishes\.$/, "Dieser Chat wird gerade gelöscht. Versuchen Sie es nach dem Abschluss erneut."],
+      [/^This chat is being cleared\. Send the message again after it finishes\.$/, "Dieser Chat wird gerade gelöscht. Senden Sie die Nachricht nach dem Abschluss erneut."],
+      [/^This chat was just cleared\. Send the message again after it finishes\.$/, "Dieser Chat wurde gerade gelöscht. Senden Sie die Nachricht nach dem Abschluss erneut."],
+      [/^This Bot is being deleted\. Try again after it finishes\.$/, "Dieser Bot wird gerade gelöscht. Versuchen Sie es nach dem Abschluss erneut."],
+      [/^This chat changed while the side question was being prepared\. Try again\.$/, "Der Chat hat sich während der Vorbereitung der Seitenfrage geändert. Versuchen Sie es erneut."],
+      [/^This chat is being cleared\. Answer the card again after it finishes\.$/, "Dieser Chat wird gerade gelöscht. Beantworten Sie die Karte nach dem Abschluss erneut."],
+      [/^This chat was just cleared\. Answer the card again after it finishes\.$/, "Dieser Chat wurde gerade gelöscht. Beantworten Sie die Karte nach dem Abschluss erneut."],
+      [/^This Bot's memory is waiting for an interrupted rollback\. Try again shortly\.$/, "Das Gedächtnis dieses Bots wartet auf ein unterbrochenes Rollback. Versuchen Sie es in Kürze erneut."]
     ];
     DSH_DE = {
       common: {
@@ -44037,6 +44187,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       openSideChat(sessionId, value?.chatId);
       return value;
     },
+    // One host request, then a roster pull. On-demand pages use this for their own
+    // endpoints instead of keeping a wrapper in the eager actions object.
     sideCall: (name, body) => after(call2(name, body)),
     askSide: (sessionId, chatId, text) => after(call2("side-ask", { sessionId, chatId, text })),
     cancelSide: (chatId, entryId) => after(call2("side-cancel", { chatId, entryId })),
@@ -44223,8 +44375,6 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
     deleteBot: (id) => after(call2("delete-bot", { id })),
-    releasePrivate: (id) => after(call2("private-release", { id })),
-    duplicateBot: (id) => after(call2("duplicate-bot", { id })),
     setPrefs: (prefs) => after(Promise.resolve(call2("set-prefs", prefs)).then((res) => {
       if (prefs !== null && typeof prefs === "object" && ("settingsExpanded" in prefs || "enterToSend" in prefs || "memoryAutoRecall" in prefs)) {
         roster.set((state) => {
@@ -82919,6 +83069,89 @@ function deleteConsequences(bot, roster) {
   if (orphaned.length === 0) return [];
   return [t("{names} will have no admin.", { names: orphaned.map((room2) => room2.name).join(", ") })];
 }
+function ClearHistoryDialog({ open, bot, roster, actions, onClose }) {
+  const [busy, setBusy] = (0, import_react65.useState)(false);
+  const [clearMemory, setClearMemory] = (0, import_react65.useState)(false);
+  const memoryAvailable = roster?.memory !== false;
+  const [error, setError] = (0, import_react65.useState)("");
+  const [partial, setPartial] = (0, import_react65.useState)(void 0);
+  const [cleanupPending, setCleanupPending] = (0, import_react65.useState)(false);
+  (0, import_react65.useEffect)(() => {
+    if (!open) return;
+    setBusy(false);
+    setClearMemory(false);
+    setError("");
+    setPartial(void 0);
+    setCleanupPending(false);
+  }, [open, bot.id]);
+  const close = () => {
+    if (busy) return;
+    onClose?.();
+    if (partial || cleanupPending) actions.closeSettings?.();
+  };
+  const confirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.sideCall("clear-bot-history", { botId: bot.id, ...memoryAvailable && clearMemory ? { clearMemory: true } : {} });
+      setBusy(false);
+      const memoryPartial = memoryAvailable && clearMemory && result?.memoryCleared === false;
+      const pendingCleanup = result?.cleanupPending === true;
+      if (memoryPartial || pendingCleanup) {
+        actions.openSession?.(result?.sessionId ?? bot.id);
+        setPartial(memoryPartial ? result?.memoryClearFailure ?? (result?.memoryArchived === true ? "cutoff" : "in-place") : void 0);
+        setCleanupPending(pendingCleanup);
+        return;
+      }
+      onClose?.();
+      actions.closeSettings?.();
+      actions.openSession?.(result?.sessionId ?? bot.id);
+    } catch (failure) {
+      setBusy(false);
+      setError(hostText(failure?.message ?? String(failure)));
+    }
+  };
+  return (0, import_react65.createElement)(
+    Dialog,
+    {
+      open,
+      variant: "confirm",
+      portal: true,
+      title: partial || cleanupPending ? t("Chat history cleared") : t("Clear chat history?"),
+      onClose: close,
+      busy,
+      footer: partial || cleanupPending ? [
+        (0, import_react65.createElement)("button", { key: "close", type: "button", className: "bt-soft bt-soft-sm", onClick: close }, t("Close"))
+      ] : [
+        (0, import_react65.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: close }, t("Cancel")),
+        (0, import_react65.createElement)("button", { key: "confirm", type: "button", className: "bt-soft bt-soft-sm bt-danger-btn", disabled: busy, onClick: () => {
+          void confirm();
+        } }, busy ? t("Clearing…") : t("Clear chat history"))
+      ]
+    },
+    partial || cleanupPending ? [
+      partial ? (0, import_react65.createElement)(
+        "p",
+        { key: "memory", style: { margin: 0 } },
+        partial === "registration" ? t("The chat was cleared and its long-term memory moved to the archive, but the archive could not be registered with this Bot. The archive remains on disk and closed until the next save.") : partial === "journal" ? t("The chat was cleared and its long-term memory moved to the archive, but the change log write could not be confirmed. The archived memory is kept out of history.") : partial === "rollback" ? t("The chat was cleared, but its long-term memory rollback is still pending and will return to the Bot on recovery. It is not reported as cleared.") : partial === "cutoff" ? t("The chat was cleared and its long-term memory moved to the archive, but its history cutoff could not be saved. After a restart the archived memory may reappear in history.") : t("The chat was cleared, but its long-term memory could not be deleted. The memory stays in place; manage it from this Bot's memory page.")
+      ) : null,
+      cleanupPending ? (0, import_react65.createElement)("p", { key: "cleanup", style: { margin: 0 } }, t("The chat was cleared, but some side chats, aside cards, or chat tail files could not be removed yet. DS Bot will retry the cleanup in the background.")) : null
+    ] : (0, import_react65.createElement)(
+      "div",
+      { style: { padding: "10px 16px 0", display: "flex", flexDirection: "column", gap: 12 } },
+      (0, import_react65.createElement)("p", { style: { margin: 0 } }, t("This permanently deletes all messages in this chat, including earlier parts, tool calls, and attachments. It cannot be undone.")),
+      memoryAvailable ? (0, import_react65.createElement)(SwitchRow, {
+        label: t("Also clear long-term memory"),
+        hint: t("Also delete this Bot's saved notes and long-term memory."),
+        on: clearMemory,
+        disabled: busy,
+        onChange: setClearMemory
+      }) : null,
+      error !== "" ? (0, import_react65.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null
+    )
+  );
+}
 function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const readOnly = Boolean(roster?.readOnly);
   const [editing, setEditing] = (0, import_react65.useState)(false);
@@ -82926,6 +83159,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const [confirming, setConfirming] = (0, import_react65.useState)(false);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const [savingPreset, setSavingPreset] = (0, import_react65.useState)(false);
+  const [clearOpen, setClearOpen] = (0, import_react65.useState)(false);
   const closeEditor = (0, import_react65.useCallback)(() => setEditing(false), []);
   (0, import_react65.useEffect)(() => {
     if (!confirming) return void 0;
@@ -82946,7 +83180,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     setSavingPreset(true);
     void Promise.resolve(run2(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false));
   };
-  const duplicate = () => readOnly ? void 0 : run2(actions.duplicateBot(bot.id).then((copy2) => actions.openSession(copy2.id)));
+  const duplicate = () => readOnly ? void 0 : run2(actions.sideCall("duplicate-bot", { id: bot.id }).then((copy2) => actions.openSession(copy2.id)));
   const remove = () => {
     if (readOnly) return;
     if (confirming) void run2(actions.deleteBot(bot.id));
@@ -83113,6 +83347,14 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         (0, import_react65.createElement)("span", { className: "bt-set-copy" }, (0, import_react65.createElement)("span", { className: "bt-bs-label" }, t("Duplicate")), (0, import_react65.createElement)("span", { className: "bt-set-hint" }, t("A copy with the same job and model, and fresh memory."))),
         (0, import_react65.createElement)("span", { className: "bt-chevron" }, (0, import_react65.createElement)(ChevronRightIcon))
       ),
+      (0, import_react65.createElement)(
+        "button",
+        { type: "button", className: "bt-set-row bt-bs-row bt-bs-danger", disabled: readOnly, onClick: () => {
+          if (!readOnly) setClearOpen(true);
+        } },
+        (0, import_react65.createElement)("span", { className: "bt-set-copy" }, (0, import_react65.createElement)("span", { className: "bt-bs-label" }, t("Clear chat history"))),
+        (0, import_react65.createElement)("span", { className: "bt-chevron" }, (0, import_react65.createElement)(ChevronRightIcon))
+      ),
       isMainBot2 ? null : (0, import_react65.createElement)(
         "button",
         { type: "button", className: "bt-set-row bt-bs-row bt-bs-danger", disabled: readOnly, "data-confirm": confirming || void 0, onClick: remove },
@@ -83124,7 +83366,8 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         ),
         (0, import_react65.createElement)("span", { className: "bt-chevron" }, (0, import_react65.createElement)(ChevronRightIcon))
       )
-    )
+    ),
+    (0, import_react65.createElement)(ClearHistoryDialog, { open: clearOpen, bot, roster, actions, onClose: () => setClearOpen(false) })
   );
 }
 var BOT_SETTINGS_CSS = `
@@ -104785,7 +105028,7 @@ function KeptPrivateSection({ roster, actions, run: run2, Section: Section2, Row
       return;
     }
     setConfirming(null);
-    void run2(actions.releasePrivate(entry.id));
+    void run2(actions.sideCall("private-release", { id: entry.id }));
   };
   return (0, import_react98.createElement)(
     Section2,
@@ -141677,7 +141920,7 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       room2 ? [t("Group settings"), GearIcon, () => actions.openSettings("groups", room2.id)] : null,
       room2 ? [t("Rename group"), PencilIcon, () => actions.renameBot(room2.id)] : null,
       bot && !isPrivate ? [t("Duplicate"), DuplicateIcon, async () => {
-        const copy2 = await actions.duplicateBot(bot.id);
+        const copy2 = await actions.sideCall("duplicate-bot", { id: bot.id });
         actions.openSession(copy2.id);
       }] : null,
       bot && !isMainBot2 && !isPrivate ? [t("Make Main Bot"), StarLineIcon, () => actions.setMain(bot.id, true)] : null,
