@@ -514,4 +514,11 @@ test('compareFailureRank defines a strict weak order across partial metadata so 
   // Exactly one unambiguous winner across all entries (no entry beats the winner).
   const winners = entries.filter(self => entries.every(other => other === self || compareFailureRank(other, self) <= 0))
   assert.deepEqual(winners, [c])
+
+  // Strictly monotonic structural coordinates (turn / roomSeq) beat optional or skewed wall-clock time.
+  const olderClocked = { partTier: 1, roomSeq: 4, rangeTo: 5, callSeq: 10, turn: 1, open: false, time: 1700000010000, at: 0, order: 1 }
+  const newerUntimed = { partTier: 1, roomSeq: 9, rangeTo: 10, callSeq: 20, turn: 2, open: true, time: undefined, at: 0, order: 2 }
+  const newerSkewed = { partTier: 1, roomSeq: 9, rangeTo: 10, callSeq: 20, turn: 2, open: true, time: 1700000000000, at: 0, order: 2 }
+  assert.ok(compareFailureRank(newerUntimed, olderClocked) > 0, 'newer round without wall-clock time must outrank older timestamped round')
+  assert.ok(compareFailureRank(newerSkewed, olderClocked) > 0, 'newer round with backward clock skew must outrank older round')
 })

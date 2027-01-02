@@ -20,12 +20,12 @@ function rankKey(rank) {
   return [
     rank.partTier ?? 1,
     ...rankNumber(rank.partOrder),
-    ...rankNumber(rank.time),
+    ...rankNumber(rank.turn),
+    ...rankNumber(rank.callSeq),
     ...rankNumber(rank.roomSeq),
     ...rankNumber(rank.rangeTo),
     ...rankNumber(rank.rangeFrom),
-    ...rankNumber(rank.callSeq),
-    ...rankNumber(rank.turn),
+    ...rankNumber(rank.time),
     rank.open === true ? 1 : 0,
     Number.isFinite(rank.at) ? rank.at : -1,
     // On a metadata-free cross-instance tie (e.g. an older page prepended later

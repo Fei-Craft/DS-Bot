@@ -2335,3 +2335,104 @@ test('recoverNewPart for a group member shares groupNewPartLocks and blocks forc
   assert.equal(res.ok, true)
   assert.equal(res.value.switched.length, 1)
 })
+
+test('recoverGroupNewPart force refuses bot/room-busy before stopMemberWork when isRoomStarting is true', async (t) => {
+  const host = openGroupHost(t)
+  let stopCalls = 0
+  const origStop = host.rt.stopMemberWork
+  host.rt.stopMemberWork = async (...args) => {
+    stopCalls += 1
+    return origStop(...args)
+  }
+  t.after(() => { host.rt.stopMemberWork = origStop })
+
+  // 1. Entry guard when round.starting is already true
+  host.rt.roomProgress.set('round-starting-entry', { roomId: 'r1', starting: true, closed: false, slots: [], started: [] })
+  try {
+    const res = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+    assert.equal(res.ok, false)
+    assert.equal(res.error?.code, 'bot/room-busy')
+    assert.equal(stopCalls, 0, 'must reject before stopping member when room is starting')
+  } finally {
+    host.rt.roomProgress.delete('round-starting-entry')
+  }
+
+  // 2. Race guard when round.starting flips true while awaiting resolveAgent
+  const origResolve = host.rt.resolveAgent
+  host.rt.live.set('g-b2-1', { turn: 4, since: Date.now() })
+  host.rt.resolveAgent = async (id, ...rest) => {
+    const agent = await origResolve(id, ...rest)
+    if (id === 'g-b2-1') {
+      host.rt.roomProgress.set('round-starting-race', { roomId: 'r1', starting: true, closed: false, slots: [], started: [] })
+    }
+    return agent
+  }
+  try {
+    const res = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+    assert.equal(res.ok, false)
+    assert.equal(res.error?.code, 'bot/room-busy')
+    assert.equal(stopCalls, 0, 'must re-check isRoomStarting immediately before stopMemberForForce')
+  } finally {
+    host.rt.resolveAgent = origResolve
+    host.rt.live.delete('g-b2-1')
+    host.rt.roomProgress.delete('round-starting-race')
+  }
+})
+
+test('private-chat force recoverNewPart serializes concurrent calls and fences post-stop leftover sweeps', async (t) => {
+  const host = openGroupHost(t)
+  const dmId = host.rt.chatOf('b2')
+  const dmAgent = host.agents.get(dmId)
+  // 1. Concurrent force recoverNewPart calls on the same DM bot are serialized by privateNewPartLocks.
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const origResolve = host.rt.resolveAgent
+  let firstCall = true
+  host.rt.resolveAgent = async (id, ...rest) => {
+    if (id === dmId && firstCall) {
+      firstCall = false
+      entered.resolve()
+      await gate.promise
+    }
+    return origResolve(id, ...rest)
+  }
+  const first = host.rt.recoverNewPart('b2', dmId, { manual: true, clean: true, force: true })
+  await entered.promise
+  await assert.rejects(
+    host.rt.recoverNewPart('b2', dmId, { manual: true, clean: true, force: true }),
+    /already moving to a new part/,
+  )
+  gate.resolve()
+  const moved = await first
+  assert.match(moved.sessionId, /^fresh-/)
+  host.rt.resolveAgent = origResolve
+
+  // 2. When stopChat settles true and a newer DM turn starts before continuation resumes,
+  //    stopPrivateChatForForce must not cancel the newer turn or run an unscoped leftover sweep.
+  const host2 = openGroupHost(t)
+  const dm2 = host2.rt.chatOf('b2')
+  const dmAgent2 = host2.agents.get(dm2)
+  let cancelCalls = 0
+  let jobSweeps = 0
+  let approvalCancels = 0
+  dmAgent2.status = 'running'
+  dmAgent2.cancel = () => { cancelCalls += 1 }
+  host2.rt.live.set(dm2, { turn: 1, since: Date.now() })
+  host2.rt.stopChat = async () => {
+    // Old turn stopped cleanly, then a newer turn immediately started on the same session.
+    host2.rt.live.set(dm2, { turn: 2, since: Date.now() })
+    dmAgent2.status = 'running'
+    return true
+  }
+  host2.rt.stopSessionJobs = async () => { jobSweeps += 1 }
+  host2.rt.cancelApprovals = () => { approvalCancels += 1 }
+  await assert.rejects(
+    host2.rt.recoverNewPart('b2', dm2, { manual: true, clean: true, force: true }),
+    err => err?.code === 'bot/stop-unconfirmed',
+  )
+  assert.equal(cancelCalls, 0, 'must not cancel a newer post-stop live turn')
+  assert.equal(jobSweeps, 0, 'must not run an unscoped job sweep after scoped stopChat succeeded')
+  assert.equal(approvalCancels, 0, 'must not run an unscoped approval cancel after scoped stopChat succeeded')
+  host2.rt.live.delete(dm2)
+  void dmAgent
+})

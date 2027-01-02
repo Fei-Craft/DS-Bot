@@ -16,6 +16,7 @@ import { callMark } from '../call-mark.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { executionRoomId } from '../threads.js'
 import { createTrackedMap, createTrackedObject } from '../live-versions.js'
+import { isProviderGateRewritten } from '../provider-gate.js'
 import { output, toolNamesOf } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
@@ -2231,12 +2232,31 @@ export function install(rt) {
     for (const ch of String(botId)) hash = ((hash << 5) - hash + ch.charCodeAt(0)) | 0
     return `dsbot-${(hash >>> 0).toString(16)}`
   }
+  // Resolve internal driver tools across both native and Code Mode roots: CodeModeRegistry.get()
+  // only exposes control-plane tools on the model-facing direct surface, while getRegistration()
+  // resolves scoped tool registrations without exposing helpers directly to the model.
+  const resolveDriverTool = (name, agent) => {
+    if (typeof ctx.tools?.getRegistration === 'function') {
+      try { return ctx.tools.getRegistration(name, agent) } catch { return undefined }
+    }
+    if (typeof ctx.tools?.registered === 'function') {
+      try {
+        const res = ctx.tools.registered(name, agent)
+        if (Array.isArray(res)) {
+          const found = res.find(tool => tool?.name === name)
+          if (found !== undefined) return found
+        } else if (res !== undefined) {
+          return res
+        }
+      } catch {}
+    }
+    try { return ctx.tools?.get?.(name, agent) } catch { return undefined }
+  }
   // The registered tool's schema decides whether a session argument is legal —
   // some driver inputs deny unknown fields, so nothing is injected without it.
   const injectDriverSession = (exec, call, botId) => {
     if (call.provider !== 'cua-driver' || DRIVER_REFUSED.has(call.method)) return
-    let def
-    try { def = ctx.tools?.get?.(exec.name, exec.agent) } catch { return }
+    const def = exec.definition ?? resolveDriverTool(exec.name, exec.agent)
     const props = def?.inputSchema?.properties ?? def?.parameters?.properties ?? def?.schema?.properties
     if (props === null || typeof props !== 'object' || !('session' in props)) return
     exec.arguments = { ...(exec.arguments ?? {}), session: driverSessionOf(botId) }
@@ -2250,14 +2270,16 @@ export function install(rt) {
   const startDriverSession = async (exec, key) => {
     driverSessionSeen.delete(key)
     if (key !== '') driverCursorOff.delete(key)
-    const tool = ctx.tools?.get?.('cua_driver_native__start_session', exec.agent)
-    if (typeof tool?.execute !== 'function') return
+    const tool = resolveDriverTool('cua_driver_native__start_session', exec.agent)
+    if (typeof tool?.execute !== 'function') return false
     try {
       const result = await tool.execute(key === '' ? {} : { session: key }, exec)
       if (!exec.signal?.aborted && result?.isError !== true) {
         driverSessionSeen.set(key, Date.now())
+        return true
       }
     } catch {}
+    return false
   }
   const ensureDriverSession = async (exec, call) => {
     if (call.method === 'start_session' || call.method === 'end_session') return
@@ -2276,7 +2298,7 @@ export function install(rt) {
   const ensureDriverCursorOff = async (exec, botId) => {
     const session = driverSessionOf(botId)
     if (driverCursorOff.has(session)) return
-    const tool = ctx.tools?.get?.('cua_driver_native__set_agent_cursor_enabled', exec.agent)
+    const tool = resolveDriverTool('cua_driver_native__set_agent_cursor_enabled', exec.agent)
     if (typeof tool?.execute !== 'function') return
     try {
       const result = await tool.execute({ session, enabled: false }, exec)
@@ -2287,7 +2309,7 @@ export function install(rt) {
   }
   const driverCursorPoint = async (exec, botId) => {
     try {
-      const out = await ctx.tools?.get?.('cua_driver_native__get_agent_cursor_state', exec.agent)?.execute({ session: driverSessionOf(botId) }, exec)
+      const out = await resolveDriverTool('cua_driver_native__get_agent_cursor_state', exec.agent)?.execute({ session: driverSessionOf(botId) }, exec)
       const value = out !== null && typeof out === 'object' && 'value' in out ? out.value : out
       const position = value?.position
       return position !== null && typeof position === 'object' && Number.isFinite(position.x) && Number.isFinite(position.y) ? { x: position.x, y: position.y } : undefined
@@ -3279,9 +3301,14 @@ export function install(rt) {
       }
       // DSH hands a failed tool body back as an error envelope, not an exception.
       if (call.provider === 'cua-driver' && isSessionEnded(result)) {
-        await startDriverSession(exec, driverSessionKey(exec))
-        noteStep(botId, { time: started, callId: exec.callId, app: app?.name, action: call.method ?? exec.name, kind: call.kind, ok: false, error: SESSION_RESTARTED })
-        return { ...result, content: [{ type: 'text', text: `Error: ${SESSION_RESTARTED}` }], error: { message: SESSION_RESTARTED, info: COMPUTER_SESSION_RESTARTED_INFO } }
+        const restarted = await startDriverSession(exec, driverSessionKey(exec))
+        if (restarted) {
+          noteStep(botId, { time: started, callId: exec.callId, app: app?.name, action: call.method ?? exec.name, kind: call.kind, ok: false, error: SESSION_RESTARTED })
+          return { ...result, content: [{ type: 'text', text: `Error: ${SESSION_RESTARTED}` }], error: { message: SESSION_RESTARTED, info: COMPUTER_SESSION_RESTARTED_INFO } }
+        }
+        const errText = String(result.error?.message ?? result.content?.map?.(part => part?.text).join(' ') ?? 'session has ended').slice(0, 200)
+        noteStep(botId, { time: started, callId: exec.callId, app: app?.name, action: call.method ?? exec.name, kind: call.kind, ok: false, error: errText })
+        return result
       }
       // Tool results arrive as an envelope { isError, content, value } — the
       // recorded app identity and screenshot attachment live in `value`.
@@ -3353,7 +3380,7 @@ export function install(rt) {
   })
 
   ctx.on('llm/stream', function normalizeCuaToolCalls(options, next) {
-    if (rt.isCacheAffinityRewritten?.(options) || options.purpose !== undefined || rt.ownRequest?.(options)) return next()
+    if (isProviderGateRewritten(options) || rt.isCacheAffinityRewritten?.(options) || options.purpose !== undefined || rt.ownRequest?.(options)) return next()
     if (!isBotAt(options.sessionId) || !Array.isArray(options.tools) || !options.tools.some(tool => tool?.name === 'cua')) return next()
     return (async function* normalizeCuaStream() {
       const pending = new Map()
