@@ -675,3 +675,34 @@ test('ClaudeEngine.close awaits async WSL removePrivateDir triggered by ClaudeSe
   assert.equal(closeSettled, true)
   assert.deepEqual(removed, ['/home/user/.cache/ds-bot-wsl/dsb-wsl-0123456789abcdef'])
 })
+
+test('WSL launch/terminate scripts guard against cross-boot PGID reuse and removeWslPrivateDir retries skipped cleanups when distro returns', async () => {
+  assert.ok(WSL_LAUNCH_WRAPPER.includes('/proc/sys/kernel/random/boot_id'), 'launch wrapper records kernel boot_id')
+  assert.ok(WSL_TERMINATE_SCRIPT.includes('/proc/sys/kernel/random/boot_id'), 'terminate script compares kernel boot_id')
+  assert.ok(WSL_TERMINATE_SCRIPT.includes('"$rec_boot_id" != "$cur_boot_id"'), 'terminate script refuses to signal across WSL reboots')
+
+  const staleDir = '/home/user/.cache/ds-bot-wsl/dsb-wsl-fedcba9876543210fedcba98'
+  const freshDir = '/home/user/.cache/ds-bot-wsl/dsb-wsl-111122223333444455556666'
+  let running = false
+  const calls = []
+  const execWsl = async (_exe, args) => {
+    calls.push(args)
+    return { ok: true, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+  }
+  await removeWslPrivateDir('UbuntuRetryTest', staleDir, {
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    isDistroRunning: async () => running,
+    execWsl,
+  })
+  assert.equal(calls.length, 0, 'skipped while distro is stopped')
+
+  running = true
+  await removeWslPrivateDir('UbuntuRetryTest', freshDir, {
+    wslExe: 'C:\\Windows\\System32\\wsl.exe',
+    isDistroRunning: async () => running,
+    execWsl,
+  })
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].includes(staleDir), 'previously skipped private dir is drained on next running cleanup')
+  assert.ok(calls[0].includes(freshDir))
+})

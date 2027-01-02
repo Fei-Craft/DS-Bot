@@ -693,7 +693,7 @@ export function install(rt) {
         }
       }
     }
-    const initialFolderOpts = wslFolderOptsFor(model)
+    const initialFolderOpts = wslFolderOptsFor(model) ?? wslFolderOptsFor(workerModel)
     async function cleanFolders(opts = initialFolderOpts) {
       const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir, opts)
       const extras = extraDirs === undefined ? [] : await rt.cleanExtraDirs(extraDirs, opts)
@@ -733,6 +733,12 @@ export function install(rt) {
         ? 'direct'
         : state.prefs?.defaultWorkMode === 'router' ? 'router' : 'direct')
       const executor = workerModel ? await rt.resolveModel(workerModel, modelScope) : undefined
+      assertFoldersCompatibleWithModel(executor, dir, extras)
+      const executorFolderOpts = wslFolderOptsFor(executor)
+      if (executorFolderOpts?.distribution && executorFolderOpts.distribution !== initialFolderOpts?.distribution && executorFolderOpts.distribution !== resolvedFolderOpts?.distribution) {
+        if (dir !== undefined) await rt.cleanWorkDir(dir, executorFolderOpts)
+        if (extras.length > 0) await rt.cleanExtraDirs(extras, executorFolderOpts)
+      }
       const cleanAvatarValue = cleanAvatar(avatar, { engine: model ? rt.localAgentBadge?.(modelRef) : undefined })
       // A thinking level needs a model to resolve against; with none it would be dropped
       // silently, so the create fails before a Session is made.
@@ -1140,26 +1146,34 @@ export function install(rt) {
       : await checkLookup(() => rt.resolveModel(patch.model, lookupScope))
     const workerModel = patch.workerModel ? await checkLookup(() => rt.resolveModel(patch.workerModel, lookupScope)) : undefined
     const effectiveModelForFolders = modelRef === undefined ? (bot.model ?? bot.appliedModel) : (modelRef ?? bot.appliedModel)
-    const effectiveDistro = typeof effectiveModelForFolders === 'string' ? parseWslRoute(effectiveModelForFolders)?.distribution : undefined
-    if (effectiveDistro !== undefined) {
-      const effectiveWorkDir = moving ? workDir : bot.workDir
-      const effectiveExtraDirs = extraDirs === undefined ? (bot.extraDirs ?? []) : extraDirs
+    const effectiveWorkerModelForFolders = patch.workerModel === undefined
+      ? bot.workerModel
+      : (patch.workerModel === null || patch.workerModel === '' ? undefined : workerModel)
+    const effectiveWorkDir = moving ? workDir : bot.workDir
+    const effectiveExtraDirs = extraDirs === undefined ? (bot.extraDirs ?? []) : extraDirs
+    const checkedDistros = new Set()
+    for (const ref of [effectiveModelForFolders, effectiveWorkerModelForFolders]) {
+      const effectiveDistro = typeof ref === 'string' ? parseWslRoute(ref)?.distribution : undefined
+      if (effectiveDistro === undefined) continue
+      const distroKey = effectiveDistro.toLowerCase()
+      if (checkedDistros.has(distroKey)) continue
+      checkedDistros.add(distroKey)
       for (const candidate of [effectiveWorkDir, ...effectiveExtraDirs]) {
         if (typeof candidate !== 'string' || candidate === '') continue
         if (looksLikeWslUncPath(candidate)) {
           const unc = parseWslUncPath(candidate)
           if (unc === null) throw new Error(`Invalid WSL folder path: ${candidate}`)
-          if (unc.distribution.toLowerCase() !== effectiveDistro.toLowerCase()) {
+          if (unc.distribution.toLowerCase() !== distroKey) {
             throw new Error(`Folder ${candidate} belongs to WSL distribution "${unc.distribution}", not "${effectiveDistro}"`)
           }
         }
       }
       if (effectiveDistro !== initialFolderOpts?.distribution) {
         if (typeof effectiveWorkDir === 'string' && effectiveWorkDir !== '') {
-          await rt.cleanWorkDir(effectiveWorkDir, { route: effectiveModelForFolders, distribution: effectiveDistro })
+          await rt.cleanWorkDir(effectiveWorkDir, { route: ref, distribution: effectiveDistro })
         }
         if (effectiveExtraDirs.length > 0) {
-          await rt.cleanExtraDirs(effectiveExtraDirs, { route: effectiveModelForFolders, distribution: effectiveDistro })
+          await rt.cleanExtraDirs(effectiveExtraDirs, { route: ref, distribution: effectiveDistro })
         }
       }
     }

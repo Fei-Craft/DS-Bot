@@ -126,7 +126,8 @@ inner='
     shift 19 2>/dev/null && printf "%s" "$1"
   }
   st=$(read_st "$pid")
-  printf "%s\\n%s\\n%s\\n" "$pid" "$uid" "$st" > "$meta.tmp" && mv -f "$meta.tmp" "$meta" || exit 126
+  boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf "")
+  printf "%s\\n%s\\n%s\\n%s\\n" "$pid" "$uid" "$st" "$boot_id" > "$meta.tmp" && mv -f "$meta.tmp" "$meta" || exit 126
   exec "$@"
 '
 
@@ -144,14 +145,19 @@ def preexec():
   pid = os.getpid()
   uid = os.getuid()
   st = ""
+  boot_id = ""
   try:
     raw = open(f"/proc/{pid}/stat", "r").read()
     rest = raw.rsplit(") ", 1)[1].split()
     st = rest[19]
   except Exception:
     pass
+  try:
+    boot_id = open("/proc/sys/kernel/random/boot_id", "r").read().strip()
+  except Exception:
+    pass
   with open(meta + ".tmp", "w") as f:
-    f.write(f"{pid}\\n{uid}\\n{st}\\n")
+    f.write(f"{pid}\\n{uid}\\n{st}\\n{boot_id}\\n")
   os.replace(meta + ".tmp", meta)
 try:
   p = subprocess.Popen(cmd, preexec_fn=preexec)
@@ -220,12 +226,14 @@ fi
   IFS= read -r pgid || pgid=""
   IFS= read -r rec_uid || rec_uid=""
   IFS= read -r rec_st || rec_st=""
+  IFS= read -r rec_boot_id || rec_boot_id=""
 } < "$meta"
 
 case "$pgid" in
   ''|*[!0-9]*) [ "$remove_dir" = "1" ] && rm -rf -- "$run_dir" 2>/dev/null || true; printf 'GONE\\n'; exit 0 ;;
 esac
-if [ "$pgid" -le 1 ] || [ "$rec_uid" != "$uid" ]; then
+cur_boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf '')
+if [ "$pgid" -le 1 ] || [ "$rec_uid" != "$uid" ] || { [ -n "$rec_boot_id" ] && [ -n "$cur_boot_id" ] && [ "$rec_boot_id" != "$cur_boot_id" ]; }; then
   [ "$remove_dir" = "1" ] && rm -rf -- "$run_dir" 2>/dev/null || true
   printf 'GONE\\n'
   exit 0
@@ -539,7 +547,13 @@ export function runWslProbe({
             : overflowed ? 'probe output limit exceeded'
               : `probe exited${sig !== null ? ` on ${sig}` : code !== null ? ` with code ${code}` : ''}`,
       ))
-      resolve({ ok, timedOut, aborted, overflowed, stdout, stderr, code, signal: sig, error })
+      const done = { ok, timedOut, aborted, overflowed, stdout, stderr, code, signal: sig, error }
+      const teardown = killing ? waitForWslTeardown(child) : undefined
+      if (teardown !== undefined) {
+        void Promise.resolve(teardown).catch(() => {}).finally(() => resolve(done))
+      } else {
+        resolve(done)
+      }
     }
 
     const beginKill = () => {
@@ -624,6 +638,40 @@ chmod 600 "$file" 2>/dev/null || { rm -rf -- "$dir" 2>/dev/null || true; exit 1;
 printf '%s\\0%s\\0' "$dir" "$file"
 `.trim()
 
+const MAX_PENDING_PRIVATE_DIRS_PER_DISTRO = 64
+const pendingPrivateDirs = new Map()
+
+function queuePendingPrivateDir(distribution, dir) {
+  const key = String(distribution ?? '').toLowerCase()
+  if (!key) return
+  let set = pendingPrivateDirs.get(key)
+  if (!set) {
+    set = new Set()
+    pendingPrivateDirs.set(key, set)
+  }
+  set.add(dir)
+  while (set.size > MAX_PENDING_PRIVATE_DIRS_PER_DISTRO) {
+    set.delete(set.values().next().value)
+  }
+}
+
+async function drainPendingPrivateDirs(distribution, { exe, env, execWsl, excludeDir } = {}) {
+  const key = String(distribution ?? '').toLowerCase()
+  const set = pendingPrivateDirs.get(key)
+  if (!set || set.size === 0) return
+  const targets = [...set].filter(d => d !== excludeDir && isValidWslMetaDir(d))
+  if (targets.length === 0) return
+  const res = await execWsl(
+    exe,
+    ['-d', distribution, '--exec', '/bin/sh', '-c', 'for d in "$@"; do [ -d "$d" ] && [ ! -L "$d" ] && rm -rf -- "$d"; done', '--', ...targets],
+    { timeoutMs: WSL_TEMPFILE_TIMEOUT_MS, maxBytes: 4 * 1024, env: wslHostEnv(env), cwd: safeWindowsCwd(env) },
+  ).catch(() => ({ ok: false }))
+  if (res?.ok) {
+    for (const d of targets) set.delete(d)
+    if (set.size === 0) pendingPrivateDirs.delete(key)
+  }
+}
+
 export async function writeWslPrivateFile(distribution, {
   filename,
   content,
@@ -657,6 +705,7 @@ export async function writeWslPrivateFile(distribution, {
   if (!dir.startsWith('/') || !file.startsWith(`${dir}/`)) {
     throw new Error(`Invalid private temporary file path returned by WSL distribution "${distribution}"`)
   }
+  void drainPendingPrivateDirs(distribution, { exe, env, execWsl, excludeDir: dir })
   return { dir, file }
 }
 
@@ -668,14 +717,31 @@ export async function removeWslPrivateDir(distribution, dir, {
 } = {}) {
   if (!isValidWslMetaDir(dir)) return
   const exe = wslExe ?? resolveWslExecutable({ env })
-  if (!exe) return
+  if (!exe) {
+    queuePendingPrivateDir(distribution, dir)
+    return
+  }
   const running = await checkWslDistroRunning(distribution, { isDistroRunning, env, wslExe: exe, execWsl })
-  if (!running) return
-  await execWsl(
+  if (!running) {
+    queuePendingPrivateDir(distribution, dir)
+    return
+  }
+  const key = String(distribution ?? '').toLowerCase()
+  const queued = pendingPrivateDirs.get(key)
+  const targets = [dir, ...[...(queued ?? [])].filter(d => d !== dir && isValidWslMetaDir(d))]
+  const res = await execWsl(
     exe,
-    ['-d', distribution, '--exec', '/bin/sh', '-c', 'd=$1; [ -d "$d" ] && [ ! -L "$d" ] && rm -rf -- "$d"', '--', dir],
+    ['-d', distribution, '--exec', '/bin/sh', '-c', 'for d in "$@"; do [ -d "$d" ] && [ ! -L "$d" ] && rm -rf -- "$d"; done', '--', ...targets],
     { timeoutMs: WSL_TEMPFILE_TIMEOUT_MS, maxBytes: 4 * 1024, env: wslHostEnv(env), cwd: safeWindowsCwd(env) },
-  ).catch(() => {})
+  ).catch(() => ({ ok: false }))
+  if (res?.ok) {
+    if (queued) {
+      for (const d of targets) queued.delete(d)
+      if (queued.size === 0) pendingPrivateDirs.delete(key)
+    }
+  } else {
+    queuePendingPrivateDir(distribution, dir)
+  }
 }
 
 export const WSL_MCP_WSLENV = 'DSBOT_MCP_URL/w:DSBOT_MCP_TOKEN/w:ELECTRON_RUN_AS_NODE/w:NO_PROXY/w:no_proxy/w'

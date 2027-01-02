@@ -540,25 +540,65 @@ shift
 check_file_nonempty() {
   [ -f "$1" ] && [ -s "$1" ]
 }
+resolve_env_path() {
+  rep_env=$1
+  rep_rel=$2
+  rep_fallback=$3
+  if [ -n "$rep_env" ]; then
+    rep_val=$(printenv "$rep_env" 2>/dev/null || printf '')
+    if [ -n "$rep_val" ]; then
+      if [ "\${rep_val#/}" != "$rep_val" ]; then
+        printf '%s/%s' "\${rep_val%/}" "$rep_rel"
+        return 0
+      fi
+      return 1
+    fi
+  fi
+  printf '%s' "$rep_fallback"
+}
 case "$kind" in
   simple_file)
-    f="$HOME_DIR/$1"
+    f=$(resolve_env_path "\${2:-}" "\${3:-$1}" "$HOME_DIR/$1") || { printf 'null'; exit 0; }
     if check_file_nonempty "$f"; then printf 'true'; else printf 'null'; fi
     ;;
   codebuddy)
-    f="$HOME_DIR/.local/share/$1"
+    f=$(resolve_env_path "XDG_DATA_HOME" "$1" "$HOME_DIR/.local/share/$1") || { printf 'null'; exit 0; }
     lo="$f.logged-out"
-    if [ -e "$lo" ]; then printf 'null'; exit 0; fi
-    if [ -f "$f" ] && [ -s "$f" ] && grep -q '"accessToken"' "$f" 2>/dev/null && grep -q '"account"' "$f" 2>/dev/null; then
-      printf 'true'
+    if [ -e "$lo" ] || ! check_file_nonempty "$f"; then printf 'null'; exit 0; fi
+    if command -v node >/dev/null 2>&1; then
+      node -e '
+        const fs = require("fs");
+        try {
+          const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8").replace(/^\\uFEFF/, ""));
+          const get = (obj, path) => path.reduce((a, k) => (a && typeof a === "object" ? a[k] : undefined), obj);
+          const nonEmpty = v => v !== null && v !== undefined && (typeof v === "string" ? v.trim() !== "" : typeof v === "object" ? Object.keys(v).length > 0 : true);
+          const ok = nonEmpty(get(data, ["auth", "accessToken"])) && nonEmpty(get(data, ["account"]));
+          process.stdout.write(ok ? "true" : "null");
+        } catch { process.stdout.write("null"); }
+      ' "$f" 2>/dev/null || printf 'null'
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 -c '
+import json, sys
+try:
+  d = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+  def ne(v):
+    if v is None: return False
+    if isinstance(v, str): return v.strip() != ""
+    if isinstance(v, (dict, list)): return len(v) > 0
+    return True
+  auth = d.get("auth") if isinstance(d, dict) else None
+  ok = isinstance(auth, dict) and ne(auth.get("accessToken")) and ne(d.get("account"))
+  print("true" if ok else "null", end="")
+except Exception:
+  print("null", end="")
+      ' "$f" 2>/dev/null || printf 'null'
     else
       printf 'null'
     fi
     ;;
   json_groups)
-    f=$1
-    if [ ! -f "$f" ] || [ ! -s "$f" ]; then printf 'null'; exit 0; fi
-    shift
+    f=$(resolve_env_path "\${3:-}" "\${4:-}" "$1") || { printf 'null'; exit 0; }
+    if ! check_file_nonempty "$f"; then printf 'null'; exit 0; fi
     if command -v node >/dev/null 2>&1; then
       node -e '
         const fs = require("fs");
@@ -569,16 +609,98 @@ case "$kind" in
           const ok = groups.some(g => g.every(p => { const v = get(data, p); return typeof v === "string" && v.trim() !== ""; }));
           process.stdout.write(ok ? "true" : "null");
         } catch { process.stdout.write("null"); }
-      ' "$f" "$1" 2>/dev/null || printf 'null'
+      ' "$f" "$2" 2>/dev/null || printf 'null'
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 -c '
+import json, sys
+try:
+  data = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+  groups = json.loads(sys.argv[2])
+  def get(obj, path):
+    cur = obj
+    for k in path:
+      if isinstance(cur, dict) and k in cur: cur = cur[k]
+      else: return None
+    return cur
+  ok = any(all(isinstance(get(data, p), str) and get(data, p).strip() != "" for p in g) for g in groups)
+  print("true" if ok else "null", end="")
+except Exception:
+  print("null", end="")
+      ' "$f" "$2" 2>/dev/null || printf 'null'
     else
       printf 'null'
     fi
     ;;
   toml_keys)
-    f=$1
+    f=$(resolve_env_path "\${3:-}" "\${4:-}" "$1") || { printf 'null'; exit 0; }
     key=$2
-    if [ -f "$f" ] && grep -Eq "^[[:space:]]*$key[[:space:]]*=[[:space:]]*\\"[^\\"]+\\"" "$f" 2>/dev/null; then
-      printf 'true'
+    if ! check_file_nonempty "$f"; then printf 'null'; exit 0; fi
+    if command -v node >/dev/null 2>&1; then
+      node -e '
+        const fs = require("fs");
+        try {
+          const text = fs.readFileSync(process.argv[1], "utf8");
+          const want = process.argv[2];
+          const sq = String.fromCharCode(39), dq = String.fromCharCode(34), bs = String.fromCharCode(92);
+          let ok = false;
+          for (const raw of text.split(/\\r?\\n/)) {
+            const t = raw.trim();
+            if (!t || t.startsWith("#")) continue;
+            if (t.startsWith("[")) break;
+            const eq = raw.indexOf("=");
+            if (eq === -1) continue;
+            if (raw.slice(0, eq).trim() !== want) continue;
+            const rhs = raw.slice(eq + 1).trim();
+            let val;
+            if (rhs.startsWith(sq)) {
+              const end = rhs.indexOf(sq, 1);
+              if (end !== -1) val = rhs.slice(1, end);
+            } else if (rhs.startsWith(dq)) {
+              let i = 1, out = "";
+              while (i < rhs.length && rhs[i] !== dq) {
+                if (rhs[i] === bs && i + 1 < rhs.length) { out += rhs[i + 1]; i += 2; continue; }
+                out += rhs[i++];
+              }
+              if (i < rhs.length && rhs[i] === dq) val = out;
+            }
+            if (typeof val === "string" && val.trim() !== "") { ok = true; break; }
+          }
+          process.stdout.write(ok ? "true" : "null");
+        } catch { process.stdout.write("null"); }
+      ' "$f" "$key" 2>/dev/null || printf 'null'
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 -c '
+import sys
+try:
+  text = open(sys.argv[1], encoding="utf-8-sig").read()
+  want = sys.argv[2]
+  sq, dq, bs = chr(39), chr(34), chr(92)
+  ok = False
+  for raw in text.splitlines():
+    t = raw.strip()
+    if not t or t.startswith("#"): continue
+    if t.startswith("["): break
+    if "=" not in raw: continue
+    k, rhs = raw.split("=", 1)
+    if k.strip() != want: continue
+    rhs = rhs.strip()
+    val = None
+    if rhs.startswith(sq):
+      end = rhs.find(sq, 1)
+      if end != -1: val = rhs[1:end]
+    elif rhs.startswith(dq):
+      i, out = 1, []
+      while i < len(rhs) and rhs[i] != dq:
+        if rhs[i] == bs and i + 1 < len(rhs):
+          out.append(rhs[i + 1]); i += 2; continue
+        out.append(rhs[i]); i += 1
+      if i < len(rhs) and rhs[i] == dq: val = "".join(out)
+    if isinstance(val, str) and val.strip() != "":
+      ok = True; break
+  print("true" if ok else "null", end="")
+except Exception:
+  print("null", end="")
+      ' "$f" "$key" 2>/dev/null || printf 'null'
     else
       printf 'null'
     fi
@@ -634,18 +756,64 @@ print("true" if valid else "null", end="")
     printf 'null'
     ;;
   kimi)
-    f1="$HOME_DIR/.kimi-code/credentials/kimi-code.json"
-    f2="$HOME_DIR/.kimi/credentials/kimi-code.json"
     target=""
-    if [ -d "$HOME_DIR/.kimi-code" ]; then target="$f1"; else target="$f2"; fi
-    if [ -f "$target" ] && grep -Eq '"(refresh_token|access_token)"[[:space:]]*:[[:space:]]*"[^"]+"' "$target" 2>/dev/null; then
-      printf 'true'
+    kimi_home=$(printenv KIMI_CODE_HOME 2>/dev/null || printf '')
+    if [ -n "$kimi_home" ]; then
+      if [ "\${kimi_home#/}" != "$kimi_home" ]; then
+        target="\${kimi_home%/}/credentials/kimi-code.json"
+      else
+        printf 'null'; exit 0
+      fi
+    elif [ -d "$HOME_DIR/.kimi-code" ]; then
+      target="$HOME_DIR/.kimi-code/credentials/kimi-code.json"
+    else
+      kimi_share=$(printenv KIMI_SHARE_DIR 2>/dev/null || printf '')
+      if [ -n "$kimi_share" ]; then
+        if [ "\${kimi_share#/}" != "$kimi_share" ]; then
+          target="\${kimi_share%/}/credentials/kimi-code.json"
+        else
+          printf 'null'; exit 0
+        fi
+      else
+        target="$HOME_DIR/.kimi/credentials/kimi-code.json"
+      fi
+    fi
+    if ! check_file_nonempty "$target"; then printf 'null'; exit 0; fi
+    if command -v node >/dev/null 2>&1; then
+      node -e '
+        const fs = require("fs");
+        try {
+          const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8").replace(/^\\uFEFF/, ""));
+          const ne = v => typeof v === "string" && v.trim() !== "";
+          const ok = d && typeof d === "object" && !Array.isArray(d) && (ne(d.refresh_token) || ne(d.access_token));
+          process.stdout.write(ok ? "true" : "null");
+        } catch { process.stdout.write("null"); }
+      ' "$target" 2>/dev/null || printf 'null'
+    elif command -v python3 >/dev/null 2>&1; then
+      python3 -c '
+import json, sys
+try:
+  d = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+  ok = isinstance(d, dict) and any(isinstance(d.get(k), str) and d.get(k).strip() != "" for k in ("refresh_token", "access_token"))
+  print("true" if ok else "null", end="")
+except Exception:
+  print("null", end="")
+      ' "$target" 2>/dev/null || printf 'null'
     else
       printf 'null'
     fi
     ;;
   grok)
-    f="$HOME_DIR/.grok/auth.json"
+    grok_auth=$(printenv GROK_AUTH_PATH 2>/dev/null || printf '')
+    if [ -n "$grok_auth" ]; then
+      if [ "\${grok_auth#/}" != "$grok_auth" ]; then
+        f="$grok_auth"
+      else
+        printf 'null'; exit 0
+      fi
+    else
+      f=$(resolve_env_path "GROK_HOME" "auth.json" "$HOME_DIR/.grok/auth.json") || { printf 'null'; exit 0; }
+    fi
     if [ ! -f "$f" ] || [ ! -s "$f" ]; then printf 'null'; exit 0; fi
     if command -v node >/dev/null 2>&1; then
       node -e '
@@ -1046,8 +1214,16 @@ export class WslInventory {
       // running check to signal and clean up the Linux process group.
       isDistroRunning: d => this.isDistributionRunningFresh(d),
     }
-    if (typeof this.runProbe === 'function') return this.runProbe(probeOpts)
-    return runWslProbe(probeOpts)
+    const pending = Promise.resolve(typeof this.runProbe === 'function' ? this.runProbe(probeOpts) : runWslProbe(probeOpts))
+    this.activeCliProbes ??= new Set()
+    this.activeCliProbes.add(pending)
+    void pending.finally(() => { this.activeCliProbes.delete(pending) })
+    return pending
+  }
+
+  async waitForActiveProbes() {
+    if (!this.activeCliProbes || this.activeCliProbes.size === 0) return
+    await Promise.allSettled([...this.activeCliProbes])
   }
 
   async probeVersion(entry, spec, { signal, timeoutMs = 10_000 } = {}) {
@@ -1112,23 +1288,27 @@ export class WslInventory {
       return runFileProbe(['codebuddy', check.appDataFile.path.join('/')])
     }
     if (check.file !== undefined) {
-      return runFileProbe(['simple_file', check.file.join('/')])
+      const envDir = typeof check.envDir === 'string' && /^[A-Z0-9_]+$/u.test(check.envDir) ? check.envDir : ''
+      const leaf = check.file.length > 1 ? check.file.slice(1).join('/') : check.file.join('/')
+      return runFileProbe(envDir ? ['simple_file', check.file.join('/'), envDir, leaf] : ['simple_file', check.file.join('/')])
     }
     if (check.platformFile !== undefined) {
       if (typeof entry.home !== 'string' || !entry.home.startsWith('/')) return null
       const linuxSpec = check.platformFile.linux ?? check.platformFile.default
       if (!linuxSpec || !Array.isArray(linuxSpec.path)) return null
       const base = Array.isArray(linuxSpec.base) ? linuxSpec.base : []
+      const relPath = linuxSpec.path.join('/')
       const rel = [...base, ...linuxSpec.path].join('/')
       const linuxPath = `${entry.home.replace(/\/+$/u, '')}/${rel}`
       if (!linuxPath.startsWith('/')) return null
+      const envVar = typeof linuxSpec.env === 'string' && /^[A-Z0-9_]+$/u.test(linuxSpec.env) ? linuxSpec.env : ''
       if (Array.isArray(check.platformFile.tomlStrings) && check.platformFile.tomlStrings.length > 0) {
-        return runFileProbe(['toml_keys', linuxPath, check.platformFile.tomlStrings[0]])
+        return runFileProbe(envVar ? ['toml_keys', linuxPath, check.platformFile.tomlStrings[0], envVar, relPath] : ['toml_keys', linuxPath, check.platformFile.tomlStrings[0]])
       }
       if (Array.isArray(check.platformFile.stringGroups)) {
-        return runFileProbe(['json_groups', linuxPath, JSON.stringify(check.platformFile.stringGroups)])
+        return runFileProbe(envVar ? ['json_groups', linuxPath, JSON.stringify(check.platformFile.stringGroups), envVar, relPath] : ['json_groups', linuxPath, JSON.stringify(check.platformFile.stringGroups)])
       }
-      return runFileProbe(['simple_file', rel])
+      return runFileProbe(envVar ? ['simple_file', rel, envVar, relPath] : ['simple_file', rel])
     }
     if (Array.isArray(check.args)) {
       const res = await this._runCliProbe(exe, {

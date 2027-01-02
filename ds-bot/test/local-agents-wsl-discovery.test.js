@@ -945,3 +945,20 @@ test('WslInventory platformFile guard, case-insensitive transient distro metadat
   assert.equal(rt.state.localAgents.sessions.s1, undefined, 'clears old session before refresh resolves')
   assert.ok(warnings.some(msg => /disk full/i.test(msg)), 'logs warning via rt.warn when rt.save() rejects')
 })
+
+test('WSL sign-in script validates codebuddy/kimi JSON and top-level TOML keys and honors XDG/CLI env overrides', () => {
+  const codebuddyBlock = WSL_FILE_SIGNIN_SCRIPT.match(/codebuddy\)[\s\S]*?;;/u)?.[0] ?? ''
+  assert.equal(/\bgrep\b/.test(codebuddyBlock), false, 'codebuddy branch must parse JSON instead of raw grep')
+  assert.ok(codebuddyBlock.includes('XDG_DATA_HOME'), 'codebuddy honors XDG_DATA_HOME')
+
+  const kimiBlock = WSL_FILE_SIGNIN_SCRIPT.match(/kimi\)[\s\S]*?;;/u)?.[0] ?? ''
+  assert.equal(/\bgrep\b/.test(kimiBlock), false, 'kimi branch must parse JSON instead of raw grep')
+  assert.ok(kimiBlock.includes('KIMI_CODE_HOME') && kimiBlock.includes('KIMI_SHARE_DIR'), 'kimi honors KIMI_CODE_HOME/KIMI_SHARE_DIR')
+
+  const tomlBlock = WSL_FILE_SIGNIN_SCRIPT.match(/toml_keys\)[\s\S]*?;;/u)?.[0] ?? ''
+  assert.equal(/\bgrep\b/.test(tomlBlock), false, 'toml_keys branch must parse top-level TOML instead of raw grep')
+  assert.ok(tomlBlock.includes('startsWith("[")') || tomlBlock.includes('startswith("[")'), 'toml_keys stops at first [table] header')
+
+  const grokBlock = WSL_FILE_SIGNIN_SCRIPT.match(/grok\)[\s\S]*?;;/u)?.[0] ?? ''
+  assert.ok(grokBlock.includes('GROK_AUTH_PATH') && grokBlock.includes('GROK_HOME'), 'grok honors GROK_AUTH_PATH/GROK_HOME')
+})

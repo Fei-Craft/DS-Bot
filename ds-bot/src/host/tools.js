@@ -33,6 +33,7 @@ import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { parseWslRoute } from '../shared/wsl-route.js'
+import { looksLikeWslUncPath, parseWslUncPath } from './local-agents/wsl-paths.js'
 import { NAME_MAX } from './requests.js'
 import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
@@ -1786,10 +1787,17 @@ export function install(rt) {
     const room = rt.roomOf(rt.groupOwners.get(exec.agent.id)?.roomId ?? taskEntry?.roomId)
     const taskDir = taskEntry?.workDir !== undefined ? (taskEntry.workDir ?? undefined) : rt.workDirOf({ botId: bot.id, roomId: room?.id })
     const home = taskDir ?? rt.teamFolder()
-    const botWslDistro = parseWslRoute(bot.model ?? bot.appliedModel)?.distribution
+    const botWslDistro = parseWslRoute(bot.model ?? bot.appliedModel)?.distribution ?? parseWslRoute(bot.workerModel)?.distribution
     const target = (botWslDistro !== undefined && process.platform === 'win32' && (cd.startsWith('/') || cd === '~' || cd.startsWith('~/')))
       ? await rt.cleanWorkDir(cd, { distribution: botWslDistro }).catch(() => undefined)
       : await rt.folderAt(rt.sessionFolder(session), cd)
+    if (botWslDistro !== undefined && typeof target === 'string' && looksLikeWslUncPath(target)) {
+      const unc = parseWslUncPath(target)
+      if (unc === null) throw new Error(`Invalid WSL folder path: ${target}`)
+      if (unc.distribution.toLowerCase() !== botWslDistro.toLowerCase()) {
+        throw new Error(`Folder ${target} belongs to WSL distribution "${unc.distribution}", not "${botWslDistro}"`)
+      }
+    }
     if (target === undefined || !(await rt.isFolder(target)) || home === undefined || within(target, await rt.real(home))) return next()
     for (const dir of rt.extraDirsOf({ botId: bot.id, roomId: room?.id })) {
       if (within(target, await rt.real(dir))) return next()

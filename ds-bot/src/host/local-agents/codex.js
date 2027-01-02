@@ -511,7 +511,7 @@ export class CodexEngine {
         const rawCwd = method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval' ? params?.cwd : thread?.cwd
         const pushPerm = (resolvedCwd) => {
           if (thread.dead || (params?.turnId !== undefined && thread.cancelledTurns?.has(params.turnId))) {
-            resolve({ decision: decisions.includes('cancel') ? 'cancel' : 'decline' })
+            reply(decisions.includes('cancel') ? 'cancel' : 'decline')
             return
           }
           thread.push({

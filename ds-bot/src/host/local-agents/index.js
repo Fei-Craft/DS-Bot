@@ -192,12 +192,19 @@ export function install(rt, {
   )
   const wslInventory = providedWslInventory ?? new WslInventory({ platform: wslEnabled ? platform : 'disabled', now })
   const isWslDistroRunning = (distro, opts) => wslInventory.isDistributionRunningFresh(distro, opts)
+  const launchingWslRoutes = new Set()
   const wslRuntime = {
     ensureLaunch: async (spec, opts) => {
-      await initialWslScan.catch(() => {})
-      const launch = await wslInventory.ensureLaunch(spec, opts)
-      await applyWslScan(wslInventory.snapshot(), { launchingRoute: spec?.wsl?.provider ?? spec?.route })
-      return launch
+      const route = spec?.wsl?.provider ?? spec?.route
+      if (route) launchingWslRoutes.add(route)
+      try {
+        await initialWslScan.catch(() => {})
+        const launch = await wslInventory.ensureLaunch(spec, opts)
+        await applyWslScan(wslInventory.snapshot(), { launchingRoute: route })
+        return launch
+      } finally {
+        if (route) launchingWslRoutes.delete(route)
+      }
     },
     toGuestPath: (hostPath, distribution, opts) => toGuestPath(hostPath, distribution, {
       platform,
@@ -439,7 +446,7 @@ export function install(rt, {
     // self-kill the in-flight launch or active sibling turns; outside ensureLaunch
     // (explicit refresh), recycle the live driver without discarding compatible sessions.
     for (const route of binaryChangedRoutes) {
-      if (route === launchingRoute) {
+      if (route === launchingRoute || launchingWslRoutes.has(route)) {
         adapter.adoptWslIdentity?.(route, adapter.deps?.wslRuntimeIdentity?.(route))
       } else {
         cleanups.push(adapter.closeRoute(route, 'WSL executable changed', { code: 'LOCAL_AGENT_EXIT' }).catch(() => {}))
@@ -1308,8 +1315,16 @@ export function install(rt, {
     // has settled (Hiro round-3 P1).
     disposePromise = (async () => {
       try {
-        const [scanResult, wslScanResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([initialScan, initialWslScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose(), registrationDisposal])
-        for (const result of [scanResult, wslScanResult, quotaResult, adapterResult, registrationResult]) {
+        const [scanResult, wslScanResult, wslProbesResult, managerResult, quotaResult, adapterResult, registrationResult] = await Promise.allSettled([
+          initialScan,
+          initialWslScan,
+          wslInventory.waitForActiveProbes?.(),
+          manager.dispose(),
+          quotaProbes.dispose(),
+          adapter.dispose(),
+          registrationDisposal,
+        ])
+        for (const result of [scanResult, wslScanResult, wslProbesResult, quotaResult, adapterResult, registrationResult]) {
           if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
         }
         if (managerResult.status === 'rejected') {
