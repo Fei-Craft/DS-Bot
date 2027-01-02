@@ -17,6 +17,10 @@ function configKeyOf(config) {
   return JSON.stringify(keys.map(key => [key, config[key]]))
 }
 
+function isAbortLikeError(error) {
+  return error?.code === 'ABORT_ERR' || error?.name === 'AbortError'
+}
+
 export function secretResolutionKey(providerId, reference) {
   return `${providerId}\0${reference}`
 }
@@ -334,7 +338,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
               }
             }
             if (item.volatile && outcome.ok) outcome.resolvedAt = resolvedAt
-            const skipCache = !outcome.ok && outcome.error?.code === 'ABORT_ERR' && batch.controller.signal.aborted
+            const skipCache = batch.controller.signal.aborted || (!outcome.ok && isAbortLikeError(outcome.error))
             if (!skipCache && !item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
@@ -350,11 +354,11 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
           if (timedOut && !batch.controller.signal.aborted) {
             try { batch.controller.abort(err) } catch { /* ignore */ }
           }
-          const batchAborted = err.code === 'ABORT_ERR' && batch.controller.signal.aborted
+          const batchAborted = batch.controller.signal.aborted || isAbortLikeError(err)
           for (const item of pending) {
             const outcome = { ok: false, error: err }
             // Cache provider errors so subsequent tool calls don't repeatedly pop OS prompts;
-            // skip caching only when all callers explicitly aborted before completion.
+            // skip caching when the batch was aborted/canceled or timed out before completion.
             if (!batchAborted && !timedOut && !item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
