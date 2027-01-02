@@ -433,6 +433,36 @@ for (const [label, records] of [['60 projected rows', chat], ['120 prompts', pro
   })
 }
 
+test('Windows keeps mounted offscreen transcript text laid out for accessibility (#4644)', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const styles = await page.evaluate(() => {
+    // Exercise both desktop rows and the shared DM/room bubble rules with the production cascade.
+    const classes = ['bt-ubody', 'dsb-dsh-user-bubble', 'bt-ububble', 'bt-bubble', 'dsb-dsh-asst-body', 'dsb-tool', 'dsb-deliverables']
+    const history = document.createElement('div')
+    history.className = 'dsb-scroll'
+    history.style.position = 'absolute'
+    history.style.top = '10000px'
+    document.body.append(history)
+    const rows = classes.map(name => {
+      const row = document.createElement('div')
+      row.className = name
+      row.textContent = 'Earlier message'
+      history.append(row)
+      return row
+    })
+    const read = () => rows.map(row => getComputedStyle(row).contentVisibility)
+    const normal = read()
+    document.documentElement.dataset.dsbWindows = ''
+    const windows = read()
+    return classes.map((name, i) => ({ name, normal: normal[i], windows: windows[i] }))
+  })
+  for (const { name, normal, windows } of styles) {
+    assert.equal(normal, 'auto', name)
+    assert.equal(windows, 'visible', name)
+  }
+})
+
 test('a new chat and a cached chat left at the end both follow the tail', async t => {
   const page = await fixture(t)
   if (!page) return
