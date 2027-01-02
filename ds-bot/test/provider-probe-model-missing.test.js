@@ -76,9 +76,37 @@ for (const [title, status, body, expected, code] of cases) {
   })
 }
 
+test('unquoted missing model errors must name the requested model', async () => {
+  for (const [id, message, expected] of [
+    ['gpt-4o-mini', 'Model gpt-4o-mini does not exist', true],
+    ['foo-bar', 'model foo-bar not found', true],
+    ['acme/v2.1', 'Model acme/v2.1 was not found', true],
+    ['foo-bar', 'model endpoint not found', undefined],
+    ['foo-bar', 'model parameter not found', undefined],
+    ['foo-bar', 'The route for model foo-bar does not exist', undefined],
+    ['foo-bar', 'Model other not found', undefined],
+  ]) {
+    const body = JSON.stringify({ error: { message } })
+    const direct = await probeHttpModel({
+      baseURL: 'https://example.invalid/v1', api: 'openai-completions', model: id,
+      fetchImpl: async () => new Response(body, { status: 404 }),
+    })
+    assert.equal(direct.modelMissing, expected, message)
+    for (const selected of [id, { id }]) {
+      const saved = await probeStreamModel({
+        provider: 'test', model: selected,
+        llm: { stream() { throw new Error('404 ' + body) } },
+      })
+      assert.equal(saved.modelMissing, expected, message)
+    }
+  }
+})
+
 test('an explicit SSE error supports nested gateway detail without classifying a missing route as model missing', async () => {
   for (const [message, expected] of [
     ["Model 'manual' does not exist", true],
+    ['Model manual does not exist', true],
+    ['Model endpoint not found', false],
     ['The endpoint for this model does not exist', false],
   ]) {
     const payload = { type: 'error', detail: { message } }

@@ -140,7 +140,7 @@ function extractApiError(text, { requireErrorKey = false } = {}) {
 }
 
 // A status alone cannot distinguish a missing model from a missing API route.
-function identifiesMissingModel(status, detail, code, type, parameterError) {
+function identifiesMissingModel(status, detail, code, type, parameterError, model) {
   if (status !== undefined && status !== 400 && status !== 404) return false
   if (/^(?:model_not_found|unknown_model|no_such_model)$/i.test(code)) return true
   if (parameterError?.param === 'model' && /^(?:invalid_value|not_found|invalid_model)$/i.test(code)) return true
@@ -152,11 +152,15 @@ function identifiesMissingModel(status, detail, code, type, parameterError) {
   // Keep these together: a gateway can wrap an unrelated parameter error.
   if (status === 404 && parameterError?.param === 'model' &&
     [parameterError.type, parameterError.code].some(value => /^(?:not_found_error|invalid_request_error)$/i.test(value))) return true
+  // Without quotes, "model endpoint not found" can describe the route.
+  // Only accept a bare identifier when it is the model we probed.
+  const bare = /\bmodel\s+([\w./:-]{1,200})\s+(?:does not exist|not exist|(?:(?:is|was)\s+)?not found)\b/i.exec(message)
+  if (bare && bare[1] === (typeof model === 'string' ? model : model?.id)) return true
   if (/^(?:invalid model:\s*\S|no such model\b)|\bmodel\s+[\w./:-]+\s+is unknown\b/i.test(message)) return true
   return /^\s*unknown model(?:\s*[:.]\s*|\s*$)|\bmodel_not_found\b|\bmodel(?:\s+['"\x60][^'"\x60\r\n]{1,200}['"\x60])?\s+(?:does not exist|not exist|(?:(?:is|was)\s+)?not found)\b|(?<![\w/-])models\/[\w./:-]+\s+(?:is\s+)?not found\b/i.test(message)
 }
 
-function modelMissingFromBody(status, text, rawCode, rawType) {
+function modelMissingFromBody(status, text, model, rawCode, rawType) {
   if (status !== undefined && status !== 400 && status !== 404) return false
   // Responses SDKs may echo the same status in both the wrapper and plain-text body.
   for (let i = 0; i < 2; i++) {
@@ -191,10 +195,10 @@ function modelMissingFromBody(status, text, rawCode, rawType) {
     }
   }
   const first = key => fields.find(field => field[key] != null)?.[key]
-  return identifiesMissingModel(status, detail, first('code') ?? rawCode, first('type') ?? rawType, fields.find(field => field.param != null))
+  return identifiesMissingModel(status, detail, first('code') ?? rawCode, first('type') ?? rawType, fields.find(field => field.param != null), model)
 }
 
-function modelMissingFromStream(status, failure) {
+function modelMissingFromStream(status, failure, model) {
   const code = String(failure?.code ?? '')
   if (/^(?:AUTH|RATE_LIMIT|QUOTA|TIMEOUT|TRANSPORT|ABORTED)$/i.test(code)) return false
   // Without either signal, the caller reports a transport or generic server failure.
@@ -206,16 +210,16 @@ function modelMissingFromStream(status, failure) {
     message = message.slice(envelope[0].length)
   }
   // SERVER is a generic adapter classification, not the provider's error code.
-  return modelMissingFromBody(status, message, /^SERVER$/i.test(code) ? undefined : code, failure?.type)
+  return modelMissingFromBody(status, message, model, /^SERVER$/i.test(code) ? undefined : code, failure?.type)
 }
 
-function extractSseError(text) {
+function extractSseError(text, model) {
   for (const line of String(text ?? '').split(/\r?\n/)) {
     if (!line.startsWith('data:')) continue
     const payload = line.slice(5).trim()
     if (payload === '' || payload === '[DONE]') continue
     const found = extractApiError(payload, { requireErrorKey: true })
-    if (found !== undefined) return { detail: found, modelMissing: modelMissingFromBody(undefined, payload) }
+    if (found !== undefined) return { detail: found, modelMissing: modelMissingFromBody(undefined, payload, model) }
   }
   return undefined
 }
@@ -404,7 +408,7 @@ export async function probeHttpModel({ provider, baseURL, api, apiKey, headers: 
         ok: false,
         status: response.status,
         code: codeFromStatus(response.status, 'model'),
-        ...(modelMissingFromBody(response.status, errText) ? { modelMissing: true } : {}),
+        ...(modelMissingFromBody(response.status, errText, model) ? { modelMissing: true } : {}),
         error: formatHttpFailure(response.status, errText, apiKey),
       }
     }
@@ -417,7 +421,7 @@ export async function probeHttpModel({ provider, baseURL, api, apiKey, headers: 
         onOverflow: 'truncate',
         stopWhen: text => FIRST_SSE_EVENT_RE.test(text),
       }).catch(() => '')
-      const sseError = extractSseError(chunkText)
+      const sseError = extractSseError(chunkText, model)
       if (sseError !== undefined) return { ok: false, code: 'SERVER', ...(sseError.modelMissing ? { modelMissing: true } : {}), error: sanitizeProbeError(sseError.detail, apiKey) }
       return { ok: true }
     }
@@ -436,7 +440,7 @@ export async function probeHttpModel({ provider, baseURL, api, apiKey, headers: 
     }
     const embeddedError = errorFromObject(parsed)
     if (embeddedError !== undefined) {
-      return { ok: false, code: 'SERVER', ...(modelMissingFromBody(undefined, bodyText) ? { modelMissing: true } : {}), error: sanitizeProbeError(embeddedError, apiKey) }
+      return { ok: false, code: 'SERVER', ...(modelMissingFromBody(undefined, bodyText, model) ? { modelMissing: true } : {}), error: sanitizeProbeError(embeddedError, apiKey) }
     }
     return { ok: true }
   }
@@ -480,7 +484,7 @@ export async function probeStreamModel({ llm, provider, model, signal, secret, i
       ok: false,
       ...(status !== undefined ? { status } : {}),
       code,
-      ...(modelMissingFromStream(status, error) ? { modelMissing: true } : {}),
+      ...(modelMissingFromStream(status, error, model) ? { modelMissing: true } : {}),
       error: sanitizeProbeError(error?.message || String(error), secret),
     }
   }
@@ -492,7 +496,7 @@ export async function probeStreamModel({ llm, provider, model, signal, secret, i
       ok: false,
       ...(status !== undefined ? { status } : {}),
       code,
-      ...(modelMissingFromStream(status, failure) ? { modelMissing: true } : {}),
+      ...(modelMissingFromStream(status, failure, model) ? { modelMissing: true } : {}),
       error: sanitizeProbeError(failure.message || code, secret),
     }
   }
