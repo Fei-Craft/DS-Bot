@@ -211,7 +211,7 @@ test('Deep View guidance gives every Bot a runnable local example without asking
     assert.match(text, /Respect requested formats.*simple answers/)
     assert.match(text, /show_view in your own chat or an IM-origin group/)
     assert.match(text, /ask_user question cards and view inputs also work in IM-origin groups/)
-    assert.match(text, /```deepui-html/)
+    assert.match(text, /Custom ```deepui-html visuals only render on computers.*Markdown fallback/)
     assert.match(text, /In IM use readable text or supported tool cards/)
     assert.match(text, /Never collect a key, token, or password.*request_secret/)
     const fences = [...text.matchAll(/```deepui\n([\s\S]*?)\n```/g)]

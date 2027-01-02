@@ -15,7 +15,7 @@ import { fenceDraftKey, fenceInputs, type FenceEdits } from './deep-view-fence.t
 import { sliderPercent, sliderValue } from './view-slider.ts'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
-import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
+import { clearDrafts, useDrafts, usePersistentState, viewDraftKey } from './draft-state.ts'
 import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, reconcileChoiceCustomDraft, sameChoiceValue, toggleOptionSelection } from './inline-views.ts'
 import { settledFormFieldValue, settledViewValues, type SettledViewAnswer } from './settled.ts'
 
@@ -64,8 +64,7 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, settledAnswer,
   unframed?: boolean
   onSettled?: () => void
 }) {
-  const identity = id ?? draftId
-  const draftKey = identity === undefined ? undefined : `view:${sessionId}:${identity}`
+  const draftKey = viewDraftKey(sessionId, id, draftId, displayOnly)
   const drafts = useDrafts()
   const [inputs, setInputs] = usePersistentState<Map<string, unknown>>(draftKey, () => {
     const defaults = collectInputs(root)

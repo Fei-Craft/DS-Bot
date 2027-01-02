@@ -85,3 +85,19 @@ export function keepDrafts(drafts: Drafts, kind: string, waiting: string[]): voi
     }
   }
 }
+
+// Pending request views share the `view:` prefix pruned by `keepDrafts(drafts, 'view:', waiting)`.
+// Row-addressed display-only transcript views live in their own `view-display:` namespace so
+// unrelated pending questions or views never reset a still-mounted local calculator.
+export function viewDraftKey(
+  sessionId: string,
+  id: string | undefined,
+  draftId: string | undefined,
+  displayOnly?: boolean,
+): string | undefined {
+  if (displayOnly === true || id === undefined) {
+    const row = draftId ?? id
+    return row === undefined ? undefined : `view-display:${sessionId}:${row}`
+  }
+  return `view:${sessionId}:${id}`
+}
