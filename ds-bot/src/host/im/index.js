@@ -3343,9 +3343,10 @@ export function install(rt) {
               path,
               trustedAuthorId: botId,
               maxBytes: imageMaxBytes,
+              allowImages: true,
             })
             if (!PRESENTED_RASTER_MIMES.has(got.mime)) throw error
-            return { mime: got.mime, data: got.bytes, realPath: got.realPath }
+            return { mime: got.mime, bytes: got.bytes.toString('base64'), realPath: got.realPath }
           }
         } : undefined,
         maxFileBytes: adapters[conn.platform]?.fileMaxBytes,

@@ -10,6 +10,7 @@ import { executionRoomId } from '../threads.js'
 import { FILE_EXTENSIONS } from './outbound-images.js'
 
 const FILE_MAX = 5 * 1024 * 1024
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif'])
 const MIME_BY_EXT = new Map([
   ['.pdf', 'application/pdf'],
   ['.doc', 'application/msword'],
@@ -93,7 +94,7 @@ const readBoundedFile = async (root, path, maxBytes, realPath) => {
   }
 }
 
-export async function resolveOutboundFile(rt, { sessionId, path, trustedAuthorId, maxBytes = FILE_MAX, presented = false }) {
+export async function resolveOutboundFile(rt, { sessionId, path, trustedAuthorId, maxBytes = FILE_MAX, presented = false, allowImages = false }) {
   if (presented) {
     if (typeof path !== 'string' || path.trim() === '') throw new Error('No file named')
     if (!isAbsolute(path) || isUncPath(path)) throw new Error('Expected a local absolute file path')
@@ -248,11 +249,12 @@ export async function resolveOutboundFile(rt, { sessionId, path, trustedAuthorId
   if (!allowed || authorizedRoot === undefined || openPath === undefined || privateOwner !== undefined || sensitive || await rt.inData?.(realPath)) {
     throw new Error('File outside workspace')
   }
-  if (!presented && !FILE_EXTENSIONS.has(extname(realPath).toLowerCase())) throw new Error('Unsupported file format')
+  const ext = extname(realPath).toLowerCase()
+  if (!presented && !FILE_EXTENSIONS.has(ext) && !(allowImages && IMAGE_EXTENSIONS.has(ext))) throw new Error('Unsupported file format')
   const bytes = await readBoundedFile(authorizedRoot, openPath, maxBytes, realPath)
   return {
     name: basename(realPath).replaceAll('\r', '').replaceAll('\n', '').replaceAll('\0', '').replaceAll('/', '').replaceAll('\\', '') || 'file',
-    mime: MIME_BY_EXT.get(extname(realPath).toLowerCase()) ?? 'application/octet-stream',
+    mime: MIME_BY_EXT.get(ext) ?? 'application/octet-stream',
     bytes,
     size: bytes.length,
     realPath,

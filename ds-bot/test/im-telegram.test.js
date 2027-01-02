@@ -1727,7 +1727,16 @@ test('Telegram carries replies, captions, sender attribution, and selected excer
     text: '@fakebot check file',
     reply_to_message: { message_id: 109, sender_chat: { title: 'Crew' }, document: { file_id: 'doc1', file_name: 'spec.pdf' } },
   })
-  await until(() => messages.length === 9)
+  send(10, {
+    text: '@fakebot check gif',
+    reply_to_message: {
+      message_id: 110,
+      from: { username: 'alice' },
+      animation: { file_id: 'anim1' },
+      document: { file_id: 'anim1', file_name: 'cat.mp4' },
+    },
+  })
+  await until(() => messages.length === 10)
   assert.equal(messages[0].text, 'make it shorter')
   assert.equal(messages[0].mentioned, true)
   assert.deepEqual(messages.map(msg => msg.quote?.text), [
@@ -1740,6 +1749,7 @@ test('Telegram carries replies, captions, sender attribution, and selected excer
     '@alice\nPing @bob',
     '＠alice\n[Photo]',
     'Crew\n[File: spec.pdf]',
+    '＠alice\n[Animation]',
   ])
   assert.deepEqual(messages[0].quote, {
     ids: ['101'],

@@ -1692,18 +1692,31 @@ test('Telegram review fixes: group quote sanitization/dedupe, quoted numeric car
   assert.equal(s.fake.sent.filter(job => job.file?.name === 'brief.pdf').length, 1, 'canonical path aliases and repeat presents upload once')
   endTurn(s, 1)
 
-  // 2. DM Markdown image between 8 MiB and 10 MiB succeeds without [Image unavailable] and deduplicates with subsequent present.
+  // 2a. DM Markdown image between 8 MiB and 10 MiB succeeds on its own without present() and without [Image unavailable].
+  await dm(s, 'u1', 'show big chart standalone')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  const standaloneBigSent = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.image?.name === 'big-9mb.png')
+  reply(s, 'Here: ![chart](./big-9mb.png)')
+  await standaloneBigSent
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.image?.name === 'big-9mb.png').length, 1, 'standalone 9MB Markdown image uploads via fallback')
+  assert.equal(s.fake.sent.some(job => job.text?.includes('Here:')), true, 'reply body text is delivered')
+  assert.equal(s.fake.sent.some(job => job.text?.includes('Image unavailable')), false, 'must not emit Image unavailable for <=10MB Telegram image')
+  endTurn(s, 2)
+
+  // 2b. DM Markdown image between 8 MiB and 10 MiB deduplicates with subsequent present() in the same turn.
   await dm(s, 'u1', 'show big chart')
   s.imTurn('a')
   s.fake.sent.length = 0
   const bigSent = s.fake.waitForSend(job => job.chat.key === 'dm-u1' && job.image?.name === 'big-9mb.png')
-  s.emitEvent('a', 'assistant/message', { content: [{ type: 'text', text: 'Here: ![chart](./big-9mb.png)' }] })
+  reply(s, 'Here: ![chart](./big-9mb.png)')
   present(nineMbPng)
   await bigSent
   await s.flush()
   assert.equal(s.fake.sent.filter(job => job.image?.name === 'big-9mb.png').length, 1, '9MB Markdown image + present sends once')
   assert.equal(s.fake.sent.some(job => job.text?.includes('Image unavailable')), false, 'must not emit Image unavailable for <=10MB Telegram image')
-  endTurn(s, 2)
+  endTurn(s, 3)
 
   // 3. Quoted numeric reply to an open question card answers the card; quoting an unrelated message does not.
   await dm(s, 'u1', 'ask me')
@@ -1721,7 +1734,7 @@ test('Telegram review fixes: group quote sanitization/dedupe, quoted numeric car
   assert.ok(s.rt.state.questions.a !== undefined, 'quoting an unrelated message must not answer the open card')
   await dm(s, 'u1', '1 2', { quote: { ids: [cardMsg.messageId], text: 'Pick options' } })
   assert.equal(s.rt.state.questions.a, undefined, 'quoting the card message answers multi-select by number')
-  endTurn(s, 3)
+  endTurn(s, 4)
 
   // 4. Group quote hitting data.sent with `@OtherBot` sanitizes `@` -> `＠` AND avoids duplicating full excerpt.
   await gm(s, 'u1', 'seed group')

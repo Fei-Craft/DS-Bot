@@ -77,12 +77,12 @@ const realReplyOf = (message) => {
 const quotedMediaLabel = (reply) => {
   if (!reply || typeof reply !== 'object') return ''
   if (Array.isArray(reply.photo) && reply.photo.length > 0) return '[Photo]'
+  if (reply.animation) return '[Animation]'
   if (reply.document) {
     const fileName = inlineUntrusted(reply.document.file_name, 80)
     return fileName ? `[File: ${fileName}]` : '[File]'
   }
   if (reply.video) return '[Video]'
-  if (reply.animation) return '[Animation]'
   if (reply.voice) return '[Voice message]'
   if (reply.audio) return '[Audio]'
   if (reply.sticker) return '[Sticker]'
