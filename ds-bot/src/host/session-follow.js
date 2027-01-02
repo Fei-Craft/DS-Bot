@@ -473,8 +473,8 @@ export function install(rt) {
     throw stale('Session history no longer reaches the reconnect position')
   }
 
-  
-  
+
+
   // The window reads one whole SSE frame into a fixed char buffer and drops the stream when a
   // single frame overshoots it. A heavy tool session can pack more than that into the opening
   // snapshot alone, so the opening frame is byte-budgeted here: newest records are kept, older
@@ -487,7 +487,7 @@ export function install(rt) {
   const SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
   const SNAPSHOT_BUDGET_RESERVE = 256
   const OVERSIZE_STRING_CHARS = 64 * 1024
-  const sseFrameBytes = value => Buffer.byteLength('event: frame\n' + JSON.stringify(value) + '\n\n')
+  const sseFrameBytes = value => Buffer.byteLength('event: frame\n' + 'data: ' + JSON.stringify(value) + '\n\n')
   const placeholderNote = bytes => '[message omitted from the opening snapshot: larger than the ' + (SNAPSHOT_MAX_BYTES / 1024 / 1024) + ' MiB budget (' + Math.max(1, Math.round(bytes / 1024)) + ' KB). Scroll earlier history to view it.]'
   const trimHugeStrings = (node, note) => {
     if (typeof node === 'string') return node.length > OVERSIZE_STRING_CHARS ? note : node
@@ -533,7 +533,7 @@ export function install(rt) {
     return { ...value, records: kept.reverse(), snapshotTruncated: { droppedMessages: dropped, budgetBytes: SNAPSHOT_MAX_BYTES } }
   }
 
-async function* resumedFollow(request, after, signal) {
+  async function* resumedFollow(request, after, signal) {
     const rawOpeningTimeout = rt.config?.sessionFollowOpeningTimeoutMs
     const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
       ? rawOpeningTimeout
