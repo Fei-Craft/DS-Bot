@@ -557,6 +557,31 @@ test('a hung getDisplayMedia after choose() times out via streamStartTimeoutMs, 
   controller.dispose()
 })
 
+test('stop() or chat switch during a hung post-choose getDisplayMedia keeps native watchdog armed and unblocks sharing', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env, timeoutMs: 40, streamStartTimeoutMs: 30 })
+  controller.setContext({ chatId: 'b1', sessionId: 's1' })
+  assert.equal(controller.begin(), true)
+  pickEvent(state, 'r1')
+  assert.equal(await controller.choose('r1', 's1'), true)
+  assert.equal(controller.getSnapshot().nativeRequestPending, true)
+
+  // User switches chats while Chromium/Wayland capture startup is stalled -> stop() runs.
+  controller.setContext({ chatId: 'b2', sessionId: 's2' })
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, null)
+  assert.equal(controller.getSnapshot().nativeRequestPending, true)
+
+  // Watchdog must still fire after streamStartTimeoutMs, clearing nativeRequestPending without setting an error.
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, null)
+  assert.equal(controller.getSnapshot().nativeRequestPending, false)
+  // User can start a new screen-share session in the new chat.
+  assert.equal(controller.begin(), true)
+  controller.dispose()
+})
+
 test('refreshPermission records the bridge permission state', async () => {
   const { env, state } = electronEnv()
   state.permission = 'denied'

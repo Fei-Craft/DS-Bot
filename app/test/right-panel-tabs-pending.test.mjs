@@ -14,7 +14,7 @@ const appStubs = {
   'classic-goal-island.js': 'export const ClassicGoalIslandPod = () => null',
   'island.js': 'export const DynamicIsland = () => null',
   'i18n.js': 'export const t = s => s; export const language = () => "en"',
-  'icons.js': 'export const SidebarIcon = () => ({ type: "svg", props: { children: [] } })',
+  'icons.js': 'export const RightPanelIcon = () => null; export const SidebarIcon = () => ({ type: "svg", props: { children: [] } })',
   'inks.js': 'export const inkText = () => ""; export const paintCss = () => ""',
   'learning-card.js': 'export const PendingLearning = () => null',
   'mark.js': 'export const lookOf = () => ({ color: "blue", icon: "", image: "" })',

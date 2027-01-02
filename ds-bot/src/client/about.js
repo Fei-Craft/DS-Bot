@@ -59,6 +59,50 @@ function botHint(update) {
   return `${update.latest ? t('Up to date') : t('Could not check for updates.')} · ${checked}`
 }
 
+function ownAppRollbackReason(errorKind) {
+  switch (errorKind) {
+    case 'rate-limit': return t('GitHub rate limit reached. Try again later.')
+    case 'proxy': return t('Proxy connection failed. Check your proxy settings.')
+    case 'timeout': return t('Connection to GitHub timed out. Check your network or proxy settings.')
+    case 'network': return t('Could not reach GitHub. Check your network or proxy settings.')
+    case 'verify': return t('Package verification failed.')
+    case 'http': return t('GitHub returned an error. Try again later.')
+    default: return ''
+  }
+}
+
+function ownAppFailedHint(ownApp, version, isRollback) {
+  const errorKind = typeof ownApp.errorKind === 'string' ? ownApp.errorKind : ''
+  if (isRollback) {
+    const reason = ownAppRollbackReason(errorKind)
+    if (reason) {
+      return version
+        ? t('Could not roll back to {version}: {reason}', { version, reason })
+        : t('Could not roll back: {reason}', { reason })
+    }
+    return version ? t('Could not roll back to {version}.', { version }) : t('Could not roll back.')
+  }
+  if (ownApp.failedStage === 'download') {
+    switch (errorKind) {
+      case 'verify': return t('Could not verify the downloaded update.')
+      case 'proxy': return t('Could not download the update: proxy connection failed. Check your proxy settings.')
+      case 'timeout': return t('Could not download the update: connection timed out. Check your network or proxy settings.')
+      case 'network': return t('Could not download the update: could not reach GitHub. Check your network or proxy settings.')
+      case 'rate-limit': return t('Could not download the update: GitHub rate limit reached. Try again later.')
+      case 'http': return t('Could not download the update: GitHub returned an error. Try again later.')
+      default: return t('Could not download the update.')
+    }
+  }
+  switch (errorKind) {
+    case 'rate-limit': return t('Could not check for updates: GitHub rate limit reached. Try again later.')
+    case 'proxy': return t('Could not check for updates: proxy connection failed. Check your proxy settings.')
+    case 'timeout': return t('Could not check for updates: connection to GitHub timed out. Check your network or proxy settings.')
+    case 'network': return t('Could not check for updates: could not reach GitHub. Check your network or proxy settings.')
+    case 'http': return t('Could not check for updates: GitHub returned an error. Try again later.')
+    default: return t('Could not check for updates.')
+  }
+}
+
 // The DS Bot row in the desktop app shows the app's own update state, kept as ownApp on
 // the update value. Anything that is not a state object (DSH Desktop, DSH Web, an
 // unpackaged app) leaves the row with today's "comes with the app" text.
@@ -87,9 +131,7 @@ export function ownAppRow(ownApp) {
     }
     case 'available': return { hint: t('{version} is available', { version }), button: ownApp.canDownload === true ? 'download' : 'open' }
     case 'failed': return {
-      hint: isRollback
-        ? (version ? t('Could not roll back to {version}.', { version }) : t('Could not roll back.'))
-        : t('Could not check for updates.'),
+      hint: ownAppFailedHint(ownApp, version, isRollback),
       button: 'check',
     }
     default: return null
@@ -465,7 +507,7 @@ export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row
       },
       h('span', { className: 'bt-star-main' }, h('span', { className: 'bt-star-icon' }, h(StarLineIcon)), 'Star'),
       stars === null ? null : h('span', { className: 'bt-star-count' }, starCount(stars))) : null),
-    h(Section, { key: 'about' },
+    h(Section, { key: 'about', tour: 'about-updates' },
       hasBotRow
         ? h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update), settingId: 'about-updates' }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null)
         : null,
@@ -517,7 +559,7 @@ export function AboutPage({ useUpdate, roster = null, actions, run, Section, Row
             onChange: next => run(actions.setAnnouncementsEnabled(next)),
           }))
         : null,
-      onStartTour ? h(Row, { label: t('Settings guide'), settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onStartTour }, t('Start'))) : null,
+      onStartTour ? h(Row, { label: t('Settings guide'), tour: 'about-guide', settingId: 'settings-guide' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onStartTour }, t('Start'))) : null,
       repo ? h(Row, { label: t('Source code') }, h('a', linkProps(repo), t('Open'))) : null,
       typeof actions.openReleaseNotes === 'function'
         ? h(Row, { label: t('Release notes'), settingId: 'release-notes' }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t('Open')))
@@ -552,9 +594,9 @@ export const ABOUT_CSS = `
 .bt-about-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-about-name{font-size:16px;line-height:22px;font-weight:600}
 .bt-about-version{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:transform .12s ease,border-color .15s ease}
+.bt-star{flex:none;display:inline-flex;align-items:stretch;height:30px;border-radius:999px;border:1px solid var(--bt-line-2,var(--bt-line));overflow:hidden;color:var(--bt-ink);text-decoration:none;font-size:12px;line-height:28px;transition:var(--bt-tap-scale-transition),border-color .15s ease}
 .bt-star:hover{border-color:color-mix(in srgb,var(--bt-star) 55%,var(--bt-line))}
-.bt-star:active{transform:scale(.96)}
+.bt-star:active{scale:var(--bt-press)}
 .bt-star-main{display:inline-flex;align-items:center;gap:6px;padding:0 12px 0 10px;background:var(--bt-hover);font-weight:500}
 .bt-star-icon{display:inline-flex;color:var(--bt-ink-2);transition:color .15s ease}
 .bt-star-icon path{transition:fill .15s ease}

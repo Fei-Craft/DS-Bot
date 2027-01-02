@@ -202,17 +202,21 @@ export function createRetryableLazy(loadModule, pickExport) {
   return RetryableLazy
 }
 
-export function createLazyPass(loadModule, exportName) {
+export function createLazyPass(loadModule, exportName, { optional = false } = {}) {
   const Lazy = createRetryableLazy(loadModule, m => m[exportName])
-  return props => h(OptionalLazyBoundary, null, h(Suspense, { fallback: null }, h(Lazy, props)))
+  return props => {
+    const node = h(Suspense, { fallback: null }, h(Lazy, props))
+    return optional ? h(OptionalLazyBoundary, null, node) : node
+  }
 }
 
-export function createLazyGate(loadModule, exportName, useActive) {
+export function createLazyGate(loadModule, exportName, useActive, { optional = false } = {}) {
   const Lazy = createRetryableLazy(loadModule, m => m[exportName])
   return function LazyGated(props) {
     const everActiveRef = useRef(false)
     if (useActive(props)) everActiveRef.current = true
     if (!everActiveRef.current) return null
-    return h(OptionalLazyBoundary, null, h(Suspense, { fallback: null }, h(Lazy, props)))
+    const node = h(Suspense, { fallback: null }, h(Lazy, props))
+    return optional ? h(OptionalLazyBoundary, null, node) : node
   }
 }

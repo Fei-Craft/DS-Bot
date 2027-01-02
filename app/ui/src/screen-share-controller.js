@@ -93,8 +93,15 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     clearStartupTimer()
     startupTimer = setTimeout(() => {
       startupTimer = null
-      if (disposed || pending?.gen !== gen) return
-      if (electronRequest === gen) electronRequest = null
+      if (disposed) return
+      const matchesPending = pending?.gen === gen
+      const matchesElectron = electronRequest === gen
+      if (!matchesPending && !matchesElectron) return
+      if (matchesElectron) electronRequest = null
+      if (!matchesPending) {
+        publish({ nativeRequestPending: false })
+        return
+      }
       pending = null
       const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
       if (switching) publish({ pick: null, loadingSources: false, nativeRequestPending: false, error: 'failed' })
@@ -190,7 +197,8 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     const cancelled = pending.cancelled === true
     pending = null
     clearPickTimer()
-    clearStartupTimer()
+    if (electronRequest === null) clearStartupTimer()
+    else if (startupTimer === null) armStartupTimer(electronRequest)
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
     const finish = (failure, permissionPatch) => {
       const base = switching
@@ -278,6 +286,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     const finishNativeRequest = () => {
       if (electronRequest !== gen) return
       electronRequest = null
+      clearStartupTimer()
       if (!disposed) publish({ nativeRequestPending: false })
     }
     Promise.resolve(request).then((next) => {
@@ -388,7 +397,8 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     const requestId = pending?.requestId
     pending = null
     clearPickTimer()
-    clearStartupTimer()
+    if (electronRequest === null) clearStartupTimer()
+    else if (startupTimer === null) armStartupTimer(electronRequest)
     if (requestId != null) cancelRequest(requestId)
     const previous = stream
     stream = null
@@ -442,6 +452,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     disposed = true
     listeners.clear()
     stop()
+    clearStartupTimer()
     try { video?.remove?.() } catch { /* gone */ }
     video = null
     try { offPick?.() } catch { /* gone */ }

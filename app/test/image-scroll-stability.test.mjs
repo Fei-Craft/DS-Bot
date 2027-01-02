@@ -609,6 +609,27 @@ test('UserImageThumb and ToolImageThumb track pending decode, retry exhaustion, 
   }
 })
 
+test('a sent image keeps its local preview until the stored one has loaded, even in a new row', async () => {
+  previewImageCache.clear()
+  let deliver
+  const loadImage = () => new Promise(resolve => { deliver = resolve })
+  const thumb = (attachment, key) => h('div', { key }, h(UserImageThumb, { sessionId: 's-sent', sentKey: 'u:rpc:1:0', attachment, loadImage }))
+  const view = mount(thumb({ previewUrl: 'blob:local', name: 'p.png' }, 'sending'))
+  const sent = view.host.querySelector('img')
+  Object.defineProperty(sent, 'naturalWidth', { value: 480 })
+  Object.defineProperty(sent, 'naturalHeight', { value: 360 })
+  act(() => { sent.dispatchEvent({ type: 'load', bubbles: false }) })
+  view.rerender(thumb({ attachmentId: 'att-sent', name: 'p.png' }, 'committed'))
+  const stored = view.host.querySelector('img')
+  assert.notEqual(stored, sent, 'the committed row is a new element')
+  assert.equal(stored.getAttribute('src'), 'blob:local', 'no placeholder while the stored image loads')
+  assert.equal(stored.getAttribute('width'), '480', 'its size is reserved from the first frame')
+  await flush()
+  await act(async () => { deliver(`data:image/png;base64,${PNG_B64}`) })
+  assert.match(view.host.querySelector('img').getAttribute('src'), /^data:image\/png/)
+  view.unmount()
+})
+
 test('Transcript onScroll breaks tail-following on upward scrollbar drag without breaking on bottom content shrink', async () => {
   const scrollMetrics = { scrollTop: 1200, scrollHeight: 2000, clientHeight: 800 }
   const scrollerRef = { current: null }
