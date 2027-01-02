@@ -469,3 +469,22 @@ test('parseReport rejects duplicate JSON keys including Unicode-escaped aliases'
     await assert.rejects(f.call('run', { ...bundle, fingerprint }), { code: 'bot/invalid-response' })
   }
 })
+
+test('catalog fact requires verified official provenance rather than trusting manifest official flag', async () => {
+  const f = fixture()
+  f.item.official = true
+  f.item.availability = 'user'
+  f.item.removable = true
+  f.item.source = 'file:/tmp/spoofed-official'
+  // Without rt.plugins helper, safe fallback only trusts installation-shipped bundles.
+  const spoofedFallback = await f.call('preview', bundle)
+  assert.ok(spoofedFallback.facts.some(({ id, value }) => id === 'catalog' && value === 'not-labeled-official'))
+  // With rt.plugins.isVerifiedOfficialBundle, spoofed official:true still reports not-labeled-official.
+  f.usePluginInventory({ isVerifiedOfficialBundle: item => item.verifiedProvenance === true })
+  const spoofedWithHelper = await f.call('preview', bundle)
+  assert.ok(spoofedWithHelper.facts.some(({ id, value }) => id === 'catalog' && value === 'not-labeled-official'))
+  // Verified official bundle reports official.
+  f.item.verifiedProvenance = true
+  const verified = await f.call('preview', bundle)
+  assert.ok(verified.facts.some(({ id, value }) => id === 'catalog' && value === 'official'))
+})

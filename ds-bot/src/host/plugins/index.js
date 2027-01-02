@@ -10770,6 +10770,7 @@ function oversizedConsentMessage(hashError) {
     summaryView,
     buildPluginsView,
     installedMcpForReview,
+    isVerifiedOfficialBundle: bundle => isInstallationShippedBundle(bundle) || hasVerifiedOfficialProvenance(bundle),
     hasToolMaskFor,
     setSlot,
     invalidateDeniedRules: invalidatePluginDeniedRules,

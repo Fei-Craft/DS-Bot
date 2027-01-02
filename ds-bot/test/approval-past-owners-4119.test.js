@@ -118,7 +118,7 @@ function makeHarness(t, { team, withBotTasks = false, extraRt = {}, services = {
 const agentOf = (id, header = {}) => ({ id, session: { id, header: { id, ...header } } })
 
 test('hidden DM Worker and child approvals wait for the Router card, not a downstream host answer', async t => {
-  const worker = { id: 'job', runId: 'run', botId: 'b1', sessionId: 'worker', status: 'running' }
+  const worker = { id: 'job', runId: 'run', botId: 'b1', sessionId: 'worker', status: 'running', color: 'green' }
   const { rt, ask } = makeHarness(t, {
     team: { mainBotIds: ['b1'], bots: { b1: { id: 'b1', name: 'Chief', sessionId: 'chat', workMode: 'router' } } },
   })
@@ -139,6 +139,7 @@ test('hidden DM Worker and child approvals wait for the Router card, not a downs
     assert.equal(card.ownerSessionId, 'chat')
     assert.equal(card.sessionId, agent.id)
     assert.equal(card.workerId, worker.id)
+    assert.equal(card.workerLook.color, 'green')
     assert.equal(card.workerRun, worker.runId)
     rt.answerApproval(card.id, 'allow')
     assert.equal(await answer, 'allowed-once')

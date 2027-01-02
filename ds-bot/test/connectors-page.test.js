@@ -883,7 +883,7 @@ test('X connector row shows live download progress with Cancel, Sign in again wi
   slots.length = 0
   active = () => expand(ConnectorRow({ connector: downloading, actions }))
   rerender()
-  assert.ok(flatten(concrete).join(' ').includes('Downloading Grok CLI… 42%'))
+  assert.ok(flatten(concrete).join(' ').includes('Downloading Grok Build… 42%'))
   assert.equal(collect(n => n.type === 'code' && flatten(n).join('') === 'grok login').length, 0)
   click('Cancel')
   await flush()
@@ -897,7 +897,7 @@ test('X connector row shows live download progress with Cancel, Sign in again wi
     auth: { kind: 'cli', cli: 'grok' },
     mode: 'cli',
     state: 'needs-sign-in',
-    error: 'Grok CLI is not signed in.',
+    error: 'Grok Build is not signed in.',
     offFor: [],
     tools: 0,
     cli: { installed: true, version: '1.0.106', signedIn: false, model: '', command: '' },
@@ -907,12 +907,12 @@ test('X connector row shows live download progress with Cancel, Sign in again wi
   rerender()
   assert.equal(collect(n => n.type === 'code' && flatten(n).join('') === 'grok login').length, 0, 'X connector must not tell users to run grok login in a terminal')
   assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Model').length, 0, 'X connector must not show a model input')
-  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Grok CLI path').length, 0, 'CLI path input stays hidden until toggled')
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Grok Build path').length, 0, 'CLI path input stays hidden until toggled')
   click('Sign in again')
   await flush()
   assert.deepEqual(structuredClone(connected), [{ id: 'x', body: { mode: 'cli' } }])
   click('Custom CLI path')
-  fill('Grok CLI path', '/usr/local/bin/grok')
+  fill('Grok Build path', '/usr/local/bin/grok')
   click('Save')
   await flush()
   assert.deepEqual(structuredClone(saved), [{ id: 'x', patch: { command: '/usr/local/bin/grok' } }])
@@ -941,7 +941,7 @@ test('X connector tile opens a dual-mode dialog supporting both Grok CLI managed
         connectCalls.push({ id, body })
         if (body?.mode === 'api') return Promise.resolve({ connectors: [{ ...xApp, state: 'ready', mode: 'api', account: 'X Platform API', tools: 3 }] })
         if (body?.install === true) return Promise.resolve({ connectors: [{ ...xApp, state: 'connecting', cli: { ...xApp.cli, command: '', setup: { phase: 'downloading', progress: 0 } } }] })
-        return Promise.reject(new Error('Grok CLI (/bad/grok) was not found on PATH.'))
+        return Promise.reject(new Error('Grok Build (/bad/grok) was not found on PATH.'))
       },
       connectorCancel: () => Promise.resolve(),
       connectorRetry: () => Promise.resolve(),
@@ -956,13 +956,13 @@ test('X connector tile opens a dual-mode dialog supporting both Grok CLI managed
   assert.equal(dialogStep(), 'cli')
   assert.deepEqual(connectCalls, [])
   await flush()
-  assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'Grok CLI').length === 1)
+  assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'Grok Build').length === 1)
   assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'X Platform API').length === 1)
-  assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'Install Grok CLI').length === 1)
+  assert.ok(collect(n => n.type === 'button' && flatten(n).join('') === 'Install Grok Build').length === 1)
   opened.length = 0
-  click('Install Grok CLI')
+  click('Install Grok Build')
   await flush()
-  assert.deepEqual(opened, [], 'Install Grok CLI must install in DS Bot instead of opening grok.com')
+  assert.deepEqual(opened, [], 'Install Grok Build must install in DS Bot instead of opening grok.com')
   assert.deepEqual(structuredClone(connectCalls.at(-1)), { id: 'x', body: { mode: 'cli', install: true } })
 
   // Switch to X Platform API mode -> defaults to full OAuth 2.0 (Client ID, secret, DM toggle, Sign in with X).

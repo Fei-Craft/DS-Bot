@@ -114,9 +114,12 @@ async function pluginFacts(rt, kind, id) {
     // Numeric release components only. Version suffixes, names/descriptions,
     // installation paths, manifests, settings, and diagnostics never travel.
     const version = typeof item.version === 'string' ? /^(\d{1,5}\.\d{1,5}\.\d{1,5})(?:[-+]|$)/.exec(item.version)?.[1] : undefined
+    const verifiedOfficial = typeof rt.plugins?.isVerifiedOfficialBundle === 'function'
+      ? rt.plugins.isVerifiedOfficialBundle(item)
+      : Boolean(item.availability === 'installation' && !item.source && item.removable !== true)
     return {
       facts: [
-        field('kind', 'plugin-bundle'), field('catalog', item.official === true ? 'official' : 'not-labeled-official'),
+        field('kind', 'plugin-bundle'), field('catalog', verifiedOfficial ? 'official' : 'not-labeled-official'),
         field('installed', bool(item.installed)), field('enabled', bool(item.enabled)),
         field('update-supported', typeof item.updatable === 'boolean' ? item.updatable : ['registry', 'git'].includes(item.update)),
         field('component-count-capped-at-100', count(item.rows)),

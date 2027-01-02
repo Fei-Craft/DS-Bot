@@ -196,12 +196,17 @@ function routeFromView(next) {
 
 // `only`: one app by itself, for the Settings input; what it takes to connect opens in place.
 // `start`: the app a deep link opens straight away.
-export function ConnectorsPage({ roster, actions, start, route = null, routeStateRef = null, only = null }) {
+export function ConnectorsPage({ roster, actions, start, route = null, routeStateRef = null, only = null, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const useSettingsRoute = only === null && typeof actions?.openSettings === 'function'
   const routed = route !== null && route !== ''
   const [category, setCategory] = useState('')
   const [localView, setLocalView] = useState(() => (typeof start === 'string' && start ? { app: start } : null))
+  const hasLocalSubview = !routed && only === null && localView !== null
+  useEffect(() => {
+    onLocalSubview?.('connectors', hasLocalSubview)
+  }, [onLocalSubview, hasLocalSubview])
+  useEffect(() => () => { onLocalSubview?.('connectors', false) }, [onLocalSubview])
   const [routeExtra, setRouteExtra] = useState(() => (routed ? peekRouteState(routeStateRef, route) : null))
   const [error, setError] = useState(null)
   const rootRef = useRef(null)
@@ -236,6 +241,7 @@ export function ConnectorsPage({ roster, actions, start, route = null, routeStat
     else box.scrollTop = clamped
   }, [view, category])
   const enterView = (next) => {
+    if (next) onDismissTour?.()
     const targetRoute = routeFromView(next)
     if (useSettingsRoute && targetRoute) {
       if (routeStateRef?.current) {
@@ -357,7 +363,7 @@ export function ConnectorsPage({ roster, actions, start, route = null, routeStat
   const grid = { open, connect, busyId, readOnly }
   let body
   if (category !== '') {
-    body = h(Grid, { apps: inCategory(category), ...grid })
+    body = h('section', { className: 'bt-app-section', 'data-tour': 'conn-grid' }, h(Grid, { apps: inCategory(category), ...grid }))
   } else {
     // An app is listed once: under what needs attention or Connected, else under Recommended, else under its category.
     const fresh = apps.filter(app => !connected.includes(app))
