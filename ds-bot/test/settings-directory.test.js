@@ -5,6 +5,7 @@ import { SETTINGS_GROUPS, canonicalPage, settingsPageInfo } from '../src/client/
 test('settings directory groups and aliases match the Settings router', () => {
   assert.deepEqual(settingsPageInfo('connectors'), { group: 'Extensions', section: 'Connectors', icon: 'plugins' })
   assert.deepEqual(settingsPageInfo('plugins'), { group: 'Extensions', section: 'Plugins', icon: 'plugins' })
+  assert.deepEqual(settingsPageInfo('voice'), { group: 'General', section: 'Voice', icon: 'general' })
   assert.deepEqual(settingsPageInfo('im'), { group: 'Connect', section: 'IM', icon: 'connectors' })
 
   assert.equal(canonicalPage('team'), 'bots')

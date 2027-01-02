@@ -334,6 +334,7 @@ export function ConnectorsPage({ roster, actions, start, route = null, routeStat
         settings,
         review: shown.custom || shown.state !== 'off' ? { kind: 'mcp', id: shown.id } : null,
         readOnly,
+        remote: roster?.remote === true,
       }) : settings, dialog)
   }
   if (view === 'custom' || view?.kind === 'custom') {

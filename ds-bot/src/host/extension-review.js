@@ -125,14 +125,30 @@ async function pluginFacts(rt, kind, id) {
         field('component-count-capped-at-100', count(item.rows)),
         ...(version ? [field('release', version)] : []),
       ],
+      revision: revisionOf({
+        version: typeof item.version === 'string' ? item.version : null,
+        availability: item.availability ?? null,
+        source: item.source ?? null,
+        installed: item.installed === true,
+        enabled: item.enabled === true,
+        updatable: item.updatable ?? item.update ?? null,
+        rowCount: Array.isArray(item.rows) ? item.rows.length : null,
+      }),
     }
   }
-  return { facts: [
-    field('kind', 'plugin-entry'), field('enabled', item.enabled !== false),
-    field('host-status', allow(item.status ?? item.fiberPhase, [
-      'pending', 'loading', 'active', 'inactive', 'disabled', 'failed', 'error', 'unloading',
-    ])),
-  ] }
+  return {
+    facts: [
+      field('kind', 'plugin-entry'), field('enabled', item.enabled !== false),
+      field('host-status', allow(item.status ?? item.fiberPhase, [
+        'pending', 'loading', 'active', 'inactive', 'disabled', 'failed', 'error', 'unloading',
+      ])),
+    ],
+    revision: revisionOf({
+      enabled: item.enabled !== false,
+      status: item.status ?? item.fiberPhase ?? null,
+      version: typeof item.version === 'string' ? item.version : null,
+    }),
+  }
 }
 
 function mcpFacts(rt, id) {

@@ -473,7 +473,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, com
   cardDesc ? h('p', { className: 'bt-plg-desc' }, cardDesc) : null)
 }
 
-function PluginDetailView({ plugin, connector, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section, Row, dsh, openExtensionSettings }) {
+function PluginDetailView({ plugin, connector, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, remote = false, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section, Row, dsh, openExtensionSettings }) {
   const [confirmRemove, setConfirmRemove] = useState(false)
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
   const desc = localizedField(plugin, 'description') || plugin.description || ''
@@ -628,7 +628,7 @@ function PluginDetailView({ plugin, connector, bots, singleBrowser = false, supp
       : (plugin.installed && plugin.kind === 'dsh' && plugin.packageName) ? { kind: 'bundle', id: plugin.packageName }
         : (plugin.custom && plugin.kind === 'dsh') ? { kind: 'plugin', id: plugin.id }
           : null
-  return h(Subview, { backLabel: t('Plugins'), onBack }, h(ExtensionDetail, { key: plugin.id, overview, settings, review, readOnly }))
+  return h(Subview, { backLabel: t('Plugins'), onBack }, h(ExtensionDetail, { key: plugin.id, overview, settings, review, readOnly, remote }))
 }
 
 
@@ -1247,6 +1247,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
+        remote: roster?.remote === true,
         onBack: () => setSubview(subview.back ?? null),
         onActivateSlot: handleActivateSlot,
         onInstall: handleInstall,
@@ -1391,7 +1392,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
           onClick: () => { setCategory(id); setDiscoverLimit(DISCOVER_PAGE_SIZE) },
         }, t(label)))) : null,
       h('div', { className: 'bt-plg-bar-end' },
-        openExtensionSettings ? h('button', { type: 'button', className: 'bt-plg-engine-link', onClick: () => setSubview('mcp') }, t('MCP services'), h(ChevronRightIcon)) : null,
+        openExtensionSettings ? h('button', { type: 'button', className: 'bt-plg-engine-link', onClick: () => openSubview('mcp') }, t('MCP services'), h(ChevronRightIcon)) : null,
         h(InstalledSummary, {
           plugins: activeInstalledIcons,
           count: installedAll.length,

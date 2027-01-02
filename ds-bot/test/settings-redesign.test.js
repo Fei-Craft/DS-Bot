@@ -3155,7 +3155,8 @@ test('ExtensionReview hides preview action in paired remote browsers', async () 
   ))
   const { ExtensionReview } = mod.exports
 
-  // Remote client (explicit remote=true or non-loopback window.location) must not render an active preview trigger.
+  // Remote paired client (host-signaled remote=true) must not render an active preview trigger,
+  // while a LAN or Docker Web host (non-loopback hostname without remote=true) keeps preview enabled.
   const remoteTree = harness.render(harness.React.createElement(ExtensionReview, {
     target: { kind: 'mcp', id: 'notion' }, readOnly: false, remote: true, request: async () => { throw new Error('must not run') },
   }))
@@ -3164,13 +3165,13 @@ test('ExtensionReview hides preview action in paired remote browsers', async () 
   harness.unmount()
 
   const prevWindow = globalThis.window
-  globalThis.window = { location: { protocol: 'https:', hostname: 'remote-host.example.com' } }
+  globalThis.window = { location: { protocol: 'https:', hostname: 'dsbot.lan.example' } }
   try {
     const h2 = makeStatefulReact()
-    const inferredRemote = h2.render(h2.React.createElement(ExtensionReview, {
+    const lanHost = h2.render(h2.React.createElement(ExtensionReview, {
       target: { kind: 'mcp', id: 'notion' }, readOnly: false, request: async () => { throw new Error('must not run') },
     }))
-    assert.equal(findAll(inferredRemote, n => n.type === 'button' && textOf(n).includes('Preview data and history')).length, 0)
+    assert.equal(findAll(lanHost, n => n.type === 'button' && textOf(n).includes('Preview data and history')).length, 1)
     h2.unmount()
   } finally {
     if (prevWindow === undefined) delete globalThis.window

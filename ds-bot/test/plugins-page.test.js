@@ -1932,3 +1932,20 @@ test('PluginsPage dismisses active SettingsTour when an action fails with an err
   assert.equal(dismissed, 1, 'failed plugin action dismisses active tour so error banner controls are interactive')
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error').length, 1)
 })
+
+test('PluginsPage dismisses active SettingsTour when opening MCP services subview', async () => {
+  let dismissed = 0
+  const { draw } = mountPluginsPage({
+    onDismissTour: () => { dismissed += 1 },
+    openExtensionSettings: () => {},
+  })
+  draw()
+  await flush()
+  let tree = draw()
+  const mcpBtn = findAll(tree, n => n.type === 'button' && textOf(n).includes('MCP services'))[0]
+  assert.ok(mcpBtn, 'MCP services button renders')
+  mcpBtn.props.onClick()
+  tree = draw()
+  assert.equal(dismissed, 1, 'opening MCP services must dismiss active SettingsTour')
+  assert.match(textOf(tree), /MCP services/)
+})

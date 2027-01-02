@@ -5,15 +5,7 @@ import { Choice, SettingSection } from './ui/controls.js'
 
 const TABS = [['overview', 'Overview'], ['settings', 'Settings'], ['review', 'AI Review']]
 
-function isRemoteBrowser() {
-  if (typeof window === 'undefined' || !window.location) return false
-  const { protocol, hostname } = window.location
-  if ((protocol !== 'http:' && protocol !== 'https:') || !hostname) return false
-  const lower = hostname.toLowerCase()
-  return lower !== '127.0.0.1' && lower !== 'localhost' && lower !== '[::1]' && lower !== '::1'
-}
-
-export function ExtensionDetail({ overview, settings, review, readOnly = false, remote, initialTab = 'overview' }) {
+export function ExtensionDetail({ overview, settings, review, readOnly = false, remote = false, initialTab = 'overview' }) {
   const [tab, setTab] = useState(initialTab)
   return h('div', { className: 'bt-plg-detail-tabs' },
     h(Choice, { label: t('Extension details'), value: tab, options: TABS, pick: setTab }),
@@ -45,7 +37,7 @@ function ReviewReport({ report, pending, onDelete }) {
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: pending, onClick: () => onDelete(report.id) }, t('Delete report')))
 }
 
-export function ExtensionReview({ target, readOnly, request = call, remote = isRemoteBrowser() }) {
+export function ExtensionReview({ target, readOnly, request = call, remote = false }) {
   if (!target || readOnly || remote) return h('p', { className: 'bt-plg-note' }, t('AI review is available only for installed extensions on this computer.'))
   return h(ActiveExtensionReview, { key: JSON.stringify([target.kind, target.id]), target, request })
 }

@@ -95920,14 +95920,7 @@ var FEEDBACK_CSS = `
 var import_react84 = require("react");
 init_i18n();
 var TABS = [["overview", "Overview"], ["settings", "Settings"], ["review", "AI Review"]];
-function isRemoteBrowser() {
-  if (typeof window === "undefined" || !window.location) return false;
-  const { protocol, hostname } = window.location;
-  if (protocol !== "http:" && protocol !== "https:" || !hostname) return false;
-  const lower = hostname.toLowerCase();
-  return lower !== "127.0.0.1" && lower !== "localhost" && lower !== "[::1]" && lower !== "::1";
-}
-function ExtensionDetail({ overview, settings, review, readOnly = false, remote, initialTab = "overview" }) {
+function ExtensionDetail({ overview, settings, review, readOnly = false, remote = false, initialTab = "overview" }) {
   const [tab, setTab] = (0, import_react84.useState)(initialTab);
   return (0, import_react84.createElement)(
     "div",
@@ -95977,7 +95970,7 @@ function ReviewReport({ report, pending, onDelete }) {
     (0, import_react84.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: pending, onClick: () => onDelete(report.id) }, t("Delete report"))
   );
 }
-function ExtensionReview({ target, readOnly, request: request2 = call, remote = isRemoteBrowser() }) {
+function ExtensionReview({ target, readOnly, request: request2 = call, remote = false }) {
   if (!target || readOnly || remote) return (0, import_react84.createElement)("p", { className: "bt-plg-note" }, t("AI review is available only for installed extensions on this computer."));
   return (0, import_react84.createElement)(ActiveExtensionReview, { key: JSON.stringify([target.kind, target.id]), target, request: request2 });
 }
@@ -96081,7 +96074,7 @@ function ActiveExtensionReview({ target, request: request2 }) {
 var SETTINGS_GROUPS = [
   { id: "overview", label: "Overview", icon: "overview", pages: [["overview", "Overview"]], section: "top" },
   { id: "account", label: "Account", icon: "account", pages: [["account", "Account"]], section: "main" },
-  { id: "general", label: "General", icon: "general", pages: [["general", "General"], ["shortcuts", "Shortcuts"]], tabbed: true, section: "main" },
+  { id: "general", label: "General", icon: "general", pages: [["general", "General"], ["voice", "Voice"], ["shortcuts", "Shortcuts"]], tabbed: true, section: "main" },
   { id: "appearance", label: "Appearance", icon: "appearance", pages: [["appearance", "Appearance"]], section: "main" },
   {
     id: "models",
@@ -101428,7 +101421,7 @@ var FALLBACK_PROVIDERS = [
   { id: "github", label: "GitHub" },
   { id: "zhihu", label: "Zhihu" }
 ];
-function isRemoteBrowser2() {
+function isRemoteBrowser() {
   if (typeof window === "undefined" || !window.location) return false;
   const { protocol, hostname } = window.location;
   if (protocol !== "http:" && protocol !== "https:" || !hostname) return false;
@@ -101538,7 +101531,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
     setBusy(true);
     setError("");
     try {
-      const remote = isRemoteBrowser2();
+      const remote = isRemoteBrowser();
       const next = remote ? await actions.cloudAuthStart(providerId, { remote: true }) : await actions.cloudAuthStart(providerId);
       if (live2.current && next) setStatus(next);
       if (typeof next?.authorizeUrl === "string" && next.authorizeUrl !== "") {
@@ -102130,7 +102123,8 @@ function ConnectorsPage({ roster, actions, start, route = null, routeStateRef = 
         ),
         settings,
         review: shown.custom || shown.state !== "off" ? { kind: "mcp", id: shown.id } : null,
-        readOnly
+        readOnly,
+        remote: roster?.remote === true
       }) : settings,
       dialog
     );
@@ -108022,7 +108016,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, com
     cardDesc ? (0, import_react105.createElement)("p", { className: "bt-plg-desc" }, cardDesc) : null
   );
 }
-function PluginDetailView({ plugin, connector, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4, dsh, openExtensionSettings }) {
+function PluginDetailView({ plugin, connector, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, remote = false, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4, dsh, openExtensionSettings }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react105.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -108181,7 +108175,7 @@ function PluginDetailView({ plugin, connector, bots, singleBrowser = false, supp
     ) : null
   );
   const review = connector ? connector.custom || connector.state !== "off" ? { kind: "mcp", id: connector.id } : null : plugin.kind === "mcp" ? plugin.custom || plugin.installed ? { kind: "mcp", id: plugin.id } : null : plugin.installed && plugin.kind === "dsh" && plugin.packageName ? { kind: "bundle", id: plugin.packageName } : plugin.custom && plugin.kind === "dsh" ? { kind: "plugin", id: plugin.id } : null;
-  return (0, import_react105.createElement)(Subview3, { backLabel: t("Plugins"), onBack }, (0, import_react105.createElement)(ExtensionDetail, { key: plugin.id, overview, settings, review, readOnly }));
+  return (0, import_react105.createElement)(Subview3, { backLabel: t("Plugins"), onBack }, (0, import_react105.createElement)(ExtensionDetail, { key: plugin.id, overview, settings, review, readOnly, remote }));
 }
 function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section: Section2, Row: Row4 }) {
   const [kind, setKind] = (0, import_react105.useState)("dsh");
@@ -108862,6 +108856,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
+        remote: roster?.remote === true,
         onBack: () => setSubview(subview.back ?? null),
         onActivateSlot: handleActivateSlot,
         onInstall: handleInstall,
@@ -109057,7 +109052,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       (0, import_react105.createElement)(
         "div",
         { className: "bt-plg-bar-end" },
-        openExtensionSettings ? (0, import_react105.createElement)("button", { type: "button", className: "bt-plg-engine-link", onClick: () => setSubview("mcp") }, t("MCP services"), (0, import_react105.createElement)(ChevronRightIcon)) : null,
+        openExtensionSettings ? (0, import_react105.createElement)("button", { type: "button", className: "bt-plg-engine-link", onClick: () => openSubview("mcp") }, t("MCP services"), (0, import_react105.createElement)(ChevronRightIcon)) : null,
         (0, import_react105.createElement)(InstalledSummary, {
           plugins: activeInstalledIcons,
           count: installedAll.length,
