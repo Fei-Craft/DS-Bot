@@ -112,7 +112,7 @@ export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
     kind: 'request_secret',
     order: TAIL_ORDER.REQUEST_SECRET,
     scope: 'dm',
-    render: ctx => h(SecretTail, { ctx }),
+    render: ctx => ctx.isClassic && ctx.readOnly ? null : h(SecretTail, { ctx }),
   },
   {
     kind: 'request_connector',
@@ -158,7 +158,7 @@ export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
   },
 ])
 
-const CLASSIC_REQUEST_KINDS = PLUGIN_REQUEST_KINDS.filter(entry => entry.kind === 'ask_user')
+const CLASSIC_REQUEST_KINDS = PLUGIN_REQUEST_KINDS.filter(entry => entry.kind === 'ask_user' || entry.kind === 'request_secret')
 
 const DSH_COLUMN_SELECTORS = Object.freeze({
   center: '[data-bt-center], [data-conversation-content], [class*="_centerCol"], .dshDesktopConversationSurface',
