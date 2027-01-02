@@ -1652,6 +1652,7 @@ export function install(rt) {
       const nextMeta = { id: entryId(old), ...keptUntil, ...meta, ...keptFrom, ...(old.meta.pinned === undefined ? {} : { pinned: old.meta.pinned }) }
       if (hasUntil && (meta.until === undefined || meta.until === null || meta.until === '')) delete nextMeta.until
       if (squash(text) !== squash(old.text)) nextMeta.updated = today()
+      else if (old.meta.updated !== undefined) nextMeta.updated = old.meta.updated
       const line = formatEntry(text, nextMeta)
       const lines = [...old.file.lines]
       const before = lines[old.line]
