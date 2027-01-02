@@ -1357,3 +1357,36 @@ test('queued sidebarWarm batch does not fire after auto-warm stop or tab hide', 
     resetSidebarQuotaStore(); resetSidebarQuotaSync()
   }
 })
+
+test('live SSE ok reading clears stale custom-provider blocking meta and absorbSidebarQuotaWarm preserves skipped meta at matching generation', () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  absorbSidebarQuotaSnapshot({
+    quotas: { 'local-codex-cli': null },
+    meta: { 'local-codex-cli': { exists: true, warmable: false, reason: 'custom-provider' } },
+    generations: { 'local-codex-cli': 2 },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').slot, null)
+  absorbSidebarQuotaChanged({
+    quotas: { 'local-codex-cli': { view: okView(0.77), generation: 3 } },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').meta, null)
+  assert.equal(getSidebarQuotaState('local-codex-cli').slot?.text, '77%')
+
+  // Simulate mid-batch SSE invalidation followed by sidebarWarm skipped response at the same generation.
+  absorbSidebarQuotaSnapshot({
+    quotas: { 'local-claude-code': okView(0.5) },
+    meta: { 'local-claude-code': { exists: true, warmable: true, reason: null } },
+    generations: { 'local-claude-code': 4 },
+  })
+  const since = sidebarQuotaCheckpoint()
+  absorbSidebarQuotaChanged({
+    quotas: { 'local-claude-code': { view: null, generation: 5 } },
+  })
+  absorbSidebarQuotaWarm({
+    quotas: {},
+    skipped: { 'local-claude-code': { view: null, exists: true, warmable: false, reason: 'custom-provider' } },
+    generations: { 'local-claude-code': 5 },
+  }, since)
+  assert.deepEqual(getSidebarQuotaState('local-claude-code').meta, { exists: true, warmable: false, reason: 'custom-provider' })
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+})

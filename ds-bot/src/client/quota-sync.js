@@ -21,7 +21,7 @@ function finiteGeneration(value) {
 
 function hasBlockingQuotaMeta(meta) {
   return meta !== null && meta !== undefined && (
-    meta.exists === false || meta.reason === 'no-capability' || meta.reason === 'not-signed-in'
+    meta.exists === false || meta.reason === 'no-capability' || meta.reason === 'not-signed-in' || meta.reason === 'custom-provider'
   )
 }
 
@@ -89,12 +89,19 @@ export function absorbSidebarQuotaWarm(response, since = Infinity) {
     setSidebarQuotaState(route, patch)
   }
   for (const [route, entry] of Object.entries(skipped)) {
-    if (sidebarQuotaStampOf(route) > since) continue
+    const generation = generationPatch(generations, route)
+    if (sidebarQuotaStampOf(route) > since) {
+      if (entry && typeof entry === 'object' && generation !== null && generation === getSidebarQuotaState(route).generation) {
+        setSidebarQuotaState(route, {
+          meta: { exists: entry.exists === true, warmable: entry.warmable === true, reason: entry.reason ?? null },
+        })
+      }
+      continue
+    }
     const patch = { view: entry?.view ?? null }
     if (entry && typeof entry === 'object') {
       patch.meta = { exists: entry.exists === true, warmable: entry.warmable === true, reason: entry.reason ?? null }
     }
-    const generation = generationPatch(generations, route)
     if (generation !== null) patch.generation = generation
     setSidebarQuotaState(route, patch)
   }

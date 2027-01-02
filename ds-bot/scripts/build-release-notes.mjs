@@ -27,6 +27,7 @@ const USER_COPY_GUARD_SINCE = '0.4.7'
 const MAX_USER_ITEMS = 20
 const MAX_INTRO_CHARS = { zh: 32, default: 110 }
 const MAX_ITEM_CHARS = { zh: 48, default: 130 }
+const MAX_OUTRO_CHARS = { zh: 48, default: 130 }
 const MAX_SPONSOR_TITLE_CHARS = { zh: 24, default: 60 }
 const MAX_SPONSOR_LABEL_CHARS = { zh: 16, default: 32 }
 const MAX_CARD_TITLE_CHARS = { zh: 20, default: 48 }
@@ -65,6 +66,7 @@ function validateUserFacingLocaleNote(note, locale, label) {
   const zh = isZhLocale(locale)
   const maxIntro = zh ? MAX_INTRO_CHARS.zh : MAX_INTRO_CHARS.default
   const maxItem = zh ? MAX_ITEM_CHARS.zh : MAX_ITEM_CHARS.default
+  const maxOutro = zh ? MAX_OUTRO_CHARS.zh : MAX_OUTRO_CHARS.default
   const maxSponsorTitle = zh ? MAX_SPONSOR_TITLE_CHARS.zh : MAX_SPONSOR_TITLE_CHARS.default
   const maxSponsorLabel = zh ? MAX_SPONSOR_LABEL_CHARS.zh : MAX_SPONSOR_LABEL_CHARS.default
   const maxCardTitle = zh ? MAX_CARD_TITLE_CHARS.zh : MAX_CARD_TITLE_CHARS.default
@@ -121,7 +123,7 @@ function validateUserFacingLocaleNote(note, locale, label) {
     }
   }
   if (note.outro !== undefined) {
-    checkText(note.outro, `${label}.outro`, maxIntro)
+    checkText(note.outro, `${label}.outro`, maxOutro)
   }
   if (note.sponsor !== undefined) {
     checkText(note.sponsor.title, `${label}.sponsor.title`, maxSponsorTitle)
