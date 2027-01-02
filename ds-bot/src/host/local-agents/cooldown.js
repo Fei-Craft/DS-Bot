@@ -1,11 +1,13 @@
-// Same-engine cross-account quota failover, cooldown tracking, and recovery.
+// Per-route, per-model local-agent quota cooldown tracking and recovery.
 //
-// A Bot stays bound to its configured local-agent route (e.g. `local-antigravity`
-// or `local-antigravity@work`). When that route hits `LOCAL_AGENT_QUOTA`, this
-// pool selects a healthy signed-in sibling of the exact same CLI engine without
-// rewriting the Bot's saved model config, tracks per-route cooldown deadlines
-// parsed from CLI error text or quota meters, and returns cleanly once cooldowns
-// expire or credentials/quota recover.
+// Each Bot stays strictly bound to its configured local-agent account route
+// (e.g. `local-antigravity` or `local-antigravity@work`). When a route hits
+// `LOCAL_AGENT_QUOTA`, this tracker records a per-route/per-model cooldown
+// deadline parsed from CLI error text or quota meters so subsequent requests
+// fail fast with the recovery window instead of repeatedly spawning a
+// rate-limited CLI, and clears cleanly once the cooldown expires or fresh
+// quota/credentials prove the route healthy. It never switches a session to
+// another account.
 import { ENGINES, splitProfileRoute } from './engines.js'
 
 export const DEFAULT_COOLDOWN_MS = 5 * 60_000
@@ -122,17 +124,6 @@ export function quotaViewProvesHealthy(quotaView, sinceMs = 0) {
   return windows.every(win => win.remainingFraction > 0)
 }
 
-function minRemainingFractionOf(quotaView) {
-  if (quotaView?.stale === true) return null
-  const windows = activeNumericWindows(quotaView)
-  if (windows.length === 0) return null
-  let min = 1
-  for (const win of windows) {
-    if (win.remainingFraction < min) min = win.remainingFraction
-  }
-  return min
-}
-
 export function parseQuotaCooldownMs(error, { now = Date.now(), quotaView = null, consecutiveExhaustions = 1 } = {}) {
   const providerAfter = error?.providerRetryAfterMs ?? error?.retryAfterMs
   if (typeof providerAfter === 'number' && Number.isFinite(providerAfter) && providerAfter > 0) {
@@ -176,14 +167,13 @@ export function formatCooldownRemaining(ms) {
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
 }
 
-export class QuotaFailoverPool {
+export class QuotaCooldownTracker {
   constructor({ now = Date.now } = {}) {
     this.now = now
     this.cooldowns = new Map()            // route or route\0model -> { route, model?, baseRoute, exhaustedAt, cooldownUntil, resetsAtKnown, consecutiveExhaustions, reason }
     this.generations = new Map()          // route or route\0model -> monotonically increasing cooldown generation
     this.routeAnyGenerations = new Map()  // route -> monotonically increasing counter bumped on any route or model exhaustion
     this.history = new Map()              // route or route\0model -> { lastExhaustedAt, consecutiveExhaustions }
-    this.sessionRoutes = new Map()        // sessionId -> { requestedRoute, activeRoute, fromRoute, model, switchedAt, cooldownUntil }
   }
 
   markExhausted(route, { model, error, quotaView = null, reason } = {}) {
@@ -294,17 +284,11 @@ export class QuotaFailoverPool {
     for (const key of this.history.keys()) {
       if (routeOfKey(key) === route) this.history.delete(key)
     }
-    for (const [sessionId, info] of this.sessionRoutes) {
-      if (info.activeRoute === route || info.requestedRoute === route) {
-        this.sessionRoutes.delete(sessionId)
-      }
-    }
   }
 
   clearAll() {
     this.cooldowns.clear()
     this.history.clear()
-    this.sessionRoutes.clear()
   }
 
   readActiveCooldown(key, nowMs, prune = true) {
@@ -320,7 +304,7 @@ export class QuotaFailoverPool {
     }
   }
 
-  cooldownOf(route, { model, quotaView = null, prune = true } = {}) {
+  cooldownOf(route, { model, quotaView = null, prune = true, includeModelScoped = true } = {}) {
     if (typeof route !== 'string' || route === '') return null
     const nowMs = this.now()
     const routeEntry = this.readActiveCooldown(route, nowMs, prune)
@@ -334,14 +318,16 @@ export class QuotaFailoverPool {
       if (modelEntry !== null) return modelEntry
     } else {
       if (routeEntry !== null) return routeEntry
-      let earliest = null
-      for (const key of this.cooldowns.keys()) {
-        if (routeOfKey(key) !== route) continue
-        const active = this.readActiveCooldown(key, nowMs, prune)
-        if (active === null) continue
-        if (earliest === null || active.cooldownUntil < earliest.cooldownUntil) earliest = active
+      if (includeModelScoped) {
+        let earliest = null
+        for (const key of this.cooldowns.keys()) {
+          if (routeOfKey(key) !== route) continue
+          const active = this.readActiveCooldown(key, nowMs, prune)
+          if (active === null) continue
+          if (earliest === null || active.cooldownUntil < earliest.cooldownUntil) earliest = active
+        }
+        if (earliest !== null) return earliest
       }
-      if (earliest !== null) return earliest
     }
     const passive = passiveQuotaCooldown(quotaView, nowMs)
     return passive === null ? null : { route, baseRoute: baseRouteOf(route), ...passive }
@@ -351,8 +337,8 @@ export class QuotaFailoverPool {
     return this.cooldownOf(route, options) !== null
   }
 
-  statusOf(route, { model, quotaView = null, prune = true } = {}) {
-    const active = this.cooldownOf(route, { model, quotaView, prune })
+  statusOf(route, { model, quotaView = null, prune = true, includeModelScoped = true } = {}) {
+    const active = this.cooldownOf(route, { model, quotaView, prune, includeModelScoped })
     if (active === null) return null
     return {
       coolingDown: true,
@@ -365,215 +351,13 @@ export class QuotaFailoverPool {
     }
   }
 
-  recordSessionFailover(sessionId, info) {
-    if (typeof sessionId !== 'string' || sessionId === '') return
-    if (info === null || info === undefined) {
-      this.sessionRoutes.delete(sessionId)
-      return
-    }
-    this.sessionRoutes.set(sessionId, {
-      requestedRoute: info.requestedRoute,
-      activeRoute: info.activeRoute,
-      fromRoute: info.fromRoute,
-      model: normalizeModel(info.model),
-      switchedAt: this.now(),
-      cooldownUntil: info.cooldownUntil ?? null,
-    })
-  }
-
-  sessionFailoverOf(sessionId) {
-    if (typeof sessionId !== 'string' || sessionId === '') return null
-    return this.sessionRoutes.get(sessionId) ?? null
-  }
-
-  clearSessionFailover(sessionId) {
-    if (typeof sessionId !== 'string' || sessionId === '') return
-    this.sessionRoutes.delete(sessionId)
-  }
-
-  // Resolves the execution route for `requestedRoute` within its same-engine account pool.
-  // Never crosses engine boundaries, never picks gated or explicitly signed-out routes,
-  // and keeps warm sticky affinity while `requestedRoute` cools down for the same model.
-  selectRoute(requestedRoute, {
-    model,
-    sessionId,
-    candidates = [],
-    exclude,
-    warmRoute,
-    warmBusy = false,
-    preserveSessionBinding = false,
-    hasRouteGate = () => false,
-    signInState = () => null,
-    peekQuota = () => null,
-  } = {}) {
-    const requestedBase = baseRouteOf(requestedRoute)
-    const normModel = normalizeModel(model)
-    const excluded = exclude instanceof Set ? exclude : new Set(exclude ?? [])
-    // Custom ACP routes or unknown routes do not participate in multi-account pooling.
-    if (requestedBase === null) {
-      return {
-        route: excluded.has(requestedRoute) ? null : requestedRoute,
-        switched: false,
-        allExhausted: excluded.has(requestedRoute),
-        poolSize: 1,
-        earliestResetAt: null,
-        fromCooldown: null,
-      }
-    }
-
-    const unique = []
-    const seen = new Set()
-    for (const candidate of candidates) {
-      if (typeof candidate !== 'string' || candidate === '' || seen.has(candidate)) continue
-      if (baseRouteOf(candidate) !== requestedBase) continue
-      seen.add(candidate)
-      unique.push(candidate)
-    }
-    if (!seen.has(requestedRoute) && baseRouteOf(requestedRoute) === requestedBase) {
-      unique.unshift(requestedRoute)
-      seen.add(requestedRoute)
-    }
-
-    const poolEntries = unique.map((route, order) => {
-      const quotaView = peekQuota(route)
-      const signedIn = signInState(route)
-      const gated = hasRouteGate(route) === true
-      const cooldown = this.cooldownOf(route, { model: normModel, quotaView })
-      const historyEntry = (normModel !== null ? this.history.get(cooldownKey(route, normModel)) : undefined)
-        ?? this.history.get(route)
-      return {
-        route,
-        order,
-        signedIn,
-        gated,
-        excluded: excluded.has(route),
-        cooldown,
-        minRemaining: minRemainingFractionOf(quotaView),
-        lastExhaustedAt: historyEntry?.lastExhaustedAt ?? 0,
-      }
-    })
-
-    const eligible = poolEntries.filter(entry => !entry.excluded && !entry.gated && entry.signedIn !== false)
-    const healthy = eligible.filter(entry => entry.cooldown === null)
-    const requestedEntry = poolEntries.find(entry => entry.route === requestedRoute)
-
-    if (healthy.length === 0) {
-      let earliestResetAt = null
-      for (const entry of poolEntries) {
-        if (entry.cooldown?.cooldownUntil !== undefined && entry.cooldown.cooldownUntil !== null) {
-          if (earliestResetAt === null || entry.cooldown.cooldownUntil < earliestResetAt) {
-            earliestResetAt = entry.cooldown.cooldownUntil
-          }
-        }
-      }
-      // Signed-in members of the same-engine pool only: an account that was never
-      // signed in is not a usable pool member and must not inflate the pool count
-      // in the error the caller shows.
-      const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
-      return {
-        route: null,
-        switched: false,
-        allExhausted: true,
-        poolSize: unique.length,
-        signedInPool,
-        earliestResetAt,
-        fromCooldown: requestedEntry?.cooldown ?? null,
-      }
-    }
-
-    // Preferred route is healthy: return to it immediately between turns so a
-    // recovered primary account is never starved by a warm failover sibling.
-    // Only stay on another healthy sibling while it is actively mid-turn (`warmBusy`).
-    const recordedFailover = typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId) : undefined
-    const requestedHealthy = healthy.find(entry => entry.route === requestedRoute)
-    if (requestedHealthy !== undefined) {
-      if (warmBusy === true && typeof warmRoute === 'string' && warmRoute !== requestedRoute) {
-        const warmHealthy = healthy.find(entry => entry.route === warmRoute)
-        if (warmHealthy !== undefined) {
-          return {
-            route: warmHealthy.route,
-            switched: true,
-            sticky: true,
-            allExhausted: false,
-            poolSize: unique.length,
-            earliestResetAt: null,
-            fromCooldown: null,
-          }
-        }
-      }
-      if (!preserveSessionBinding && typeof sessionId === 'string' && sessionId !== '') this.sessionRoutes.delete(sessionId)
-      return {
-        route: requestedRoute,
-        switched: false,
-        allExhausted: false,
-        poolSize: unique.length,
-        earliestResetAt: null,
-        fromCooldown: null,
-      }
-    }
-
-    // Requested route is cooling down or excluded. Keep sticky affinity on an active
-    // healthy failover sibling if one exists for the same model.
-    const recordedSticky = recordedFailover !== undefined
-      && (normModel === null || recordedFailover.model === null || recordedFailover.model === normModel)
-      ? recordedFailover.activeRoute
-      : undefined
-    const stickyRoute = typeof warmRoute === 'string' && warmRoute !== requestedRoute
-      ? warmRoute
-      : recordedSticky
-    if (stickyRoute !== undefined && stickyRoute !== requestedRoute) {
-      const stickyEntry = healthy.find(entry => entry.route === stickyRoute)
-      if (stickyEntry !== undefined) {
-        return {
-          route: stickyEntry.route,
-          switched: true,
-          sticky: true,
-          allExhausted: false,
-          poolSize: unique.length,
-          earliestResetAt: null,
-          fromCooldown: requestedEntry?.cooldown ?? null,
-        }
-      }
-    }
-
-    // Rank healthy siblings deterministically:
-    // 1. Confirmed signed-in before unknown sign-in state
-    // 2. Higher known remaining quota fraction (when metered)
-    // 3. Least-recently exhausted (never-exhausted first)
-    // 4. Stable account order
-    healthy.sort((a, b) => {
-      const aSigned = a.signedIn === true ? 1 : 0
-      const bSigned = b.signedIn === true ? 1 : 0
-      if (aSigned !== bSigned) return bSigned - aSigned
-      const aRem = a.minRemaining ?? -1
-      const bRem = b.minRemaining ?? -1
-      if (aRem !== bRem) return bRem - aRem
-      if (a.lastExhaustedAt !== b.lastExhaustedAt) return a.lastExhaustedAt - b.lastExhaustedAt
-      return a.order - b.order
-    })
-
-    const picked = healthy[0]
-    return {
-      route: picked.route,
-      switched: picked.route !== requestedRoute,
-      sticky: false,
-      allExhausted: false,
-      poolSize: unique.length,
-      earliestResetAt: null,
-      fromCooldown: requestedEntry?.cooldown ?? null,
-    }
-  }
-
-  formatAllExhaustedMessage({ engineName, triedNames = [], earliestResetAt = null, lastMessage = '' } = {}) {
+  formatExhaustedMessage({ accountName, resetAt = null, lastMessage = '' } = {}) {
     const nowMs = this.now()
-    const count = triedNames.length
-    const accountsPart = count > 1
-      ? `All ${count} ${engineName ?? 'local agent'} accounts (${triedNames.join(', ')}) are out of quota`
-      : `${engineName ?? 'The local agent'} is out of quota`
-    const resetPart = typeof earliestResetAt === 'number' && earliestResetAt > nowMs
-      ? `; earliest cooldown ends in ${formatCooldownRemaining(earliestResetAt - nowMs)}`
+    const name = typeof accountName === 'string' && accountName.trim() !== '' ? accountName.trim() : 'The local agent'
+    const resetPart = typeof resetAt === 'number' && resetAt > nowMs
+      ? `; cooldown ends in ${formatCooldownRemaining(resetAt - nowMs)}`
       : ''
     const detail = typeof lastMessage === 'string' && lastMessage.trim() !== '' ? ` (${lastMessage.trim()})` : ''
-    return `${accountsPart}${resetPart}.${detail}`
+    return `${name} is out of quota${resetPart}.${detail}`
   }
 }
